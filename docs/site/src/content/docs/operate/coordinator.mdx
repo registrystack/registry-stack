@@ -390,7 +390,8 @@ deployment:
 Key `authentication.policies` by exact verified client identity.
 Each policy declares the exact token subjects it admits, the required scopes, the actions, and, for run actions, the permitted `workflows`.
 The policy keys are the admitted client set, and each verified client resolves one policy.
-Coordinator reads scopes from `registry_scopes`; set `scopeClaim: scope` when the issuer uses the standard `scope` claim.
+Coordinator reads scopes from `scope` by default.
+Set `scopeClaim` on an issuer entry if its access tokens carry scopes in another claim.
 The shared `jwksSource` block selects its variant with `type`, for example `type: discovery`.
 
 Name only confidential backend clients that your institution runs and trusts, never a browser app, mobile app, or other public client.
