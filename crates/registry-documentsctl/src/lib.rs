@@ -38,7 +38,8 @@ use std::process::ExitCode;
 
 use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use registry_documents::config::check_runtime_file_with_posture;
-use registry_documents::package::{package_limits, PACKAGE_COMMAND};
+use registry_documents::package::{load_package, package_limits, PACKAGE_COMMAND};
+use registry_documents::runtime::RuntimeError;
 use registry_documents::verification::MAXIMUM_DEAD_LETTER_LISTING;
 use registry_documents_core::{
     DocumentsProject, DOCUMENTS_PROJECT_KIND, DOCUMENTS_RUNTIME_KIND, PROJECT_FILE,
@@ -120,11 +121,11 @@ enum GenerateCommand {
 
 #[derive(Debug, Args)]
 struct GenerateIdentityFactsArgs {
-    /// The project directory holding documents.yaml.
+    /// A project directory holding documents.yaml. Omit it to read the package the runtime names.
     #[arg(value_name = "PROJECT")]
-    project: PathBuf,
+    project: Option<PathBuf>,
     /// Runtime configuration file: its authentication.oidc block and the
-    /// project's access profiles state the facts.
+    /// access profiles in the project or package state the facts.
     #[arg(long, value_name = "ABSOLUTE_FILE")]
     runtime_config: PathBuf,
     /// New YAML file to create. Existing files are never overwritten.
@@ -845,18 +846,36 @@ fn generate_identity_facts(args: &GenerateIdentityFactsArgs, declared: DeclaredP
             "the output file already exists, and generate never overwrites".to_owned(),
         );
     }
-    let (project_report, unavailable, project) = check_project(&args.project);
-    let Some(project) = project else {
-        let exit = if unavailable {
-            OPERATIONAL_FAILURE_EXIT
-        } else {
-            DOMAIN_REFUSAL_EXIT
-        };
-        return Outcome::diagnosed(exit, &project_report);
+    let project = if let Some(path) = &args.project {
+        let (report, unavailable, project) = check_project(path);
+        if project.is_none() {
+            let exit = if unavailable {
+                OPERATIONAL_FAILURE_EXIT
+            } else {
+                DOMAIN_REFUSAL_EXIT
+            };
+            return Outcome::diagnosed(exit, &report);
+        }
+        project
+    } else {
+        None
     };
     let runtime = match operate::load(&args.runtime_config, declared) {
         Ok(runtime) => runtime,
         Err(refused) => return refused,
+    };
+    let project = match project {
+        Some(project) => project,
+        None => match load_package(&runtime.config) {
+            Ok(loaded) => loaded.project,
+            Err(error) => {
+                return operate::failure(
+                    &args.runtime_config,
+                    declared,
+                    RuntimeError::Package(error),
+                )
+            }
+        },
     };
     let facts = match identity_facts::facts(&runtime.config, &project, args.issuer.as_deref()) {
         Ok(facts) => facts,

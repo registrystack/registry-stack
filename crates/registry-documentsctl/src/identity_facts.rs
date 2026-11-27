@@ -4,7 +4,7 @@
 //! and audience it trusts, the clients that entry admits, and each access
 //! profile with the scopes and requester clients it names among them.
 //! `generate identity-facts` writes them from the deployment's own
-//! configuration and project.
+//! configuration and project or verified package.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -116,6 +116,11 @@ pub(crate) fn facts(
     issuer: Option<&str>,
 ) -> Result<IdentityFacts, FactsError> {
     let (id, entry) = selected(config, issuer)?;
+    if !entry.assertion_issuers.is_empty() {
+        return Err(FactsError::Unstatable(format!(
+            "authentication.oidc.issuers.{id}.assertionIssuers declares assertion issuers, which hosted identity generation cannot configure"
+        )));
+    }
     let core = entry.core();
     let admitted = config
         .admitted_clients(project)
