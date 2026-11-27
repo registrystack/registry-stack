@@ -90,6 +90,11 @@
   only when its scope gate cannot be met by a token meant for another profile.
   Give each profile a scope no other profile requires. The starter's `staff`
   profile now requires `documents:staff`.
+- BREAKING: the project reader refuses `openid`, `profile`, `email`, `phone`,
+  `address` and `roles` as required scopes (`documents.project.standard-scope-name`).
+  It also refuses entries that fail the scope token grammar
+  (`documents.project.invalid-scope`). The own-scope rule counts scopes from
+  all other profiles together.
 - Omit `PROJECT` from `documentsctl generate identity-facts` to read the
   verified package named by the runtime. Hosted generation refuses issuer
   entries that declare assertion issuers.

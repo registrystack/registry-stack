@@ -320,6 +320,12 @@ pub(crate) fn facts(
             entry.id()
         )));
     };
+    if !verifier.assertion_issuers.is_empty() {
+        return Err(unstatable(format!(
+            "authentication.oidc.issuers.{}.assertionIssuers declares assertion issuers, which hosted identity generation cannot configure. Generate facts from the runtime file the server runs",
+            entry.id()
+        )));
+    }
     let authentication = config.authentication();
     let scope_claim = verifier.scope_claim.as_str();
     let claim_names = authentication.authority_claim_config();
