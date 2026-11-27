@@ -325,6 +325,32 @@ async fn an_entry_never_admits_another_entry_s_client() {
 }
 
 #[tokio::test]
+async fn an_empty_azp_or_client_id_claim_is_refused_on_an_unrestricted_issuer() {
+    let set = issuers(vec![IssuerEntry::new(
+        "staff",
+        verifier(ISSUER_A, "a-key", SECRET_A, "at+jwt", vec![]).await,
+        DeclaredKinds::None,
+    )])
+    .unwrap();
+    for (name, extra) in [
+        ("empty client_id", json!({"client_id": ""})),
+        ("empty azp", json!({"azp": ""})),
+        (
+            "empty azp beside valid client_id",
+            json!({"azp": "", "client_id": "case-portal"}),
+        ),
+    ] {
+        let token = sign("a-key", SECRET_A, Some("at+jwt"), claims(ISSUER_A, extra));
+        let refused = set.verify(&token).await.unwrap_err();
+        assert!(
+            matches!(refused.error, OidcError::ClientNotAllowed),
+            "{name}: {refused:?}"
+        );
+        assert_eq!(refused.failed_check(), FailedCheck::TokenClient, "{name}");
+    }
+}
+
+#[tokio::test]
 async fn the_default_type_admits_only_a_token_typed_at_jwt() {
     let verifier = verifier(ISSUER_A, "a-key", SECRET_A, "at+jwt", vec![]).await;
     for typ in ["at+jwt", "application/at+jwt"] {

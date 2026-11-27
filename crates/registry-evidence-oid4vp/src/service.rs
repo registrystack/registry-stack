@@ -95,7 +95,7 @@ pub struct StartupError {
 impl StartupError {
     fn new(
         code: &'static str,
-        pointer: &'static str,
+        pointer: impl Into<String>,
         message: impl Into<String>,
         action: &'static str,
     ) -> Self {
@@ -387,10 +387,23 @@ impl VerifierService {
     }
 }
 
-fn issuer_unavailable(pointer: &'static str, error: &AuthSetupError) -> StartupError {
+fn issuer_unavailable(role: &str, error: &AuthSetupError) -> StartupError {
+    let (pointer, error) = if let AuthSetupError::Entry { id, member, source } = error {
+        (format!("{role}/issuers/{id}/{member}"), source.as_ref())
+    } else {
+        (format!("{role}/issuers"), error)
+    };
     // A static key set the validator refused says which rule it broke, so the
     // fix starts at the document rather than at the issuer's reachability.
     let (message, action) = match error {
+        AuthSetupError::Configuration(message) => return StartupError::new(
+            "evidence.oid4vp.invalid-issuer", pointer, message.clone(),
+            "Correct the issuer entries and check the runtime file again.",
+        ),
+        AuthSetupError::Issuer => return StartupError::new(
+            "evidence.oid4vp.invalid-issuer", pointer, "the issuer or its key source is invalid",
+            "Correct the issuer and its key source.",
+        ),
         AuthSetupError::StaticKeySet(refusal) => (
             refusal.clone(),
             "Replace the document behind jwksSource.documentRef with a public key set that follows the rule named here.",
@@ -448,6 +461,7 @@ pub fn build_app(service: Arc<VerifierService>) -> Router {
         .layer(security_headers(CspBuilder::deny_by_default(), posture))
         .layer(from_fn(apply_trace_context))
         .layer(from_fn_with_state(refusals, record_refusals))
+        .layer(registry_platform_httpsec::refusal_detail::name_failed_check(posture))
 }
 
 /// The outermost layer: every response, whichever layer or handler produced
@@ -571,12 +585,16 @@ fn unauthorized(check: FailedCheck) -> Response {
 
 /// The 401 for a caller the authenticator refused. A scope refusal also
 /// carries the gate's configured values for the operator's log line.
-fn refused_by(check: FailedCheck, authenticator: &TokenAuthenticator) -> Response {
-    let mut response = unauthorized(check);
-    if check == FailedCheck::Scope {
-        response
-            .extensions_mut()
-            .insert(authenticator.declared_scope());
+fn refused_by(error: AuthError) -> Response {
+    let mut response = unauthorized(error.failed_check());
+    match error {
+        AuthError::Caller(note) => {
+            response.extensions_mut().insert(note);
+        }
+        AuthError::Scope(scope) => {
+            response.extensions_mut().insert(scope);
+        }
+        _ => {}
     }
     response
 }
@@ -704,9 +722,9 @@ async fn applicant(service: &VerifierService, headers: &HeaderMap) -> Result<Pri
             service.metrics.record(Event::SessionRefusedUnavailable);
             Err(issuer_unavailable_answer())
         }
-        Err(AuthError::Refused(check)) => {
+        Err(error) => {
             service.metrics.record(Event::SessionRefusedAuthentication);
-            Err(refused_by(check, &service.applicants))
+            Err(refused_by(error))
         }
     }
 }
@@ -798,7 +816,12 @@ async fn create_session(
     // journal did not accept is discarded, so nothing is usable unrecorded.
     let audit = service
         .audit
-        .begin_session_creation(&created.audit_ref, &policy.id, &principal)
+        .begin_session_creation(
+            &created.audit_ref,
+            &policy.id,
+            &principal,
+            service.applicants.has_multiple_issuers(),
+        )
         .await;
     let recorded = match audit {
         Ok(pending) => pending.finish("created").await,
@@ -1278,9 +1301,9 @@ async fn read_presentation(
             service.metrics.record(Event::ReadUnavailable);
             return issuer_unavailable_answer();
         }
-        Err(AuthError::Refused(check)) => {
+        Err(error) => {
             service.metrics.record(Event::ReadRefusedAuthentication);
-            return refused_by(check, &service.evidence_credentials);
+            return refused_by(error);
         }
     };
     if let Err(response) = admit(
@@ -1340,7 +1363,12 @@ async fn read_presentation(
     // releases nothing, and the dropped claim leaves the result readable.
     let recorded = match service
         .audit
-        .begin_evidence_read(&audit_ref, policy_for_audit, &reader)
+        .begin_evidence_read(
+            &audit_ref,
+            policy_for_audit,
+            &reader,
+            service.evidence_credentials.has_multiple_issuers(),
+        )
         .await
     {
         Ok(pending) => pending.finish(outcome).await,
@@ -1359,16 +1387,12 @@ async fn read_presentation(
     }
     match verdict {
         // A principal that is not the creator reads exactly as an unknown
-        // reference.
-        ReadVerdict::NotFound => {
-            service.metrics.record(Event::ReadNotFound);
-            problem(ProblemCode::SessionNotFound, "no such session")
-        }
-        ReadVerdict::PrincipalMismatch => {
+        // reference in both postures, and both record the same visibility check.
+        ReadVerdict::NotFound | ReadVerdict::PrincipalMismatch => {
             service.metrics.record(Event::ReadNotFound);
             refused(
                 problem(ProblemCode::SessionNotFound, "no such session"),
-                FailedCheck::Ownership,
+                FailedCheck::Visibility,
             )
         }
         ReadVerdict::Pending => {

@@ -75,22 +75,28 @@ impl SessionAudit {
         audit_ref: &str,
         policy_id: &str,
         principal: &Principal,
+        qualify_by_issuer: bool,
     ) -> Result<Pending, AuditFailure> {
         let mut record = Map::from_iter([
             ("operation".to_owned(), Value::from("session_creation")),
             ("outcome".to_owned(), Value::from("attempted")),
             ("policy".to_owned(), Value::from(policy_id)),
         ]);
+        let scope = if qualify_by_issuer {
+            principal.issuer.as_str()
+        } else {
+            ""
+        };
         if let Some(client) = principal.client.as_deref() {
             record.insert(
                 "clientPseudonym".to_owned(),
-                Value::from(self.pseudonym(CLIENT_CLASS, client)?),
+                Value::from(self.pseudonym(CLIENT_CLASS, scope, client)?),
             );
         }
         if let Some(subject) = principal.subject.as_deref() {
             record.insert(
                 "subjectPseudonym".to_owned(),
-                Value::from(self.pseudonym(SUBJECT_CLASS, subject)?),
+                Value::from(self.pseudonym(SUBJECT_CLASS, scope, subject)?),
             );
         }
         let request = self
@@ -191,12 +197,18 @@ impl SessionAudit {
         audit_ref: &str,
         policy_id: Option<&str>,
         reader: &Principal,
+        qualify_by_issuer: bool,
     ) -> Result<Pending, AuditFailure> {
         let mut extra = Map::new();
+        let scope = if qualify_by_issuer {
+            reader.issuer.as_str()
+        } else {
+            ""
+        };
         if let Some(client) = reader.client.as_deref() {
             extra.insert(
                 "clientPseudonym".to_owned(),
-                Value::from(self.pseudonym(CLIENT_CLASS, client)?),
+                Value::from(self.pseudonym(CLIENT_CLASS, scope, client)?),
             );
         }
         self.begin_plain("evidence_read", audit_ref, policy_id, None, extra)
@@ -234,9 +246,9 @@ impl SessionAudit {
         Ok(Pending { request, operation })
     }
 
-    fn pseudonym(&self, class: &str, value: &str) -> Result<String, AuditFailure> {
+    fn pseudonym(&self, class: &str, scope: &str, value: &str) -> Result<String, AuditFailure> {
         self.key_hasher
-            .audit_reference_hash(class, "", value)
+            .audit_reference_hash(class, scope, value)
             .map_err(|_| AuditFailure::InvalidIdentity)
     }
 }
@@ -255,5 +267,88 @@ impl Pending {
             .respond(json!({"operation": self.operation, "outcome": outcome}))
             .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use registry_platform_audit::AuditDestinationKind;
+    use registry_platform_config::Posture;
+
+    #[tokio::test]
+    async fn caller_pseudonyms_keep_the_single_issuer_bytes_and_separate_two_issuers() {
+        let directory = tempfile::tempdir().unwrap();
+        let journal = directory.path().join("audit.jsonl");
+        let destination = AuditDestination::from_settings(
+            AuditDestinationKind::File,
+            Some(journal.clone()),
+            None,
+            None,
+        )
+        .unwrap();
+        let secret = vec![7; 48];
+        let hasher = AuditProfile::production_from_secret_bytes(Zeroizing::new(secret.clone()))
+            .unwrap()
+            .key_hasher();
+        let audit =
+            SessionAudit::initialize(destination, Zeroizing::new(secret), Posture::Production)
+                .await
+                .unwrap();
+        for (index, (issuer, qualify)) in [
+            ("https://issuer-a.invalid", false),
+            ("https://issuer-a.invalid", true),
+            ("https://issuer-b.invalid", true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let principal = Principal {
+                issuer: issuer.to_owned(),
+                subject: Some("person".to_owned()),
+                client: Some("client".to_owned()),
+            };
+            audit
+                .begin_session_creation(&format!("session-{index}"), "policy", &principal, qualify)
+                .await
+                .unwrap()
+                .finish("created")
+                .await
+                .unwrap();
+            audit
+                .begin_evidence_read(
+                    &format!("read-{index}"),
+                    Some("policy"),
+                    &principal,
+                    qualify,
+                )
+                .await
+                .unwrap()
+                .finish("released")
+                .await
+                .unwrap();
+        }
+        let text = std::fs::read_to_string(journal).unwrap();
+        let records: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .filter(|entry: &Value| entry["record"]["clientPseudonym"].is_string())
+            .collect();
+        assert_eq!(records.len(), 6);
+        for (records, scope) in records.chunks_exact(2).zip([
+            "",
+            "https://issuer-a.invalid",
+            "https://issuer-b.invalid",
+        ]) {
+            let client = hasher
+                .audit_reference_hash(CLIENT_CLASS, scope, "client")
+                .unwrap();
+            let subject = hasher
+                .audit_reference_hash(SUBJECT_CLASS, scope, "person")
+                .unwrap();
+            assert_eq!(records[0]["record"]["clientPseudonym"], client);
+            assert_eq!(records[0]["record"]["subjectPseudonym"], subject);
+            assert_eq!(records[1]["record"]["clientPseudonym"], client);
+        }
     }
 }

@@ -27,7 +27,7 @@ Unknown keys are rejected at every level. All names below are exact and
 case-sensitive unless the field explicitly says otherwise.
 
 Every URL member (`service.publicOrigin`, `publication.endpointUrl`,
-`authentication.oidc.issuer`, `authentication.oidc.jwksSource.uri`, and each
+`authentication.oidc.issuers.ISSUER_ID.issuer`, `authentication.oidc.issuers.ISSUER_ID.jwksSource.uri`, and each
 source or source connection `baseUrl`) is an absolute `http` or `https` URL
 with a host, no user information, and at most 2048 characters, the shared URL
 type the schemas name `Url`. The narrower rules each member states below then
@@ -165,7 +165,7 @@ than 64 characters, is refused at the key. Two kinds of key are another
 party's spelling and keep it. The names in `adapterParameters` and in a
 statement's `parameterBindings` are what the script or the statement reads: a
 letter or `_`, then up to 127 letters, digits, `.`, `_`, or `-`. A key of
-`authentication.oidc.assertionIssuers` is a client identifier as its issuer
+`authentication.oidc.issuers.ISSUER_ID.assertionIssuers` is a client identifier as its issuer
 writes it: 1 through 128 bytes with no control character.
 
 `local` is an authoring profile. A local requirement may omit `fixtures` while
@@ -175,7 +175,7 @@ authentication and authorization remain required, source requests remain fixed
 and bounded, signing and both audit gates remain fail-closed, and assertions
 are visibly marked `local`. The OIDC issuer and its JWKS endpoint can use HTTPS or loopback HTTP.
 A local bundle in development can permit HTTP beyond loopback by setting
-`authentication.oidc.allowInsecureHttp: true`.
+`authentication.oidc.issuers.ISSUER_ID.allowInsecureHttp: true`.
 
 `production` and `evidence-grade` are deployable profiles. Every requirement
 must reference a fixture suite, and the existing complete coverage validation
@@ -205,7 +205,7 @@ artifact, or alternate evaluator is introduced by the assurance profile.
 | `authentication.oidc.claims` | no | Direct claim-name mapping for shared actor, purpose, grant id, authority, source issuer, client, resource, expiration, bounds, and approver claims. Omission uses the documented `registry_*` names. The names must be distinct from each other, Evidence product claims, and registered authentication claims. `registry_assertion_issuer` is deliberately not among them, and is reserved against being used as one of these names: the issuer derives it from the verified subject token rather than any deployment minting it, so there is no foreign vocabulary to adapt to, and a name changed at one end only would leave `authentication.oidc.issuers.ISSUER_ID.assertionIssuers` reading a claim the token does not carry, which applies no rule rather than refusing. |
 | `authentication.oidc.issuers.ISSUER_ID.maximumTokenLifetimeSeconds` | yes | Positive maximum accepted `exp - iat`, up to 86,400 seconds. Its presence requires `iat`, `exp > iat`, and an interval within the maximum. |
 | `authentication.oidc.issuers.ISSUER_ID.revokedKeyIds` | yes | Explicit emergency denylist, including an empty list. It is checked before cached JWKS key selection. |
-| `authentication.oidc.issuers.ISSUER_ID.allowedClients` | yes | Machine-client admission every bundle decides, matched against the verified token's `client_id`/`azp` and never `sub`. The keyword `unrestricted` admits every client the issuer vouched for and is reported as an explicit production setting.  a list admits exactly the clients it names and must be non-empty, unique, and bounded (at most 32 entries of 1..=128 bytes). Omission and an empty list are refused. A bundle with a task-grant authority profile must list its clients. Audience plus static issuer-governed attributes alone cannot establish that a client was granted this resource's permission, which is what `requiredScopes` closes. |
+| `authentication.oidc.issuers.ISSUER_ID.allowedClients` | yes | Machine-client admission every bundle decides, matched against the verified token's `client_id`/`azp` and never `sub`. The keyword `unrestricted` admits every client the issuer vouched for and is reported as an explicit production setting. A list admits exactly the clients it names and must be non-empty, unique, and bounded (at most 32 entries of 1..=128 bytes). Omission and an empty list are refused. A bundle with a task-grant authority profile must list its clients. Audience plus static issuer-governed attributes alone cannot establish that a client was granted this resource's permission, which is what `requiredScopes` closes. |
 | `authentication.oidc.issuers.ISSUER_ID.assertionIssuers` | no | Per-client assertion-authority admission for a token carrying the platform verifier's `registry_assertion_issuer` claim, keyed by the client the token's `client_id`/`azp` names and naming the issuers that client may present the claim as. Omission applies no rule, so a claim-bearing token is admitted regardless of its value. A stated map must be non-empty and bounded (at most 32 client keys of 1..=128 bytes), and each client's issuer list must be non-empty, unique, and bounded (at most 8 entries of 1..=512 bytes). A token carrying no such claim is never affected by this admission. |
 | `authentication.oidc.requiredScopes` | yes | Scope gate every bundle decides, read from the verified token's scope set after signature verification and before any authority claim is read. The keyword `unrestricted` applies no scope gate; a list names the scopes every inbound token must carry and must be non-empty, unique RFC 6749 scope-tokens (at most 32 entries of 1..=256 bytes). Omission and an empty list are refused. A missing scope is never inferred from tags, principal, roles, `sub`, or request fields. |
 | `authentication.oidc.actorClaim` | no | Optional verified actor claim. Omission does not enable a fallback actor source. |
@@ -353,7 +353,7 @@ Every grant subject fixes `role`, `selectorProfile`, and one `valueOrigin`:
 
 An authority profile containing an `authenticated-grant` subject must declare
 nonempty `requesterClients` and one exact `grantSourceIssuer`. Every requester
-client must also appear in `authentication.oidc.allowedClients`.
+client must also appear in an issuer entry's `authentication.oidc.issuers.ISSUER_ID.allowedClients`.
 
 Claim paths are resolved only from the strictly verified access token. A
 caller-supplied grant reference, selector, consent reference, or approval value
@@ -842,7 +842,7 @@ runtime; compilation never copies an unrelated profile into a scope to satisfy
 it. An inventory entry selected nowhere is refused when the target is read,
 with `evidence.target.trust-profile-unused` at
 `target.yaml:/outboundTls/trustProfiles/<id>`: name it from an endpoint
-`tlsTrustProfile` or from `authentication.oidc.tlsTrustProfile`, or delete it.
+`tlsTrustProfile` or from `authentication.oidc.issuers.ISSUER_ID.tlsTrustProfile`, or delete it.
 
 | Key | Required | Meaning and Version 1 bounds |
 |---|---|---|

@@ -56,7 +56,16 @@ fn main() -> ExitCode {
         ..
     } = &cli.command
     {
-        return check(config, *format, *deny_warnings, *environment, declared);
+        return check(config, *format, *deny_warnings, *environment, declared).unwrap_or_else(
+            |_| {
+                use std::io::Write as _;
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "evidence-oid4vci: the check report could not be written"
+                );
+                ExitCode::from(3)
+            },
+        );
     }
 
     tracing_subscriber::fmt()
@@ -87,7 +96,10 @@ fn run(cli: Cli, declared: DeclaredPosture) -> Result<(), String> {
             environment,
             ..
         } => {
-            if check(&config, format, deny_warnings, environment, declared) == ExitCode::SUCCESS {
+            if check(&config, format, deny_warnings, environment, declared)
+                .map_err(|_| "the check report could not be written".to_owned())?
+                == ExitCode::SUCCESS
+            {
                 Ok(())
             } else {
                 Err("the configuration check did not pass".to_owned())
@@ -190,7 +202,8 @@ fn check(
     deny_warnings: bool,
     environment: bool,
     declared: DeclaredPosture,
-) -> ExitCode {
+) -> std::io::Result<ExitCode> {
+    use std::io::Write as _;
     let file = path.to_string_lossy();
     let (diagnostics, unavailable, explicit_settings) = match absolute_lexical(path) {
         Ok(absolute) => {
@@ -237,15 +250,17 @@ fn check(
     };
     match format {
         OutputFormat::Human => {
+            let mut output = std::io::stderr().lock();
             for found in &explicit_settings {
-                eprintln!(
+                writeln!(
+                    output,
                     "Explicit production setting {} at {}. {}.",
                     found.code,
                     found.pointer.as_deref().unwrap_or_default(),
                     found.summary
-                );
+                )?;
             }
-            eprint!("{}", report.render_human());
+            write!(output, "{}", report.render_human())?;
         }
         OutputFormat::Json => {
             let document = serde_json::json!({
@@ -261,20 +276,20 @@ fn check(
                 &document,
                 registry_platform_buildinfo::DISPLAY_VERSION,
             )
-            .expect("the check supplies a report envelope")
+            .map_err(std::io::Error::other)?
             .with_posture(declared);
             let rendered = if unavailable {
                 rendered
             } else {
                 rendered.explicit_settings(explicit_settings)
             };
-            println!(
-                "{}",
-                serde_json::to_string(&rendered).expect("the check report serializes")
-            );
+            let mut output = std::io::stdout().lock();
+            serde_json::to_writer(&mut output, &rendered)?;
+            writeln!(output)?;
+            output.flush()?;
         }
     }
-    ExitCode::from(code)
+    Ok(ExitCode::from(code))
 }
 
 /// `path` made absolute against the working directory, with `.` and `..`

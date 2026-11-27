@@ -246,10 +246,10 @@ impl Harness {
         let applicant_jwks_source = match options.applicant_static_jwks {
             Some(document) => {
                 write_secret(&secrets, "applicant-jwks.json", document.as_bytes());
-                "type: static\n    documentRef: secret:file/applicant-jwks.json".to_owned()
+                "type: static\n        documentRef: secret:file/applicant-jwks.json".to_owned()
             }
             None => format!(
-                "type: uri\n    uri: {}",
+                "type: uri\n        uri: {}",
                 options
                     .applicant_jwks_uri
                     .map_or_else(|| idp.jwks_uri().to_string(), str::to_owned)
@@ -312,20 +312,25 @@ audit:
   path: {audit}
   hashKeyRef: secret:file/audit-hash-key
 applicantTokens:
-  issuer: {issuer}
-  audience: {AUDIENCE}
-  jwksSource:
-    {applicant_jwks_source}
-  algorithms: [EdDSA]
+  issuers:
+    primary:
+      issuer: {issuer}
+      audience: {AUDIENCE}
+      jwksSource:
+        {applicant_jwks_source}
+      algorithms: [EdDSA]
+      allowedClients: unrestricted
   requiredScope: {SESSION_SCOPE}
 evidenceCredentials:
-  issuer: {issuer}
-  audience: {AUDIENCE}
-  jwksSource:
-    type: uri
-    uri: {jwks}
-  algorithms: [EdDSA]
-  allowedClient: evidence
+  issuers:
+    primary:
+      issuer: {issuer}
+      audience: {AUDIENCE}
+      jwksSource:
+        type: uri
+        uri: {jwks}
+      algorithms: [EdDSA]
+      allowedClients: [evidence]
   requiredScope: oid4vp:read-result
 clientIdentifiers:
   - id: haip
@@ -401,11 +406,15 @@ rateLimits:
     }
 
     pub fn config(&self) -> Oid4vpConfig {
+        self.config_with_posture(registry_platform_config::Posture::Production)
+    }
+
+    pub fn config_with_posture(&self, posture: registry_platform_config::Posture) -> Oid4vpConfig {
         Oid4vpConfig::load(
             &self.config_path,
             registry_platform_config::DeclaredPosture {
-                posture: registry_platform_config::Posture::Production,
-                source: registry_platform_config::PostureSource::Default,
+                posture,
+                source: registry_platform_config::PostureSource::Flag,
             },
         )
         .unwrap_or_else(|error| {
@@ -433,6 +442,18 @@ rateLimits:
 
     pub async fn server(&self) -> (TestServer, Arc<VerifierService>) {
         let service = self.service().await;
+        (TestServer::new(build_app(Arc::clone(&service))), service)
+    }
+
+    pub async fn server_with_posture(
+        &self,
+        posture: registry_platform_config::Posture,
+    ) -> (TestServer, Arc<VerifierService>) {
+        let service = Arc::new(
+            VerifierService::load_with_clock(self.config_with_posture(posture), self.clock())
+                .await
+                .expect("the service starts"),
+        );
         (TestServer::new(build_app(Arc::clone(&service))), service)
     }
 

@@ -10,27 +10,53 @@ pub(crate) struct Checked {
 }
 pub(crate) fn target_explicit_settings(
     path: &Path,
-) -> Option<Vec<registry_cli_report::ExplicitSettingLine>> {
+) -> Result<Vec<registry_cli_report::ExplicitSettingLine>> {
     use registry_evidence_authoring::target::TARGET;
     use registry_platform_config::{
-        collect_posture_settings, AccessTokenType, AllowedClients, ClientActorKinds,
-        IssuerActorKind, ScopeClaimName, Stated,
+        collect_posture_settings, deserialize_issuer_endpoint, AccessTokenType, AllowedClients,
+        ClientActorKinds, IssuerActorKind, ScopeClaimName, Stated,
     };
-    use registry_platform_yaml::{escape_pointer_segment, Expect, Reader};
+    use registry_platform_yaml::{escape_pointer_segment, Expect, Reader, Url};
+
+    #[derive(serde::Deserialize)]
+    struct TargetIssuerEndpoint(
+        #[serde(deserialize_with = "deserialize_issuer_endpoint")]
+        #[allow(dead_code)]
+        Url,
+    );
 
     const ISSUERS: &str = "/authentication/oidc/issuers";
     let path = crate::target::target_path(path);
-    let bytes = crate::authored::read_authored_file(&path, "EvidenceTarget").ok()?;
+    let bytes = crate::authored::read_authored_file(&path, "EvidenceTarget")?;
     let file = path.to_string_lossy();
-    let document = Reader::new(file.as_ref())
-        .read(&bytes, &Expect::one(&TARGET))
-        .ok()?;
+    let document = Reader::new(file.as_ref()).read(&bytes, &Expect::one(&TARGET))?;
     let projection = document.to_json_value();
+    let mut defaults = Vec::new();
     let (_, settings) = collect_posture_settings(|| {
         if let Some(issuers) = projection.pointer(ISSUERS).and_then(Value::as_object) {
-            for id in issuers.keys() {
+            for (id, entry) in issuers {
+                let Some(entry) = entry.as_object() else {
+                    continue;
+                };
                 let pointer = format!("{ISSUERS}/{}", escape_pointer_segment(id));
-                let _ = document.decode_at::<AllowedClients>(&format!("{pointer}/allowedClients"));
+                let _ = document.decode_at::<TargetIssuerEndpoint>(&format!("{pointer}/issuer"));
+                let _ = document
+                    .decode_at::<TargetIssuerEndpoint>(&format!("{pointer}/jwksSource/uri"));
+                let clients_pointer = format!("{pointer}/allowedClients");
+                if entry.get("allowedClients").is_none() {
+                    let position = document.span_of(&pointer).map(|span| span.start);
+                    defaults.push(registry_cli_report::ExplicitSettingLine {
+                        code: "platform.posture.unrestricted-clients".to_owned(),
+                        file: Some(file.to_string()),
+                        pointer: Some(clients_pointer),
+                        line: position.map(|position| position.line),
+                        column: position.map(|position| position.column),
+                        summary: "admits a token from every client this issuer signs for"
+                            .to_owned(),
+                    });
+                } else {
+                    let _ = document.decode_at::<AllowedClients>(&clients_pointer);
+                }
                 let _ = document
                     .decode_at::<Stated<AccessTokenType>>(&format!("{pointer}/accessTokenType"));
                 let _ =
@@ -42,15 +68,12 @@ pub(crate) fn target_explicit_settings(
             }
         }
     });
-    Some(
-        settings
-            .explicit
-            .iter()
-            .map(|setting| {
-                registry_cli_report::ExplicitSettingLine::from_found(setting, Some(&file))
-            })
-            .collect(),
-    )
+    Ok(settings
+        .explicit
+        .iter()
+        .map(|setting| registry_cli_report::ExplicitSettingLine::from_found(setting, Some(&file)))
+        .chain(defaults)
+        .collect())
 }
 
 pub(crate) fn check(
@@ -169,6 +192,7 @@ pub(crate) fn check(
             } else {
                 checked.diagnostics.extend(uncompiled_target_posture(
                     path,
+                    &bytes,
                     target_model.assurance_profile,
                     declared,
                 ));
@@ -198,22 +222,29 @@ static LOCAL_ASSURANCE: registry_platform_config::DevelopmentSetting =
 
 fn uncompiled_target_posture(
     path: &Path,
+    bytes: &[u8],
     profile: Option<registry_evidence_authoring::target::TargetAssuranceProfile>,
     declared: registry_platform_config::DeclaredPosture,
 ) -> Report {
-    use registry_evidence_authoring::target::TargetAssuranceProfile;
-    use registry_platform_config::{FoundSetting, Posture, PostureReport, SettingOrigin};
+    use registry_evidence_authoring::target::{TargetAssuranceProfile, TARGET};
+    use registry_platform_config::{
+        collect_posture_settings, FoundSetting, Gated, InsecureHttp, Posture, PostureReport,
+        SettingOrigin,
+    };
+    use registry_platform_yaml::{escape_pointer_segment, Expect, Reader};
+
+    const ISSUERS: &str = "/authentication/oidc/issuers";
+    let mut posture = PostureReport::new(declared);
+    let mut diagnostics = Vec::new();
 
     match profile {
         Some(TargetAssuranceProfile::Local) | None => {
-            let mut posture = PostureReport::new(declared);
             posture.record(FoundSetting {
                 setting: &LOCAL_ASSURANCE,
                 pointer: Some("/assuranceProfile".to_owned()),
                 position: None,
                 origin: SettingOrigin::Package,
             });
-            Report::new(posture.diagnostics(path))
         }
         Some(TargetAssuranceProfile::Production | TargetAssuranceProfile::EvidenceGrade)
             if declared.posture == Posture::Development =>
@@ -229,10 +260,33 @@ fn uncompiled_target_posture(
                 line: None,
                 column: None,
             });
-            Report::new(vec![diagnostic])
+            diagnostics.push(diagnostic);
         }
-        _ => Report::new(Vec::new()),
+        _ => {}
     }
+
+    let file = path.to_string_lossy();
+    if let Ok(document) = Reader::new(file.as_ref()).read(bytes, &Expect::one(&TARGET)) {
+        let projection = document.to_json_value();
+        let (_, settings) = collect_posture_settings(|| {
+            if let Some(issuers) = projection.pointer(ISSUERS).and_then(Value::as_object) {
+                for id in issuers.keys() {
+                    let pointer =
+                        format!("{ISSUERS}/{}/allowInsecureHttp", escape_pointer_segment(id));
+                    let _ = document.decode_at::<Gated<InsecureHttp>>(&pointer);
+                }
+            }
+        });
+        for found in settings.development {
+            posture.record(FoundSetting {
+                origin: SettingOrigin::Package,
+                ..found
+            });
+        }
+    }
+
+    diagnostics.extend(posture.diagnostics(path));
+    Report::new(diagnostics)
 }
 
 fn merge_target_refusal(mut diagnostics: Report, error: anyhow::Error) -> anyhow::Error {
@@ -394,9 +448,19 @@ fn render_source(source: &Value, out: &mut dyn io::Write) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn render_human(
     report: &Value,
     diagnostics: &Report,
+    out: &mut dyn io::Write,
+) -> io::Result<()> {
+    render_human_with_settings(report, diagnostics, &[], out)
+}
+
+pub(crate) fn render_human_with_settings(
+    report: &Value,
+    diagnostics: &Report,
+    explicit_settings: &[registry_cli_report::ExplicitSettingLine],
     out: &mut dyn io::Write,
 ) -> io::Result<()> {
     writeln!(
@@ -497,6 +561,15 @@ pub(crate) fn render_human(
             writeln!(out, "Target authority: {}", report["authority"])?;
         }
     }
+    for found in explicit_settings {
+        writeln!(
+            out,
+            "Explicit production setting {} at {}. {}.",
+            found.code,
+            found.pointer.as_deref().unwrap_or_default(),
+            found.summary
+        )?;
+    }
     write!(out, "{}", diagnostics.render_human())
 }
 #[cfg(test)]
@@ -517,6 +590,14 @@ mod tests {
         }
     }
     #[test]
+    fn reading_target_explicit_settings_returns_the_file_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("missing-target.yaml");
+        let error = target_explicit_settings(&path).unwrap_err();
+        assert!(error.to_string().contains("missing-target.yaml"));
+    }
+
+    #[test]
     fn local_assurance_setting_matches_runtime() {
         let runtime = &registry_evidence::bundle::LOCAL_ASSURANCE;
         assert_eq!(LOCAL_ASSURANCE.code, runtime.code);
@@ -528,13 +609,14 @@ mod tests {
     #[test]
     fn uncompiled_target_treats_omitted_assurance_as_local() {
         let path = Path::new("target.yaml");
-        let production = uncompiled_target_posture(path, None, crate::DEFAULT_POSTURE);
+        let production = uncompiled_target_posture(path, b"", None, crate::DEFAULT_POSTURE);
         assert!(production.has_errors());
         assert_eq!(production.diagnostics()[0].code, LOCAL_ASSURANCE.code);
         assert_eq!(production.diagnostics()[0].path, "/assuranceProfile");
 
         let development = uncompiled_target_posture(
             path,
+            b"",
             None,
             registry_platform_config::DeclaredPosture {
                 posture: registry_platform_config::Posture::Development,

@@ -801,6 +801,14 @@ impl EvidenceRuntime {
     }
 
     #[cfg(test)]
+    pub(crate) async fn authenticate_test_caller(
+        &self,
+        token: &str,
+    ) -> Result<AuthenticatedContext, AuthenticationError> {
+        self.authenticator.authenticate(token).await
+    }
+
+    #[cfg(test)]
     pub(crate) async fn initialize_with_authenticator(
         runtime_path: &Path,
         authenticator: Authenticator,
@@ -1447,7 +1455,7 @@ impl EvidenceRuntime {
             .pseudonym("requester", &refusal_scope, context.principal().as_bytes())
             .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
         let refusal_actor_pseudonym = context
-            .actor()
+            .audit_actor()
             .map(|actor| {
                 self.audit
                     .pseudonym("actor", &refusal_scope, actor.as_bytes())
@@ -1455,7 +1463,7 @@ impl EvidenceRuntime {
             .transpose()
             .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
         let refusal_client_pseudonym = context
-            .client()
+            .audit_client()
             .map(|client| {
                 self.audit
                     .pseudonym("client", &refusal_scope, client.as_bytes())
@@ -1463,7 +1471,7 @@ impl EvidenceRuntime {
             .transpose()
             .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
         let refusal_grant_pseudonym = context
-            .grant_id()
+            .audit_grant_id()
             .map(|grant| {
                 self.audit
                     .pseudonym("grant", &refusal_scope, grant.as_bytes())
@@ -1490,7 +1498,7 @@ impl EvidenceRuntime {
             .pseudonym("requester", &issuance_scope, context.principal().as_bytes())
             .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
         let actor_pseudonym = context
-            .actor()
+            .audit_actor()
             .map(|actor| {
                 self.audit
                     .pseudonym("actor", &issuance_scope, actor.as_bytes())
@@ -1498,7 +1506,7 @@ impl EvidenceRuntime {
             .transpose()
             .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
         let client_pseudonym = context
-            .client()
+            .audit_client()
             .map(|client| {
                 self.audit
                     .pseudonym("client", &issuance_scope, client.as_bytes())
@@ -1662,7 +1670,7 @@ impl EvidenceRuntime {
                     &audit_material,
                     item_index,
                     item,
-                    context.principal(),
+                    context.source_requester(),
                     operation,
                     started,
                     observed_at,
@@ -1951,7 +1959,7 @@ impl EvidenceRuntime {
             .pseudonym("requester", &refusal_scope, context.principal().as_bytes())
             .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
         let refusal_actor_pseudonym = context
-            .actor()
+            .audit_actor()
             .map(|actor| {
                 self.audit
                     .pseudonym("actor", &refusal_scope, actor.as_bytes())
@@ -1959,7 +1967,7 @@ impl EvidenceRuntime {
             .transpose()
             .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
         let refusal_client_pseudonym = context
-            .client()
+            .audit_client()
             .map(|client| {
                 self.audit
                     .pseudonym("client", &refusal_scope, client.as_bytes())
@@ -1967,7 +1975,7 @@ impl EvidenceRuntime {
             .transpose()
             .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
         let refusal_grant_pseudonym = context
-            .grant_id()
+            .audit_grant_id()
             .map(|grant| {
                 self.audit
                     .pseudonym("grant", &refusal_scope, grant.as_bytes())
@@ -2121,7 +2129,7 @@ impl EvidenceRuntime {
             .pseudonym("requester", &issuance_scope, context.principal().as_bytes())
             .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
         let actor_pseudonym = context
-            .actor()
+            .audit_actor()
             .map(|actor| {
                 self.audit
                     .pseudonym("actor", &issuance_scope, actor.as_bytes())
@@ -2129,7 +2137,7 @@ impl EvidenceRuntime {
             .transpose()
             .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
         let client_pseudonym = context
-            .client()
+            .audit_client()
             .map(|client| {
                 self.audit
                     .pseudonym("client", &issuance_scope, client.as_bytes())
@@ -2162,7 +2170,7 @@ impl EvidenceRuntime {
                     requirement,
                     purpose: &resolved.purpose,
                     subjects: &resolved.subjects,
-                    requester: context.principal(),
+                    requester: context.source_requester(),
                 },
                 SourceStageAudit::Relying(&material),
                 operation,

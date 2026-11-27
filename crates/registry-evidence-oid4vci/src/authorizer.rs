@@ -108,7 +108,7 @@ pub struct MintResourceServer {
 #[derive(Debug)]
 enum Verification {
     Configured {
-        issuers: IssuerSet,
+        issuers: Box<IssuerSet>,
         scope_claims: BTreeMap<String, String>,
         client_owners: BTreeMap<String, String>,
     },
@@ -116,8 +116,11 @@ enum Verification {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("config.invalid-value at /offers/issuers: {0}")]
-pub struct OfferConfigurationError(String);
+#[error("config.invalid-value at {pointer}: {message}")]
+pub struct OfferConfigurationError {
+    pointer: String,
+    message: String,
+}
 
 impl MintResourceServer {
     /// Build the resource server from its own configuration document.
@@ -128,14 +131,46 @@ impl MintResourceServer {
     pub fn from_config(config: &OfferAuthorizationConfig) -> Result<Self, OfferConfigurationError> {
         let mut entries = Vec::new();
         let mut scope_claims = BTreeMap::new();
-        let mut client_owners = BTreeMap::new();
+        let client_owners: BTreeMap<_, _> = config
+            .issuers
+            .iter()
+            .flat_map(|(id, entry)| {
+                let clients = match entry.core.allowed_clients.admitted() {
+                    Admitted::Listed(clients) => clients,
+                    _ => &[],
+                };
+                clients
+                    .iter()
+                    .map(move |client| (client.clone(), id.as_str().to_owned()))
+            })
+            .collect();
         for (id, issuer) in config.issuers.iter() {
             let id = id.as_str();
             let core = &issuer.core;
+            let at = |member, message| OfferConfigurationError {
+                pointer: format!("/offers/issuers/{id}/{member}"),
+                message,
+            };
             let declared = DeclaredKinds::from_core(core)
-                .map_err(|error| OfferConfigurationError(error.to_string()))?;
+                .map_err(|error| at("clientActorKinds", error.to_string()))?;
+            if let DeclaredKinds::Clients(kinds) = &declared {
+                if let Some(client) = kinds
+                    .keys()
+                    .find(|client| client_owners.get(*client).is_some_and(|owner| owner != id))
+                {
+                    return Err(at(
+                        "clientActorKinds",
+                        format!(
+                            "clientActorKinds names client `{client}`, which is listed by another issuer entry"
+                        ),
+                    ));
+                }
+            }
             let jwks_uri = core.provider.jwks_source.uri().ok_or_else(|| {
-                OfferConfigurationError("offer key sources require type uri".to_owned())
+                at(
+                    "jwksSource",
+                    "offer key sources require type uri".to_owned(),
+                )
             })?;
             let fetcher = Arc::new(JwksFetcher::new_with_fetch_url_policy(
                 jwks_uri.to_owned(),
@@ -153,7 +188,7 @@ impl MintResourceServer {
                 .map(|algorithm| algorithm.to_jsonwebtoken())
                 .collect();
             let profile = TokenVerifierConfig::for_caller_issuer(core, algorithms, None)
-                .map_err(|error| OfferConfigurationError(error.to_string()))?
+                .map_err(|error| at("audience", error.to_string()))?
                 .with_max_token_lifetime(Some(Duration::from_secs(
                     issuer.maximum_token_lifetime_seconds.get(),
                 )));
@@ -161,12 +196,7 @@ impl MintResourceServer {
                 .insert(id.to_owned(), profile.scope_claim.clone())
                 .is_some()
             {
-                return Err(OfferConfigurationError(format!(
-                    "two issuer entries share the id {id}"
-                )));
-            }
-            if let Admitted::Listed(clients) = core.allowed_clients.admitted() {
-                client_owners.extend(clients.iter().map(|client| (client.clone(), id.to_owned())));
+                return Err(at("issuer", "two issuer entries share an id".to_owned()));
             }
             entries.push(IssuerEntry::new(
                 id,
@@ -174,12 +204,16 @@ impl MintResourceServer {
                 declared,
             ));
         }
-        let issuers = IssuerSet::new(entries, config.claims.clone())
-            .map_err(|error| OfferConfigurationError(error.to_string()))?;
+        let issuers = IssuerSet::new(entries, config.claims.clone()).map_err(|error| {
+            OfferConfigurationError {
+                pointer: "/offers/issuers".to_owned(),
+                message: error.to_string(),
+            }
+        })?;
         Ok(Self {
             posture: Posture::Production,
             verification: Verification::Configured {
-                issuers,
+                issuers: Box::new(issuers),
                 scope_claims,
                 client_owners,
             },
@@ -248,16 +282,7 @@ impl OfferAuthorizer for MintResourceServer {
                 scope_claims,
                 client_owners,
             } => {
-                let caller = issuers.verify(credential).await.map_err(|refusal| {
-                    if refusal.error.is_key_source_unavailable() {
-                        return AuthorizationError::KeySource;
-                    }
-                    let mut note = RefusalNote::new(refusal.failed_check());
-                    if let Some(remedy) = refusal.remedy {
-                        note = note.with_remedy(remedy);
-                    }
-                    AuthorizationError::Caller(note)
-                })?;
+                let caller = issuers.verify(credential).await.map_err(caller_refusal)?;
                 let scope_claim = scope_claims
                     .get(caller.issuer_id.as_ref())
                     .ok_or(AuthorizationError::Refused(FailedCheck::TokenIssuer))?;
@@ -358,7 +383,16 @@ impl OfferAuthorizer for MintResourceServer {
             if client.is_none() && subject.is_none() {
                 return Err(AuthorizationError::Refused(FailedCheck::TokenClient));
             }
-            Ok(AuthorizedOffer { client, subject })
+            let namespace = owner.is_some()
+                && matches!(&self.verification, Verification::Configured { scope_claims, .. } if scope_claims.len() > 1);
+            let qualify = |value: String| match verified.claims.iss.as_deref() {
+                Some(issuer) if namespace => format!("{}:{issuer}{value}", issuer.len()),
+                _ => value,
+            };
+            Ok(AuthorizedOffer {
+                client: client.map(qualify),
+                subject: subject.map(qualify),
+            })
         }
     }
 }
@@ -460,5 +494,50 @@ mod tests {
             )
             .expect("a declared loopback key set is accepted");
         }
+    }
+}
+
+fn caller_refusal(refusal: registry_platform_oidc::CallerRefusal) -> AuthorizationError {
+    if is_key_source_failure(&refusal.error) {
+        return AuthorizationError::KeySource;
+    }
+    let mut note = RefusalNote::new(refusal.failed_check());
+    if let Some(remedy) = refusal.remedy {
+        note = note.with_remedy(remedy);
+    }
+    AuthorizationError::Caller(note)
+}
+
+#[cfg(test)]
+mod offer_key_source_status_tests {
+    use super::*;
+    use registry_platform_oidc::{OidcEndpoint, OidcError, StaticJwksError};
+
+    #[test]
+    fn configuration_errors_keep_their_caller_refusal_status() {
+        for error in [
+            OidcError::StaticKeySet(StaticJwksError::Empty),
+            OidcError::ConflictingEndpointConfiguration,
+            OidcError::InsecureHttpRequiresOptIn,
+            OidcError::EndpointRefused {
+                endpoint: OidcEndpoint::Issuer,
+                remedy: "review the issuer endpoint",
+            },
+        ] {
+            assert!(matches!(
+                caller_refusal(registry_platform_oidc::CallerRefusal {
+                    error,
+                    remedy: None
+                }),
+                AuthorizationError::Caller(_)
+            ));
+        }
+        assert!(matches!(
+            caller_refusal(registry_platform_oidc::CallerRefusal {
+                error: OidcError::HttpStatus(503),
+                remedy: None,
+            }),
+            AuthorizationError::KeySource
+        ));
     }
 }

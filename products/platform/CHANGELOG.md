@@ -332,6 +332,21 @@
   includes the Document Store's identity facts from its runtime and package.
   `RSTACK_DOCUMENTSCTL_BIN` selects an explicit `documentsctl` binary.
 
+- Evidence, OID4VCI and OID4VP configure caller issuer sets with
+  issuer-specific audience, key source, token type, scope claim and client
+  admission. Evidence metadata lists every configured caller issuer.
+
+- OID4VCI reports the insecure issuer HTTP opt-in under
+  `platform.posture.insecure-issuer-http`, replacing
+  `evidence.posture.insecure-offer-issuer-http`.
+
+- Evidence records `actorKind: unspecified` in audit entries when the verified
+  caller has no resolved actor kind.
+
+- OID4VP reports an invalid issuer configuration as
+  `evidence.oid4vp.invalid-issuer`. Key source outages still use
+  `evidence.oid4vp.issuer-unavailable`.
+
 - Every URL hook delivery is signed with Standard Webhooks. The signature is
   `v1,<base64>` over `webhook-id`, `webhook-timestamp` and the exact body
   bytes, joined by periods, with HMAC-SHA-256. `webhook-id` is the envelope

@@ -531,6 +531,10 @@ pub const EVIDENCE_BUNDLE_REMOVED_KEYS: &[registry_platform_yaml::RemovedKey<'st
         replacement: "Declare the one accepted audience as authentication.oidc.issuers.ISSUER_ID.audience.",
     },
     registry_platform_yaml::RemovedKey {
+        pointer: "/authentication/oidc/issuers/*/audiences",
+        replacement: "Declare the one accepted audience as authentication.oidc.issuers.ISSUER_ID.audience.",
+    },
+    registry_platform_yaml::RemovedKey {
         pointer: "/authentication/oidc/jwksUri",
         replacement: "Declare authentication.oidc.issuers.ISSUER_ID.jwksSource with type: uri and uri: <JWKS URL>.",
     },
@@ -1318,13 +1322,37 @@ impl EvidenceConfig {
             .map_err(|report| ConfigError::Refused(Box::new(name_the_assertion_type(report))))?;
         observe_assurance(decoded.value.assurance_profile);
         let mut diagnostics = bundle_integrity_diagnostics(&decoded);
+        let issuers = &decoded.value.authentication.oidc.issuers;
+        if !issuers.check(CALLER_ISSUERS_PATH).is_empty() {
+            // The bundle reader has already refused substitutions and decoded the
+            // grammar. Use the captured bytes only to position issuer diagnostics.
+            let layout = RuntimeConfigLoader::new(
+                RuntimeEnvelope {
+                    api_version: EVIDENCE_BUNDLE_API_VERSION,
+                    kind: EVIDENCE_BUNDLE_KIND,
+                },
+                DeclaredPosture {
+                    posture: Posture::Production,
+                    source: PostureSource::Default,
+                },
+            )
+            .check_offline_bytes::<serde_json::Value>(
+                std::path::Path::new(BUNDLE_DOCUMENT_NAME),
+                bytes,
+                false,
+                |_| registry_platform_config::DEFAULT_STAND_IN,
+            );
+            diagnostics.extend(issuers.check_file(
+                CALLER_ISSUERS_PATH,
+                &layout,
+                EVIDENCE_BUNDLE_KIND,
+            ));
+        }
         diagnostics.extend(
             decoded
                 .value
-                .authentication
-                .oidc
-                .issuers
-                .check(CALLER_ISSUERS_PATH),
+                .issuer_violations()
+                .map(|violation| violation.diagnostic(&decoded.document)),
         );
         if let Err(violation) = decoded.value.check_rules_after_integrity() {
             diagnostics.push(violation.diagnostic(&decoded.document));
@@ -1392,9 +1420,23 @@ impl EvidenceConfig {
         self.check_rules().map_err(|violation| violation.error)
     }
 
+    fn issuer_violations(&self) -> impl Iterator<Item = Violation> + '_ {
+        self.authentication
+            .oidc
+            .issuers
+            .iter()
+            .filter_map(|(id, entry)| {
+                let pointer = named(CALLER_ISSUERS_PATH, id.as_str());
+                entry.validate(self.assurance_profile, &pointer).err()
+            })
+    }
+
     /// The first rule this decoded bundle breaks, with the member it
     /// concerns, in the order startup checks them.
     pub(crate) fn check_rules(&self) -> Result<(), Violation> {
+        if let Some(violation) = self.issuer_violations().next() {
+            return Err(violation);
+        }
         self.check_rules_with_named_map_collisions(true)
     }
 
@@ -1418,9 +1460,7 @@ impl EvidenceConfig {
                 .validate(self.assurance_profile)
                 .at("/publication")?;
         }
-        self.authentication
-            .validate(self.assurance_profile)
-            .at("/authentication/oidc")?;
+        self.authentication.validate().at("/authentication/oidc")?;
         if self.audit.key.hash_key_ref == self.subject_binding.secret_ref {
             return invalid("audit and subject-binding secret references must be distinct")
                 .at("/subjectBinding/secretRef");
@@ -3398,8 +3438,8 @@ pub struct AuthenticationConfig {
 }
 
 impl AuthenticationConfig {
-    fn validate(&self, assurance_profile: AssuranceProfile) -> Result<(), ConfigError> {
-        self.oidc.validate(assurance_profile)
+    fn validate(&self) -> Result<(), ConfigError> {
+        self.oidc.validate()
     }
 }
 
@@ -3502,8 +3542,11 @@ pub struct OidcAuthenticationConfig {
     pub principal_claim: String,
     pub requester_tags_claim: String,
     pub evidence_audience_claim: String,
+    /// Direct contextual authorization claim names shared by all issuer entries.
     #[serde(default)]
     pub claims: registry_platform_oidc::ClaimNames,
+    /// The scope gate checked after signature verification and before reading
+    /// authority claims. Listed values are RFC 6749 scope tokens.
     pub required_scopes: AdmissionGate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor_claim: Option<String>,
@@ -3540,6 +3583,7 @@ fn serialize_caller_issuers<S: Serializer>(
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(remote = "Self", rename_all = "camelCase", deny_unknown_fields)]
 pub struct EvidenceCallerIssuer {
+    /// The exact issuer, audience, and explicit URI key source.
     #[serde(
         rename(deserialize = "registry-platform-yaml/shared-block/oidc-issuer-core"),
         serialize_with = "serialize_caller_issuer_core"
@@ -3547,14 +3591,20 @@ pub struct EvidenceCallerIssuer {
     pub core: CallerIssuerCore<AllowedClients>,
     #[serde(deserialize_with = "admitted_algorithms")]
     pub algorithms: Vec<AccessTokenAlgorithm>,
+    /// Maximum inbound token lifetime in seconds. The verifier requires
+    /// `iat` and an `exp` later than `iat`.
     pub maximum_token_lifetime_seconds: BoundedU64<1, 86_400>,
+    /// Emergency denylist applied before JWKS cache selection.
     pub revoked_key_ids: UniqueList<String>,
+    /// Assertion authorities allowed per client for tokens carrying
+    /// `registry_assertion_issuer`. A missing map applies no assertion gate.
     #[serde(
         default,
         deserialize_with = "registry_platform_config::non_empty_assertion_issuers",
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub assertion_issuers: BTreeMap<String, Vec<String>>,
+    /// The runtime's additional certificate authority for the JWKS connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_trust_profile: Option<String>,
 }
@@ -3589,92 +3639,125 @@ fn serialize_caller_issuer_core<S: Serializer>(
     core: &CallerIssuerCore<AllowedClients>,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    let mut value = serde_json::to_value(&core.provider).map_err(serde::ser::Error::custom)?;
-    value["accessTokenType"] = serde_json::json!(core.access_token_type);
-    value["scopeClaim"] = serde_json::json!(core.scope_claim);
-    value["allowedClients"] = serde_json::json!(core.allowed_clients);
+    use serde::ser::Error as _;
+
+    let serde_json::Value::Object(mut members) =
+        serde_json::to_value(&core.provider).map_err(S::Error::custom)?
+    else {
+        return Err(S::Error::custom(
+            "the issuer provider must serialize as an object",
+        ));
+    };
+    members.insert(
+        "accessTokenType".to_owned(),
+        serde_json::to_value(&core.access_token_type).map_err(S::Error::custom)?,
+    );
+    members.insert(
+        "scopeClaim".to_owned(),
+        serde_json::to_value(&core.scope_claim).map_err(S::Error::custom)?,
+    );
+    members.insert(
+        "allowedClients".to_owned(),
+        serde_json::to_value(&core.allowed_clients).map_err(S::Error::custom)?,
+    );
     if let Some(kind) = &core.actor_kind {
-        value["actorKind"] = serde_json::json!(kind);
+        members.insert(
+            "actorKind".to_owned(),
+            serde_json::to_value(kind).map_err(S::Error::custom)?,
+        );
     }
     if let Some(kinds) = &core.client_actor_kinds {
-        value["clientActorKinds"] = serde_json::json!(kinds);
+        members.insert(
+            "clientActorKinds".to_owned(),
+            serde_json::to_value(kinds).map_err(S::Error::custom)?,
+        );
     }
-    value.serialize(serializer)
+    members.serialize(serializer)
 }
 
 impl EvidenceCallerIssuer {
+    /// The exact issuer accepted in `iss`.
     pub fn issuer(&self) -> &str {
         self.core.provider.issuer.as_str()
     }
 
+    /// The audience accepted in `aud`.
     pub fn audience(&self) -> &str {
         &self.core.provider.audience
     }
 
+    /// The fixed JWKS URI required by a validated entry.
     pub fn jwks_uri(&self) -> &str {
         self.core.provider.jwks_source.uri().unwrap_or("")
     }
 
-    fn validate(&self, assurance_profile: AssuranceProfile) -> Result<(), ConfigError> {
+    fn validate(
+        &self,
+        assurance_profile: AssuranceProfile,
+        pointer: &str,
+    ) -> Result<(), Violation> {
+        let member = |name| format!("{pointer}/{name}");
         let JwksSource::Uri { .. } = &self.core.provider.jwks_source else {
-            return Err(ConfigError::InvalidField(
-                "Evidence reads access-token keys only from jwksSource type uri",
-                "authentication.oidc.issuers.ISSUER_ID.jwksSource",
-            ));
+            return invalid("Evidence reads access-token keys only from jwksSource type uri")
+                .at(member("jwksSource"));
         };
-        let issuer = Url::parse(self.issuer())
-            .map_err(|_| ConfigError::Invalid("authentication issuer is invalid"))?;
+        let issuer = self.core.provider.issuer.to_url();
         let jwks_uri = Url::parse(self.jwks_uri())
-            .map_err(|_| ConfigError::Invalid("authentication JWKS URI is invalid"))?;
+            .map_err(|_| ConfigError::Invalid("authentication JWKS URI is invalid"))
+            .at(member("jwksSource/uri"))?;
         let plain_http = issuer.scheme() == "http" || jwks_uri.scheme() == "http";
         if assurance_profile != AssuranceProfile::Local && self.core.provider.allow_insecure_http {
-            return Err(ConfigError::InvalidField(
-                "production and evidence-grade authentication permits HTTP only on loopback; remove allowInsecureHttp, which only the local assurance profile accepts",
-                "authentication.oidc.issuers.ISSUER_ID.allowInsecureHttp",
-            ));
+            return invalid("production and evidence-grade authentication permits HTTP only on loopback; remove allowInsecureHttp, which only the local assurance profile accepts")
+                .at(member("allowInsecureHttp"));
         }
         if issuer.scheme() == "https" {
-            validate_https_issuer(self.issuer())?;
+            validate_https_issuer(self.issuer()).at(member("issuer"))?;
         }
         if jwks_uri.scheme() == "https" {
-            validate_https_url(self.jwks_uri(), false)?;
+            validate_https_url(self.jwks_uri(), false).at(member("jwksSource/uri"))?;
         } else if jwks_uri.scheme() == "http" {
             if jwks_uri.fragment().is_some() {
-                return invalid("authentication JWKS URI cannot carry a fragment");
+                return invalid("authentication JWKS URI cannot carry a fragment")
+                    .at(member("jwksSource/uri"));
             }
             if self.tls_trust_profile.is_some() {
                 return invalid(
                     "a plain HTTP authentication JWKS URI cannot use a TLS trust profile",
-                );
+                )
+                .at(member("tlsTrustProfile"));
             }
         }
-        self.core.provider.check("authentication.oidc").map_err(|error| {
-            if plain_http && !self.core.provider.allow_insecure_http
+        if let Err(error) = self.core.provider.check(pointer) {
+            let location = match error.field().rsplit('.').next() {
+                Some("audience") => member("audience"),
+                Some("issuer") => member("issuer"),
+                Some("uri") => member("jwksSource/uri"),
+                _ => member("jwksSource"),
+            };
+            let message = if plain_http
+                && !self.core.provider.allow_insecure_http
                 && error.kind() == registry_platform_config::ConfigBlockErrorKind::InvalidUri
             {
-                ConfigError::InvalidField(
-                    if assurance_profile == AssuranceProfile::Local {
-                        "plain HTTP authentication requires loopback wherever HTTP is used; local development can opt in with authentication.oidc.issuers.ISSUER_ID.allowInsecureHttp: true"
-                    } else {
-                        "plain HTTP authentication requires a loopback issuer and JWKS URI wherever HTTP is used"
-                    },
-                    "authentication.oidc",
-                )
+                if assurance_profile == AssuranceProfile::Local {
+                    "plain HTTP authentication requires loopback wherever HTTP is used; local development can opt in with allowInsecureHttp: true"
+                } else {
+                    "plain HTTP authentication requires a loopback issuer and JWKS URI wherever HTTP is used"
+                }
             } else {
-                ConfigError::InvalidField(
-                    "the OIDC issuer, audience, or JWKS source is invalid",
-                    "authentication.oidc",
-                )
-            }
-        })?;
+                "the OIDC issuer, audience, or JWKS source is invalid"
+            };
+            return invalid(message).at(location);
+        }
         if self
             .tls_trust_profile
             .as_deref()
             .is_some_and(|profile| !valid_local_id(profile))
         {
-            return invalid("authentication TLS trust profile identifier is invalid");
+            return invalid("authentication TLS trust profile identifier is invalid")
+                .at(member("tlsTrustProfile"));
         }
-        validate_unique(&self.algorithms, 1, 3, "authentication algorithms")?;
+        validate_unique(&self.algorithms, 1, 3, "authentication algorithms")
+            .at(member("algorithms"))?;
         validate_strings(
             &self.revoked_key_ids,
             0,
@@ -3682,21 +3765,26 @@ impl EvidenceCallerIssuer {
             1,
             256,
             "authentication revokedKeyIds",
-        )?;
+        )
+        .at(member("revokedKeyIds"))?;
         if let Admitted::Listed(clients) = self.core.allowed_clients.admitted() {
-            validate_strings(clients, 1, 32, 1, 128, "authentication allowedClients")?;
+            validate_strings(clients, 1, 32, 1, 128, "authentication allowedClients")
+                .at(member("allowedClients"))?;
         }
         if !self.assertion_issuers.is_empty() {
             let clients: Vec<String> = self.assertion_issuers.keys().cloned().collect();
-            validate_strings(&clients, 1, 32, 1, 128, "authentication assertionIssuers")?;
+            validate_strings(&clients, 1, 32, 1, 128, "authentication assertionIssuers")
+                .at(member("assertionIssuers"))?;
             if clients
                 .iter()
                 .any(|client| ExternalId::new(client.as_str()).is_err())
             {
-                return invalid("authentication assertionIssuers client identifier is invalid");
+                return invalid("authentication assertionIssuers client identifier is invalid")
+                    .at(member("assertionIssuers"));
             }
             for issuers in self.assertion_issuers.values() {
-                validate_strings(issuers, 1, 8, 1, 512, "authentication assertionIssuers")?;
+                validate_strings(issuers, 1, 8, 1, 512, "authentication assertionIssuers")
+                    .at(member("assertionIssuers"))?;
             }
         }
         if self
@@ -3704,17 +3792,15 @@ impl EvidenceCallerIssuer {
             .iter()
             .any(|kid| kid.chars().any(char::is_control))
         {
-            return invalid("authentication revokedKeyIds contain a control character");
+            return invalid("authentication revokedKeyIds contain a control character")
+                .at(member("revokedKeyIds"));
         }
         Ok(())
     }
 }
 
 impl OidcAuthenticationConfig {
-    fn validate(&self, assurance_profile: AssuranceProfile) -> Result<(), ConfigError> {
-        for (_, entry) in self.issuers.iter() {
-            entry.validate(assurance_profile)?;
-        }
+    fn validate(&self) -> Result<(), ConfigError> {
         if let Some(scopes) = self.required_scopes.listed_values() {
             validate_strings(scopes, 1, 32, 1, 256, "authentication requiredScopes")?;
             if scopes
@@ -7425,15 +7511,16 @@ mod tests {
             .unwrap()
             .1
             .clone();
-        auth.validate(AssuranceProfile::Production)
+        auth.validate(AssuranceProfile::Production, CALLER_ISSUERS_PATH)
             .expect("production permits loopback HTTP");
 
         auth.core.provider.jwks_source = JwksSource::Uri {
             uri: registry_platform_yaml::Url::new("http://identity.internal:8080/jwks").unwrap(),
         };
         let error = auth
-            .validate(AssuranceProfile::Production)
+            .validate(AssuranceProfile::Production, CALLER_ISSUERS_PATH)
             .unwrap_err()
+            .error
             .to_string();
         assert!(error.contains("loopback"), "{error}");
         assert!(!error.contains("identity.internal"), "{error}");
@@ -7473,13 +7560,21 @@ mod tests {
                 auth.core.provider.jwks_source = JwksSource::Uri {
                     uri: registry_platform_yaml::Url::new("https://identity.invalid/jwks").unwrap(),
                 };
-                assert_eq!(auth.validate(profile).is_ok(), accepted, "issuer {origin}");
+                assert_eq!(
+                    auth.validate(profile, CALLER_ISSUERS_PATH).is_ok(),
+                    accepted,
+                    "issuer {origin}"
+                );
                 auth.core.provider.issuer =
                     registry_platform_yaml::Url::new("https://identity.invalid").unwrap();
                 auth.core.provider.jwks_source = JwksSource::Uri {
                     uri: registry_platform_yaml::Url::new(format!("{origin}/jwks")).unwrap(),
                 };
-                assert_eq!(auth.validate(profile).is_ok(), accepted, "JWKS {origin}");
+                assert_eq!(
+                    auth.validate(profile, CALLER_ISSUERS_PATH).is_ok(),
+                    accepted,
+                    "JWKS {origin}"
+                );
             }
         }
     }
@@ -7624,10 +7719,7 @@ mod tests {
         let error = EvidenceConfig::parse_projection(&plain_http_issuer_candidate("local", false))
             .expect_err("a non-loopback HTTP issuer needs the opt-in")
             .to_string();
-        assert!(
-            error.contains("authentication.oidc.issuers.ISSUER_ID.allowInsecureHttp: true"),
-            "{error}"
-        );
+        assert!(error.contains("allowInsecureHttp: true"), "{error}");
         assert!(!error.contains("identity.internal"), "{error}");
     }
 
@@ -7667,7 +7759,7 @@ mod tests {
                 "{profile}: {error}"
             );
             assert!(
-                error.contains("authentication.oidc.issuers.ISSUER_ID.allowInsecureHttp"),
+                error.contains("/authentication/oidc/issuers/primary/allowInsecureHttp"),
                 "{profile}: {error}"
             );
         }
@@ -12927,12 +13019,16 @@ outboundTls:
         ] {
             let mut candidate = config.clone();
             candidate.edit_primary_issuer(|issuer| issuer.core.provider.jwks_source = refused);
+            let violation = candidate.check_rules().unwrap_err();
             assert_eq!(
-                candidate.validate(),
-                Err(ConfigError::InvalidField(
-                    "Evidence reads access-token keys only from jwksSource type uri",
-                    "authentication.oidc.issuers.ISSUER_ID.jwksSource",
-                ))
+                violation.pointer,
+                "/authentication/oidc/issuers/primary/jwksSource"
+            );
+            assert_eq!(
+                violation.error,
+                ConfigError::Invalid(
+                    "Evidence reads access-token keys only from jwksSource type uri"
+                ),
             );
         }
         let omitted = valid.replace(

@@ -464,37 +464,55 @@ async fn a_delivered_read_is_journalled_as_consumed() {
 
 #[tokio::test]
 async fn a_foreign_principal_and_an_unknown_reference_read_identically() {
-    let harness = Harness::new(&Options::default()).await;
-    let (server, service) = harness.server().await;
-    let exchange = start(&harness, &server, &service, "national-id", "user-1").await;
-    post_response(
-        &server,
-        &exchange.request_id,
-        &seal_to_session(&exchange, &national_id_payload(&exchange)),
-    )
-    .await
-    .assert_status_ok();
-    let issuer = harness.idp.issuer();
-    let token = harness.evidence_token();
+    for posture in [
+        registry_platform_config::Posture::Production,
+        registry_platform_config::Posture::Development,
+    ] {
+        let harness = Harness::new(&Options::default()).await;
+        let (server, service) = harness.server_with_posture(posture).await;
+        let exchange = start(&harness, &server, &service, "national-id", "user-1").await;
+        post_response(
+            &server,
+            &exchange.request_id,
+            &seal_to_session(&exchange, &national_id_payload(&exchange)),
+        )
+        .await
+        .assert_status_ok();
+        let issuer = harness.idp.issuer();
+        let token = harness.evidence_token();
 
-    let unknown = read(&server, &token, &"A".repeat(43), &issuer, "user-1").await;
-    unknown.assert_status_not_found();
-    let other_subject = read(&server, &token, &exchange.reference, &issuer, "user-2").await;
-    let other_issuer = read(
-        &server,
-        &token,
-        &exchange.reference,
-        "https://other.example",
-        "user-1",
-    )
-    .await;
-    for refused in [&other_subject, &other_issuer] {
-        refused.assert_status_not_found();
-        assert_eq!(refused.text(), unknown.text());
-        assert_eq!(
-            refused.header("content-type"),
-            unknown.header("content-type")
-        );
+        let unknown = read(&server, &token, &"A".repeat(43), &issuer, "user-1").await;
+        unknown.assert_status_not_found();
+        let other_subject = read(&server, &token, &exchange.reference, &issuer, "user-2").await;
+        let other_issuer = read(
+            &server,
+            &token,
+            &exchange.reference,
+            "https://other.example",
+            "user-1",
+        )
+        .await;
+        for refused in [&other_subject, &other_issuer] {
+            refused.assert_status_not_found();
+            assert_eq!(refused.text(), unknown.text(), "posture={posture:?}");
+            assert_eq!(
+                refused.header("content-type"),
+                unknown.header("content-type"),
+                "posture={posture:?}"
+            );
+        }
+        let unknown_body: Value = unknown.json();
+        if posture == registry_platform_config::Posture::Production {
+            assert!(
+                unknown_body.get("failedCheck").is_none(),
+                "production must omit failedCheck: {unknown_body}"
+            );
+        } else {
+            assert_eq!(
+                unknown_body["failedCheck"], "visibility",
+                "development must name visibility identically: {unknown_body}"
+            );
+        }
     }
 }
 

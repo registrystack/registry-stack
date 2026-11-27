@@ -51,6 +51,7 @@ registry-discovery-profile.workspace = true
 p256.workspace = true
 registry-platform-audit.workspace = true
 registry-platform-authcommon = { workspace = true, features = ["refusal-recorder"] }
+registry-cli-report.workspace = true
 registry-platform-buildinfo.workspace = true
 registry-platform-crypto = { workspace = true, features = ["transit"] }
 registry-platform-config.workspace = true

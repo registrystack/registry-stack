@@ -869,6 +869,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/TargetCallerIssuer"
           },
+          "minProperties": 1,
           "propertyNames": {
             "$ref": "#/$defs/LocalId"
           },

@@ -273,6 +273,12 @@ fn deployed(project: &Path, target_path: &Path, issuer_id: Option<&str>) -> Resu
     .value;
 
     let oidc = &target.authentication.oidc;
+    if oidc.issuers.is_empty() {
+        return Err(refuse(
+            "identity.facts.no-issuer",
+            "List at least one entry in authentication.oidc.issuers.".to_owned(),
+        ));
+    }
     let issuer = match issuer_id {
         Some(id) => oidc.issuers.iter()
             .find(|(candidate, _)| candidate.as_str() == id)

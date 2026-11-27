@@ -2,11 +2,10 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(test)]
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use registry_platform_authcommon::{validate_compact_access_token, DeclaredScope, FailedCheck};
 use registry_platform_config::{Admitted, ClientRule};
@@ -14,10 +13,11 @@ use registry_platform_httputil::{FetchUrlPolicy, PeerPolicy};
 use registry_platform_oidc::{
     actor_kind, grant_claims, refuses_development_assertion, ActorKind, Audience, ClaimError,
     ClaimNames, DeclaredKinds, GrantClaims, GrantContextError, IssuerEntry, IssuerNetworkPolicy,
-    IssuerSet, JwksFetcher,
-    JwksFetcherConfig, OidcError, TokenVerifier, TokenVerifierConfig, VerifiedToken,
+    IssuerSet, JwksFetcher, JwksFetcherConfig, OidcError, TokenVerifier, TokenVerifierConfig,
+    VerifiedToken,
 };
 use serde_json::{Map, Value};
+use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 use crate::config::{AuthenticationConfig, EvidenceCallerIssuer};
@@ -82,7 +82,7 @@ pub struct Authenticator {
     resources: Vec<String>,
     /// The claim the verifier reads scopes from, as the configuration names it.
     scope_claim: String,
-    key_source: Arc<Mutex<KeySourceState>>,
+    key_source: Arc<Mutex<BTreeMap<String, KeySourceState>>>,
 }
 
 #[derive(Clone)]
@@ -131,7 +131,10 @@ impl std::fmt::Debug for Authenticator {
 
 #[derive(Clone)]
 pub struct AuthenticatedContext {
+    issuer_namespace: Option<String>,
     principal: String,
+    source_attribution_permitted: bool,
+    grant_principal: Option<String>,
     actor: Option<String>,
     actor_kind: Option<ActorKind>,
     client: Option<String>,
@@ -168,6 +171,18 @@ impl AuthenticatedContext {
         &self.principal
     }
 
+    pub(crate) fn source_requester(&self) -> &str {
+        if self.source_attribution_permitted {
+            self.principal()
+        } else {
+            ""
+        }
+    }
+
+    pub(crate) fn matches_grant_principal(&self) -> bool {
+        self.grant_principal.as_deref() == Some(self.principal())
+    }
+
     pub fn actor(&self) -> Option<&str> {
         self.actor.as_deref()
     }
@@ -192,6 +207,23 @@ impl AuthenticatedContext {
         self.audit_grant_id
             .as_deref()
             .or_else(|| self.grant().ok().flatten().map(GrantClaims::id))
+    }
+
+    pub(crate) fn audit_actor(&self) -> Option<String> {
+        self.actor
+            .as_deref()
+            .map(|actor| caller_key(self.issuer_namespace.as_deref(), actor))
+    }
+
+    pub(crate) fn audit_client(&self) -> Option<String> {
+        self.client
+            .as_deref()
+            .map(|client| caller_key(self.issuer_namespace.as_deref(), client))
+    }
+
+    pub(crate) fn audit_grant_id(&self) -> Option<String> {
+        self.grant_id()
+            .map(|grant| caller_key(self.issuer_namespace.as_deref(), grant))
     }
 
     pub fn grant(&self) -> Result<Option<&GrantClaims>, TaskGrantError> {
@@ -219,7 +251,14 @@ impl AuthenticatedContext {
         verified_claims: Value,
     ) -> Self {
         Self {
+            issuer_namespace: None,
             principal: "offline-fixture-principal".to_owned(),
+            source_attribution_permitted: true,
+            grant_principal: task_grant
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .map(|grant| grant.principal().to_owned()),
             actor: None,
             actor_kind: Some(actor_kind),
             client: client.map(ToOwned::to_owned),
@@ -248,6 +287,7 @@ impl AuthenticatedContext {
             verified_claims,
         );
         context.principal = principal.to_owned();
+        context.source_attribution_permitted = source_principal_is_text(principal);
         context
     }
 }
@@ -342,10 +382,18 @@ impl Authenticator {
         for (id, issuer) in config.issuers.iter() {
             let id = id.as_str();
             let core = &issuer.core;
-            let mut declared = DeclaredKinds::from_core(core)
+            let declared = DeclaredKinds::from_core(core)
                 .map_err(|error| AuthenticationConfigurationError(error.to_string()))?;
-            if let DeclaredKinds::Clients(kinds) = &mut declared {
-                kinds.retain(|client, _| client_owners.get(client).is_none_or(|owner| owner == id));
+            if let DeclaredKinds::Clients(kinds) = &declared {
+                if let Some(client) = kinds
+                    .keys()
+                    .find(|client| client_owners.get(*client).is_some_and(|owner| owner != id))
+                {
+                    let client = registry_platform_yaml::escape_pointer_segment(client);
+                    return Err(AuthenticationConfigurationError(format!(
+                        "platform.oidc.actor-kind-for-unadmitted-client at /authentication/oidc/issuers/{id}/clientActorKinds/{client}"
+                    )));
+                }
             }
             let algorithms = issuer
                 .algorithms
@@ -416,7 +464,7 @@ impl Authenticator {
             required_scopes: Vec::new(),
             resources: Vec::new(),
             scope_claim: "scope".to_owned(),
-            key_source: Arc::new(Mutex::new(KeySourceState::default())),
+            key_source: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -479,6 +527,25 @@ impl Authenticator {
                     .verify(access_token)
                     .await
                     .map_err(|refusal| {
+                        if is_key_source_failure(&refusal.error) {
+                            let issuer = access_token
+                                .split('.')
+                                .nth(1)
+                                .and_then(|payload| URL_SAFE_NO_PAD.decode(payload).ok())
+                                .and_then(|payload| serde_json::from_slice::<Value>(&payload).ok())
+                                .and_then(|claims| {
+                                    claims.get("iss").and_then(Value::as_str).map(str::to_owned)
+                                });
+                            if let Some(verifier) = issuer.as_deref().and_then(|issuer| {
+                                config
+                                    .issuers
+                                    .entries()
+                                    .map(IssuerEntry::verifier)
+                                    .find(|verifier| verifier.issuer() == issuer)
+                            }) {
+                                self.report_key_source_failure(verifier, &refusal.error);
+                            }
+                        }
                         let mut note =
                             registry_platform_authcommon::RefusalNote::new(refusal.failed_check());
                         if let Some(remedy) = refusal.remedy {
@@ -540,8 +607,15 @@ impl Authenticator {
             verified
                 .claims
                 .azp
-                .as_ref()
-                .or(verified.claims.client_id.as_ref())
+                .as_deref()
+                .filter(|client| !client.is_empty())
+                .or_else(|| {
+                    verified
+                        .claims
+                        .client_id
+                        .as_deref()
+                        .filter(|client| !client.is_empty())
+                })
                 .and_then(|client| config.client_owners.get(client))
                 .is_some_and(|owner| owner != id.as_ref())
         });
@@ -558,8 +632,13 @@ impl Authenticator {
                 FailedCheck::TokenAssertionIssuer,
             ));
         }
+        let issuer_namespace = issuer
+            .as_ref()
+            .filter(|(config, _, _)| config.settings.len() > 1)
+            .and(verified.claims.iss.clone());
         let mut context = self.extract_context_for_resource(
             verified,
+            issuer_namespace,
             issuer
                 .as_ref()
                 .map(|(_, _, settings)| settings.audience.as_str()),
@@ -592,17 +671,20 @@ impl Authenticator {
     /// polling schedule cannot become this deployment's retry schedule against
     /// an issuer that is down.
     pub async fn probe_key_source(&self) {
-        if self.probe_is_suppressed(Instant::now()) {
-            return;
-        }
         for verifier in self.verifiers() {
+            let issuer = verifier.issuer();
+            if self.probe_is_suppressed(issuer, Instant::now()) {
+                continue;
+            }
             match verifier.key_source().ensure_key_set().await {
                 Ok(()) => {
-                    self.lock_key_source().last_failed_probe = None;
+                    self.with_key_source_state(issuer, |state| state.last_failed_probe = None);
                     self.report_key_source_outage(verifier).await;
                 }
                 Err(error) => {
-                    self.lock_key_source().last_failed_probe = Some(Instant::now());
+                    self.with_key_source_state(issuer, |state| {
+                        state.last_failed_probe = Some(Instant::now())
+                    });
                     self.report_key_source_failure(verifier, &error);
                 }
             }
@@ -640,10 +722,12 @@ impl Authenticator {
     }
 
     /// Whether the last probe failed recently enough to stand for this one.
-    fn probe_is_suppressed(&self, now: Instant) -> bool {
-        self.lock_key_source()
-            .last_failed_probe
-            .is_some_and(|failed| now.duration_since(failed) < KEY_SOURCE_PROBE_INTERVAL)
+    fn probe_is_suppressed(&self, issuer: &str, now: Instant) -> bool {
+        self.with_key_source_state(issuer, |state| {
+            state.last_failed_probe.is_some_and(|failed| {
+                now.saturating_duration_since(failed) < KEY_SOURCE_PROBE_INTERVAL
+            })
+        })
     }
 
     /// Name an unreachable issuer key set, at most once per interval.
@@ -653,7 +737,7 @@ impl Authenticator {
     /// which is the right answer to give a caller and the reason the operator
     /// has nothing else to go on. The distinction exists only here.
     fn report_key_source_failure(&self, verifier: &TokenVerifier, error: &OidcError) {
-        if !self.claim_report_interval(Instant::now()) {
+        if !self.claim_report_interval(verifier.issuer(), Instant::now()) {
             return;
         }
         tracing::warn!(
@@ -679,7 +763,7 @@ impl Authenticator {
         let Some(outage) = verifier.key_source().outage_duration().await else {
             return;
         };
-        if !self.claim_report_interval(Instant::now()) {
+        if !self.claim_report_interval(verifier.issuer(), Instant::now()) {
             return;
         }
         tracing::warn!(
@@ -694,25 +778,28 @@ impl Authenticator {
     }
 
     /// Take the reporting interval if it is free, so exactly one caller logs.
-    fn claim_report_interval(&self, now: Instant) -> bool {
-        let mut state = self.lock_key_source();
-        if state
-            .last_reported
-            .is_some_and(|reported| now.duration_since(reported) < KEY_SOURCE_REPORT_INTERVAL)
-        {
-            return false;
-        }
-        state.last_reported = Some(now);
-        true
+    fn claim_report_interval(&self, issuer: &str, now: Instant) -> bool {
+        self.with_key_source_state(issuer, |state| {
+            if state.last_reported.is_some_and(|reported| {
+                now.saturating_duration_since(reported) < KEY_SOURCE_REPORT_INTERVAL
+            }) {
+                return false;
+            }
+            state.last_reported = Some(now);
+            true
+        })
     }
 
-    /// Recover the guard even from a poisoned lock: the state behind it is two
-    /// timestamps, which a panicking holder cannot leave inconsistent, and
-    /// readiness must not panic because a report once did.
-    fn lock_key_source(&self) -> MutexGuard<'_, KeySourceState> {
-        self.key_source
+    fn with_key_source_state<T>(
+        &self,
+        issuer: &str,
+        apply: impl FnOnce(&mut KeySourceState) -> T,
+    ) -> T {
+        let mut sources = self
+            .key_source
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner);
+        apply(sources.entry(issuer.to_owned()).or_default())
     }
 
     #[cfg(test)]
@@ -721,12 +808,13 @@ impl Authenticator {
         verified: VerifiedToken,
     ) -> Result<AuthenticatedContext, AuthenticationError> {
         let kind = actor_kind(&verified.claims, &self.claims.contextual_claims).ok();
-        self.extract_context_for_resource(verified, None, kind, false)
+        self.extract_context_for_resource(verified, None, None, kind, false)
     }
 
     fn extract_context_for_resource(
         &self,
         verified: VerifiedToken,
+        issuer_namespace: Option<String>,
         issuer_resource: Option<&str>,
         actor_kind: Option<ActorKind>,
         listed_clients: bool,
@@ -771,6 +859,10 @@ impl Authenticator {
             &self.claims.principal_claim,
             MAX_PRINCIPAL_BYTES,
         )?;
+        // Preserve the source protocol's validation of the original principal
+        // even when its issuer-qualified key is encoded as ASCII.
+        let source_attribution_permitted = source_principal_is_text(&principal);
+        let principal = caller_key(issuer_namespace.as_deref(), &principal);
         let evidence_audience = required_direct_string(
             claims_object,
             &self.claims.evidence_audience_claim,
@@ -786,8 +878,13 @@ impl Authenticator {
             .map(|claim| optional_direct_string(claims_object, claim, MAX_PRINCIPAL_BYTES))
             .transpose()?
             .flatten();
+        let grant_principal = task_grant
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map(|grant| caller_key(issuer_namespace.as_deref(), grant.principal()));
         if let Ok(Some(grant)) = &task_grant {
-            if grant.principal() != principal {
+            if grant_principal.as_deref() != Some(principal.as_str()) {
                 task_grant = Err(TaskGrantError::PrincipalMismatch);
             } else {
                 match issuer_resource.or_else(|| {
@@ -810,18 +907,42 @@ impl Authenticator {
                 }
             }
         }
+        if verified.claims.azp.as_deref().is_some_and(str::is_empty)
+            || verified
+                .claims
+                .client_id
+                .as_deref()
+                .is_some_and(str::is_empty)
+        {
+            return Err(AuthenticationError::Verification(FailedCheck::TokenClient));
+        }
         let matched_client = verified.matched_client_id().ok().flatten();
         let client = if listed_clients {
             matched_client
         } else {
             matched_client
-                .or(verified.claims.azp.as_deref())
-                .or(verified.claims.client_id.as_deref())
+                .or_else(|| {
+                    verified
+                        .claims
+                        .azp
+                        .as_deref()
+                        .filter(|client| !client.is_empty())
+                })
+                .or_else(|| {
+                    verified
+                        .claims
+                        .client_id
+                        .as_deref()
+                        .filter(|client| !client.is_empty())
+                })
         }
         .map(ToOwned::to_owned);
 
         Ok(AuthenticatedContext {
+            issuer_namespace,
             principal,
+            source_attribution_permitted,
+            grant_principal,
             actor,
             actor_kind,
             client,
@@ -832,6 +953,22 @@ impl Authenticator {
             verified_claims: claims,
         })
     }
+}
+
+fn caller_key(issuer: Option<&str>, principal: &str) -> String {
+    issuer.map_or_else(
+        || principal.to_owned(),
+        // The issuer length frames the pair. The digest fits the source
+        // attribution limit even when the principal already fills it.
+        |issuer| {
+            let framed = format!("{}:{issuer}{principal}", issuer.len());
+            format!("sha256:{}", URL_SAFE_NO_PAD.encode(Sha256::digest(framed)))
+        },
+    )
+}
+
+fn source_principal_is_text(principal: &str) -> bool {
+    !principal.trim().is_empty() && !principal.chars().any(char::is_control)
 }
 
 fn exactly_matched_resource<'a>(
@@ -1000,6 +1137,89 @@ mod tests {
         config.core.provider.jwks_source = registry_platform_config::JwksSource::Uri {
             uri: registry_platform_yaml::Url::new(jwks_uri).expect("valid JWKS URL"),
         };
+    }
+
+    #[tokio::test]
+    async fn a_successful_issuer_probe_does_not_clear_another_issuers_failure() {
+        let server = wiremock::MockServer::start().await;
+        let key =
+            registry_platform_crypto::PrivateJwk::parse(ASSERTION_AUTHORITY_PRIVATE_JWK).unwrap();
+        wiremock::Mock::given(wiremock::matchers::path("/healthy"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"keys": [key.public()]})),
+            )
+            .mount(&server)
+            .await;
+        let mut failing = authentication_config();
+        let mut healthy = failing.clone();
+        healthy.core.allowed_clients =
+            registry_platform_config::AllowedClients::Listed(vec!["healthy-client".to_owned()]);
+        set_issuer(
+            &mut failing,
+            "https://failing.invalid",
+            &format!("{}/failing", server.uri()),
+        );
+        set_issuer(
+            &mut healthy,
+            "https://healthy.invalid",
+            &format!("{}/healthy", server.uri()),
+        );
+        let authenticator = configured_authenticator(serde_json::json!({
+            "failing": failing,
+            "healthy": healthy,
+        }));
+        authenticator.probe_key_source().await;
+        let now = Instant::now();
+        assert!(authenticator.probe_is_suppressed("https://failing.invalid", now));
+        assert!(!authenticator.probe_is_suppressed("https://healthy.invalid", now));
+        assert!(!authenticator.claim_report_interval("https://failing.invalid", now));
+        assert!(authenticator.claim_report_interval("https://healthy.invalid", now));
+    }
+
+    fn configured_authenticator(issuers: Value) -> Authenticator {
+        let config = crate::config::EvidenceConfig::parse_yaml(include_bytes!(
+            "../../../products/evidence/fixtures/acceptance/adult-status/evidence.yaml"
+        ))
+        .unwrap();
+        let mut projection = serde_json::to_value(config).unwrap();
+        projection["authentication"]["oidc"]["issuers"] = issuers;
+        let config = crate::config::EvidenceConfig::parse_projection(&projection).unwrap();
+        Authenticator::from_config(&config.authentication, Default::default()).unwrap()
+    }
+
+    #[test]
+    fn a_configured_issuer_key_source_failure_during_a_request_is_logged() {
+        let logs = crate::runtime_tests::capture_evidence_logs(|| async {
+            let server = wiremock::MockServer::start().await;
+            let mut failing = authentication_config();
+            let healthy = failing.clone();
+            failing.core.allowed_clients =
+                registry_platform_config::AllowedClients::Listed(
+                    vec!["portal-exchange".to_owned()],
+                );
+            set_issuer(
+                &mut failing,
+                "https://issuer.invalid",
+                &format!("{}/failing", server.uri()),
+            );
+            let authenticator = configured_authenticator(serde_json::json!({
+                "failing": failing, "other": healthy,
+            }));
+            let token = assertion_issuer_token("portal-exchange", None);
+            for _ in 0..2 {
+                let error = authenticator.authenticate(&token).await.unwrap_err();
+                assert_eq!(error.failed_check(), FailedCheck::KeySourceUnavailable);
+            }
+        });
+        let count = logs
+            .iter()
+            .filter(|event| {
+                event["fields"]["message"]
+                    == "the access-token issuer key set could not be retrieved or used"
+            })
+            .count();
+        assert_eq!(count, 1);
     }
 
     #[test]
@@ -1251,15 +1471,19 @@ mod tests {
 
         let now = Instant::now();
         assert!(
-            authenticator.claim_report_interval(now),
+            authenticator.claim_report_interval("https://issuer.invalid", now),
             "the first failure is always named"
         );
         assert!(
-            !authenticator.claim_report_interval(now + KEY_SOURCE_REPORT_INTERVAL / 2),
+            !authenticator.claim_report_interval(
+                "https://issuer.invalid",
+                now + KEY_SOURCE_REPORT_INTERVAL / 2
+            ),
             "a deployment rejecting every request must not log every request"
         );
         assert!(
-            authenticator.claim_report_interval(now + KEY_SOURCE_REPORT_INTERVAL),
+            authenticator
+                .claim_report_interval("https://issuer.invalid", now + KEY_SOURCE_REPORT_INTERVAL),
             "a fault that lasts keeps being named"
         );
     }
@@ -1290,16 +1514,22 @@ mod tests {
 
         let now = Instant::now();
         assert!(
-            !authenticator.probe_is_suppressed(now),
+            !authenticator.probe_is_suppressed("https://issuer.invalid", now),
             "nothing is known yet, so the first probe must run"
         );
-        authenticator.lock_key_source().last_failed_probe = Some(now);
+        authenticator.with_key_source_state("https://issuer.invalid", |state| {
+            state.last_failed_probe = Some(now)
+        });
         assert!(
-            authenticator.probe_is_suppressed(now + KEY_SOURCE_PROBE_INTERVAL / 2),
+            authenticator.probe_is_suppressed(
+                "https://issuer.invalid",
+                now + KEY_SOURCE_PROBE_INTERVAL / 2
+            ),
             "an orchestrator's polling rate must not become the retry rate"
         );
         assert!(
-            !authenticator.probe_is_suppressed(now + KEY_SOURCE_PROBE_INTERVAL),
+            !authenticator
+                .probe_is_suppressed("https://issuer.invalid", now + KEY_SOURCE_PROBE_INTERVAL),
             "an issuer that comes back must be found"
         );
     }
@@ -1381,6 +1611,53 @@ mod tests {
             })
             .expect("verified product context extracts");
         assert_eq!(context.grant(), Err(TaskGrantError::PrincipalMismatch));
+    }
+
+    #[test]
+    fn a_grant_bound_to_one_issuer_does_not_match_the_same_subject_at_another() {
+        let now = chrono::Utc::now().timestamp();
+        let claims = serde_json::json!({
+            "aud": "evidence-resource",
+            "sub": "requester",
+            "exp": now + 300,
+            "registry_actor_kind": "agent",
+            "registry_purpose": "eligibility-check",
+            "registry_grant_id": "grant-a",
+            "registry_grant_source_issuer": "https://review.invalid",
+            "registry_grant_client": "evidence-agent",
+            "registry_grant_resource": "evidence-resource",
+            "registry_grant_exp": now + 300,
+            "registry_grant_bounds": {"type":"evidence", "requirement":"urn:example:requirement"},
+            "registry_approver": "h:synthetic-approver",
+            "evidence_tags": ["caseworker"],
+            "evidence_audience": "https://relying-party.invalid"
+        });
+        let auth = context_extraction_authenticator("sub");
+        let context = |issuer: &str| {
+            let mut claims = claims.clone();
+            claims["iss"] = Value::String(issuer.to_owned());
+            auth.extract_context_for_resource(
+                VerifiedToken {
+                    claims: serde_json::from_value(claims).unwrap(),
+                    matched_client: Some("client_id:evidence-agent".to_owned()),
+                    scopes: Vec::new(),
+                },
+                Some(issuer.to_owned()),
+                Some("evidence-resource"),
+                Some(ActorKind::Agent),
+                true,
+            )
+            .unwrap()
+        };
+        let first = context("https://issuer-a.invalid");
+        let mut second = context("https://issuer-b.invalid");
+        assert!(first.grant().unwrap().is_some());
+        assert!(first.matches_grant_principal());
+        assert_ne!(first.principal(), second.principal());
+        assert_ne!(first.grant_principal, second.grant_principal);
+        second.task_grant = first.task_grant;
+        second.grant_principal = first.grant_principal;
+        assert!(!second.matches_grant_principal());
     }
 
     #[test]

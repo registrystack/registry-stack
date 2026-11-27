@@ -790,13 +790,15 @@ fn provision(project: &Path) {
         project.join("bundle/evidence.yaml"),
         r#"authentication:
   oidc:
-    issuer: https://identity.invalid
-    audience: evidence-scaffold
-    jwksSource:
-      type: uri
-      uri: https://identity.invalid/.well-known/jwks.json
-    tokenTypes: [at+jwt]
-    algorithms: [ES256]
+    issuers:
+      primary:
+        issuer: https://identity.invalid
+        audience: evidence-scaffold
+        jwksSource:
+          type: uri
+          uri: https://identity.invalid/.well-known/jwks.json
+        algorithms: [ES256]
+        allowedClients: [evidence-scaffold]
     principalClaim: sub
     requesterTagsClaim: evidence_tags
     evidenceAudienceClaim: evidence_audience

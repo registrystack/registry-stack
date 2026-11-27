@@ -122,8 +122,8 @@ capability, at once. Distribute its thumbprint through the emergency channel so 
 then deploy a checked successor or keep the service unavailable. Do not edit bundle bytes to add a
 denylist.
 
-For a compromised caller-token issuer key, add its `kid` to `authentication.oidc.revokedKeyIds` in
-`target.yaml`, package, and restart.
+For a compromised caller-token issuer key, add its `kid` to
+`authentication.oidc.issuers.<id>.revokedKeyIds` in `target.yaml`, package, and restart.
 
 ## Next
 

@@ -618,8 +618,15 @@ impl OfferIssuerSet {
 }
 
 fn authorizer_from_offers(offers: &Value) -> MintResourceServer {
+    authorizer_from_offers_under(offers, registry_platform_config::Posture::Production)
+}
+
+fn authorizer_from_offers_under(
+    offers: &Value,
+    posture: registry_platform_config::Posture,
+) -> MintResourceServer {
     use registry_evidence_oid4vci::config::DeliveryConfig;
-    use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+    use registry_platform_config::{DeclaredPosture, PostureSource};
     let base = include_str!("../../../products/evidence/examples/oid4vci-runtime/runtime.yaml");
     let start = base.find("offers:\n").expect("offer configuration");
     let end = base.find("store:\n").expect("store configuration");
@@ -633,12 +640,14 @@ fn authorizer_from_offers(offers: &Value) -> MintResourceServer {
     let config = DeliveryConfig::load(
         &path,
         DeclaredPosture {
-            posture: Posture::Production,
+            posture,
             source: PostureSource::Flag,
         },
     )
     .expect("issuer configuration loads");
-    MintResourceServer::from_config(&config.offers).expect("offer verifier initializes")
+    MintResourceServer::from_config(&config.offers)
+        .expect("offer verifier initializes")
+        .with_posture(posture)
 }
 
 fn caller_token(seed: u8, typ: &str, fields: Value) -> String {
@@ -674,24 +683,14 @@ async fn a_token_from_each_configured_issuer_is_verified_under_its_own_rules() {
             "client_id": "second-client", "permissions": "oid4vci:offer"
         }),
     );
-    assert_eq!(
-        authorizer
-            .authorize(&first)
-            .await
-            .unwrap()
-            .client
-            .as_deref(),
-        Some(CLIENT_ID)
-    );
-    assert_eq!(
-        authorizer
-            .authorize(&second)
-            .await
-            .unwrap()
-            .client
-            .as_deref(),
-        Some("second-client")
-    );
+    let first = authorizer.authorize(&first).await.unwrap();
+    let second = authorizer.authorize(&second).await.unwrap();
+    let first_client = format!("{}:{FIXTURE_ISSUER}{CLIENT_ID}", FIXTURE_ISSUER.len());
+    let second_issuer = "https://second.invalid";
+    let second_client = format!("{}:{second_issuer}second-client", second_issuer.len());
+    assert_eq!(first.client.as_deref(), Some(first_client.as_str()));
+    assert_eq!(second.client.as_deref(), Some(second_client.as_str()));
+    assert_ne!(first.subject, second.subject);
 }
 
 #[tokio::test]
@@ -817,4 +816,47 @@ async fn an_unlisted_client_is_refused() {
             .failed_check(),
         FailedCheck::TokenClient
     );
+}
+
+#[tokio::test]
+async fn an_unrestricted_offer_entry_drops_another_entrys_listed_client() {
+    let mut fixture = OfferIssuerSet::two().await;
+    fixture.offers["issuers"]["first"]["allowedClients"] = json!("unrestricted");
+    let authorizer = authorizer_from_offers_under(
+        &fixture.offers,
+        registry_platform_config::Posture::Development,
+    );
+    let token = caller_token(
+        7,
+        "at+jwt",
+        json!({"scope":"oid4vci:offer", "client_id":"second-client"}),
+    );
+    let offer = authorizer.authorize(&token).await.unwrap();
+    assert!(offer.client.is_none());
+    assert!(offer.subject.is_some());
+}
+
+#[tokio::test]
+async fn authorizer_from_offers_under_applies_the_declared_posture() {
+    let fixture = OfferIssuerSet::two().await;
+    let dev_token = caller_token(
+        7,
+        "at+jwt",
+        json!({"scope": "oid4vci:offer", "registry_posture": "development"}),
+    );
+    let prod = authorizer_from_offers_under(
+        &fixture.offers,
+        registry_platform_config::Posture::Production,
+    );
+    assert_eq!(
+        prod.authorize(&dev_token).await.unwrap_err().failed_check(),
+        FailedCheck::TaskGrantClaims
+    );
+    let dev = authorizer_from_offers_under(
+        &fixture.offers,
+        registry_platform_config::Posture::Development,
+    );
+    dev.authorize(&dev_token)
+        .await
+        .expect("development posture accepts development-marked offer token");
 }

@@ -2,10 +2,11 @@
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use registry_evidence::auth::{AuthenticationError, Authenticator};
-use registry_evidence::config::{ConfigError, EvidenceConfig};
+use registry_evidence::config::{ConfigError, EvidenceConfig, EVIDENCE_BUNDLE_FORMAT};
 use registry_platform_authcommon::FailedCheck;
 use registry_platform_config::collect_posture_settings;
 use registry_platform_crypto::{generate_private_jwk, sign, GeneratedKeyAlgorithm, PrivateJwk};
+use registry_platform_yaml::{Expect, Reader};
 use serde_json::{json, Value};
 use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
 
@@ -17,10 +18,15 @@ const CLIENT_A: &str = "caller-a";
 const CLIENT_B: &str = "caller-b";
 
 fn bundle(issuers: Value) -> Value {
-    let mut bundle: Value = serde_norway::from_str(include_str!(
-        "../../../products/evidence/fixtures/acceptance/adult-status/evidence.yaml"
-    ))
-    .expect("the acceptance bundle is YAML");
+    let mut bundle = Reader::new("evidence.yaml")
+        .read(
+            include_bytes!(
+                "../../../products/evidence/fixtures/acceptance/adult-status/evidence.yaml"
+            ),
+            &Expect::one(&EVIDENCE_BUNDLE_FORMAT),
+        )
+        .expect("the acceptance bundle is YAML")
+        .to_json_value();
     bundle["authentication"]["oidc"] = json!({
         "issuers": issuers,
         "principalClaim": "sub",
@@ -48,7 +54,7 @@ fn parse(bundle: &Value) -> Result<EvidenceConfig, ConfigError> {
 }
 
 fn refusal(bundle: &Value) -> registry_platform_yaml::Report {
-    let error = parse(bundle).err().expect("the bundle is refused");
+    let error = parse(bundle).expect_err("the bundle is refused");
     match error {
         ConfigError::Refused(report) => *report,
         other => panic!("expected positioned diagnostics, got {other}"),
@@ -195,6 +201,15 @@ fn two_issuers_with_the_same_iss_refuse_at_startup() {
     assert!(refusal(&bundle).diagnostics().iter().any(|diagnostic| {
         diagnostic.path == "/authentication/oidc/issuers/second/issuer"
             && diagnostic.code == "platform.oidc.duplicate-issuer"
+            && diagnostic
+                .source
+                .as_ref()
+                .is_some_and(|source| source.line.is_some() && source.column.is_some())
+            && diagnostic.related.iter().any(|related| {
+                related.path == "/authentication/oidc/issuers/first/issuer"
+                    && related.line.is_some()
+                    && related.column.is_some()
+            })
     }));
 }
 
@@ -342,7 +357,8 @@ async fn a_token_kind_that_contradicts_the_declared_kind_is_refused() {
 
 #[tokio::test]
 async fn an_identity_only_token_is_refused_without_a_declared_kind() {
-    let fixture = IssuerFixture::two_issuers().await;
+    let mut fixture = IssuerFixture::two_issuers().await;
+    fixture.bundle["authentication"]["oidc"]["requiredScopes"] = json!("unrestricted");
     let auth = fixture.authenticator();
     let mut claims = claims(ISSUER_A, AUDIENCE_A, CLIENT_A);
     claims["scope"] = json!("openid profile offline_access");
@@ -354,6 +370,17 @@ async fn an_identity_only_token_is_refused_without_a_declared_kind() {
     assert_eq!(
         failed_check(auth.authenticate(&token).await.err()),
         FailedCheck::ActorKind
+    );
+    fixture.bundle["authentication"]["oidc"]["issuers"]["first"]["clientActorKinds"] =
+        json!({(CLIENT_A): "service"});
+    let admitted = fixture
+        .authenticator()
+        .authenticate(&token)
+        .await
+        .expect("a declared client kind admits an identity-only token");
+    assert_eq!(
+        admitted.actor_kind().map(|kind| kind.as_str()),
+        Some("service")
     );
 }
 
@@ -444,5 +471,209 @@ async fn an_id_token_is_refused_whether_or_not_jwt_is_admitted() {
     assert_eq!(
         failed_check(fixture.authenticator().authenticate(&token).await.err()),
         FailedCheck::TokenType
+    );
+}
+
+#[tokio::test]
+async fn issuer_namespaces_preserve_single_issuer_principals_and_ignore_entry_ids() {
+    let mut fixture = IssuerFixture::two_issuers().await;
+    let first = token(&fixture.first_key, ISSUER_A, AUDIENCE_A, CLIENT_A, "scope");
+    let second = token(
+        &fixture.second_key,
+        ISSUER_B,
+        AUDIENCE_B,
+        CLIENT_B,
+        "permissions",
+    );
+    let entries = fixture.bundle["authentication"]["oidc"]["issuers"]
+        .as_object_mut()
+        .unwrap();
+    let second_entry = entries.remove("second").unwrap();
+    assert_eq!(
+        fixture
+            .authenticator()
+            .authenticate(&first)
+            .await
+            .unwrap()
+            .principal(),
+        "requester"
+    );
+    fixture.bundle["authentication"]["oidc"]["issuers"]["second"] = second_entry;
+    let auth = fixture.authenticator();
+    let first_principal = auth.authenticate(&first).await.unwrap();
+    let second_principal = auth.authenticate(&second).await.unwrap();
+    assert_ne!(first_principal.principal(), second_principal.principal());
+
+    let entries = fixture.bundle["authentication"]["oidc"]["issuers"]
+        .as_object_mut()
+        .unwrap();
+    let first_entry = entries.remove("first").unwrap();
+    entries.insert("third".to_owned(), first_entry);
+    let reordered = fixture.authenticator();
+    assert_eq!(
+        reordered.authenticate(&first).await.unwrap().principal(),
+        first_principal.principal()
+    );
+    assert_eq!(
+        reordered.authenticate(&second).await.unwrap().principal(),
+        second_principal.principal()
+    );
+}
+
+#[test]
+fn every_bad_issuer_entry_is_reported_at_its_own_member() {
+    let first = entry(
+        "https://issuer-a.invalid?bad",
+        AUDIENCE_A,
+        "https://keys.invalid/first",
+        json!([CLIENT_A]),
+    );
+    let second = entry(
+        "https://issuer-b.invalid?bad",
+        AUDIENCE_B,
+        "https://keys.invalid/second",
+        json!([CLIENT_B]),
+    );
+    let report = refusal(&bundle(json!({"first": first, "second": second})));
+    for id in ["first", "second"] {
+        let pointer = format!("/authentication/oidc/issuers/{id}/issuer");
+        assert!(report
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.path == pointer));
+    }
+}
+
+#[test]
+fn a_foreign_client_cannot_be_assigned_an_actor_kind() {
+    let mut first = entry(
+        ISSUER_A,
+        AUDIENCE_A,
+        "https://keys.invalid/first",
+        json!("unrestricted"),
+    );
+    first["clientActorKinds"] = json!({CLIENT_B: "human"});
+    let second = entry(
+        ISSUER_B,
+        AUDIENCE_B,
+        "https://keys.invalid/second",
+        json!([CLIENT_B]),
+    );
+    let report = refusal(&bundle(json!({"first": first, "second": second})));
+    assert!(report.diagnostics().iter().any(|diagnostic| {
+        diagnostic.code == "platform.oidc.actor-kind-for-unadmitted-client"
+            && diagnostic.path == "/authentication/oidc/issuers/first/clientActorKinds/caller-b"
+    }));
+}
+
+#[tokio::test]
+async fn the_same_subject_at_another_issuer_cannot_present_the_first_issuers_grant() {
+    let mut fixture = IssuerFixture::two_issuers().await;
+    let auth = fixture.authenticator();
+    let expires = chrono::Utc::now().timestamp() + 120;
+    let issue = |issuer, audience, client, scope, key: &PrivateJwk| {
+        let mut token_claims = claims(issuer, audience, client);
+        token_claims[scope] = json!("evidence:invoke");
+        token_claims.as_object_mut().unwrap().extend(
+            json!({
+                "registry_actor_kind": "agent",
+                "registry_purpose": "eligibility-check",
+                "registry_grant_id": "grant-a",
+                "registry_grant_source_issuer": "https://review.invalid",
+                "registry_grant_client": CLIENT_A,
+                "registry_grant_resource": AUDIENCE_A,
+                "registry_grant_exp": expires,
+                "registry_grant_bounds": {"type":"evidence", "requirement":"urn:example:requirement"},
+                "registry_approver": "h:synthetic-approver"
+            })
+            .as_object().unwrap().clone(),
+        );
+        sign_token(key, "at+jwt", token_claims)
+    };
+    let first = issue(ISSUER_A, AUDIENCE_A, CLIENT_A, "scope", &fixture.first_key);
+    let second = issue(
+        ISSUER_B,
+        AUDIENCE_B,
+        CLIENT_B,
+        "permissions",
+        &fixture.second_key,
+    );
+    let first = auth.authenticate(&first).await.unwrap();
+    let second = auth.authenticate(&second).await.unwrap();
+    assert!(matches!(first.grant(), Ok(Some(_))));
+    assert_ne!(
+        first.principal(),
+        second.principal(),
+        "the same sub at two issuers must resolve to distinct issuer-qualified principals"
+    );
+    assert_eq!(
+        second.grant(),
+        Err(registry_evidence::auth::TaskGrantError::Client)
+    );
+
+    // Even when a second issuer shares the first issuer's audience and admits
+    // unrestricted clients, claiming the first issuer's listed client still
+    // produces a distinct principal, strips the foreign client, and refuses
+    // the grant.
+    fixture.bundle["authentication"]["oidc"]["issuers"]["second"]["audience"] = json!(AUDIENCE_A);
+    fixture.bundle["authentication"]["oidc"]["issuers"]["second"]["allowedClients"] =
+        json!("unrestricted");
+    let shared_audience_auth = fixture.authenticator();
+    let replayed = issue(
+        ISSUER_B,
+        AUDIENCE_A,
+        CLIENT_A,
+        "permissions",
+        &fixture.second_key,
+    );
+    let replayed = shared_audience_auth.authenticate(&replayed).await.unwrap();
+    assert_ne!(first.principal(), replayed.principal());
+    assert_eq!(replayed.client(), None);
+    assert_eq!(
+        replayed.grant(),
+        Err(registry_evidence::auth::TaskGrantError::Client)
+    );
+}
+
+#[tokio::test]
+async fn an_issuer_qualified_maximum_length_subject_fits_source_attribution() {
+    let fixture = IssuerFixture::two_issuers().await;
+    let mut claims = claims(ISSUER_A, AUDIENCE_A, CLIENT_A);
+    claims["scope"] = json!("evidence:invoke");
+    claims["sub"] = json!("a".repeat(512));
+    let caller = fixture
+        .authenticator()
+        .authenticate(&sign_token(&fixture.first_key, "at+jwt", claims))
+        .await
+        .unwrap();
+    assert!(
+        registry_adapter_engine::host_protocol::HostAccessAttribution::try_new(
+            caller.principal(),
+            "eligibility-check",
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn audiences_inside_an_issuer_entry_is_refused_with_its_replacement() {
+    let mut first = entry(
+        ISSUER_A,
+        AUDIENCE_A,
+        "https://issuer-a.invalid/jwks",
+        json!([CLIENT_A]),
+    );
+    first.as_object_mut().unwrap().remove("audience");
+    first["audiences"] = json!([AUDIENCE_A]);
+    let report = refusal(&bundle(json!({"first": first})));
+    assert!(
+        report.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "config.removed-key"
+                && diagnostic.path == "/authentication/oidc/issuers/first/audiences"
+                && diagnostic
+                    .suggested_action
+                    .contains("authentication.oidc.issuers.ISSUER_ID.audience")
+        }),
+        "{report:?}"
     );
 }

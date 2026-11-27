@@ -1415,6 +1415,11 @@ impl TokenVerifier {
         if self.refuse_id_token_markers && carries_id_token_marker(&data.claims) {
             return Err(OidcError::IdTokenPresented);
         }
+        if data.claims.azp.as_deref().is_some_and(str::is_empty)
+            || data.claims.client_id.as_deref().is_some_and(str::is_empty)
+        {
+            return Err(OidcError::ClientNotAllowed);
+        }
         self.enforce_max_token_lifetime(&data.claims)?;
         self.enforce_assertion_issuer(&data.claims)?;
         let matched_client = if enforce_client {

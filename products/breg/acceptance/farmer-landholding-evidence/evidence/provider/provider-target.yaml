@@ -19,19 +19,20 @@ listener:
   shutdownGraceMilliseconds: 1000
 authentication:
   oidc:
-    issuer: http://127.0.0.1:9
-    audience: farmer-evidence-trial
-    tokenTypes: [at+jwt]
-    algorithms: [ES256]
-    jwksSource:
-      type: uri
-      uri: http://127.0.0.1:9/.well-known/jwks.json
+    issuers:
+      primary:
+        issuer: http://127.0.0.1:9
+        audience: farmer-evidence-trial
+        algorithms: [ES256]
+        jwksSource:
+          type: uri
+          uri: http://127.0.0.1:9/.well-known/jwks.json
+        allowedClients: unrestricted
+        maximumTokenLifetimeSeconds: 300
     principalClaim: sub
     requesterTagsClaim: evidence_tags
     evidenceAudienceClaim: evidence_audience
-    allowedClients: unrestricted
     requiredScopes: unrestricted
-    maximumTokenLifetimeSeconds: 300
 connections:
   farmer-facts:
     endpoints:

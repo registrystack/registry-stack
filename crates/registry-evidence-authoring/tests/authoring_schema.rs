@@ -549,7 +549,7 @@ fn target_collision_report_counts_the_file_and_points_to_both_authored_keys() {
         .expect("the connection collision is reported");
     assert_eq!(diagnostic.path, "/connections/synthetic_register");
     let source = diagnostic.source.as_ref().expect("primary source position");
-    assert_eq!((source.line, source.column), (Some(41), Some(3)));
+    assert_eq!((source.line, source.column), (Some(42), Some(3)));
     assert_eq!(diagnostic.related.len(), 1);
     assert_eq!(
         diagnostic.related[0].path,
@@ -557,7 +557,7 @@ fn target_collision_report_counts_the_file_and_points_to_both_authored_keys() {
     );
     assert_eq!(
         (diagnostic.related[0].line, diagnostic.related[0].column),
-        (Some(34), Some(3))
+        (Some(35), Some(3))
     );
 }
 
@@ -1686,4 +1686,17 @@ fn a_source_reading_a_profile_of_the_other_channel_is_refused_like_the_runtime()
         found.contains(&(code.to_owned(), base.to_owned())),
         "{found:?}"
     );
+}
+
+#[test]
+fn a_target_schema_requires_at_least_one_issuer_entry() {
+    let mut target = Reader::new("target.yaml")
+        .read(
+            NORMALIZED_TARGET.as_bytes(),
+            &registry_platform_yaml::Expect::one(&target::TARGET),
+        )
+        .unwrap()
+        .to_json_value();
+    target["authentication"]["oidc"]["issuers"] = serde_json::json!({});
+    assert!(!schema(TARGET_SCHEMA_FILE).is_valid(&target));
 }

@@ -447,18 +447,22 @@ schemas. Each key and its bounds are in the
 
 ### Caller authentication
 
-`authentication.oidc` names one issuer and one audience, and every inbound token must match both.
+`authentication.oidc.issuers` declares one or more named issuer entries. Each entry names one exact
+issuer and one exact audience, and every inbound token matches the entry its `iss` names.
 
-- `tokenTypes` admits `at+jwt`, `application/at+jwt`, or both.
-- `algorithms` admits one to three of `EdDSA`, `ES256`, and `RS256`. A token signed with any other
-  algorithm is refused.
+- `accessTokenType` (per issuer entry) defaults to `at+jwt`, admitting both `at+jwt` and
+  `application/at+jwt`. Writing `JWT` is an explicit production setting that admits `JWT`-typed
+  access tokens while refusing ID-token markers.
+- `algorithms` (per issuer entry) admits one to three of `EdDSA`, `ES256`, and `RS256`. A token
+  signed with any other algorithm is refused.
 - `principalClaim` names the claim that identifies the caller. A token without that claim is
   refused, and no other claim stands in for it.
-- `allowedClients` is `unrestricted`, which admits every client the issuer vouches for, or a list
-  that admits exactly those clients.
+- `allowedClients` (per issuer entry) is `unrestricted`, which admits every client the issuer
+  vouches for (reported as an explicit production setting), or a list that admits exactly those
+  clients.
 - `requiredScopes` is `unrestricted`, which applies no scope gate, or a list of scopes every token
-  must carry. Under `unrestricted`, a correctly signed token for this audience that carries no
-  scopes passes this gate.
+  must carry. Even under `unrestricted`, an identity-only token carrying no non-OIDC scope is
+  refused unless the issuer entry declares `actorKind` or a matching `clientActorKinds` entry.
 
 {/* Evidence: crates/registry-evidence/src/config.rs, OidcAuthenticationConfig and
     ADMITTED_ALGORITHM_NAMES; crates/registry-evidence/src/auth.rs, principal extraction in

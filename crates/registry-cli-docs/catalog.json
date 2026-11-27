@@ -19409,6 +19409,15 @@
                   "environment": null
                 },
                 {
+                  "display": "--issuer <ISSUER>",
+                  "description": "Issuer entry to describe when the target lists multiple issuers",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
                   "display": "--output <OUTPUT>",
                   "description": "New identity facts file to create; an existing file is refused",
                   "always_required": true,

@@ -6,20 +6,18 @@
 //! issuer key set served over HTTP from a loopback listener. The row's
 //! configuration is expressed through the bundle's own authentication members.
 //!
-//! `Authenticator::authenticate` collapses every verifier refusal into one
-//! error, so the refusal stage is named by a second verifier built from the
-//! same bundle members. It is consulted only after the real authenticator has
-//! refused, and a disagreement between the two fails the test.
+//! The real authenticator reports the verification stage for each refusal.
 
 use axum::{routing::get, Json, Router};
 use registry_evidence::{
     auth::Authenticator,
-    config::{AccessTokenAlgorithm, AuthenticationConfig, EvidenceConfig},
+    config::{AccessTokenAlgorithm, AuthenticationConfig, EvidenceConfig, EVIDENCE_BUNDLE_FORMAT},
 };
 use registry_platform_authcommon::FailedCheck;
 use registry_platform_testing::{
     ClaimValue, Configuration, FixtureCase, Outcome, Stage, TokenCorpus, TokenSigner,
 };
+use registry_platform_yaml::{Expect, Reader};
 use serde_json::{json, Value};
 
 /// The audience the product under test is configured with.
@@ -65,10 +63,15 @@ fn configured_algorithm(case: &FixtureCase) -> AccessTokenAlgorithm {
 }
 
 fn row_config(case: &FixtureCase, jwks_uri: &str) -> AuthenticationConfig {
-    let mut bundle: Value = serde_norway::from_str(include_str!(
-        "../../../products/evidence/fixtures/acceptance/adult-status/evidence.yaml"
-    ))
-    .expect("the starter bundle is YAML");
+    let mut bundle = Reader::new("evidence.yaml")
+        .read(
+            include_bytes!(
+                "../../../products/evidence/fixtures/acceptance/adult-status/evidence.yaml"
+            ),
+            &Expect::one(&EVIDENCE_BUNDLE_FORMAT),
+        )
+        .expect("the starter bundle is YAML")
+        .to_json_value();
     let oidc = &mut bundle["authentication"]["oidc"];
     let client = fixture_client(case);
     let clients = match (case.configuration, &client) {

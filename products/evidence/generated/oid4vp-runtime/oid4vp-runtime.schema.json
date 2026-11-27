@@ -10,70 +10,20 @@
       ],
       "type": "string"
     },
-    "ApplicantTokensDocument": {
-      "additionalProperties": false,
-      "description": "The issuer of applicant tokens.",
-      "properties": {
-        "algorithms": {
-          "default": [
-            "ES256"
-          ],
-          "description": "The signature algorithms a token may use; one family only.",
-          "items": {
-            "$ref": "#/$defs/AccessTokenAlgorithm"
-          },
-          "maxItems": 5,
-          "minItems": 1,
-          "type": "array",
-          "uniqueItems": true
-        },
-        "allowInsecureHttp": {
-          "default": false,
-          "description": "Permit plain HTTP beyond loopback to the configured issuer and to a\nJWKS URI declared in configuration. Loopback needs no setting. The\nvalue `true` is a development-only setting: the loader records it, and\nproduction refuses it.",
-          "type": "boolean",
-          "x-registry-development-only": [
-            "platform.posture.insecure-issuer-http"
-          ]
-        },
-        "audience": {
-          "description": "The audience every accepted access token must carry in `aud`.",
-          "maxLength": 512,
-          "minLength": 1,
+    "AccessTokenType": {
+      "description": "The access-token type an issuer entry admits.",
+      "oneOf": [
+        {
+          "const": "at+jwt",
+          "description": "RFC 9068 access tokens, typed `at+jwt` or `application/at+jwt`.",
           "type": "string"
         },
-        "issuer": {
-          "$ref": "#/$defs/Url",
-          "description": "Exact issuer accepted in access-token `iss` claims, an absolute\n`https` URL, or a plain `http` URL when `allowInsecureHttp` is set."
-        },
-        "jwksSource": {
-          "$ref": "#/$defs/JwksSource",
-          "default": {
-            "type": "discovery"
-          },
-          "description": "Where the issuer's signing keys come from. Absent reads the issuer's\nOpenID Connect discovery document.",
-          "x-registry-development-only": [
-            "platform.posture.test-issuer"
-          ]
-        },
-        "maximumTokenLifetimeSeconds": {
-          "default": 900,
-          "description": "The longest lifetime a token may carry, in seconds.",
-          "format": "uint64",
-          "maximum": 3600,
-          "minimum": 60,
-          "type": "integer"
-        },
-        "requiredScope": {
-          "$ref": "#/$defs/ExternalId",
-          "description": "The scope every token must carry to create a session. The creating\nprincipal is the token's issuer, subject, and client."
+        {
+          "const": "JWT",
+          "description": "Access tokens typed `JWT`, from a provider that does not type them\n`at+jwt`. An ID token stays refused.",
+          "type": "string"
         }
-      },
-      "required": [
-        "issuer",
-        "audience",
-        "requiredScope"
-      ],
-      "type": "object"
+      ]
     },
     "AuditDestinationKind": {
       "description": "The configured audit destination kind, as written in product configuration.",
@@ -334,79 +284,18 @@
       ],
       "type": "object"
     },
+    "DeclaredActorKind": {
+      "description": "An actor kind an operator declares for a caller.",
+      "enum": [
+        "human",
+        "agent",
+        "service"
+      ],
+      "type": "string"
+    },
     "EnvironmentSecretProviderConfig": {
       "additionalProperties": false,
       "description": "The environment secret provider. It takes no settings.",
-      "type": "object"
-    },
-    "EvidenceCredentialsDocument": {
-      "additionalProperties": false,
-      "description": "The issuer of the Evidence service credential.",
-      "properties": {
-        "algorithms": {
-          "default": [
-            "ES256"
-          ],
-          "description": "The signature algorithms a token may use; one family only.",
-          "items": {
-            "$ref": "#/$defs/AccessTokenAlgorithm"
-          },
-          "maxItems": 5,
-          "minItems": 1,
-          "type": "array",
-          "uniqueItems": true
-        },
-        "allowInsecureHttp": {
-          "default": false,
-          "description": "Permit plain HTTP beyond loopback to the configured issuer and to a\nJWKS URI declared in configuration. Loopback needs no setting. The\nvalue `true` is a development-only setting: the loader records it, and\nproduction refuses it.",
-          "type": "boolean",
-          "x-registry-development-only": [
-            "platform.posture.insecure-issuer-http"
-          ]
-        },
-        "allowedClient": {
-          "$ref": "#/$defs/ExternalId",
-          "description": "The one client allowed to read results: Evidence's service client."
-        },
-        "audience": {
-          "description": "The audience every accepted access token must carry in `aud`.",
-          "maxLength": 512,
-          "minLength": 1,
-          "type": "string"
-        },
-        "issuer": {
-          "$ref": "#/$defs/Url",
-          "description": "Exact issuer accepted in access-token `iss` claims, an absolute\n`https` URL, or a plain `http` URL when `allowInsecureHttp` is set."
-        },
-        "jwksSource": {
-          "$ref": "#/$defs/JwksSource",
-          "default": {
-            "type": "discovery"
-          },
-          "description": "Where the issuer's signing keys come from. Absent reads the issuer's\nOpenID Connect discovery document.",
-          "x-registry-development-only": [
-            "platform.posture.test-issuer"
-          ]
-        },
-        "maximumTokenLifetimeSeconds": {
-          "default": 900,
-          "description": "The longest lifetime a token may carry, in seconds.",
-          "format": "uint64",
-          "maximum": 3600,
-          "minimum": 60,
-          "type": "integer"
-        },
-        "requiredScope": {
-          "$ref": "#/$defs/ExternalId",
-          "description": "The scope the Evidence token must carry to read a result."
-        }
-      },
-      "required": [
-        "issuer",
-        "audience",
-        "allowedClient",
-        "requiredScope"
-      ],
       "type": "object"
     },
     "ExternalId": {
@@ -430,6 +319,10 @@
         "root"
       ],
       "type": "object"
+    },
+    "IssuerActorKind": {
+      "$ref": "#/$defs/DeclaredActorKind",
+      "description": "The kind every token from one issuer is treated as."
     },
     "JwksSource": {
       "description": "Where a runtime obtains the OIDC issuer's signing keys.",
@@ -716,6 +609,10 @@
       ],
       "type": "string"
     },
+    "ScopeClaimName": {
+      "$ref": "#/$defs/ExternalId",
+      "description": "The name of the claim that carries scopes."
+    },
     "SecretProvidersConfig": {
       "additionalProperties": false,
       "anyOf": [
@@ -797,6 +694,290 @@
       },
       "type": "object"
     },
+    "SingleClient": {
+      "description": "A credential issuer admits exactly one service client.",
+      "items": {
+        "$ref": "#/$defs/ExternalId"
+      },
+      "maxItems": 1,
+      "minItems": 1,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "TokenIssuer": {
+      "additionalProperties": false,
+      "description": "One authorized token issuer entry.",
+      "properties": {
+        "accessTokenType": {
+          "$ref": "#/$defs/AccessTokenType",
+          "default": "at+jwt",
+          "description": "The access-token type the entry admits. Absent reads `at+jwt`.",
+          "x-registry-explicit-production": [
+            "platform.posture.jwt-access-token"
+          ]
+        },
+        "actorKind": {
+          "$ref": "#/$defs/IssuerActorKind",
+          "description": "The kind every token from this issuer is treated as. Absent declares\nnone.",
+          "x-registry-explicit-production": [
+            "platform.posture.issuer-actor-kind"
+          ]
+        },
+        "algorithms": {
+          "default": [
+            "ES256"
+          ],
+          "description": "The signature algorithms a token may use, from one family.",
+          "items": {
+            "$ref": "#/$defs/AccessTokenAlgorithm"
+          },
+          "maxItems": 5,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "allowInsecureHttp": {
+          "default": false,
+          "description": "Permit plain HTTP beyond loopback to the configured issuer and to a\nJWKS URI declared in configuration. Loopback needs no setting. The\nvalue `true` is a development-only setting: the loader records it, and\nproduction refuses it.",
+          "type": "boolean",
+          "x-registry-development-only": [
+            "platform.posture.insecure-issuer-http"
+          ]
+        },
+        "allowedClients": {
+          "anyOf": [
+            {
+              "const": "unrestricted",
+              "description": "Admit a token from every client the issuer verifies.",
+              "type": "string"
+            },
+            {
+              "description": "Admit a token only from a listed client.",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            }
+          ],
+          "description": "The clients whose tokens the entry admits.",
+          "x-registry-explicit-production": [
+            "platform.posture.unrestricted-clients"
+          ]
+        },
+        "audience": {
+          "description": "The audience every accepted access token must carry in `aud`.",
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "clientActorKinds": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DeclaredActorKind"
+          },
+          "description": "The kind tokens from each named client are treated as. Absent declares\nnone. Not combined with `actorKind`.",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object",
+          "x-registry-explicit-production": [
+            "platform.posture.client-actor-kinds"
+          ]
+        },
+        "issuer": {
+          "$ref": "#/$defs/Url",
+          "description": "Exact issuer accepted in access-token `iss` claims, an absolute\n`https` URL, or a plain `http` URL when `allowInsecureHttp` is set."
+        },
+        "jwksSource": {
+          "$ref": "#/$defs/JwksSource",
+          "default": {
+            "type": "discovery"
+          },
+          "description": "Where the issuer's signing keys come from. Absent reads the issuer's\nOpenID Connect discovery document.",
+          "x-registry-development-only": [
+            "platform.posture.test-issuer"
+          ]
+        },
+        "maximumTokenLifetimeSeconds": {
+          "default": 900,
+          "description": "The longest lifetime a token may carry, in seconds.",
+          "format": "uint64",
+          "maximum": 3600,
+          "minimum": 60,
+          "type": "integer"
+        },
+        "scopeClaim": {
+          "$ref": "#/$defs/ScopeClaimName",
+          "default": "scope",
+          "description": "The claim that carries scopes. Absent reads `scope`.",
+          "x-registry-explicit-production": [
+            "platform.posture.scope-claim"
+          ]
+        }
+      },
+      "required": [
+        "issuer",
+        "audience",
+        "allowedClients"
+      ],
+      "type": "object"
+    },
+    "TokenIssuer2": {
+      "additionalProperties": false,
+      "description": "One authorized token issuer entry.",
+      "properties": {
+        "accessTokenType": {
+          "$ref": "#/$defs/AccessTokenType",
+          "default": "at+jwt",
+          "description": "The access-token type the entry admits. Absent reads `at+jwt`.",
+          "x-registry-explicit-production": [
+            "platform.posture.jwt-access-token"
+          ]
+        },
+        "actorKind": {
+          "$ref": "#/$defs/IssuerActorKind",
+          "description": "The kind every token from this issuer is treated as. Absent declares\nnone.",
+          "x-registry-explicit-production": [
+            "platform.posture.issuer-actor-kind"
+          ]
+        },
+        "algorithms": {
+          "default": [
+            "ES256"
+          ],
+          "description": "The signature algorithms a token may use, from one family.",
+          "items": {
+            "$ref": "#/$defs/AccessTokenAlgorithm"
+          },
+          "maxItems": 5,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "allowInsecureHttp": {
+          "default": false,
+          "description": "Permit plain HTTP beyond loopback to the configured issuer and to a\nJWKS URI declared in configuration. Loopback needs no setting. The\nvalue `true` is a development-only setting: the loader records it, and\nproduction refuses it.",
+          "type": "boolean",
+          "x-registry-development-only": [
+            "platform.posture.insecure-issuer-http"
+          ]
+        },
+        "allowedClients": {
+          "$ref": "#/$defs/SingleClient",
+          "description": "The clients whose tokens the entry admits."
+        },
+        "audience": {
+          "description": "The audience every accepted access token must carry in `aud`.",
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "clientActorKinds": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DeclaredActorKind"
+          },
+          "description": "The kind tokens from each named client are treated as. Absent declares\nnone. Not combined with `actorKind`.",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object",
+          "x-registry-explicit-production": [
+            "platform.posture.client-actor-kinds"
+          ]
+        },
+        "issuer": {
+          "$ref": "#/$defs/Url",
+          "description": "Exact issuer accepted in access-token `iss` claims, an absolute\n`https` URL, or a plain `http` URL when `allowInsecureHttp` is set."
+        },
+        "jwksSource": {
+          "$ref": "#/$defs/JwksSource",
+          "default": {
+            "type": "discovery"
+          },
+          "description": "Where the issuer's signing keys come from. Absent reads the issuer's\nOpenID Connect discovery document.",
+          "x-registry-development-only": [
+            "platform.posture.test-issuer"
+          ]
+        },
+        "maximumTokenLifetimeSeconds": {
+          "default": 900,
+          "description": "The longest lifetime a token may carry, in seconds.",
+          "format": "uint64",
+          "maximum": 3600,
+          "minimum": 60,
+          "type": "integer"
+        },
+        "scopeClaim": {
+          "$ref": "#/$defs/ScopeClaimName",
+          "default": "scope",
+          "description": "The claim that carries scopes. Absent reads `scope`.",
+          "x-registry-explicit-production": [
+            "platform.posture.scope-claim"
+          ]
+        }
+      },
+      "required": [
+        "issuer",
+        "audience",
+        "allowedClients"
+      ],
+      "type": "object"
+    },
+    "TokenRoleDocument": {
+      "additionalProperties": false,
+      "description": "Issuers and scope a token must satisfy to cross a role's boundary.",
+      "properties": {
+        "issuers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/TokenIssuer"
+          },
+          "description": "The issuers a token may come from, by issuer id.",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "requiredScope": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "The scope every accepted token for this role must carry."
+        }
+      },
+      "required": [
+        "issuers",
+        "requiredScope"
+      ],
+      "type": "object"
+    },
+    "TokenRoleDocument2": {
+      "additionalProperties": false,
+      "description": "Issuers and scope a token must satisfy to cross a role's boundary.",
+      "properties": {
+        "issuers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/TokenIssuer2"
+          },
+          "description": "The issuers a token may come from, by issuer id.",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "requiredScope": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "The scope every accepted token for this role must carry."
+        }
+      },
+      "required": [
+        "issuers",
+        "requiredScope"
+      ],
+      "type": "object"
+    },
     "TrustedAuthorityDocument": {
       "additionalProperties": false,
       "description": "A trusted authority hint passed to the wallet for minimisation. The service\nstill decides trust itself.",
@@ -848,7 +1029,7 @@
       "type": "string"
     },
     "applicantTokens": {
-      "$ref": "#/$defs/ApplicantTokensDocument",
+      "$ref": "#/$defs/TokenRoleDocument",
       "description": "The issuer of the applicant tokens a portal presents to create a\nsession."
     },
     "audit": {
@@ -865,7 +1046,7 @@
       "type": "array"
     },
     "evidenceCredentials": {
-      "$ref": "#/$defs/EvidenceCredentialsDocument",
+      "$ref": "#/$defs/TokenRoleDocument2",
       "description": "The issuer of the Evidence service credential that reads a result."
     },
     "kind": {

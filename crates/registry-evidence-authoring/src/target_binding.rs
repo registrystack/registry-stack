@@ -136,6 +136,7 @@ pub struct TargetAuthentication {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TargetOidcAuthentication {
+    #[cfg_attr(feature = "schema", schemars(extend("minProperties" = 1)))]
     pub issuers: BTreeMap<LocalId, TargetCallerIssuer>,
     pub principal_claim: String,
     pub requester_tags_claim: String,
