@@ -20,7 +20,7 @@
   },
   "inputs": {
     "deployment": {
-      "digest": "sha256:2ceadc2cb14f9877099e63cb9a84dfcdbbc9dbbffc86deb638ac376a0ff64654"
+      "digest": "sha256:67db6a75c857ea3eaa000e97b5412a46b9266e5909fc6aabbc70cef2b4e6144a"
     },
     "facts": {
       "breg": {
