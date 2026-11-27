@@ -191,13 +191,20 @@ fn check(
     environment: bool,
     declared: DeclaredPosture,
 ) -> ExitCode {
+    let file = path.to_string_lossy();
     let (diagnostics, unavailable, explicit_settings) = match absolute_lexical(path) {
         Ok(absolute) => {
             let check = check_file(&absolute, environment, declared);
             (
                 as_given(check.diagnostics, &absolute, path),
                 check.unavailable,
-                check.explicit_settings,
+                check
+                    .explicit_settings
+                    .iter()
+                    .map(|setting| {
+                        registry_cli_report::ExplicitSettingLine::from_found(setting, Some(&file))
+                    })
+                    .collect(),
             )
         }
         Err(_) => (
@@ -208,7 +215,7 @@ fn check(
                 "Pass an absolute path, or run the command from a directory that exists.",
             )],
             true,
-            vec![],
+            Vec::new(),
         ),
     };
     let mut report = Report::new(diagnostics);
@@ -230,19 +237,18 @@ fn check(
     };
     match format {
         OutputFormat::Human => {
-            for found in explicit_settings {
+            for found in &explicit_settings {
                 eprintln!(
                     "Explicit production setting {} at {}. {}.",
-                    found.setting.code,
+                    found.code,
                     found.pointer.as_deref().unwrap_or_default(),
-                    found.setting.summary
+                    found.summary
                 );
             }
             eprint!("{}", report.render_human());
         }
-        OutputFormat::Json => println!(
-            "{}",
-            serde_json::json!({
+        OutputFormat::Json => {
+            let document = serde_json::json!({
                 "ok": code == 0,
                 "command": "check",
                 "status": status,
@@ -250,11 +256,23 @@ fn check(
                 "kind": CHECK_REPORT_KIND,
                 "filesChecked": usize::from(!unavailable),
                 "diagnostics": report.to_json_value(),
-                "explicitProductionSettings": explicit_settings.iter()
-                    .map(|found| registry_cli_report::ExplicitSettingLine::from_found(found, path.to_str()))
-                    .collect::<Vec<_>>(),
-            })
-        ),
+            });
+            let rendered = registry_cli_report::Report::new(
+                &document,
+                registry_platform_buildinfo::DISPLAY_VERSION,
+            )
+            .expect("the check supplies a report envelope")
+            .with_posture(declared);
+            let rendered = if unavailable {
+                rendered
+            } else {
+                rendered.explicit_settings(explicit_settings)
+            };
+            println!(
+                "{}",
+                serde_json::to_string(&rendered).expect("the check report serializes")
+            );
+        }
     }
     ExitCode::from(code)
 }

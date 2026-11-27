@@ -166,11 +166,11 @@ impl Metrics {
 
     /// Count a refused request under its check and write the admitted log
     /// line.
-    fn record_refusal(&self, note: RefusalNote) {
+    fn record_refusal(&self, note: RefusalNote, scope: Option<&DeclaredScope>) {
         registry_platform_authcommon::record_refusal!(
             self.refusals,
             note,
-            declared = self.declared_scope.as_ref()
+            declared = scope.or(self.declared_scope.as_ref())
         );
     }
 
@@ -354,7 +354,7 @@ pub(crate) async fn observe(
     metrics.record_request(route, method, status, error, started.elapsed());
     log_request(route, method, status, error);
     if let Some(note) = response.extensions().get::<RefusalNote>() {
-        metrics.record_refusal(*note);
+        metrics.record_refusal(*note, response.extensions().get::<DeclaredScope>());
     }
     response
 }

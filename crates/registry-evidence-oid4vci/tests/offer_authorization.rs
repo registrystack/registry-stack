@@ -24,8 +24,8 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use registry_evidence_client::{PrivateKeyJwt, PrivateKeyJwtConfig, TokenProvider};
 use registry_evidence_oid4vci::{
     audit::DeliveryAudit,
-    authorizer::{verifier_profile, AuthorizationError, MintResourceServer, OfferAuthorizer},
-    config::{AccessTokenAlgorithm, OfferAuthorizationConfig, Restriction},
+    authorizer::{AuthorizationError, MintResourceServer, OfferAuthorizer},
+    config::{AccessTokenAlgorithm, Restriction},
 };
 use registry_platform_audit::AuditWriter;
 use registry_platform_authcommon::FailedCheck;
@@ -92,8 +92,17 @@ fn signing_key_pair(seed: u8) -> (Value, Value) {
     )
 }
 
+struct OfferFixtureConfig {
+    claims: registry_platform_oidc::ClaimNames,
+    issuer: String,
+    audience: String,
+    algorithm: AccessTokenAlgorithm,
+    allowed_clients: Restriction,
+    required_scopes: Restriction,
+}
+
 /// The offer boundary, built over the profile and a trusted key snapshot.
-fn resource_server(config: &OfferAuthorizationConfig, key_set: &Value) -> MintResourceServer {
+fn resource_server(config: &OfferFixtureConfig, key_set: &Value) -> MintResourceServer {
     let parsed: jsonwebtoken::jwk::JwkSet =
         serde_json::from_value(key_set.clone()).expect("the issuer publishes a parsable key set");
     let fetcher = Arc::new(JwksFetcher::new_static(
@@ -101,7 +110,14 @@ fn resource_server(config: &OfferAuthorizationConfig, key_set: &Value) -> MintRe
         JwksFetcherConfig::defaults(),
     ));
     MintResourceServer::new(Arc::new(TokenVerifier::new(
-        verifier_profile(config),
+        registry_platform_oidc::TokenVerifierConfig::access_token_profile(
+            &config.issuer,
+            vec![config.audience.clone()],
+            vec![config.algorithm.to_jsonwebtoken()],
+            registry_platform_oidc::access_token_typ_set("at+jwt"),
+        )
+        .with_allowed_clients(config.allowed_clients.items().to_vec())
+        .with_max_token_lifetime(Some(std::time::Duration::from_secs(900))),
         fetcher,
     )))
     .with_claim_names(config.claims.clone())
@@ -112,17 +128,14 @@ fn offer_config(
     issuer: &str,
     audience: &str,
     algorithm: AccessTokenAlgorithm,
-) -> OfferAuthorizationConfig {
-    OfferAuthorizationConfig {
+) -> OfferFixtureConfig {
+    OfferFixtureConfig {
         claims: Default::default(),
         issuer: issuer.to_owned(),
-        jwks_uri: format!("{issuer}/oauth2/jwks"),
-        allow_insecure_http: false,
-        audiences: vec![audience.to_owned()],
-        algorithms: vec![algorithm],
+        audience: audience.to_owned(),
+        algorithm,
         allowed_clients: Restriction::Unrestricted,
         required_scopes: Restriction::Unrestricted,
-        maximum_token_lifetime_seconds: 900,
     }
 }
 
@@ -204,16 +217,21 @@ fn signed_offer_fixture(extra: Value) -> (String, Value) {
 async fn offer_authorizer_fetches_declared_loopback_jwks_without_http_opt_in() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = format!("http://{}", listener.local_addr().unwrap());
-    let (token, keys) = signed_offer_fixture(json!({"iss": issuer}));
+    let (token, keys) = signed_offer_fixture(json!({"iss": issuer, "client_id": CLIENT_ID}));
     let app = axum::Router::new().route(
         "/jwks",
         axum::routing::get(move || async move { axum::Json(keys) }),
     );
     let service = tokio::spawn(async move { axum::serve(listener, app).await });
-    let mut config = offer_config(&issuer, OFFER_AUDIENCE, AccessTokenAlgorithm::ES256);
-    config.jwks_uri = format!("{issuer}/jwks");
-    assert!(!config.allow_insecure_http);
-    MintResourceServer::from_config(&config)
+    let offers = json!({
+        "issuers": {"primary": {
+            "issuer": issuer, "audience": OFFER_AUDIENCE, "algorithms": ["ES256"],
+            "jwksSource": {"type": "uri", "uri": format!("{issuer}/jwks")},
+            "allowedClients": [CLIENT_ID],
+        }},
+        "requiredScopes": ["oid4vci:offer"]
+    });
+    authorizer_from_offers(&offers)
         .authorize(&token)
         .await
         .expect("the signed offer token must verify with the loopback key set");
@@ -559,4 +577,244 @@ fn stock_issuer_service_token_authorizes_the_offer_boundary() {
         .expect("the offer boundary accepts the stock issuer token");
     assert_eq!(authorized.client.as_deref(), Some(CLIENT_ID));
     assert!(authorized.subject.is_some());
+}
+
+struct OfferIssuerSet {
+    _keys: registry_platform_testing::MockHttpUpstream,
+    offers: Value,
+}
+
+impl OfferIssuerSet {
+    async fn two() -> Self {
+        let keys = registry_platform_testing::MockHttpUpstream::start().await;
+        for (route, seed) in [("/first", 7), ("/second", 8)] {
+            keys.expect("GET", route)
+                .respond_json(200, json!({"keys": [signing_key_pair(seed).0]}))
+                .await;
+        }
+        let entry = |issuer, audience, client, route, scope| {
+            json!({
+                "issuer": issuer, "audience": audience,
+                "jwksSource": {"type": "uri", "uri": format!("{}{route}", keys.url())},
+                "allowedClients": [client], "scopeClaim": scope, "algorithms": ["ES256"]
+            })
+        };
+        let offers = json!({
+            "issuers": {
+                "first": entry(FIXTURE_ISSUER, OFFER_AUDIENCE, CLIENT_ID, "/first", "scope"),
+                "second": entry("https://second.invalid", "second-audience", "second-client", "/second", "permissions")
+            },
+            "requiredScopes": ["oid4vci:offer"]
+        });
+        Self {
+            _keys: keys,
+            offers,
+        }
+    }
+
+    fn authorizer(&self) -> MintResourceServer {
+        authorizer_from_offers(&self.offers)
+    }
+}
+
+fn authorizer_from_offers(offers: &Value) -> MintResourceServer {
+    use registry_evidence_oid4vci::config::DeliveryConfig;
+    use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+    let base = include_str!("../../../products/evidence/examples/oid4vci-runtime/runtime.yaml");
+    let start = base.find("offers:\n").expect("offer configuration");
+    let end = base.find("store:\n").expect("store configuration");
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("runtime.yaml");
+    std::fs::write(
+        &path,
+        format!("{}offers: {}\n{}", &base[..start], offers, &base[end..]),
+    )
+    .unwrap();
+    let config = DeliveryConfig::load(
+        &path,
+        DeclaredPosture {
+            posture: Posture::Production,
+            source: PostureSource::Flag,
+        },
+    )
+    .expect("issuer configuration loads");
+    MintResourceServer::from_config(&config.offers).expect("offer verifier initializes")
+}
+
+fn caller_token(seed: u8, typ: &str, fields: Value) -> String {
+    let (public, private) = signing_key_pair(seed);
+    let key = PrivateJwk::parse(&private.to_string()).unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let header = json!({"alg": "ES256", "typ": typ, "kid": public["kid"]});
+    let mut claims = json!({
+        "iss": FIXTURE_ISSUER, "aud": OFFER_AUDIENCE, "client_id": CLIENT_ID,
+        "sub": PRINCIPAL, "iat": now, "exp": now + 300,
+    });
+    claims
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    let header = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).unwrap());
+    let claims = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
+    let input = format!("{header}.{claims}");
+    let signature = URL_SAFE_NO_PAD.encode(sign(input.as_bytes(), &key).unwrap());
+    format!("{input}.{signature}")
+}
+
+#[tokio::test]
+async fn a_token_from_each_configured_issuer_is_verified_under_its_own_rules() {
+    let fixture = OfferIssuerSet::two().await;
+    let authorizer = fixture.authorizer();
+    let first = caller_token(7, "at+jwt", json!({"scope": "oid4vci:offer"}));
+    let second = caller_token(
+        8,
+        "at+jwt",
+        json!({
+            "iss": "https://second.invalid", "aud": "second-audience",
+            "client_id": "second-client", "permissions": "oid4vci:offer"
+        }),
+    );
+    assert_eq!(
+        authorizer
+            .authorize(&first)
+            .await
+            .unwrap()
+            .client
+            .as_deref(),
+        Some(CLIENT_ID)
+    );
+    assert_eq!(
+        authorizer
+            .authorize(&second)
+            .await
+            .unwrap()
+            .client
+            .as_deref(),
+        Some("second-client")
+    );
+}
+
+#[tokio::test]
+async fn a_token_naming_one_issuer_signed_by_the_other_is_refused() {
+    let fixture = OfferIssuerSet::two().await;
+    let token = caller_token(8, "at+jwt", json!({"scope": "oid4vci:offer"}));
+    assert_eq!(
+        fixture
+            .authorizer()
+            .authorize(&token)
+            .await
+            .unwrap_err()
+            .failed_check(),
+        FailedCheck::TokenKey
+    );
+}
+
+#[tokio::test]
+async fn a_token_from_an_unconfigured_issuer_is_refused() {
+    let fixture = OfferIssuerSet::two().await;
+    let token = caller_token(
+        7,
+        "at+jwt",
+        json!({"iss": "https://unconfigured.invalid", "scope": "oid4vci:offer"}),
+    );
+    assert_eq!(
+        fixture
+            .authorizer()
+            .authorize(&token)
+            .await
+            .unwrap_err()
+            .failed_check(),
+        FailedCheck::TokenIssuer
+    );
+}
+
+#[tokio::test]
+async fn a_jwt_typed_token_is_refused_by_default_and_the_log_names_the_setting() {
+    let fixture = OfferIssuerSet::two().await;
+    let token = caller_token(7, "JWT", json!({"scope": "oid4vci:offer"}));
+    let error = fixture.authorizer().authorize(&token).await.unwrap_err();
+    let AuthorizationError::Caller(note) = error else {
+        panic!("{error}")
+    };
+    assert_eq!(note.check, FailedCheck::TokenType);
+    assert!(note
+        .remedy
+        .is_some_and(|remedy| remedy.contains("accessTokenType")));
+}
+
+#[tokio::test]
+async fn a_jwt_typed_token_is_admitted_when_the_issuer_states_it() {
+    let mut fixture = OfferIssuerSet::two().await;
+    fixture.offers["issuers"]["first"]["accessTokenType"] = json!("JWT");
+    let token = caller_token(7, "JWT", json!({"scope": "oid4vci:offer"}));
+    assert!(fixture.authorizer().authorize(&token).await.is_ok());
+}
+
+#[tokio::test]
+async fn an_id_token_is_refused_whether_or_not_jwt_is_admitted() {
+    let mut fixture = OfferIssuerSet::two().await;
+    let token = caller_token(
+        7,
+        "JWT",
+        json!({"scope": "oid4vci:offer", "nonce": "synthetic"}),
+    );
+    for typ in ["at+jwt", "JWT"] {
+        fixture.offers["issuers"]["first"]["accessTokenType"] = json!(typ);
+        assert_eq!(
+            fixture
+                .authorizer()
+                .authorize(&token)
+                .await
+                .unwrap_err()
+                .failed_check(),
+            FailedCheck::TokenType
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_identity_only_token_is_refused_without_a_declared_kind() {
+    let fixture = OfferIssuerSet::two().await;
+    let token = caller_token(
+        7,
+        "at+jwt",
+        json!({"scope": "openid profile offline_access"}),
+    );
+    assert_eq!(
+        fixture
+            .authorizer()
+            .authorize(&token)
+            .await
+            .unwrap_err()
+            .failed_check(),
+        FailedCheck::ActorKind
+    );
+}
+
+#[tokio::test]
+async fn a_declared_client_kind_admits_a_token_without_a_kind() {
+    let mut fixture = OfferIssuerSet::two().await;
+    fixture.offers["issuers"]["first"]["clientActorKinds"] = json!({(CLIENT_ID): "service"});
+    fixture.offers["requiredScopes"] = json!(["openid"]);
+    let token = caller_token(7, "at+jwt", json!({"scope": "openid"}));
+    assert!(fixture.authorizer().authorize(&token).await.is_ok());
+}
+
+#[tokio::test]
+async fn an_unlisted_client_is_refused() {
+    let fixture = OfferIssuerSet::two().await;
+    let token = caller_token(
+        7,
+        "at+jwt",
+        json!({"client_id": "unlisted", "scope": "oid4vci:offer"}),
+    );
+    assert_eq!(
+        fixture
+            .authorizer()
+            .authorize(&token)
+            .await
+            .unwrap_err()
+            .failed_check(),
+        FailedCheck::TokenClient
+    );
 }

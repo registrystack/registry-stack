@@ -65,13 +65,15 @@ tokenClient:
   privateKeyRef: secret:file/unused-delivery-client.jwk.json
   clientAssertionAudience: https://mint.example.org
 offers:
-  issuer: https://mint.example.org
-  jwksUri: https://mint.example.org/.well-known/jwks.json
-  audiences: ["https://wallet.example.org"]
-  algorithms: [EdDSA]
-  allowedClients: [adopter-front-end]
+  issuers:
+    primary:
+      issuer: https://mint.example.org
+      jwksSource: {type: uri, uri: https://mint.example.org/.well-known/jwks.json}
+      audience: "https://wallet.example.org"
+      algorithms: [EdDSA]
+      allowedClients: [adopter-front-end]
+      maximumTokenLifetimeSeconds: 900
   requiredScopes: [oid4vci:offer]
-  maximumTokenLifetimeSeconds: 900
 store:
   maximumOffers: 4096
   offerLifetimeSeconds: 300
