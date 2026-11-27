@@ -228,6 +228,19 @@
   `LoopbackHttpsRequiresEventDelivery` arm.
 
 
+- The session runtime schema accepts module and page prefixes without a
+  trailing slash. Such a prefix covers its exact path and descendants at a
+  segment boundary: `/api/functions/renew` covers
+  `/api/functions/renew/x`, but not `/api/functions/renewal`.
+  Prefixes ending in `/` keep their existing meaning.
+  The runtime refuses `/a/b` and `/a/b/` as one prefix and reserves
+  `/session` and its descendants at segment boundaries.
+- The generated Envoy local reply answers 503 `session.unavailable` with
+  `registry-session-answer: 1` when the service cannot be reached on its
+  own `/session/` routes. A host route's 503 is unchanged.
+  Splice both generated local-reply mappers first, in their generated order,
+  and rerun `gateway envoy --verify-assembled`.
+
 - Add `registry-session`, a source-build-only supporting service beside an
   Envoy gateway. It holds a person's access and refresh tokens on the server,
   gives the browser an opaque HttpOnly cookie and answers the gateway's
@@ -267,6 +280,17 @@
   post-logout return URIs. Generated applications use authorization-code and
   refresh-token grants with PKCE. The receipt records each application's
   distinct audiences, with the person audience first and the rest sorted.
+- `rstack identity generate thunderid` writes `front-gateway/envoy.yaml`, a
+  static Envoy configuration for the identity provider's front gateway. The
+  gateway listens on 8080 and forwards allow-listed requests to
+  `thunderid:8090`. It answers 403 `identity.method-override-refused` when a
+  request carries a method-override header.
+- Every token attribute in generated identity output comes from the
+  deployment file, a declared federated issuer or the generator. Every
+  generated user type carries `allowSelfRegistration: false`, every browser
+  and session application `isRegistrationFlowEnabled: false`, and every
+  output holds `front-gateway/envoy.yaml`. The deployment file has no member
+  that turns registration on.
 - The hosted identity generator accepts `personAudience` for `breg` and
   `documents`. Member products must admit explicit client lists and use
   disjoint scope names. Non-BReg members cannot state exchange profiles or
