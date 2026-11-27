@@ -4004,6 +4004,25 @@
       }
     },
     {
+      "uri": "https://id.registrystack.org/problems/registry-platform/identity/method-override-refused",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Method override not accepted",
+      "description": "The identity provider's front gateway does not accept a request that carries a header asking to replace its HTTP method.",
+      "source": {
+        "path": "crates/registry-thunderid-tooling/src/front_gateway.rs",
+        "sha256": "be1b31c7451457251101ed81a643688f88f7c85c16b694f261e311f50a818e57"
+      },
+      "problem": {
+        "code": "identity.method-override-refused",
+        "httpStatuses": [
+          403
+        ]
+      }
+    },
+    {
       "uri": "https://id.registrystack.org/problems/registry-platform/session/busy",
       "kind": "problem",
       "status": "active",

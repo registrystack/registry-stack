@@ -319,6 +319,7 @@ resolves no secret.
   `registry-schema/agents/`, and `identity-receipt.json` (input digests, client
   id to `sub`, user id to `sub`, the ThunderID pin, required environment variable names).
   Secrets render as `{{.NAME}}` placeholders; nothing secret is written.
+- The output also holds `front-gateway/envoy.yaml`, the front gateway configuration.
 - Identifiers use the crate's `local::agent_id` and scope-tree formulas seeded
   by the issuer, so output is byte-identical across runs.
 
@@ -332,3 +333,29 @@ The facts and deployment formats have generated JSON Schemas in
 `identity-deployment.schema.json`), written by the same
 `tooling-schemas` example with `--features schema`. Their examples are
 in `products/platform/examples/identity`.
+
+## Front gateway
+
+`front_gateway::render` writes the static Envoy configuration in
+`front-gateway/envoy.yaml`. The identity generator adds it to every output.
+Place the front gateway in front of the identity provider. Route nothing to
+the provider directly. Keep the provider's port private and put any TLS
+terminator or shared address in front of the gateway.
+
+The gateway listens on port 8080 and forwards to `thunderid:8090` over plain
+HTTP on their private network (`http_only: true`).
+
+- A request that carries `x-http-method-override`, `x-method-override` or
+  `x-http-method` answers `403` of type
+  `https://id.registrystack.org/problems/registry-platform/identity/method-override-refused`,
+  on every path.
+- Paths are normalised (`normalize_path`, `merge_slashes`), and a path with an
+  escaped slash is refused (`path_with_escaped_slashes_action: REJECT_REQUEST`).
+- The gateway forwards requests under `/oauth2/` (except dynamic client registration under
+  `/oauth2/dcr`), `/.well-known/`, `/flow/`, the sign-in page under `/gate/`,
+  `/design/resolve`, and the `/i18n/languages` list and its `resolve` paths.
+  It forwards `GET` and `OPTIONS` on `/users/me` and `/users/me/meta`, and
+  `POST` and `OPTIONS` on `/users/me/update-credentials`.
+  The gateway answers `404` for requests outside its allow-list.
+
+`examples/problem-catalog.rs` exports the problem type for `products/identifiers`.
