@@ -59,6 +59,12 @@
   assertion issuers, which hosted identity generation cannot configure into
   the registry yet. Generate facts from the runtime file the server runs.
 
+- BREAKING: the compiler refuses a Proposal grant that holds `edit`, `revise`
+  or `rebase` unless its `readableInputs` cover every input it may write
+  (`writableInputs`, or every declared input when absent), with
+  `breg.proposal.input-write-unreadable`. Add the named inputs to
+  `readableInputs`. An agent profile without a task grant is exempt.
+
 - BREAKING: BReg signs every URL hook delivery with Standard Webhooks. The
   POST carries `webhook-id`, `webhook-timestamp` and `webhook-signature`, an
   HMAC-SHA-256 over the id, the timestamp and the exact body. It no longer
