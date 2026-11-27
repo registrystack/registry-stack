@@ -118,7 +118,7 @@ pub(crate) fn facts(
     let (id, entry) = selected(config, issuer)?;
     if !entry.assertion_issuers.is_empty() {
         return Err(FactsError::Unstatable(format!(
-            "authentication.oidc.issuers.{id}.assertionIssuers declares assertion issuers, which hosted identity generation cannot configure"
+            "authentication.oidc.issuers.{id}.assertionIssuers declares assertion issuers, which hosted identity generation cannot configure. Generate facts from the runtime file the server runs"
         )));
     }
     let core = entry.core();
@@ -235,4 +235,63 @@ pub(crate) fn write(facts: &IdentityFacts, output: &Path) -> Result<(), FactsErr
         .open(output)
         .map_err(FactsError::Write)?;
     file.write_all(yaml.as_bytes()).map_err(FactsError::Write)
+}
+
+#[cfg(test)]
+mod tests {
+    use registry_documents_core::{DocumentsProject, STANDARD_SCOPE_NAMES};
+
+    use super::*;
+
+    const STARTER: &str =
+        include_str!("../../../products/documents/examples/starter/documents.yaml");
+
+    #[test]
+    fn the_project_reader_and_the_facts_reader_refuse_the_same_standard_scope_names() {
+        assert_eq!(
+            STANDARD_SCOPE_NAMES,
+            identity_facts::STANDARD_SCOPE_NAMES,
+            "the two lists must not drift apart"
+        );
+    }
+
+    fn project_accepts(scope: &str) -> bool {
+        let text = STARTER.replacen(
+            "requiredScopes: [documents:staff]",
+            &format!("requiredScopes: [{scope}]"),
+            1,
+        );
+        DocumentsProject::decode("documents.yaml", text.as_bytes()).is_ok()
+    }
+
+    fn facts_accept(scope: &str) -> bool {
+        let text = format!(
+            "apiVersion: id.registrystack.org/formats/platform/identity-facts/v1\nkind: PlatformIdentityFacts\nproduct: documents\nissuer: https://identity.example.test\naudience: urn:example:documents\nallowedClients:\n  - case-portal\nclaims:\n  registry_actor_kind: string\naccessProfiles:\n  - id: staff\n    scopes: [{scope}]\n    requesterClients: [case-portal]\n    actorKind: human\n"
+        );
+        identity_facts::read("identity-facts", text.as_bytes()).is_ok()
+    }
+
+    #[test]
+    fn the_project_reader_accepts_the_scope_spellings_the_facts_reader_accepts() {
+        let long = format!("documents:{}", "a".repeat(120));
+        let spellings: [&str; 10] = [
+            "documents:staff",
+            "\"documents:staff \"",
+            "\"documents staff\"",
+            "\"Documents:Staff\"",
+            "\"documents:st\u{e4}ff\"",
+            "\"documents:*\"",
+            "\"documents:\\\"staff\"",
+            &long,
+            "openid",
+            "roles",
+        ];
+        for spelling in spellings {
+            assert_eq!(
+                project_accepts(spelling),
+                facts_accept(spelling),
+                "{spelling}"
+            );
+        }
+    }
 }

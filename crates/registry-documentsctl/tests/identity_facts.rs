@@ -403,6 +403,74 @@ fn an_unknown_issuer_is_refused_without_repeating_the_value_given() {
 }
 
 #[test]
+fn only_the_selected_issuers_assertion_issuers_block_identity_facts() {
+    let temporary = tempfile::tempdir().unwrap();
+    let (project, runtime) = starter(temporary.path());
+    two_issuers(&runtime);
+    let text = std::fs::read_to_string(&runtime).unwrap();
+    let clients = "        allowedClients: [case-portal, partner-portal]\n";
+    assert!(text.contains(clients));
+    std::fs::write(
+        &runtime,
+        text.replace(
+            clients,
+            &format!("{clients}        assertionIssuers:\n          partner-portal: [https://assertions.example.test]\n"),
+        ),
+    )
+    .unwrap();
+    assert_eq!(facts_of(&project, &runtime, "main"), GOLDEN_MAIN);
+
+    let output = runtime.parent().unwrap().join("refused.yaml");
+    let run = documentsctl(&[
+        "generate",
+        "identity-facts",
+        path(&project),
+        "--runtime-config",
+        path(&runtime),
+        "--output",
+        path(&output),
+        "--issuer",
+        "partner",
+    ]);
+    assert_eq!(run.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("assertion issuers"), "{stderr}");
+    assert!(stderr.contains("the server runs"), "{stderr}");
+    assert!(!output.exists());
+}
+
+#[test]
+fn a_standard_scope_name_is_refused_when_the_project_is_checked() {
+    let temporary = tempfile::tempdir().unwrap();
+    let (project, _) = starter(temporary.path());
+    let source = project.join("documents.yaml");
+    let text = std::fs::read_to_string(&source).unwrap();
+    assert!(text.contains("requiredScopes: [documents:staff]"));
+    std::fs::write(
+        &source,
+        text.replace(
+            "requiredScopes: [documents:staff]",
+            "requiredScopes: [openid]",
+        ),
+    )
+    .unwrap();
+    let checked = documentsctl(&["check", "--project", path(&project)]);
+    assert!(!checked.status.success());
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&checked.stdout),
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    assert!(
+        output.contains("documents.project.standard-scope-name"),
+        "{output}"
+    );
+    let package = project.parent().unwrap().join("package");
+    let built = documentsctl(&["package", path(&project), "--output", path(&package)]);
+    assert!(!built.status.success());
+}
+
+#[test]
 fn check_reports_an_empty_list_for_a_read_file_and_none_for_one_never_decoded() {
     let temporary = tempfile::tempdir().unwrap();
     let (project, runtime) = starter(temporary.path());
