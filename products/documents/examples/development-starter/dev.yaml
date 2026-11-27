@@ -19,7 +19,7 @@ people:
     subject: starter-staff
     client: case-portal
     grants:
-      documents: {profile: staff, scopes: ["documents:read"], claims: {registry_actor_kind: human}}
+      documents: {profile: staff, scopes: ["documents:staff"], claims: {registry_actor_kind: human}}
   partner:
     subject: starter-partner
     client: partner-portal

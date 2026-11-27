@@ -112,6 +112,47 @@ fn a_two_profile_issuer_states_its_clients_and_profiles_as_golden_facts() {
 }
 
 #[test]
+fn without_a_project_the_facts_come_from_the_runtime_package() {
+    let temporary = tempfile::tempdir().unwrap();
+    let (project, runtime) = starter(temporary.path());
+    let root = runtime.parent().unwrap();
+    let package = root.join("package");
+    let built = documentsctl(&["package", path(&project), "--output", path(&package)]);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let text = std::fs::read_to_string(&runtime).unwrap();
+    assert!(text.contains("/srv/registry-documents/package"));
+    std::fs::write(
+        &runtime,
+        text.replace("/srv/registry-documents/package", path(&package)),
+    )
+    .unwrap();
+    two_issuers(&runtime);
+    std::fs::write(project.join("documents.yaml"), "invalid project").unwrap();
+
+    let output = root.join("facts.yaml");
+    let run = documentsctl(&[
+        "generate",
+        "identity-facts",
+        "--runtime-config",
+        path(&runtime),
+        "--output",
+        path(&output),
+        "--issuer",
+        "main",
+    ]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(output).unwrap(), GOLDEN_MAIN);
+}
+
+#[test]
 fn a_missing_issuer_with_two_entries_is_refused_and_writes_nothing() {
     let temporary = tempfile::tempdir().unwrap();
     let (project, runtime) = starter(temporary.path());

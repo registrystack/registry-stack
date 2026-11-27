@@ -83,6 +83,17 @@
   refused. To migrate, write the store's or verifier's own IPv4 or native
   IPv6 address, or a name that answers one.
 
+- BREAKING: the project reader refuses an access profile whose every required
+  scope another access profile also requires
+  (`documents.project.profile-without-own-scope`). A person signs in through
+  any client of the deployment, so a profile selected by its client is safe
+  only when its scope gate cannot be met by a token meant for another profile.
+  Give each profile a scope no other profile requires. The starter's `staff`
+  profile now requires `documents:staff`.
+- Omit `PROJECT` from `documentsctl generate identity-facts` to read the
+  verified package named by the runtime. Hosted generation refuses issuer
+  entries that declare assertion issuers.
+
 - BREAKING: Document Store hook deliveries use Standard Webhooks. Each POST
   carries `accept`, `content-type`, `webhook-id`, `webhook-timestamp` and
   `webhook-signature`. The signature covers `webhook-id`, the attempt

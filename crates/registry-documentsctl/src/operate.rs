@@ -270,7 +270,7 @@ pub(crate) fn replay(
 }
 
 /// The report of a database command that did not finish.
-fn failure(path: &Path, declared: DeclaredPosture, error: RuntimeError) -> Outcome {
+pub(crate) fn failure(path: &Path, declared: DeclaredPosture, error: RuntimeError) -> Outcome {
     let refused = |exit, code, member| Outcome::refused(exit, code, member, error.to_string());
     let activation_refused = |activation: &ActivationError, member| {
         refused(
