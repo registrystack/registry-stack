@@ -444,14 +444,14 @@ impl fmt::Debug for MatchedEntitlement {
 #[doc(hidden)]
 pub fn authority_selected_by_principal(
     authority: &crate::config::AuthorityProfile,
-    actor_kind: ActorKind,
+    actor_kind: Option<ActorKind>,
     has_task_grant: bool,
     requester_tags: &[String],
 ) -> bool {
     if authority
         .actor_kind
-        .is_some_and(|required| required != actor_kind)
-        || (actor_kind == ActorKind::Agent
+        .is_some_and(|required| Some(required) != actor_kind)
+        || (actor_kind == Some(ActorKind::Agent)
             && !has_task_grant
             && authority.actor_kind != Some(ActorKind::Agent))
     {
@@ -486,7 +486,7 @@ pub fn match_entitlement(
     context: &AuthenticatedContext,
 ) -> Result<MatchedEntitlement, AuthorizationError> {
     let has_task_grant = match context.grant() {
-        Ok(Some(_)) if context.actor_kind() == ActorKind::Agent => true,
+        Ok(Some(_)) if context.actor_kind() == Some(ActorKind::Agent) => true,
         Ok(Some(_)) => return Err(AuthorizationError::Unauthorized(FailedCheck::ActorKind)),
         Err(error) => return Err(AuthorizationError::Unauthorized(task_grant_check(error))),
         Ok(None) => false,
@@ -498,7 +498,10 @@ pub fn match_entitlement(
         .find(|candidate| candidate.id == request.requirement)
         .ok_or(AuthorizationError::Unauthorized(FailedCheck::AccessProfile))?;
     if let Some(ceiling) = &requirement.grant_ceiling {
-        if !ceiling.actor_kinds.contains(&context.actor_kind()) {
+        if context
+            .actor_kind()
+            .is_none_or(|kind| !ceiling.actor_kinds.contains(&kind))
+        {
             return Err(AuthorizationError::Unauthorized(FailedCheck::ActorKind));
         }
         if !ceiling
@@ -525,13 +528,24 @@ pub fn match_entitlement(
     validate_request_subject_shape(requirement, &request.subjects)?;
 
     let mut matched = Vec::new();
+    let mut kind_refused = false;
     for (authority_profile, authority) in bundle.config.authority_profiles.iter() {
-        if !authority_selected_by_principal(
+        let selected = authority_selected_by_principal(
             authority,
             context.actor_kind(),
             has_task_grant,
             context.requester_tags(),
-        ) {
+        );
+        let misses_kind_pin = context.actor_kind().is_none()
+            && authority.actor_kind.is_some_and(|kind| {
+                authority_selected_by_principal(
+                    authority,
+                    Some(kind),
+                    has_task_grant,
+                    context.requester_tags(),
+                )
+            });
+        if !selected && !misses_kind_pin {
             continue;
         }
         if context.actor().is_some() && authority.kind != AuthorityKind::Delegated {
@@ -559,6 +573,10 @@ pub fn match_entitlement(
             {
                 continue;
             }
+            if misses_kind_pin {
+                kind_refused = true;
+                continue;
+            }
             matched.push(MatchedEntitlement {
                 authority_profile: authority_profile.to_owned(),
                 authority_kind: authority.kind,
@@ -571,6 +589,7 @@ pub fn match_entitlement(
 
     match matched.len() {
         1 => Ok(matched.remove(0)),
+        0 if kind_refused => Err(AuthorizationError::Unauthorized(FailedCheck::ActorKind)),
         0 => Err(AuthorizationError::Unauthorized(FailedCheck::AccessProfile)),
         _ => Err(AuthorizationError::AmbiguousAuthority),
     }
@@ -585,7 +604,7 @@ fn task_grant_matches(
     let Ok(Some(grant)) = context.grant() else {
         return false;
     };
-    context.actor_kind() == ActorKind::Agent
+    context.actor_kind() == Some(ActorKind::Agent)
         && grant.principal() == context.principal()
         && authority.grant_source_issuer.as_deref() == Some(grant.source_issuer())
         && context.client().is_some_and(|client| {
@@ -919,7 +938,23 @@ pub fn resolve_offline_fixture_authorization(
             let source_issuer = authority.grant_source_issuer.as_deref().ok_or(
                 AuthorizationError::Unauthorized(FailedCheck::TaskGrantBinding),
             )?;
-            let resource = bundle.config.authentication.oidc.audience();
+            let resource = bundle
+                .config
+                .authentication
+                .oidc
+                .issuers
+                .iter()
+                .find_map(|(_, entry)| match &entry.core.allowed_clients {
+                    registry_platform_config::AllowedClients::Listed(clients)
+                        if clients.contains(client) =>
+                    {
+                        Some(entry.audience())
+                    }
+                    _ => None,
+                })
+                .ok_or(AuthorizationError::Unauthorized(
+                    FailedCheck::TaskGrantBinding,
+                ))?;
             let names = &bundle.config.authentication.oidc.claims;
             let now = chrono::Utc::now().timestamp();
             let mut grant_claims = serde_json::json!({

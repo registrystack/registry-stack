@@ -27,17 +27,29 @@ fn evidencectl(arguments: &[&str]) -> Output {
 }
 
 fn generate(project: &Path, output: &Path) -> Output {
-    evidencectl(&[
+    generate_for(project, output, None)
+}
+
+fn generate_for(project: &Path, output: &Path, issuer: Option<&str>) -> Output {
+    let project_path = project.to_string_lossy();
+    let target_path = project.join("local-target.yaml");
+    let target = target_path.to_string_lossy();
+    let output = output.to_string_lossy();
+    let mut arguments = vec![
         "--format",
         "json",
         "generate",
         "identity-facts",
-        &project.to_string_lossy(),
+        &project_path,
         "--target",
-        &project.join("local-target.yaml").to_string_lossy(),
+        &target,
         "--output",
-        &output.to_string_lossy(),
-    ])
+        &output,
+    ];
+    if let Some(issuer) = issuer {
+        arguments.extend(["--issuer", issuer]);
+    }
+    evidencectl(&arguments)
 }
 
 fn report(output: &Output) -> Value {
@@ -78,6 +90,64 @@ fn copy_project(into: &Path) {
         }
     }
     copy(&example(), into);
+}
+
+fn copy_project_with_two_issuers(project: &Path) {
+    copy_project(project);
+    let target = project.join("local-target.yaml");
+    let text = fs::read_to_string(&target).unwrap();
+    let second = concat!(
+        "      partner:\n",
+        "        issuer: https://partner.invalid\n",
+        "        audience: urn:example:resource:partner-evidence\n",
+        "        jwksSource: {type: uri, uri: https://partner.invalid/jwks}\n",
+        "        algorithms: [ES256]\n",
+        "        allowedClients: [partner-client]\n",
+        "        maximumTokenLifetimeSeconds: 300\n",
+    );
+    let marker = "    principalClaim: sub\n";
+    assert!(text.contains(marker));
+    fs::write(target, text.replace(marker, &format!("{second}{marker}"))).unwrap();
+}
+
+#[test]
+fn two_entries_require_an_issuer_argument() {
+    let project = tempfile::tempdir().unwrap();
+    copy_project_with_two_issuers(project.path());
+    let output = generate(project.path(), &project.path().join("facts.yaml"));
+    let response = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success(), "{response}");
+    assert!(
+        response.contains("identity.facts.issuer-required"),
+        "{response}"
+    );
+}
+
+#[test]
+fn an_unknown_issuer_argument_is_refused() {
+    let project = tempfile::tempdir().unwrap();
+    copy_project_with_two_issuers(project.path());
+    let output = generate_for(
+        project.path(),
+        &project.path().join("facts.yaml"),
+        Some("unknown"),
+    );
+    let response = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success(), "{response}");
+    assert!(
+        response.contains("identity.facts.unknown-issuer"),
+        "{response}"
+    );
+}
+
+#[test]
+fn the_selected_issuer_supplies_the_identity_facts() {
+    let project = tempfile::tempdir().unwrap();
+    copy_project_with_two_issuers(project.path());
+    let path = project.path().join("facts.yaml");
+    report(&generate_for(project.path(), &path, Some("partner")));
+    let facts = fs::read_to_string(path).unwrap();
+    golden("facts-partner.yaml", &facts);
 }
 
 #[test]
@@ -502,4 +572,47 @@ fn a_profile_that_names_no_kind_admits_humans_and_services() {
         serde_json::json!(["human", "service"])
     );
     assert!(profile["selectedBy"].get("registry_actor_kind").is_none());
+}
+
+#[test]
+fn a_refused_target_check_lists_explicit_settings_after_posture() {
+    let project = tempfile::tempdir().unwrap();
+    copy_project(project.path());
+    let target = project.path().join("local-target.yaml");
+    let text = fs::read_to_string(&target).unwrap();
+    assert!(text.contains("        accessTokenType: at+jwt"));
+    fs::write(
+        &target,
+        text.replace(
+            "        accessTokenType: at+jwt",
+            "        accessTokenType: JWT",
+        ) + "\nunrelatedMember: invalid\n",
+    )
+    .unwrap();
+    let output = evidencectl(&[
+        "--format",
+        "json",
+        "check",
+        "--posture",
+        "development",
+        &project.path().to_string_lossy(),
+        "--target",
+        &target.to_string_lossy(),
+    ]);
+    assert!(!output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let report: Value = serde_json::from_str(&text).unwrap();
+    let settings = report["explicitProductionSettings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("explicit settings missing: {text}"));
+    assert_eq!(settings.len(), 1);
+    assert_eq!(settings[0]["code"], "platform.posture.jwt-access-token");
+    assert_eq!(settings[0]["file"], target.to_string_lossy().as_ref());
+    assert_eq!(
+        settings[0]["pointer"],
+        "/authentication/oidc/issuers/primary/accessTokenType"
+    );
+    assert!(
+        text.find("\"posture\"").unwrap() < text.find("\"explicitProductionSettings\"").unwrap()
+    );
 }

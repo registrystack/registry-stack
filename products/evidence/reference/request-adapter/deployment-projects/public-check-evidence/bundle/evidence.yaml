@@ -5,23 +5,24 @@ audit:
   hashKeyVersion: 1
 authentication:
   oidc:
-    algorithms:
-      - RS256
-    allowedClients: unrestricted
-    audience: urn:example:resource:certificate-check
     evidenceAudienceClaim: evidence_audience
-    issuer: http://127.0.0.1:8082
-    jwksSource:
-      type: uri
-      uri: http://127.0.0.1:8082/oauth2/jwks
-    maximumTokenLifetimeSeconds: 300
+    issuers:
+      primary:
+        accessTokenType: at+jwt
+        algorithms:
+          - RS256
+        allowedClients: unrestricted
+        audience: urn:example:resource:certificate-check
+        issuer: http://127.0.0.1:8082
+        jwksSource:
+          type: uri
+          uri: http://127.0.0.1:8082/oauth2/jwks
+        maximumTokenLifetimeSeconds: 300
+        revokedKeyIds: []
     principalClaim: sub
     requesterTagsClaim: evidence_tags
     requiredScopes:
       - evidence:request
-    revokedKeyIds: []
-    tokenTypes:
-      - at+jwt
 authorityProfiles: {}
 issuer:
   uri: urn:example:issuer:certificate-check

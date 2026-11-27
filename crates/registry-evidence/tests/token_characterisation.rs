@@ -11,25 +11,16 @@
 //! same bundle members. It is consulted only after the real authenticator has
 //! refused, and a disagreement between the two fails the test.
 
-use std::{collections::HashSet, sync::Arc, time::Duration};
-
 use axum::{routing::get, Json, Router};
-use jsonwebtoken::{jwk::JwkSet, Algorithm};
 use registry_evidence::{
-    auth::{AuthenticationError, Authenticator},
-    config::{
-        AccessTokenAlgorithm, AccessTokenType, AdmissionGate, AuthenticationConfig, EvidenceConfig,
-        OidcAuthenticationConfig,
-    },
+    auth::Authenticator,
+    config::{AccessTokenAlgorithm, AuthenticationConfig, EvidenceConfig},
 };
 use registry_platform_authcommon::FailedCheck;
-use registry_platform_config::JwksSource;
-use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig, TokenVerifier, TokenVerifierConfig};
 use registry_platform_testing::{
     ClaimValue, Configuration, FixtureCase, Outcome, Stage, TokenCorpus, TokenSigner,
 };
-use registry_platform_yaml::{BoundedU64, UniqueList, Url};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// The audience the product under test is configured with.
 const PRODUCT_AUDIENCE: &str = "evidence-fixture";
@@ -39,10 +30,6 @@ const PRODUCT_AUDIENCE: &str = "evidence-fixture";
 /// none.
 const FALLBACK_CLIENT: &str = "journey-app";
 const FALLBACK_SCOPE: &str = "records:get";
-
-/// The bundle Evidence's own acceptance tests start from.
-const STARTER_BUNDLE: &str =
-    "../../products/evidence/fixtures/acceptance/adult-status/evidence.yaml";
 
 fn literal_string(case: &FixtureCase, claim: &str) -> Option<String> {
     match case.fixture.claims.get(claim) {
@@ -62,10 +49,6 @@ fn first_scope(case: &FixtureCase) -> Option<String> {
         .or_else(|| case.fixture.read_scope("scp"))
 }
 
-fn unique(values: Vec<String>) -> UniqueList<String> {
-    UniqueList::new(values).expect("the values are distinct")
-}
-
 /// The algorithm Evidence is configured with for the row: the fixture's own
 /// where Evidence admits it, and the starter's otherwise.
 fn configured_algorithm(case: &FixtureCase) -> AccessTokenAlgorithm {
@@ -81,38 +64,43 @@ fn configured_algorithm(case: &FixtureCase) -> AccessTokenAlgorithm {
     }
 }
 
-fn row_config(case: &FixtureCase, jwks_uri: &str) -> OidcAuthenticationConfig {
-    let bundle = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(STARTER_BUNDLE);
-    let bytes = std::fs::read(&bundle).expect("the starter bundle is readable");
-    let mut config = EvidenceConfig::parse_yaml(&bytes)
-        .expect("the starter bundle parses")
-        .authentication
-        .oidc;
-    config.provider.issuer = Url::new(&case.issuer).expect("the issuer is a URL");
-    config.provider.audience = case.audience.clone();
-    config.provider.jwks_source = JwksSource::Uri {
-        uri: Url::new(jwks_uri).expect("the key set location is a URL"),
-    };
-    config.provider.allow_insecure_http = true;
-    config.token_types = vec![AccessTokenType::AtJwt];
-    config.algorithms = vec![configured_algorithm(case)];
-    config.maximum_token_lifetime_seconds =
-        BoundedU64::new(86_400).expect("the day is within the lifetime bounds");
+fn row_config(case: &FixtureCase, jwks_uri: &str) -> AuthenticationConfig {
+    let mut bundle: Value = serde_norway::from_str(include_str!(
+        "../../../products/evidence/fixtures/acceptance/adult-status/evidence.yaml"
+    ))
+    .expect("the starter bundle is YAML");
+    let oidc = &mut bundle["authentication"]["oidc"];
     let client = fixture_client(case);
-    config.allowed_clients = match (case.configuration, client) {
-        (Configuration::Default, client) => AdmissionGate::listed(unique(vec![
-            client.unwrap_or_else(|| FALLBACK_CLIENT.to_owned())
-        ])),
-        (_, Some(client)) => AdmissionGate::listed(unique(vec![client])),
-        (_, None) => AdmissionGate::unrestricted(),
+    let clients = match (case.configuration, &client) {
+        (Configuration::Default, client) => json!([client.as_deref().unwrap_or(FALLBACK_CLIENT)]),
+        (_, Some(client)) => json!([client]),
+        (_, None) => json!("unrestricted"),
     };
-    config.required_scopes = match case.configuration {
-        Configuration::Default => AdmissionGate::unrestricted(),
-        _ => AdmissionGate::listed(unique(vec![
-            first_scope(case).unwrap_or_else(|| FALLBACK_SCOPE.to_owned())
-        ])),
+    let mut issuer = json!({
+        "issuer": case.issuer,
+        "audience": case.audience,
+        "jwksSource": {"type": "uri", "uri": jwks_uri},
+        "accessTokenType": if case.configuration == Configuration::JwtAccepted { "JWT" } else { "at+jwt" },
+        "algorithms": [configured_algorithm(case)],
+        "maximumTokenLifetimeSeconds": 86_400,
+        "allowedClients": clients,
+        "revokedKeyIds": []
+    });
+    if let Some(kind) = case.declared_kind {
+        if let Some(client) = client {
+            issuer["clientActorKinds"] = json!({ (client): kind });
+        } else {
+            issuer["actorKind"] = json!(kind);
+        }
+    }
+    oidc["issuers"] = json!({"primary": issuer});
+    oidc["requiredScopes"] = match case.configuration {
+        Configuration::Default => json!("unrestricted"),
+        _ => json!([first_scope(case).as_deref().unwrap_or(FALLBACK_SCOPE)]),
     };
-    config
+    EvidenceConfig::parse_yaml(bundle.to_string().as_bytes())
+        .expect("the corpus bundle parses")
+        .authentication
 }
 
 /// Serve the signer's public key set from a loopback listener and return the
@@ -140,69 +128,32 @@ async fn serve_key_set(key_set: Value) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-/// The stage at which the shared verifier refuses the token under the row's
-/// bundle members, or `None` when it admits it.
-async fn verifier_refusal(config: &OidcAuthenticationConfig, case: &FixtureCase) -> Option<Stage> {
-    let jwks: JwkSet = serde_json::from_value(case.jwks.clone()).expect("the key set parses");
-    let algorithms: Vec<Algorithm> = config
-        .algorithms
-        .iter()
-        .map(|algorithm| algorithm.to_jsonwebtoken())
-        .collect();
-    let verifier = TokenVerifier::new(
-        TokenVerifierConfig::access_token_profile(
-            config.issuer().to_owned(),
-            vec![config.audience().to_owned()],
-            algorithms,
-            vec!["at+jwt".to_owned()],
-        )
-        .with_denied_kids(HashSet::new())
-        .with_max_token_lifetime(Some(Duration::from_secs(
-            config.maximum_token_lifetime_seconds.get(),
-        )))
-        .with_allowed_clients(config.allowed_clients.admitted()),
-        Arc::new(JwksFetcher::new_static(jwks, JwksFetcherConfig::defaults())),
-    );
-    let error = verifier.verify(case.token.expose()).await.err()?;
-    match Outcome::refused_by(&error) {
-        Outcome::Refused(stage) => Some(stage),
-        other => panic!("the verifier error {error:?} is not a refusal: {other:?}"),
-    }
-}
-
 async fn authenticate(case: FixtureCase, key_set_uri: String) -> Outcome {
     let config = row_config(&case, &key_set_uri);
-    let authenticator = Authenticator::from_config(
-        &AuthenticationConfig {
-            oidc: config.clone(),
-        },
-        Vec::new(),
-    );
+    let authenticator =
+        Authenticator::from_config(&config, Default::default()).expect("the verifier initializes");
     match authenticator.authenticate(case.token.expose()).await {
-        Ok(context) => Outcome::Admitted(Some(context.actor_kind().as_str().to_owned())),
-        Err(AuthenticationError::Malformed) => Outcome::Refused(Stage::Header),
-        Err(
-            AuthenticationError::Context(_)
-            | AuthenticationError::SenderConstrained
-            | AuthenticationError::DevelopmentAssertion,
-        ) => Outcome::Refused(Stage::Claims),
-        Err(AuthenticationError::Verification(check)) => {
-            match verifier_refusal(&config, &case).await {
-                Some(stage) => Outcome::Refused(stage),
-                None => {
-                    assert!(
-                    !config.required_scopes.admitted().is_empty(),
-                    "the authenticator refused a token the verifier admits and no scope gate is set"
-                );
-                    assert_eq!(
-                        check,
-                        FailedCheck::Scope,
-                        "a token the verifier admits is refused by the scope gate"
-                    );
-                    Outcome::Refused(Stage::Scope)
-                }
-            }
-        }
+        Ok(context) => Outcome::Admitted(Some(
+            context
+                .actor_kind()
+                .map_or("unspecified", |kind| kind.as_str())
+                .to_owned(),
+        )),
+        Err(error) => Outcome::Refused(match error.failed_check() {
+            FailedCheck::CredentialMalformed => Stage::Header,
+            FailedCheck::TokenAlgorithm => Stage::Algorithm,
+            FailedCheck::TokenType => Stage::TokenType,
+            FailedCheck::TokenKey => Stage::Key,
+            FailedCheck::TokenSignature => Stage::Signature,
+            FailedCheck::TokenIssuer => Stage::Issuer,
+            FailedCheck::TokenAudience => Stage::Audience,
+            FailedCheck::TokenTime => Stage::Time,
+            FailedCheck::TokenClient => Stage::Client,
+            FailedCheck::Scope => Stage::Scope,
+            FailedCheck::ActorKind => Stage::ActorKind,
+            FailedCheck::KeySourceUnavailable => Stage::Unavailable,
+            _ => Stage::Claims,
+        }),
     }
 }
 

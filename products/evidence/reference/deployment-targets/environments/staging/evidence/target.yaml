@@ -20,22 +20,23 @@ listener:
   shutdownGraceMilliseconds: 30000
 authentication:
   oidc:
-    issuer: https://issuer.staging.example.org
-    audience: evidence.staging.example.org
-    tokenTypes:
-    - at+jwt
-    algorithms:
-    - ES256
-    jwksSource:
-      type: uri
-      uri: https://issuer.staging.example.org/.well-known/jwks.json
+    issuers:
+      primary:
+        issuer: https://issuer.staging.example.org
+        audience: evidence.staging.example.org
+        accessTokenType: at+jwt
+        algorithms:
+        - ES256
+        jwksSource:
+          type: uri
+          uri: https://issuer.staging.example.org/.well-known/jwks.json
+        allowedClients: unrestricted
+        maximumTokenLifetimeSeconds: 300
+        revokedKeyIds: []
     principalClaim: sub
     requesterTagsClaim: evidence_tags
     evidenceAudienceClaim: evidence_audience
-    allowedClients: unrestricted
     requiredScopes: unrestricted
-    maximumTokenLifetimeSeconds: 300
-    revokedKeyIds: []
 connections: {}
 secretProviders:
   file:

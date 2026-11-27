@@ -119,11 +119,23 @@ pub(crate) fn render_with_posture(
     report: &Value,
     posture: Option<registry_platform_config::DeclaredPosture>,
 ) -> String {
+    render_with_explicit_settings(report, posture, None)
+}
+
+pub(crate) fn render_with_explicit_settings(
+    report: &Value,
+    posture: Option<registry_platform_config::DeclaredPosture>,
+    settings: Option<Vec<registry_cli_report::ExplicitSettingLine>>,
+) -> String {
     let report =
         registry_cli_report::Report::new(report, registry_platform_buildinfo::DISPLAY_VERSION)
             .expect("an Evidence command supplies a valid report envelope");
     let report = match posture {
         Some(posture) => report.with_posture(posture),
+        None => report,
+    };
+    let report = match settings {
+        Some(settings) => report.explicit_settings(settings),
         None => report,
     };
     serde_json::to_string(&report).expect("a JSON value always serializes")

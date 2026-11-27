@@ -1540,7 +1540,7 @@ privacyExpectation:
             "id":"production", "project":"production-handoff", "authority":"authority.yaml", "assuranceProfile":"production",
             "package":{"root":self.root.join("activated/bundle")},
             "service":{"providerId":"urn:example:providers:evidence","issuer":"urn:example:issuers:evidence","publicOrigin":"https://evidence.example.test","trustDomain":"urn:example:trust-domains:acceptance"},
-            "authentication":{"oidc":{"issuer":identity,"audience":TOKEN_AUDIENCE,"jwksSource":{"type":"uri","uri":format!("{identity}/.well-known/jwks.json")},"tokenTypes":["at+jwt"],"algorithms":["ES256"],"principalClaim":"sub","requesterTagsClaim":"evidence_tags","evidenceAudienceClaim":"evidence_audience","allowedClients":"unrestricted","requiredScopes":"unrestricted","maximumTokenLifetimeSeconds":300,"revokedKeyIds":[]}},
+            "authentication":{"oidc":{"issuers":{"primary":{"issuer":identity,"audience":TOKEN_AUDIENCE,"jwksSource":{"type":"uri","uri":format!("{identity}/.well-known/jwks.json")},"accessTokenType":"at+jwt","algorithms":["ES256"],"allowedClients":"unrestricted","maximumTokenLifetimeSeconds":300,"revokedKeyIds":[]}},"principalClaim":"sub","requesterTagsClaim":"evidence_tags","evidenceAudienceClaim":"evidence_audience","requiredScopes":"unrestricted"}},
             "connections":{"people":source_connection},
             "secretProviders":{"file":{"root":self.secrets}},
             "signer":{"type":"transit","algorithm":"ES256","publicJwkFile":format!("public-keys/{governed_public_name}"),"unixSocketPath":self.root.join("transit-proxy.sock"),"mount":"transit","keyName":"evidence-signing","keyVersion":1,"attemptTimeoutMilliseconds":2000},

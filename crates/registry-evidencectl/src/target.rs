@@ -244,13 +244,15 @@ pub(crate) fn create_local_target(
         },
         "listener": {"bind": "127.0.0.1:8080", "trustProxyIdentityHeaders": false},
         "authentication": {"oidc": {
-            "issuer": "http://127.0.0.1:8081",
-            "audience": "urn:example:audience:local-evidence",
-            "tokenTypes": ["at+jwt"], "algorithms": ["ES256"],
-            "jwksSource": {"type": "uri", "uri": "http://127.0.0.1:8081/oauth2/jwks"},
+            "issuers": {"primary": {
+                "issuer": "http://127.0.0.1:8081",
+                "audience": "urn:example:audience:local-evidence",
+                "accessTokenType": "at+jwt", "algorithms": ["ES256"],
+                "jwksSource": {"type": "uri", "uri": "http://127.0.0.1:8081/oauth2/jwks"},
+                "maximumTokenLifetimeSeconds": 300
+            }},
             "principalClaim": "sub", "requesterTagsClaim": "evidence_tags",
-            "evidenceAudienceClaim": "evidence_audience", "requiredScopes": ["evidence:request"],
-            "maximumTokenLifetimeSeconds": 300
+            "evidenceAudienceClaim": "evidence_audience", "requiredScopes": ["evidence:request"]
         }},
         "connections": connections,
         "secretProviders": {"file": {"root": ".generated/secrets"}},

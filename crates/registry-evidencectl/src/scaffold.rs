@@ -840,7 +840,7 @@ privacyExpectation:
         "authority":"dev-authority.yaml",
         "service":{"providerId":"urn:example:provider:local-evidence","issuer":"urn:example:issuer:local-evidence","publicOrigin":"http://127.0.0.1:8080","trustDomain":"urn:example:trust:local-evidence"},
         "listener":{"bind":"127.0.0.1:8080","trustProxyIdentityHeaders":false},
-        "authentication":{"oidc":{"issuer":"http://127.0.0.1:8081","audience":"urn:example:audience:local-evidence","tokenTypes":["at+jwt"],"algorithms":["ES256"],"jwksSource":{"type":"uri","uri":"http://127.0.0.1:8081/oauth2/jwks"},"principalClaim":"sub","requesterTagsClaim":"evidence_tags","evidenceAudienceClaim":"evidence_audience","requiredScopes":["evidence:request"],"maximumTokenLifetimeSeconds":300}},
+        "authentication":{"oidc":{"issuers":{"primary":{"issuer":"http://127.0.0.1:8081","audience":"urn:example:audience:local-evidence","accessTokenType":"at+jwt","algorithms":["ES256"],"jwksSource":{"type":"uri","uri":"http://127.0.0.1:8081/oauth2/jwks"},"maximumTokenLifetimeSeconds":300}},"principalClaim":"sub","requesterTagsClaim":"evidence_tags","evidenceAudienceClaim":"evidence_audience","requiredScopes":["evidence:request"]}},
         "connections":{"starter-source":{"endpoints":if sqlite {json!({})} else {json!({"starter-source":{"origin":"http://127.0.0.1:4010","authentication":{"type":"none"}}})}}},
         "secretProviders":{"file":{"root":".generated/secrets"}},
         "signer":{"type":"local-jwk","algorithm":"ES256","privateKeyRef":"secret:file/signing-p256-private-jwk","publicJwkFile":".generated/secrets/signing-p256-public.jwk.json"},

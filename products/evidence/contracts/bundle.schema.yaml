@@ -358,15 +358,18 @@ allOf:
           properties:
             oidc:
               properties:
-                allowInsecureHttp:
-                  const: false
-                issuer:
-                  $ref: '#/$defs/DeployableOidcEndpoint'
-                  pattern: '^[^?]*$'
-                jwksSource:
-                  properties:
-                    uri:
-                      $ref: '#/$defs/DeployableOidcEndpoint'
+                issuers:
+                  additionalProperties:
+                    properties:
+                      allowInsecureHttp:
+                        const: false
+                      issuer:
+                        $ref: '#/$defs/DeployableOidcEndpoint'
+                        pattern: '^[^?]*$'
+                      jwksSource:
+                        properties:
+                          uri:
+                            $ref: '#/$defs/DeployableOidcEndpoint'
         sourceConnections:
           additionalProperties:
             properties:
@@ -486,25 +489,85 @@ $defs:
     properties:
       oidc:
         description: >-
-          The one OpenID Connect issuer whose access tokens this deployment accepts, and the
-          rules a token from it must satisfy.
+          The OpenID Connect issuers whose access tokens this deployment accepts, and the
+          rules each token must satisfy.
         $ref: '#/$defs/oidc-authentication'
   oidc-authentication:
     type: object
     additionalProperties: false
     required:
-      - issuer
-      - audience
-      - tokenTypes
-      - algorithms
-      - jwksSource
+      - issuers
       - principalClaim
       - requesterTagsClaim
       - evidenceAudienceClaim
+      - requiredScopes
+    properties:
+      issuers:
+        description: The issuer entries a caller token may name, keyed by issuer id.
+        type: object
+        minProperties: 1
+        propertyNames:
+          $ref: '#/$defs/local-id'
+        additionalProperties:
+          $ref: '#/$defs/oidc-caller-issuer'
+      principalClaim:
+        description: >-
+          The only claim read as the principal, whose absence denies the request; `client_id`,
+          `azp`, request data, and proxy headers are not fallbacks.
+        $ref: '#/$defs/claim-name'
+      requesterTagsClaim:
+        description: >-
+          Names the verified claim whose tag list selects which authority profile can match
+          the request.
+        $ref: '#/$defs/claim-name'
+      evidenceAudienceClaim:
+        description: >-
+          Names the verified claim that fixes the audience an assertion is issued to, and
+          the public request cannot choose another audience.
+        $ref: '#/$defs/claim-name'
+      claims:
+        description: >-
+          Optional direct claim-name mapping for the shared contextual-authorization profile.
+          Omission uses the registry_* names defined by the profile. Names remain direct JWT
+          members even when they contain a dot.
+        $ref: '#/$defs/contextual-claim-names'
+      actorClaim:
+        description: >-
+          Names the verified claim read as the actor alongside the principal, and omitting
+          the key enables no fallback actor source.
+        $ref: '#/$defs/claim-name'
+      requiredScopes:
+        description: >-
+          Scope gate every bundle decides, read from the verified token's scope set after
+          signature verification and before any authority claim is read. The keyword
+          `unrestricted` applies no scope gate; a list names the scopes every inbound token
+          must carry. An omitted key and an empty list are refused; a missing scope is never
+          inferred from tags, principal, roles, `sub`, or request fields.
+        oneOf:
+          - description: Apply no scope gate.
+            const: unrestricted
+          - description: Require every listed scope.
+            type: array
+            minItems: 1
+            maxItems: 32
+            uniqueItems: true
+            items:
+              description: One RFC 6749 scope-token every inbound token must carry.
+              type: string
+              minLength: 1
+              maxLength: 256
+              pattern: ^[\x21\x23-\x5B\x5D-\x7E]+$
+  oidc-caller-issuer:
+    type: object
+    additionalProperties: false
+    required:
+      - issuer
+      - audience
+      - algorithms
+      - jwksSource
       - maximumTokenLifetimeSeconds
       - revokedKeyIds
       - allowedClients
-      - requiredScopes
     properties:
       issuer:
         description: >-
@@ -527,20 +590,28 @@ $defs:
         type: string
         minLength: 1
         maxLength: 512
-      tokenTypes:
+      accessTokenType:
         description: >-
-          Allowlist of the exact `typ` value an inbound token's protected JWT header must
-          declare.
-        type: array
-        minItems: 1
-        maxItems: 4
-        uniqueItems: true
-        items:
-          description: >-
-            One exact protected-header `typ` value accepted on an inbound access token.
-          enum:
-            - at+jwt
-            - application/at+jwt
+          The access-token media type this issuer uses. The default at+jwt admits
+          both RFC 9068 spellings. JWT admits the generic JWT type with ID-token
+          markers refused and is recorded as an explicit production setting.
+        enum: [at+jwt, JWT]
+        default: at+jwt
+      scopeClaim:
+        description: The direct JWT member this issuer uses for scopes.
+        $ref: '#/$defs/ExternalId'
+        default: scope
+      actorKind:
+        description: Caller kind declared for this issuer.
+        enum: [human, agent, service]
+      clientActorKinds:
+        description: Caller kinds declared for individual clients of this issuer.
+        type: object
+        minProperties: 1
+        propertyNames:
+          $ref: '#/$defs/ExternalId'
+        additionalProperties:
+          enum: [human, agent, service]
       algorithms:
         description: >-
           Closes the set of signature algorithms accepted on an inbound access token, and
@@ -589,27 +660,6 @@ $defs:
           alone. Omission trusts only the system roots, and the profile is rejected outright
           when `jwksSource.uri` is a local HTTP origin.
         $ref: '#/$defs/local-id'
-      principalClaim:
-        description: >-
-          The only claim read as the principal, whose absence denies the request; `client_id`,
-          `azp`, request data, and proxy headers are not fallbacks.
-        $ref: '#/$defs/claim-name'
-      requesterTagsClaim:
-        description: >-
-          Names the verified claim whose tag list selects which authority profile can match
-          the request.
-        $ref: '#/$defs/claim-name'
-      evidenceAudienceClaim:
-        description: >-
-          Names the verified claim that fixes the audience an assertion is issued to, and
-          the public request cannot choose another audience.
-        $ref: '#/$defs/claim-name'
-      claims:
-        description: >-
-          Optional direct claim-name mapping for the shared contextual-authorization profile.
-          Omission uses the registry_* names defined by the profile. Names remain direct JWT
-          members even when they contain a dot.
-        $ref: '#/$defs/contextual-claim-names'
       maximumTokenLifetimeSeconds:
         description: >-
           Caps the accepted `exp - iat` interval, and its presence requires `iat` and an `exp`
@@ -632,11 +682,6 @@ $defs:
           minLength: 1
           maxLength: 256
           pattern: ^[^\u0000-\u001F\u007F-\u009F]+$
-      actorClaim:
-        description: >-
-          Names the verified claim read as the actor alongside the principal, and omitting
-          the key enables no fallback actor source.
-        $ref: '#/$defs/claim-name'
       allowedClients:
         description: >-
           Machine-client admission every bundle decides, matched against the verified token's
@@ -686,27 +731,6 @@ $defs:
             type: string
             minLength: 1
             maxLength: 512
-      requiredScopes:
-        description: >-
-          Scope gate every bundle decides, read from the verified token's scope set after
-          signature verification and before any authority claim is read. The keyword
-          `unrestricted` applies no scope gate; a list names the scopes every inbound token
-          must carry. An omitted key and an empty list are refused; a missing scope is never
-          inferred from tags, principal, roles, `sub`, or request fields.
-        oneOf:
-          - description: Apply no scope gate.
-            const: unrestricted
-          - description: Require every listed scope.
-            type: array
-            minItems: 1
-            maxItems: 32
-            uniqueItems: true
-            items:
-              description: One RFC 6749 scope-token every inbound token must carry.
-              type: string
-              minLength: 1
-              maxLength: 256
-              pattern: ^[\x21\x23-\x5B\x5D-\x7E]+$
     if:
       required:
         - jwksSource

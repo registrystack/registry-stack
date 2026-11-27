@@ -3242,7 +3242,7 @@ fn failure_cases() -> Vec<FailureCase> {
             needs_runtime: false,
             check: (
                 "yaml.unexpected-end",
-                "the document ends inside the list or mapping opened with `[` on line 453, which needs a closing `]`",
+                "the document ends inside the list or mapping opened with `[` on line 454, which needs a closing `]`",
             ),
         },
         FailureCase {
@@ -3256,7 +3256,7 @@ fn failure_cases() -> Vec<FailureCase> {
                 );
             },
             prefix: "evidence: the configuration reader refused the configuration\nerror[config.unknown-key] ",
-            suffix: " /authentication/oidc/unknownField\n  `unknownField` is not a member of this mapping\n  next: Remove `unknownField`; the accepted keys are `issuer`, `audience`, `jwksSource`, `allowInsecureHttp`, `tokenTypes`, `algorithms`, `principalClaim`, `requesterTagsClaim`, `evidenceAudienceClaim`, `claims`, `maximumTokenLifetimeSeconds`, `revokedKeyIds`, `allowedClients`, `assertionIssuers`, `requiredScopes`, `actorClaim`, `tlsTrustProfile`.\n1 error, 0 warnings in 1 file\n",
+            suffix: " /authentication/oidc/unknownField\n  `unknownField` is not a member of this mapping\n  next: Remove `unknownField`; the accepted keys are `issuers`, `principalClaim`, `requesterTagsClaim`, `evidenceAudienceClaim`, `claims`, `requiredScopes`, `actorClaim`.\n1 error, 0 warnings in 1 file\n",
             needs_runtime: false,
             check: (
                 "config.unknown-key",
@@ -3532,7 +3532,7 @@ fn failure_cases() -> Vec<FailureCase> {
                 );
             },
             prefix: "evidence: the configuration reader refused the configuration\nerror[config.removed-key] ",
-            suffix: " /authentication/oidc/audiences\n  `audiences` is no longer accepted\n  next: Declare the one accepted audience as authentication.oidc.audience.\n1 error, 0 warnings in 1 file\n",
+            suffix: " /authentication/oidc/audiences\n  `audiences` is no longer accepted\n  next: Declare the one accepted audience as authentication.oidc.issuers.ISSUER_ID.audience.\n1 error, 0 warnings in 1 file\n",
             needs_runtime: false,
             check: (
                 "config.removed-key",
@@ -5682,7 +5682,7 @@ fn production_reports_package_development_settings_together() {
     deployment.replace(
         "bundle/evidence.yaml",
         "    issuer: https://identity.invalid",
-        "    issuer: https://identity.invalid\n    allowInsecureHttp: true",
+        "    issuer: https://identity.invalid\n        allowInsecureHttp: true",
     );
     deployment.seal();
 
@@ -5701,7 +5701,7 @@ fn production_reports_package_development_settings_together() {
         for (code, pointer) in [
             (
                 "platform.posture.insecure-issuer-http",
-                "/authentication/oidc/allowInsecureHttp",
+                "/authentication/oidc/issuers/primary/allowInsecureHttp",
             ),
             ("evidence.posture.local-assurance", "/assuranceProfile"),
         ] {
@@ -5725,7 +5725,7 @@ fn cli_reports_deployable_http_opt_in_as_both_semantic_and_posture_errors() {
     deployment.replace(
         "bundle/evidence.yaml",
         "    issuer: https://identity.invalid",
-        "    issuer: https://identity.invalid\n    allowInsecureHttp: true",
+        "    issuer: https://identity.invalid\n        allowInsecureHttp: true",
     );
     deployment.seal();
     for name in ["serve", "check", "bundle-check"] {
@@ -5744,7 +5744,7 @@ fn cli_reports_deployable_http_opt_in_as_both_semantic_and_posture_errors() {
         for expected in [
             "only the local assurance profile accepts",
             "platform.posture.insecure-issuer-http",
-            "/authentication/oidc/allowInsecureHttp",
+            "/authentication/oidc/issuers/primary/allowInsecureHttp",
             "rstack dev",
             "REGISTRY_STACK_POSTURE=development",
         ] {
@@ -5852,7 +5852,7 @@ fn startup_keeps_posture_findings_after_runtime_validation_refuses() {
     deployment.replace(
         "bundle/evidence.yaml",
         "    issuer: https://identity.invalid",
-        "    issuer: https://identity.invalid\n    allowInsecureHttp: true",
+        "    issuer: https://identity.invalid\n        allowInsecureHttp: true",
     );
     deployment.seal();
     let output = Command::new(env!("CARGO_BIN_EXE_evidence"))
@@ -5922,7 +5922,7 @@ fn activation_keeps_posture_findings_when_authority_binding_is_missing() {
     deployment.replace(
         "bundle/evidence.yaml",
         "    issuer: https://identity.invalid",
-        "    issuer: https://identity.invalid\n    allowInsecureHttp: true",
+        "    issuer: https://identity.invalid\n        allowInsecureHttp: true",
     );
     deployment.seal();
     let output = Command::new(env!("CARGO_BIN_EXE_evidence"))
@@ -6453,13 +6453,13 @@ outboundTls:
             fs::read_to_string(self.path("bundle/evidence.yaml")).expect("read staged bundle");
         let jwks_line = text
             .lines()
-            .find(|line| line.starts_with("      uri: "))
+            .find(|line| line.starts_with("          uri: "))
             .expect("the bundle names a JWKS URI")
             .to_owned();
         self.replace(
             "bundle/evidence.yaml",
             &format!("{jwks_line}\n"),
-            &format!("{jwks_line}\n    tlsTrustProfile: {profile}\n"),
+            &format!("{jwks_line}\n        tlsTrustProfile: {profile}\n"),
         );
         self.replace(
             "runtime.yaml",

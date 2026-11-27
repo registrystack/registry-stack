@@ -251,7 +251,7 @@ pub(crate) fn facts(inputs: &Inputs<'_>) -> Result<IdentityFacts> {
 
 /// The facts of a deployment: its target, the authority the target names, and
 /// the project's public client registrations.
-fn deployed(project: &Path, target_path: &Path) -> Result<IdentityFacts> {
+fn deployed(project: &Path, target_path: &Path, issuer_id: Option<&str>) -> Result<IdentityFacts> {
     let (project_doc, _) = normalized::read(project)?;
     let target_path = crate::target::target_path(target_path);
     let target_bytes = authored::read_authored_file(&target_path, "Evidence target")?;
@@ -273,8 +273,24 @@ fn deployed(project: &Path, target_path: &Path) -> Result<IdentityFacts> {
     .value;
 
     let oidc = &target.authentication.oidc;
+    let issuer = match issuer_id {
+        Some(id) => oidc.issuers.iter()
+            .find(|(candidate, _)| candidate.as_str() == id)
+            .map(|(_, issuer)| issuer)
+            .ok_or_else(|| refuse(
+                "identity.facts.unknown-issuer",
+                "The issuer argument does not name a target issuer. Choose an id from authentication.oidc.issuers.".to_owned(),
+            ))?,
+        None if oidc.issuers.len() == 1 => {
+            oidc.issuers.values().next().context("the target lists no issuer")?
+        }
+        None => return Err(refuse(
+            "identity.facts.issuer-required",
+            "Choose an entry from authentication.oidc.issuers with --issuer.".to_owned(),
+        )),
+    };
     // The gates serialize as the keyword `unrestricted` or a list.
-    let allowed_clients = match oidc.allowed_clients.as_ref().map(listed).transpose()? {
+    let allowed_clients = match issuer.allowed_clients.as_ref().map(listed).transpose()? {
         Some(Some(clients)) => Admission::Clients(clients),
         Some(None) | None => Admission::Unrestricted,
     };
@@ -334,8 +350,8 @@ fn deployed(project: &Path, target_path: &Path) -> Result<IdentityFacts> {
         });
     }
     facts(&Inputs {
-        issuer: oidc.issuer.as_str(),
-        audience: &oidc.audience,
+        issuer: issuer.issuer.as_str(),
+        audience: &issuer.audience,
         allowed_clients,
         required_scopes: &required_scopes,
         claims: &claims,
@@ -484,8 +500,13 @@ fn refuse(code: &'static str, message: String) -> anyhow::Error {
     Refusal { code, message }.into()
 }
 
-pub(crate) fn generate(project: &Path, target: &Path, output: &Path) -> Result<Generated> {
-    let facts = deployed(project, target)?;
+pub(crate) fn generate(
+    project: &Path,
+    target: &Path,
+    issuer_id: Option<&str>,
+    output: &Path,
+) -> Result<Generated> {
+    let facts = deployed(project, target, issuer_id)?;
     let yaml = facts.to_yaml()?;
     // The facts must read back, so a document the generator would refuse is
     // never written.
@@ -520,10 +541,11 @@ pub(crate) fn generate(project: &Path, target: &Path, output: &Path) -> Result<G
 pub(crate) fn run(
     project: PathBuf,
     target: PathBuf,
+    issuer_id: Option<&str>,
     output: PathBuf,
     format: crate::OutputFormat,
 ) -> Result<std::process::ExitCode> {
-    let generated = generate(&project, &target, &output)?;
+    let generated = generate(&project, &target, issuer_id, &output)?;
     match format {
         crate::OutputFormat::Human => println!(
             "wrote {} ({} claims, {} access profiles, {} assertion issuers)",

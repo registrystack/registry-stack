@@ -1011,18 +1011,20 @@ fn render_local_bundle(
         },
         "authentication": {
             "oidc": {
-                "issuer": issuer_origin,
-                "audience": audience,
-                "jwksSource": {"type": "uri", "uri": format!("{issuer_origin}/oauth2/jwks")},
-                "tokenTypes": ["at+jwt"],
-                "algorithms": ["RS256"],
+                "issuers": {"primary": {
+                    "issuer": issuer_origin,
+                    "audience": audience,
+                    "jwksSource": {"type": "uri", "uri": format!("{issuer_origin}/oauth2/jwks")},
+                    "accessTokenType": "at+jwt",
+                    "algorithms": ["RS256"],
+                    "allowedClients": "unrestricted",
+                    "maximumTokenLifetimeSeconds": 300,
+                    "revokedKeyIds": [],
+                }},
                 "principalClaim": "sub",
                 "requesterTagsClaim": "evidence_tags",
                 "evidenceAudienceClaim": "evidence_audience",
-                "allowedClients": "unrestricted",
                 "requiredScopes": ["evidence:invoke"],
-                "maximumTokenLifetimeSeconds": 300,
-                "revokedKeyIds": [],
             },
         },
         "audit": {
@@ -1055,10 +1057,12 @@ fn render_local_bundle(
         "requirements": requirements,
     });
     if !admission.allowed_clients.is_empty() {
-        bundle["authentication"]["oidc"]["allowedClients"] = json!(admission.allowed_clients);
+        bundle["authentication"]["oidc"]["issuers"]["primary"]["allowedClients"] =
+            json!(admission.allowed_clients);
     }
     if !admission.assertion_issuers.is_empty() {
-        bundle["authentication"]["oidc"]["assertionIssuers"] = json!(admission.assertion_issuers);
+        bundle["authentication"]["oidc"]["issuers"]["primary"]["assertionIssuers"] =
+            json!(admission.assertion_issuers);
     }
     Ok(bundle)
 }

@@ -697,7 +697,7 @@ async fn real_router_serves_all_definitions_concurrently_without_crossing_bounda
         protected_resource.json::<Value>(),
         json!({
             "resource": fixture.runtime.bundle().config.service.public_origin,
-            "authorization_servers": [fixture.runtime.bundle().config.authentication.oidc.issuer()],
+            "authorization_servers": [fixture.runtime.bundle().config.authentication.oidc.issuers.iter().next().unwrap().1.issuer()],
             "jwks_uri": format!(
                 "{}{}",
                 fixture.runtime.bundle().config.service.public_origin,
@@ -3649,12 +3649,17 @@ async fn admission_gates_refuse_unadmitted_clients_and_missing_scopes() {
             json!({"client_id": "records-reader", "scope": "records:read"}),
         ),
     ] {
+        let includes_scope = extra.get("scope").is_some();
+        let mut claims = authenticated_token_claims(TOKEN_ISSUER, "requester", Some(extra));
+        if !includes_scope {
+            claims.as_object_mut().unwrap().remove("scope");
+        }
         let error = authenticator
-            .authenticate(&access_token(Some(extra)))
+            .authenticate(&signed_access_token(claims))
             .await
             .expect_err(&format!("{label} was accepted"));
         assert!(
-            matches!(error, AuthenticationError::Verification(_)),
+            error.failed_check() == registry_platform_authcommon::FailedCheck::Scope,
             "{label}: {error:?}"
         );
     }
@@ -6077,10 +6082,9 @@ async fn absent_and_malformed_bearer_tokens_agree_when_the_request_body_is_other
     let mut missing_body = missing_header.json::<Value>();
     let mut malformed_body = malformed_token.json::<Value>();
     for denial in [&mut missing_body, &mut malformed_body] {
-        denial
-            .as_object_mut()
-            .expect("a problem body is an object")
-            .remove("traceId");
+        let problem = denial.as_object_mut().expect("a problem body is an object");
+        problem.remove("traceId");
+        problem.remove("failedCheck");
     }
     assert_eq!(
         missing_body, malformed_body,
@@ -6557,10 +6561,9 @@ async fn a_missing_holder_key_is_answered_after_authorization_not_before_it() {
     let mut authorization_denial = unmatched.json::<Value>();
     let mut format_denial = wrong_format.json::<Value>();
     for denial in [&mut authorization_denial, &mut format_denial] {
-        denial
-            .as_object_mut()
-            .expect("a problem body is an object")
-            .remove("traceId");
+        let problem = denial.as_object_mut().expect("a problem body is an object");
+        problem.remove("traceId");
+        problem.remove("failedCheck");
     }
     assert_eq!(
         authorization_denial, format_denial,
@@ -10004,19 +10007,43 @@ async fn acceptance_runtime_with_posture_authenticator(
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"keys": [private.public()]})))
         .mount(&prepared.server)
         .await;
-    let mut authentication = crate::bundle::Bundle::load(&prepared.bundle_root)
+    let mut config = crate::bundle::Bundle::load(&prepared.bundle_root)
         .expect("the packaged fixture loads")
-        .config
-        .authentication;
-    authentication.oidc.provider.jwks_source = registry_platform_config::JwksSource::Uri {
-        uri: registry_platform_yaml::Url::new(format!(
-            "{}/.well-known/jwks.json",
-            prepared.server.uri()
-        ))
-        .unwrap(),
-    };
-    let authenticator = crate::runtime::runtime_authenticator(&authentication, Vec::new(), posture);
-    initialize_acceptance(prepared, authenticator).await
+        .config;
+    config.edit_primary_issuer(|issuer| {
+        issuer.core.provider.jwks_source = registry_platform_config::JwksSource::Uri {
+            uri: registry_platform_yaml::Url::new(format!(
+                "{}/.well-known/jwks.json",
+                prepared.server.uri()
+            ))
+            .unwrap(),
+        };
+    });
+    let authenticator =
+        crate::runtime::runtime_authenticator(&config.authentication, Default::default(), posture)
+            .expect("the fixture verifier initializes");
+    let deployment = DeploymentInputs::load(
+        &prepared.runtime_path,
+        registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Development,
+            source: registry_platform_config::PostureSource::Flag,
+        },
+    )
+    .expect("the fixture deployment loads")
+    .with_test_posture(posture);
+    let runtime = Arc::new(
+        EvidenceRuntime::initialize_from_with_authenticator(deployment, authenticator)
+            .await
+            .expect("the fixture initializes"),
+    );
+    AcceptanceRuntime {
+        _temporary: prepared.temporary,
+        bundle_root: prepared.bundle_root,
+        runtime_path: prepared.runtime_path,
+        runtime,
+        server: prepared.server,
+        audit_path: prepared.audit_path,
+    }
 }
 
 async fn initialize_acceptance(
@@ -12891,6 +12918,10 @@ fn access_token_for(principal: &str, extra: Option<Value>) -> String {
 }
 
 fn access_token_for_issuer(issuer: &str, principal: &str, extra: Option<Value>) -> String {
+    signed_access_token(authenticated_token_claims(issuer, principal, extra))
+}
+
+fn authenticated_token_claims(issuer: &str, principal: &str, extra: Option<Value>) -> Value {
     let now = Utc::now().timestamp();
     let mut claims = json!({
         "iss": issuer,
@@ -12900,6 +12931,7 @@ fn access_token_for_issuer(issuer: &str, principal: &str, extra: Option<Value>) 
         "exp": now + 298,
         "client_id": "evidence-task-agent",
         "registry_actor_kind": "service",
+        "scope": "evidence:invoke",
         "evidence_tags": ["fixture-agency"],
         "evidence_audience": EVIDENCE_AUDIENCE
     });
@@ -12909,15 +12941,19 @@ fn access_token_for_issuer(issuer: &str, principal: &str, extra: Option<Value>) 
             .expect("claims are an object")
             .extend(extra);
     }
-    signed_access_token(claims)
+    claims
 }
 
 fn signed_access_token(claims: Value) -> String {
+    signed_access_token_with_type(claims, "at+jwt")
+}
+
+fn signed_access_token_with_type(claims: Value, typ: &str) -> String {
     let header = URL_SAFE_NO_PAD.encode(
         serde_json::to_vec(&json!({
             "alg": "ES256",
             "kid": "acceptance-auth-key",
-            "typ": "at+jwt"
+            "typ": typ
         }))
         .expect("JWT header serializes"),
     );

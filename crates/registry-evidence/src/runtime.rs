@@ -107,6 +107,8 @@ pub enum RuntimeInitializationError {
     RateLimit,
     #[error("the Evidence access-token issuer TLS trust profile could not initialize")]
     IssuerTrust,
+    #[error(transparent)]
+    Authentication(#[from] crate::auth::AuthenticationConfigurationError),
 }
 
 /// Why the audit boundary refused to initialize.
@@ -409,27 +411,29 @@ pub async fn validate_verification_material(
 }
 
 /// One safe failure classification for the public HTTP boundary.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RuntimeFailure {
     problem: ProblemCode,
     category: &'static str,
     /// The check a refusal failed. Present exactly when the problem is one of
     /// the refusal codes, which only [`refusal`] builds.
     check: Option<FailedCheck>,
+    pub(crate) remedy: Option<&'static str>,
+    pub(crate) declared_scope: Option<DeclaredScope>,
 }
 
 impl RuntimeFailure {
-    pub fn problem(self) -> ProblemCode {
+    pub fn problem(&self) -> ProblemCode {
         self.problem
     }
 
-    pub fn category(self) -> &'static str {
+    pub fn category(&self) -> &'static str {
         self.category
     }
 
     /// The check a refusal failed, for the operator's count and log line. It is
     /// written to no response.
-    pub fn check(self) -> Option<FailedCheck> {
+    pub fn check(&self) -> Option<FailedCheck> {
         self.check
     }
 }
@@ -611,22 +615,29 @@ fn build_sources(
 fn issuer_trust_roots(
     bundle: &Bundle,
     runtime_document: &RuntimeDocument,
-) -> Result<Vec<reqwest::Certificate>, RuntimeInitializationError> {
-    let Some(profile_name) = bundle
+) -> Result<BTreeMap<String, Vec<reqwest::Certificate>>, RuntimeInitializationError> {
+    bundle
         .config
         .authentication
         .oidc
-        .tls_trust_profile
-        .as_deref()
-    else {
-        return Ok(Vec::new());
-    };
-    crate::source::trust_profile_roots(
-        profile_name,
-        &runtime_document.config.outbound_tls,
-        &runtime_document.ca_bundles,
-    )
-    .ok_or(RuntimeInitializationError::IssuerTrust)
+        .issuers
+        .iter()
+        .filter_map(|(id, entry)| {
+            entry
+                .tls_trust_profile
+                .as_deref()
+                .map(|profile| (id, profile))
+        })
+        .map(|(id, profile)| {
+            let roots = crate::source::trust_profile_roots(
+                profile,
+                &runtime_document.config.outbound_tls,
+                &runtime_document.ca_bundles,
+            )
+            .ok_or(RuntimeInitializationError::IssuerTrust)?;
+            Ok((id.as_str().to_owned(), roots))
+        })
+        .collect()
 }
 
 /// Build the per-principal rate limiter the bundle declares.
@@ -646,9 +657,9 @@ fn rate_limiter(bundle: &Bundle) -> Result<EvidenceRateLimiter, RuntimeInitializ
 
 pub(crate) fn runtime_authenticator(
     config: &crate::config::AuthenticationConfig,
-    issuer_roots: Vec<reqwest::Certificate>,
+    issuer_roots: BTreeMap<String, Vec<reqwest::Certificate>>,
     posture: registry_platform_config::Posture,
-) -> Authenticator {
+) -> Result<Authenticator, RuntimeInitializationError> {
     let peer_policy = match posture {
         registry_platform_config::Posture::Production => {
             registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer
@@ -657,7 +668,7 @@ pub(crate) fn runtime_authenticator(
             registry_platform_httputil::PeerPolicy::AcceptDevelopmentPeer
         }
     };
-    Authenticator::from_config(config, issuer_roots).with_peer_policy(peer_policy)
+    Ok(Authenticator::from_config(config, issuer_roots)?.with_peer_policy(peer_policy))
 }
 
 /// Everything startup builds from one captured deployment, with whatever its
@@ -727,7 +738,7 @@ async fn assemble<A>(
             &bundle.config.authentication,
             issuer_trust_roots(&bundle, &runtime_document)?,
             runtime_document.posture.posture(),
-        )),
+        )?),
     };
 
     Ok(Startup {
@@ -3620,7 +3631,7 @@ struct RequestBatchAuditMaterial {
     purpose: String,
     requester_pseudonym: String,
     actor_pseudonym: Option<String>,
-    actor_kind: ActorKind,
+    actor_kind: Option<ActorKind>,
     client_pseudonym: Option<String>,
     items: Vec<RequestBatchItemAuditMaterial>,
 }
@@ -3993,7 +4004,7 @@ struct AcquiredFacts {
 struct AuditCaller {
     requester_pseudonym: String,
     actor_pseudonym: Option<String>,
-    actor_kind: ActorKind,
+    actor_kind: Option<ActorKind>,
     client_pseudonym: Option<String>,
 }
 
@@ -4006,7 +4017,7 @@ struct AuditMaterial {
     purpose: String,
     requester_pseudonym: String,
     actor_pseudonym: Option<String>,
-    actor_kind: ActorKind,
+    actor_kind: Option<ActorKind>,
     client_pseudonym: Option<String>,
     authority: AuditAuthority,
     subjects: Vec<AuditSubject>,
@@ -4255,6 +4266,8 @@ fn failure(problem: ProblemCode, category: &'static str) -> RuntimeFailure {
         problem,
         category,
         check: None,
+        remedy: None,
+        declared_scope: None,
     }
 }
 
@@ -4269,18 +4282,26 @@ fn refusal(problem: ProblemCode, category: &'static str, check: FailedCheck) -> 
         problem,
         category,
         check: Some(check),
+        remedy: None,
+        declared_scope: None,
     }
 }
 
 fn authentication_refusal(error: &AuthenticationError) -> RuntimeFailure {
-    refusal(
+    let mut failure = refusal(
         match error {
             AuthenticationError::DevelopmentAssertion => ProblemCode::DevelopmentAssertion,
             _ => ProblemCode::AuthenticationFailed,
         },
         "authentication",
         error.failed_check(),
-    )
+    );
+    match error {
+        AuthenticationError::CallerRefusal(note) => failure.remedy = note.remedy,
+        AuthenticationError::Scope(scope) => failure.declared_scope = Some(scope.clone()),
+        _ => {}
+    }
+    failure
 }
 
 fn evidence_unavailable_failure() -> RuntimeFailure {

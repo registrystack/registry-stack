@@ -1,6 +1,7 @@
 //! Strict OIDC access-token authentication and configured claim extraction.
 
 use std::{
+    collections::BTreeMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -8,16 +9,18 @@ use std::{
 #[cfg(test)]
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use registry_platform_authcommon::{validate_compact_access_token, DeclaredScope, FailedCheck};
+use registry_platform_config::{Admitted, ClientRule};
 use registry_platform_httputil::{FetchUrlPolicy, PeerPolicy};
 use registry_platform_oidc::{
     actor_kind, grant_claims, refuses_development_assertion, ActorKind, Audience, ClaimError,
-    ClaimNames, GrantClaims, GrantContextError, IssuerNetworkPolicy, JwksFetcher,
+    ClaimNames, DeclaredKinds, GrantClaims, GrantContextError, IssuerEntry, IssuerNetworkPolicy,
+    IssuerSet, JwksFetcher,
     JwksFetcherConfig, OidcError, TokenVerifier, TokenVerifierConfig, VerifiedToken,
 };
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use crate::config::{AccessTokenType, AuthenticationConfig, OidcAuthenticationConfig};
+use crate::config::{AuthenticationConfig, EvidenceCallerIssuer};
 
 const MAX_PRINCIPAL_BYTES: usize = 512;
 const MAX_TAGS: usize = 32;
@@ -67,7 +70,7 @@ pub struct AuthenticationClaimsConfig {
 #[derive(Clone)]
 pub struct Authenticator {
     peer_policy: PeerPolicy,
-    verifier: Arc<TokenVerifier>,
+    verification: Verification,
     claims: AuthenticationClaimsConfig,
     /// Scopes every token must carry, checked after verification and before
     /// any authority claim is read. Empty keeps the no-scope-gate behavior.
@@ -81,6 +84,29 @@ pub struct Authenticator {
     scope_claim: String,
     key_source: Arc<Mutex<KeySourceState>>,
 }
+
+#[derive(Clone)]
+enum Verification {
+    Configured(Arc<ConfiguredIssuers>),
+    Fixture(Arc<TokenVerifier>),
+}
+
+struct ConfiguredIssuers {
+    issuers: IssuerSet,
+    settings: BTreeMap<String, IssuerSettings>,
+    client_owners: BTreeMap<String, String>,
+}
+
+struct IssuerSettings {
+    scope_claim: String,
+    audience: String,
+    listed_clients: bool,
+    checks_assertion_issuers: bool,
+}
+
+#[derive(Debug, Error)]
+#[error("evidence.bundle.invalid-authentication: {0}")]
+pub struct AuthenticationConfigurationError(String);
 
 /// What is known about the issuer key set, and when it was last said aloud.
 ///
@@ -107,7 +133,7 @@ impl std::fmt::Debug for Authenticator {
 pub struct AuthenticatedContext {
     principal: String,
     actor: Option<String>,
-    actor_kind: ActorKind,
+    actor_kind: Option<ActorKind>,
     client: Option<String>,
     requester_tags: Vec<String>,
     evidence_audience: String,
@@ -132,6 +158,12 @@ pub enum TaskGrantError {
 }
 
 impl AuthenticatedContext {
+    #[cfg(test)]
+    pub(crate) fn with_test_actor_kind(mut self, actor_kind: Option<ActorKind>) -> Self {
+        self.actor_kind = actor_kind;
+        self
+    }
+
     pub fn principal(&self) -> &str {
         &self.principal
     }
@@ -140,7 +172,7 @@ impl AuthenticatedContext {
         self.actor.as_deref()
     }
 
-    pub const fn actor_kind(&self) -> ActorKind {
+    pub const fn actor_kind(&self) -> Option<ActorKind> {
         self.actor_kind
     }
 
@@ -189,7 +221,7 @@ impl AuthenticatedContext {
         Self {
             principal: "offline-fixture-principal".to_owned(),
             actor: None,
-            actor_kind,
+            actor_kind: Some(actor_kind),
             client: client.map(ToOwned::to_owned),
             requester_tags,
             evidence_audience: evidence_audience.to_owned(),
@@ -248,6 +280,10 @@ pub enum AuthenticationError {
     Malformed,
     #[error("access token verification failed")]
     Verification(FailedCheck),
+    #[error("access token verification failed")]
+    CallerRefusal(registry_platform_authcommon::RefusalNote),
+    #[error("the access token lacks a required scope")]
+    Scope(DeclaredScope),
     #[error("required authenticated context is missing or invalid")]
     Context(FailedCheck),
     #[error("access token is bound to a sender proof this profile cannot validate")]
@@ -263,6 +299,8 @@ impl AuthenticationError {
         match self {
             Self::Malformed => FailedCheck::CredentialMalformed,
             Self::Verification(check) | Self::Context(check) => *check,
+            Self::CallerRefusal(note) => note.check,
+            Self::Scope(_) => FailedCheck::Scope,
             Self::SenderConstrained => FailedCheck::SenderConstraint,
             Self::DevelopmentAssertion => FailedCheck::TaskGrantClaims,
         }
@@ -279,61 +317,74 @@ impl AuthenticationError {
 /// possession, such as DPoP or mutual TLS.
 const CONFIRMATION_CLAIM: &str = "cnf";
 
-/// The claim the platform verifier reads scopes from unless configured.
-const DEFAULT_SCOPE_CLAIM: &str = "scope";
-
 impl Authenticator {
-    /// Build the one strict resource-server profile from the loaded bundle.
-    ///
-    /// `issuer_roots` are the private certificate authorities the runtime
-    /// file binds to the bundle's `tlsTrustProfile`. They are trusted beside
-    /// the system roots for the `jwksSource.uri` connection alone, and are empty
-    /// when the bundle names no profile.
+    /// Build the resource-server profiles from the governed issuer entries.
     pub fn from_config(
         config: &AuthenticationConfig,
-        issuer_roots: Vec<reqwest::Certificate>,
-    ) -> Self {
+        mut issuer_roots: BTreeMap<String, Vec<reqwest::Certificate>>,
+    ) -> Result<Self, AuthenticationConfigurationError> {
         let config = &config.oidc;
-        let algorithms = config
-            .algorithms
+        let mut entries = Vec::new();
+        let mut settings = BTreeMap::new();
+        let client_owners: BTreeMap<_, _> = config
+            .issuers
             .iter()
-            .map(|algorithm| algorithm.to_jsonwebtoken())
-            .collect();
-        let token_types = config
-            .token_types
-            .iter()
-            .map(|token_type| match token_type {
-                AccessTokenType::AtJwt => "at+jwt".to_owned(),
-                AccessTokenType::ApplicationAtJwt => "application/at+jwt".to_owned(),
+            .flat_map(|(id, entry)| {
+                let clients = match entry.core.allowed_clients.admitted() {
+                    Admitted::Listed(clients) => clients,
+                    _ => &[],
+                };
+                clients
+                    .iter()
+                    .map(move |client| (client.clone(), id.as_str().to_owned()))
             })
             .collect();
-        let verifier_config = TokenVerifierConfig::access_token_profile(
-            config.issuer().to_owned(),
-            vec![config.audience().to_owned()],
-            algorithms,
-            token_types,
-        )
-        .with_denied_kids(config.revoked_key_ids.iter().cloned().collect())
-        .with_max_token_lifetime(Some(Duration::from_secs(
-            config.maximum_token_lifetime_seconds.get(),
-        )))
-        .with_allowed_clients(config.allowed_clients.admitted())
-        .with_assertion_issuers(
-            config
-                .assertion_issuers
+        for (id, issuer) in config.issuers.iter() {
+            let id = id.as_str();
+            let core = &issuer.core;
+            let mut declared = DeclaredKinds::from_core(core)
+                .map_err(|error| AuthenticationConfigurationError(error.to_string()))?;
+            if let DeclaredKinds::Clients(kinds) = &mut declared {
+                kinds.retain(|client, _| client_owners.get(client).is_none_or(|owner| owner == id));
+            }
+            let algorithms = issuer
+                .algorithms
                 .iter()
-                .flatten()
-                .map(|(client, issuers)| (client.clone(), issuers.clone().into_vec()))
-                .collect(),
-        );
-        let fetcher = Arc::new(JwksFetcher::new_trusting_additional_roots(
-            config.jwks_uri().to_owned(),
-            JwksFetcherConfig::defaults(),
-            jwks_fetch_policy(config),
-            issuer_roots,
-        ));
-        let scope_claim = verifier_config.scope_claim.clone();
-        let verifier = Arc::new(TokenVerifier::new(verifier_config, fetcher));
+                .map(|algorithm| algorithm.to_jsonwebtoken())
+                .collect();
+            let verifier_config = TokenVerifierConfig::for_caller_issuer(core, algorithms, None)
+                .map_err(|error| AuthenticationConfigurationError(error.to_string()))?
+                .with_denied_kids(issuer.revoked_key_ids.iter().cloned().collect())
+                .with_max_token_lifetime(Some(Duration::from_secs(
+                    issuer.maximum_token_lifetime_seconds.get(),
+                )))
+                .with_assertion_issuers(issuer.assertion_issuers.clone());
+            let fetcher = Arc::new(JwksFetcher::new_trusting_additional_roots(
+                issuer.jwks_uri().to_owned(),
+                JwksFetcherConfig::defaults(),
+                jwks_fetch_policy(issuer),
+                issuer_roots.remove(id).unwrap_or_default(),
+            ));
+            entries.push(IssuerEntry::new(
+                id,
+                TokenVerifier::new(verifier_config, fetcher),
+                declared,
+            ));
+            let clients = core.allowed_clients.admitted();
+            let entry_settings = IssuerSettings {
+                scope_claim: core.scope_claim.get().as_str().to_owned(),
+                audience: issuer.audience().to_owned(),
+                listed_clients: matches!(clients, Admitted::Listed(_)),
+                checks_assertion_issuers: !issuer.assertion_issuers.is_empty(),
+            };
+            if settings.insert(id.to_owned(), entry_settings).is_some() {
+                return Err(AuthenticationConfigurationError(format!(
+                    "two issuer entries share the id {id}"
+                )));
+            }
+        }
+        let issuers = IssuerSet::new(entries, config.claims.clone())
+            .map_err(|error| AuthenticationConfigurationError(error.to_string()))?;
         let claims = AuthenticationClaimsConfig {
             principal_claim: config.principal_claim.clone(),
             requester_tags_claim: config.requester_tags_claim.clone(),
@@ -341,21 +392,40 @@ impl Authenticator {
             contextual_claims: config.claims.clone(),
             actor_claim: config.actor_claim.clone(),
         };
-        Self::new(verifier, claims)
-            .with_scope_claim(scope_claim)
-            .with_required_scopes(config.required_scopes.admitted())
-            .with_resources(vec![config.audience().to_owned()])
+        Ok(Self::with_verification(
+            Verification::Configured(Arc::new(ConfiguredIssuers {
+                issuers,
+                settings,
+                client_owners,
+            })),
+            claims,
+        )
+        .with_required_scopes(config.required_scopes.admitted()))
     }
 
+    #[doc(hidden)]
     pub fn new(verifier: Arc<TokenVerifier>, claims: AuthenticationClaimsConfig) -> Self {
+        Self::with_verification(Verification::Fixture(verifier), claims)
+    }
+
+    fn with_verification(verification: Verification, claims: AuthenticationClaimsConfig) -> Self {
         Self {
             peer_policy: PeerPolicy::RefuseDevelopmentPeer,
-            verifier,
+            verification,
             claims,
             required_scopes: Vec::new(),
             resources: Vec::new(),
-            scope_claim: DEFAULT_SCOPE_CLAIM.to_owned(),
+            scope_claim: "scope".to_owned(),
             key_source: Arc::new(Mutex::new(KeySourceState::default())),
+        }
+    }
+
+    fn verifiers(&self) -> Box<dyn Iterator<Item = &TokenVerifier> + Send + '_> {
+        match &self.verification {
+            Verification::Configured(config) => {
+                Box::new(config.issuers.entries().map(IssuerEntry::verifier))
+            }
+            Verification::Fixture(verifier) => Box::new(std::iter::once(verifier.as_ref())),
         }
     }
 
@@ -402,13 +472,40 @@ impl Authenticator {
         access_token: &str,
     ) -> Result<AuthenticatedContext, AuthenticationError> {
         strict_jwt_preflight(access_token)?;
-        let verified = match self.verifier.verify(access_token).await {
-            Ok(verified) => verified,
-            Err(error) => {
-                if is_key_source_failure(&error) {
-                    self.report_key_source_failure(&error);
-                }
-                return Err(AuthenticationError::Verification(error.failed_check()));
+        let (verified, issuer, kind) = match &self.verification {
+            Verification::Configured(config) => {
+                let caller = config
+                    .issuers
+                    .verify(access_token)
+                    .await
+                    .map_err(|refusal| {
+                        let mut note =
+                            registry_platform_authcommon::RefusalNote::new(refusal.failed_check());
+                        if let Some(remedy) = refusal.remedy {
+                            note = note.with_remedy(remedy);
+                        }
+                        AuthenticationError::CallerRefusal(note)
+                    })?;
+                let settings = config
+                    .settings
+                    .get(caller.issuer_id.as_ref())
+                    .ok_or(AuthenticationError::Verification(FailedCheck::TokenIssuer))?;
+                (
+                    caller.token,
+                    Some((config.as_ref(), caller.issuer_id, settings)),
+                    caller.kind.kind(),
+                )
+            }
+            Verification::Fixture(verifier) => {
+                let token = verifier.verify(access_token).await.map_err(|error| {
+                    if is_key_source_failure(&error) {
+                        self.report_key_source_failure(verifier, &error);
+                    }
+                    AuthenticationError::Verification(error.failed_check())
+                })?;
+                let kind = actor_kind(&token.claims, &self.claims.contextual_claims)
+                    .map_err(|_| AuthenticationError::Context(FailedCheck::ActorKind))?;
+                (token, None, Some(kind))
             }
         };
         if refuses_development_assertion(&verified, self.peer_policy) {
@@ -429,10 +526,52 @@ impl Authenticator {
                 .iter()
                 .all(|scope| present.contains(scope.as_str()))
             {
-                return Err(AuthenticationError::Verification(FailedCheck::Scope));
+                let claim = issuer
+                    .as_ref()
+                    .map_or(self.scope_claim.as_str(), |(_, _, settings)| {
+                        settings.scope_claim.as_str()
+                    });
+                return Err(AuthenticationError::Scope(
+                    DeclaredScope::new(claim).with_required_scope(self.required_scopes.join(" ")),
+                ));
             }
         }
-        self.extract_context(verified)
+        let foreign_client = issuer.as_ref().is_some_and(|(config, id, _)| {
+            verified
+                .claims
+                .azp
+                .as_ref()
+                .or(verified.claims.client_id.as_ref())
+                .and_then(|client| config.client_owners.get(client))
+                .is_some_and(|owner| owner != id.as_ref())
+        });
+        if foreign_client
+            && issuer
+                .as_ref()
+                .is_some_and(|(_, _, settings)| settings.checks_assertion_issuers)
+            && verified
+                .claims
+                .extra
+                .contains_key(registry_platform_oidc::ASSERTION_ISSUER_CLAIM)
+        {
+            return Err(AuthenticationError::Verification(
+                FailedCheck::TokenAssertionIssuer,
+            ));
+        }
+        let mut context = self.extract_context_for_resource(
+            verified,
+            issuer
+                .as_ref()
+                .map(|(_, _, settings)| settings.audience.as_str()),
+            kind,
+            issuer
+                .as_ref()
+                .is_some_and(|(_, _, settings)| settings.listed_clients),
+        )?;
+        if foreign_client {
+            context.client = None;
+        }
+        Ok(context)
     }
 
     /// Ask the issuer for its key set on a readiness check, and name what comes
@@ -456,26 +595,28 @@ impl Authenticator {
         if self.probe_is_suppressed(Instant::now()) {
             return;
         }
-        match self.verifier.key_source().ensure_key_set().await {
-            Ok(()) => {
-                self.lock_key_source().last_failed_probe = None;
-                self.report_key_source_outage().await;
-            }
-            Err(error) => {
-                self.report_key_source_failure(&error);
-                self.lock_key_source().last_failed_probe = Some(Instant::now());
+        for verifier in self.verifiers() {
+            match verifier.key_source().ensure_key_set().await {
+                Ok(()) => {
+                    self.lock_key_source().last_failed_probe = None;
+                    self.report_key_source_outage(verifier).await;
+                }
+                Err(error) => {
+                    self.lock_key_source().last_failed_probe = Some(Instant::now());
+                    self.report_key_source_failure(verifier, &error);
+                }
             }
         }
     }
 
-    /// Require the configured JWKS endpoint to provide a usable key set now.
-    ///
-    /// Serving readiness deliberately tolerates a bounded issuer outage. A
-    /// deployment preflight has different semantics: before first traffic, an
-    /// operator needs a fail-closed answer that the configured key transport
-    /// is reachable and usable.
+    /// Require every configured issuer to supply a usable key set.
     pub async fn key_source_ready(&self) -> bool {
-        self.verifier.key_source().ensure_key_set().await.is_ok()
+        for verifier in self.verifiers() {
+            if verifier.key_source().ensure_key_set().await.is_err() {
+                return false;
+            }
+        }
+        true
     }
 
     /// Attempt the issuer's key set once at startup, and name it if it cannot
@@ -491,8 +632,10 @@ impl Authenticator {
     /// during an issuer outage could not come back, and an issuer that starts
     /// alongside this service would race it.
     pub async fn announce_key_source(&self) {
-        if let Err(error) = self.verifier.key_source().ensure_key_set().await {
-            self.report_key_source_failure(&error);
+        for verifier in self.verifiers() {
+            if let Err(error) = verifier.key_source().ensure_key_set().await {
+                self.report_key_source_failure(verifier, &error);
+            }
         }
     }
 
@@ -509,14 +652,13 @@ impl Authenticator {
     /// `401` whether the token was bad or this deployment could not check it,
     /// which is the right answer to give a caller and the reason the operator
     /// has nothing else to go on. The distinction exists only here.
-    fn report_key_source_failure(&self, error: &OidcError) {
+    fn report_key_source_failure(&self, verifier: &TokenVerifier, error: &OidcError) {
         if !self.claim_report_interval(Instant::now()) {
             return;
         }
         tracing::warn!(
             target: "registry_evidence::authentication",
-            jwks_uri = self
-                .verifier
+            jwks_uri = verifier
                 .key_source()
                 .jwks_uri()
                 .unwrap_or(STATIC_KEY_SOURCE),
@@ -533,8 +675,8 @@ impl Authenticator {
     /// thing that has changed is that the issuer has stopped answering. That
     /// is worth an operator's attention before the allowance runs out and the
     /// deployment starts rejecting everything.
-    async fn report_key_source_outage(&self) {
-        let Some(outage) = self.verifier.key_source().outage_duration().await else {
+    async fn report_key_source_outage(&self, verifier: &TokenVerifier) {
+        let Some(outage) = verifier.key_source().outage_duration().await else {
             return;
         };
         if !self.claim_report_interval(Instant::now()) {
@@ -542,8 +684,7 @@ impl Authenticator {
         }
         tracing::warn!(
             target: "registry_evidence::authentication",
-            jwks_uri = self
-                .verifier
+            jwks_uri = verifier
                 .key_source()
                 .jwks_uri()
                 .unwrap_or(STATIC_KEY_SOURCE),
@@ -574,12 +715,22 @@ impl Authenticator {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    #[cfg(test)]
     fn extract_context(
         &self,
         verified: VerifiedToken,
     ) -> Result<AuthenticatedContext, AuthenticationError> {
-        let actor_kind = actor_kind(&verified.claims, &self.claims.contextual_claims)
-            .map_err(|_| AuthenticationError::Context(FailedCheck::ActorKind))?;
+        let kind = actor_kind(&verified.claims, &self.claims.contextual_claims).ok();
+        self.extract_context_for_resource(verified, None, kind, false)
+    }
+
+    fn extract_context_for_resource(
+        &self,
+        verified: VerifiedToken,
+        issuer_resource: Option<&str>,
+        actor_kind: Option<ActorKind>,
+        listed_clients: bool,
+    ) -> Result<AuthenticatedContext, AuthenticationError> {
         let now_unix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| AuthenticationError::Context(FailedCheck::TokenTime))?
@@ -639,7 +790,9 @@ impl Authenticator {
             if grant.principal() != principal {
                 task_grant = Err(TaskGrantError::PrincipalMismatch);
             } else {
-                match exactly_matched_resource(verified.claims.aud.as_ref(), &self.resources) {
+                match issuer_resource.or_else(|| {
+                    exactly_matched_resource(verified.claims.aud.as_ref(), &self.resources)
+                }) {
                     Some(resource) => {
                         if let Err(error) =
                             grant.verify_context(&verified, resource, self.peer_policy)
@@ -657,13 +810,15 @@ impl Authenticator {
                 }
             }
         }
-        let client = verified
-            .matched_client_id()
-            .ok()
-            .flatten()
-            .or(verified.claims.azp.as_deref())
-            .or(verified.claims.client_id.as_deref())
-            .map(ToOwned::to_owned);
+        let matched_client = verified.matched_client_id().ok().flatten();
+        let client = if listed_clients {
+            matched_client
+        } else {
+            matched_client
+                .or(verified.claims.azp.as_deref())
+                .or(verified.claims.client_id.as_deref())
+        }
+        .map(ToOwned::to_owned);
 
         Ok(AuthenticatedContext {
             principal,
@@ -703,8 +858,8 @@ fn exactly_matched_resource<'a>(
 
 /// The key endpoint is operator-declared configuration, so it inherits the
 /// declared issuer's network allowance whatever its origin.
-fn jwks_fetch_policy(config: &OidcAuthenticationConfig) -> FetchUrlPolicy {
-    IssuerNetworkPolicy::new(config.issuer(), config.provider.allow_insecure_http)
+fn jwks_fetch_policy(config: &EvidenceCallerIssuer) -> FetchUrlPolicy {
+    IssuerNetworkPolicy::new(config.issuer(), config.core.provider.allow_insecure_http)
         .map(|network| network.declared_jwks_fetch_policy())
         .unwrap_or_else(|_| FetchUrlPolicy::strict())
 }
@@ -824,26 +979,32 @@ fn valid_claim_path_segment(segment: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn authentication_config() -> OidcAuthenticationConfig {
+    fn authentication_config() -> EvidenceCallerIssuer {
         crate::config::EvidenceConfig::parse_yaml(include_bytes!(
             "../../../products/evidence/fixtures/acceptance/adult-status/evidence.yaml"
         ))
         .expect("acceptance configuration parses")
         .authentication
         .oidc
+        .issuers
+        .iter()
+        .next()
+        .unwrap()
+        .1
+        .clone()
     }
 
-    fn set_issuer(config: &mut OidcAuthenticationConfig, issuer: &str, jwks_uri: &str) {
-        config.provider.issuer =
+    fn set_issuer(config: &mut EvidenceCallerIssuer, issuer: &str, jwks_uri: &str) {
+        config.core.provider.issuer =
             registry_platform_yaml::Url::new(issuer).expect("valid issuer URL");
-        config.provider.jwks_source = registry_platform_config::JwksSource::Uri {
+        config.core.provider.jwks_source = registry_platform_config::JwksSource::Uri {
             uri: registry_platform_yaml::Url::new(jwks_uri).expect("valid JWKS URL"),
         };
     }
 
     #[test]
     fn jwks_fetch_policy_uses_the_shared_declared_endpoint_rule() {
-        let validate = |config: &OidcAuthenticationConfig| {
+        let validate = |config: &EvidenceCallerIssuer| {
             jwks_fetch_policy(config).validate_dns_pinned_for_immediate_fetch(
                 &reqwest::Url::parse(config.jwks_uri()).expect("JWKS URL"),
             )
@@ -908,7 +1069,7 @@ mod tests {
             "http://issuer.example.test:8081",
             "http://issuer.example.test:8081/.well-known/jwks.json",
         );
-        opted_in.provider.allow_insecure_http = true;
+        opted_in.core.provider.allow_insecure_http = true;
         assert!(jwks_fetch_policy(&opted_in).allow_http_non_loopback);
     }
 
@@ -1277,7 +1438,7 @@ mod tests {
     }
 
     #[test]
-    fn token_without_actor_kind_is_refused_during_context_extraction() {
+    fn token_without_actor_kind_is_unspecified_during_context_extraction() {
         let now = chrono::Utc::now().timestamp();
         let claims = serde_json::from_value(serde_json::json!({
             "iss": "https://issuer.invalid",
@@ -1290,18 +1451,14 @@ mod tests {
         }))
         .expect("claims parse");
 
-        let error = context_extraction_authenticator("sub")
+        let context = context_extraction_authenticator("sub")
             .extract_context(VerifiedToken {
                 claims,
                 matched_client: Some("client_id:evidence-agent".to_owned()),
                 scopes: Vec::new(),
             })
-            .expect_err("a token without registry_actor_kind is refused");
-
-        assert!(matches!(
-            error,
-            AuthenticationError::Context(FailedCheck::ActorKind)
-        ));
+            .expect("the token has an unspecified caller kind");
+        assert_eq!(context.actor_kind(), None);
     }
 
     #[test]
@@ -1325,7 +1482,7 @@ mod tests {
                 scopes: Vec::new(),
             })
             .expect("standing token extracts");
-        assert_eq!(context.actor_kind(), ActorKind::Service);
+        assert_eq!(context.actor_kind(), Some(ActorKind::Service));
         assert!(matches!(context.grant(), Ok(None)));
     }
 
