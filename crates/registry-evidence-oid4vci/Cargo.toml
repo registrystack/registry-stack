@@ -54,7 +54,7 @@ registry-platform-authcommon = { workspace = true, features = ["refusal-recorder
 registry-platform-buildinfo.workspace = true
 registry-platform-config.workspace = true
 registry-platform-crypto = { workspace = true, features = ["xchacha-seal"] }
-registry-platform-httpsec = { workspace = true, features = ["server"] }
+registry-platform-httpsec = { workspace = true, features = ["server", "refusal-trace-id"] }
 registry-platform-ratelimit.workspace = true
 registry-platform-httputil.workspace = true
 registry-platform-metrics.workspace = true

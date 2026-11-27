@@ -115,7 +115,7 @@ fn production_check_lists_the_loopback_offer_token_issuer() {
         settings[0]["code"],
         "platform.posture.issuer-loopback-plaintext"
     );
-    assert_eq!(settings[0]["pointer"], "/offers/issuer");
+    assert_eq!(settings[0]["pointer"], "/offers/issuers/primary/issuer");
 }
 
 #[test]

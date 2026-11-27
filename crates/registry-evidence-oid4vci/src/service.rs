@@ -169,6 +169,8 @@ pub enum ServiceError {
     Audit(#[from] DeliveryAuditError),
     #[error("the audit destination configuration cannot be used: {0}")]
     AuditDestination(String),
+    #[error(transparent)]
+    Offers(#[from] crate::authorizer::OfferConfigurationError),
     #[error("the outbound credential client cannot be built: {0}")]
     Issuer(#[from] IssuanceError),
 }
@@ -384,7 +386,7 @@ impl DeliveryService {
             DeliveryAudit::initialize(destination, audit_key, config.posture.posture()).await?,
         );
         let authorizer = Arc::new(
-            MintResourceServer::from_config(&config.offers).with_posture(config.posture.posture()),
+            MintResourceServer::from_config(&config.offers)?.with_posture(config.posture.posture()),
         );
         Ok(Self::with_halves(config, authorizer, issuer, audit))
     }
@@ -621,6 +623,7 @@ pub fn build_app(service: Arc<DeliveryService>) -> Router {
         .layer(from_fn(normalize_rejections))
         .layer(security_headers(CspBuilder::deny_by_default(), posture))
         .layer(from_fn_with_state(metrics, observability::observe))
+        .layer(registry_platform_httpsec::refusal_detail::name_failed_check(posture))
         .layer(from_fn(add_no_store))
 }
 
@@ -1541,6 +1544,16 @@ async fn authorize_offer(
                 AuthorizationError::Refused(_) => {
                     unauthorized(check, "the presented credential was refused")
                 }
+                AuthorizationError::Caller(note) => {
+                    let mut response = unauthorized(check, "the presented credential was refused");
+                    response.extensions_mut().insert(note);
+                    response
+                }
+                AuthorizationError::Scope(scope) => {
+                    let mut response = unauthorized(check, "the presented credential was refused");
+                    response.extensions_mut().insert(scope);
+                    response
+                }
                 AuthorizationError::KeySource => refused(
                     problem(
                         StatusCode::SERVICE_UNAVAILABLE,
@@ -2166,7 +2179,7 @@ mod tests {
              audit:\n  destination: file\n  path: {root}/audit.jsonl\n  hashKeyRef: secret:file/audit-hash-key\n\
              evidence:\n  baseUrl: https://evidence.example.org\n\
              tokenClient:\n  tokenEndpoint: https://mint.example.org/token\n  clientId: evidence-oid4vci\n  privateKeyRef: secret:file/delivery-client.jwk.json\n  clientAssertionAudience: https://mint.example.org\n\
-             offers:\n  issuer: https://mint.example.org\n  jwksUri: https://mint.example.org/.well-known/jwks.json\n  audiences: [\"https://wallet.example.org\"]\n  allowedClients: [adopter-front-end]\n  requiredScopes: [oid4vci:offer]\n",
+             offers:\n  issuers:\n    primary:\n      issuer: https://mint.example.org\n      jwksSource: {{type: uri, uri: https://mint.example.org/.well-known/jwks.json}}\n      audience: https://wallet.example.org\n      allowedClients: [adopter-front-end]\n  requiredScopes: [oid4vci:offer]\n",
             root = directory.display(),
         );
         fs::write(&path, text).expect("write the configuration document");
@@ -2177,11 +2190,34 @@ mod tests {
         DeliveryConfig::load(
             &write_deployment(directory, 8090, 0o600),
             registry_platform_config::DeclaredPosture {
-                posture: registry_platform_config::Posture::Development,
+                posture: registry_platform_config::Posture::Production,
                 source: registry_platform_config::PostureSource::Flag,
             },
         )
         .expect("the deployment configuration loads")
+    }
+
+    #[tokio::test]
+    async fn the_development_body_names_the_failed_check_and_production_does_not() {
+        use registry_platform_config::{DeclaredPosture, Posture, PostureReport, PostureSource};
+        let directory = canonical_tempdir();
+        for (posture, expected) in [
+            (Posture::Production, None),
+            (Posture::Development, Some("credential-missing")),
+        ] {
+            let mut config = load_deployment(directory.path());
+            config.posture = PostureReport::new(DeclaredPosture {
+                posture,
+                source: PostureSource::Flag,
+            });
+            let (service, _) = wired_service_over(config);
+            let response = TestServer::new(build_app(service))
+                .post(OFFERS_PATH)
+                .json(&offer_body(false))
+                .await;
+            assert_eq!(response.status_code(), StatusCode::UNAUTHORIZED);
+            assert_eq!(response.json::<Value>()["failedCheck"].as_str(), expected);
+        }
     }
 
     /// A service over the two stubs, so a test drives the protocol rather than
@@ -2573,13 +2609,13 @@ mod tests {
             let document = fs::read_to_string(&path)
                 .unwrap()
                 .replace(
-                    "  issuer: https://mint.example.org",
-                    &format!("  issuer: {}", issuer.url()),
+                    "      issuer: https://mint.example.org",
+                    &format!("      issuer: {}", issuer.url()),
                 )
                 .replace(
-                    "  jwksUri: https://mint.example.org/.well-known/jwks.json",
+                    "      jwksSource: {type: uri, uri: https://mint.example.org/.well-known/jwks.json}",
                     &format!(
-                        "  jwksUri: {}/jwks.json\n  algorithms: [ES256]",
+                        "      jwksSource: {{type: uri, uri: {}/jwks.json}}\n      algorithms: [ES256]",
                         issuer.url()
                     ),
                 );
@@ -3377,7 +3413,6 @@ mod tests {
     #[tokio::test]
     async fn offer_endpoint_refuses_malformed_expired_and_renamed_grants() {
         use crate::authorizer::MintResourceServer;
-        use crate::config::AccessTokenAlgorithm;
         use registry_platform_oidc::ClaimNames;
 
         let directory = canonical_tempdir();
@@ -3402,12 +3437,11 @@ mod tests {
         let now = chrono::Utc::now().timestamp();
         for renamed in [false, true] {
             let mut config = load_deployment(directory.path());
-            config.offers.algorithms = vec![AccessTokenAlgorithm::ES256];
-            config.offers.issuer = issuer_url.clone();
-            config.offers.jwks_uri = format!("{issuer_url}/jwks");
-            // The authorizer below runs in supervised local development, the
-            // one profile that admits unrestricted offer gates.
-            config.offers.allowed_clients = crate::config::Restriction::Unrestricted;
+            config.offers.issuers = crate::config::tests::test_issuer_set(
+                &issuer_url,
+                &format!("{issuer_url}/jwks"),
+                "unrestricted",
+            );
             config.offers.required_scopes = crate::config::Restriction::Unrestricted;
             let mut names = ClaimNames::default();
             if renamed {
@@ -3420,7 +3454,7 @@ mod tests {
                 names.approver = "task_approver".into();
             }
             config.offers.claims = names.clone();
-            let authorizer = MintResourceServer::from_config(&config.offers);
+            let authorizer = MintResourceServer::from_config(&config.offers).unwrap();
             let issuer = Arc::new(RecordingIssuer::new());
             let server = TestServer::new(build_app(Arc::new(DeliveryService::with_halves(
                 config,
@@ -3439,6 +3473,7 @@ mod tests {
                     "iss":issuer_url, "aud":"https://wallet.example.org",
                     "sub":"offer-client", "client_id":"offer-client", "iat":now, "exp":now+300,
                     "registry_actor_kind": if state == "ordinary" { "service" } else { "agent" }, "registry_purpose":"delivery",
+                    "scope": "oid4vci:offer",
                 });
                 if state == "reserved-default" {
                     claims["registry_grant_id"] = json!("grant-a");

@@ -11,19 +11,17 @@
 //! exported `verifier_profile` over the same configuration. It is consulted
 //! only after the real resource server has refused.
 
-use std::sync::Arc;
-
 use axum::{routing::get, Json, Router};
-use jsonwebtoken::jwk::JwkSet;
 use registry_evidence_oid4vci::{
-    authorizer::{verifier_profile, AuthorizationError, MintResourceServer, OfferAuthorizer},
-    config::{AccessTokenAlgorithm, OfferAuthorizationConfig, Restriction},
+    authorizer::{MintResourceServer, OfferAuthorizer},
+    config::{AccessTokenAlgorithm, DeliveryConfig, OfferAuthorizationConfig},
 };
-use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig, TokenVerifier};
+use registry_platform_authcommon::FailedCheck;
+use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
 use registry_platform_testing::{
     ClaimValue, Configuration, FixtureCase, Outcome, Stage, TokenCorpus, TokenSigner,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// The audience the product under test is configured with.
 const PRODUCT_AUDIENCE: &str = "evidence-oid4vci-fixture";
@@ -68,30 +66,52 @@ fn configured_algorithm(case: &FixtureCase) -> AccessTokenAlgorithm {
 }
 
 fn row_config(case: &FixtureCase, jwks_uri: &str) -> OfferAuthorizationConfig {
-    let allowed_clients = match (case.configuration, fixture_client(case)) {
-        (Configuration::Default, client) => {
-            Restriction::Listed(vec![client.unwrap_or_else(|| FALLBACK_CLIENT.to_owned())])
+    let client = fixture_client(case);
+    let clients = match (case.configuration, &client) {
+        (Configuration::Default, client) => json!([client.as_deref().unwrap_or(FALLBACK_CLIENT)]),
+        (_, Some(client)) => json!([client]),
+        (_, None) => json!("unrestricted"),
+    };
+    let mut issuer = json!({
+        "issuer": case.issuer,
+        "audience": case.audience,
+        "jwksSource": {"type": "uri", "uri": jwks_uri},
+        "accessTokenType": if case.configuration == Configuration::JwtAccepted { "JWT" } else { "at+jwt" },
+        "algorithms": [configured_algorithm(case)],
+        "maximumTokenLifetimeSeconds": 3600,
+        "allowedClients": clients
+    });
+    if let Some(kind) = case.declared_kind {
+        if let Some(client) = client {
+            issuer["clientActorKinds"] = json!({(client): kind});
+        } else {
+            issuer["actorKind"] = json!(kind);
         }
-        (_, Some(client)) => Restriction::Listed(vec![client]),
-        (_, None) => Restriction::Unrestricted,
-    };
-    let required_scopes = match case.configuration {
-        Configuration::Default => Restriction::Unrestricted,
-        _ => Restriction::Listed(vec![
-            first_scope(case).unwrap_or_else(|| FALLBACK_SCOPE.to_owned())
-        ]),
-    };
-    OfferAuthorizationConfig {
-        claims: Default::default(),
-        issuer: case.issuer.clone(),
-        jwks_uri: jwks_uri.to_owned(),
-        allow_insecure_http: true,
-        audiences: vec![case.audience.clone()],
-        algorithms: vec![configured_algorithm(case)],
-        allowed_clients,
-        required_scopes,
-        maximum_token_lifetime_seconds: 86_400,
     }
+    let scopes = match case.configuration {
+        Configuration::Default => json!("unrestricted"),
+        _ => json!([first_scope(case).as_deref().unwrap_or(FALLBACK_SCOPE)]),
+    };
+    let offers = json!({"issuers": {"primary": issuer}, "requiredScopes": scopes});
+    let runtime = include_str!("../../../products/evidence/examples/oid4vci-runtime/runtime.yaml");
+    let start = runtime.find("offers:\n").expect("offers block");
+    let end = runtime.find("store:\n").expect("store block");
+    let file = tempfile::tempdir().expect("test directory");
+    let path = file.path().join("runtime.yaml");
+    std::fs::write(
+        &path,
+        format!("{}offers: {offers}\n{}", &runtime[..start], &runtime[end..]),
+    )
+    .expect("test configuration writes");
+    DeliveryConfig::load(
+        &path,
+        DeclaredPosture {
+            posture: Posture::Development,
+            source: PostureSource::Flag,
+        },
+    )
+    .expect("the corpus configuration loads")
+    .offers
 }
 
 /// Serve the signer's public key set from a loopback listener and return the
@@ -119,46 +139,26 @@ async fn serve_key_set(key_set: Value) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-/// The stage at which the shared verifier, under the product's own profile,
-/// refuses the token. A token it admits is refused by the product's scope gate
-/// or by its own claim rules.
-async fn refusal_stage(config: &OfferAuthorizationConfig, case: &FixtureCase) -> Stage {
-    let jwks: JwkSet = serde_json::from_value(case.jwks.clone()).expect("the key set parses");
-    let verifier = TokenVerifier::new(
-        verifier_profile(config),
-        Arc::new(JwksFetcher::new_static(jwks, JwksFetcherConfig::defaults())),
-    );
-    match verifier.verify(case.token.expose()).await {
-        Err(error) => match Outcome::refused_by(&error) {
-            Outcome::Refused(stage) => stage,
-            other => panic!("the verifier error {error:?} is not a refusal: {other:?}"),
-        },
-        Ok(verified) => {
-            let present: Vec<&str> = verified.scopes.iter().map(String::as_str).collect();
-            let scope_missing = config
-                .required_scopes
-                .items()
-                .iter()
-                .any(|scope| !present.contains(&scope.as_str()));
-            if scope_missing {
-                Stage::Scope
-            } else {
-                Stage::Claims
-            }
-        }
-    }
-}
-
-async fn authorize(case: FixtureCase, key_set_uri: String) -> Outcome {
+async fn authenticate(case: FixtureCase, key_set_uri: String) -> Outcome {
     let config = row_config(&case, &key_set_uri);
-    let server = MintResourceServer::from_config(&config);
-    match server.authorize(case.token.expose()).await {
+    let authorizer = MintResourceServer::from_config(&config).expect("authorizer initializes");
+    match authorizer.authorize(case.token.expose()).await {
         Ok(_) => Outcome::Admitted(None),
-        Err(AuthorizationError::Missing) => Outcome::Refused(Stage::Header),
-        Err(AuthorizationError::KeySource) => Outcome::Refused(Stage::Unavailable),
-        Err(AuthorizationError::Refused(_)) => {
-            Outcome::Refused(refusal_stage(&config, &case).await)
-        }
+        Err(error) => Outcome::Refused(match error.failed_check() {
+            FailedCheck::CredentialMalformed | FailedCheck::CredentialMissing => Stage::Header,
+            FailedCheck::TokenAlgorithm => Stage::Algorithm,
+            FailedCheck::TokenType => Stage::TokenType,
+            FailedCheck::TokenKey => Stage::Key,
+            FailedCheck::TokenSignature => Stage::Signature,
+            FailedCheck::TokenIssuer => Stage::Issuer,
+            FailedCheck::TokenAudience => Stage::Audience,
+            FailedCheck::TokenTime => Stage::Time,
+            FailedCheck::TokenClient => Stage::Client,
+            FailedCheck::Scope => Stage::Scope,
+            FailedCheck::ActorKind => Stage::ActorKind,
+            FailedCheck::KeySourceUnavailable => Stage::Unavailable,
+            _ => Stage::Claims,
+        }),
     }
 }
 
@@ -174,7 +174,7 @@ async fn evidence_oid4vci_authentication_matches_the_token_corpus() {
             &signer,
             &origin,
             PRODUCT_AUDIENCE,
-            |case| authorize(case, key_set_uri.clone()),
+            |case| authenticate(case, key_set_uri.clone()),
         )
         .await
         .expect("the corpus runs for evidence-oid4vci");

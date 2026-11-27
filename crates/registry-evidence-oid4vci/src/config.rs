@@ -18,11 +18,12 @@ use std::{
 
 use registry_platform_audit::{AuditDestination, AuditDestinationError, AuditDestinationKind};
 use registry_platform_config::{
-    check_metrics_bind_address, check_metrics_bind_apart, AuditKeyConfig, ConfigBlockErrorKind,
+    check_metrics_bind_address, check_metrics_bind_apart, Admitted, AuditKeyConfig,
+    CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ClientRule, ConfigBlockErrorKind,
     DeclaredPosture, DevelopmentClass, DevelopmentOnlyRefused, DevelopmentSetting,
-    DevelopmentWitness, Gated, ListenerNetworkExposure, MetricsBindError, PostureReport,
-    RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, SecretProvidersConfig,
-    SecretReference, DEFAULT_STAND_IN,
+    DevelopmentWitness, Gated, JwksSource, ListenerNetworkExposure, MetricsBindError,
+    PostureReport, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck,
+    SecretProvidersConfig, SecretReference, DEFAULT_STAND_IN,
 };
 use registry_platform_httputil::client::{
     is_loopback_host, valid_resource_uri, valid_scope_token, MAXIMUM_REQUESTED_SCOPES,
@@ -73,6 +74,34 @@ const REMOVED_KEYS: &[RemovedKey] = &[
     RemovedKey {
         path: "metricsListener.port",
         replacement: "Write metricsListener.bind as host:port, such as 127.0.0.1:9090.",
+    },
+    RemovedKey {
+        path: "offers.issuer",
+        replacement: "Declare it under offers.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "offers.jwksUri",
+        replacement: "Declare offers.issuers.ISSUER_ID.jwksSource with type: uri and uri: <JWKS URL>.",
+    },
+    RemovedKey {
+        path: "offers.audiences",
+        replacement: "Declare the one audience as offers.issuers.ISSUER_ID.audience.",
+    },
+    RemovedKey {
+        path: "offers.algorithms",
+        replacement: "Declare it under offers.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "offers.allowInsecureHttp",
+        replacement: "Declare it under offers.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "offers.allowedClients",
+        replacement: "Declare it under offers.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "offers.maximumTokenLifetimeSeconds",
+        replacement: "Declare it under offers.issuers.ISSUER_ID.",
     },
     RemovedKey {
         path: "tokenClient.privateKeyFile",
@@ -180,6 +209,18 @@ pub fn check_file(path: &Path, substitute: bool, declared: DeclaredPosture) -> R
         .cloned()
         .collect::<Vec<_>>();
     if let Some(loaded) = &check.loaded {
+        let issuer_check =
+            loaded
+                .config
+                .offers
+                .issuers
+                .check_file(OFFER_ISSUERS, &check, OID4VCI_RUNTIME_KIND);
+        let deferred_clients = loaded.config.offers.issuers.iter().any(|(id, _)| {
+            check.defers_within(&format!("{OFFER_ISSUERS}/{}/allowedClients", id.as_str()))
+        });
+        diagnostics.extend(issuer_check.into_iter().filter(|diagnostic| {
+            diagnostic.code != "platform.oidc.client-in-two-issuers" || !deferred_clients
+        }));
         diagnostics.extend(
             loaded
                 .config
@@ -190,22 +231,23 @@ pub fn check_file(path: &Path, substitute: bool, declared: DeclaredPosture) -> R
         );
     }
     in_file_order(&mut diagnostics);
-    let explicit_settings = check
-        .loaded
-        .iter()
-        .flat_map(|loaded| loaded.posture.explicit_settings())
-        .filter(|found| {
-            found
-                .pointer
-                .as_deref()
-                .is_none_or(|pointer| !check.defers(pointer))
-        })
-        .cloned()
-        .collect();
     RuntimeCheck {
         diagnostics,
-        explicit_settings,
         unavailable: check.unavailable,
+        explicit_settings: check.loaded.as_ref().map_or_else(Vec::new, |loaded| {
+            loaded
+                .posture
+                .explicit_settings()
+                .iter()
+                .filter(|setting| {
+                    setting
+                        .pointer
+                        .as_deref()
+                        .is_none_or(|pointer| !check.defers_within(pointer))
+                })
+                .cloned()
+                .collect()
+        }),
     }
 }
 
@@ -390,30 +432,11 @@ impl Restriction {
 /// separate document from [`TokenClientConfig`]: the identity this service
 /// authenticates to the token issuer with has nothing to do with the identities it accepts
 /// tokens from, and nothing here is derived from that one.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub struct OfferAuthorizationConfig {
-    /// Contextual claim names used by this offer-token issuer. Keep these
-    /// aligned with Evidence when both verify tokens from the same deployment.
     pub claims: registry_platform_oidc::ClaimNames,
-    /// The authorization server that issues offer tokens, compared exactly
-    /// against a token's `iss`.
-    pub issuer: String,
-    pub jwks_uri: String,
-    pub allow_insecure_http: bool,
-    /// The audiences this service answers to. A token issued for anything else
-    /// is refused, so an adopter's token for another resource server cannot be
-    /// replayed here.
-    pub audiences: Vec<String>,
-    pub algorithms: Vec<AccessTokenAlgorithm>,
-    /// Client identifiers permitted to create offers. Unrestricted accepts any
-    /// client the issuer vouched for and loads only in development.
-    pub allowed_clients: Restriction,
-    /// Scopes every offer token must carry, checked against the verified
-    /// token's scope set. Unrestricted applies no scope gate and loads only in
-    /// development. Generated configurations state
-    /// `oid4vci:offer`.
+    pub issuers: CallerIssuers<OfferIssuer>,
     pub required_scopes: Restriction,
-    pub maximum_token_lifetime_seconds: u64,
 }
 
 /// The bounds of the in-memory store.
@@ -546,6 +569,13 @@ impl DeliveryConfig {
             });
         };
         let mut diagnostics = std::mem::take(&mut check.diagnostics);
+        if !loaded.config.offers.issuers.check(OFFER_ISSUERS).is_empty() {
+            diagnostics.extend(loaded.config.offers.issuers.check_file(
+                OFFER_ISSUERS,
+                &check,
+                OID4VCI_RUNTIME_KIND,
+            ));
+        }
         diagnostics.extend(
             loaded
                 .config
@@ -975,34 +1005,6 @@ impl DevelopmentClass for IdentifierRestriction {
     }
 }
 
-static INSECURE_OFFER_ISSUER_HTTP: DevelopmentSetting = DevelopmentSetting {
-    code: "evidence.posture.insecure-offer-issuer-http",
-    key: "allowInsecureHttp",
-    summary: "plain HTTP beyond loopback can expose the offer issuer connection",
-    production: "Use HTTPS for the offer issuer and key set beyond loopback.",
-};
-
-#[derive(Deserialize)]
-#[serde(transparent)]
-struct InsecureHttp(bool);
-
-impl DevelopmentClass for InsecureHttp {
-    const SETTINGS: &'static [&'static DevelopmentSetting] = &[&INSECURE_OFFER_ISSUER_HTTP];
-
-    fn development_setting(&self) -> Option<&'static DevelopmentSetting> {
-        match self.0 {
-            true => Some(&INSECURE_OFFER_ISSUER_HTTP),
-            false => None,
-        }
-    }
-}
-
-fn deserialize_insecure_http<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-    // A selected development setting represents exactly the authored true value.
-    let gated = Gated::<InsecureHttp>::deserialize(deserializer)?;
-    Ok(gated.development_setting().is_some())
-}
-
 impl IdentifierRestriction {
     fn items(&self) -> &[ExternalId] {
         match self {
@@ -1026,32 +1028,60 @@ impl IdentifierRestriction {
     }
 }
 
-/// The authorization boundary of the adopter-facing offer endpoint.
+const OFFER_ISSUERS: &str = "/offers/issuers";
+
+#[derive(Clone, Debug)]
+pub struct OfferClients {
+    gate: Gated<IdentifierRestriction>,
+    listed: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for OfferClients {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let gate = Gated::<IdentifierRestriction>::deserialize(deserializer)?;
+        let listed = gate.get(None).map_or_else(
+            |_| Vec::new(),
+            |restriction| {
+                restriction
+                    .items()
+                    .iter()
+                    .map(|item| item.as_str().to_owned())
+                    .collect()
+            },
+        );
+        Ok(Self { gate, listed })
+    }
+}
+
+impl ClientRule for OfferClients {
+    fn admitted(&self) -> Admitted<'_> {
+        if self.gate.development_setting().is_some() {
+            Admitted::Unrestricted
+        } else {
+            Admitted::Listed(&self.listed)
+        }
+    }
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for OfferClients {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "OfferClients".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        generator.subschema_for::<Gated<IdentifierRestriction>>()
+    }
+}
+
+/// One issuer whose access tokens authorize offers.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct OffersDocument {
-    /// Contextual claim names used by this offer-token issuer. Keep these
-    /// aligned with Evidence when both verify tokens from the same deployment.
-    #[serde(default)]
-    pub claims: ClaimNamesDocument,
-    /// The authorization server that issues offer tokens, compared exactly
-    /// against a token's `iss`. Use HTTPS or loopback HTTP in production.
-    #[serde(deserialize_with = "registry_platform_config::deserialize_issuer_endpoint")]
-    pub issuer: Url,
-    /// The offer-token issuer's key set. Use HTTPS or loopback HTTP in production.
-    #[serde(deserialize_with = "registry_platform_config::deserialize_issuer_endpoint")]
-    pub jwks_uri: Url,
-    /// Permit plain HTTP beyond loopback to the offer-token issuer and to
-    /// `jwksUri` in the development posture.
-    #[serde(default, deserialize_with = "deserialize_insecure_http")]
-    #[cfg_attr(feature = "schema", schemars(extend("x-registry-development-only" = ["evidence.posture.insecure-offer-issuer-http"])))]
-    pub allow_insecure_http: bool,
-    /// The audiences this service answers to, each at most 256 bytes. A token
-    /// issued for anything else is refused.
-    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
-    pub audiences: UniqueList<ExternalId>,
-    /// The one signature algorithm an offer token may be signed with.
+pub struct OfferIssuer {
+    #[serde(rename(deserialize = "registry-platform-yaml/shared-block/oidc-issuer-core"))]
+    #[cfg_attr(feature = "schema", schemars(flatten))]
+    pub core: CallerIssuerCore<OfferClients>,
     #[serde(
         default = "default_offer_token_algorithms",
         deserialize_with = "admitted_algorithms"
@@ -1061,18 +1091,29 @@ pub struct OffersDocument {
         schemars(with = "UniqueList<AdmittedAlgorithmSchema>", length(min = 1, max = 1))
     )]
     pub algorithms: UniqueList<AccessTokenAlgorithm>,
-    /// Client identifiers permitted to create offers, each at most 128 bytes,
-    /// or `unrestricted` for any client the issuer vouched for, which loads
-    /// only in the development posture.
-    pub allowed_clients: Gated<IdentifierRestriction>,
-    /// Scopes every offer token must carry, each an RFC 6749 scope token of at
-    /// most 256 bytes, or `unrestricted` for no scope gate, which loads only
-    /// in the development posture. Generated
-    /// configurations state `oid4vci:offer`.
-    pub required_scopes: Gated<IdentifierRestriction>,
-    /// The longest lifetime an offer token may carry, in seconds.
     #[serde(default = "default_maximum_token_lifetime_seconds")]
     pub maximum_token_lifetime_seconds: BoundedU64<60, 3_600>,
+}
+
+impl CallerIssuerEntry for OfferIssuer {
+    type Clients = OfferClients;
+
+    fn core(&self) -> &CallerIssuerCore<Self::Clients> {
+        &self.core
+    }
+}
+
+/// The authorization boundary of the adopter-facing offer endpoint.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OffersDocument {
+    #[serde(default)]
+    pub claims: ClaimNamesDocument,
+    #[serde(rename(deserialize = "registry-platform-yaml/shared-block/oidc-issuers"))]
+    #[cfg_attr(feature = "schema", schemars(flatten))]
+    pub issuers: CallerIssuers<OfferIssuer>,
+    pub required_scopes: Gated<IdentifierRestriction>,
 }
 
 /// The bounds of the in-memory store.
@@ -1261,8 +1302,6 @@ impl DeliveryDocument {
                 "/tokenClient/tokenEndpoint",
                 &self.token_client.token_endpoint,
             ),
-            ("/offers/issuer", &self.offers.issuer),
-            ("/offers/jwksUri", &self.offers.jwks_uri),
         ]
     }
 
@@ -1287,12 +1326,32 @@ impl DeliveryDocument {
         }
         for (pointer, origin) in self.called_origins() {
             url_query_or_fragment_findings(pointer, origin, findings);
-            if self.offers.allow_insecure_http
-                && matches!(pointer, "/offers/issuer" | "/offers/jwksUri")
-            {
-                continue;
-            }
             https_origin_findings(pointer, origin, findings);
+        }
+        for (id, entry) in self.offers.issuers.iter() {
+            let prefix = format!("{OFFER_ISSUERS}/{}", id.as_str());
+            let provider = &entry.core.provider;
+            let issuer_path = format!("{prefix}/issuer");
+            url_query_or_fragment_findings(&issuer_path, &provider.issuer, findings);
+            if !provider.allow_insecure_http {
+                https_origin_findings(&issuer_path, &provider.issuer, findings);
+            }
+            let source_path = format!("{prefix}/jwksSource");
+            match &provider.jwks_source {
+                JwksSource::Uri { uri } => {
+                    let pointer = format!("{source_path}/uri");
+                    url_query_or_fragment_findings(&pointer, uri, findings);
+                    if !provider.allow_insecure_http {
+                        https_origin_findings(&pointer, uri, findings);
+                    }
+                }
+                _ => findings.push(Finding::error(
+                    "config.invalid-value",
+                    source_path,
+                    "offer key sources require type uri",
+                    "Write jwksSource with type uri and the issuer's key set URI.",
+                )),
+            }
         }
     }
 
@@ -1475,30 +1534,13 @@ impl DeliveryDocument {
             },
             offers: OfferAuthorizationConfig {
                 claims: self.offers.claims.to_claim_names(),
-                issuer: self.offers.issuer.into_string(),
-                jwks_uri: self.offers.jwks_uri.into_string(),
-                allow_insecure_http: self.offers.allow_insecure_http,
-                audiences: self
-                    .offers
-                    .audiences
-                    .into_vec()
-                    .into_iter()
-                    .map(ExternalId::into_string)
-                    .collect(),
-                algorithms: self.offers.algorithms.into_vec(),
-                allowed_clients: self
-                    .offers
-                    .allowed_clients
-                    .get(witness)?
-                    .clone()
-                    .into_restriction(),
+                issuers: self.offers.issuers,
                 required_scopes: self
                     .offers
                     .required_scopes
                     .get(witness)?
                     .clone()
                     .into_restriction(),
-                maximum_token_lifetime_seconds: self.offers.maximum_token_lifetime_seconds.get(),
             },
             store: self.store.into_config(),
             rate_limits: self.rate_limits.into_config(),
@@ -1561,10 +1603,6 @@ impl TokenClientDocument {
 
 impl OffersDocument {
     fn findings(&self, findings: &mut Vec<Finding>, witness: Option<&DevelopmentWitness>) {
-        let clients = self
-            .allowed_clients
-            .get(witness)
-            .map_or(&[][..], IdentifierRestriction::items);
         let scopes = self
             .required_scopes
             .get(witness)
@@ -1577,43 +1615,44 @@ impl OffersDocument {
                 "Give each contextual claim its own name, none of them a registered JWT or authentication claim.",
             ));
         }
-        if self.audiences.is_empty() {
-            findings.push(Finding::error(
-                "evidence.oid4vci.audience-count",
-                "/offers/audiences",
-                "the offer endpoint must state at least one audience",
-                "List the audience the offer-token issuer writes into tokens for this service.",
-            ));
-        }
-        for (index, audience) in self.audiences.iter().enumerate() {
+        for (id, entry) in self.issuers.iter() {
+            let prefix = format!("{OFFER_ISSUERS}/{}", id.as_str());
+            let audience = &entry.core.provider.audience;
             if audience.trim().is_empty() || audience.len() > 256 {
                 findings.push(Finding::error(
                     "evidence.oid4vci.audience",
-                    format!("/offers/audiences/{index}"),
-                    "every offer audience must be 1 to 256 bytes and not blank",
-                    "Write the audience exactly as the offer-token issuer writes it.",
+                    format!("{prefix}/audience"),
+                    "an offer audience must be 1 to 256 bytes and not blank",
+                    "Write the audience the issuer states in its offer tokens.",
                 ));
             }
-        }
-        // The verifier refuses to be built over a mixed family, and these three
-        // are three families, so one algorithm per deployment is the whole
-        // range this can express.
-        if self.algorithms.len() != 1 {
-            findings.push(Finding::error(
-                "evidence.oid4vci.algorithm-count",
-                "/offers/algorithms",
-                "the offer endpoint must accept exactly one signature algorithm",
-                "List the one algorithm the offer-token issuer signs with.",
-            ));
-        }
-        for (index, client) in clients.iter().enumerate() {
-            if client.trim().is_empty() || client.len() > 128 {
+            if entry.algorithms.len() != 1 {
                 findings.push(Finding::error(
-                    "evidence.oid4vci.authorized-client",
-                    format!("/offers/allowedClients/{index}"),
-                    "every authorized offer client must be 1 to 128 bytes and not blank",
-                    "Write the client identifier exactly as the offer-token issuer writes it.",
+                    "evidence.oid4vci.algorithm-count",
+                    format!("{prefix}/algorithms"),
+                    "an offer issuer requires one signature algorithm",
+                    "List the one algorithm the issuer signs with.",
                 ));
+            }
+            if let Admitted::Listed(clients) = entry.core.allowed_clients.admitted() {
+                for (index, client) in clients.iter().enumerate() {
+                    let pointer = format!("{prefix}/allowedClients/{index}");
+                    if client.trim().is_empty() || client.len() > 128 {
+                        findings.push(Finding::error(
+                            "evidence.oid4vci.authorized-client",
+                            pointer,
+                            "an offer client must be 1 to 128 bytes and not blank",
+                            "Write the client identifier the offer issuer states.",
+                        ));
+                    } else if matches!(client.as_str(), "*" | "unrestricted") {
+                        findings.push(Finding::warning(
+                            "evidence.oid4vci.wildcard-spelled-item",
+                            pointer,
+                            "this item is compared as a literal value and admits nothing else",
+                            "Remove the item and list the real client names.",
+                        ));
+                    }
+                }
             }
         }
         for (index, scope) in scopes.iter().enumerate() {
@@ -1626,20 +1665,14 @@ impl OffersDocument {
                 ));
             }
         }
-        for (list, items) in [
-            ("/offers/audiences", &self.audiences[..]),
-            ("/offers/allowedClients", clients),
-            ("/offers/requiredScopes", scopes),
-        ] {
-            for (index, item) in items.iter().enumerate() {
-                if matches!(item.as_str(), "*" | "unrestricted") {
-                    findings.push(Finding::warning(
-                        "evidence.oid4vci.wildcard-spelled-item",
-                        format!("{list}/{index}"),
-                        "this item is compared as a literal value and admits nothing else",
-                        "Remove the item and list the real client or scope names.",
-                    ));
-                }
+        for (index, item) in scopes.iter().enumerate() {
+            if matches!(item.as_str(), "*" | "unrestricted") {
+                findings.push(Finding::warning(
+                    "evidence.oid4vci.wildcard-spelled-item",
+                    format!("/offers/requiredScopes/{index}"),
+                    "this item is compared as a literal value and admits nothing else",
+                    "Remove the item and list the real scope names.",
+                ));
             }
         }
     }
@@ -1659,7 +1692,7 @@ fn normalized_credential_issuer(written: &str) -> &str {
 
 /// Require HTTPS for a called origin outside loopback.
 /// The reader refuses URLs without a host or with embedded credentials.
-fn https_origin_findings(pointer: &'static str, origin: &Url, findings: &mut Vec<Finding>) {
+fn https_origin_findings(pointer: &str, origin: &Url, findings: &mut Vec<Finding>) {
     if !origin.is_https()
         && !origin
             .to_url()
@@ -1667,8 +1700,8 @@ fn https_origin_findings(pointer: &'static str, origin: &Url, findings: &mut Vec
             .as_ref()
             .is_some_and(is_loopback_host)
     {
-        let action = if matches!(pointer, "/offers/issuer" | "/offers/jwksUri") {
-            "Write an HTTPS or loopback HTTP URL, or use offers.allowInsecureHttp: true with development for HTTP beyond loopback."
+        let action = if pointer.starts_with(OFFER_ISSUERS) {
+            "Write an HTTPS or loopback HTTP URL, or use allowInsecureHttp: true in the issuer entry with development for HTTP beyond loopback."
         } else {
             "Write an HTTPS or loopback HTTP URL."
         };
@@ -1686,11 +1719,7 @@ fn is_supervised_local_audience(audience: &Url) -> bool {
     url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port().is_some()
 }
 
-fn url_query_or_fragment_findings(
-    pointer: &'static str,
-    origin: &Url,
-    findings: &mut Vec<Finding>,
-) {
+fn url_query_or_fragment_findings(pointer: &str, origin: &Url, findings: &mut Vec<Finding>) {
     let parsed = origin.to_url();
     if parsed.query().is_some() || parsed.fragment().is_some() {
         findings.push(Finding::error(
@@ -1869,13 +1898,14 @@ fn stand_in_for(pointer: &str) -> &'static str {
         ["credentialIssuer"]
         | ["evidence", "baseUrl"]
         | ["tokenClient", "tokenEndpoint" | "clientAssertionAudience"]
-        | ["offers", "issuer" | "jwksUri"] => "https://deferred.invalid",
+        | ["offers", "issuers", _, "issuer"]
+        | ["offers", "issuers", _, "jwksSource", "uri"] => "https://deferred.invalid",
         ["listener", "bind"] => "127.0.0.1:8090",
         ["metricsListener", "bind"] => "127.0.0.1:9090",
         ["metricsListener", "networkExposure"] => "private-address",
         ["validationMode"] => "strict",
         // The list is a set, so each position takes its own algorithm.
-        ["offers", "algorithms", index] => {
+        ["offers", "issuers", _, "algorithms", index] => {
             const ALGORITHMS: [&str; 3] = ["EdDSA", "ES256", "RS256"];
             ALGORITHMS[index.parse::<usize>().unwrap_or(0) % ALGORITHMS.len()]
         }
@@ -1908,13 +1938,15 @@ tokenClient:
   privateKeyRef: secret:file/delivery-client.jwk.json
   clientAssertionAudience: https://mint.example.org
 offers:
-  issuer: https://mint.example.org
-  jwksUri: https://mint.example.org/.well-known/jwks.json
-  audiences: ["https://wallet.example.org"]
-  algorithms: [EdDSA]
-  allowedClients: [adopter-front-end]
+  issuers:
+    primary:
+      issuer: https://mint.example.org
+      jwksSource: {type: uri, uri: https://mint.example.org/.well-known/jwks.json}
+      audience: "https://wallet.example.org"
+      algorithms: [EdDSA]
+      allowedClients: [adopter-front-end]
+      maximumTokenLifetimeSeconds: 900
   requiredScopes: [oid4vci:offer]
-  maximumTokenLifetimeSeconds: 900
 store:
   maximumOffers: 4096
   offerLifetimeSeconds: 300
@@ -1922,6 +1954,93 @@ store:
   nonceLifetimeSeconds: 120
   maximumTransactionCodeAttempts: 3
 "#;
+
+    fn caller_contract_file(entries: &str) -> String {
+        let start = VALID.find("offers:\n").expect("offers block");
+        let end = VALID.find("store:\n").expect("store block");
+        format!(
+            "{}offers:\n  issuers:\n{entries}  requiredScopes: [oid4vci:offer]\n{}",
+            &VALID[..start],
+            &VALID[end..]
+        )
+    }
+
+    fn offer_issuer(id: &str, issuer: &str, allowed: &str) -> String {
+        format!(
+            "    {id}:\n      issuer: {issuer}\n      audience: https://wallet.example.org\n      jwksSource: {{type: uri, uri: https://issuer.example.org/jwks}}\n      allowedClients: {allowed}\n"
+        )
+    }
+
+    #[test]
+    fn two_issuers_with_the_same_iss_refuse_at_startup() {
+        let first = offer_issuer("first", "https://issuer.example.org", "[client-a]");
+        let second = offer_issuer("second", "https://issuer.example.org", "[client-b]");
+        let error = load_from(&caller_contract_file(&(first + &second))).unwrap_err();
+        assert!(error.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "platform.oidc.duplicate-issuer"
+                && diagnostic.path == "/offers/issuers/second/issuer"
+        }));
+    }
+
+    #[test]
+    fn offer_client_unrestricted_keeps_its_posture_class() {
+        let entries = offer_issuer("primary", "https://issuer.example.org", "unrestricted");
+        let runtime = caller_contract_file(&entries);
+        let error = load_from(&runtime).unwrap_err();
+        assert!(error.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "evidence.posture.unrestricted-offer-gate"
+                && diagnostic.path == "/offers/issuers/primary/allowedClients"
+        }));
+        assert!(load_in(&runtime, registry_platform_config::Posture::Development).is_ok());
+    }
+
+    #[test]
+    fn an_unfilled_issuer_does_not_defer_the_client_conflict() {
+        let first = offer_issuer("first", "${UNSET_OFFER_ISSUER}", "[client-a]");
+        let second = offer_issuer("second", "https://issuer.example.org", "[client-a]");
+        let check = check(&caller_contract_file(&(first + &second)), false);
+        assert!(check.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == "platform.oidc.client-in-two-issuers"
+                && diagnostic.path == "/offers/issuers/second/allowedClients/0"
+                && !diagnostic.related.is_empty()
+        }));
+    }
+
+    #[test]
+    fn an_unfilled_listed_client_defers_the_client_conflict_only() {
+        let first = offer_issuer(
+            "first",
+            "https://issuer.example.org",
+            r#"[client-a, "${UNSET_OFFER_CLIENT}"]"#,
+        );
+        let second = offer_issuer("second", "https://issuer.example.org", "[client-a]");
+        let check = check(&caller_contract_file(&(first + &second)), false);
+        assert!(!check
+            .diagnostics
+            .iter()
+            .any(|diagnostic| { diagnostic.code == "platform.oidc.client-in-two-issuers" }));
+        assert!(check
+            .diagnostics
+            .iter()
+            .any(|diagnostic| { diagnostic.code == "platform.oidc.duplicate-issuer" }));
+    }
+
+    pub(crate) fn test_issuer_set(
+        issuer: &str,
+        jwks_uri: &str,
+        clients: &str,
+    ) -> CallerIssuers<OfferIssuer> {
+        let entries = format!(
+            "    primary:\n      issuer: {issuer}\n      jwksSource: {{type: uri, uri: {jwks_uri}}}\n      audience: https://wallet.example.org\n      algorithms: [ES256]\n      allowedClients: {clients}\n"
+        );
+        load_in(
+            &caller_contract_file(&entries),
+            registry_platform_config::Posture::Development,
+        )
+        .expect("fixture issuer set loads")
+        .offers
+        .issuers
+    }
 
     /// The reference deployment, for tests in other modules that need a loaded
     /// configuration rather than a configuration decision.
@@ -2047,7 +2166,7 @@ store:
     fn runtime_reads_the_explicit_http_issuer_opt_in() {
         let text = VALID.replace(
             "  issuer: https://mint.example.org",
-            "  issuer: http://mint.example.org\n  allowInsecureHttp: true",
+            "  issuer: http://mint.example.org\n      allowInsecureHttp: true",
         );
         let load = |text: &str| {
             let (_root, path) = write(text);
@@ -2060,10 +2179,21 @@ store:
             )
         };
         let config = load(&text).expect("explicit HTTP issuer opt-in");
-        assert!(config.offers.allow_insecure_http);
+        assert!(
+            config
+                .offers
+                .issuers
+                .iter()
+                .next()
+                .unwrap()
+                .1
+                .core
+                .provider
+                .allow_insecure_http
+        );
         assert_eq!(
             config.posture.settings()[0].setting.code,
-            "evidence.posture.insecure-offer-issuer-http"
+            "platform.posture.insecure-issuer-http"
         );
 
         let with_query = text.replace(
@@ -2074,7 +2204,7 @@ store:
             .expect_err("the HTTP opt-in does not permit an issuer query")
             .diagnostics()
             .iter()
-            .find(|diagnostic| diagnostic.path == "/offers/issuer")
+            .find(|diagnostic| diagnostic.path == "/offers/issuers/primary/issuer")
             .expect("issuer query refusal")
             .code
             .clone();
@@ -2091,11 +2221,11 @@ store:
         let refusal = error
             .diagnostics()
             .iter()
-            .find(|diagnostic| diagnostic.path == "/offers/issuer")
+            .find(|diagnostic| diagnostic.path == "/offers/issuers/primary/issuer")
             .expect("offer issuer refusal");
         assert!(refusal
             .suggested_action
-            .contains("offers.allowInsecureHttp: true"));
+            .contains("allowInsecureHttp: true in the issuer entry"));
         assert!(!refusal.suggested_action.contains("mint.example.org"));
     }
 
@@ -2134,7 +2264,7 @@ store:
             )
             .replace(
                 "  issuer: https://mint.example.org",
-                "  issuer: http://mint.example.org\n  allowInsecureHttp: true",
+                "  issuer: http://mint.example.org\n      allowInsecureHttp: true",
             )
             .replace(
                 "  allowedClients: [adopter-front-end]",
@@ -2144,12 +2274,12 @@ store:
         for (code, path) in [
             ("evidence.posture.supervised-validation", "/validationMode"),
             (
-                "evidence.posture.insecure-offer-issuer-http",
-                "/offers/allowInsecureHttp",
+                "platform.posture.insecure-issuer-http",
+                "/offers/issuers/primary/allowInsecureHttp",
             ),
             (
                 "evidence.posture.unrestricted-offer-gate",
-                "/offers/allowedClients",
+                "/offers/issuers/primary/allowedClients",
             ),
         ] {
             assert!(
@@ -2178,8 +2308,8 @@ store:
                 "issuer: http://127.0.0.1:8080",
             )
             .replace(
-                "jwksUri: https://mint.example.org",
-                "jwksUri: http://127.0.0.1:8080",
+                "uri: https://mint.example.org",
+                "uri: http://127.0.0.1:8080",
             );
         assert!(load_from(&loopback).is_ok());
         let non_loopback = loopback.replace("127.0.0.1:8080", "local.example.invalid");
@@ -2492,21 +2622,28 @@ store:
         assert_eq!(refused(text), ["config.missing-key"]);
 
         let config = load_from(VALID).expect("the configuration loads");
-        assert_eq!(config.offers.issuer, "https://mint.example.org");
-        assert_eq!(config.offers.audiences, ["https://wallet.example.org"]);
-        assert_eq!(config.offers.algorithms, [AccessTokenAlgorithm::EdDSA]);
+        let (_, issuer) = config.offers.issuers.iter().next().unwrap();
         assert_eq!(
-            config.offers.allowed_clients,
-            Restriction::Listed(vec!["adopter-front-end".to_owned()])
+            issuer.core.provider.issuer.as_str(),
+            "https://mint.example.org"
+        );
+        assert_eq!(issuer.core.provider.audience, "https://wallet.example.org");
+        assert_eq!(&issuer.algorithms[..], &[AccessTokenAlgorithm::EdDSA]);
+        assert_eq!(
+            issuer.core.allowed_clients.admitted(),
+            Admitted::Listed(&["adopter-front-end".to_owned()])
         );
         assert_eq!(
             config.offers.required_scopes,
             Restriction::Listed(vec!["oid4vci:offer".to_owned()])
         );
-        assert_eq!(config.offers.maximum_token_lifetime_seconds, 900);
+        assert_eq!(issuer.maximum_token_lifetime_seconds.get(), 900);
         // Nothing in the offer boundary is derived from the outbound
         // token-client identity this service authenticates with.
-        assert_ne!(config.offers.issuer, config.token_client.token_endpoint);
+        assert_ne!(
+            issuer.core.provider.issuer.as_str(),
+            config.token_client.token_endpoint
+        );
     }
 
     #[test]
@@ -2529,13 +2666,13 @@ store:
     fn an_offer_boundary_that_authorizes_nothing_is_refused() {
         for (from, to, code) in [
             (
-                r#"  audiences: ["https://wallet.example.org"]"#,
-                "  audiences: []",
-                "evidence.oid4vci.audience-count",
+                r#"      audience: "https://wallet.example.org""#,
+                "      audience: []",
+                "config.expected-string",
             ),
             (
-                r#"  audiences: ["https://wallet.example.org"]"#,
-                r#"  audiences: [" "]"#,
+                r#"      audience: "https://wallet.example.org""#,
+                r#"      audience: " ""#,
                 "evidence.oid4vci.audience",
             ),
             (
@@ -2599,7 +2736,7 @@ store:
     #[test]
     fn the_offer_gates_are_required_and_unrestricted_is_explicit() {
         for removed in [
-            "  allowedClients: [adopter-front-end]\n",
+            "      allowedClients: [adopter-front-end]\n",
             "  requiredScopes: [oid4vci:offer]\n",
         ] {
             assert_eq!(refused(&VALID.replace(removed, "")), ["config.missing-key"]);
@@ -2617,9 +2754,12 @@ store:
         let text = unrestricted(&supervised());
         let config = load_in(&text, registry_platform_config::Posture::Development)
             .expect("development admits unrestricted gates");
-        assert_eq!(config.offers.allowed_clients, Restriction::Unrestricted);
+        let (_, issuer) = config.offers.issuers.iter().next().unwrap();
+        assert!(matches!(
+            issuer.core.allowed_clients.admitted(),
+            Admitted::Unrestricted
+        ));
         assert_eq!(config.offers.required_scopes, Restriction::Unrestricted);
-        assert!(config.offers.allowed_clients.items().is_empty());
     }
 
     /// An unrestricted gate admits every client or scope the issuer vouches
@@ -2630,7 +2770,7 @@ store:
             (
                 "  allowedClients: [adopter-front-end]",
                 "  allowedClients: unrestricted",
-                "/offers/allowedClients",
+                "/offers/issuers/primary/allowedClients",
             ),
             (
                 "  requiredScopes: [oid4vci:offer]",
@@ -2677,7 +2817,7 @@ store:
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].code, "evidence.oid4vci.wildcard-spelled-item");
         assert_eq!(warnings[0].severity, Severity::Warning);
-        assert_eq!(warnings[0].path, "/offers/allowedClients/0");
+        assert_eq!(warnings[0].path, "/offers/issuers/primary/allowedClients/0");
     }
 
     #[test]
@@ -2688,8 +2828,8 @@ store:
                 "  issuer: http://mint.example.org",
             ),
             (
-                "  jwksUri: https://mint.example.org/.well-known/jwks.json",
-                "  jwksUri: http://mint.example.org/.well-known/jwks.json",
+                "uri: https://mint.example.org/.well-known/jwks.json",
+                "uri: http://mint.example.org/.well-known/jwks.json",
             ),
         ] {
             let text = VALID.replace(from, to);
@@ -2878,7 +3018,7 @@ store:
             .source
             .as_ref()
             .expect("the finding is positioned");
-        assert_eq!(source.line, Some(31));
+        assert_eq!(source.line, Some(33));
     }
 
     #[test]
@@ -3300,7 +3440,7 @@ store:
             )
             .replace(
                 "  allowedClients: [adopter-front-end]",
-                "  allowedClients: ${EVIDENCE_OID4VCI_TEST_UNSET_CLIENTS}",
+                r#"  allowedClients: ["${EVIDENCE_OID4VCI_TEST_UNSET_CLIENTS}"]"#,
             );
         assert!(check(&text, false).diagnostics.is_empty());
         let substituted = check(&text, true);

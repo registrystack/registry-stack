@@ -25,10 +25,12 @@ tokenClient:
   clientAssertionAudience: https://mint.example.org
   resource: https://evidence.example.org
 offers:
-  issuer: https://mint.example.org
-  jwksUri: https://mint.example.org/.well-known/jwks.json
-  audiences: ["https://wallet.example.org"]
-  allowedClients: [adopter-front-end]
+  issuers:
+    primary:
+      issuer: https://mint.example.org
+      jwksSource: {type: uri, uri: https://mint.example.org/.well-known/jwks.json}
+      audience: "https://wallet.example.org"
+      allowedClients: [adopter-front-end]
   requiredScopes: [oid4vci:offer]
 store:
   maximumOffers: 4096

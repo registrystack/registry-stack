@@ -20,6 +20,9 @@
 - Evidence reports `allowedClients: unrestricted` as an explicit production setting for the issuer entry.
 - `evidencectl generate identity-facts --issuer` selects the issuer entry to describe when a target lists multiple issuers.
 - Evidence refusal bodies include `failedCheck` in development posture.
+- BREAKING: OID4VCI declares offer issuers under `offers.issuers`. Each entry owns its issuer, key source, HTTP policy, audience, algorithms, clients and token lifetime. Each issuer has one audience. Migration: Move each issuer's settings into an entry with `jwksSource` and a single `audience`.
+- BREAKING: OID4VCI refuses identity-only tokens without a declared caller kind, and refuses ID tokens when an issuer states `accessTokenType: JWT`. Migration: Request an offer resource scope or declare the caller kind for the issuer or client, and present access tokens.
+- OID4VCI refusal bodies include `failedCheck` in development posture.
 
 - BREAKING: An undeclared posture is production. Migration: Set `REGISTRY_STACK_POSTURE=development` for laptop and test runs; `rstack dev` sets it for you.
 - BREAKING: Evidence, OID4VCI and OID4VP checks and `evidencectl check`, `test` and `package` report development settings as errors under the default posture. Migration: Pass `--posture development`, or set `REGISTRY_STACK_POSTURE`, when checking a laptop file.

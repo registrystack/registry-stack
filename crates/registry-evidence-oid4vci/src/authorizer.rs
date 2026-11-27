@@ -15,25 +15,21 @@
 //! offers, and a deployment whose offer issuer is unreachable still requests
 //! credentials.
 
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
-use registry_platform_authcommon::{DeclaredScope, FailedCheck};
-use registry_platform_config::Posture;
+use registry_platform_authcommon::{
+    validate_compact_access_token, DeclaredScope, FailedCheck, RefusalNote,
+};
+use registry_platform_config::{Admitted, ClientRule, Posture};
 use registry_platform_httputil::FetchUrlPolicy;
 use registry_platform_oidc::{
-    grant_claims, refuses_development_assertion, ClaimNames, IssuerNetworkPolicy, JwksFetcher,
-    JwksFetcherConfig, OidcError, PeerPolicy, TokenVerifier, TokenVerifierConfig,
+    grant_claims, refuses_development_assertion, ClaimNames, DeclaredKinds, IssuerEntry,
+    IssuerNetworkPolicy, IssuerSet, JwksFetcher, JwksFetcherConfig, OidcError, PeerPolicy,
+    TokenVerifier, TokenVerifierConfig,
 };
 
 use crate::config::OfferAuthorizationConfig;
-
-/// The access-token types this service accepts, which are the two spellings
-/// RFC 9068 permits for a JWT access token.
-/// The claim the platform verifier reads scopes from unless configured.
-const DEFAULT_SCOPE_CLAIM: &str = "scope";
-
-const ACCESS_TOKEN_TYPES: [&str; 2] = ["at+jwt", "application/at+jwt"];
 
 /// What a verified offer token established.
 ///
@@ -60,6 +56,10 @@ pub enum AuthorizationError {
     /// The credential was refused, under the check that refused it.
     #[error("the presented credential was refused")]
     Refused(FailedCheck),
+    #[error("the presented credential was refused")]
+    Caller(RefusalNote),
+    #[error("the presented credential lacks a required scope")]
+    Scope(DeclaredScope),
     #[error("the offer key set is unavailable")]
     KeySource,
 }
@@ -72,6 +72,8 @@ impl AuthorizationError {
         match self {
             Self::Missing => FailedCheck::CredentialMissing,
             Self::Refused(check) => *check,
+            Self::Caller(note) => note.check,
+            Self::Scope(_) => FailedCheck::Scope,
             Self::KeySource => FailedCheck::KeySourceUnavailable,
         }
     }
@@ -93,7 +95,7 @@ pub trait OfferAuthorizer: Send + Sync {
 #[derive(Debug)]
 pub struct MintResourceServer {
     posture: Posture,
-    verifier: Arc<TokenVerifier>,
+    verification: Verification,
     claims: ClaimNames,
     /// Scopes every offer token must carry. Checked against the verified
     /// token's scope set after verification, with the same closed refusal a
@@ -103,29 +105,88 @@ pub struct MintResourceServer {
     scope_claim: String,
 }
 
+#[derive(Debug)]
+enum Verification {
+    Configured {
+        issuers: IssuerSet,
+        scope_claims: BTreeMap<String, String>,
+        client_owners: BTreeMap<String, String>,
+    },
+    Fixture(Arc<TokenVerifier>),
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("config.invalid-value at /offers/issuers: {0}")]
+pub struct OfferConfigurationError(String);
+
 impl MintResourceServer {
     /// Build the resource server from its own configuration document.
     ///
     /// Nothing about the outbound token-client identity is read here, on
     /// purpose: the offer boundary must be configurable,
     /// and auditable, without reference to who this service is elsewhere.
-    #[must_use]
-    pub fn from_config(config: &OfferAuthorizationConfig) -> Self {
-        let fetcher = Arc::new(JwksFetcher::new_with_fetch_url_policy(
-            config.jwks_uri.clone(),
-            JwksFetcherConfig::defaults(),
-            fetch_url_policy(config),
-        ));
-        let required_scopes = config.required_scopes.items().to_vec();
-        let profile = verifier_profile(config);
-        let scope_claim = profile.scope_claim.clone();
-        Self {
-            posture: Posture::Production,
-            verifier: Arc::new(TokenVerifier::new(profile, fetcher)),
-            required_scopes,
-            scope_claim,
-            claims: config.claims.clone(),
+    pub fn from_config(config: &OfferAuthorizationConfig) -> Result<Self, OfferConfigurationError> {
+        let mut entries = Vec::new();
+        let mut scope_claims = BTreeMap::new();
+        let mut client_owners = BTreeMap::new();
+        for (id, issuer) in config.issuers.iter() {
+            let id = id.as_str();
+            let core = &issuer.core;
+            let declared = DeclaredKinds::from_core(core)
+                .map_err(|error| OfferConfigurationError(error.to_string()))?;
+            let jwks_uri = core.provider.jwks_source.uri().ok_or_else(|| {
+                OfferConfigurationError("offer key sources require type uri".to_owned())
+            })?;
+            let fetcher = Arc::new(JwksFetcher::new_with_fetch_url_policy(
+                jwks_uri.to_owned(),
+                JwksFetcherConfig::defaults(),
+                IssuerNetworkPolicy::new(
+                    core.provider.issuer.as_str(),
+                    core.provider.allow_insecure_http,
+                )
+                .map(|policy| policy.declared_jwks_fetch_policy())
+                .unwrap_or_else(|_| FetchUrlPolicy::strict()),
+            ));
+            let algorithms = issuer
+                .algorithms
+                .iter()
+                .map(|algorithm| algorithm.to_jsonwebtoken())
+                .collect();
+            let profile = TokenVerifierConfig::for_caller_issuer(core, algorithms, None)
+                .map_err(|error| OfferConfigurationError(error.to_string()))?
+                .with_max_token_lifetime(Some(Duration::from_secs(
+                    issuer.maximum_token_lifetime_seconds.get(),
+                )));
+            if scope_claims
+                .insert(id.to_owned(), profile.scope_claim.clone())
+                .is_some()
+            {
+                return Err(OfferConfigurationError(format!(
+                    "two issuer entries share the id {id}"
+                )));
+            }
+            if let Admitted::Listed(clients) = core.allowed_clients.admitted() {
+                client_owners.extend(clients.iter().map(|client| (client.clone(), id.to_owned())));
+            }
+            entries.push(IssuerEntry::new(
+                id,
+                TokenVerifier::new(profile, fetcher),
+                declared,
+            ));
         }
+        let issuers = IssuerSet::new(entries, config.claims.clone())
+            .map_err(|error| OfferConfigurationError(error.to_string()))?;
+        Ok(Self {
+            posture: Posture::Production,
+            verification: Verification::Configured {
+                issuers,
+                scope_claims,
+                client_owners,
+            },
+            required_scopes: config.required_scopes.items().to_vec(),
+            scope_claim: "scope".to_owned(),
+            claims: config.claims.clone(),
+        })
     }
 
     /// Build the resource server over an already constructed verifier, for a
@@ -135,9 +196,9 @@ impl MintResourceServer {
     pub fn new(verifier: Arc<TokenVerifier>) -> Self {
         Self {
             posture: Posture::Production,
-            verifier,
+            verification: Verification::Fixture(verifier),
             required_scopes: Vec::new(),
-            scope_claim: DEFAULT_SCOPE_CLAIM.to_owned(),
+            scope_claim: "scope".to_owned(),
             claims: ClaimNames::default(),
         }
     }
@@ -166,43 +227,6 @@ impl MintResourceServer {
     }
 }
 
-/// The token profile an offer credential is verified under.
-///
-/// Stated once and exported, so a deployment that resolved its key set another
-/// way verifies under exactly the profile [`MintResourceServer::from_config`]
-/// applies rather than a restatement of it that could drift from it.
-#[must_use]
-pub fn verifier_profile(config: &OfferAuthorizationConfig) -> TokenVerifierConfig {
-    let algorithms = config
-        .algorithms
-        .iter()
-        .map(|algorithm| algorithm.to_jsonwebtoken())
-        .collect();
-    TokenVerifierConfig::access_token_profile(
-        config.issuer.clone(),
-        config.audiences.clone(),
-        algorithms,
-        ACCESS_TOKEN_TYPES
-            .iter()
-            .map(|typ| (*typ).to_owned())
-            .collect(),
-    )
-    .with_allowed_clients(config.allowed_clients.items().to_vec())
-    .with_denied_kids(HashSet::new())
-    .with_max_token_lifetime(Some(Duration::from_secs(
-        config.maximum_token_lifetime_seconds,
-    )))
-}
-
-/// The key set is declared configuration, so it follows the shared declared
-/// endpoint rule. Plain HTTP is fetched on loopback in either posture.
-/// Beyond loopback it requires `allowInsecureHttp`, which requires development.
-fn fetch_url_policy(config: &OfferAuthorizationConfig) -> FetchUrlPolicy {
-    IssuerNetworkPolicy::new(&config.issuer, config.allow_insecure_http)
-        .map(|network| network.declared_jwks_fetch_policy())
-        .unwrap_or_else(|_| FetchUrlPolicy::strict())
-}
-
 #[async_trait]
 impl OfferAuthorizer for MintResourceServer {
     fn declared_scope(&self) -> Option<DeclaredScope> {
@@ -216,77 +240,125 @@ impl OfferAuthorizer for MintResourceServer {
         if credential.is_empty() {
             return Err(AuthorizationError::Missing);
         }
-        match self.verifier.verify(credential).await {
-            Ok(verified) => {
-                if self.posture == Posture::Production
-                    && refuses_development_assertion(&verified, PeerPolicy::RefuseDevelopmentPeer)
-                {
-                    return Err(AuthorizationError::Refused(FailedCheck::TaskGrantClaims));
-                }
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_err(|_| AuthorizationError::Refused(FailedCheck::TokenTime))?
-                    .as_secs();
-                if !matches!(grant_claims(&verified.claims, &self.claims, now), Ok(None))
-                    || !matches!(
-                        grant_claims(&verified.claims, &ClaimNames::default(), now),
-                        Ok(None)
-                    )
-                {
-                    // A wallet offer creates a deferred bearer lifecycle whose
-                    // later redemption cannot recheck the task authority. No
-                    // complete, partial, malformed, or expired task grant under
-                    // either configured or reserved claim names may cross it.
-                    return Err(AuthorizationError::Refused(FailedCheck::TaskGrantClaims));
-                }
-                // The scope gate runs only on the verified token's scope set:
-                // a correctly signed token for this audience whose client
-                // holds static attributes but no offer scope grants nothing.
-                if !self.required_scopes.is_empty() {
-                    let present: std::collections::HashSet<&str> =
-                        verified.scopes.iter().map(String::as_str).collect();
-                    if !self
-                        .required_scopes
-                        .iter()
-                        .all(|scope| present.contains(scope.as_str()))
-                    {
-                        return Err(AuthorizationError::Refused(FailedCheck::Scope));
+        validate_compact_access_token(credential)
+            .map_err(|_| AuthorizationError::Refused(FailedCheck::CredentialMalformed))?;
+        let (verified, scope_claim, owner) = match &self.verification {
+            Verification::Configured {
+                issuers,
+                scope_claims,
+                client_owners,
+            } => {
+                let caller = issuers.verify(credential).await.map_err(|refusal| {
+                    if refusal.error.is_key_source_unavailable() {
+                        return AuthorizationError::KeySource;
                     }
-                }
-                let client = match verified.matched_client_id() {
-                    Ok(Some(client)) => Some(client.to_owned()),
-                    Ok(None) => verified
-                        .claims
-                        .azp
-                        .clone()
-                        .filter(|client| !client.is_empty())
-                        .or_else(|| {
-                            verified
-                                .claims
-                                .client_id
-                                .clone()
-                                .filter(|client| !client.is_empty())
-                        }),
-                    Err(_) => {
-                        tracing::error!(
-                            target: "registry_evidence_oid4vci::authorizer",
-                            "the token verifier returned a malformed matched client"
-                        );
-                        return Err(AuthorizationError::Refused(FailedCheck::TokenClient));
+                    let mut note = RefusalNote::new(refusal.failed_check());
+                    if let Some(remedy) = refusal.remedy {
+                        note = note.with_remedy(remedy);
                     }
-                };
-                let subject = verified
+                    AuthorizationError::Caller(note)
+                })?;
+                let scope_claim = scope_claims
+                    .get(caller.issuer_id.as_ref())
+                    .ok_or(AuthorizationError::Refused(FailedCheck::TokenIssuer))?;
+                (
+                    caller.token,
+                    scope_claim.as_str(),
+                    Some((caller.issuer_id, client_owners)),
+                )
+            }
+            Verification::Fixture(verifier) => {
+                let verified = verifier.verify(credential).await.map_err(|error| {
+                    if is_key_source_failure(&error) {
+                        AuthorizationError::KeySource
+                    } else {
+                        AuthorizationError::Refused(error.failed_check())
+                    }
+                })?;
+                (verified, self.scope_claim.as_str(), None)
+            }
+        };
+        {
+            if self.posture == Posture::Production
+                && refuses_development_assertion(&verified, PeerPolicy::RefuseDevelopmentPeer)
+            {
+                return Err(AuthorizationError::Refused(FailedCheck::TaskGrantClaims));
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| AuthorizationError::Refused(FailedCheck::TokenTime))?
+                .as_secs();
+            if !matches!(grant_claims(&verified.claims, &self.claims, now), Ok(None))
+                || !matches!(
+                    grant_claims(&verified.claims, &ClaimNames::default(), now),
+                    Ok(None)
+                )
+            {
+                // A wallet offer creates a deferred bearer lifecycle whose
+                // later redemption cannot recheck the task authority. No
+                // complete, partial, malformed, or expired task grant under
+                // either configured or reserved claim names may cross it.
+                return Err(AuthorizationError::Refused(FailedCheck::TaskGrantClaims));
+            }
+            // The scope gate runs only on the verified token's scope set:
+            // a correctly signed token for this audience whose client
+            // holds static attributes but no offer scope grants nothing.
+            if !self.required_scopes.is_empty() {
+                let present: std::collections::HashSet<&str> =
+                    verified.scopes.iter().map(String::as_str).collect();
+                if !self
+                    .required_scopes
+                    .iter()
+                    .all(|scope| present.contains(scope.as_str()))
+                {
+                    return if owner.is_some() {
+                        Err(AuthorizationError::Scope(
+                            DeclaredScope::new(scope_claim)
+                                .with_required_scope(self.required_scopes.join(" ")),
+                        ))
+                    } else {
+                        Err(AuthorizationError::Refused(FailedCheck::Scope))
+                    };
+                }
+            }
+            let client = match verified.matched_client_id() {
+                Ok(Some(client)) => Some(client.to_owned()),
+                Ok(None) => verified
                     .claims
-                    .sub
+                    .azp
                     .clone()
-                    .filter(|subject| !subject.is_empty());
-                if client.is_none() && subject.is_none() {
+                    .filter(|client| !client.is_empty())
+                    .or_else(|| {
+                        verified
+                            .claims
+                            .client_id
+                            .clone()
+                            .filter(|client| !client.is_empty())
+                    }),
+                Err(_) => {
+                    tracing::error!(
+                        target: "registry_evidence_oid4vci::authorizer",
+                        "the token verifier returned a malformed matched client"
+                    );
                     return Err(AuthorizationError::Refused(FailedCheck::TokenClient));
                 }
-                Ok(AuthorizedOffer { client, subject })
+            };
+            let client = client.filter(|client| {
+                owner.as_ref().is_none_or(|(issuer_id, owners)| {
+                    owners
+                        .get(client)
+                        .is_none_or(|owner| owner == issuer_id.as_ref())
+                })
+            });
+            let subject = verified
+                .claims
+                .sub
+                .clone()
+                .filter(|subject| !subject.is_empty());
+            if client.is_none() && subject.is_none() {
+                return Err(AuthorizationError::Refused(FailedCheck::TokenClient));
             }
-            Err(error) if is_key_source_failure(&error) => Err(AuthorizationError::KeySource),
-            Err(error) => Err(AuthorizationError::Refused(error.failed_check())),
+            Ok(AuthorizedOffer { client, subject })
         }
     }
 }
@@ -336,7 +408,7 @@ mod tests {
     #[tokio::test]
     async fn an_empty_credential_is_missing_rather_than_refused() {
         let config = valid_config();
-        let server = MintResourceServer::from_config(&config.offers);
+        let server = MintResourceServer::from_config(&config.offers).unwrap();
         assert_eq!(server.authorize("").await, Err(AuthorizationError::Missing));
     }
 
@@ -345,14 +417,14 @@ mod tests {
         let mut config = valid_config();
         config.offers.required_scopes =
             crate::config::Restriction::Listed(vec!["offers:create".to_owned()]);
-        let server = MintResourceServer::from_config(&config.offers);
+        let server = MintResourceServer::from_config(&config.offers).unwrap();
         let declared = server.declared_scope().expect("a scope gate is declared");
         assert_eq!(declared.scope_claim(), "scope");
         assert_eq!(declared.required_scope(), Some("offers:create"));
         assert_eq!(declared.access_profile(), None);
 
         config.offers.required_scopes = crate::config::Restriction::Unrestricted;
-        let server = MintResourceServer::from_config(&config.offers);
+        let server = MintResourceServer::from_config(&config.offers).unwrap();
         assert_eq!(server.declared_scope(), None);
     }
 
@@ -362,35 +434,31 @@ mod tests {
         // There is no parameter for the outbound token-client identity, so no
         // key or identifier belonging to the client half can reach this one.
         let config = valid_config();
-        let _server = MintResourceServer::from_config(&config.offers);
+        let _server = MintResourceServer::from_config(&config.offers).unwrap();
     }
 
     #[test]
     fn plain_http_key_sources_stay_on_loopback_without_the_opt_in() {
-        let validate = |offers: &OfferAuthorizationConfig| {
-            fetch_url_policy(offers).validate_dns_pinned_for_immediate_fetch(
-                &reqwest::Url::parse(&offers.jwks_uri).unwrap(),
-            )
+        let validate = |issuer: &str, jwks_uri: &str| {
+            IssuerNetworkPolicy::new(issuer, false)
+                .unwrap()
+                .declared_jwks_fetch_policy()
+                .validate_dns_pinned_for_immediate_fetch(&reqwest::Url::parse(jwks_uri).unwrap())
         };
-        let mut config = valid_config();
-
-        config.offers.jwks_uri = "http://127.0.0.1:8082/.well-known/jwks.json".to_owned();
-        validate(&config.offers).expect("a declared loopback key set is accepted");
-        config.offers.jwks_uri = "http://10.20.30.40:8080/.well-known/jwks.json".to_owned();
+        let issuer = "https://mint.example.org";
+        validate(issuer, "http://127.0.0.1:8082/.well-known/jwks.json")
+            .expect("a declared loopback key set is accepted");
         assert!(matches!(
-            validate(&config.offers),
+            validate(issuer, "http://10.20.30.40:8080/.well-known/jwks.json"),
             Err(registry_platform_httputil::FetchUrlError::HttpRequiresLoopback)
         ));
-
-        config.offers.issuer = "http://127.0.0.1:8081".to_owned();
-        config.offers.jwks_uri = "http://127.0.0.1:8081/.well-known/jwks.json".to_owned();
-        validate(&config.offers).expect("a loopback HTTP issuer admits a loopback HTTP key set");
-
-        config.offers.jwks_uri = "http://127.0.0.1:8082/.well-known/jwks.json".to_owned();
-        fetch_url_policy(&config.offers)
-            .validate_dns_pinned_for_immediate_fetch(
-                &reqwest::Url::parse(&config.offers.jwks_uri).unwrap(),
+        let issuer = "http://127.0.0.1:8081";
+        for port in [8081, 8082] {
+            validate(
+                issuer,
+                &format!("http://127.0.0.1:{port}/.well-known/jwks.json"),
             )
-            .expect("a declared key set on another loopback port is accepted");
+            .expect("a declared loopback key set is accepted");
+        }
     }
 }

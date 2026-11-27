@@ -337,10 +337,12 @@ tokenClient:
   privateKeyRef: secret:file/unused-in-wired-test.jwk
   clientAssertionAudience: https://mint.example.org
 offers:
-  issuer: https://mint.example.org
-  jwksUri: https://mint.example.org/.well-known/jwks.json
-  audiences: ["https://wallet.example.org"]
-  allowedClients: [adopter-front-end]
+  issuers:
+    primary:
+      issuer: https://mint.example.org
+      jwksSource: {type: uri, uri: https://mint.example.org/.well-known/jwks.json}
+      audience: "https://wallet.example.org"
+      allowedClients: [adopter-front-end]
   requiredScopes: [oid4vci:offer]
 "#,
     )
@@ -732,11 +734,13 @@ tokenClient:
   privateKeyRef: secret:env/{CLIENT_KEY_VARIABLE}
   clientAssertionAudience: {SUPPORT_ORIGIN}
 offers:
-  issuer: {SUPPORT_ORIGIN}
-  jwksUri: {SUPPORT_ORIGIN}/.well-known/jwks.json
-  audiences: ["{ADOPTER_ORIGIN}"]
-  algorithms: [ES256]
-  allowedClients: [tutorial-operator]
+  issuers:
+    primary:
+      issuer: {SUPPORT_ORIGIN}
+      jwksSource: {{type: uri, uri: {SUPPORT_ORIGIN}/.well-known/jwks.json}}
+      audience: "{ADOPTER_ORIGIN}"
+      algorithms: [ES256]
+      allowedClients: [tutorial-operator]
   requiredScopes: unrestricted
 store:
   maximumOffers: 256
@@ -761,6 +765,7 @@ fn offer_access_token(issuer: &FixtureIssuer) -> String {
             "iss": SUPPORT_ORIGIN,
             "sub": "tutorial-operator",
             "client_id": "tutorial-operator",
+            "scope": "oid4vci:offer",
             "aud": ADOPTER_ORIGIN,
             "iat": now,
             "exp": now + 300,
@@ -782,6 +787,7 @@ fn task_bound_offer_access_token(issuer: &FixtureIssuer) -> String {
             "iss": SUPPORT_ORIGIN,
             "sub": "tutorial-operator",
             "client_id": "tutorial-operator",
+            "scope": "oid4vci:offer",
             "aud": ADOPTER_ORIGIN,
             "iat": now,
             "exp": now + 300,
