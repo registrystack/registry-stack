@@ -359,3 +359,15 @@ HTTP on their private network (`http_only: true`).
   The gateway answers `404` for requests outside its allow-list.
 
 `examples/problem-catalog.rs` exports the problem type for `products/identifiers`.
+
+### Where token attributes come from
+
+A token attribute that decides access comes from a source the deployment
+controls: users and their claims stated in the deployment file by
+administrators, a declared federated issuer, or the generator itself (the
+actor kind and the purpose). Every generated user type carries
+`allowSelfRegistration: false` and every browser and session application
+`isRegistrationFlowEnabled: false`, and the deployment file has no member that
+turns either on. Adding self-registration later needs a per-attribute
+source in the deployment file, and a refusal to list a person-set attribute
+among `tokenAttributes`.
