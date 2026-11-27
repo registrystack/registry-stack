@@ -11,7 +11,7 @@
 //! the refusal carries.
 use super::*;
 use registry_platform_testing::{
-    Binding, ClaimValue, Configuration, FixtureCase, FixtureClass, Outcome, TokenCorpus,
+    Binding, ClaimValue, Configuration, FixtureCase, FixtureClass, Outcome, Stage, TokenCorpus,
     TokenFixture, TokenSigner,
 };
 use serde_json::json;
@@ -75,9 +75,11 @@ async fn authenticator_for(case: &FixtureCase, secrets: &SecretProvidersConfig) 
         "issuer": case.issuer,
         "audience": case.audience,
         "jwksSource": {"type": "static", "documentRef": format!("secret:file/{KEY_FILE}")},
-        "scopeClaim": scope_claim,
         "allowedClients": "from-policies",
     });
+    if recipe {
+        entry["scopeClaim"] = json!(scope_claim);
+    }
     if case.configuration == Configuration::JwtAccepted || (recipe && jwt_typed) {
         entry["accessTokenType"] = json!("JWT");
     }
@@ -215,6 +217,50 @@ async fn a_jwt_typed_token_is_refused_by_default_and_the_log_names_the_setting()
         assert!(log.contains("set accessTokenType on the entry"), "{log}");
         assert!(!body.to_string().contains("accessTokenType"));
     }
+}
+
+#[tokio::test]
+async fn an_unset_scope_claim_reads_scope_and_ignores_registry_scopes() {
+    let corpus = TokenCorpus::load().expect("the token corpus loads");
+    let signer = TokenSigner::new();
+    let root = tempfile::tempdir().expect("key directory");
+    let secrets = static_secrets(root.path(), &signer);
+    let source = corpus
+        .fixture("thunderid-user-access")
+        .expect("the user access fixture");
+    let binding = Binding {
+        issuer: ISSUER.into(),
+        audience: AUDIENCE.into(),
+    };
+    let case_for = |fixture: TokenFixture| FixtureCase {
+        token: signer.sign(&fixture, &binding).expect("sign the fixture"),
+        fixture,
+        against: registry_platform_testing::Against::PlainRead,
+        configuration: Configuration::Default,
+        declared_kind: Some(registry_platform_oidc::ActorKind::Human),
+        issuer: binding.issuer.clone(),
+        audience: binding.audience.clone(),
+        jwks: signer.public_key_set(),
+    };
+
+    let with_scope = case_for(source.clone());
+    let authenticator = authenticator_for(&with_scope, &secrets).await;
+    assert_eq!(
+        observe(&authenticator, with_scope.token.expose()).await,
+        Outcome::Admitted(None)
+    );
+
+    let mut legacy = source.clone();
+    let scopes = legacy
+        .claims
+        .remove("scope")
+        .expect("the fixture has scope");
+    legacy.claims.insert("registry_scopes".into(), scopes);
+    let only_registry_scopes = case_for(legacy);
+    assert_eq!(
+        observe(&authenticator, only_registry_scopes.token.expose()).await,
+        Outcome::Refused(Stage::Scope)
+    );
 }
 
 #[tokio::test]

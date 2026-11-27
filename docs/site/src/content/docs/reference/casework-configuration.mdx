@@ -252,8 +252,8 @@ Only development accepts `unrestricted`. Production requires a list on every lis
 Under `operator-controlled-upstream`, development requires a list too (`casework.runtime.allowed-clients-required`).
 A configured `taskAuthority` requires a list in either mode, and its `issuer` is an absolute `http` or `https` URL with a host and no user information.
 
-`scopeClaim` defaults to `scope`, the claim stock ThunderID emits.
-An issuer that writes scopes in `registry_scopes` needs `scopeClaim: registry_scopes` in its entry.
+`scopeClaim` defaults to `scope`.
+Set `scopeClaim: registry_scopes` on the issuer entry if your access tokens carry scopes in `registry_scopes`.
 A person is a caller whose actor kind resolves to `human`: the kind the issuer entry's `actorKind` declares, or its `clientActorKinds` declares for the token's client, else the token's `registry_actor_kind` claim.
 The removed field `authentication.oidc.humanIdentity` is refused with that replacement.
 Principal selection belongs exclusively to each authored `accessProfiles.PROFILE_ID.principalClaim` in `casework.yaml`.
