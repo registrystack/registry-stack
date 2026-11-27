@@ -65,6 +65,7 @@ pub struct OfflineCheck {
     unavailable: bool,
     package_root: Option<PathBuf>,
     bundle: Option<Bundle>,
+    explicit_settings: Vec<registry_cli_report::ExplicitSettingLine>,
     audit_destination: Option<AuditDestination>,
     /// The bundle document as the reader saw it, for positions.
     bundle_tree: Option<Node>,
@@ -80,6 +81,7 @@ impl OfflineCheck {
             unavailable: false,
             package_root: None,
             bundle: None,
+            explicit_settings: Vec::new(),
             audit_destination: None,
             bundle_tree: None,
         }
@@ -93,6 +95,11 @@ impl OfflineCheck {
     /// The bundle the runtime file binds, when the package verified and loaded.
     pub fn bundle(&self) -> Option<&Bundle> {
         self.bundle.as_ref()
+    }
+
+    /// Explicit production settings found in the files the check decoded.
+    pub fn explicit_settings(&self) -> &[registry_cli_report::ExplicitSettingLine] {
+        &self.explicit_settings
     }
 
     /// Whether any error was reported.
@@ -274,6 +281,13 @@ pub fn check_runtime_file(
     let config = loaded.config;
     let mut posture = loaded.posture;
     check.extend(Report::new(posture.diagnostics(path)));
+    check.explicit_settings = posture
+        .explicit_settings()
+        .iter()
+        .map(|setting| {
+            registry_cli_report::ExplicitSettingLine::from_found(setting, Some(&check.file))
+        })
+        .collect();
     let layout = Layout::scan(&check.file, &bytes);
 
     if environment
@@ -324,9 +338,21 @@ pub fn check_runtime_file(
         }
     };
     check.files_checked += verified.files().count();
-    let mut bundle = match Bundle::load_as_found_under(&root, &verified, posture.posture()) {
+    let mut observed_explicit = Vec::new();
+    let mut bundle = match Bundle::load_as_found_under(
+        &root,
+        &verified,
+        posture.posture(),
+        &mut observed_explicit,
+    ) {
         Ok(bundle) => bundle,
         Err(error) => {
+            let file = check.package_file(BUNDLE_DOCUMENT);
+            check
+                .explicit_settings
+                .extend(observed_explicit.iter().map(|setting| {
+                    registry_cli_report::ExplicitSettingLine::from_found(setting, Some(&file))
+                }));
             push_bundle_error(&mut check, &layout, error);
             return check;
         }
@@ -426,7 +452,22 @@ fn report_bundle_posture(
     posture: &mut PostureReport,
 ) {
     let previous = posture.settings().len();
+    let previous_explicit = posture.explicit_settings().len();
     let diagnostics = bundle.posture_findings(posture, config, path);
+    let package_file = bundle.root().join(BUNDLE_DOCUMENT);
+    let package_file_name = package_file.to_string_lossy();
+    check
+        .explicit_settings
+        .extend(
+            posture.explicit_settings()[previous_explicit..]
+                .iter()
+                .map(|setting| {
+                    registry_cli_report::ExplicitSettingLine::from_found(
+                        setting,
+                        Some(&package_file_name),
+                    )
+                }),
+        );
     check.extend(Report::new(
         diagnostics.into_iter().skip(previous).collect(),
     ));

@@ -5764,8 +5764,8 @@ fn refused_packages_keep_their_diagnostic_and_development_settings() {
         let deployment = Deployment::stage("adult-status");
         deployment.replace_line(
             "bundle/evidence.yaml",
-            "    issuer: ",
-            "    issuer: https://identity.invalid\n    allowInsecureHttp: true\n",
+            "        issuer: ",
+            "        issuer: https://identity.invalid\n        allowInsecureHttp: true\n",
         );
         match code {
             "evidence.bundle.invalid-script" => {
@@ -5785,8 +5785,8 @@ fn refused_packages_keep_their_diagnostic_and_development_settings() {
             }
             _ => deployment.replace_line(
                 "bundle/evidence.yaml",
-                "      uri: https://identity.invalid",
-                "      uri: http://127.0.0.1:8082/jwks\n    tlsTrustProfile: issuer-ca\n",
+                "          uri: https://identity.invalid",
+                "          uri: http://127.0.0.1:8082/jwks\n        tlsTrustProfile: issuer-ca\n",
             ),
         }
         deployment.seal();
@@ -5888,8 +5888,8 @@ fn startup_keeps_package_faults_with_a_listener_refusal() {
     );
     deployment.replace(
         "bundle/evidence.yaml",
-        "    issuer: https://identity.invalid",
-        "    issuer: https://identity.invalid\n    allowInsecureHttp: true",
+        "        issuer: https://identity.invalid",
+        "        issuer: https://identity.invalid\n        allowInsecureHttp: true",
     );
     deployment.append("bundle/derivations/adult-status.rhai", "\nlet = ;\n");
     deployment.seal_and_pin();
@@ -5905,7 +5905,7 @@ fn startup_keeps_package_faults_with_a_listener_refusal() {
         "evidence.bundle.invalid-script",
         "derivations/adult-status.rhai",
         "platform.posture.insecure-issuer-http",
-        "/authentication/oidc/allowInsecureHttp",
+        "/authentication/oidc/issuers/primary/allowInsecureHttp",
         "evidence.posture.local-assurance",
         "/assuranceProfile",
         "--posture development",
@@ -6761,6 +6761,10 @@ fn legacy_diagnostics(stderr: &[u8]) -> String {
     let mut result = String::new();
     let mut count = 0;
     while let Some(line) = lines.next() {
+        if line.starts_with("Explicit production setting platform.posture.") {
+            assert!(line.contains(" at ") && line.ends_with('.'), "{line}");
+            continue;
+        }
         if line.starts_with("warning[evidence.posture.local-assurance] ") {
             assert!(lines.next().unwrap().contains("production refuses it"));
             assert!(lines.next().unwrap().starts_with("  next: "));
@@ -7239,5 +7243,78 @@ fn coequal_fixture_selector_overrides_reach_existing_authorization() {
     assert!(
         !refused.status.success(),
         "the invalid common selector was accepted without its override"
+    );
+}
+
+#[test]
+fn standalone_check_reports_explicit_settings_when_accepted_and_refused() {
+    let deployment = Deployment::stage("all-definitions");
+    let bundle_path = deployment.path("bundle/evidence.yaml");
+    let authored = fs::read_to_string(&bundle_path).unwrap();
+    let updated = authored.replace("accessTokenType: at+jwt", "accessTokenType: JWT");
+    assert_ne!(authored, updated);
+    fs::write(&bundle_path, updated).unwrap();
+    refresh_package_envelope(&deployment.path("bundle"));
+    let runtime = deployment.path("runtime.yaml");
+    for (posture, expected_status) in [("development", 0), ("production", 1)] {
+        let output = Command::new(env!("CARGO_BIN_EXE_evidence"))
+            .args([
+                "check",
+                "--format",
+                "json",
+                "--posture",
+                posture,
+                "--runtime-config",
+            ])
+            .arg(&runtime)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(expected_status), "{:?}", output);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["posture"]["value"], posture);
+        assert!(report["explicitProductionSettings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|setting| {
+                setting["code"] == "platform.posture.jwt-access-token"
+                    && setting["pointer"] == "/authentication/oidc/issuers/primary/accessTokenType"
+            }));
+    }
+    let invalid = fs::read_to_string(&bundle_path).unwrap().replace(
+        "secretRef: secret:file/subject-binding-key",
+        "secretRef: secret:file/audit-hash-key",
+    );
+    assert!(invalid.contains("secretRef: secret:file/audit-hash-key"));
+    fs::write(&bundle_path, invalid).unwrap();
+    refresh_package_envelope(&deployment.path("bundle"));
+    let output = invoke(&runtime, &["check", "--format", "json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(report["explicitProductionSettings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|setting| { setting["code"] == "platform.posture.jwt-access-token" }));
+
+    let human = invoke(&runtime, &["check", "--format", "human"]);
+    assert_eq!(human.status.code(), Some(1));
+    let human_stderr = String::from_utf8(human.stderr).unwrap();
+    assert!(
+        human_stderr.contains(
+            "Explicit production setting platform.posture.jwt-access-token at /authentication/oidc/issuers/primary/accessTokenType."
+        ),
+        "{human_stderr}"
+    );
+
+    let missing = deployment.path("nonexistent-runtime.yaml");
+    let unavailable = invoke(&missing, &["check", "--format", "json"]);
+    assert_eq!(unavailable.status.code(), Some(3));
+    let unavailable_report: Value = serde_json::from_slice(&unavailable.stdout).unwrap();
+    assert!(
+        unavailable_report
+            .get("explicitProductionSettings")
+            .is_none(),
+        "operational failure must omit explicitProductionSettings: {unavailable_report}"
     );
 }

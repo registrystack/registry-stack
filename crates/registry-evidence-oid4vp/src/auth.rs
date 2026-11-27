@@ -1,28 +1,24 @@
-//! Bearer-token authentication against a configured OIDC issuer.
+//! Bearer-token authentication against the issuer set for each credential role.
 //!
-//! One [`TokenAuthenticator`] verifies the applicant tokens a portal presents
-//! to create a session. A second, built from the Evidence service credential
-//! issuer block, is held for the result-read route. Both use the strict
-//! access-token profile: an exact issuer, one audience, a closed algorithm list,
-//! the RFC 9068 `typ` values, a ceiling on token lifetime, and keys resolved
-//! only through the configured key source.
+//! One [`TokenAuthenticator`] verifies applicant tokens for session creation.
+//! Another verifies Evidence service credentials for reading results. Each
+//! configured entry defines the exact issuer, one audience, algorithm and
+//! media-type policies, token lifetime ceiling, and verification key source.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use registry_platform_authcommon::{
-    parse_bearer_token, BearerParseError, DeclaredScope, FailedCheck,
+    parse_bearer_token, validate_compact_access_token, BearerParseError, DeclaredScope,
+    FailedCheck, RefusalNote,
 };
-use registry_platform_config::{JwksSource, Posture, SecretResolver};
+use registry_platform_config::{Admitted, ClientRule, JwksSource, Posture, SecretResolver};
 use registry_platform_oidc::{
-    parse_static_jwks, refuses_development_assertion, IssuerNetworkPolicy, JwksFetcher,
-    JwksFetcherConfig, OidcDiscoveryConfig, OidcError, PeerPolicy, TokenVerifier,
-    TokenVerifierConfig,
+    parse_static_jwks, refuses_development_assertion, ClaimNames, DeclaredKinds, IssuerEntry,
+    IssuerNetworkPolicy, IssuerSet, JwksFetcher, JwksFetcherConfig, OidcDiscoveryConfig, OidcError,
+    PeerPolicy, TokenVerifier, TokenVerifierConfig,
 };
 
 use crate::{config::TokenIssuerConfig, session::Principal};
-
-/// The access-token types accepted: the two spellings RFC 9068 permits.
-const ACCESS_TOKEN_TYPES: [&str; 2] = ["at+jwt", "application/at+jwt"];
 
 /// Why a request was not authenticated.
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
@@ -30,6 +26,10 @@ pub enum AuthError {
     /// The caller's credential was refused, under the check that refused it.
     #[error("the presented credential was refused")]
     Refused(FailedCheck),
+    #[error("the presented credential was refused")]
+    Caller(RefusalNote),
+    #[error("the presented credential lacks a required scope")]
+    Scope(DeclaredScope),
     #[error("the issuer key set is unavailable")]
     KeySource,
 }
@@ -41,6 +41,8 @@ impl AuthError {
     pub const fn failed_check(&self) -> FailedCheck {
         match self {
             Self::Refused(check) => *check,
+            Self::Caller(note) => note.check,
+            Self::Scope(_) => FailedCheck::Scope,
             Self::KeySource => FailedCheck::KeySourceUnavailable,
         }
     }
@@ -49,8 +51,16 @@ impl AuthError {
 /// Why an authenticator could not be built at startup.
 #[derive(Debug, thiserror::Error)]
 pub enum AuthSetupError {
+    #[error("{source}")]
+    Entry {
+        id: String,
+        member: &'static str,
+        source: Box<AuthSetupError>,
+    },
     #[error("the issuer or its key source is invalid")]
     Issuer,
+    #[error("{0}")]
+    Configuration(String),
     #[error("the issuer key set could not be discovered")]
     Discovery,
     #[error("the static key set secret could not be read")]
@@ -61,33 +71,117 @@ pub enum AuthSetupError {
     StaticKeySet(String),
 }
 
-/// Verifies bearer tokens from one issuer and extracts the caller.
+/// Verifies bearer tokens for one role and extracts the caller.
+#[derive(Debug)]
 pub struct TokenAuthenticator {
     posture: Posture,
-    verifier: TokenVerifier,
-    issuer: String,
+    issuers: IssuerSet,
     required_scope: String,
-    /// The claim the verifier reads scopes from.
-    scope_claim: String,
-}
-
-impl std::fmt::Debug for TokenAuthenticator {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("TokenAuthenticator")
-            .field("issuer", &self.issuer)
-            .finish_non_exhaustive()
-    }
+    scope_claims: BTreeMap<String, String>,
+    client_owners: BTreeMap<String, String>,
 }
 
 impl TokenAuthenticator {
-    /// Build from the issuer block, resolving the key source.
-    pub async fn build(
-        config: &TokenIssuerConfig,
+    /// Build from the role settings, resolving each issuer entry's key source.
+    pub async fn build<C: ClientRule>(
+        config: &TokenIssuerConfig<C>,
         secrets: &SecretResolver,
         posture: Posture,
     ) -> Result<Self, AuthSetupError> {
-        let provider = &config.provider;
+        let mut entries = Vec::new();
+        let mut scope_claims = BTreeMap::new();
+        let client_owners: BTreeMap<_, _> = config
+            .issuers
+            .iter()
+            .flat_map(|(id, entry)| {
+                let clients = match entry.core.allowed_clients.admitted() {
+                    Admitted::Listed(clients) => clients,
+                    _ => &[],
+                };
+                clients
+                    .iter()
+                    .map(move |client| (client.clone(), id.as_str().to_owned()))
+            })
+            .collect();
+        for (id, entry) in config.issuers.iter() {
+            let id = id.as_str();
+            let core = &entry.core;
+            let at = |member, source| AuthSetupError::Entry {
+                id: id.to_owned(),
+                member,
+                source: Box::new(source),
+            };
+            let declared = DeclaredKinds::from_core(core).map_err(|error| {
+                at(
+                    "clientActorKinds",
+                    AuthSetupError::Configuration(error.to_string()),
+                )
+            })?;
+            if let DeclaredKinds::Clients(kinds) = &declared {
+                if let Some(client) = kinds
+                    .keys()
+                    .find(|client| client_owners.get(*client).is_some_and(|owner| owner != id))
+                {
+                    return Err(at(
+                        "clientActorKinds",
+                        AuthSetupError::Configuration(format!(
+                            "clientActorKinds names client `{client}`, which is listed by another issuer entry"
+                        )),
+                    ));
+                }
+            }
+            let algorithms = entry
+                .algorithms
+                .iter()
+                .map(|algorithm| algorithm.to_jsonwebtoken())
+                .collect();
+            let profile = TokenVerifierConfig::for_caller_issuer(core, algorithms, None)
+                .map_err(|error| at("audience", AuthSetupError::Configuration(error.to_string())))?
+                .with_max_token_lifetime(Some(Duration::from_secs(
+                    entry.maximum_token_lifetime_seconds.get(),
+                )));
+            if scope_claims
+                .insert(id.to_owned(), profile.scope_claim.clone())
+                .is_some()
+            {
+                return Err(AuthSetupError::Configuration(format!(
+                    "two issuer entries share the id {id}"
+                )));
+            }
+            let fetcher = Self::build_key_source(&core.provider, secrets)
+                .await
+                .map_err(|error| {
+                    let member = match error {
+                        AuthSetupError::Issuer => "issuer",
+                        AuthSetupError::StaticKeySecret | AuthSetupError::StaticKeySet(_) => {
+                            "jwksSource/documentRef"
+                        }
+                        AuthSetupError::Discovery => "jwksSource",
+                        _ => "jwksSource",
+                    };
+                    at(member, error)
+                })?;
+            entries.push(IssuerEntry::new(
+                id,
+                TokenVerifier::new(profile, Arc::new(fetcher)),
+                declared,
+            ));
+        }
+        let issuers = IssuerSet::new(entries, ClaimNames::default())
+            .map_err(|error| AuthSetupError::Configuration(error.to_string()))?;
+        Ok(Self {
+            posture,
+            issuers,
+            required_scope: config.required_scope.clone(),
+            scope_claims,
+            client_owners,
+        })
+    }
+
+    async fn build_key_source(
+        provider: &registry_platform_config::OidcIssuerConfig,
+        secrets: &SecretResolver,
+    ) -> Result<JwksFetcher, AuthSetupError> {
         let issuer = provider.issuer.to_string();
         let network = IssuerNetworkPolicy::new(&issuer, provider.allow_insecure_http)
             .map_err(|_| AuthSetupError::Issuer)?;
@@ -125,40 +219,11 @@ impl TokenAuthenticator {
                 JwksFetcher::new_static(jwks, JwksFetcherConfig::defaults())
             }
         };
-        let mut profile = TokenVerifierConfig::access_token_profile(
-            issuer.clone(),
-            vec![provider.audience.clone()],
-            config
-                .algorithms
-                .iter()
-                .map(|algorithm| algorithm.to_jsonwebtoken())
-                .collect(),
-            ACCESS_TOKEN_TYPES
-                .iter()
-                .map(|typ| (*typ).to_owned())
-                .collect(),
-        )
-        .with_max_token_lifetime(Some(Duration::from_secs(
-            config.maximum_token_lifetime_seconds,
-        )));
-        if let Some(client) = &config.allowed_client {
-            profile = profile.with_allowed_clients(vec![client.clone()]);
-        }
-        let scope_claim = profile.scope_claim.clone();
-        Ok(Self {
-            posture,
-            verifier: TokenVerifier::new(profile, Arc::new(fetcher)),
-            issuer,
-            required_scope: config.required_scope.clone(),
-            scope_claim,
-        })
+        Ok(fetcher)
     }
 
-    /// What a scope refusal may say about this gate: the configured claim and
-    /// the configured scope, never a value the token carried.
-    #[must_use]
-    pub fn declared_scope(&self) -> DeclaredScope {
-        DeclaredScope::new(&self.scope_claim).with_required_scope(&self.required_scope)
+    pub(crate) fn has_multiple_issuers(&self) -> bool {
+        self.scope_claims.len() > 1
     }
 
     /// Authenticate the value of an `Authorization` header.
@@ -168,11 +233,14 @@ impl TokenAuthenticator {
             BearerParseError::InvalidScheme => AuthError::Refused(FailedCheck::CredentialMissing),
             _ => AuthError::Refused(FailedCheck::CredentialMalformed),
         })?;
-        let verified = match self.verifier.verify(token).await {
-            Ok(verified) => verified,
-            Err(error) if is_key_source_failure(&error) => return Err(AuthError::KeySource),
-            Err(error) => return Err(AuthError::Refused(error.failed_check())),
-        };
+        validate_compact_access_token(token)
+            .map_err(|_| AuthError::Refused(FailedCheck::CredentialMalformed))?;
+        let caller = self.issuers.verify(token).await.map_err(caller_refusal)?;
+        let scope_claim = self
+            .scope_claims
+            .get(caller.issuer_id.as_ref())
+            .ok_or(AuthError::Refused(FailedCheck::TokenIssuer))?;
+        let verified = caller.token;
         if self.posture == Posture::Production
             && refuses_development_assertion(&verified, PeerPolicy::RefuseDevelopmentPeer)
         {
@@ -185,7 +253,9 @@ impl TokenAuthenticator {
             .iter()
             .any(|scope| scope == &self.required_scope)
         {
-            return Err(AuthError::Refused(FailedCheck::Scope));
+            return Err(AuthError::Scope(
+                DeclaredScope::new(scope_claim).with_required_scope(&self.required_scope),
+            ));
         }
         let client = match verified.matched_client_id() {
             Ok(Some(client)) => Some(client.to_owned()),
@@ -193,10 +263,21 @@ impl TokenAuthenticator {
                 .claims
                 .azp
                 .clone()
-                .or_else(|| verified.claims.client_id.clone()),
+                .filter(|client| !client.is_empty())
+                .or_else(|| {
+                    verified
+                        .claims
+                        .client_id
+                        .clone()
+                        .filter(|client| !client.is_empty())
+                }),
             Err(_) => return Err(AuthError::Refused(FailedCheck::TokenClient)),
         }
-        .filter(|client| !client.is_empty());
+        .filter(|client| {
+            self.client_owners
+                .get(client)
+                .is_none_or(|owner| owner == caller.issuer_id.as_ref())
+        });
         let subject = verified.claims.sub.clone().filter(|sub| !sub.is_empty());
         if client.is_none() && subject.is_none() {
             return Err(AuthError::Refused(FailedCheck::TokenClient));
@@ -205,19 +286,16 @@ impl TokenAuthenticator {
             issuer: verified
                 .claims
                 .iss
-                .clone()
-                .unwrap_or_else(|| self.issuer.clone()),
+                .ok_or(AuthError::Refused(FailedCheck::TokenIssuer))?,
             subject,
             client,
         })
     }
 }
 
-/// Whether a verification failure was the key source rather than the token.
-/// Unknown failures default to the caller's side.
-fn is_key_source_failure(error: &OidcError) -> bool {
-    matches!(
-        error,
+fn caller_refusal(refusal: registry_platform_oidc::CallerRefusal) -> AuthError {
+    if matches!(
+        refusal.error,
         OidcError::Transport(_)
             | OidcError::BoundedRead(_)
             | OidcError::FetchUrl(_)
@@ -227,5 +305,46 @@ fn is_key_source_failure(error: &OidcError) -> bool {
             | OidcError::InvalidJwk
             | OidcError::EmptyKeySet
             | OidcError::MissingIssuer
-    )
+    ) {
+        return AuthError::KeySource;
+    }
+    let mut note = RefusalNote::new(refusal.failed_check());
+    if let Some(remedy) = refusal.remedy {
+        note = note.with_remedy(remedy);
+    }
+    AuthError::Caller(note)
+}
+
+#[cfg(test)]
+mod verifier_key_source_status_tests {
+    use super::*;
+    use registry_platform_oidc::{OidcEndpoint, StaticJwksError};
+
+    #[test]
+    fn configuration_errors_keep_their_caller_refusal_status() {
+        for error in [
+            OidcError::StaticKeySet(StaticJwksError::Empty),
+            OidcError::ConflictingEndpointConfiguration,
+            OidcError::InsecureHttpRequiresOptIn,
+            OidcError::EndpointRefused {
+                endpoint: OidcEndpoint::Issuer,
+                remedy: "review the issuer endpoint",
+            },
+        ] {
+            assert!(matches!(
+                caller_refusal(registry_platform_oidc::CallerRefusal {
+                    error,
+                    remedy: None
+                }),
+                AuthError::Caller(_)
+            ));
+        }
+        assert!(matches!(
+            caller_refusal(registry_platform_oidc::CallerRefusal {
+                error: OidcError::HttpStatus(503),
+                remedy: None,
+            }),
+            AuthError::KeySource
+        ));
+    }
 }

@@ -25,6 +25,7 @@ schema = [
 ]
 
 [dependencies]
+registry-cli-report.workspace = true
 axum.workspace = true
 base64.workspace = true
 chrono.workspace = true

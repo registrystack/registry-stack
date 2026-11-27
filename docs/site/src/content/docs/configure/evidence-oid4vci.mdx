@@ -91,10 +91,12 @@ tokenClient:
   clientAssertionAudience: https://mint.example.org
   resource: https://evidence.example.org
 offers:
-  issuer: https://mint.example.org
-  jwksUri: https://mint.example.org/.well-known/jwks.json
-  audiences: ["https://wallet.example.org"]
-  allowedClients: [adopter-front-end]
+  issuers:
+    primary:
+      issuer: https://mint.example.org
+      jwksSource: {type: uri, uri: https://mint.example.org/.well-known/jwks.json}
+      audience: "https://wallet.example.org"
+      allowedClients: [adopter-front-end]
   requiredScopes: [oid4vci:offer]
 store:
   maximumOffers: 4096
@@ -104,14 +106,16 @@ store:
 `listener.bind` is the private address the proxy forwards to: keep a loopback or private address
 on a non-zero port such as `8090`, not the public origin's `443`. The listener speaks plain HTTP.
 
-Use explicit lists for `offers.allowedClients` and `offers.requiredScopes` in production.
-Development also accepts `unrestricted` for either gate, independently of `validationMode`.
+Use explicit lists for `offers.issuers.<id>.allowedClients` and `offers.requiredScopes` in
+production. Development also accepts `unrestricted` for either gate, independently of
+`validationMode`.
 
 Strict validation requires HTTPS for the client assertion audience. Supervised local
 development also accepts an HTTP audience on `127.0.0.1` with an explicit port.
 
 Called origins may use HTTPS or loopback HTTP in either posture. For an offer issuer or key set
-beyond loopback, HTTP requires the development posture and `offers.allowInsecureHttp: true`.
+beyond loopback, HTTP requires the development posture and
+`offers.issuers.<id>.allowInsecureHttp: true`.
 In production, the delivery service refuses Evidence responses marked
 `Registry-Posture: development` and offer tokens with a signed development mark.
 Task-grant tokens cannot create wallet offers in either posture.

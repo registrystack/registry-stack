@@ -599,9 +599,19 @@ async fn the_same_token_reaches_the_same_profile_in_both_postures() {
 
     let authorization = format!("Bearer {}", access_token(None));
     let mut responses = Vec::new();
+    let mut profiles = Vec::new();
     for posture in [Posture::Production, Posture::Development] {
         let fixture = acceptance_runtime_with_posture_authenticator(posture).await;
         assert_eq!(fixture.runtime.posture().posture(), posture);
+        let caller = fixture
+            .runtime
+            .authenticate_test_caller(&access_token(None))
+            .await
+            .unwrap();
+        let selected =
+            crate::selector::match_entitlement(fixture.runtime.bundle(), &adult_request(), &caller)
+                .unwrap();
+        profiles.push(selected.authority_profile().to_owned());
         let http = TestServer::new(build_app(Arc::clone(&fixture.runtime)));
         let response = http
             .get("/v1/evidence-definitions")
@@ -622,6 +632,7 @@ async fn the_same_token_reaches_the_same_profile_in_both_postures() {
         responses.push(body["definitions"].clone());
     }
     assert_eq!(responses[0], responses[1]);
+    assert_eq!(profiles[0], profiles[1]);
 }
 
 #[test]
@@ -652,26 +663,64 @@ fn a_jwt_typed_token_is_refused_by_default_and_the_log_names_the_setting() {
 
 #[tokio::test]
 async fn a_human_only_profile_refuses_an_unspecified_kind() {
-    let fixture = acceptance_runtime().await;
-    let mut bundle = fixture.runtime.bundle().clone();
-    for profile in bundle.config.authority_profiles.values_mut() {
-        profile.actor_kind = Some(registry_platform_oidc::ActorKind::Human);
-    }
-    let context = crate::auth::AuthenticatedContext::test_context(
-        "requester",
-        vec!["fixture-agency".to_owned()],
-        EVIDENCE_AUDIENCE,
-        Ok(None),
-        Value::Null,
-    )
-    .with_test_actor_kind(None);
-    let error = crate::selector::match_entitlement(&bundle, &adult_request(), &context);
+    let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
+    make_writable(&prepared.bundle_root);
+    mutate_acceptance_configuration(
+        &prepared.bundle_root.join("evidence.yaml"),
+        |configuration| {
+            for profile in configuration["authorityProfiles"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+            {
+                profile["actorKind"] = json!("human");
+            }
+        },
+    );
+    refresh_package_envelope(&prepared.bundle_root);
+    make_read_only(&prepared.bundle_root);
+    let key = PrivateJwk::parse(AUTH_PRIVATE_JWK).unwrap();
+    Mock::given(method("GET"))
+        .and(path("/.well-known/jwks.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"keys": [key.public()]})))
+        .mount(&prepared.server)
+        .await;
+    let mut bundle = crate::bundle::Bundle::load(&prepared.bundle_root).unwrap();
+    bundle.config.edit_primary_issuer(|issuer| {
+        issuer.core.provider.jwks_source = registry_platform_config::JwksSource::Uri {
+            uri: registry_platform_yaml::Url::new(format!(
+                "{}/.well-known/jwks.json",
+                prepared.server.uri(),
+            ))
+            .unwrap(),
+        };
+    });
+    let configured =
+        Authenticator::from_config(&bundle.config.authentication, Default::default()).unwrap();
+    let fixture = initialize_acceptance(prepared, configured).await;
+    let token = signed_access_token_with_type(
+        claims_without(&["registry_actor_kind"], json!({})),
+        "at+jwt",
+    );
+    let caller = fixture
+        .runtime
+        .authenticate_test_caller(&token)
+        .await
+        .unwrap();
+    let entitlement =
+        crate::selector::match_entitlement(fixture.runtime.bundle(), &adult_request(), &caller);
     assert!(matches!(
-        error,
+        entitlement,
         Err(crate::selector::AuthorizationError::Unauthorized(
             FailedCheck::ActorKind
         ))
     ));
+    let response = TestServer::new(build_app(fixture.runtime))
+        .post("/v1/evidence")
+        .add_header("authorization", format!("Bearer {token}"))
+        .json(&adult_request())
+        .await;
+    assert_eq!(response.status_code(), StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -692,4 +741,43 @@ async fn a_grant_ceiling_listing_kinds_refuses_an_unspecified_caller() {
             FailedCheck::ActorKind
         ))
     ));
+}
+
+#[tokio::test]
+async fn an_unauthorized_caller_cannot_distinguish_a_hidden_requirement_in_development() {
+    let (_prepared, runtime) = activated_authority_fixture().await;
+    let mut nonexistent = adult_request();
+    nonexistent.requirement = "urn:example:fixture:requirement:nonexistent:v1".to_owned();
+    nonexistent.purpose = "probe-purpose".to_owned();
+
+    let mut restricted = adult_request();
+    restricted.purpose = "probe-purpose".to_owned();
+
+    // Unmatched tags with unspecified actor kind (would hit grantCeiling.actorKinds
+    // before profile lookup if ceilings ran first) and with a matching actor kind
+    // (would hit requirement.purposes before profile lookup if purposes ran first).
+    for actor_kind in [None, Some(registry_platform_oidc::ActorKind::Service)] {
+        let context = crate::auth::AuthenticatedContext::test_context(
+            "requester",
+            vec!["unmatched-agency".to_owned()],
+            EVIDENCE_AUDIENCE,
+            Ok(None),
+            Value::Null,
+        )
+        .with_test_actor_kind(actor_kind);
+        let unknown_error =
+            crate::selector::match_entitlement(runtime.bundle(), &nonexistent, &context)
+                .expect_err("nonexistent requirement is refused");
+        let restricted_error =
+            crate::selector::match_entitlement(runtime.bundle(), &restricted, &context)
+                .expect_err("restricted requirement is refused");
+        assert_eq!(
+            unknown_error,
+            crate::selector::AuthorizationError::Unauthorized(FailedCheck::AccessProfile)
+        );
+        assert_eq!(
+            restricted_error, unknown_error,
+            "actor_kind={actor_kind:?} must not reveal hidden requirement ceiling or purposes"
+        );
+    }
 }

@@ -256,3 +256,28 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod description_tests {
+    use super::*;
+
+    #[test]
+    fn the_offer_schema_describes_its_settings() {
+        let documents = runtime_documents().unwrap();
+        let schema: Value = serde_json::from_str(&documents[RUNTIME_SCHEMA_FILE]).unwrap();
+        for pointer in [
+            "/$defs/OffersDocument/properties/claims/description",
+            "/$defs/OffersDocument/properties/requiredScopes/description",
+            "/$defs/OfferIssuer/properties/algorithms/description",
+            "/$defs/OfferIssuer/properties/maximumTokenLifetimeSeconds/description",
+        ] {
+            assert!(
+                schema
+                    .pointer(pointer)
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.is_empty()),
+                "{pointer}"
+            );
+        }
+    }
+}

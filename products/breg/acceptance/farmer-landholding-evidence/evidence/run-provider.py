@@ -200,8 +200,9 @@ def main():
     target["package"]["root"] = str(bundle)
     target["service"]["publicOrigin"] = origin
     target["listener"]["bind"] = "127.0.0.1:" + str(port)
-    target["authentication"]["oidc"]["issuer"] = issuer
-    target["authentication"]["oidc"]["jwksSource"] = {
+    primary_issuer = target["authentication"]["oidc"]["issuers"]["primary"]
+    primary_issuer["issuer"] = issuer
+    primary_issuer["jwksSource"] = {
         "type": "uri",
         "uri": issuer + "/.well-known/jwks.json",
     }
@@ -244,7 +245,7 @@ def main():
     bundle.chmod(0o555)
     now = int(time.time())
     claims = {"iss": issuer, "aud": "farmer-evidence-trial", "sub": "registered-breg-procedure", "iat": now - 1, "exp": now + 299,
-              "registry_actor_kind": "service", "evidence_tags": ["breg-farmer-procedure"],
+              "scope": "evidence:read", "registry_actor_kind": "service", "evidence_tags": ["breg-farmer-procedure"],
               "evidence_audience": "urn:example:landholding"}
     token = sign_token(issuer_pem, issuer_public, claims)
     token_path = output / "token"

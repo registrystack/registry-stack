@@ -507,7 +507,7 @@ $defs:
         type: object
         minProperties: 1
         propertyNames:
-          $ref: '#/$defs/local-id'
+          $ref: '#/$defs/LocalId'
         additionalProperties:
           $ref: '#/$defs/oidc-caller-issuer'
       principalClaim:

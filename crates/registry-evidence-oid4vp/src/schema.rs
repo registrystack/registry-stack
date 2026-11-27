@@ -149,14 +149,19 @@ mod tests {
                 "hashKeyRef": "secret:file/audit-hash-key"
             },
             "applicantTokens": {
-                "issuer": "https://mint.example.org",
-                "audience": "https://verifier.example.org",
+                "issuers": {"primary": {
+                    "issuer": "https://mint.example.org",
+                    "audience": "https://verifier.example.org",
+                    "allowedClients": ["applicant"]
+                }},
                 "requiredScope": "oid4vp:session"
             },
             "evidenceCredentials": {
-                "issuer": "https://mint.example.org",
-                "audience": "https://verifier.example.org",
-                "allowedClient": "evidence",
+                "issuers": {"primary": {
+                    "issuer": "https://mint.example.org",
+                    "audience": "https://verifier.example.org",
+                    "allowedClients": ["evidence"]
+                }},
                 "requiredScope": "oid4vp:read-result"
             },
             "clientIdentifiers": [{

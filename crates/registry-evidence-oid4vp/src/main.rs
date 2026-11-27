@@ -56,7 +56,16 @@ fn main() -> ExitCode {
             environment,
             ..
         } => {
-            return check(&config, format, deny_warnings, environment, declared);
+            return check(&config, format, deny_warnings, environment, declared).unwrap_or_else(
+                |_| {
+                    use std::io::Write as _;
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "evidence-oid4vp: the check report could not be written"
+                    );
+                    ExitCode::from(3)
+                },
+            );
         }
         Command::Serve { config, .. } => config,
         Command::Openapi { .. } => unreachable!(),
@@ -179,13 +188,22 @@ fn check(
     deny_warnings: bool,
     environment: bool,
     declared: DeclaredPosture,
-) -> ExitCode {
-    let (diagnostics, unavailable) = match absolute_lexical(path) {
+) -> std::io::Result<ExitCode> {
+    use std::io::Write as _;
+    let file = path.to_string_lossy();
+    let (diagnostics, unavailable, explicit_settings) = match absolute_lexical(path) {
         Ok(absolute) => {
             let check = check_file(&absolute, environment, declared);
             (
                 as_given(check.diagnostics, &absolute, path),
                 check.unavailable,
+                check
+                    .explicit_settings
+                    .iter()
+                    .map(|setting| {
+                        registry_cli_report::ExplicitSettingLine::from_found(setting, Some(&file))
+                    })
+                    .collect(),
             )
         }
         Err(_) => (
@@ -196,6 +214,7 @@ fn check(
                 "Pass an absolute path, or run the command from a directory that exists.",
             )],
             true,
+            Vec::new(),
         ),
     };
     let mut report = Report::new(diagnostics);
@@ -216,10 +235,21 @@ fn check(
         ("complete", 0)
     };
     match format {
-        OutputFormat::Human => eprint!("{}", report.render_human()),
-        OutputFormat::Json => println!(
-            "{}",
-            serde_json::json!({
+        OutputFormat::Human => {
+            let mut output = std::io::stderr().lock();
+            for found in &explicit_settings {
+                writeln!(
+                    output,
+                    "Explicit production setting {} at {}. {}.",
+                    found.code,
+                    found.pointer.as_deref().unwrap_or_default(),
+                    found.summary
+                )?;
+            }
+            write!(output, "{}", report.render_human())?;
+        }
+        OutputFormat::Json => {
+            let document = serde_json::json!({
                 "ok": code == 0,
                 "command": "check",
                 "status": status,
@@ -227,10 +257,25 @@ fn check(
                 "kind": CHECK_REPORT_KIND,
                 "filesChecked": usize::from(!unavailable),
                 "diagnostics": report.to_json_value(),
-            })
-        ),
+            });
+            let rendered = registry_cli_report::Report::new(
+                &document,
+                registry_platform_buildinfo::DISPLAY_VERSION,
+            )
+            .map_err(std::io::Error::other)?
+            .with_posture(declared);
+            let rendered = if unavailable {
+                rendered
+            } else {
+                rendered.explicit_settings(explicit_settings)
+            };
+            let mut output = std::io::stdout().lock();
+            serde_json::to_writer(&mut output, &rendered)?;
+            writeln!(output)?;
+            output.flush()?;
+        }
     }
-    ExitCode::from(code)
+    Ok(ExitCode::from(code))
 }
 
 /// `path` made absolute against the working directory, with `.` and `..`

@@ -839,6 +839,37 @@ impl<E: CallerIssuerEntry> CallerIssuers<E> {
                 ));
             }
         }
+        // An unrestricted issuer cannot assign a caller kind to a client listed
+        // by another issuer entry; that client belongs to its listing issuer.
+        for (id, entry) in &self.issuers {
+            let core = entry.core();
+            if let (Some(kinds), Admitted::Unrestricted) =
+                (&core.client_actor_kinds, core.allowed_clients.admitted())
+            {
+                let base = base_of(id);
+                for client in kinds.get().0.keys() {
+                    if let Some((owner, listing)) = client_owner.get(client.as_str()) {
+                        if *owner != id {
+                            findings.push(
+                                Finding::new(
+                                    "platform.oidc.actor-kind-for-unadmitted-client",
+                                    format!(
+                                        "{base}/clientActorKinds/{}",
+                                        escape_pointer_segment(client.as_str())
+                                    ),
+                                    "clientActorKinds names a client this entry does not admit",
+                                    "Declare the client kind in the entry that lists this client.",
+                                )
+                                .related(
+                                    listing.clone(),
+                                    format!("the entry {owner} admits this client"),
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
         findings
     }
 }

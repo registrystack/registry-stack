@@ -1543,7 +1543,12 @@ fn run_check_command(
     let settings = args
         .target
         .as_deref()
-        .and_then(check::target_explicit_settings);
+        .map(check::target_explicit_settings)
+        .transpose();
+    let (checked, settings) = match settings {
+        Ok(settings) => (checked, settings),
+        Err(error) => (checked.and(Err(error)), None),
+    };
     write_checked(checked, format, Some(declared), settings, |found| {
         check::refused_check_report(project, args.target.as_deref(), found)
     })
@@ -1594,7 +1599,12 @@ fn write_check_report(
     settings: Option<Vec<registry_cli_report::ExplicitSettingLine>>,
 ) -> anyhow::Result<()> {
     match format {
-        OutputFormat::Human => check::render_human(report, diagnostics, &mut std::io::stdout())?,
+        OutputFormat::Human => check::render_human_with_settings(
+            report,
+            diagnostics,
+            settings.as_deref().unwrap_or(&[]),
+            &mut std::io::stdout(),
+        )?,
         OutputFormat::Json => {
             use std::io::Write as _;
             let mut stdout = std::io::stdout().lock();

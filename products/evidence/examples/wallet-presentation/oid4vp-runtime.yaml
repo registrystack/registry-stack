@@ -18,21 +18,26 @@ audit:
   path: /var/lib/wallet-verifier/audit.jsonl
   hashKeyRef: secret:file/audit-hash-key
 applicantTokens:
-  issuer: http://127.0.0.1:8082
-  audience: https://verifier.example.org
-  jwksSource:
-    type: uri
-    uri: http://127.0.0.1:8082/jwks.json
-  algorithms: [EdDSA]
+  issuers:
+    primary:
+      issuer: http://127.0.0.1:8082
+      audience: https://verifier.example.org
+      jwksSource:
+        type: uri
+        uri: http://127.0.0.1:8082/jwks.json
+      algorithms: [EdDSA]
+      allowedClients: unrestricted
   requiredScope: oid4vp:session
 evidenceCredentials:
-  issuer: http://127.0.0.1:8082
-  audience: https://verifier.example.org
-  jwksSource:
-    type: uri
-    uri: http://127.0.0.1:8082/jwks.json
-  algorithms: [EdDSA]
-  allowedClient: evidence
+  issuers:
+    primary:
+      issuer: http://127.0.0.1:8082
+      audience: https://verifier.example.org
+      jwksSource:
+        type: uri
+        uri: http://127.0.0.1:8082/jwks.json
+      algorithms: [EdDSA]
+      allowedClients: [evidence]
   requiredScope: oid4vp:read-result
 clientIdentifiers:
   - id: verifier

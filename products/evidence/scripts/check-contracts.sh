@@ -26,6 +26,9 @@ CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
   cargo run --locked --quiet -p registry-evidence-oid4vci --features schema \
   --example runtime-schema -- --output "$generated_root/oid4vci-runtime"
 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
+  cargo test --locked --quiet -p registry-evidence-oid4vci --features schema \
+  --lib the_offer_schema_describes_its_settings
+CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
   cargo run --locked --quiet -p registry-evidence-oid4vp -- openapi \
   --output "$generated_root/registry-evidence-oid4vp.openapi.json"
 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \

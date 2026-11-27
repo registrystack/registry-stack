@@ -313,7 +313,7 @@ async fn each_refusal_is_counted_and_logged_under_its_check() {
         s,
         l,
         c,
-        FailedCheck::Ownership,
+        FailedCheck::Visibility,
         404,
         read(Some(bearer(&reader)), reference.clone(), "user-2").into_future(),
     )
@@ -329,12 +329,18 @@ async fn each_refusal_is_counted_and_logged_under_its_check() {
     )
     .await;
 
-    // A read of a reference nobody holds is not recorded: the consult maps
-    // only another principal's session.
-    let before = total(&service);
-    let absent = read(Some(bearer(&reader)), "B".repeat(43), "user-1").await;
-    assert_eq!(absent.status_code().as_u16(), 404);
-    assert_eq!(total(&service), before);
+    // A read of a reference nobody holds uses the same visibility check as a
+    // foreign principal's session so neither responses nor refusal metrics
+    // distinguish unknown references from live ones.
+    expect(
+        s,
+        l,
+        c,
+        FailedCheck::Visibility,
+        404,
+        read(Some(bearer(&reader)), "B".repeat(43), "user-1").into_future(),
+    )
+    .await;
 
     // An issuer key set that cannot be reached answers 503 and is counted.
     let unreachable = Harness::new(&Options {

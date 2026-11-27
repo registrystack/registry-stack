@@ -491,6 +491,49 @@ pub fn match_entitlement(
         Err(error) => return Err(AuthorizationError::Unauthorized(task_grant_check(error))),
         Ok(None) => false,
     };
+    // Confirm the caller holds at least one authority profile covering this
+    // requirement before inspecting its grant ceiling, purposes, or subject
+    // shape, so development-posture `failedCheck` cannot reveal whether a
+    // hidden requirement exists or what ceilings/purposes it declares.
+    let caller_profile_covers_requirement =
+        bundle
+            .config
+            .authority_profiles
+            .iter()
+            .any(|(_, authority)| {
+                let selected = authority_selected_by_principal(
+                    authority,
+                    context.actor_kind(),
+                    has_task_grant,
+                    context.requester_tags(),
+                );
+                let misses_kind_pin = context.actor_kind().is_none()
+                    && authority.actor_kind.is_some_and(|kind| {
+                        authority_selected_by_principal(
+                            authority,
+                            Some(kind),
+                            has_task_grant,
+                            context.requester_tags(),
+                        )
+                    });
+                (selected || misses_kind_pin)
+                    && (context.actor().is_none() || authority.kind == AuthorityKind::Delegated)
+                    && authority.grants.iter().any(|grant| {
+                        grant.requirement == request.requirement
+                            && (!has_task_grant
+                                || (grant
+                                    .subjects
+                                    .iter()
+                                    .any(|s| s.value_origin == ValueOrigin::AuthenticatedGrant)
+                                    && context.grant().ok().flatten().is_some_and(|task_grant| {
+                                        task_grant.bounds().evidence_requirement()
+                                            == Some(request.requirement.as_str())
+                                    })))
+                    })
+            });
+    if !caller_profile_covers_requirement {
+        return Err(AuthorizationError::Unauthorized(FailedCheck::AccessProfile));
+    }
     let requirement = bundle
         .config
         .requirements
@@ -605,7 +648,7 @@ fn task_grant_matches(
         return false;
     };
     context.actor_kind() == Some(ActorKind::Agent)
-        && grant.principal() == context.principal()
+        && context.matches_grant_principal()
         && authority.grant_source_issuer.as_deref() == Some(grant.source_issuer())
         && context.client().is_some_and(|client| {
             client == grant.client()
@@ -652,7 +695,7 @@ pub fn resolve_selectors(
         authority_profile: matched.authority_profile.clone(),
         authority_kind: matched.authority_kind,
         grant_id: uses_authenticated_grant
-            .then(|| context.grant_id().map(ToOwned::to_owned))
+            .then(|| context.audit_grant_id())
             .flatten(),
         requirement: request.requirement.clone(),
         purpose: request.purpose.clone(),

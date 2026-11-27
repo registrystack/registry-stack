@@ -625,7 +625,7 @@ Emergency rotation first disables provider signing for the compromised version.
 Distribute its thumbprint to consumer denylists, then deploy a checked successor or
 leave the service unavailable. Never mutate sealed bundle bytes to add an
 unsupported authoring field. For a compromised caller-token issuer key, set
-`authentication.oidc.revokedKeyIds` in the target and rebuild before restart.
+`authentication.oidc.issuers.ISSUER_ID.revokedKeyIds` in the target and rebuild before restart.
 
 ## Source and selector controls
 

@@ -280,3 +280,34 @@ async fn refusal_answers_match_the_golden() {
         serde_json::from_slice(&std::fs::read(&path).expect("golden file")).expect("golden json");
     assert_eq!(actual, expected);
 }
+
+#[tokio::test]
+async fn the_development_body_names_the_failed_check_and_production_does_not() {
+    use registry_evidence_oid4vp::{
+        config::Oid4vpConfig,
+        service::{build_app, VerifierService},
+    };
+    use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+
+    for (posture, expected) in [
+        (Posture::Production, None),
+        (Posture::Development, Some("credential-missing")),
+    ] {
+        let harness = Harness::new(&Options::default()).await;
+        let config = Oid4vpConfig::load(
+            &harness.config_path,
+            DeclaredPosture {
+                posture,
+                source: PostureSource::Flag,
+            },
+        )
+        .unwrap();
+        let service = VerifierService::load_with_clock(config, harness.clock())
+            .await
+            .unwrap();
+        let server = axum_test::TestServer::new(build_app(std::sync::Arc::new(service)));
+        let response = create(&server, None).await;
+        assert_eq!(response.status_code(), axum::http::StatusCode::UNAUTHORIZED);
+        assert_eq!(response.json::<Value>()["failedCheck"].as_str(), expected);
+    }
+}

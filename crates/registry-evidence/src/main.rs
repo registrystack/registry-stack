@@ -1095,7 +1095,22 @@ async fn run_check(request: CheckRequest) -> ExitCode {
                 files_checked: report.files_checked().unwrap_or(1),
                 diagnostics: report.to_json_value(),
             };
-            match serde_json::to_string(&document) {
+            let rendered = (|| {
+                let document = serde_json::to_value(document)?;
+                let report = registry_cli_report::Report::new(
+                    &document,
+                    registry_platform_buildinfo::DISPLAY_VERSION,
+                )
+                .map_err(std::io::Error::other)?
+                .with_posture(request.declared);
+                let report = if check.is_unavailable() {
+                    report
+                } else {
+                    report.explicit_settings(check.explicit_settings().to_vec())
+                };
+                serde_json::to_string(&report).map_err(std::io::Error::other)
+            })();
+            match rendered {
                 Ok(text) => println!("{text}"),
                 Err(_) => {
                     eprintln!("evidence: the check report could not be written");
@@ -1110,6 +1125,16 @@ async fn run_check(request: CheckRequest) -> ExitCode {
                     bundle.package_digest(),
                     bundle.config.requirements.len()
                 );
+            }
+            if !check.is_unavailable() {
+                for found in check.explicit_settings() {
+                    eprintln!(
+                        "Explicit production setting {} at {}. {}.",
+                        found.code,
+                        found.pointer.as_deref().unwrap_or_default(),
+                        found.summary
+                    );
+                }
             }
             eprint!("{}", report.render_human());
         }

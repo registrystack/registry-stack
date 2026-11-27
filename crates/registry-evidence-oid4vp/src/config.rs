@@ -17,17 +17,18 @@ use std::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use registry_platform_audit::{AuditDestination, AuditDestinationError, AuditDestinationKind};
 use registry_platform_config::{
-    check_metrics_bind_address, check_metrics_bind_apart, AuditKeyConfig, ConfigBlockErrorKind,
-    DeclaredPosture, DevelopmentWitness, JwksSource, ListenerNetworkExposure, MetricsBindError,
-    OidcIssuerConfig, PostureReport, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope,
-    RuntimeFileCheck, SecretProvidersConfig, SecretReference, DEFAULT_STAND_IN,
+    check_metrics_bind_address, check_metrics_bind_apart, Admitted, AllowedClients, AuditKeyConfig,
+    CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ClientRule, ConfigBlockErrorKind,
+    DeclaredPosture, DevelopmentWitness, JwksSource, ListenerNetworkExposure, MetricsBindError, OidcIssuerConfig,
+    PostureReport, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck,
+    SecretProvidersConfig, SecretReference, DEFAULT_STAND_IN,
 };
 use registry_platform_oidc::AccessTokenAlgorithm;
 use registry_platform_yaml::{
     tagged_union, BoundedU32, BoundedU64, Diagnostic, ExternalId, Identified, LocalId, Report,
     Severity, UniqueIdList, UniqueList, Url,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// The `apiVersion` of a wallet protocol service runtime file.
 pub const OID4VP_RUNTIME_API_VERSION: &str =
@@ -56,6 +57,59 @@ const REMOVED_KEYS: &[RemovedKey] = &[
     RemovedKey {
         path: "listener.port",
         replacement: "Write listener.bind as host:port, such as 127.0.0.1:8095.",
+    },
+    RemovedKey {
+        path: "applicantTokens.issuer",
+        replacement: "Declare it under applicantTokens.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "applicantTokens.audience",
+        replacement: "Declare it under applicantTokens.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "applicantTokens.jwksSource",
+        replacement: "Declare it under applicantTokens.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "applicantTokens.allowInsecureHttp",
+        replacement: "Declare it under applicantTokens.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "applicantTokens.algorithms",
+        replacement: "Declare it under applicantTokens.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "applicantTokens.maximumTokenLifetimeSeconds",
+        replacement: "Declare it under applicantTokens.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "evidenceCredentials.issuer",
+        replacement: "Declare it under evidenceCredentials.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "evidenceCredentials.audience",
+        replacement: "Declare it under evidenceCredentials.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "evidenceCredentials.jwksSource",
+        replacement: "Declare it under evidenceCredentials.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "evidenceCredentials.allowInsecureHttp",
+        replacement: "Declare it under evidenceCredentials.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "evidenceCredentials.algorithms",
+        replacement: "Declare it under evidenceCredentials.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "evidenceCredentials.maximumTokenLifetimeSeconds",
+        replacement: "Declare it under evidenceCredentials.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "evidenceCredentials.allowedClient",
+        replacement:
+            "Declare evidenceCredentials.issuers.ISSUER_ID.allowedClients as a list of one client.",
     },
 ];
 
@@ -134,6 +188,7 @@ pub struct RuntimeCheck {
     pub diagnostics: Vec<Diagnostic>,
     /// The file could not be read at all, as opposed to read and refused.
     pub unavailable: bool,
+    pub explicit_settings: Vec<registry_platform_config::FoundExplicitSetting>,
 }
 
 /// Check the runtime file at the absolute `path` as `evidence-oid4vp serve`
@@ -147,8 +202,26 @@ pub struct RuntimeCheck {
 #[must_use]
 pub fn check_file(path: &Path, substitute: bool, declared: DeclaredPosture) -> RuntimeCheck {
     let check = loader(declared).check_offline::<VerifierDocument>(path, substitute, stand_in_for);
-    let mut diagnostics = check.diagnostics.clone();
+    let mut diagnostics = check
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            !(diagnostic.code.split('.').nth(1) == Some("posture")
+                && check.defers_within(&diagnostic.path))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
     if let Some(loaded) = &check.loaded {
+        diagnostics.extend(issuer_file_diagnostics(
+            APPLICANT_ISSUERS,
+            &loaded.config.applicant_tokens.issuers,
+            &check,
+        ));
+        diagnostics.extend(issuer_file_diagnostics(
+            EVIDENCE_ISSUERS,
+            &loaded.config.evidence_credentials.issuers,
+            &check,
+        ));
         diagnostics.extend(
             loaded
                 .config
@@ -162,7 +235,31 @@ pub fn check_file(path: &Path, substitute: bool, declared: DeclaredPosture) -> R
     RuntimeCheck {
         diagnostics,
         unavailable: check.unavailable,
+        explicit_settings: check.loaded.as_ref().map_or_else(Vec::new, |loaded| {
+            loaded
+                .posture
+                .explicit_settings()
+                .iter()
+                .filter(|setting| {
+                    setting
+                        .pointer
+                        .as_deref()
+                        .is_none_or(|pointer| !check.defers_within(pointer))
+                })
+                .cloned()
+                .collect()
+        }),
     }
+}
+
+fn issuer_file_diagnostics<C: ClientRule>(
+    field: &str,
+    issuers: &CallerIssuers<TokenIssuer<C>>,
+    check: &RuntimeFileCheck<VerifierDocument>,
+) -> impl Iterator<Item = Diagnostic> {
+    issuers
+        .check_file(field, check, OID4VP_RUNTIME_KIND)
+        .into_iter()
 }
 
 // ---------------------------------------------------------------------------
@@ -206,19 +303,12 @@ impl AuditConfig {
     }
 }
 
-/// An access-token issuer this service accepts bearer tokens from, with the
-/// rules a token must meet.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TokenIssuerConfig {
-    /// The issuer, audience and key source.
-    pub provider: OidcIssuerConfig,
-    pub algorithms: Vec<AccessTokenAlgorithm>,
-    /// The scope every accepted token must carry.
+/// Issuers and scope of one token role.
+#[derive(Clone, Debug)]
+pub struct TokenIssuerConfig<C> {
+    pub issuers: CallerIssuers<TokenIssuer<C>>,
+    /// The scope every accepted token for this role must carry.
     pub required_scope: String,
-    /// The one client allowed to present a token, when the issuer is the
-    /// Evidence service credential issuer.
-    pub allowed_client: Option<String>,
-    pub maximum_token_lifetime_seconds: u64,
 }
 
 /// The certificate chain and request-signing key behind an X.509 client
@@ -377,9 +467,9 @@ pub struct Oid4vpConfig {
     pub secret_providers: SecretProvidersConfig,
     pub audit: AuditConfig,
     /// The portal applicant token issuer.
-    pub applicant_tokens: TokenIssuerConfig,
+    pub applicant_tokens: TokenIssuerConfig<AllowedClients>,
     /// The issuer of the Evidence service credential that reads results.
-    pub evidence_credentials: TokenIssuerConfig,
+    pub evidence_credentials: TokenIssuerConfig<SingleClient>,
     pub client_identifiers: Vec<ClientIdentifierConfig>,
     pub policies: Vec<PolicyConfig>,
     pub sessions: SessionConfig,
@@ -429,6 +519,18 @@ impl Oid4vpConfig {
             });
         };
         let mut diagnostics = std::mem::take(&mut check.diagnostics);
+        let applicants = &loaded.config.applicant_tokens.issuers;
+        let evidence = &loaded.config.evidence_credentials.issuers;
+        if !applicants.check(APPLICANT_ISSUERS).is_empty() {
+            diagnostics.extend(issuer_file_diagnostics(
+                APPLICANT_ISSUERS,
+                applicants,
+                &check,
+            ));
+        }
+        if !evidence.check(EVIDENCE_ISSUERS).is_empty() {
+            diagnostics.extend(issuer_file_diagnostics(EVIDENCE_ISSUERS, evidence, &check));
+        }
         diagnostics.extend(
             loaded
                 .config
@@ -662,48 +764,76 @@ pub struct ListenerDocument {
     pub request_timeout_milliseconds: BoundedU64<1, 30_000>,
 }
 
-/// The issuer of applicant tokens.
+const APPLICANT_ISSUERS: &str = "/applicantTokens/issuers";
+const EVIDENCE_ISSUERS: &str = "/evidenceCredentials/issuers";
+
+/// A credential issuer admits exactly one service client.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "schema", schemars(transparent))]
+#[derive(Clone, Debug)]
+pub struct SingleClient(
+    #[cfg_attr(feature = "schema", schemars(schema_with = "single_client_schema"))] [String; 1],
+);
+
+#[cfg(feature = "schema")]
+fn single_client_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let mut schema = <[ExternalId; 1] as schemars::JsonSchema>::json_schema(generator);
+    schema.insert("uniqueItems".to_owned(), serde_json::json!(true));
+    schema
+}
+
+impl<'de> Deserialize<'de> for SingleClient {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let [client] = <[ExternalId; 1]>::deserialize(deserializer)?;
+        Ok(Self([client.into_string()]))
+    }
+}
+
+impl ClientRule for SingleClient {
+    fn admitted(&self) -> Admitted<'_> {
+        Admitted::Listed(&self.0)
+    }
+}
+
+/// One authorized token issuer entry.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ApplicantTokensDocument {
-    /// The issuer, the audience every token carries, and the key source.
-    #[serde(rename(deserialize = "registry-platform-yaml/shared-block/provider"))]
+pub struct TokenIssuer<C> {
+    #[serde(rename(deserialize = "registry-platform-yaml/shared-block/oidc-issuer-core"))]
     #[cfg_attr(feature = "schema", schemars(flatten))]
-    pub provider: OidcIssuerConfig,
-    /// The signature algorithms a token may use; one family only.
+    pub core: CallerIssuerCore<C>,
+    /// The signature algorithms a token may use, from one family.
     #[serde(default = "default_algorithms")]
     #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 5)))]
     pub algorithms: UniqueList<AccessTokenAlgorithm>,
-    /// The scope every token must carry to create a session. The creating
-    /// principal is the token's issuer, subject, and client.
-    pub required_scope: ExternalId,
     /// The longest lifetime a token may carry, in seconds.
     #[serde(default = "default_maximum_token_lifetime_seconds")]
     pub maximum_token_lifetime_seconds: BoundedU64<60, 3_600>,
 }
 
-/// The issuer of the Evidence service credential.
+impl<C: ClientRule> CallerIssuerEntry for TokenIssuer<C> {
+    type Clients = C;
+
+    fn core(&self) -> &CallerIssuerCore<C> {
+        &self.core
+    }
+}
+
+/// Issuers and scope a token must satisfy to cross a role's boundary.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EvidenceCredentialsDocument {
-    /// The issuer, the audience every token carries, and the key source.
-    #[serde(rename(deserialize = "registry-platform-yaml/shared-block/provider"))]
+pub struct TokenRoleDocument<C> {
+    #[serde(rename(deserialize = "registry-platform-yaml/shared-block/oidc-issuers"))]
     #[cfg_attr(feature = "schema", schemars(flatten))]
-    pub provider: OidcIssuerConfig,
-    /// The signature algorithms a token may use; one family only.
-    #[serde(default = "default_algorithms")]
-    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 5)))]
-    pub algorithms: UniqueList<AccessTokenAlgorithm>,
-    /// The one client allowed to read results: Evidence's service client.
-    pub allowed_client: ExternalId,
-    /// The scope the Evidence token must carry to read a result.
+    pub issuers: CallerIssuers<TokenIssuer<C>>,
+    /// The scope every accepted token for this role must carry.
     pub required_scope: ExternalId,
-    /// The longest lifetime a token may carry, in seconds.
-    #[serde(default = "default_maximum_token_lifetime_seconds")]
-    pub maximum_token_lifetime_seconds: BoundedU64<60, 3_600>,
 }
+
+pub type ApplicantTokensDocument = TokenRoleDocument<AllowedClients>;
+pub type EvidenceCredentialsDocument = TokenRoleDocument<SingleClient>;
 
 /// One client identifier. The `type` member names the choice.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1305,16 +1435,13 @@ impl VerifierDocument {
                 .reading(&["/secretProviders"]),
             );
         }
-        for (pointer, provider) in [
-            ("/applicantTokens", &self.applicant_tokens.provider),
-            ("/evidenceCredentials", &self.evidence_credentials.provider),
-        ] {
+        for (pointer, provider) in self.issuer_providers() {
             if let JwksSource::Static { document_ref } | JwksSource::TestIssuer { document_ref } =
                 &provider.jwks_source
             {
                 if self
                     .secret_providers
-                    .check_reference(pointer, document_ref)
+                    .check_reference(&pointer, document_ref)
                     .is_err()
                 {
                     findings.push(
@@ -1331,20 +1458,27 @@ impl VerifierDocument {
         }
     }
 
+    fn issuer_providers(&self) -> impl Iterator<Item = (String, &OidcIssuerConfig)> {
+        self.applicant_tokens
+            .issuers
+            .iter()
+            .map(|(id, entry)| {
+                (
+                    format!("{APPLICANT_ISSUERS}/{}", id.as_str()),
+                    &entry.core.provider,
+                )
+            })
+            .chain(self.evidence_credentials.issuers.iter().map(|(id, entry)| {
+                (
+                    format!("{EVIDENCE_ISSUERS}/{}", id.as_str()),
+                    &entry.core.provider,
+                )
+            }))
+    }
+
     fn issuer_findings(&self, findings: &mut Vec<Finding>) {
-        for (field, pointer, provider) in [
-            (
-                "applicantTokens",
-                "/applicantTokens",
-                &self.applicant_tokens.provider,
-            ),
-            (
-                "evidenceCredentials",
-                "/evidenceCredentials",
-                &self.evidence_credentials.provider,
-            ),
-        ] {
-            let Err(error) = provider.check(field) else {
+        for (pointer, provider) in self.issuer_providers() {
+            let Err(error) = provider.check(&pointer) else {
                 continue;
             };
             let member = error.field().rsplit('.').next().unwrap_or_default();
@@ -1476,7 +1610,6 @@ impl VerifierDocument {
             .as_str()
             .trim_end_matches('/')
             .to_owned();
-        let accepted_algorithms = |list: UniqueList<AccessTokenAlgorithm>| list.into_vec();
         Oid4vpConfig {
             posture,
             development,
@@ -1500,24 +1633,12 @@ impl VerifierDocument {
                 retention_days: self.audit.retention_days,
             },
             applicant_tokens: TokenIssuerConfig {
-                provider: self.applicant_tokens.provider,
-                algorithms: accepted_algorithms(self.applicant_tokens.algorithms),
+                issuers: self.applicant_tokens.issuers,
                 required_scope: self.applicant_tokens.required_scope.into_string(),
-                allowed_client: None,
-                maximum_token_lifetime_seconds: self
-                    .applicant_tokens
-                    .maximum_token_lifetime_seconds
-                    .get(),
             },
             evidence_credentials: TokenIssuerConfig {
-                provider: self.evidence_credentials.provider,
-                algorithms: accepted_algorithms(self.evidence_credentials.algorithms),
+                issuers: self.evidence_credentials.issuers,
                 required_scope: self.evidence_credentials.required_scope.into_string(),
-                allowed_client: Some(self.evidence_credentials.allowed_client.into_string()),
-                maximum_token_lifetime_seconds: self
-                    .evidence_credentials
-                    .maximum_token_lifetime_seconds
-                    .get(),
             },
             client_identifiers: self
                 .client_identifiers
@@ -1738,15 +1859,26 @@ fn reads_deferred_value(check: &RuntimeFileCheck<VerifierDocument>, finding: &Fi
 fn stand_in_for(pointer: &str) -> &'static str {
     let segments: Vec<&str> = pointer.split('/').skip(1).collect();
     match segments.as_slice() {
-        ["publicBaseUrl"] | ["applicantTokens" | "evidenceCredentials", "issuer"] => {
+        ["publicBaseUrl"]
+        | ["applicantTokens" | "evidenceCredentials", "issuers", _, "issuer"]
+        | ["applicantTokens" | "evidenceCredentials", "issuers", _, "jwksSource", "uri"] => {
             "https://deferred.invalid"
         }
         ["listener", "bind"] => "127.0.0.1:8095",
         ["metricsListener", "bind"] => "127.0.0.1:9095",
         ["metricsListener", "networkExposure"] => "private-address",
-        ["applicantTokens" | "evidenceCredentials", "algorithms", index] => {
+        ["applicantTokens" | "evidenceCredentials", "issuers", _, "algorithms", index] => {
             const ALGORITHMS: [&str; 5] = ["EdDSA", "ES256", "ES384", "RS256", "RS384"];
             ALGORITHMS[index.parse::<usize>().unwrap_or(0) % ALGORITHMS.len()]
+        }
+        ["applicantTokens", "issuers", _, "allowedClients"] => "unrestricted",
+        // Neutral defaults and valid enum variants so deferred issuer fields
+        // decode without aborting later checks or recording explicit settings.
+        ["applicantTokens" | "evidenceCredentials", "issuers", _, "scopeClaim"] => "scope",
+        ["applicantTokens" | "evidenceCredentials", "issuers", _, "accessTokenType"] => "at+jwt",
+        ["applicantTokens" | "evidenceCredentials", "issuers", _, "actorKind"]
+        | ["applicantTokens" | "evidenceCredentials", "issuers", _, "clientActorKinds", _] => {
+            "service"
         }
         _ => DEFAULT_STAND_IN,
     }

@@ -223,31 +223,31 @@ exceptions:
   resolution: Permanent.
 - rule: CFG-NAME-2
   format: evidence/bundle
-  location: products/evidence/contracts/bundle.schema.yaml#/$defs/oidc-authentication/properties/algorithms/items/enum/ES256
+  location: products/evidence/contracts/bundle.schema.yaml#/$defs/oidc-caller-issuer/properties/algorithms/items/enum/ES256
   class: protocol-constant
   reason: ES256 is written as JSON Web Algorithms (RFC 7518) defines it
   resolution: Permanent.
 - rule: CFG-NAME-2
   format: evidence/bundle
-  location: products/evidence/contracts/bundle.schema.yaml#/$defs/oidc-authentication/properties/algorithms/items/enum/EdDSA
+  location: products/evidence/contracts/bundle.schema.yaml#/$defs/oidc-caller-issuer/properties/algorithms/items/enum/EdDSA
   class: protocol-constant
   reason: EdDSA is written as JOSE EdDSA (RFC 8037) defines it
   resolution: Permanent.
 - rule: CFG-NAME-2
   format: evidence/bundle
-  location: products/evidence/contracts/bundle.schema.yaml#/$defs/oidc-authentication/properties/algorithms/items/enum/RS256
+  location: products/evidence/contracts/bundle.schema.yaml#/$defs/oidc-caller-issuer/properties/algorithms/items/enum/RS256
   class: protocol-constant
   reason: RS256 is written as JSON Web Algorithms (RFC 7518) defines it
   resolution: Permanent.
 - rule: CFG-NAME-2
   format: evidence/bundle
-  location: products/evidence/contracts/bundle.schema.yaml#/$defs/oidc-authentication/properties/tokenTypes/items/enum/application~1at+jwt
+  location: products/evidence/contracts/bundle.schema.yaml#/$defs/oidc-caller-issuer/properties/accessTokenType/enum/JWT
   class: protocol-constant
-  reason: application/at+jwt is written as JWT access token media type (RFC 9068) defines it
+  reason: JWT is written as the JWT media type (RFC 7519) defines it
   resolution: Permanent.
 - rule: CFG-NAME-2
   format: evidence/bundle
-  location: products/evidence/contracts/bundle.schema.yaml#/$defs/oidc-authentication/properties/tokenTypes/items/enum/at+jwt
+  location: products/evidence/contracts/bundle.schema.yaml#/$defs/oidc-caller-issuer/properties/accessTokenType/enum/at+jwt
   class: protocol-constant
   reason: at+jwt is written as JWT access token media type (RFC 9068) defines it
   resolution: Permanent.
@@ -518,9 +518,9 @@ exceptions:
   resolution: Permanent.
 - rule: CFG-NAME-2
   format: evidence/target
-  location: crates/registry-evidencectl/schemas/authoring/target.schema.json#/$defs/TargetAccessTokenType/enum/application~1at+jwt
+  location: crates/registry-evidencectl/schemas/authoring/target.schema.json#/$defs/TargetAccessTokenType/enum/JWT
   class: protocol-constant
-  reason: application/at+jwt is the JWT access token media type defined by RFC 9068
+  reason: JWT is the JWT media type defined by RFC 7519
   resolution: Permanent.
 - rule: CFG-NAME-2
   format: evidence/target

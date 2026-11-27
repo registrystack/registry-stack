@@ -192,7 +192,14 @@ impl IssuerSet {
                 .claims
                 .azp
                 .clone()
-                .or_else(|| verified.claims.client_id.clone()),
+                .filter(|client| !client.is_empty())
+                .or_else(|| {
+                    verified
+                        .claims
+                        .client_id
+                        .clone()
+                        .filter(|client| !client.is_empty())
+                }),
         };
         let settle = |declared: &DeclaredKinds| {
             caller_kind(declared, client.as_deref(), &verified.claims, &self.names).map_err(

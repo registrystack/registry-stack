@@ -380,6 +380,21 @@ fn under_unrestricted_any_client_may_be_given_a_kind() {
 }
 
 #[test]
+fn an_unrestricted_entry_cannot_name_another_issuers_listed_client_in_client_actor_kinds() {
+    let unrestricted = partners("        clientActorKinds:\n          case-portal: human\n")
+        .replace("[partner-batch]", "unrestricted");
+    let text = document(&format!("{}{unrestricted}", staff("")));
+    let diagnostics = check(&text);
+    assert_eq!(
+        codes(&diagnostics),
+        [(
+            "platform.oidc.actor-kind-for-unadmitted-client",
+            "/authentication/oidc/issuers/partners/clientActorKinds/case-portal"
+        )]
+    );
+}
+
+#[test]
 fn a_jwt_issuer_whose_audience_is_one_of_its_clients_is_refused() {
     let text = document(&staff("        accessTokenType: JWT\n"))
         .replace("audience: registry-api", "audience: case-portal");

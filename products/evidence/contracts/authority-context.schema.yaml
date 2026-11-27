@@ -8,7 +8,7 @@ required: [authenticationProfile, principal, actorKind, audience, entitlements, 
 properties:
   authenticationProfile: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}
   principal: {type: string, minLength: 1, maxLength: 512}
-  actorKind: {enum: [human, agent, service]}
+  actorKind: {enum: [human, agent, service, unspecified]}
   actor: {type: string, minLength: 1, maxLength: 512}
   client: {type: string, minLength: 1, maxLength: 512}
   requesterAttributes:

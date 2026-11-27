@@ -2558,15 +2558,15 @@ formats:
       set: /requirements/0/purposes
       relativePath: /sources/registered-birth-date/factSchema
     securityMembers:
-      - pointer: /authentication/oidc/allowedClients
+      - pointer: /authentication/oidc/issuers/*/allowedClients
         whenOmitted: refused
-      - pointer: /authentication/oidc/allowInsecureHttp
+      - pointer: /authentication/oidc/issuers/*/allowInsecureHttp
         whenOmitted: closed
       - pointer: /authentication/oidc/requiredScopes
         whenOmitted: refused
-      - pointer: /authentication/oidc/assertionIssuers
+      - pointer: /authentication/oidc/issuers/*/assertionIssuers
         whenOmitted: open
-    restrictingMembers: [/authentication/oidc/allowedClients, /authentication/oidc/requiredScopes, /authentication/oidc/assertionIssuers]
+    restrictingMembers: [/authentication/oidc/issuers/*/allowedClients, /authentication/oidc/requiredScopes, /authentication/oidc/issuers/*/assertionIssuers]
   - id: evidence/runtime
     product: evidence
     title: Evidence runtime configuration
@@ -3122,19 +3122,19 @@ formats:
         whenOmitted: closed
       - pointer: /metricsListener/networkExposure
         whenOmitted: closed
-      - pointer: /offers/allowedClients
+      - pointer: /offers/issuers/*/allowedClients
         whenOmitted: refused
-      - pointer: /offers/allowInsecureHttp
+      - pointer: /offers/issuers/*/allowInsecureHttp
         whenOmitted: closed
       - pointer: /offers/requiredScopes
         whenOmitted: refused
-      - pointer: /offers/audiences
+      - pointer: /offers/issuers/*/audience
         whenOmitted: refused
       - pointer: /tokenClient/privateKeyRef
         whenOmitted: refused
       - pointer: /audit/hashKeyRef
         whenOmitted: refused
-    restrictingMembers: [/offers/allowedClients, /offers/requiredScopes]
+    restrictingMembers: [/offers/issuers/*/allowedClients, /offers/requiredScopes]
   - id: evidence/oid4vp-runtime
     product: evidence
     title: OpenID4VP verifier runtime configuration
@@ -3176,11 +3176,15 @@ formats:
         whenOmitted: closed
       - pointer: /metricsListener/networkExposure
         whenOmitted: closed
-      - pointer: /applicantTokens/allowInsecureHttp
+      - pointer: /applicantTokens/issuers/*/allowInsecureHttp
         whenOmitted: closed
-      - pointer: /evidenceCredentials/allowInsecureHttp
+      - pointer: /applicantTokens/issuers/*/allowedClients
+        whenOmitted: refused
+      - pointer: /evidenceCredentials/issuers/*/allowInsecureHttp
         whenOmitted: closed
-    restrictingMembers: []
+      - pointer: /evidenceCredentials/issuers/*/allowedClients
+        whenOmitted: refused
+    restrictingMembers: [/applicantTokens/issuers/*/allowedClients, /evidenceCredentials/issuers/*/allowedClients]
   - id: evidence/client-profile
     product: evidence
     title: Evidence relying-party client profile

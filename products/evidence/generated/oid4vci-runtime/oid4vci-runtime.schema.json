@@ -383,6 +383,7 @@
           "default": [
             "EdDSA"
           ],
+          "description": "The one signature algorithm an offer token may use.",
           "items": {
             "$ref": "#/$defs/AccessTokenAlgorithm"
           },
@@ -439,6 +440,7 @@
         },
         "maximumTokenLifetimeSeconds": {
           "default": 900,
+          "description": "The longest lifetime an offer token may carry, in seconds.",
           "format": "uint64",
           "maximum": 3600,
           "minimum": 60,
@@ -476,7 +478,8 @@
             "grantResource": "registry_grant_resource",
             "grantSourceIssuer": "registry_grant_source_issuer",
             "purpose": "registry_purpose"
-          }
+          },
+          "description": "Contextual claim names for offer tokens. Align these with Evidence\nwhen both services verify tokens from the same deployment."
         },
         "issuers": {
           "additionalProperties": {
@@ -491,6 +494,7 @@
         },
         "requiredScopes": {
           "$ref": "#/$defs/IdentifierRestriction",
+          "description": "Scopes every offer token must carry, as RFC 6749 scope tokens of\nat most 256 bytes each. In development, `unrestricted` disables this\ngate. Generated configurations state `oid4vci:offer`.",
           "x-registry-development-only": [
             "evidence.posture.unrestricted-offer-gate"
           ]

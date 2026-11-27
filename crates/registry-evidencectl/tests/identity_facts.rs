@@ -605,14 +605,206 @@ fn a_refused_target_check_lists_explicit_settings_after_posture() {
     let settings = report["explicitProductionSettings"]
         .as_array()
         .unwrap_or_else(|| panic!("explicit settings missing: {text}"));
-    assert_eq!(settings.len(), 1);
-    assert_eq!(settings[0]["code"], "platform.posture.jwt-access-token");
-    assert_eq!(settings[0]["file"], target.to_string_lossy().as_ref());
-    assert_eq!(
-        settings[0]["pointer"],
-        "/authentication/oidc/issuers/primary/accessTokenType"
-    );
+    assert_eq!(settings.len(), 4, "{settings:?}");
+    let pairs: Vec<(&str, &str)> = settings
+        .iter()
+        .map(|s| {
+            (
+                s["code"].as_str().unwrap_or_default(),
+                s["pointer"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
+    for expected in [
+        (
+            "platform.posture.issuer-loopback-plaintext",
+            "/authentication/oidc/issuers/primary/issuer",
+        ),
+        (
+            "platform.posture.issuer-loopback-plaintext",
+            "/authentication/oidc/issuers/primary/jwksSource/uri",
+        ),
+        (
+            "platform.posture.jwt-access-token",
+            "/authentication/oidc/issuers/primary/accessTokenType",
+        ),
+        (
+            "platform.posture.unrestricted-clients",
+            "/authentication/oidc/issuers/primary/allowedClients",
+        ),
+    ] {
+        assert!(
+            pairs.contains(&expected),
+            "missing {expected:?} in {pairs:?}"
+        );
+    }
+    assert!(settings
+        .iter()
+        .all(|s| s["file"] == target.to_string_lossy().as_ref()));
     assert!(
         text.find("\"posture\"").unwrap() < text.find("\"explicitProductionSettings\"").unwrap()
     );
+
+    let human = evidencectl(&[
+        "--format",
+        "human",
+        "check",
+        "--posture",
+        "development",
+        &project.path().to_string_lossy(),
+        "--target",
+        &target.to_string_lossy(),
+    ]);
+    assert!(!human.status.success());
+    let human_stdout = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        human_stdout.contains(
+            "Explicit production setting platform.posture.jwt-access-token at /authentication/oidc/issuers/primary/accessTokenType."
+        ),
+        "{human_stdout}"
+    );
+    assert!(
+        human_stdout.contains(
+            "Explicit production setting platform.posture.issuer-loopback-plaintext at /authentication/oidc/issuers/primary/issuer."
+        ),
+        "{human_stdout}"
+    );
+}
+
+#[test]
+fn uncompiled_target_check_refuses_allow_insecure_http_in_production() {
+    let project = tempfile::tempdir().unwrap();
+    copy_project(project.path());
+    let target = project.path().join("local-target.yaml");
+    let mut document: Value = serde_norway::from_slice(&fs::read(&target).unwrap()).unwrap();
+    document["assuranceProfile"] = Value::String("production".to_owned());
+    document["authentication"]["oidc"]["issuers"]["primary"]["allowInsecureHttp"] =
+        Value::Bool(true);
+    fs::write(&target, serde_norway::to_string(&document).unwrap()).unwrap();
+
+    let output = evidencectl(&[
+        "--format",
+        "json",
+        "check",
+        &project.path().to_string_lossy(),
+        "--target",
+        &target.to_string_lossy(),
+    ]);
+    assert!(
+        !output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| {
+                diagnostic["code"] == "platform.posture.insecure-issuer-http"
+                    && diagnostic["path"]
+                        == "/authentication/oidc/issuers/primary/allowInsecureHttp"
+            }),
+        "{report}"
+    );
+
+    document["assuranceProfile"] = Value::String("local".to_owned());
+    fs::write(&target, serde_norway::to_string(&document).unwrap()).unwrap();
+    let dev = evidencectl(&[
+        "--format",
+        "json",
+        "check",
+        "--posture",
+        "development",
+        &project.path().to_string_lossy(),
+        "--target",
+        &target.to_string_lossy(),
+    ]);
+    assert!(
+        dev.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dev.stdout)
+    );
+    let dev_report: Value = serde_json::from_slice(&dev.stdout).unwrap();
+    assert!(
+        dev_report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| {
+                diagnostic["code"] == "platform.posture.insecure-issuer-http"
+                    && diagnostic["path"]
+                        == "/authentication/oidc/issuers/primary/allowInsecureHttp"
+            }),
+        "{dev_report}"
+    );
+}
+
+#[test]
+fn target_check_lists_the_compiled_unrestricted_client_default() {
+    let project = tempfile::tempdir().unwrap();
+    copy_project(project.path());
+    let target = project.path().join("local-target.yaml");
+    let mut document: Value = serde_norway::from_slice(&fs::read(&target).unwrap()).unwrap();
+    document["authentication"]["oidc"]["issuers"]["primary"]
+        .as_object_mut()
+        .unwrap()
+        .remove("allowedClients");
+    fs::write(&target, serde_norway::to_string(&document).unwrap()).unwrap();
+    let output = evidencectl(&[
+        "--format",
+        "json",
+        "check",
+        "--posture",
+        "development",
+        &project.path().to_string_lossy(),
+        "--target",
+        &target.to_string_lossy(),
+    ]);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(report["explicitProductionSettings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|setting| {
+            setting["pointer"] == "/authentication/oidc/issuers/primary/allowedClients"
+        }));
+}
+
+#[test]
+fn target_check_reports_an_unreadable_target() {
+    let project = tempfile::tempdir().unwrap();
+    copy_project(project.path());
+    let target = project.path().join("missing-target.yaml");
+    let output = evidencectl(&[
+        "--format",
+        "json",
+        "check",
+        "--posture",
+        "development",
+        &project.path().to_string_lossy(),
+        "--target",
+        &target.to_string_lossy(),
+    ]);
+    assert!(!output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(!report["diagnostics"].as_array().unwrap().is_empty());
+    assert!(report["diagnostics"]
+        .to_string()
+        .contains("missing-target.yaml"));
+}
+
+#[test]
+fn an_empty_issuer_map_has_its_own_refusal() {
+    let project = tempfile::tempdir().unwrap();
+    copy_project(project.path());
+    let target_path = project.path().join("local-target.yaml");
+    let mut target: Value = serde_norway::from_slice(&fs::read(&target_path).unwrap()).unwrap();
+    target["authentication"]["oidc"]["issuers"] = serde_json::json!({});
+    fs::write(&target_path, serde_norway::to_string(&target).unwrap()).unwrap();
+    let output = generate(project.path(), &project.path().join("facts.yaml"));
+    let response = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success());
+    assert!(response.contains("identity.facts.no-issuer"), "{response}");
 }

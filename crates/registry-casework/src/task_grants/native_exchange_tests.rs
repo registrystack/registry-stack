@@ -411,7 +411,10 @@ fn rewrite_evidence_fixture(
             "uri: https://identity.invalid/.well-known/jwks.json",
             &format!("uri: {issuer_jwks_uri}"),
         ),
-        ("    algorithms:\n      - ES256\n", "    algorithms: [RS256]\n"),
+        (
+            "        algorithms:\n          - ES256\n",
+            "        algorithms: [RS256]\n",
+        ),
         (
             "allowedClients: unrestricted",
             "allowedClients: [evidence-task-agent, other-agent]",
@@ -1354,6 +1357,7 @@ async fn fixture(
         schema,
     }
 }
+#[allow(clippy::too_many_arguments)]
 async fn request(
     app: &Router,
     method: &str,

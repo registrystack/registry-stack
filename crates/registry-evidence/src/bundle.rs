@@ -974,7 +974,7 @@ impl Bundle {
         let verified = package
             .verify_package(&evidence_package_limits(), "evidencectl package")
             .map_err(package_error)?;
-        Self::load_captured(&package.root, &verified, Capture::Frozen, posture)
+        Self::load_captured(&package.root, &verified, Capture::Frozen, posture, None)
     }
 
     pub fn load(root: impl AsRef<Path>) -> Result<Self, BundleError> {
@@ -990,7 +990,7 @@ impl Bundle {
     fn load_frozen(root: &Path, posture: Option<Posture>) -> Result<Self, BundleError> {
         let verified = verify_package(root, &evidence_package_limits(), "evidencectl package")
             .map_err(package_error)?;
-        Self::load_captured(root, &verified, Capture::Frozen, posture)
+        Self::load_captured(root, &verified, Capture::Frozen, posture, None)
     }
 
     /// Load a verified package as it is found, without requiring it to be
@@ -998,15 +998,22 @@ impl Bundle {
     ///
     /// Everything else deployment applies to the package applies here.
     pub fn load_as_found(root: &Path, verified: &VerifiedPackage) -> Result<Self, BundleError> {
-        Self::load_captured(root, verified, Capture::AsFound, None)
+        Self::load_captured(root, verified, Capture::AsFound, None, None)
     }
 
     pub(crate) fn load_as_found_under(
         root: &Path,
         verified: &VerifiedPackage,
         posture: Posture,
+        observed_explicit: &mut Vec<registry_platform_config::FoundExplicitSetting>,
     ) -> Result<Self, BundleError> {
-        Self::load_captured(root, verified, Capture::AsFound, Some(posture))
+        Self::load_captured(
+            root,
+            verified,
+            Capture::AsFound,
+            Some(posture),
+            Some(observed_explicit),
+        )
     }
 
     fn load_captured(
@@ -1014,6 +1021,7 @@ impl Bundle {
         verified: &VerifiedPackage,
         capture: Capture,
         posture: Option<Posture>,
+        observed_explicit: Option<&mut Vec<registry_platform_config::FoundExplicitSetting>>,
     ) -> Result<Self, BundleError> {
         let files = capture_bundle_files(root, verified, capture)?;
         let config_bytes = files.get(CONFIG_FILE).ok_or(BundleError::Unavailable)?;
@@ -1034,6 +1042,9 @@ impl Bundle {
                 position: None,
                 origin: SettingOrigin::Package,
             });
+        }
+        if let Some(observed) = observed_explicit {
+            observed.clone_from(&settings.explicit);
         }
         let path = root.join(CONFIG_FILE);
         let attach_findings = |error| {

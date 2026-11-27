@@ -23,13 +23,16 @@
 - BREAKING: OID4VCI declares offer issuers under `offers.issuers`. Each entry owns its issuer, key source, HTTP policy, audience, algorithms, clients and token lifetime. Each issuer has one audience. Migration: Move each issuer's settings into an entry with `jwksSource` and a single `audience`.
 - BREAKING: OID4VCI refuses identity-only tokens without a declared caller kind, and refuses ID tokens when an issuer states `accessTokenType: JWT`. Migration: Request an offer resource scope or declare the caller kind for the issuer or client, and present access tokens.
 - OID4VCI refusal bodies include `failedCheck` in development posture.
+- BREAKING: OID4VP declares issuers in `applicantTokens.issuers` and `evidenceCredentials.issuers`. Applicant entries state their client rule, and evidence credential entries list one client. Migration: Move issuer settings into each role's issuer entry and state its `allowedClients`.
+- BREAKING: OID4VP refuses identity-only tokens without a declared caller kind, and refuses ID tokens when an issuer states `accessTokenType: JWT`. Migration: Request a role's resource scope or declare the caller kind for the issuer or client, and present access tokens.
+- OID4VP refusal bodies include `failedCheck` in development posture.
 
 - BREAKING: An undeclared posture is production. Migration: Set `REGISTRY_STACK_POSTURE=development` for laptop and test runs; `rstack dev` sets it for you.
 - BREAKING: Evidence, OID4VCI and OID4VP checks and `evidencectl check`, `test` and `package` report development settings as errors under the default posture. Migration: Pass `--posture development`, or set `REGISTRY_STACK_POSTURE`, when checking a laptop file.
 - BREAKING: Evidence runs local assurance in development and production or evidence-grade assurance in production. Migration: Use `assuranceProfile: local` under development, and build a production bundle for production.
 - BREAKING: Credential-free Evidence source bindings require development. Migration: Bind an `mtlsIdentity` or an authenticated endpoint for production sources.
 - BREAKING: OID4VCI supervised validation requires development. Migration: Declare development for `validationMode: supervised-local-development`.
-- BREAKING: OID4VCI `offers.allowInsecureHttp: true` and unrestricted offer gates require development. Migration: Match `evidence.posture.unrestricted-offer-gate` in place of `evidence.oid4vci.offer-gate-unrestricted`. For a called origin using HTTP beyond loopback, match `evidence.oid4vci.https-required` in place of `evidence.oid4vci.supervised-endpoint`. Loopback HTTP called origins need no opt-in.
+- BREAKING: OID4VCI `offers.issuers.<id>.allowInsecureHttp: true` and unrestricted offer gates require development. Migration: Match `evidence.posture.unrestricted-offer-gate` in place of `evidence.oid4vci.offer-gate-unrestricted`. For a called origin using HTTP beyond loopback, match `evidence.oid4vci.https-required` in place of `evidence.oid4vci.supervised-endpoint`. Loopback HTTP called origins need no opt-in.
 - BREAKING: Successful `/ready` responses include `posture` and `developmentSettings`. Migration: No change for probes that read the status code.
 - BREAKING: Audit lines include `posture`. Migration: Audit readers with a closed line parser accept the posture member.
 - BREAKING: Development responses carry `Registry-Posture: development`. Production runtimes refuse development task assertions with `platform.task-grant.development-assertion`, and production peers refuse marked development responses where peer policy is configured. Migration: Point production runtimes at production peers.
@@ -54,17 +57,17 @@
 - Evidence counts every `401`, `403` and `429` answer by the check that failed
   in `evidence_request_refusals_total{check}` on the private metrics listener,
   and writes one `request refused` log line with the check and the request's
-  trace id, at most five per check per minute. No response status, header or
-  body changes.
+  trace id, at most five per check per minute. In production posture, no
+  response status, header or body changes.
 - Evidence OID4VCI and Evidence OID4VP count each refused request in
   `evidence_oid4vci_request_refusals_total{check}` and
   `evidence_oid4vp_request_refusals_total{check}`, published at zero for every
   check, and log it once as `request refused` with the failed check, at most
   five lines per check per minute. This bounded `INFO` line replaces the
   key-source `WARN` line of both services: alert on the counter under
-  `key-source-unavailable` instead. Responses are unchanged.
+  `key-source-unavailable` instead. Production responses are unchanged.
 - Evidence names the refusal check more precisely, with no change to any
-  answer. An expired task grant counts under `task-grant-expired` at the
+  production answer. An expired task grant counts under `task-grant-expired` at the
   request as it does at release, a grant bound to another principal counts
   under `task-grant-binding`, and a caller whose actor kind or audience falls
   outside a definition's grant ceiling counts under `actor-kind` or
@@ -74,12 +77,12 @@
 - The `request refused` line of Evidence, Evidence OID4VCI and Evidence OID4VP
   names the configured scope claim and the scope or scopes the configuration
   requires when the failed check is `scope`, as `scope_claim` and
-  `required_scope`. Nothing the caller's token carried is written. No response
-  status, header or body changes.
+  `required_scope`. Nothing the caller's token carried is written. In
+  production posture, no response status, header or body changes.
 - Evidence OID4VP states the rule a refused static key set broke in its
   startup message, still under `evidence.oid4vp.issuer-unavailable`. A request
   whose `Authorization` header is present but unreadable as text counts under
-  `credential-malformed`. The answer is unchanged.
+  `credential-malformed`. The production answer is unchanged.
 - Evidence counts an `Authorization` header that names another scheme, such as
   `Basic`, under `credential-missing`, and a header that is only the start of
   `Bearer` under `credential-malformed`. Evidence OID4VCI counts an unreadable

@@ -8048,14 +8048,15 @@ async fn current_source_targets_without_source_token_refuse_before_io_in_both_po
         .unwrap();
 
     let issuer = idp.issuer();
-    let single_targets: Vec<(
-        &str,
+    type SingleTargetCase<'a> = (
+        &'a str,
         String,
-        &BearerToken,
-        &str,
-        Vec<(&str, &str)>,
+        &'a BearerToken,
+        &'a str,
+        Vec<(&'a str, &'a str)>,
         Option<Value>,
-    )> = vec![
+    );
+    let single_targets: Vec<SingleTargetCase<'_>> = vec![
         (
             "GET",
             format!("/v1/review-tasks/{task}"),
@@ -8514,9 +8515,14 @@ async fn missing_source_token_conceals_unknown_and_invisible_targets_byte_identi
         }
     };
 
-    let all_16_routes = |target_task: Uuid,
-                         target_request: Uuid|
-     -> Vec<(&str, String, String, Vec<(&str, &str)>, Option<Value>)> {
+    type RoutePairCase<'a> = (
+        &'a str,
+        String,
+        String,
+        Vec<(&'a str, &'a str)>,
+        Option<Value>,
+    );
+    let all_16_routes = |target_task: Uuid, target_request: Uuid| -> Vec<RoutePairCase<'_>> {
         vec![
             (
                 "GET",

@@ -6043,66 +6043,88 @@ async fn absent_and_malformed_bearer_tokens_agree_when_the_request_body_is_other
     // cli-errors-23 compared a header-free request against a malformed-header
     // request that both carried an invalid `{}` body, so the comparison also
     // measured validation order rather than authentication alone. With an
-    // otherwise-valid body, the two failures must be indistinguishable: a
-    // caller who forgets the header and a caller whose token will never
-    // verify both learn only that their bearer credential is invalid, never
-    // which validation layer noticed first.
-    let fixture = acceptance_runtime().await;
-    let http = TestServer::new(build_app(Arc::clone(&fixture.runtime)));
+    // otherwise-valid body, the two failures must be indistinguishable in
+    // production: a caller who forgets the header and a caller whose token
+    // will never verify both learn only that their bearer credential is
+    // invalid, never which validation layer noticed first.
     let body = serde_json::to_value(adult_request()).expect("request serializes");
+    for posture in [
+        registry_platform_config::Posture::Production,
+        registry_platform_config::Posture::Development,
+    ] {
+        let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
+        let runtime = runtime_for_with_posture(&prepared, posture).await;
+        let http = TestServer::new(build_app(Arc::clone(&runtime)));
 
-    let missing_header = http.post("/v1/evidence").json(&body).await;
-    assert_eq!(
-        missing_header.status_code(),
-        axum::http::StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        missing_header.json::<Value>()["code"],
-        json!("auth.invalid-credential")
-    );
+        let missing_header = http.post("/v1/evidence").json(&body).await;
+        assert_eq!(
+            missing_header.status_code(),
+            axum::http::StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            missing_header.json::<Value>()["code"],
+            json!("auth.invalid-credential")
+        );
 
-    let malformed_token = http
-        .post("/v1/evidence")
-        .add_header("authorization", "Bearer not-a-token")
-        .json(&body)
-        .await;
-    assert_eq!(
-        malformed_token.status_code(),
-        axum::http::StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        malformed_token.json::<Value>()["code"],
-        json!("auth.invalid-credential")
-    );
+        let malformed_token = http
+            .post("/v1/evidence")
+            .add_header("authorization", "Bearer not-a-token")
+            .json(&body)
+            .await;
+        assert_eq!(
+            malformed_token.status_code(),
+            axum::http::StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            malformed_token.json::<Value>()["code"],
+            json!("auth.invalid-credential")
+        );
 
-    // Compared whole, not just by code: a title or detail that differed by
-    // layer would still tell the two callers apart. The per-request trace ID
-    // is the one member expected to vary, so it is removed rather than
-    // assumed equal.
-    let mut missing_body = missing_header.json::<Value>();
-    let mut malformed_body = malformed_token.json::<Value>();
-    for denial in [&mut missing_body, &mut malformed_body] {
-        let problem = denial.as_object_mut().expect("a problem body is an object");
-        problem.remove("traceId");
-        problem.remove("failedCheck");
+        // Compared whole, not just by code: a title or detail that differed by
+        // layer would still tell the two callers apart. In production, the
+        // per-request trace ID is the one member expected to vary, and
+        // `failedCheck` must be absent.
+        let mut missing_body = missing_header.json::<Value>();
+        let mut malformed_body = malformed_token.json::<Value>();
+        if posture == registry_platform_config::Posture::Production {
+            assert!(missing_body.get("failedCheck").is_none(), "{missing_body}");
+            assert!(
+                malformed_body.get("failedCheck").is_none(),
+                "{malformed_body}"
+            );
+            for denial in [&mut missing_body, &mut malformed_body] {
+                denial
+                    .as_object_mut()
+                    .expect("a problem body is an object")
+                    .remove("traceId");
+            }
+        } else {
+            assert_eq!(missing_body["failedCheck"], json!("credential-missing"));
+            assert_eq!(malformed_body["failedCheck"], json!("credential-malformed"));
+            for denial in [&mut missing_body, &mut malformed_body] {
+                let problem = denial.as_object_mut().expect("a problem body is an object");
+                problem.remove("traceId");
+                problem.remove("failedCheck");
+            }
+        }
+        assert_eq!(
+            missing_body, malformed_body,
+            "an absent and a malformed bearer token must be indistinguishable ({posture:?})"
+        );
+
+        assert!(
+            prepared
+                .server
+                .received_requests()
+                .await
+                .expect("request journal is available")
+                .is_empty(),
+            "authentication failure must precede source access"
+        );
+        assert!(fs::read_to_string(&prepared.audit_path)
+            .expect("audit is readable")
+            .is_empty());
     }
-    assert_eq!(
-        missing_body, malformed_body,
-        "an absent and a malformed bearer token must be indistinguishable"
-    );
-
-    assert!(
-        fixture
-            .server
-            .received_requests()
-            .await
-            .expect("request journal is available")
-            .is_empty(),
-        "authentication failure must precede source access"
-    );
-    assert!(fs::read_to_string(&fixture.audit_path)
-        .expect("audit is readable")
-        .is_empty());
 }
 
 #[tokio::test]
@@ -6512,100 +6534,123 @@ async fn holder_bound_acceptance() -> PreparedAcceptance {
 
 #[tokio::test]
 async fn a_missing_holder_key_is_answered_after_authorization_not_before_it() {
-    let prepared = holder_bound_acceptance().await;
-    let runtime = runtime_for(&prepared).await;
-    // No source is mounted: nothing here may reach acquisition.
-    let http = TestServer::new(build_app(Arc::clone(&runtime)));
     let body = serde_json::to_value(adult_request()).expect("request serializes");
+    for posture in [
+        registry_platform_config::Posture::Production,
+        registry_platform_config::Posture::Development,
+    ] {
+        let prepared = holder_bound_acceptance().await;
+        let runtime = runtime_for_with_posture(&prepared, posture).await;
+        // No source is mounted: nothing here may reach acquisition.
+        let http = TestServer::new(build_app(Arc::clone(&runtime)));
 
-    // A requester no grant covers must not learn that this requirement is
-    // holder-bound. Answering the missing holder key here would turn the
-    // endpoint into an unauthenticated requirement-existence oracle.
-    let unmatched = http
-        .post("/v1/evidence")
-        .add_header(
-            "authorization",
-            format!(
-                "Bearer {}",
-                access_token(Some(json!({"evidence_tags": ["unmatched-agency"]})))
-            ),
-        )
-        .add_header("accept", EVIDENCE_SD_JWT_VC_MEDIA_TYPE)
-        .json(&body)
-        .await;
-    assert_eq!(unmatched.status_code(), axum::http::StatusCode::FORBIDDEN);
-    assert_eq!(unmatched.json::<Value>()["code"], json!("evidence.denied"));
+        // A requester no grant covers must not learn that this requirement is
+        // holder-bound. Answering the missing holder key here would turn the
+        // endpoint into an unauthenticated requirement-existence oracle.
+        let unmatched = http
+            .post("/v1/evidence")
+            .add_header(
+                "authorization",
+                format!(
+                    "Bearer {}",
+                    access_token(Some(json!({"evidence_tags": ["unmatched-agency"]})))
+                ),
+            )
+            .add_header("accept", EVIDENCE_SD_JWT_VC_MEDIA_TYPE)
+            .json(&body)
+            .await;
+        assert_eq!(unmatched.status_code(), axum::http::StatusCode::FORBIDDEN);
+        assert_eq!(unmatched.json::<Value>()["code"], json!("evidence.denied"));
 
-    // An authorized requester asking for a serialization the mode does not
-    // permit gets the same single denial. It never says which of the bundle
-    // permission, the grant permission, or the mode allowlist withheld it.
-    let wrong_format = http
-        .post("/v1/evidence")
-        .add_header("authorization", format!("Bearer {}", access_token(None)))
-        .json(&body)
-        .await;
-    assert_eq!(
-        wrong_format.status_code(),
-        axum::http::StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        wrong_format.json::<Value>()["code"],
-        json!("evidence.denied")
-    );
-
-    // The two denials came from different layers, and the caller cannot tell
-    // them apart. The bodies are compared whole, not just the code, because a
-    // title or a type that differed by layer would be the same oracle. The
-    // per-request trace ID is the one member expected to vary, so it is
-    // removed rather than assumed equal.
-    let mut authorization_denial = unmatched.json::<Value>();
-    let mut format_denial = wrong_format.json::<Value>();
-    for denial in [&mut authorization_denial, &mut format_denial] {
-        let problem = denial.as_object_mut().expect("a problem body is an object");
-        problem.remove("traceId");
-        problem.remove("failedCheck");
-    }
-    assert_eq!(
-        authorization_denial, format_denial,
-        "the denial says which layer withheld the response"
-    );
-    let rendered = serde_json::to_string(&format_denial).expect("the denial serializes");
-    for layer in ["holder", "binding", "format", "grant", "serialization"] {
-        assert!(
-            !rendered.contains(layer),
-            "the denial names the layer that withheld the response"
+        // An authorized requester asking for a serialization the mode does not
+        // permit gets the same single denial in production. It never says which
+        // of the bundle permission, the grant permission, or the mode allowlist
+        // withheld it.
+        let wrong_format = http
+            .post("/v1/evidence")
+            .add_header("authorization", format!("Bearer {}", access_token(None)))
+            .json(&body)
+            .await;
+        assert_eq!(
+            wrong_format.status_code(),
+            axum::http::StatusCode::FORBIDDEN
         );
-    }
+        assert_eq!(
+            wrong_format.json::<Value>()["code"],
+            json!("evidence.denied")
+        );
 
-    // Only past both gates does the missing holder key become the answer.
-    let malformed = http
-        .post("/v1/evidence")
-        .add_header("authorization", format!("Bearer {}", access_token(None)))
-        .add_header("accept", EVIDENCE_SD_JWT_VC_MEDIA_TYPE)
-        .json(&body)
-        .await;
-    assert_eq!(malformed.status_code(), axum::http::StatusCode::BAD_REQUEST);
-    assert_eq!(
-        malformed.json::<Value>()["code"],
-        json!("evidence.invalid-request")
-    );
+        // In production, the two denials came from different layers and the
+        // caller cannot tell them apart: only `traceId` varies and
+        // `failedCheck` is absent.
+        let mut authorization_denial = unmatched.json::<Value>();
+        let mut format_denial = wrong_format.json::<Value>();
+        if posture == registry_platform_config::Posture::Production {
+            assert!(
+                authorization_denial.get("failedCheck").is_none(),
+                "{authorization_denial}"
+            );
+            assert!(
+                format_denial.get("failedCheck").is_none(),
+                "{format_denial}"
+            );
+            for denial in [&mut authorization_denial, &mut format_denial] {
+                denial
+                    .as_object_mut()
+                    .expect("a problem body is an object")
+                    .remove("traceId");
+            }
+        } else {
+            assert_eq!(authorization_denial["failedCheck"], json!("access-profile"));
+            assert_eq!(format_denial["failedCheck"], json!("disclosure"));
+            for denial in [&mut authorization_denial, &mut format_denial] {
+                let problem = denial.as_object_mut().expect("a problem body is an object");
+                problem.remove("traceId");
+                problem.remove("failedCheck");
+            }
+        }
+        assert_eq!(
+            authorization_denial, format_denial,
+            "the denial says which layer withheld the response ({posture:?})"
+        );
+        let rendered = serde_json::to_string(&format_denial).expect("the denial serializes");
+        for layer in ["holder", "binding", "format", "grant", "serialization"] {
+            assert!(
+                !rendered.contains(layer),
+                "the denial names the layer that withheld the response"
+            );
+        }
 
-    assert!(
-        prepared
-            .server
-            .received_requests()
-            .await
-            .expect("request journal is available")
-            .is_empty(),
-        "a holder-bound request without a holder key reached acquisition"
-    );
-    let audit = fs::read_to_string(&prepared.audit_path).expect("audit is readable");
-    assert!(
-        !audit.contains("holder-key"),
-        "the audit log names the withheld request member"
-    );
-    for canary in privacy_canaries() {
-        assert!(!audit.contains(canary));
+        // Only past both gates does the missing holder key become the answer.
+        let malformed = http
+            .post("/v1/evidence")
+            .add_header("authorization", format!("Bearer {}", access_token(None)))
+            .add_header("accept", EVIDENCE_SD_JWT_VC_MEDIA_TYPE)
+            .json(&body)
+            .await;
+        assert_eq!(malformed.status_code(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            malformed.json::<Value>()["code"],
+            json!("evidence.invalid-request")
+        );
+
+        assert!(
+            prepared
+                .server
+                .received_requests()
+                .await
+                .expect("request journal is available")
+                .is_empty(),
+            "a holder-bound request without a holder key reached acquisition"
+        );
+        let audit = fs::read_to_string(&prepared.audit_path).expect("audit is readable");
+        assert!(
+            !audit.contains("holder-key"),
+            "the audit log names the withheld request member"
+        );
+        for canary in privacy_canaries() {
+            assert!(!audit.contains(canary));
+        }
     }
 }
 
@@ -7899,6 +7944,26 @@ async fn a_failure_on_a_later_batch_member_releases_nothing() {
 async fn runtime_for(prepared: &PreparedAcceptance) -> Arc<EvidenceRuntime> {
     Arc::new(
         EvidenceRuntime::initialize_with_authenticator(&prepared.runtime_path, authenticator())
+            .await
+            .expect("runtime initializes"),
+    )
+}
+
+async fn runtime_for_with_posture(
+    prepared: &PreparedAcceptance,
+    posture: registry_platform_config::Posture,
+) -> Arc<EvidenceRuntime> {
+    let deployment = DeploymentInputs::load(
+        &prepared.runtime_path,
+        registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Development,
+            source: registry_platform_config::PostureSource::Flag,
+        },
+    )
+    .expect("fixture deployment loads")
+    .with_test_posture(posture);
+    Arc::new(
+        EvidenceRuntime::initialize_from_with_authenticator(deployment, authenticator())
             .await
             .expect("runtime initializes"),
     )
@@ -15480,6 +15545,257 @@ async fn current_pack_metrics_preserve_signed_source_verification_without_sensit
         assert!(
             !format!("{status_failure:?} {status_failure}").contains(forbidden),
             "the public status failure disclosed {forbidden}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn multi_issuer_audit_pseudonyms_separate_actor_client_and_refusal_grant_by_issuer() {
+    let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
+    let first_key = registry_platform_crypto::generate_private_jwk(
+        registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+    )
+    .expect("first issuer key");
+    let second_key = registry_platform_crypto::generate_private_jwk(
+        registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+    )
+    .expect("second issuer key");
+    Mock::given(method("GET"))
+        .and(path("/jwks-a"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"keys": [first_key.public()]})),
+        )
+        .mount(&prepared.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/jwks-b"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"keys": [second_key.public()]})),
+        )
+        .mount(&prepared.server)
+        .await;
+
+    let issuer_a = "https://idp-a.example.org";
+    let issuer_b = "https://idp-b.example.org";
+    let jwks_a = format!("{}/jwks-a", prepared.server.uri());
+    let jwks_b = format!("{}/jwks-b", prepared.server.uri());
+
+    make_writable(&prepared.bundle_root);
+    let configuration_path = prepared.bundle_root.join("evidence.yaml");
+    mutate_acceptance_configuration(&configuration_path, |configuration| {
+        configuration["authentication"]["oidc"]["actorClaim"] = json!("act_sub");
+        let existing_issuers = configuration["authentication"]["oidc"]["issuers"]
+            .as_object_mut()
+            .expect("issuers map");
+        existing_issuers.insert(
+            "first".to_owned(),
+            json!({
+                "issuer": issuer_a,
+                "audience": "evidence-api",
+                "jwksSource": {"type": "uri", "uri": jwks_a},
+                "algorithms": ["ES256"],
+                "maximumTokenLifetimeSeconds": 300,
+                "revokedKeyIds": [],
+                "allowedClients": "unrestricted"
+            }),
+        );
+        existing_issuers.insert(
+            "second".to_owned(),
+            json!({
+                "issuer": issuer_b,
+                "audience": "evidence-api",
+                "jwksSource": {"type": "uri", "uri": jwks_b},
+                "algorithms": ["ES256"],
+                "maximumTokenLifetimeSeconds": 300,
+                "revokedKeyIds": [],
+                "allowedClients": "unrestricted"
+            }),
+        );
+    });
+    regenerate_discovery_description(&prepared.bundle_root);
+    refresh_package_envelope(&prepared.bundle_root);
+    make_read_only(&prepared.bundle_root);
+
+    let config = crate::bundle::Bundle::load(&prepared.bundle_root)
+        .expect("two-issuer bundle loads")
+        .config;
+    let authenticator = crate::runtime::runtime_authenticator(
+        &config.authentication,
+        Default::default(),
+        registry_platform_config::Posture::Development,
+    )
+    .expect("two-issuer authenticator initializes");
+    let fixture = initialize_acceptance(prepared, authenticator).await;
+
+    let sign = |key: &PrivateJwk, iss: &str| {
+        let now = Utc::now().timestamp();
+        let header = json!({"typ": "at+jwt", "alg": "ES256", "kid": key.public().kid});
+        let claims = json!({
+            "iss": iss,
+            "aud": "evidence-api",
+            "sub": "gateway-1",
+            "client_id": "portal",
+            "act_sub": "officer-7",
+            "evidence_tags": ["unmatched-agency"],
+            "evidence_audience": EVIDENCE_AUDIENCE,
+            "registry_actor_kind": "service",
+            "registry_grant_id": "grant-shared-id",
+            "scope": "evidence:invoke",
+            "iat": now - 1,
+            "exp": now + 120
+        });
+        let header = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).unwrap());
+        let claims = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
+        let input = format!("{header}.{claims}");
+        let sig = URL_SAFE_NO_PAD
+            .encode(registry_platform_crypto::sign(input.as_bytes(), key).expect("token signs"));
+        format!("{input}.{sig}")
+    };
+
+    let token_a = sign(&first_key, issuer_a);
+    let token_b = sign(&second_key, issuer_b);
+    let request = adult_request();
+    assert_eq!(
+        fixture
+            .runtime
+            .evaluate("operation-multi-issuer-audit-a", &token_a, &request)
+            .await
+            .expect_err("unmatched tags are refused")
+            .problem(),
+        ProblemCode::NotAuthorized
+    );
+    assert_eq!(
+        fixture
+            .runtime
+            .evaluate("operation-multi-issuer-audit-b", &token_b, &request)
+            .await
+            .expect_err("unmatched tags are refused")
+            .problem(),
+        ProblemCode::NotAuthorized
+    );
+
+    let audit_lines: Vec<Value> = fs::read_to_string(&fixture.audit_path)
+        .expect("audit is readable")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("valid audit json"))
+        .collect();
+    assert_eq!(audit_lines.len(), 2, "two refusal audit events expected");
+    let event_a = &audit_lines[0]["record"];
+    let event_b = &audit_lines[1]["record"];
+    for field in [
+        "requesterPseudonym",
+        "actorPseudonym",
+        "clientPseudonym",
+        "grantPseudonym",
+    ] {
+        let a = event_a[field]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing {field} on event A: {event_a}"));
+        let b = event_b[field]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing {field} on event B: {event_b}"));
+        assert_ne!(
+            a, b,
+            "{field} must be issuer-qualified across multiple issuers (both were {a})"
+        );
+    }
+}
+
+#[tokio::test]
+async fn empty_azp_or_client_id_on_an_unrestricted_issuer_is_a_401_refusal_not_503() {
+    let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
+    let key = registry_platform_crypto::generate_private_jwk(
+        registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+    )
+    .expect("issuer key");
+    Mock::given(method("GET"))
+        .and(path("/jwks-empty-client"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"keys": [key.public()]})))
+        .mount(&prepared.server)
+        .await;
+    let jwks_uri = format!("{}/jwks-empty-client", prepared.server.uri());
+    let issuer = "https://idp-empty-client.example.org";
+
+    make_writable(&prepared.bundle_root);
+    let configuration_path = prepared.bundle_root.join("evidence.yaml");
+    mutate_acceptance_configuration(&configuration_path, |configuration| {
+        configuration["authentication"]["oidc"]["issuers"]
+            .as_object_mut()
+            .expect("issuers map")
+            .insert(
+                "open".to_owned(),
+                json!({
+                    "issuer": issuer,
+                    "audience": "evidence-api",
+                    "jwksSource": {"type": "uri", "uri": jwks_uri},
+                    "algorithms": ["ES256"],
+                    "maximumTokenLifetimeSeconds": 300,
+                    "revokedKeyIds": [],
+                    "allowedClients": "unrestricted"
+                }),
+            );
+    });
+    regenerate_discovery_description(&prepared.bundle_root);
+    refresh_package_envelope(&prepared.bundle_root);
+    make_read_only(&prepared.bundle_root);
+
+    let config = crate::bundle::Bundle::load(&prepared.bundle_root)
+        .expect("bundle loads")
+        .config;
+    let authenticator = crate::runtime::runtime_authenticator(
+        &config.authentication,
+        Default::default(),
+        registry_platform_config::Posture::Production,
+    )
+    .expect("authenticator initializes");
+    let fixture = initialize_acceptance(prepared, authenticator).await;
+    let http = TestServer::new(build_app(Arc::clone(&fixture.runtime)));
+    let body = serde_json::to_value(adult_request()).expect("request serializes");
+
+    for extra in [
+        json!({"client_id": ""}),
+        json!({"azp": ""}),
+        json!({"azp": "", "client_id": "portal"}),
+    ] {
+        let now = Utc::now().timestamp();
+        let header = json!({"typ": "at+jwt", "alg": "ES256", "kid": key.public().kid});
+        let mut token_claims = json!({
+            "iss": issuer,
+            "aud": "evidence-api",
+            "sub": "gateway-1",
+            "evidence_tags": ["unmatched-agency"],
+            "evidence_audience": EVIDENCE_AUDIENCE,
+            "registry_actor_kind": "service",
+            "scope": "evidence:invoke",
+            "iat": now - 1,
+            "exp": now + 120
+        });
+        token_claims
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let header = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).unwrap());
+        let claims = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&token_claims).unwrap());
+        let input = format!("{header}.{claims}");
+        let sig = URL_SAFE_NO_PAD
+            .encode(registry_platform_crypto::sign(input.as_bytes(), &key).expect("token signs"));
+        let token = format!("{input}.{sig}");
+
+        let response = http
+            .post("/v1/evidence")
+            .add_header("authorization", format!("Bearer {token}"))
+            .json(&body)
+            .await;
+        assert_eq!(
+            response.status_code(),
+            axum::http::StatusCode::UNAUTHORIZED,
+            "extra={extra} must be 401 refusal, got {} {}",
+            response.status_code(),
+            response.text()
+        );
+        assert_eq!(
+            response.json::<Value>()["code"],
+            json!("auth.invalid-credential")
         );
     }
 }

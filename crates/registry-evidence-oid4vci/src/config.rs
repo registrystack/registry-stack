@@ -209,18 +209,11 @@ pub fn check_file(path: &Path, substitute: bool, declared: DeclaredPosture) -> R
         .cloned()
         .collect::<Vec<_>>();
     if let Some(loaded) = &check.loaded {
-        let issuer_check =
-            loaded
-                .config
-                .offers
-                .issuers
-                .check_file(OFFER_ISSUERS, &check, OID4VCI_RUNTIME_KIND);
-        let deferred_clients = loaded.config.offers.issuers.iter().any(|(id, _)| {
-            check.defers_within(&format!("{OFFER_ISSUERS}/{}/allowedClients", id.as_str()))
-        });
-        diagnostics.extend(issuer_check.into_iter().filter(|diagnostic| {
-            diagnostic.code != "platform.oidc.client-in-two-issuers" || !deferred_clients
-        }));
+        diagnostics.extend(loaded.config.offers.issuers.check_file(
+            OFFER_ISSUERS,
+            &check,
+            OID4VCI_RUNTIME_KIND,
+        ));
         diagnostics.extend(
             loaded
                 .config
@@ -434,8 +427,10 @@ impl Restriction {
 /// tokens from, and nothing here is derived from that one.
 #[derive(Debug)]
 pub struct OfferAuthorizationConfig {
+    /// Contextual claim names for offer tokens.
     pub claims: registry_platform_oidc::ClaimNames,
     pub issuers: CallerIssuers<OfferIssuer>,
+    /// Scopes every offer token must carry.
     pub required_scopes: Restriction,
 }
 
@@ -1082,6 +1077,7 @@ pub struct OfferIssuer {
     #[serde(rename(deserialize = "registry-platform-yaml/shared-block/oidc-issuer-core"))]
     #[cfg_attr(feature = "schema", schemars(flatten))]
     pub core: CallerIssuerCore<OfferClients>,
+    /// The one signature algorithm an offer token may use.
     #[serde(
         default = "default_offer_token_algorithms",
         deserialize_with = "admitted_algorithms"
@@ -1091,6 +1087,7 @@ pub struct OfferIssuer {
         schemars(with = "UniqueList<AdmittedAlgorithmSchema>", length(min = 1, max = 1))
     )]
     pub algorithms: UniqueList<AccessTokenAlgorithm>,
+    /// The longest lifetime an offer token may carry, in seconds.
     #[serde(default = "default_maximum_token_lifetime_seconds")]
     pub maximum_token_lifetime_seconds: BoundedU64<60, 3_600>,
 }
@@ -1108,11 +1105,16 @@ impl CallerIssuerEntry for OfferIssuer {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OffersDocument {
+    /// Contextual claim names for offer tokens. Align these with Evidence
+    /// when both services verify tokens from the same deployment.
     #[serde(default)]
     pub claims: ClaimNamesDocument,
     #[serde(rename(deserialize = "registry-platform-yaml/shared-block/oidc-issuers"))]
     #[cfg_attr(feature = "schema", schemars(flatten))]
     pub issuers: CallerIssuers<OfferIssuer>,
+    /// Scopes every offer token must carry, as RFC 6749 scope tokens of
+    /// at most 256 bytes each. In development, `unrestricted` disables this
+    /// gate. Generated configurations state `oid4vci:offer`.
     pub required_scopes: Gated<IdentifierRestriction>,
 }
 
@@ -1909,7 +1911,14 @@ fn stand_in_for(pointer: &str) -> &'static str {
             const ALGORITHMS: [&str; 3] = ["EdDSA", "ES256", "RS256"];
             ALGORITHMS[index.parse::<usize>().unwrap_or(0) % ALGORITHMS.len()]
         }
-        ["offers", "allowedClients" | "requiredScopes"] => "unrestricted",
+        ["offers", "issuers", _, "allowedClients"] | ["offers", "requiredScopes"] => "unrestricted",
+        // Neutral defaults and valid enum variants so deferred issuer fields
+        // decode without aborting later checks or recording explicit settings.
+        ["offers", "issuers", _, "scopeClaim"] => "scope",
+        ["offers", "issuers", _, "accessTokenType"] => "at+jwt",
+        ["offers", "issuers", _, "actorKind"] | ["offers", "issuers", _, "clientActorKinds", _] => {
+            "service"
+        }
         _ => DEFAULT_STAND_IN,
     }
 }
@@ -2011,18 +2020,43 @@ store:
         let first = offer_issuer(
             "first",
             "https://issuer.example.org",
-            r#"[client-a, "${UNSET_OFFER_CLIENT}"]"#,
+            r#"[client-other, "${UNSET_OFFER_CLIENT}"]"#,
         );
         let second = offer_issuer("second", "https://issuer.example.org", "[client-a]");
-        let check = check(&caller_contract_file(&(first + &second)), false);
-        assert!(!check
-            .diagnostics
-            .iter()
-            .any(|diagnostic| { diagnostic.code == "platform.oidc.client-in-two-issuers" }));
+        let third = offer_issuer("third", "https://third.example.org", "[client-a]");
+        let check = check(&caller_contract_file(&(first + &second + &third)), false);
         assert!(check
             .diagnostics
             .iter()
             .any(|diagnostic| { diagnostic.code == "platform.oidc.duplicate-issuer" }));
+        assert!(check.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == "platform.oidc.client-in-two-issuers"
+                && diagnostic.path == "/offers/issuers/third/allowedClients/0"
+                && diagnostic
+                    .related
+                    .iter()
+                    .any(|related| related.path == "/offers/issuers/second/allowedClients/0")
+        }));
+    }
+
+    #[test]
+    fn an_unrestricted_offer_issuer_cannot_assign_a_kind_to_another_issuers_client() {
+        let first = offer_issuer("first", "https://first.example.org", "[client-a]");
+        let second = offer_issuer("second", "https://second.example.org", "unrestricted")
+            + "      clientActorKinds:\n        client-a: human\n";
+        let error = load_in(
+            &caller_contract_file(&(first + &second)),
+            registry_platform_config::Posture::Development,
+        )
+        .unwrap_err();
+        assert!(
+            error.diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == "platform.oidc.actor-kind-for-unadmitted-client"
+                    && diagnostic.path == "/offers/issuers/second/clientActorKinds/client-a"
+            }),
+            "{:?}",
+            error.diagnostics
+        );
     }
 
     pub(crate) fn test_issuer_set(
@@ -3440,9 +3474,19 @@ store:
             )
             .replace(
                 "  allowedClients: [adopter-front-end]",
-                r#"  allowedClients: ["${EVIDENCE_OID4VCI_TEST_UNSET_CLIENTS}"]"#,
+                "  allowedClients: ${EVIDENCE_OID4VCI_TEST_UNSET_CLIENTS}",
+            )
+            .replace(
+                "requiredScopes: [oid4vci:offer]",
+                "requiredScopes: ${EVIDENCE_OID4VCI_TEST_UNSET_SCOPES}",
             );
-        assert!(check(&text, false).diagnostics.is_empty());
+        let offline = check(&text, false);
+        assert!(offline.diagnostics.is_empty(), "{:?}", offline.diagnostics);
+        assert!(
+            offline.explicit_settings.is_empty(),
+            "{:?}",
+            offline.explicit_settings
+        );
         let substituted = check(&text, true);
         assert!(
             substituted
@@ -3451,6 +3495,35 @@ store:
                 .any(|diagnostic| diagnostic.code == "config.substitution"),
             "{:?}",
             substituted.diagnostics
+        );
+
+        let with_later_error = text
+            .replace(
+                "      algorithms: [ES256]",
+                "      algorithms: [ES256]\n      accessTokenType: \"${EVIDENCE_OID4VCI_TEST_UNSET_TYP}\"\n      actorKind: \"${EVIDENCE_OID4VCI_TEST_UNSET_KIND}\"",
+            )
+            .replace("  maximumOffers: 4096", "  maximumOffers: 0");
+        let later = check(&with_later_error, false);
+        assert!(
+            later
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.path == "/store/maximumOffers"),
+            "deferred issuer fields must not abort validation of later members: {:?}",
+            later.diagnostics
+        );
+        assert!(
+            !later
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == registry_platform_config::INCOMPLETE_CODE),
+            "valid stand-ins must not emit check-incomplete: {:?}",
+            later.diagnostics
+        );
+        assert!(
+            later.explicit_settings.is_empty(),
+            "deferred issuer fields must not emit explicit production settings: {:?}",
+            later.explicit_settings
         );
 
         let reference = VALID.replace(

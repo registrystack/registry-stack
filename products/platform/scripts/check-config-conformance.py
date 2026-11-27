@@ -264,7 +264,7 @@ ROWS: tuple[Row, ...] = (
         product="evidence",
         loader_sources=("crates/registry-evidence/src",),
         runtime_schema=Exemption(
-            "Evidence publishes the frozen hand-written "
+            "Evidence publishes the hand-written "
             "products/evidence/contracts/runtime.schema.yaml, held by its own "
             "contract checks, not a generated runtime schema"
         ),
@@ -305,12 +305,6 @@ ROWS: tuple[Row, ...] = (
                 "MetricsListenerConfig",
                 "bind",
                 "ListenerBind",
-            ),
-            RustBlock(
-                "crates/registry-evidence/src/config.rs",
-                "OidcAuthenticationConfig",
-                "provider",
-                "OidcIssuerConfig",
             ),
             RustBlock(
                 "crates/registry-evidence/src/config.rs",
@@ -702,10 +696,14 @@ ROWS: tuple[Row, ...] = (
         loader_sources=("crates/registry-evidence-oid4vci/src",),
         runtime_schema="products/evidence/generated/oid4vci-runtime/oid4vci-runtime.schema.json",
         shared_blocks=(
+            "AccessTokenType",
+            "DeclaredActorKind",
             "EnvironmentSecretProviderConfig",
             "FileSecretProviderConfig",
+            "IssuerActorKind",
             "ListenerBind",
             "MetricsListenerConfig",
+            "ScopeClaimName",
             "SecretProvidersConfig",
             "SecretReference",
         ),
