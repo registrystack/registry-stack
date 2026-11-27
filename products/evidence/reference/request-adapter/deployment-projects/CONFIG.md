@@ -190,28 +190,31 @@ artifact, or alternate evaluator is introduced by the assurance profile.
 | `service.publicOrigin` | yes | Exact canonical public Evidence origin used by RFC 9728 metadata. HTTPS is required outside the numeric-loopback local profile. |
 | `service.trustDomain` | yes | One operator-controlled trust-domain URI for the process. |
 | `issuer.uri` | yes | Legal issuer URI placed in evidence. Governance must authorize the provider to act for it. The key was `issuer.id`; a bundle that still writes `id` there is refused with `config.removed-key`. |
-| `authentication.oidc` | yes | The one OpenID Connect issuer whose access tokens this deployment accepts, and the rules a token from it must satisfy. Evidence accepts no other inbound credential. |
-| `authentication.oidc.issuer`, `authentication.oidc.jwksSource` | yes | Exact token issuer and the fixed JWKS endpoint, written `jwksSource: {type: uri, uri: <JWKS URL>}`. `uri` is the only key-source type Evidence accepts; discovery and static key sets are refused. Path-based issuers are supported. The fixed JWKS endpoint is declared by the operator, so it inherits the declared issuer's allowance on any origin: it may resolve to a public, private, or loopback address. Cloud-metadata and link-local destinations remain prohibited, DNS is pinned for each fetch, and ambient proxies and redirects are disabled. Evidence never follows a JWKS URI from a discovery document, so the stricter rule for discovered cross-origin endpoints does not arise. |
-| `authentication.oidc.allowInsecureHttp` | no | Permits plain HTTP to the issuer and the JWKS endpoint beyond loopback, under the `local` assurance profile only. Omission is false. `production` and `evidence-grade` bundles allow HTTPS or loopback HTTP and refuse packages that set this key to `true`. When it is in force the runtime logs a warning at startup. |
-| `authentication.oidc.audience` | yes | The one exact audience an inbound token must carry. It is also the resource the deployment advertises in its protected-resource metadata. |
-| `authentication.oidc.tokenTypes` | yes | Non-empty allowlist containing only `at+jwt` and/or `application/at+jwt`. |
-| `authentication.oidc.algorithms` | yes | Non-empty allowlist containing only `EdDSA`, `ES256`, and/or `RS256`. No algorithm fallback is permitted. |
+| `authentication.oidc.issuers` | yes | Named issuer entries. Each token names one exact issuer and uses that issuer’s audience, keys and caller rules. |
+| `authentication.oidc.issuers.ISSUER_ID.issuer`, `authentication.oidc.issuers.ISSUER_ID.jwksSource` | yes | Exact token issuer and the fixed JWKS endpoint, written `jwksSource: {type: uri, uri: <JWKS URL>}`. `uri` is the only key-source type Evidence accepts; discovery and static key sets are refused. Path-based issuers are supported. The fixed JWKS endpoint is declared by the operator, so it inherits the declared issuer's allowance on any origin: it may resolve to a public, private, or loopback address. Cloud-metadata and link-local destinations remain prohibited, DNS is pinned for each fetch, and ambient proxies and redirects are disabled. Evidence never follows a JWKS URI from a discovery document, so the stricter rule for discovered cross-origin endpoints does not arise. |
+| `authentication.oidc.issuers.ISSUER_ID.allowInsecureHttp` | no | Permits plain HTTP to the issuer and the JWKS endpoint beyond loopback, under the `local` assurance profile only. Omission is false. `production` and `evidence-grade` bundles allow HTTPS or loopback HTTP and refuse packages that set this key to `true`. When it is in force the runtime logs a warning at startup. |
+| `authentication.oidc.issuers.ISSUER_ID.audience` | yes | The one exact audience an inbound token must carry. Evidence publishes the configured issuer URLs in its protected-resource metadata. |
+| `authentication.oidc.issuers.ISSUER_ID.accessTokenType` | no | The default `at+jwt` accepts both RFC 9068 spellings. Writing `JWT` admits access tokens of that type and is an explicit production setting. ID-token markers are refused. |
+| `authentication.oidc.issuers.ISSUER_ID.scopeClaim` | no | Direct member carrying token scopes. Defaults to `scope`. |
+| `authentication.oidc.issuers.ISSUER_ID.actorKind` | no | Declares one kind for tokens from the issuer. |
+| `authentication.oidc.issuers.ISSUER_ID.clientActorKinds` | no | Declares a kind per client. Choose either `actorKind` or `clientActorKinds`. |
+| `authentication.oidc.issuers.ISSUER_ID.algorithms` | yes | Non-empty allowlist containing only `EdDSA`, `ES256`, and/or `RS256`. No algorithm fallback is permitted. |
 | `authentication.oidc.principalClaim` | yes | The only claim used for the principal. Its absence denies; `client_id`, `azp`, request data, and proxy headers are not fallbacks. |
 | `authentication.oidc.requesterTagsClaim` | yes | Claim containing the requester tags matched against an authority profile. |
 | `authentication.oidc.evidenceAudienceClaim` | yes | Claim containing the exact evidence audience. The public request cannot choose another audience. |
-| `authentication.oidc.claims` | no | Direct claim-name mapping for shared actor, purpose, grant id, authority, source issuer, client, resource, expiration, bounds, and approver claims. Omission uses the documented `registry_*` names. The names must be distinct from each other, Evidence product claims, and registered authentication claims. `registry_assertion_issuer` is deliberately not among them, and is reserved against being used as one of these names: the issuer derives it from the verified subject token rather than any deployment minting it, so there is no foreign vocabulary to adapt to, and a name changed at one end only would leave `authentication.oidc.assertionIssuers` reading a claim the token does not carry, which applies no rule rather than refusing. |
-| `authentication.oidc.maximumTokenLifetimeSeconds` | yes | Positive maximum accepted `exp - iat`, up to 86,400 seconds. Its presence requires `iat`, `exp > iat`, and an interval within the maximum. |
-| `authentication.oidc.revokedKeyIds` | yes | Explicit emergency denylist, including an empty list. It is checked before cached JWKS key selection. |
-| `authentication.oidc.allowedClients` | yes | Machine-client admission every bundle decides, matched against the verified token's `client_id`/`azp` and never `sub`. The keyword `unrestricted` admits every client the issuer vouched for; a list admits exactly the clients it names and must be non-empty, unique, and bounded (at most 32 entries of 1..=128 bytes). Omission and an empty list are refused. A bundle with a task-grant authority profile must list its clients. Audience plus static issuer-governed attributes alone cannot establish that a client was granted this resource's permission, which is what `requiredScopes` closes. |
-| `authentication.oidc.assertionIssuers` | no | Per-client assertion-authority admission for a token carrying the platform verifier's `registry_assertion_issuer` claim, keyed by the client the token's `client_id`/`azp` names and naming the issuers that client may present the claim as. Omission applies no rule, so a claim-bearing token is admitted regardless of its value. A stated map must be non-empty and bounded (at most 32 client keys of 1..=128 bytes), and each client's issuer list must be non-empty, unique, and bounded (at most 8 entries of 1..=512 bytes). A token carrying no such claim is never affected by this admission. |
+| `authentication.oidc.claims` | no | Direct claim-name mapping for shared actor, purpose, grant id, authority, source issuer, client, resource, expiration, bounds, and approver claims. Omission uses the documented `registry_*` names. The names must be distinct from each other, Evidence product claims, and registered authentication claims. `registry_assertion_issuer` is deliberately not among them, and is reserved against being used as one of these names: the issuer derives it from the verified subject token rather than any deployment minting it, so there is no foreign vocabulary to adapt to, and a name changed at one end only would leave `authentication.oidc.issuers.ISSUER_ID.assertionIssuers` reading a claim the token does not carry, which applies no rule rather than refusing. |
+| `authentication.oidc.issuers.ISSUER_ID.maximumTokenLifetimeSeconds` | yes | Positive maximum accepted `exp - iat`, up to 86,400 seconds. Its presence requires `iat`, `exp > iat`, and an interval within the maximum. |
+| `authentication.oidc.issuers.ISSUER_ID.revokedKeyIds` | yes | Explicit emergency denylist, including an empty list. It is checked before cached JWKS key selection. |
+| `authentication.oidc.issuers.ISSUER_ID.allowedClients` | yes | Machine-client admission every bundle decides, matched against the verified token's `client_id`/`azp` and never `sub`. The keyword `unrestricted` admits every client the issuer vouched for and is reported as an explicit production setting.  a list admits exactly the clients it names and must be non-empty, unique, and bounded (at most 32 entries of 1..=128 bytes). Omission and an empty list are refused. A bundle with a task-grant authority profile must list its clients. Audience plus static issuer-governed attributes alone cannot establish that a client was granted this resource's permission, which is what `requiredScopes` closes. |
+| `authentication.oidc.issuers.ISSUER_ID.assertionIssuers` | no | Per-client assertion-authority admission for a token carrying the platform verifier's `registry_assertion_issuer` claim, keyed by the client the token's `client_id`/`azp` names and naming the issuers that client may present the claim as. Omission applies no rule, so a claim-bearing token is admitted regardless of its value. A stated map must be non-empty and bounded (at most 32 client keys of 1..=128 bytes), and each client's issuer list must be non-empty, unique, and bounded (at most 8 entries of 1..=512 bytes). A token carrying no such claim is never affected by this admission. |
 | `authentication.oidc.requiredScopes` | yes | Scope gate every bundle decides, read from the verified token's scope set after signature verification and before any authority claim is read. The keyword `unrestricted` applies no scope gate; a list names the scopes every inbound token must carry and must be non-empty, unique RFC 6749 scope-tokens (at most 32 entries of 1..=256 bytes). Omission and an empty list are refused. A missing scope is never inferred from tags, principal, roles, `sub`, or request fields. |
 | `authentication.oidc.actorClaim` | no | Optional verified actor claim. Omission does not enable a fallback actor source. |
-| `authentication.oidc.tlsTrustProfile` | no | Logical profile name bound by `runtime.yaml` to a private CA file trusted beside the system roots for the `jwksSource.uri` connection alone. Omission uses system roots only. Refused when `jwksSource.uri` is a local HTTP origin. |
+| `authentication.oidc.issuers.ISSUER_ID.tlsTrustProfile` | no | Logical profile name bound by `runtime.yaml` to a private CA file trusted beside the system roots for the `jwksSource.uri` connection alone. Omission uses system roots only. Refused when `jwksSource.uri` is a local HTTP origin. |
 
 A bundle that still writes the access-token rules directly under
 `authentication` (`authentication.kind`, `authentication.issuer`,
 `authentication.audiences`, `authentication.jwksUri`, and the rest), or that
-writes `authentication.oidc.audiences` or `authentication.oidc.jwksUri`, is
+writes `authentication.oidc.issuers.ISSUER_ID.audiences` or `authentication.oidc.jwksUri`, is
 refused at startup. The refusal names the key that replaced it; no old
 spelling is read as an alias.
 
@@ -1220,15 +1223,6 @@ audit.hashKeyVersion
 authentication
 authentication.oidc
 authentication.oidc.actorClaim
-authentication.oidc.algorithms
-authentication.oidc.algorithms[]
-authentication.oidc.allowInsecureHttp
-authentication.oidc.allowedClients
-authentication.oidc.allowedClients[]
-authentication.oidc.assertionIssuers
-authentication.oidc.assertionIssuers.*
-authentication.oidc.assertionIssuers.*[]
-authentication.oidc.audience
 authentication.oidc.claims
 authentication.oidc.claims.actorKind
 authentication.oidc.claims.approver
@@ -1240,20 +1234,34 @@ authentication.oidc.claims.grantResource
 authentication.oidc.claims.grantSourceIssuer
 authentication.oidc.claims.purpose
 authentication.oidc.evidenceAudienceClaim
-authentication.oidc.issuer
-authentication.oidc.jwksSource
-authentication.oidc.jwksSource.type
-authentication.oidc.jwksSource.uri
-authentication.oidc.maximumTokenLifetimeSeconds
+authentication.oidc.issuers
+authentication.oidc.issuers.*
+authentication.oidc.issuers.*.accessTokenType
+authentication.oidc.issuers.*.actorKind
+authentication.oidc.issuers.*.algorithms
+authentication.oidc.issuers.*.algorithms[]
+authentication.oidc.issuers.*.allowInsecureHttp
+authentication.oidc.issuers.*.allowedClients
+authentication.oidc.issuers.*.allowedClients[]
+authentication.oidc.issuers.*.assertionIssuers
+authentication.oidc.issuers.*.assertionIssuers.*
+authentication.oidc.issuers.*.assertionIssuers.*[]
+authentication.oidc.issuers.*.audience
+authentication.oidc.issuers.*.clientActorKinds
+authentication.oidc.issuers.*.clientActorKinds.*
+authentication.oidc.issuers.*.issuer
+authentication.oidc.issuers.*.jwksSource
+authentication.oidc.issuers.*.jwksSource.type
+authentication.oidc.issuers.*.jwksSource.uri
+authentication.oidc.issuers.*.maximumTokenLifetimeSeconds
+authentication.oidc.issuers.*.revokedKeyIds
+authentication.oidc.issuers.*.revokedKeyIds[]
+authentication.oidc.issuers.*.scopeClaim
+authentication.oidc.issuers.*.tlsTrustProfile
 authentication.oidc.principalClaim
 authentication.oidc.requesterTagsClaim
 authentication.oidc.requiredScopes
 authentication.oidc.requiredScopes[]
-authentication.oidc.revokedKeyIds
-authentication.oidc.revokedKeyIds[]
-authentication.oidc.tlsTrustProfile
-authentication.oidc.tokenTypes
-authentication.oidc.tokenTypes[]
 authorityProfiles
 authorityProfiles.*
 authorityProfiles.*.actorKind

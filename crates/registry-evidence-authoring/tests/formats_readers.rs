@@ -438,11 +438,11 @@ fn an_unused_trust_profile_is_refused_at_its_key_with_the_fix_named() {
     assert!(unused.suggested_action.contains("tlsTrustProfile"));
     assert!(unused
         .suggested_action
-        .contains("authentication.oidc.tlsTrustProfile"));
+        .contains("authentication.oidc.issuers.ISSUER_ID.tlsTrustProfile"));
 
     let used = text.replace(
-        "    maximumTokenLifetimeSeconds: 300\n",
-        "    maximumTokenLifetimeSeconds: 300\n    tlsTrustProfile: unused-ca\n",
+        "        maximumTokenLifetimeSeconds: 300\n",
+        "        maximumTokenLifetimeSeconds: 300\n        tlsTrustProfile: unused-ca\n",
     );
     registry_evidence_authoring::target::read_target("target.yaml", used.as_bytes())
         .expect("a profile the issuer names is used");

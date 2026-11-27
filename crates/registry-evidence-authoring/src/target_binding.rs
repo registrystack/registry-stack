@@ -136,16 +136,35 @@ pub struct TargetAuthentication {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TargetOidcAuthentication {
-    pub issuer: Url,
-    pub audience: String,
-    pub jwks_source: TargetJwksSource,
-    pub token_types: UniqueList<TargetAccessTokenType>,
-    pub algorithms: UniqueList<TargetAccessTokenAlgorithm>,
+    pub issuers: BTreeMap<LocalId, TargetCallerIssuer>,
     pub principal_claim: String,
     pub requester_tags_claim: String,
     pub evidence_audience_claim: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claims: Option<TargetClaimNames>,
+    pub required_scopes: TargetAdmissionGate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_claim: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TargetCallerIssuer {
+    pub issuer: Url,
+    pub audience: String,
+    pub jwks_source: TargetJwksSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_insecure_http: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_token_type: Option<TargetAccessTokenType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_claim: Option<ExternalId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_kind: Option<crate::project::ActorKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_actor_kinds: Option<BTreeMap<ExternalId, crate::project::ActorKind>>,
+    pub algorithms: UniqueList<TargetAccessTokenAlgorithm>,
     pub maximum_token_lifetime_seconds: BoundedU64<1, 86_400>,
     #[serde(default, skip_serializing_if = "unique_list_is_empty")]
     pub revoked_key_ids: UniqueList<String>,
@@ -155,9 +174,6 @@ pub struct TargetOidcAuthentication {
     #[serde(deserialize_with = "read_assertion_issuers")]
     #[cfg_attr(feature = "schema", schemars(schema_with = "assertion_issuers_schema"))]
     pub assertion_issuers: Option<BTreeMap<ExternalId, UniqueList<String>>>,
-    pub required_scopes: TargetAdmissionGate,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub actor_claim: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_trust_profile: Option<String>,
 }
@@ -231,8 +247,8 @@ serialize_tagged_union!(TargetJwksSource, tag = "type");
 pub enum TargetAccessTokenType {
     #[serde(rename = "at+jwt")]
     AtJwt,
-    #[serde(rename = "application/at+jwt")]
-    ApplicationAtJwt,
+    #[serde(rename = "JWT")]
+    Jwt,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
@@ -699,12 +715,20 @@ impl TargetService {
 impl TargetAuthentication {
     pub fn governed_value(&self) -> Result<serde_json::Value, serde_json::Error> {
         let mut value = serde_json::to_value(self)?;
-        let oidc = value["oidc"]
+        let issuers = value["oidc"]["issuers"]
             .as_object_mut()
-            .expect("a typed target OIDC binding serializes as an object");
-        oidc.entry("allowedClients")
-            .or_insert(serde_json::json!("unrestricted"));
-        oidc.entry("revokedKeyIds").or_insert(serde_json::json!([]));
+            .expect("the typed issuer map serializes as an object");
+        for issuer in issuers.values_mut() {
+            let entry = issuer
+                .as_object_mut()
+                .expect("a typed target issuer serializes as an object");
+            entry
+                .entry("allowedClients")
+                .or_insert(serde_json::json!("unrestricted"));
+            entry
+                .entry("revokedKeyIds")
+                .or_insert(serde_json::json!([]));
+        }
         Ok(value)
     }
 }
@@ -888,6 +912,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_authored_target_with_two_issuer_entries_compiles_into_a_bundle() {
+        let issuer = |url, audience, client| {
+            serde_json::json!({
+                "issuer": url,
+                "audience": audience,
+                "jwksSource": {"type": "uri", "uri": url},
+                "algorithms": ["ES256"],
+                "maximumTokenLifetimeSeconds": 300,
+                "revokedKeyIds": [],
+                "allowedClients": [client]
+            })
+        };
+        let issuers = serde_json::json!({
+            "first": issuer("https://first.invalid", "evidence-first", "first-client"),
+            "second": issuer("https://second.invalid", "evidence-second", "second-client")
+        });
+        let authentication: TargetAuthentication = serde_json::from_value(serde_json::json!({
+            "oidc": {
+                "issuers": issuers,
+                "principalClaim": "sub",
+                "requesterTagsClaim": "evidence_tags",
+                "evidenceAudienceClaim": "evidence_audience",
+                "requiredScopes": ["evidence:invoke"]
+            }
+        }))
+        .expect("the target accepts the issuer map");
+        let compiled = authentication
+            .governed_value()
+            .expect("the bundle compiles");
+        assert_eq!(compiled["oidc"]["issuers"], issuers);
+    }
+
+    #[test]
     fn target_audit_fields_are_partitioned_by_ownership() {
         let audit: TargetAudit = serde_json::from_str(
             r#"{"hashKeyRef":"secret:file/audit-key","hashKeyVersion":1,"destination":"file","path":"audit.jsonl","rotateBytes":1048576,"retentionDays":30}"#,
@@ -1050,33 +1107,28 @@ mod tests {
         assert!(runtime.get("publicJwkFile").is_none());
     }
 
-    fn oidc_with_algorithm(algorithm: &str) -> Result<TargetOidcAuthentication, serde_json::Error> {
+    fn issuer_with_algorithm(algorithm: &str) -> Result<TargetCallerIssuer, serde_json::Error> {
         serde_json::from_value(serde_json::json!({
             "issuer": "https://identity.invalid",
             "audience": "evidence-fixture",
             "jwksSource": {"type": "uri", "uri": "https://identity.invalid/jwks.json"},
-            "tokenTypes": ["at+jwt"],
             "algorithms": [algorithm],
-            "principalClaim": "sub",
-            "requesterTagsClaim": "evidence_tags",
-            "evidenceAudienceClaim": "evidence_audience",
-            "maximumTokenLifetimeSeconds": 900,
-            "requiredScopes": "unrestricted"
+            "maximumTokenLifetimeSeconds": 900
         }))
     }
 
     #[test]
     fn access_token_algorithms_accept_exactly_eddsa_es256_and_rs256() {
         for accepted in ["EdDSA", "ES256", "RS256"] {
-            let oidc = oidc_with_algorithm(accepted)
+            let issuer = issuer_with_algorithm(accepted)
                 .unwrap_or_else(|error| panic!("{accepted} is accepted: {error}"));
             assert_eq!(
-                serde_json::to_value(&oidc.algorithms).expect("algorithms serialize"),
+                serde_json::to_value(&issuer.algorithms).expect("algorithms serialize"),
                 serde_json::json!([accepted])
             );
         }
         for rejected in ["ES384", "RS384", "HS256", "PS256", "none", "es256", "EDDSA"] {
-            let error = oidc_with_algorithm(rejected).expect_err("the algorithm is refused");
+            let error = issuer_with_algorithm(rejected).expect_err("the algorithm is refused");
             assert!(
                 error.to_string().contains("unknown variant"),
                 "{rejected}: {error}"

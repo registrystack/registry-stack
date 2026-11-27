@@ -597,7 +597,12 @@ fn scoped_outbound_tls<'a>(
 pub(crate) fn root_runtime_outbound_tls(target: &EvidenceTarget) -> Option<TargetOutboundTls> {
     scoped_outbound_tls(
         target.outbound_tls.as_ref(),
-        target.authentication.oidc.tls_trust_profile.as_deref(),
+        target
+            .authentication
+            .oidc
+            .issuers
+            .values()
+            .filter_map(|issuer| issuer.tls_trust_profile.as_deref()),
     )
 }
 
@@ -828,7 +833,7 @@ fn read_target_with_tls(
     if let Some(profile) = oidc_profile {
         target = target.replace(
             "    issuer: http://127.0.0.1:8082\n",
-            &format!("    issuer: https://issuer.invalid\n    tlsTrustProfile: {profile}\n"),
+            &format!("    issuer: https://issuer.invalid\n        tlsTrustProfile: {profile}\n"),
         );
         target = target.replace(
             "      uri: http://127.0.0.1:8082/oauth2/jwks\n",

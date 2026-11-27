@@ -369,7 +369,7 @@ properties:
         description: >-
           Closed map of private certificate-authority bundles a source or the access-token
           issuer may reference by logical id; the set of ids present here must exactly match
-          the `tlsTrustProfile` names the bundle's sources and `authentication` declare, with
+          the `tlsTrustProfile` names the bundle's sources and `authentication.oidc.issuers` declare, with
           no extra or missing profile.
         type: object
         maxProperties: 64

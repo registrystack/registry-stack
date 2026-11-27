@@ -803,8 +803,9 @@ fn the_target_model_retains_complete_production_deployment_options() {
         "maximumRequestBytes":65536, "maximumConcurrentRequests":64,
         "requestTimeoutMilliseconds":10000, "shutdownGraceMilliseconds":30000
     });
-    document["authentication"]["oidc"]["allowedClients"] = serde_json::json!(["service-client"]);
-    document["authentication"]["oidc"]["assertionIssuers"] =
+    document["authentication"]["oidc"]["issuers"]["primary"]["allowedClients"] =
+        serde_json::json!(["service-client"]);
+    document["authentication"]["oidc"]["issuers"]["primary"]["assertionIssuers"] =
         serde_json::json!({"service-client":["urn:example:issuer:grants"]});
     document["authentication"]["oidc"]["claims"] = serde_json::json!({
         "actorKind":"actor", "purpose":"purpose", "grantId":"grant_id",
@@ -813,8 +814,10 @@ fn the_target_model_retains_complete_production_deployment_options() {
         "grantBounds":"grant_bounds", "approver":"approver"
     });
     document["authentication"]["oidc"]["actorClaim"] = serde_json::json!("actor");
-    document["authentication"]["oidc"]["tlsTrustProfile"] = serde_json::json!("private-ca");
-    document["authentication"]["oidc"]["revokedKeyIds"] = serde_json::json!([]);
+    document["authentication"]["oidc"]["issuers"]["primary"]["tlsTrustProfile"] =
+        serde_json::json!("private-ca");
+    document["authentication"]["oidc"]["issuers"]["primary"]["revokedKeyIds"] =
+        serde_json::json!([]);
     document["connections"] = serde_json::json!({
         "none":{"endpoints":{"source":{"origin":"http://127.0.0.1:8081","authentication":{"type":"none"}}}},
         "basic":{"endpoints":{"source":{"origin":"https://basic.invalid","authentication":{"type":"basic","usernameRef":"secret:file/user","passwordRef":"secret:file/password"}}}},
@@ -987,12 +990,12 @@ fn target_identifiers_claim_names_and_protocol_constants_keep_their_meaning() {
     document["service"]["issuer"] = serde_json::json!("urn:Example:Issuer:é");
     document["authentication"]["oidc"]["claims"] =
         serde_json::json!({"grantSourceIssuer":"Grant_Source.Issuer-1"});
-    document["authentication"]["oidc"]["assertionIssuers"] =
+    document["authentication"]["oidc"]["issuers"]["primary"]["assertionIssuers"] =
         serde_json::json!({"urn:Example.Client:1":["urn:Example:Issuer:1"]});
-    document["authentication"]["oidc"]["algorithms"] =
+    document["authentication"]["oidc"]["issuers"]["primary"]["algorithms"] =
         serde_json::json!(["ES256", "EdDSA", "RS256"]);
-    document["authentication"]["oidc"]["tokenTypes"] =
-        serde_json::json!(["application/at+jwt", "at+jwt"]);
+    document["authentication"]["oidc"]["issuers"]["primary"]["accessTokenType"] =
+        serde_json::json!("JWT");
     assert!(schema(TARGET_SCHEMA_FILE).is_valid(&document));
     let target = target::read_target("target.yaml", &serde_json::to_vec(&document).unwrap())
         .expect("external identifiers and exact protocol values read")
@@ -1005,16 +1008,16 @@ fn target_identifiers_claim_names_and_protocol_constants_keep_their_meaning() {
         "Grant_Source.Issuer-1"
     );
     assert_eq!(
-        governed["oidc"]["assertionIssuers"]["urn:Example.Client:1"][0],
+        governed["oidc"]["issuers"]["primary"]["assertionIssuers"]["urn:Example.Client:1"][0],
         "urn:Example:Issuer:1"
     );
     assert_eq!(
-        governed["oidc"]["algorithms"],
-        document["authentication"]["oidc"]["algorithms"]
+        governed["oidc"]["issuers"]["primary"]["algorithms"],
+        document["authentication"]["oidc"]["issuers"]["primary"]["algorithms"]
     );
     assert_eq!(
-        governed["oidc"]["tokenTypes"],
-        document["authentication"]["oidc"]["tokenTypes"]
+        governed["oidc"]["issuers"]["primary"]["accessTokenType"],
+        document["authentication"]["oidc"]["issuers"]["primary"]["accessTokenType"]
     );
 
     for invalid in [
@@ -1053,15 +1056,19 @@ fn target_identifiers_claim_names_and_protocol_constants_keep_their_meaning() {
         }
     }
     let mut invalid = document;
-    invalid["authentication"]["oidc"]["algorithms"] = serde_json::json!(["es256"]);
-    assert_target_value_refused(&invalid, "/authentication/oidc/algorithms/0");
+    invalid["authentication"]["oidc"]["issuers"]["primary"]["algorithms"] =
+        serde_json::json!(["es256"]);
+    assert_target_value_refused(
+        &invalid,
+        "/authentication/oidc/issuers/primary/algorithms/0",
+    );
 }
 
 #[test]
 fn target_assertion_issuer_admission_is_bounded_and_empty_connections_grant_none() {
     let mut valid = yaml_as_json(NORMALIZED_TARGET);
     valid["connections"] = serde_json::json!({});
-    valid["authentication"]["oidc"]["assertionIssuers"] = Value::Object(
+    valid["authentication"]["oidc"]["issuers"]["primary"]["assertionIssuers"] = Value::Object(
         (0..32)
             .map(|client| {
                 (
@@ -1092,7 +1099,7 @@ fn target_assertion_issuer_admission_is_bounded_and_empty_connections_grant_none
         serde_json::json!({"client":(0..9).map(|issuer| format!("issuer-{issuer}")).collect::<Vec<_>>()}),
     ] {
         let mut document = valid.clone();
-        document["authentication"]["oidc"]["assertionIssuers"] = invalid;
+        document["authentication"]["oidc"]["issuers"]["primary"]["assertionIssuers"] = invalid;
         assert!(!schema(TARGET_SCHEMA_FILE).is_valid(&document));
         assert!(
             target::read_target("target.yaml", &serde_json::to_vec(&document).unwrap()).is_err()

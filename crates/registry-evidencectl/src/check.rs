@@ -8,6 +8,51 @@ pub(crate) struct Checked {
     pub(crate) report: Value,
     pub(crate) diagnostics: Report,
 }
+pub(crate) fn target_explicit_settings(
+    path: &Path,
+) -> Option<Vec<registry_cli_report::ExplicitSettingLine>> {
+    use registry_evidence_authoring::target::TARGET;
+    use registry_platform_config::{
+        collect_posture_settings, AccessTokenType, AllowedClients, ClientActorKinds,
+        IssuerActorKind, ScopeClaimName, Stated,
+    };
+    use registry_platform_yaml::{escape_pointer_segment, Expect, Reader};
+
+    const ISSUERS: &str = "/authentication/oidc/issuers";
+    let path = crate::target::target_path(path);
+    let bytes = crate::authored::read_authored_file(&path, "EvidenceTarget").ok()?;
+    let file = path.to_string_lossy();
+    let document = Reader::new(file.as_ref())
+        .read(&bytes, &Expect::one(&TARGET))
+        .ok()?;
+    let projection = document.to_json_value();
+    let (_, settings) = collect_posture_settings(|| {
+        if let Some(issuers) = projection.pointer(ISSUERS).and_then(Value::as_object) {
+            for id in issuers.keys() {
+                let pointer = format!("{ISSUERS}/{}", escape_pointer_segment(id));
+                let _ = document.decode_at::<AllowedClients>(&format!("{pointer}/allowedClients"));
+                let _ = document
+                    .decode_at::<Stated<AccessTokenType>>(&format!("{pointer}/accessTokenType"));
+                let _ =
+                    document.decode_at::<Stated<ScopeClaimName>>(&format!("{pointer}/scopeClaim"));
+                let _ =
+                    document.decode_at::<Stated<IssuerActorKind>>(&format!("{pointer}/actorKind"));
+                let _ = document
+                    .decode_at::<Stated<ClientActorKinds>>(&format!("{pointer}/clientActorKinds"));
+            }
+        }
+    });
+    Some(
+        settings
+            .explicit
+            .iter()
+            .map(|setting| {
+                registry_cli_report::ExplicitSettingLine::from_found(setting, Some(&file))
+            })
+            .collect(),
+    )
+}
+
 pub(crate) fn check(
     project: &Path,
     target: Option<&Path>,

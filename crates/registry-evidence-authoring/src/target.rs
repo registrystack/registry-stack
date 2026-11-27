@@ -305,9 +305,9 @@ fn unused_trust_profile_diagnostics(decoded: &Decoded<EvidenceTarget>) -> Vec<Di
     let referenced = target
         .authentication
         .oidc
-        .tls_trust_profile
-        .as_deref()
-        .into_iter()
+        .issuers
+        .values()
+        .filter_map(|issuer| issuer.tls_trust_profile.as_deref())
         .chain(
             target
                 .connections
@@ -329,7 +329,7 @@ fn unused_trust_profile_diagnostics(decoded: &Decoded<EvidenceTarget>) -> Vec<Di
                     registry_platform_yaml::escape_pointer_segment(id.as_str())
                 ),
                 &format!("trust profile `{id}` is not named by any endpoint or by the token issuer, so the runtime would refuse this target"),
-                "Name it from a connection endpoint `tlsTrustProfile` or from `authentication.oidc.tlsTrustProfile`, or delete it.",
+                "Name it from a connection endpoint `tlsTrustProfile` or from `authentication.oidc.issuers.ISSUER_ID.tlsTrustProfile`, or delete it.",
             )
         })
         .collect()

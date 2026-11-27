@@ -73,7 +73,8 @@ async fn composed_runtime_with_route(
         |root| {
             let path = root.join("evidence.yaml");
             let mut config: Value = serde_norway::from_slice(&fs::read(&path).unwrap()).unwrap();
-            config["authentication"]["oidc"]["allowedClients"] = json!([BASIC_USER]);
+            config["authentication"]["oidc"]["issuers"]["primary"]["allowedClients"] =
+                json!([BASIC_USER]);
             config["authorityProfiles"][AUTHORITY]["requesterClients"] = json!([BASIC_USER]);
             fs::write(path, serde_norway::to_string(&config).unwrap()).unwrap();
         },

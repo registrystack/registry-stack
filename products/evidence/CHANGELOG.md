@@ -14,6 +14,13 @@
 
 - `evidencectl init --starter` copies the development plan and the scenario file it names.
 
+- BREAKING: Evidence declares inbound token issuers under `authentication.oidc.issuers`. Each entry owns its issuer URL, audience, key source, HTTP policy, algorithms, token lifetime, revoked key IDs, client admission, assertion authorities and TLS trust profile. `accessTokenType` selects the media type and accepts both RFC 9068 spellings by default. Migration: Move these settings into a named issuer entry and replace `tokenTypes` with `accessTokenType: at+jwt`.
+- Evidence accepts a token without a caller kind as an unspecified caller when the token has an applicable scope. That caller can reach profiles and grant ceilings that pin no kind.
+- BREAKING: Evidence refuses identity-only tokens unless the issuer configuration declares the caller kind. Migration: Request an Evidence resource scope or declare the caller kind for the issuer or client.
+- Evidence reports `allowedClients: unrestricted` as an explicit production setting for the issuer entry.
+- `evidencectl generate identity-facts --issuer` selects the issuer entry to describe when a target lists multiple issuers.
+- Evidence refusal bodies include `failedCheck` in development posture.
+
 - BREAKING: An undeclared posture is production. Migration: Set `REGISTRY_STACK_POSTURE=development` for laptop and test runs; `rstack dev` sets it for you.
 - BREAKING: Evidence, OID4VCI and OID4VP checks and `evidencectl check`, `test` and `package` report development settings as errors under the default posture. Migration: Pass `--posture development`, or set `REGISTRY_STACK_POSTURE`, when checking a laptop file.
 - BREAKING: Evidence runs local assurance in development and production or evidence-grade assurance in production. Migration: Use `assuranceProfile: local` under development, and build a production bundle for production.

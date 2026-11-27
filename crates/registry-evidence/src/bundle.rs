@@ -19,7 +19,7 @@ use registry_adapter_engine::evidence::{
 };
 use registry_adapter_engine::project_transform::{CompiledProjectTransform, ProjectTransformError};
 use registry_platform_config::{
-    collect_development_settings, DeclaredPosture, DevelopmentSetting, DevelopmentWitness,
+    collect_posture_settings, DeclaredPosture, DevelopmentSetting, DevelopmentWitness,
     FoundSetting, Posture, PostureReport, SettingOrigin,
 };
 use registry_platform_config::{
@@ -395,6 +395,7 @@ impl Codelist {
 #[derive(Debug, Clone)]
 pub struct Bundle {
     development_settings: Vec<FoundSetting>,
+    explicit_settings: Vec<registry_platform_config::FoundExplicitSetting>,
     authority_snapshot: Option<crate::authority::AuthoritySnapshot>,
     effective_grant_digest: Option<String>,
     root: PathBuf,
@@ -904,6 +905,9 @@ impl Bundle {
         for found in &self.development_settings {
             report.record(found.clone());
         }
+        for found in &self.explicit_settings {
+            report.record_explicit(found.clone());
+        }
         let local = self.config.assurance_profile == AssuranceProfile::Local;
         if local {
             if let Some(runtime) = runtime {
@@ -1014,14 +1018,17 @@ impl Bundle {
         let files = capture_bundle_files(root, verified, capture)?;
         let config_bytes = files.get(CONFIG_FILE).ok_or(BundleError::Unavailable)?;
         let mut assurance = None;
-        let (config, mut development_settings) = collect_development_settings(|| {
+        let (config, mut settings) = collect_posture_settings(|| {
             EvidenceConfig::parse_yaml_observing(config_bytes, |profile| assurance = Some(profile))
         });
-        for found in &mut development_settings {
+        for found in &mut settings.development {
+            found.origin = SettingOrigin::Package;
+        }
+        for found in &mut settings.explicit {
             found.origin = SettingOrigin::Package;
         }
         if assurance == Some(AssuranceProfile::Local) {
-            development_settings.push(FoundSetting {
+            settings.development.push(FoundSetting {
                 setting: &LOCAL_ASSURANCE,
                 pointer: Some("/assuranceProfile".to_owned()),
                 position: None,
@@ -1037,7 +1044,7 @@ impl Bundle {
                 posture,
                 source: crate::config::PostureSource::Flag,
             });
-            for setting in &development_settings {
+            for setting in &settings.development {
                 report.record(setting.clone());
             }
             let mut diagnostics = report.diagnostics(&path);
@@ -1064,7 +1071,8 @@ impl Bundle {
         Self::load_artifacts(root, verified, files, config)
             .map_err(attach_findings)
             .map(|mut bundle| {
-                bundle.development_settings = development_settings;
+                bundle.development_settings = settings.development;
+                bundle.explicit_settings = settings.explicit;
                 bundle
             })
     }
@@ -1113,6 +1121,7 @@ impl Bundle {
 
         Ok(Self {
             development_settings: Vec::new(),
+            explicit_settings: Vec::new(),
             authority_snapshot: None,
             effective_grant_digest: None,
             root: root.to_path_buf(),
@@ -3972,9 +3981,9 @@ fn config_runtime_binding_findings(
     let required = bundle
         .authentication
         .oidc
-        .tls_trust_profile
+        .issuers
         .iter()
-        .map(String::as_str)
+        .filter_map(|(_, entry)| entry.tls_trust_profile.as_deref())
         .collect::<BTreeSet<_>>();
     let configured = runtime
         .outbound_tls
@@ -5734,8 +5743,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn revoking_a_caller_token_key_leaves_every_requirement_revision_alone() {
-        const UNREVOKED: &str = "maximumTokenLifetimeSeconds: 300\n    revokedKeyIds: []";
-        const REVOKED: &str = "maximumTokenLifetimeSeconds: 300\n    revokedKeyIds: [-RNgdUjduVCNV-y15KSAVZnF2gNjGb_02KQ2-MoMu4U]";
+        const UNREVOKED: &str = "maximumTokenLifetimeSeconds: 300\n        revokedKeyIds: []";
+        const REVOKED: &str = "maximumTokenLifetimeSeconds: 300\n        revokedKeyIds: [-RNgdUjduVCNV-y15KSAVZnF2gNjGb_02KQ2-MoMu4U]";
 
         let directory = tempfile::tempdir().expect("temporary bundle");
         copy_acceptance_bundle("all-definitions", directory.path());
@@ -6926,7 +6935,7 @@ sourceConnections:
             ACCEPTANCE
                 .replace(
                     "      uri: https://identity.invalid/.well-known/jwks.json\n",
-                    "      uri: https://identity.invalid/.well-known/jwks.json\n    tlsTrustProfile: issuer-pki\n",
+                    "      uri: https://identity.invalid/.well-known/jwks.json\n        tlsTrustProfile: issuer-pki\n",
                 )
                 .as_bytes(),
         )

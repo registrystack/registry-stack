@@ -1506,6 +1506,10 @@ fn runtime_initialization_error(error: RuntimeInitializationError) -> CommandErr
             CliError(SOURCES_UNAVAILABLE).into()
         }
         RuntimeInitializationError::RateLimit => CliError(RATE_LIMIT_UNAVAILABLE).into(),
+        RuntimeInitializationError::Authentication(error) => {
+            tracing::error!(%error, "runtime authentication initialization failed");
+            CliError("evidence.bundle.invalid-authentication").into()
+        }
         RuntimeInitializationError::IssuerTrust => CliError(
             "runtime authentication initialization failed: the access-token issuer TLS trust profile does not resolve to a bound certificate bundle trusted beside the system roots",
         )

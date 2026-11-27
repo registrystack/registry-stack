@@ -1,5 +1,13 @@
 {
   "$defs": {
+    "ActorKind": {
+      "enum": [
+        "human",
+        "agent",
+        "service"
+      ],
+      "type": "string"
+    },
     "Digest": {
       "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
       "pattern": "^sha256:[0-9a-f]{64}$",
@@ -40,7 +48,7 @@
     "TargetAccessTokenType": {
       "enum": [
         "at+jwt",
-        "application/at+jwt"
+        "JWT"
       ],
       "type": "string"
     },
@@ -137,6 +145,133 @@
       },
       "required": [
         "oidc"
+      ],
+      "type": "object"
+    },
+    "TargetCallerIssuer": {
+      "additionalProperties": false,
+      "properties": {
+        "accessTokenType": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TargetAccessTokenType"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "actorKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ActorKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "algorithms": {
+          "items": {
+            "$ref": "#/$defs/TargetAccessTokenAlgorithm"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "allowInsecureHttp": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "allowedClients": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TargetAdmissionGate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "assertionIssuers": {
+          "additionalProperties": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "description": "External client identifiers mapped to the exact issuer strings they may assert. Omit to apply no assertion-issuer rule. A present map has one to 32 clients, each within 128 bytes, with one to eight distinct nonempty issuers within 512 bytes.",
+          "maxProperties": 32,
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId",
+            "maxLength": 128
+          },
+          "type": "object"
+        },
+        "audience": {
+          "type": "string"
+        },
+        "clientActorKinds": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ActorKind"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "issuer": {
+          "$ref": "#/$defs/Url"
+        },
+        "jwksSource": {
+          "$ref": "#/$defs/TargetJwksSource"
+        },
+        "maximumTokenLifetimeSeconds": {
+          "format": "uint64",
+          "maximum": 86400,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "revokedKeyIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "scopeClaim": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExternalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tlsTrustProfile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "issuer",
+        "audience",
+        "jwksSource",
+        "algorithms",
+        "maximumTokenLifetimeSeconds"
       ],
       "type": "object"
     },
@@ -717,47 +852,6 @@
             "null"
           ]
         },
-        "algorithms": {
-          "items": {
-            "$ref": "#/$defs/TargetAccessTokenAlgorithm"
-          },
-          "type": "array",
-          "uniqueItems": true
-        },
-        "allowedClients": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TargetAdmissionGate"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "assertionIssuers": {
-          "additionalProperties": {
-            "items": {
-              "maxLength": 512,
-              "minLength": 1,
-              "type": "string"
-            },
-            "maxItems": 8,
-            "minItems": 1,
-            "type": "array",
-            "uniqueItems": true
-          },
-          "description": "External client identifiers mapped to the exact issuer strings they may assert. Omit to apply no assertion-issuer rule. A present map has one to 32 clients, each within 128 bytes, with one to eight distinct nonempty issuers within 512 bytes.",
-          "maxProperties": 32,
-          "minProperties": 1,
-          "propertyNames": {
-            "$ref": "#/$defs/ExternalId",
-            "maxLength": 128
-          },
-          "type": "object"
-        },
-        "audience": {
-          "type": "string"
-        },
         "claims": {
           "anyOf": [
             {
@@ -771,17 +865,14 @@
         "evidenceAudienceClaim": {
           "type": "string"
         },
-        "issuer": {
-          "$ref": "#/$defs/Url"
-        },
-        "jwksSource": {
-          "$ref": "#/$defs/TargetJwksSource"
-        },
-        "maximumTokenLifetimeSeconds": {
-          "format": "uint64",
-          "maximum": 86400,
-          "minimum": 1,
-          "type": "integer"
+        "issuers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/TargetCallerIssuer"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
         },
         "principalClaim": {
           "type": "string"
@@ -791,38 +882,13 @@
         },
         "requiredScopes": {
           "$ref": "#/$defs/TargetAdmissionGate"
-        },
-        "revokedKeyIds": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array",
-          "uniqueItems": true
-        },
-        "tlsTrustProfile": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "tokenTypes": {
-          "items": {
-            "$ref": "#/$defs/TargetAccessTokenType"
-          },
-          "type": "array",
-          "uniqueItems": true
         }
       },
       "required": [
-        "issuer",
-        "audience",
-        "jwksSource",
-        "tokenTypes",
-        "algorithms",
+        "issuers",
         "principalClaim",
         "requesterTagsClaim",
         "evidenceAudienceClaim",
-        "maximumTokenLifetimeSeconds",
         "requiredScopes"
       ],
       "type": "object"

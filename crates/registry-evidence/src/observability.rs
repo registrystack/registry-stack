@@ -268,7 +268,10 @@ fn record_response_refusal(metrics: &Metrics, response: &Response, operation: &O
                 metrics.refusals,
                 *note,
                 trace_id = operation.trace_id(),
-                declared = metrics.declared_scope.as_ref()
+                declared = response
+                    .extensions()
+                    .get::<DeclaredScope>()
+                    .or(metrics.declared_scope.as_ref())
             );
         }
         None => {

@@ -39,7 +39,7 @@ properties:
     pattern: '^sha256:[a-f0-9]{64}$'
   purpose: {type: string, pattern: '^[a-z][a-z0-9._:-]{0,127}$'}
   requesterPseudonym: {$ref: '#/$defs/pseudonym'}
-  actorKind: {enum: [human, agent, service]}
+  actorKind: {enum: [human, agent, service, unspecified]}
   clientPseudonym: {$ref: '#/$defs/pseudonym'}
   grantPseudonym: {$ref: '#/$defs/pseudonym'}
   actorPseudonym: {$ref: '#/$defs/pseudonym'}

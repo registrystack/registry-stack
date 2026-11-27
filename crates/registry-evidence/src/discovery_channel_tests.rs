@@ -171,7 +171,7 @@ async fn two_channels_granted_for_different_purposes_still_refuse() {
     .await;
 
     assert_eq!(
-        refused.err().map(RuntimeFailure::category),
+        refused.err().map(|failure| failure.category()),
         Some("discovery-ambiguous-handle")
     );
 }
@@ -218,7 +218,7 @@ fn two_entries_on_one_channel_or_without_a_channel_still_refuse() {
             entry(channels.1, "other-profile-v1"),
         ]);
         assert_eq!(
-            refused.err().map(RuntimeFailure::category),
+            refused.err().map(|failure| failure.category()),
             Some("discovery-ambiguous-handle"),
             "{channels:?}"
         );

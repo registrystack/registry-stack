@@ -280,6 +280,9 @@ struct IdentityFactsArgs {
     /// Explicit deployment target.
     #[arg(long)]
     target: PathBuf,
+    /// Issuer entry to describe when the target lists multiple issuers.
+    #[arg(long)]
+    issuer: Option<String>,
     /// New identity facts file to create; an existing file is refused.
     #[arg(long)]
     output: PathBuf,
@@ -761,7 +764,7 @@ fn run_entry() -> ExitCode {
             let artifact = args.project.display().to_string();
             let project = args.project.clone();
             safe_command(
-                identity::run(args.project, args.target, args.output, format)
+                identity::run(args.project, args.target, args.issuer.as_deref(), args.output, format)
                     .map_err(|error| authored::project_refusal(error, &project, &project)),
                 "evidence.generate-identity-facts.failed",
                 artifact,
@@ -1537,14 +1540,18 @@ fn run_check_command(
         args.deny_warnings,
         declared,
     );
-    write_checked(checked, format, Some(declared), |found| {
+    let settings = args
+        .target
+        .as_deref()
+        .and_then(check::target_explicit_settings);
+    write_checked(checked, format, Some(declared), settings, |found| {
         check::refused_check_report(project, args.target.as_deref(), found)
     })
 }
 
 fn run_explain_command(args: ExplainArgs, format: OutputFormat) -> anyhow::Result<ExitCode> {
     let checked = check::explain(&args.project, args.target.as_deref());
-    write_checked(checked, format, None, |found| {
+    write_checked(checked, format, None, None, |found| {
         check::refused_explain_report(&args.project, args.target.as_deref(), found)
     })
 }
@@ -1555,16 +1562,23 @@ fn write_checked(
     checked: anyhow::Result<check::Checked>,
     format: OutputFormat,
     declared: Option<DeclaredPosture>,
+    settings: Option<Vec<registry_cli_report::ExplicitSettingLine>>,
     refused: impl FnOnce(&registry_platform_yaml::Report) -> serde_json::Value,
 ) -> anyhow::Result<ExitCode> {
     match checked {
         Ok(checked) => {
-            write_check_report(&checked.report, &checked.diagnostics, format, declared)?;
+            write_check_report(
+                &checked.report,
+                &checked.diagnostics,
+                format,
+                declared,
+                settings,
+            )?;
             Ok(ExitCode::SUCCESS)
         }
         Err(error) => match authored::report_in(&error) {
             Some(found) => {
-                write_check_report(&refused(found), found, format, declared)?;
+                write_check_report(&refused(found), found, format, declared, settings)?;
                 Ok(ExitCode::from(report::DOMAIN_REFUSAL_EXIT))
             }
             None => Err(error),
@@ -1577,10 +1591,20 @@ fn write_check_report(
     diagnostics: &registry_platform_yaml::Report,
     format: OutputFormat,
     declared: Option<DeclaredPosture>,
+    settings: Option<Vec<registry_cli_report::ExplicitSettingLine>>,
 ) -> anyhow::Result<()> {
     match format {
         OutputFormat::Human => check::render_human(report, diagnostics, &mut std::io::stdout())?,
-        OutputFormat::Json => report::print_with_posture(report, declared)?,
+        OutputFormat::Json => {
+            use std::io::Write as _;
+            let mut stdout = std::io::stdout().lock();
+            writeln!(
+                stdout,
+                "{}",
+                report::render_with_explicit_settings(report, declared, settings)
+            )?;
+            stdout.flush()?;
+        }
     }
     Ok(())
 }

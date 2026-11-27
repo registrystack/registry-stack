@@ -289,6 +289,7 @@ fn response_layers(
         // Outermost, so that every response including both fallbacks carries a
         // correlation identifier and produces exactly one operational record.
         .layer(from_fn_with_state(metrics, observability::observe))
+        .layer(registry_platform_httpsec::refusal_detail::name_failed_check(posture))
 }
 
 async fn attach_authentication_challenge(
@@ -1028,7 +1029,16 @@ async fn protected_resource_metadata(
     let public_origin = &state.runtime.bundle().config.service.public_origin;
     let metadata = ProtectedResourceMetadata {
         resource: public_origin,
-        authorization_servers: [state.runtime.bundle().config.authentication.oidc.issuer()],
+        authorization_servers: state
+            .runtime
+            .bundle()
+            .config
+            .authentication
+            .oidc
+            .issuers
+            .iter()
+            .map(|(_, entry)| entry.issuer())
+            .collect(),
         jwks_uri: format!(
             "{}{}",
             public_origin,
@@ -1049,7 +1059,7 @@ async fn protected_resource_metadata(
 #[derive(Serialize)]
 struct ProtectedResourceMetadata<'a> {
     resource: &'a str,
-    authorization_servers: [&'a str; 1],
+    authorization_servers: Vec<&'a str>,
     jwks_uri: String,
     bearer_methods_supported: [&'static str; 1],
 }
@@ -1224,10 +1234,19 @@ fn remaining(limit: Duration, started: Instant) -> Option<Duration> {
 }
 
 fn runtime_failure_response(failure: RuntimeFailure, operation: &OperationId) -> Response {
-    match failure.check() {
-        Some(check) => refusal_response(failure.problem(), failure.category(), check, operation),
-        None => problem_response(failure.problem(), failure.category(), operation),
+    let Some(check) = failure.check() else {
+        return problem_response(failure.problem(), failure.category(), operation);
+    };
+    let mut response = refusal_response(failure.problem(), failure.category(), check, operation);
+    if let Some(remedy) = failure.remedy {
+        response
+            .extensions_mut()
+            .insert(RefusalNote::new(check).with_remedy(remedy));
     }
+    if let Some(scope) = failure.declared_scope {
+        response.extensions_mut().insert(scope);
+    }
+    response
 }
 
 /// Build one problem response, recording the internal category that caused it.
@@ -1640,6 +1659,47 @@ mod tests {
                 .map(|category| category.0),
             Some("time-budget")
         );
+    }
+
+    #[tokio::test]
+    async fn the_development_body_names_the_failed_check_and_production_does_not() {
+        use registry_platform_config::Posture;
+
+        for (posture, expected) in [
+            (Posture::Production, None),
+            (Posture::Development, Some("credential-missing")),
+        ] {
+            let app = response_layers(
+                Router::new().route(
+                    "/probe",
+                    axum::routing::get(|request: Request<Body>| async move {
+                        refusal_response(
+                            ProblemCode::AuthenticationFailed,
+                            "authentication",
+                            FailedCheck::CredentialMissing,
+                            &operation_id(request.extensions()),
+                        )
+                    }),
+                ),
+                Arc::new(Metrics::default()),
+                posture,
+            );
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .uri("/probe")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            let body = axum::body::to_bytes(response.into_body(), 16_384)
+                .await
+                .unwrap();
+            let problem: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(problem["failedCheck"].as_str(), expected);
+        }
     }
 
     #[test]

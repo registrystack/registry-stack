@@ -117,6 +117,39 @@ pub enum AuthorizationRefusalAuditDecision {
     NotAuthorized,
 }
 
+mod audit_actor_kind {
+    use registry_platform_oidc::ActorKind;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    enum Spelling {
+        Human,
+        Agent,
+        Service,
+        Unspecified,
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        kind: &Option<ActorKind>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        kind.map_or("unspecified", ActorKind::as_str)
+            .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<ActorKind>, D::Error> {
+        Ok(match Spelling::deserialize(deserializer)? {
+            Spelling::Human => Some(ActorKind::Human),
+            Spelling::Agent => Some(ActorKind::Agent),
+            Spelling::Service => Some(ActorKind::Service),
+            Spelling::Unspecified => None,
+        })
+    }
+}
+
 /// Minimal native audit event for an authenticated authorization refusal.
 ///
 /// This is deliberately a distinct closed shape from [`EvidenceAuditEvent`]:
@@ -132,7 +165,8 @@ pub struct EvidenceAuthorizationRefusalAuditEvent {
     pub phase: AuditPhase,
     pub bundle_revision: String,
     pub requester_pseudonym: String,
-    pub actor_kind: ActorKind,
+    #[serde(with = "audit_actor_kind")]
+    pub actor_kind: Option<ActorKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_pseudonym: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -161,7 +195,7 @@ impl EvidenceAuthorizationRefusalAuditEvent {
             phase: AuditPhase::Denial,
             bundle_revision,
             requester_pseudonym,
-            actor_kind: ActorKind::Service,
+            actor_kind: Some(ActorKind::Service),
             client_pseudonym: None,
             grant_pseudonym: None,
             actor_pseudonym: None,
@@ -200,7 +234,7 @@ impl EvidenceAuthorizationRefusalAuditEvent {
         }
         if let Some(client) = &self.client_pseudonym {
             AuthorizationAuditEvent::denied_without_purpose(
-                self.actor_kind.as_str(),
+                self.actor_kind.map_or("unspecified", ActorKind::as_str),
                 self.requester_pseudonym.clone(),
                 client.clone(),
                 self.grant_pseudonym.clone(),
@@ -361,7 +395,8 @@ pub struct EvidenceRequestBatchAuditEvent {
     pub effective_grant_digest: Option<String>,
     pub purpose: String,
     pub requester_pseudonym: String,
-    pub actor_kind: ActorKind,
+    #[serde(with = "audit_actor_kind")]
+    pub actor_kind: Option<ActorKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_pseudonym: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -430,7 +465,7 @@ impl EvidenceRequestBatchAuditEvent {
             effective_grant_digest: None,
             purpose,
             requester_pseudonym,
-            actor_kind: ActorKind::Service,
+            actor_kind: Some(ActorKind::Service),
             client_pseudonym: None,
             actor_pseudonym: None,
             response_protection: ResponseProtection::Signed,
@@ -683,7 +718,8 @@ pub struct EvidenceAuditEvent {
     pub effective_grant_digest: Option<String>,
     pub purpose: String,
     pub requester_pseudonym: String,
-    pub actor_kind: ActorKind,
+    #[serde(with = "audit_actor_kind")]
+    pub actor_kind: Option<ActorKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_pseudonym: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -777,7 +813,7 @@ impl EvidenceAuditEvent {
             effective_grant_digest: None,
             purpose,
             requester_pseudonym,
-            actor_kind: ActorKind::Service,
+            actor_kind: Some(ActorKind::Service),
             client_pseudonym: None,
             actor_pseudonym: None,
             authority,
@@ -969,7 +1005,7 @@ impl EvidenceAuditEvent {
         }
         if let Some(client) = &self.client_pseudonym {
             AuthorizationAuditEvent::new(
-                self.actor_kind.as_str(),
+                self.actor_kind.map_or("unspecified", ActorKind::as_str),
                 self.requester_pseudonym.clone(),
                 client.clone(),
                 self.authority.grant_pseudonym.clone(),
@@ -2899,7 +2935,7 @@ mod tests {
             requester_pseudonym:
                 "hmac-sha256:v1:1111111111111111111111111111111111111111111111111111111111111111"
                     .to_owned(),
-            actor_kind: ActorKind::Service,
+            actor_kind: Some(ActorKind::Service),
             client_pseudonym: None,
             actor_pseudonym: None,
             authority: AuditAuthority {
@@ -3006,7 +3042,7 @@ mod tests {
             requester_pseudonym:
                 "hmac-sha256:v1:3333333333333333333333333333333333333333333333333333333333333333"
                     .to_owned(),
-            actor_kind: ActorKind::Service,
+            actor_kind: Some(ActorKind::Service),
             client_pseudonym: None,
             grant_pseudonym: None,
             actor_pseudonym: Some(

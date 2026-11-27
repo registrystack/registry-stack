@@ -15,21 +15,22 @@ listener:
   trustProxyIdentityHeaders: false
 authentication:
   oidc:
-    issuer: http://127.0.0.1:8082
-    audience: urn:example:resource:standalone-evidence
-    tokenTypes:
-    - at+jwt
-    algorithms:
-    - RS256
-    jwksSource:
-      type: uri
-      uri: http://127.0.0.1:8082/oauth2/jwks
+    issuers:
+      primary:
+        issuer: http://127.0.0.1:8082
+        audience: urn:example:resource:standalone-evidence
+        accessTokenType: at+jwt
+        algorithms:
+        - RS256
+        jwksSource:
+          type: uri
+          uri: http://127.0.0.1:8082/oauth2/jwks
+        maximumTokenLifetimeSeconds: 300
     principalClaim: sub
     requesterTagsClaim: evidence_tags
     evidenceAudienceClaim: evidence_audience
     requiredScopes:
     - evidence:request
-    maximumTokenLifetimeSeconds: 300
 connections:
   synthetic-register:
     endpoints:

@@ -13,6 +13,7 @@ use registry_platform_authcommon::FailedCheck;
 const GOLDEN: &str = "tests/golden/refusal_answers.json";
 const TOKEN_CANARY: &str = "refusal-token-canary-value";
 const CLIENT_CANARY: &str = "refusal-client-canary-value";
+const SCOPE_CLAIM: &str = "scope";
 
 /// What the request carries besides its route.
 enum Credential {
@@ -62,6 +63,7 @@ fn claims_without(removed: &[&str], replaced: Value) -> Value {
         "exp": now + 298,
         "client_id": "evidence-task-agent",
         "registry_actor_kind": "service",
+        (SCOPE_CLAIM): "evidence:invoke",
         "evidence_tags": ["fixture-agency"],
         "evidence_audience": EVIDENCE_AUDIENCE
     });
@@ -379,7 +381,10 @@ struct Observed {
 /// Serve one scenario on a fresh runtime, so its counter and log budget are its
 /// own, and return what the caller received and what the registry then held.
 async fn serve(scenario: &Scenario) -> Observed {
-    let fixture = acceptance_runtime().await;
+    let fixture = acceptance_runtime_with_posture_authenticator(
+        registry_platform_config::Posture::Production,
+    )
+    .await;
     let (app, metrics) = build_app_with_metrics(Arc::clone(&fixture.runtime));
     let response = app
         .oneshot(build_request(scenario))
@@ -556,7 +561,9 @@ fn a_scope_refusal_logs_the_declared_values_and_none_of_the_tokens() {
     let sink = Arc::clone(&answered);
     let emitted = capture_evidence_logs(|| async {
         let fixture = acceptance_runtime_with(
-            authenticator().with_required_scopes(vec!["evidence:invoke".to_owned()]),
+            authenticator()
+                .with_scope_claim(SCOPE_CLAIM.to_owned())
+                .with_required_scopes(vec!["evidence:invoke".to_owned()]),
         )
         .await;
         let (app, _metrics) = build_app_with_metrics(Arc::clone(&fixture.runtime));
@@ -584,4 +591,105 @@ fn a_scope_refusal_logs_the_declared_values_and_none_of_the_tokens() {
         !raw.contains(SCOPE_CANARY),
         "a log line carried the token's scope"
     );
+}
+
+#[tokio::test]
+async fn the_same_token_reaches_the_same_profile_in_both_postures() {
+    use registry_platform_config::Posture;
+
+    let authorization = format!("Bearer {}", access_token(None));
+    let mut responses = Vec::new();
+    for posture in [Posture::Production, Posture::Development] {
+        let fixture = acceptance_runtime_with_posture_authenticator(posture).await;
+        assert_eq!(fixture.runtime.posture().posture(), posture);
+        let http = TestServer::new(build_app(Arc::clone(&fixture.runtime)));
+        let response = http
+            .get("/v1/evidence-definitions")
+            .add_header("authorization", authorization.clone())
+            .await;
+        response.assert_status_ok();
+        let mut body = response.json::<Value>();
+        let definitions = body["definitions"]
+            .as_array_mut()
+            .expect("admitted definitions");
+        assert!(!definitions.is_empty());
+        for definition in definitions {
+            definition
+                .as_object_mut()
+                .expect("definition object")
+                .remove("configurationRevision");
+        }
+        responses.push(body["definitions"].clone());
+    }
+    assert_eq!(responses[0], responses[1]);
+}
+
+#[test]
+fn a_jwt_typed_token_is_refused_by_default_and_the_log_names_the_setting() {
+    let scenario = evidence(
+        "jwt-typed-token",
+        Credential::Token(signed_access_token_with_type(
+            claims_without(&[], json!({})),
+            "JWT",
+        )),
+        adult_request(),
+        StatusCode::UNAUTHORIZED,
+        FailedCheck::TokenType,
+    );
+    let emitted = capture_evidence_logs(|| async {
+        let observed = serve(&scenario).await;
+        assert_eq!(observed.answer["status"], json!(401));
+        assert!(!observed.answer.to_string().contains("accessTokenType"));
+    });
+    let refusal = emitted
+        .iter()
+        .find(|record| record["fields"]["failed_check"] == json!("token-type"))
+        .expect("a token type refusal was logged");
+    assert!(refusal["fields"]["remedy"]
+        .as_str()
+        .is_some_and(|remedy| remedy.contains("accessTokenType")));
+}
+
+#[tokio::test]
+async fn a_human_only_profile_refuses_an_unspecified_kind() {
+    let fixture = acceptance_runtime().await;
+    let mut bundle = fixture.runtime.bundle().clone();
+    for profile in bundle.config.authority_profiles.values_mut() {
+        profile.actor_kind = Some(registry_platform_oidc::ActorKind::Human);
+    }
+    let context = crate::auth::AuthenticatedContext::test_context(
+        "requester",
+        vec!["fixture-agency".to_owned()],
+        EVIDENCE_AUDIENCE,
+        Ok(None),
+        Value::Null,
+    )
+    .with_test_actor_kind(None);
+    let error = crate::selector::match_entitlement(&bundle, &adult_request(), &context);
+    assert!(matches!(
+        error,
+        Err(crate::selector::AuthorizationError::Unauthorized(
+            FailedCheck::ActorKind
+        ))
+    ));
+}
+
+#[tokio::test]
+async fn a_grant_ceiling_listing_kinds_refuses_an_unspecified_caller() {
+    let (_prepared, runtime) = activated_authority_fixture().await;
+    let context = crate::auth::AuthenticatedContext::test_context(
+        "requester",
+        vec!["fixture-agency".to_owned()],
+        EVIDENCE_AUDIENCE,
+        Ok(None),
+        Value::Null,
+    )
+    .with_test_actor_kind(None);
+    let error = crate::selector::match_entitlement(runtime.bundle(), &adult_request(), &context);
+    assert!(matches!(
+        error,
+        Err(crate::selector::AuthorizationError::Unauthorized(
+            FailedCheck::ActorKind
+        ))
+    ));
 }

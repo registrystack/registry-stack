@@ -9,23 +9,24 @@ issuer:
   uri: urn:gov:example:issuer:civil-registration-authority
 authentication:
   oidc:
-    issuer: https://identity.gov.example
-    audience: registry-evidence
-    allowedClients:
-      - casework-agent
-    tokenTypes:
-      - at+jwt
-    algorithms:
-      - ES256
-    jwksSource:
-      type: uri
-      uri: https://identity.gov.example/.well-known/jwks.json
+    issuers:
+      primary:
+        issuer: https://identity.gov.example
+        audience: registry-evidence
+        allowedClients:
+          - casework-agent
+        accessTokenType: at+jwt
+        algorithms:
+          - ES256
+        jwksSource:
+          type: uri
+          uri: https://identity.gov.example/.well-known/jwks.json
+        maximumTokenLifetimeSeconds: 300
+        revokedKeyIds: []
     principalClaim: sub
     requesterTagsClaim: evidence_tags
     evidenceAudienceClaim: evidence_audience
     requiredScopes: unrestricted
-    maximumTokenLifetimeSeconds: 300
-    revokedKeyIds: []
 audit:
   hashKeyRef: secret:file/audit-hmac-key
   hashKeyVersion: 1
