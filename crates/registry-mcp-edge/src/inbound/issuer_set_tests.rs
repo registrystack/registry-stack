@@ -367,7 +367,7 @@ async fn a_token_from_each_configured_issuer_is_verified_under_its_own_rules() {
     );
     assert_eq!(
         send(&app, &wrong_client).await.status(),
-        StatusCode::UNAUTHORIZED
+        StatusCode::FORBIDDEN
     );
 }
 
@@ -556,9 +556,11 @@ async fn an_identity_only_token_is_refused_without_a_declared_kind() {
         }),
     );
     let response = send(&app, &token).await;
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(response.headers().get(header::WWW_AUTHENTICATE).is_none());
     let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["code"], "forbidden");
     assert_eq!(body["failedCheck"], "actor-kind");
 }
 
@@ -629,10 +631,56 @@ async fn an_unlisted_client_is_refused() {
         }),
     );
     let response = send(&app, &token).await;
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(response.headers().get(header::WWW_AUTHENTICATE).is_none());
     let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["code"], "forbidden");
     assert_eq!(body["failedCheck"], "token-client");
+}
+
+#[tokio::test]
+async fn a_kind_conflict_answers_403_while_anonymous_keeps_401() {
+    let deployment = Deployment::new(&["staff"]);
+    let issuers = deployment.entry(
+        "staff",
+        STAFF_ISSUER,
+        RESOURCE,
+        "      allowedClients: [staff-chat]\n      actorKind: service\n",
+    );
+    let app = deployment
+        .router_with_posture(&issuers, Posture::Production)
+        .await;
+    let conflict = deployment.token(
+        "staff",
+        "at+jwt",
+        json!({
+            "iss": STAFF_ISSUER,
+            "aud": RESOURCE,
+            "client_id": "staff-chat",
+            "scope": SCOPE,
+            "registry_actor_kind": "human",
+        }),
+    );
+    let response = send(&app, &conflict).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(response.headers().get(header::WWW_AUTHENTICATE).is_none());
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 65_536).await.unwrap()).unwrap();
+    assert_eq!(body["code"], "forbidden");
+
+    let anonymous = app
+        .oneshot(
+            Request::post("/mcp")
+                .header(header::HOST, HOST)
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    assert!(anonymous.headers().get(header::WWW_AUTHENTICATE).is_some());
 }
 
 #[tokio::test]

@@ -16,8 +16,8 @@ use axum::{
 };
 use registry_platform_audit::AuditKeyHasher;
 use registry_platform_authcommon::{
-    parse_bearer_token, record_refusal, BearerParseError, DeclaredScope, FailedCheck, RefusalNote,
-    RefusalRecorder,
+    parse_bearer_token, record_refusal, BearerParseError, DeclaredScope, FailedCheck, RefusalClass,
+    RefusalNote, RefusalRecorder,
 };
 use registry_platform_config::{AccessTokenType, RESERVED_SCOPE_CLAIMS};
 use registry_platform_httputil::{loopback::loopback_host, PeerPolicy};
@@ -600,19 +600,35 @@ impl ResourceServer {
 
     fn refusal_response(&self, refusal: &Refusal) -> Response {
         let (status, challenge) = match refusal {
-            Refusal::Missing(_) => (StatusCode::UNAUTHORIZED, Some(self.challenge.clone())),
-            Refusal::InvalidToken { .. } | Refusal::DevelopmentAssertion => (
+            Refusal::DevelopmentAssertion => (
                 StatusCode::UNAUTHORIZED,
                 Some(
                     self.challenge
                         .replacen("Bearer ", "Bearer error=\"invalid_token\", ", 1),
                 ),
             ),
-            Refusal::InsufficientScope { .. } => {
-                (StatusCode::FORBIDDEN, Some(self.scope_challenge.clone()))
+            Refusal::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, None),
+            Refusal::Missing(check) => (
+                refusal_status_for_check(*check),
+                Some(self.challenge.clone()),
+            ),
+            Refusal::InvalidToken { check, .. } => {
+                let status = refusal_status_for_check(*check);
+                let challenge = (status == StatusCode::UNAUTHORIZED).then(|| {
+                    self.challenge
+                        .replacen("Bearer ", "Bearer error=\"invalid_token\", ", 1)
+                });
+                (status, challenge)
             }
-            Refusal::KeySource | Refusal::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, None),
-            Refusal::RateLimited { .. } => (StatusCode::TOO_MANY_REQUESTS, None),
+            Refusal::InsufficientScope { .. } => (
+                refusal_status_for_check(FailedCheck::Scope),
+                Some(self.scope_challenge.clone()),
+            ),
+            Refusal::KeySource => (
+                refusal_status_for_check(FailedCheck::KeySourceUnavailable),
+                None,
+            ),
+            Refusal::RateLimited { .. } => (refusal_status_for_check(FailedCheck::RateLimit), None),
         };
         let mut response = problem(status, refusal.code(), refusal.detail());
         let headers = response.headers_mut();
@@ -626,6 +642,23 @@ impl ResourceServer {
             headers.insert(header::RETRY_AFTER, HeaderValue::from(retry_after_seconds));
         }
         response
+    }
+}
+
+/// Map any failed check to its HTTP refusal status through the shared
+/// [`RefusalClass`], so a new check cannot get a status without a class.
+#[deny(clippy::wildcard_enum_match_arm)]
+pub(crate) const fn refusal_status_for_check(check: FailedCheck) -> StatusCode {
+    match check.class() {
+        RefusalClass::Credential => StatusCode::UNAUTHORIZED,
+        RefusalClass::Admission => StatusCode::FORBIDDEN,
+        RefusalClass::Unavailable => {
+            if matches!(check, FailedCheck::RateLimit) {
+                StatusCode::TOO_MANY_REQUESTS
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+        }
     }
 }
 
@@ -739,7 +772,17 @@ impl Refusal {
     const fn code(&self) -> &'static str {
         match self {
             Self::Missing(_) => "unauthorized",
-            Self::InvalidToken { .. } => "invalid-token",
+            Self::InvalidToken { check, .. } => match check.class() {
+                RefusalClass::Credential => "invalid-token",
+                RefusalClass::Admission => "forbidden",
+                RefusalClass::Unavailable => {
+                    if matches!(check, FailedCheck::RateLimit) {
+                        "rate-limited"
+                    } else {
+                        "temporarily-unavailable"
+                    }
+                }
+            },
             Self::DevelopmentAssertion => DEVELOPMENT_ASSERTION_CODE,
             Self::InsufficientScope { .. } => "insufficient-scope",
             Self::KeySource | Self::Unavailable => "temporarily-unavailable",
@@ -750,7 +793,17 @@ impl Refusal {
     const fn detail(&self) -> &'static str {
         match self {
             Self::Missing(_) => "A bearer access token is required.",
-            Self::InvalidToken { .. } => "The access token is not valid for this resource.",
+            Self::InvalidToken { check, .. } => match check.class() {
+                RefusalClass::Credential => "The access token is not valid for this resource.",
+                RefusalClass::Admission => "The caller is not authorized for this resource.",
+                RefusalClass::Unavailable => {
+                    if matches!(check, FailedCheck::RateLimit) {
+                        "Too many requests; retry after the indicated delay."
+                    } else {
+                        "The gateway cannot verify the request right now."
+                    }
+                }
+            },
             Self::DevelopmentAssertion => {
                 "A production gateway refuses assertions issued in development."
             }

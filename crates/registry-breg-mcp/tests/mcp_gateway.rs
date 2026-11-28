@@ -108,7 +108,7 @@ async fn a_token_for_another_audience_is_refused_before_any_exchange() {
     let foreign = harness.token_for(OTHER_HOST, CITIZEN_A, &harness.resource, now() + 300);
     assert_eq!(
         post_mcp(&harness, Some(&foreign)).await.status(),
-        StatusCode::UNAUTHORIZED
+        StatusCode::FORBIDDEN
     );
     assert_eq!(harness.exchanges(), 0);
     assert!(harness.registry.seen().is_empty());
