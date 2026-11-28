@@ -4013,7 +4013,7 @@
       "description": "The identity provider's front gateway does not accept a request that carries a header asking to replace its HTTP method.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/front_gateway.rs",
-        "sha256": "be1b31c7451457251101ed81a643688f88f7c85c16b694f261e311f50a818e57"
+        "sha256": "ed602072959c3b091832275363fb013fd1fc92c7b36a3497bcf688372f95408e"
       },
       "problem": {
         "code": "identity.method-override-refused",
@@ -6398,7 +6398,7 @@
       "description": "Registry Stack session service runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "9655664ceda8c6db40cdddccabd6eae9e5f221e87d35f8ac82e9ba07877561da"
+        "sha256": "1da3941d0a9788fe51dd8529232e8883a30774fbfed4ef33f7c4e02bf6b78e0b"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
