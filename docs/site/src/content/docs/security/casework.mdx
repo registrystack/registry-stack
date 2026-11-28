@@ -185,10 +185,12 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
   A refusal on the `scope` check also names the claim that carries scopes, the scope the operation
   needs and the access profile, each as the configuration or package declares it.
   Neither the counter nor the line holds a token, claim, client, subject, scope or identifier from
-  the request, and recording a refusal changes nothing the caller receives: the answer is the same
-  `operation.not-authorized`, `request.not-found`, `review.distinct-approver-required` or
-  `review.initiator-excluded` body as before.
+  the request. In production recording a refusal changes nothing the caller receives: the answer is
+  the same `operation.not-authorized`, `request.not-found`, `review.distinct-approver-required` or
+  `review.initiator-excluded` body as before. In development a JSON refusal body also carries
+  `failedCheck`.
   {/* Evidence: crates/registry-casework/src/http.rs, the ReviewRuntimeError conversion into HttpError;
+      crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check;
       crates/registry-casework/src/review.rs,
       a_reviewer_who_already_acted_is_refused_for_separation_of_duties,
       only_staff_and_supervisors_pass_the_human_reviewer_check;
