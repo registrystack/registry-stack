@@ -268,7 +268,7 @@ def generate_task_authority_key() -> dict[str, str]:
 
 
 def add_reservation_source_client(project: Path) -> None:
-    path = project / "dev-clients.yaml"
+    path = project / "fixture/issuer-registration.json"
     document = json.loads(path.read_text())
     document["clients"].append(
         {
@@ -529,14 +529,15 @@ class ReservationJourney(native.Journey):
     def source_service(self, issuer: Path) -> tuple[Path, str, dict[str, object]]:
         source = self.root / "reservation-source"
         shutil.copytree(EXAMPLE / "source-registry", source)
-        clients_path = source / "dev-clients.yaml"
-        clients = yaml.safe_load(clients_path.read_text())
+        clients_path = source / "fixture/issuer-registration.json"
+        clients = yaml.safe_load((EXAMPLE / "fixtures/issuer-registration.yaml").read_text())
         clients.pop("issuer", None)
         clients["clients"] = [
             client
             for client in clients["clients"]
             if client["id"] == "reservation-source-agent"
         ]
+        clients_path.parent.mkdir(exist_ok=True)
         native.private(clients_path, clients)
         self.ctl("bregctl", "check", source)
         journeys = source / "tests/journeys.yaml"

@@ -88,7 +88,7 @@ def _jwks_port(urls):
 
 
 def write_breg(root, urls, review_policy=None, *, borrower=False):
-    """Write registry.yaml and issuer-owner dev-clients.yaml; return root."""
+    """Write registry.yaml and test-only issuer registration; return root."""
     root = Path(root)
     applications = {
         "id": "application",
@@ -235,9 +235,7 @@ def write_breg(root, urls, review_policy=None, *, borrower=False):
     next(client for client in clients if client["id"] == "task-agent")["grants"] = [
         {"audience": SCHEDULING_RESOURCE, "scopes": ["scheduling:read"]}
     ]
-    dev_clients = {
-        "apiVersion": "id.registrystack.org/formats/breg/dev-clients/v1alpha1",
-        "kind": "BRegDevClients",
+    registration = {
         "clients": clients,
         "issuer": {
             "resources": [
@@ -262,11 +260,11 @@ def write_breg(root, urls, review_policy=None, *, borrower=False):
         }},
     }
     if borrower:
-        other_resources = set(dev_clients.pop("issuer")["clientResources"])
-        dev_clients["clients"] = [client for client in clients if client["id"] not in other_resources]
-        for client in dev_clients["clients"]:
+        other_resources = set(registration.pop("issuer")["clientResources"])
+        registration["clients"] = [client for client in clients if client["id"] not in other_resources]
+        for client in registration["clients"]:
             client.pop("grants", None)
-    _write(root / "dev-clients.yaml", dev_clients)
+    _write(root / "fixture/issuer-registration.json", registration)
     # Native dev startup runs the maintained adopter journey gate before it
     # serves the package. Claims match the explicitly registered seed client.
     # bregctl resolves this explicit native marker from its captured session

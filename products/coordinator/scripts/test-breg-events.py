@@ -151,11 +151,11 @@ def write_source(journey, key_root, proxy_url, paths):
         "targets": [{"recordType": "application", "rowBoundaries": native.BOUNDARY if hasattr(native, "BOUNDARY")
                      else [{"field": "tenant", "claim": "tenant_claim", "operator": "equals"}]}], "results": ["application"]})
     native.private(owner / "registry.yaml", project)
-    clients = json.loads((owner / "dev-clients.yaml").read_text())
+    clients = json.loads((owner / "fixture/issuer-registration.json").read_text())
     clients["secretProviders"] = {"file": {"root": str(key_root)}}
     clients["destinations"] = {"hooks": {trigger: {"origin": proxy_url, "path": paths[trigger],
         "hmacSha256KeyRef": f"secret:file/{trigger}-key"} for trigger in ("created", "patched")}}
-    native.private(owner / "dev-clients.yaml", clients)
+    native.private(owner / "fixture/issuer-registration.json", clients)
     return owner
 
 

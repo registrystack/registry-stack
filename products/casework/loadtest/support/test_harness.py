@@ -292,7 +292,6 @@ class RegistryCaseworkHarnessTests(unittest.TestCase):
             self.assertEqual(
                 (project / "dev.yaml").read_text(encoding="utf-8"), (EXAMPLE / "dev.yaml").read_text(encoding="utf-8")
             )
-            self.assertFalse((project / "dev-clients.yaml").exists())
             scenarios = (project / "tests/scenarios.yaml").read_text(encoding="utf-8")
             self.assertIn("path: /v1/directory/bootstrap", scenarios)
             self.assertIn("queueId: decisions", scenarios)

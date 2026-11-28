@@ -101,7 +101,7 @@ def local_project(example: Path, project: Path) -> None:
         raise LoadtestError("standalone-decision example must not contain symbolic links")
     if project.exists() or project.is_symlink():
         raise LoadtestError("load-test project output must not already exist")
-    shutil.copytree(example, project, symlinks=False, ignore=shutil.ignore_patterns("tests", "dev-clients.yaml"))
+    shutil.copytree(example, project, symlinks=False, ignore=shutil.ignore_patterns("tests"))
     (project / "tests").mkdir()
     (project / "tests/scenarios.yaml").write_text(SCENARIOS, encoding="utf-8")
 

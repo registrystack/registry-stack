@@ -56,7 +56,7 @@ class NativeFixtureContracts(unittest.TestCase):
     def test_coordinator_producer_grants_the_policy_scopes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = native.write_breg(Path(directory), {"jwks": "http://127.0.0.1:1", "casework": "http://127.0.0.1:2"})
-            facts = yaml.safe_load((root / "dev-clients.yaml").read_text())
+            facts = yaml.safe_load((root / "fixture/issuer-registration.json").read_text())
         producer = next(client for client in facts["clients"] if client["id"] == "coordinator-producer")
         audience = facts["issuer"]["clientResources"][producer["id"]]
         resource = next(resource for resource in facts["issuer"]["resources"] if resource["audience"] == audience)

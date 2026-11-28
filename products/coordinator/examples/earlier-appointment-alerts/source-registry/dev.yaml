@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
+kind: RStackDev
+issuer: https://identity.alerts.example.test
+products:
+  - product: breg
+    project: .
+    audience: urn:example:earlier-appointment-alert-source
+people:
+  alert-administrator:
+    subject: alert-administrator
+    client: alert-administrator
+    grants:
+      breg:
+        profile: alert-administration
+        scopes:
+          - alerts:manage
+        claims:
+          registry_actor_kind: service
+          alert_source: earlier-alert-source
+  earlier-alert-coordinator:
+    subject: earlier-alert-coordinator
+    client: earlier-alert-coordinator
+    grants:
+      breg:
+        profile: alert-workflow
+        scopes:
+          - alerts:workflow
+        claims:
+          registry_actor_kind: service
+          alert_source: earlier-alert-source
+scenarioFile: dev/scenarios.yaml

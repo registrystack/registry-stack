@@ -8,7 +8,7 @@ journeys:
         action: create-alert-subscription
         accessProfile: alert-administration
         claims:
-          principal: $localClientSubject
+          principal: alert-administrator
           scopes: [alerts:manage]
           actorKind: service
           requesterClient: alert-administrator
