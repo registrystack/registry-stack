@@ -52,6 +52,25 @@
       }
     },
     {
+      "uri": "https://id.registrystack.org/problems/registry-breg/access-profile/ambiguous",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "breg",
+      "title": "Bad Request",
+      "description": "Multiple access profiles admit this request on this route; select one with accessProfile.",
+      "source": {
+        "path": "crates/registry-breg/src/problem.rs",
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
+      },
+      "problem": {
+        "code": "access-profile.ambiguous",
+        "httpStatuses": [
+          400
+        ]
+      }
+    },
+    {
       "uri": "https://id.registrystack.org/problems/registry-breg/action/evidence_failed",
       "kind": "problem",
       "status": "active",
@@ -61,7 +80,7 @@
       "description": "The declared Evidence dependency could not be accepted.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "action.evidence_failed",
@@ -80,7 +99,7 @@
       "description": "The action guard was not satisfied.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "action.guard_failed",
@@ -99,7 +118,7 @@
       "description": "The action handler could not produce an accepted result.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "action.handler_failed",
@@ -118,7 +137,7 @@
       "description": "The action was refused by a declared business rule.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "action.refused",
@@ -137,7 +156,7 @@
       "description": "The file media type is not one the attachment slot accepts.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "attachment.content-type",
@@ -156,7 +175,7 @@
       "description": "The file content does not match its declared SHA-256 digest.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "attachment.digest-mismatch",
@@ -175,7 +194,7 @@
       "description": "The supporting document slot has reached its file limit.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "attachment.limit-reached",
@@ -194,7 +213,7 @@
       "description": "The required attachment slot is empty.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "attachment.required",
@@ -213,7 +232,7 @@
       "description": "The record attachment slot already holds a file and is write-once.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "attachment.slot-write-once",
@@ -232,7 +251,7 @@
       "description": "The file is larger than the attachment slot accepts.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "attachment.too-large",
@@ -251,7 +270,7 @@
       "description": "The attachment is awaiting verification. Refresh the Proposal before submitting.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "attachment.verification-pending",
@@ -270,7 +289,7 @@
       "description": "The attachment was rejected by verification. Replace or remove the file before submitting.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "attachment.verification-rejected",
@@ -289,7 +308,7 @@
       "description": "The bearer token or delivery signature was not accepted.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "authentication.refused",
@@ -308,7 +327,7 @@
       "description": "The external view's indexed coverage is incomplete for this request.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "external_view.incomplete",
@@ -327,7 +346,7 @@
       "description": "The held response of the idempotency key expired; the key stays spent.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "idempotency.expired",
@@ -346,7 +365,7 @@
       "description": "The idempotency key is bound to another request.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "idempotency.key-reused",
@@ -365,7 +384,7 @@
       "description": "The chunk does not match the expected next chunk.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "ingestion.chunk_mismatch",
@@ -384,7 +403,7 @@
       "description": "The selected access profile does not match the run's bound profile.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "ingestion.profile_mismatch",
@@ -403,7 +422,7 @@
       "description": "The stored receipt of the chunk was erased.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "ingestion.receipt_erased",
@@ -422,7 +441,7 @@
       "description": "The ingestion run is blocked and refuses further chunks.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "ingestion.run_blocked",
@@ -441,7 +460,7 @@
       "description": "The ingestion run is not open for this transition.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "ingestion.run_not_open",
@@ -460,7 +479,7 @@
       "description": "The lookup did not resolve exactly one record.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "lookup.unresolved",
@@ -479,7 +498,7 @@
       "description": "The mutation conflicts with current state.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "mutation.conflict",
@@ -498,7 +517,7 @@
       "description": "A production registry refuses task assertions issued in development.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "platform.task-grant.development-assertion",
@@ -517,7 +536,7 @@
       "description": "The mutation precondition failed.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "precondition.failed",
@@ -536,12 +555,31 @@
       "description": "The mutation precondition is required.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "precondition.required",
         "httpStatuses": [
           428
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "breg",
+      "title": "Forbidden",
+      "description": "No access profile admits this caller for this request.",
+      "source": {
+        "path": "crates/registry-breg/src/problem.rs",
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
+      },
+      "problem": {
+        "code": "profile.not-authorized",
+        "httpStatuses": [
+          403
         ]
       }
     },
@@ -555,7 +593,7 @@
       "description": "The review rejected this Proposal, and a rejection is final. A review result of changes-requested is what lets a Proposal be revised for another attempt.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "proposal.rejected",
@@ -574,7 +612,7 @@
       "description": "The current review result does not match the retained approval.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "proposal.review_result_mismatch",
@@ -593,7 +631,7 @@
       "description": "The review result and application receipt of the submission are no longer retained.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "proposal.submission_expired",
@@ -612,7 +650,7 @@
       "description": "The query cursor is invalid.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "query.cursor_invalid",
@@ -631,7 +669,7 @@
       "description": "The list did not carry the search criteria its access profile requires.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "query.filter_required",
@@ -650,7 +688,7 @@
       "description": "The query request is invalid.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "query.invalid",
@@ -669,7 +707,7 @@
       "description": "The access profile requires a valid Registry-Access-Reason header.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "request.access_reason_required",
@@ -688,7 +726,7 @@
       "description": "The request is invalid.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "request.invalid",
@@ -707,7 +745,7 @@
       "description": "The request timed out.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "request.timeout",
@@ -726,7 +764,7 @@
       "description": "The requested resource was not found.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "resource.not_found",
@@ -745,7 +783,7 @@
       "description": "The Registry field-encryption service is unavailable.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "runtime.field_encryption.unavailable",
@@ -764,7 +802,7 @@
       "description": "Registry runtime is not ready.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "runtime.not_ready",
@@ -783,7 +821,7 @@
       "description": "The Registry mutation service is unavailable.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "service.unavailable",
@@ -802,7 +840,7 @@
       "description": "The Registry data service is unavailable.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "source.unavailable",
@@ -821,7 +859,7 @@
       "description": "A statistical dataset contains a code outside its declared domain.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "statistical_dataset.domain_violation",
@@ -840,7 +878,7 @@
       "description": "The statistical dataset release operation is not eligible.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "statistical_dataset.release_refused",
@@ -859,7 +897,7 @@
       "description": "The statistical dataset computation was superseded or its package changed.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "statistical_dataset.version_conflict",
@@ -878,7 +916,7 @@
       "description": "The statistical dataset version was withdrawn.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "statistical_dataset.version_withdrawn",
@@ -897,7 +935,7 @@
       "description": "The request media type is not supported.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "unsupported.media_type",
@@ -916,7 +954,7 @@
       "description": "The write falls outside what the selected access profile may write: its row boundary or a disclosure condition.",
       "source": {
         "path": "crates/registry-breg/src/problem.rs",
-        "sha256": "0a5af15e39b51c861ead257e5fadf0ddae53ad2ea65a702d9cdf3aee880ce15e"
+        "sha256": "bc218da18a5129d8b4ae6704936e180a4076905f11b0e3042030d8cbd7cdb3e2"
       },
       "problem": {
         "code": "write.outside-boundary",
@@ -5250,7 +5288,7 @@
       "description": "Base Registry Engine portable Action contract export schema, reproduced from the canonical compiled project.",
       "source": {
         "path": "crates/registry-breg/src/artifacts.rs",
-        "sha256": "751481c0f3327cc162941e0edb94c853511e2e4db2e8408f95abdf472b5693c0"
+        "sha256": "d313b77d38c9aefaf67d28daa67455fab8d6c76b8d6a67952c7fcf34cef7f5ed"
       },
       "artifact": {
         "path": "products/breg/generated/facility/generated/action-contracts.schema.json",
@@ -5412,11 +5450,11 @@
       "description": "Base Registry Engine citizen MCP gateway runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-breg-mcp/src/schema.rs",
-        "sha256": "3e23892d238d9ae9f0fe5b88af8ff394e07891dec5d9c60fb04026c08edce6c2"
+        "sha256": "c128bd1313b3a246292c0ae5be400700b91df8b8bdadd6bb0d00f9b6538497a4"
       },
       "artifact": {
         "path": "products/breg/generated/mcp-runtime/mcp-runtime.schema.json",
-        "sha256": "76bc1f944ee3aa585e44b9df5bfced74291f2d599ce5b84e322cfce38ce1cd78",
+        "sha256": "2e625db395d51c21d1c3c5f02d4373ccc585c5c16ffceb247e3af61b2c3de808",
         "mediaType": "application/schema+json"
       }
     },
@@ -5596,7 +5634,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/runtime/runtime.schema.json",
-        "sha256": "32980f4e952caeff36fc32ab8b0d4b6c76c992e24376946129481aeebb244531",
+        "sha256": "f6fc28e25bd07340fb3da9f765b383ab2ea5e008fdfee1819c43e5baf7287a06",
         "mediaType": "application/schema+json"
       }
     },
@@ -5952,11 +5990,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "adb4345116f241ea194a7392c465ec5be53b1bb423b234a42f9ed62728852581"
+        "sha256": "67333285d4cc252c83dc131cb26362ebaa129295298c57f1e316f9b327bb33cc"
       },
       "artifact": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "adb4345116f241ea194a7392c465ec5be53b1bb423b234a42f9ed62728852581",
+        "sha256": "67333285d4cc252c83dc131cb26362ebaa129295298c57f1e316f9b327bb33cc",
         "mediaType": "application/yaml"
       }
     },
@@ -6078,11 +6116,11 @@
       "description": "Evidence OID4VCI delivery runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-evidence-oid4vci/src/schema.rs",
-        "sha256": "125b016b53f655674e43bf478018ef753f985a7dca26a935d6be62e8b45ee429"
+        "sha256": "a68d455ad4aae15031875f71af0047197cac6224aaa5f62f5c4a8cc936527224"
       },
       "artifact": {
         "path": "products/evidence/generated/oid4vci-runtime/oid4vci-runtime.schema.json",
-        "sha256": "58daf58caeb7e32f083cf37450e31af77790beaade7384a32336ec13fbcd6c9b",
+        "sha256": "d0b24a5fd3be64a975e6132022e74e95e7258af054466b8b068c78e85e64e870",
         "mediaType": "application/schema+json"
       }
     },
@@ -6096,11 +6134,11 @@
       "description": "Evidence OpenID4VP verifier runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/schema.rs",
-        "sha256": "fc708ba2bd46becf9082fc979e77c970c47a96061f1ede3abf2fdd93346531d9"
+        "sha256": "dce7ef9451a6324883cc24cab52f6107603fd4089976abe56d0952d14f0d2bf2"
       },
       "artifact": {
         "path": "products/evidence/generated/oid4vp-runtime/oid4vp-runtime.schema.json",
-        "sha256": "b52e6e9fa334860bce9ff5d0d5cad65b5135834d431956ad6628009b5a5ca844",
+        "sha256": "a299d83c097229892bc82765782e86b7852bad3fddd4124d33b8b84ec0d66ca0",
         "mediaType": "application/schema+json"
       }
     },
@@ -6132,11 +6170,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/runtime.schema.yaml",
-        "sha256": "2352d68a2f7d78aeb2365d398e74796e5a84e157fca05295c5ab620560f9f7aa"
+        "sha256": "61ba2ec6e53806cbccf92a28222800e8a62ce685203f88b028c22d8502438a6a"
       },
       "artifact": {
         "path": "products/evidence/contracts/runtime.schema.yaml",
-        "sha256": "2352d68a2f7d78aeb2365d398e74796e5a84e157fca05295c5ab620560f9f7aa",
+        "sha256": "61ba2ec6e53806cbccf92a28222800e8a62ce685203f88b028c22d8502438a6a",
         "mediaType": "application/yaml"
       }
     },
@@ -6190,7 +6228,7 @@
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/target.schema.json",
-        "sha256": "4a7eda2beb3dda9cb10d7abc34d36b9ee4de798259ecbdf01c783be0374df1f4",
+        "sha256": "d5f019890eabf12061f2700df8925743f71ee7bf6d8127d5c2ed121fb14e0583",
         "mediaType": "application/schema+json"
       }
     },
@@ -6456,11 +6494,11 @@
       "description": "Configurable Registry Stack MCP gateway runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-mcp/src/schema.rs",
-        "sha256": "032cb57ba21fd47707c2d9cd233c3d0c27c50ca4ebc16ec9435d14662a9d3b37"
+        "sha256": "13749f3d2323b3cd1dfc3faee0bf13c48e6f7a745df15a0ce702b0619943438d"
       },
       "artifact": {
         "path": "products/platform/generated/mcp-runtime/mcp-runtime.schema.json",
-        "sha256": "5bd0b9f4d4948564eba50a20505662cbe9b2afdafe141e9252f51442fdfeb6aa",
+        "sha256": "f8e707b47f804f8c8fb44589dda071ab0eab14593185ec9c9376bfc88455f9f7",
         "mediaType": "application/schema+json"
       }
     },
