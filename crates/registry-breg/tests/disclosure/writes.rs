@@ -1304,7 +1304,7 @@ async fn known_limit_an_automatic_proposal_cannot_set_a_record_mark_even_for_an_
         application["reason"], "application-refused",
         "{application}"
     );
-    assert_eq!(application["recovery"], "correct-input", "{application}");
+    assert_eq!(application["recovery"], "revise", "{application}");
     assert_eq!(
         application["automaticRetry"]["attempts"], 1,
         "{application}"
@@ -1342,7 +1342,7 @@ async fn known_limit_an_automatic_proposal_cannot_patch_a_record_a_record_condit
         application["reason"], "application-refused",
         "{application}"
     );
-    assert_eq!(application["recovery"], "correct-input", "{application}");
+    assert_eq!(application["recovery"], "revise", "{application}");
     assert_eq!(
         application["automaticRetry"]["attempts"], 1,
         "{application}"

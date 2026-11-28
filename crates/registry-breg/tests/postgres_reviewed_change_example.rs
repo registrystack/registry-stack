@@ -593,6 +593,23 @@ async fn exact_submission_observation_rejects_revised_and_rebased_successors() {
             problems[0], problems[1],
             "concealed and absent Proposal responses differ only by trace identity"
         );
+        // A final application refusal makes a successor available after Retry.
+        assert_eq!(
+            fixture
+                .database
+                .admin
+                .execute(
+                    "UPDATE registry_internal.registry_proposal_application_jobs
+                     SET state='blocked',last_error_code='application-refused',attempt_count=2
+                     WHERE proposal_id=$1 AND submission_version=1",
+                    &[&uuid::Uuid::parse_str(submitted.id()).unwrap()],
+                )
+                .await
+                .unwrap(),
+            1
+        );
+        let observed = client.read_proposal(&observed).await.unwrap().value;
+        assert_eq!(frozen_binding(&observed), accepted_binding);
         let change = client
             .prepare_proposal(
                 &observed,

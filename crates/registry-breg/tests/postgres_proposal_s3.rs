@@ -1107,6 +1107,23 @@ async fn review_document_binding_refusals_precede_s3_and_revise_never_follows_su
         );
     }
     s3.state.mode.store(0, Ordering::SeqCst);
+    // A refused manual application lets the party revise the submission.
+    assert_eq!(
+        fixture
+            .database
+            .admin
+            .execute(
+                "UPDATE registry_internal.registry_proposal_state
+                 SET blocked_reason='application-refused', workflow_revision=workflow_revision+1,
+                     updated_at=transaction_timestamp()
+                 WHERE action_id='correct-name' AND proposal_id=$1",
+                &[&uuid::Uuid::parse_str(submitted.id()).unwrap()],
+            )
+            .await
+            .unwrap(),
+        1
+    );
+    let submitted = client.read_proposal(&submitted).await.unwrap().value;
     let revise = client
         .prepare_proposal(&submitted, "revise", json!({}), &key("review-s3-revise"))
         .unwrap();
