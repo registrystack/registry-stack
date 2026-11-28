@@ -2478,6 +2478,26 @@ impl PostgresStore {
         request_from_row(&row)
     }
 
+    async fn review_request_for_reviewer_task(
+        &self,
+        actor: &ActorContext,
+        task_id: Uuid,
+    ) -> Result<ReviewRequestRecord, ReviewRuntimeError> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                &request_query(
+                    "request_id=(SELECT request_id FROM casework_review_tasks WHERE task_id=$1)",
+                ),
+                &[&task_id],
+            )
+            .await?
+            .ok_or(ReviewRuntimeError::NotFound)?;
+        let record = request_from_row(&row)?;
+        ensure_review_reviewer_access(&client, &record, actor, Some(task_id), false).await?;
+        Ok(record)
+    }
+
     /// Whether a task is decided or closed. Both states are final, so a read
     /// that relaxes its source check on this answer cannot race a reopening.
     async fn review_task_decided(&self, task_id: Uuid) -> Result<bool, ReviewRuntimeError> {

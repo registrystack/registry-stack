@@ -41,9 +41,13 @@ impl CaseworkService {
     ) -> Result<ReviewTaskAsked, ReviewRuntimeError> {
         require_human_reviewer(actor)?;
         request.check().map_err(|_| ReviewRuntimeError::Invalid)?;
-        self.preflight_review_source(task_id, source_profile_id, token)
+        let record = self
+            .store
+            .review_request_for_reviewer_task(actor, task_id)
             .await?;
-        let record = self.store.review_request_for_task(task_id).await?;
+        ensure_review_result_retained(&record)?;
+        self.preflight_review_record_source(&record, source_profile_id, token)
+            .await?;
         let producer_reads_asks = self
             .project
             .trusted_producers
@@ -192,7 +196,7 @@ impl PostgresStore {
             .ok_or(ReviewRuntimeError::NotFound)?
             .get::<_, Uuid>(0);
         let record = load_request_by_id(&transaction, request_id, true).await?;
-        ensure_review_mutation_actor_authorized(&transaction, &record, actor, task_id).await?;
+        ensure_review_reviewer_access(&transaction, &record, actor, Some(task_id), true).await?;
         let resource = format!("review-task:{task_id}");
         let request_hash = review_request_hash(&(expected_revision, "ask", &request))?;
         if let Some(response) = review_idempotent_response(
