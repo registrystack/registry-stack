@@ -887,14 +887,28 @@ impl Prepared {
     }
 
     /// This runtime serving under the posture `declared`, so a suite can see
-    /// the answers of a posture it was not started under.
+    /// the answers of a posture it was not started under. Both the posture
+    /// metadata and the authenticator's peer policy move together.
     #[cfg(feature = "postgres-test")]
     #[must_use]
     pub fn with_declared_posture(
         mut self,
         declared: registry_platform_config::DeclaredPosture,
     ) -> Self {
+        let peer_policy = match declared.posture {
+            registry_platform_config::Posture::Production => {
+                registry_platform_oidc::PeerPolicy::RefuseDevelopmentPeer
+            }
+            registry_platform_config::Posture::Development => {
+                registry_platform_oidc::PeerPolicy::AcceptDevelopmentPeer
+            }
+        };
         self.routes.posture = registry_platform_config::PostureReport::new(declared);
+        self.routes.authenticator = Arc::new(
+            (*self.routes.authenticator)
+                .clone()
+                .with_peer_policy(peer_policy),
+        );
         self
     }
 

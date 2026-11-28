@@ -1023,7 +1023,16 @@ mod tests {
     /// A route that authenticates the bearer token as every document route
     /// does and answers the profile it resolved, under `posture`'s boundary.
     fn authenticating_shell(posture: Posture) -> Router {
-        async fn who(headers: HeaderMap) -> Response {
+        let peer_policy = match posture {
+            Posture::Production => registry_platform_oidc::PeerPolicy::RefuseDevelopmentPeer,
+            Posture::Development => registry_platform_oidc::PeerPolicy::AcceptDevelopmentPeer,
+        };
+        async fn who(
+            axum::extract::State(peer_policy): axum::extract::State<
+                registry_platform_oidc::PeerPolicy,
+            >,
+            headers: HeaderMap,
+        ) -> Response {
             answer(
                 async {
                     let header = headers
@@ -1036,6 +1045,7 @@ mod tests {
                         ServiceError::unauthenticated(FailedCheck::CredentialMalformed)
                     })?;
                     let caller = crate::auth::tests::authenticator()
+                        .with_peer_policy(peer_policy)
                         .authenticate_declaring(token)
                         .await
                         .map_err(|refusal| Refusal {
@@ -1052,7 +1062,9 @@ mod tests {
             )
         }
         finish(
-            Router::new().route("/who", get(who)),
+            Router::new()
+                .route("/who", get(who))
+                .with_state(peer_policy),
             Router::new(),
             posture,
         )
@@ -1164,5 +1176,61 @@ mod tests {
             "{:?}",
             note.remedy
         );
+    }
+
+    #[tokio::test]
+    async fn production_refuses_a_development_marked_token_and_development_admits_it() {
+        let mut marked = crate::auth::tests::citizen_claims();
+        marked[registry_platform_oidc::POSTURE_CLAIM] = serde_json::json!("development");
+        let token = crate::auth::tests::token(marked);
+
+        let prod_response = authenticating_shell(Posture::Production)
+            .oneshot(
+                Request::builder()
+                    .uri("/who")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(prod_response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            prod_response
+                .headers()
+                .get(axum::http::header::WWW_AUTHENTICATE)
+                .and_then(|value| value.to_str().ok()),
+            Some("Bearer")
+        );
+        let note = prod_response
+            .extensions()
+            .get::<RefusalNote>()
+            .copied()
+            .expect("the refusal records a check");
+        assert_eq!(note.check, FailedCheck::TaskGrantClaims);
+        let bytes = to_bytes(prod_response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], "authentication.refused");
+        assert!(
+            body.get("failedCheck").is_none(),
+            "production body must not gain failedCheck: {body}"
+        );
+
+        let dev_response = authenticating_shell(Posture::Development)
+            .oneshot(
+                Request::builder()
+                    .uri("/who")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dev_response.status(), StatusCode::OK);
+        let bytes = to_bytes(dev_response.into_body(), 64 * 1024).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["profile"], "citizen");
     }
 }

@@ -23,9 +23,9 @@ use registry_documents_core::{
 };
 use registry_platform_authcommon::{validate_compact_access_token, DeclaredScope, FailedCheck};
 use registry_platform_oidc::{
-    refuses_development_assertion, CallerKind, CallerRefusal, ClaimNames, DeclaredKinds,
-    IssuerEntry, IssuerSet, IssuerSetError, JwksFetcher, OidcError, PeerPolicy, TokenVerifier,
-    TokenVerifierConfig, VerifiedCaller, ASSERTION_ISSUER_CLAIM,
+    CallerKind, CallerRefusal, ClaimNames, DeclaredKinds, IssuerEntry, IssuerSet, IssuerSetError,
+    JwksFetcher, OidcError, PeerPolicy, TokenVerifier, TokenVerifierConfig, VerifiedCaller,
+    ASSERTION_ISSUER_CLAIM,
 };
 use thiserror::Error;
 
@@ -58,6 +58,7 @@ impl IssuerSource {
 
 /// What the deployment declared about one issuer entry, which a token it
 /// verified is held to after verification.
+#[derive(Clone)]
 struct IssuerSettings {
     /// The claim the entry reads scopes from, as configured.
     scope_claim: String,
@@ -65,12 +66,12 @@ struct IssuerSettings {
     binds_assertion_issuers: bool,
 }
 
+#[derive(Clone)]
 pub struct DocumentsAuthenticator {
     issuers: IssuerSet,
     profiles: AccessProfiles,
     /// The settings of each entry, by issuer id.
     settings: BTreeMap<String, IssuerSettings>,
-    peer_policy: PeerPolicy,
 }
 
 impl DocumentsAuthenticator {
@@ -97,17 +98,18 @@ impl DocumentsAuthenticator {
             ));
         }
         Ok(Self {
-            issuers: IssuerSet::new(entries, ClaimNames::default())?,
+            issuers: IssuerSet::new(entries, ClaimNames::default())?
+                .with_peer_policy(PeerPolicy::RefuseDevelopmentPeer),
             profiles,
             settings,
-            peer_policy: PeerPolicy::RefuseDevelopmentPeer,
         })
     }
 
-    /// Configures whether development-marked bearer tokens are accepted.
+    /// Enforce `peer_policy` on development-marked tokens across every issuer
+    /// entry.
     #[must_use]
-    pub const fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
-        self.peer_policy = peer_policy;
+    pub fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
+        self.issuers = self.issuers.with_peer_policy(peer_policy);
         self
     }
 
@@ -140,9 +142,6 @@ impl DocumentsAuthenticator {
             declared.remedy = refusal.remedy;
             declared
         })?;
-        if refuses_development_assertion(&verified.token, self.peer_policy) {
-            return Err(AuthenticationError::Claims(FailedCheck::TokenClaims).into());
-        }
         // The entry that verified a token is one the set was built from, so
         // its settings exist. A set that lost one cannot vouch for the token.
         let Some(settings) = self.settings.get(&*verified.issuer_id) else {
