@@ -6,12 +6,15 @@
 //! the library's own refusals and their messages.
 
 use registry_manifest_core::MetadataManifest;
-use registry_platform_yaml::{EnvelopeRule, Expect, FormatSpec, Reader};
+use registry_platform_yaml::{ApiVersion, EnvelopeRule, Expect, FormatSpec, Reader};
 
 const FORMAT: FormatSpec<'static> = FormatSpec {
     kind: "ManifestMetadata",
-    envelope: EnvelopeRule::Exempt {
-        reason: "a metadata manifest names its version in schema_version",
+    envelope: EnvelopeRule::ApiVersionKind {
+        api_versions: &[ApiVersion::current(
+            registry_manifest_core::METADATA_API_VERSION,
+        )],
+        retired_api_versions: &[],
     },
     removed_keys: &[],
 };

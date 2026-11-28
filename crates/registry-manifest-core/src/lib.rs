@@ -15,6 +15,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+pub const METADATA_API_VERSION: &str = "id.registrystack.org/formats/manifest/metadata/v1";
+pub const METADATA_KIND: &str = "ManifestMetadata";
+
 pub const ODRL_ENFORCEMENT_PROFILE: &str = "registry-evidence-gateway-pdp/v1";
 pub const SUPPORTED_ODRL_ENFORCEMENT_TERMS: &[&str] = &["odrl:purpose", "odrl:spatial"];
 
@@ -367,8 +370,10 @@ pub fn sha256_uri(bytes: &[u8]) -> String {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct MetadataManifest {
-    pub schema_version: String,
+    pub api_version: String,
+    pub kind: String,
     pub catalog: CatalogManifest,
     #[serde(default)]
     pub vocabularies: BTreeMap<String, String>,
@@ -441,9 +446,10 @@ impl<'de> Deserialize<'de> for MetadataManifest {
 // decoded (CFG-ID-5).
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct MetadataManifestFields {
-    schema_version: String,
+    api_version: String,
+    kind: String,
     catalog: CatalogManifest,
     #[serde(default)]
     vocabularies: BTreeMap<String, String>,
@@ -478,7 +484,8 @@ pub struct MetadataManifestFields {
 impl From<MetadataManifestFields> for MetadataManifest {
     fn from(fields: MetadataManifestFields) -> Self {
         Self {
-            schema_version: fields.schema_version,
+            api_version: fields.api_version,
+            kind: fields.kind,
             catalog: fields.catalog,
             vocabularies: fields.vocabularies,
             profiles: fields.profiles.into_vec(),
@@ -592,7 +599,7 @@ fn collect_disallowed_json_keys(
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CatalogManifest {
     pub id: String,
     pub base_url: String,
@@ -612,7 +619,7 @@ pub struct CatalogManifest {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct StandardsManifest {
     #[serde(default)]
     pub dcat: Option<String>,
@@ -624,7 +631,7 @@ pub struct StandardsManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ApplicationProfile {
     pub id: String,
     pub version: String,
@@ -632,7 +639,7 @@ pub struct ApplicationProfile {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ProfileClaim {
     pub id: String,
     pub version: String,
@@ -640,7 +647,7 @@ pub struct ProfileClaim {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EvaluationProfileManifest {
     pub id: String,
     pub ruleset: String,
@@ -654,7 +661,7 @@ pub struct EvaluationProfileManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EvidencePackMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack_id: Option<String>,
@@ -692,7 +699,7 @@ pub struct EvidencePackMetadata {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct OdrlEnforcementProfile {
     pub profile: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -701,7 +708,7 @@ pub struct OdrlEnforcementProfile {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EcosystemBindingManifest {
     pub id: String,
     pub version: String,
@@ -806,7 +813,7 @@ impl LocalizedText {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PublisherManifest {
     #[serde(deserialize_with = "display_text")]
     #[cfg_attr(feature = "schema", schemars(with = "DisplayText"))]
@@ -819,7 +826,7 @@ pub struct PublisherManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AuthorityManifest {
     pub id: String,
     #[serde(default)]
@@ -835,7 +842,7 @@ pub struct AuthorityManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ServiceManifest {
     pub id: String,
     #[serde(default)]
@@ -861,7 +868,7 @@ pub struct ServiceManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ChannelManifest {
     pub id: String,
     #[serde(default)]
@@ -878,7 +885,7 @@ pub struct ChannelManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DataServiceManifest {
     pub id: String,
     #[serde(default)]
@@ -899,7 +906,7 @@ pub struct DataServiceManifest {
 /// A portable description of an adopter-owned module, independent of datasets.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ModuleManifest {
     pub id: String,
     pub title: LocalizedText,
@@ -917,7 +924,7 @@ impl Identified for ModuleManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DistributionManifest {
     pub id: String,
     pub dataset: String,
@@ -941,7 +948,7 @@ pub struct DistributionManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FormManifest {
     pub id: String,
     #[serde(default)]
@@ -962,7 +969,7 @@ pub struct FormManifest {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FormValidationManifest {
     #[serde(default)]
     pub json_schema: Option<String>,
@@ -972,7 +979,7 @@ pub struct FormValidationManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FormSectionManifest {
     pub id: String,
     #[serde(default)]
@@ -991,7 +998,7 @@ pub struct FormSectionManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FormFieldManifest {
     pub id: String,
     #[serde(default, deserialize_with = "optional_display_text")]
@@ -1020,7 +1027,7 @@ pub struct FormFieldManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FormVisibilityManifest {
     pub field: String,
     pub equals: String,
@@ -1028,7 +1035,7 @@ pub struct FormVisibilityManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FormFulfillmentManifest {
     #[serde(default)]
     pub modes: Vec<String>,
@@ -1038,7 +1045,7 @@ pub struct FormFulfillmentManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DatasetManifest {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1084,7 +1091,7 @@ pub struct DatasetManifest {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DatasetPolicyManifest {
     #[serde(default)]
     pub uid: Option<String>,
@@ -1102,7 +1109,7 @@ pub struct DatasetPolicyManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PolicyRuleManifest {
     pub action: String,
     #[serde(default)]
@@ -1117,7 +1124,7 @@ pub struct PolicyRuleManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PolicyDutyManifest {
     pub action: String,
     #[serde(default)]
@@ -1130,7 +1137,7 @@ pub struct PolicyDutyManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PolicyConstraintManifest {
     pub left_operand: String,
     pub operator: String,
@@ -1143,7 +1150,7 @@ pub struct PolicyConstraintManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PolicyOperandValue {
     #[serde(default)]
     pub iri: Option<String>,
@@ -1153,7 +1160,7 @@ pub struct PolicyOperandValue {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PublicServiceManifest {
     #[serde(default)]
     pub id: Option<String>,
@@ -1164,7 +1171,7 @@ pub struct PublicServiceManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct RequirementManifest {
     pub id: String,
     #[serde(default)]
@@ -1184,7 +1191,7 @@ pub struct RequirementManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EvidenceTypeListManifest {
     #[serde(default)]
     pub id: Option<String>,
@@ -1198,7 +1205,7 @@ pub struct EvidenceTypeListManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ReferenceFrameworkManifest {
     pub iri: String,
     pub identifier: String,
@@ -1206,7 +1213,7 @@ pub struct ReferenceFrameworkManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EvidenceTypeManifest {
     pub id: String,
     #[serde(default)]
@@ -1222,7 +1229,7 @@ pub struct EvidenceTypeManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EvidenceOfferingManifest {
     pub id: String,
     #[serde(default)]
@@ -1250,7 +1257,7 @@ pub struct EvidenceOfferingManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct IssuingAuthorityManifest {
     pub id: String,
     #[serde(default)]
@@ -1264,7 +1271,7 @@ pub struct IssuingAuthorityManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct JurisdictionManifest {
     #[serde(default)]
     pub country: Option<String>,
@@ -1274,7 +1281,7 @@ pub struct JurisdictionManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EvidenceOfferingAccessManifest {
     pub kind: String,
     #[serde(default)]
@@ -1288,7 +1295,7 @@ pub struct EvidenceOfferingAccessManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EvidenceOfferingPolicyManifest {
     #[serde(default)]
     pub purpose: Vec<String>,
@@ -1296,7 +1303,7 @@ pub struct EvidenceOfferingPolicyManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EntityManifest {
     #[serde(deserialize_with = "display_text")]
     #[cfg_attr(feature = "schema", schemars(with = "DisplayText"))]
@@ -1317,7 +1324,7 @@ pub struct EntityManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct IdentifierManifest {
     #[serde(deserialize_with = "display_text")]
     #[cfg_attr(feature = "schema", schemars(with = "DisplayText"))]
@@ -1327,7 +1334,7 @@ pub struct IdentifierManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FieldManifest {
     #[serde(deserialize_with = "display_text")]
     #[cfg_attr(feature = "schema", schemars(with = "DisplayText"))]
@@ -1350,7 +1357,7 @@ pub struct FieldManifest {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FieldConstraints {
     #[serde(default)]
     pub min_length: Option<u64>,
@@ -1364,7 +1371,7 @@ pub struct FieldConstraints {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct RelationshipManifest {
     #[serde(deserialize_with = "display_text")]
     #[cfg_attr(feature = "schema", schemars(with = "DisplayText"))]
@@ -1389,7 +1396,7 @@ impl RelationshipManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CodelistManifest {
     pub id: String,
     pub scheme_iri: String,
@@ -1399,7 +1406,7 @@ pub struct CodelistManifest {
     pub valid_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_to: Option<String>,
-    #[serde(default)]
+    #[serde(default, rename = "externalReference")]
     pub external_ref: Option<String>,
     #[serde(default)]
     pub concepts: Vec<CodelistConcept>,
@@ -1407,7 +1414,7 @@ pub struct CodelistManifest {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CodelistConcept {
     pub code: String,
     #[serde(default)]
@@ -2221,10 +2228,10 @@ impl ValidationCondition {
                 "Write the digest as sha256: followed by 64 lower-case hexadecimal digits."
             }
             Self::PolicyHashMismatch => {
-                "Recompute policy_hash over the canonical JSON of the inline evidence_pack policy."
+                "Recompute policyHash over the canonical JSON of the inline evidencePack policy."
             }
             Self::PolicyNotCanonicalizable => {
-                "Write every number in the inline evidence_pack policy as a finite value that IEEE 754 binary64 represents exactly."
+                "Write every number in the inline evidencePack policy as a finite value that IEEE 754 binary64 represents exactly."
             }
             Self::TooManyItems => {
                 "Remove entries until the collection is within the bound the message names."
@@ -2244,7 +2251,7 @@ fn validate_evaluation_profiles<'a>(
     let mut ids = BTreeSet::new();
     let mut rulesets = BTreeSet::new();
     for (index, profile) in manifest.evaluation_profiles.iter().enumerate() {
-        let path = format!("evaluation_profiles[{index}]");
+        let path = format!("evaluationProfiles[{index}]");
         validate_id(&profile.id, format!("{path}.id"), errors);
         if !ids.insert(profile.id.as_str()) {
             errors.push(ValidationError::new(
@@ -2261,15 +2268,15 @@ fn validate_evaluation_profiles<'a>(
                 "evaluation profile ruleset must be unique",
             ));
         }
-        validate_id(&profile.claim_id, format!("{path}.claim_id"), errors);
+        validate_id(&profile.claim_id, format!("{path}.claimId"), errors);
         validate_id(
             &profile.subject_id_type,
-            format!("{path}.subject_id_type"),
+            format!("{path}.subjectIdType"),
             errors,
         );
         validate_optional_evidence_pack_metadata(
             profile.evidence_pack.as_ref(),
-            format!("{path}.evidence_pack"),
+            format!("{path}.evidencePack"),
             errors,
         );
     }
@@ -2279,7 +2286,7 @@ fn validate_evaluation_profiles<'a>(
 fn validate_ecosystem_bindings(manifest: &MetadataManifest, errors: &mut Vec<ValidationError>) {
     let mut ids = BTreeSet::new();
     for (index, binding) in manifest.ecosystem_bindings.iter().enumerate() {
-        let path = format!("ecosystem_bindings[{index}]");
+        let path = format!("ecosystemBindings[{index}]");
         validate_non_empty(&binding.id, format!("{path}.id"), errors);
         validate_non_empty(&binding.version, format!("{path}.version"), errors);
         if !binding.id.trim().is_empty()
@@ -2312,7 +2319,7 @@ fn validate_ecosystem_bindings(manifest: &MetadataManifest, errors: &mut Vec<Val
         }
         validate_optional_evidence_pack_metadata(
             binding.evidence_pack.as_ref(),
-            format!("{path}.evidence_pack"),
+            format!("{path}.evidencePack"),
             errors,
         );
         if is_governed_evidence {
@@ -2342,44 +2349,44 @@ fn validate_governed_evidence_pack(
     let Some(evidence_pack) = evidence_pack else {
         errors.push(ValidationError::new(
             ValidationCondition::MissingMember,
-            format!("{path}.evidence_pack"),
-            "governed-evidence bindings must declare evidence_pack metadata",
+            format!("{path}.evidencePack"),
+            "governed-evidence bindings must declare evidencePack metadata",
         ));
         return;
     };
     if evidence_pack.pack_id.is_none() {
         errors.push(ValidationError::new(
             ValidationCondition::MissingMember,
-            format!("{path}.evidence_pack.pack_id"),
-            "governed-evidence bindings must declare evidence_pack pack_id",
+            format!("{path}.evidencePack.packId"),
+            "governed-evidence bindings must declare evidencePack packId",
         ));
     }
     if evidence_pack.pack_version.is_none() {
         errors.push(ValidationError::new(
             ValidationCondition::MissingMember,
-            format!("{path}.evidence_pack.pack_version"),
-            "governed-evidence bindings must declare evidence_pack pack_version",
+            format!("{path}.evidencePack.packVersion"),
+            "governed-evidence bindings must declare evidencePack packVersion",
         ));
     }
     if evidence_pack.source_basis.is_none() {
         errors.push(ValidationError::new(
             ValidationCondition::MissingMember,
-            format!("{path}.evidence_pack.source_basis"),
-            "governed-evidence bindings must declare evidence_pack source_basis",
+            format!("{path}.evidencePack.sourceBasis"),
+            "governed-evidence bindings must declare evidencePack sourceBasis",
         ));
     }
     if evidence_pack.semantic_profile.is_none() {
         errors.push(ValidationError::new(
             ValidationCondition::MissingMember,
-            format!("{path}.evidence_pack.semantic_profile"),
-            "governed-evidence bindings must declare evidence_pack semantic_profile",
+            format!("{path}.evidencePack.semanticProfile"),
+            "governed-evidence bindings must declare evidencePack semanticProfile",
         ));
     }
     if evidence_pack.evidence_envelope.is_none() {
         errors.push(ValidationError::new(
             ValidationCondition::MissingMember,
-            format!("{path}.evidence_pack.evidence_envelope"),
-            "governed-evidence bindings must declare evidence_pack evidence_envelope",
+            format!("{path}.evidencePack.evidenceEnvelope"),
+            "governed-evidence bindings must declare evidencePack evidenceEnvelope",
         ));
     }
     validate_required_evidence_pack_gates(evidence_pack, path, errors);
@@ -2387,21 +2394,21 @@ fn validate_governed_evidence_pack(
     if evidence_pack.policy_id.is_none() {
         errors.push(ValidationError::new(
             ValidationCondition::MissingMember,
-            format!("{path}.evidence_pack.policy_id"),
-            "governed-evidence bindings must declare evidence_pack policy_id",
+            format!("{path}.evidencePack.policyId"),
+            "governed-evidence bindings must declare evidencePack policyId",
         ));
     }
     if evidence_pack.policy_hash.is_none() {
         errors.push(ValidationError::new(
             ValidationCondition::MissingMember,
-            format!("{path}.evidence_pack.policy_hash"),
-            "governed-evidence bindings must declare evidence_pack policy_hash",
+            format!("{path}.evidencePack.policyHash"),
+            "governed-evidence bindings must declare evidencePack policyHash",
         ));
     }
     if evidence_pack.odrl_enforcement.is_none() {
         errors.push(ValidationError::new(
             ValidationCondition::MissingMember,
-            format!("{path}.evidence_pack.odrl_enforcement"),
+            format!("{path}.evidencePack.odrlEnforcement"),
             "governed-evidence bindings must declare an ODRL enforcement profile",
         ));
     }
@@ -2412,12 +2419,12 @@ fn validate_required_evidence_pack_gates(
     path: &str,
     errors: &mut Vec<ValidationError>,
 ) {
-    let field_path = format!("{path}.evidence_pack.required_gates");
+    let field_path = format!("{path}.evidencePack.requiredGates");
     if evidence_pack.required_gates.is_empty() {
         errors.push(ValidationError::new(
             ValidationCondition::MissingMember,
             field_path.clone(),
-            "governed-evidence bindings must declare evidence_pack required_gates",
+            "governed-evidence bindings must declare evidencePack requiredGates",
         ));
         return;
     }
@@ -2430,7 +2437,7 @@ fn validate_required_evidence_pack_gates(
             errors.push(ValidationError::new(
                 ValidationCondition::MissingMember,
                 field_path.clone(),
-                format!("required_gates must include {required}"),
+                format!("requiredGates must include {required}"),
             ));
         }
     }
@@ -2441,12 +2448,12 @@ fn validate_required_evidence_pack_outputs(
     path: &str,
     errors: &mut Vec<ValidationError>,
 ) {
-    let field_path = format!("{path}.evidence_pack.allowed_outputs");
+    let field_path = format!("{path}.evidencePack.allowedOutputs");
     if evidence_pack.allowed_outputs.is_empty() {
         errors.push(ValidationError::new(
             ValidationCondition::MissingMember,
             field_path.clone(),
-            "governed-evidence bindings must declare evidence_pack allowed_outputs",
+            "governed-evidence bindings must declare evidencePack allowedOutputs",
         ));
         return;
     }
@@ -2458,7 +2465,7 @@ fn validate_required_evidence_pack_outputs(
         errors.push(ValidationError::new(
             ValidationCondition::MissingMember,
             field_path,
-            "allowed_outputs must include minimized-json",
+            "allowedOutputs must include minimized-json",
         ));
     }
 }
@@ -2473,85 +2480,85 @@ fn validate_optional_evidence_pack_metadata(
     };
     validate_optional_non_empty(
         evidence_pack.pack_id.as_deref(),
-        format!("{path}.pack_id"),
+        format!("{path}.packId"),
         errors,
     );
     validate_optional_non_empty(
         evidence_pack.pack_version.as_deref(),
-        format!("{path}.pack_version"),
+        format!("{path}.packVersion"),
         errors,
     );
     validate_optional_object(
         evidence_pack.source_basis.as_ref(),
-        format!("{path}.source_basis"),
+        format!("{path}.sourceBasis"),
         errors,
     );
     validate_optional_object(
         evidence_pack.semantic_profile.as_ref(),
-        format!("{path}.semantic_profile"),
+        format!("{path}.semanticProfile"),
         errors,
     );
     validate_optional_object(
         evidence_pack.evidence_envelope.as_ref(),
-        format!("{path}.evidence_envelope"),
+        format!("{path}.evidenceEnvelope"),
         errors,
     );
     validate_string_list(
         &evidence_pack.required_gates,
         REQUIRED_EVIDENCE_PACK_GATES,
-        format!("{path}.required_gates"),
-        "unsupported evidence_pack required gate",
+        format!("{path}.requiredGates"),
+        "unsupported evidencePack required gate",
         errors,
     );
     validate_string_list(
         &evidence_pack.allowed_outputs,
         SUPPORTED_EVIDENCE_PACK_OUTPUTS,
-        format!("{path}.allowed_outputs"),
-        "unsupported evidence_pack allowed output",
+        format!("{path}.allowedOutputs"),
+        "unsupported evidencePack allowed output",
         errors,
     );
     validate_optional_non_empty(
         evidence_pack.policy_id.as_deref(),
-        format!("{path}.policy_id"),
+        format!("{path}.policyId"),
         errors,
     );
     validate_optional_non_empty(
         evidence_pack.policy_version.as_deref(),
-        format!("{path}.policy_version"),
+        format!("{path}.policyVersion"),
         errors,
     );
     validate_optional_non_empty(
         evidence_pack.policy_hash.as_deref(),
-        format!("{path}.policy_hash"),
+        format!("{path}.policyHash"),
         errors,
     );
     if let Some(policy_hash) = evidence_pack.policy_hash.as_deref() {
-        validate_sha256_digest(policy_hash, format!("{path}.policy_hash"), errors);
+        validate_sha256_digest(policy_hash, format!("{path}.policyHash"), errors);
     }
     match verify_evidence_pack_policy_hash(evidence_pack) {
         Ok(Some(false)) => errors.push(ValidationError::new(
             ValidationCondition::PolicyHashMismatch,
-            format!("{path}.policy_hash"),
-            "policy_hash does not match the canonical inline evidence_pack policy",
+            format!("{path}.policyHash"),
+            "policyHash does not match the canonical inline evidencePack policy",
         )),
         Ok(Some(true) | None) => {}
         Err(_) => errors.push(ValidationError::new(
             ValidationCondition::PolicyNotCanonicalizable,
-            format!("{path}.policy_hash"),
-            "policy_hash could not be verified because the inline evidence_pack policy could not be canonicalized",
+            format!("{path}.policyHash"),
+            "policyHash could not be verified because the inline evidencePack policy could not be canonicalized",
         )),
     }
     validate_optional_non_empty(
         evidence_pack.odrl_policy_url.as_deref(),
-        format!("{path}.odrl_policy_url"),
+        format!("{path}.odrlPolicyUrl"),
         errors,
     );
     if let Some(odrl_policy_url) = evidence_pack.odrl_policy_url.as_deref() {
-        validate_https_url(odrl_policy_url, format!("{path}.odrl_policy_url"), errors);
+        validate_https_url(odrl_policy_url, format!("{path}.odrlPolicyUrl"), errors);
     }
     validate_odrl_enforcement_profile(
         evidence_pack.odrl_enforcement.as_ref(),
-        format!("{path}.odrl_enforcement"),
+        format!("{path}.odrlEnforcement"),
         errors,
     );
 }
@@ -2620,13 +2627,13 @@ fn validate_odrl_enforcement_profile(
     if enforcement.constraint_terms.is_empty() {
         errors.push(ValidationError::new(
             ValidationCondition::MissingMember,
-            format!("{path}.constraint_terms"),
+            format!("{path}.constraintTerms"),
             "ODRL enforcement profile must list at least one constraint term",
         ));
     }
     let mut terms = BTreeSet::new();
     for (index, term) in enforcement.constraint_terms.iter().enumerate() {
-        let term_path = format!("{path}.constraint_terms[{index}]");
+        let term_path = format!("{path}.constraintTerms[{index}]");
         validate_non_empty(term, term_path.clone(), errors);
         if !term.trim().is_empty() && !SUPPORTED_ODRL_ENFORCEMENT_TERMS.contains(&term.as_str()) {
             errors.push(ValidationError::new(
@@ -2667,25 +2674,25 @@ fn validate_collection_limits(manifest: &MetadataManifest, errors: &mut Vec<Vali
     validate_count_limit(manifest.profiles.len(), "profiles", MAX_PROFILES, errors);
     validate_count_limit(
         manifest.catalog.conforms_to.len(),
-        "catalog.conforms_to",
+        "catalog.conformsTo",
         MAX_CATALOG_CONFORMS_TO,
         errors,
     );
     validate_count_limit(
         manifest.catalog.application_profiles.len(),
-        "catalog.application_profiles",
+        "catalog.applicationProfiles",
         MAX_CATALOG_APPLICATION_PROFILES,
         errors,
     );
     validate_count_limit(
         manifest.evaluation_profiles.len(),
-        "evaluation_profiles",
+        "evaluationProfiles",
         MAX_TOP_LEVEL_COLLECTION_ITEMS,
         errors,
     );
     validate_count_limit(
         manifest.ecosystem_bindings.len(),
-        "ecosystem_bindings",
+        "ecosystemBindings",
         MAX_TOP_LEVEL_COLLECTION_ITEMS,
         errors,
     );
@@ -2697,7 +2704,7 @@ fn validate_collection_limits(manifest: &MetadataManifest, errors: &mut Vec<Vali
     );
     validate_count_limit(
         manifest.evidence_types.len(),
-        "evidence_types",
+        "evidenceTypes",
         MAX_TOP_LEVEL_COLLECTION_ITEMS,
         errors,
     );
@@ -2709,7 +2716,7 @@ fn validate_collection_limits(manifest: &MetadataManifest, errors: &mut Vec<Vali
     );
     validate_count_limit(
         manifest.public_services.len(),
-        "public_services",
+        "publicServices",
         MAX_TOP_LEVEL_COLLECTION_ITEMS,
         errors,
     );
@@ -2721,7 +2728,7 @@ fn validate_collection_limits(manifest: &MetadataManifest, errors: &mut Vec<Vali
     );
     validate_count_limit(
         manifest.data_services.len(),
-        "data_services",
+        "dataServices",
         MAX_TOP_LEVEL_COLLECTION_ITEMS,
         errors,
     );
@@ -2753,7 +2760,7 @@ fn validate_collection_limits(manifest: &MetadataManifest, errors: &mut Vec<Vali
     for (index, requirement) in manifest.requirements.iter().enumerate() {
         validate_count_limit(
             requirement.procedure_contexts.len(),
-            format!("requirements[{index}].procedure_contexts"),
+            format!("requirements[{index}].procedureContexts"),
             MAX_URI_LIST_ITEMS,
             errors,
         );
@@ -2761,7 +2768,7 @@ fn validate_collection_limits(manifest: &MetadataManifest, errors: &mut Vec<Vali
     for (index, evidence_type) in manifest.evidence_types.iter().enumerate() {
         validate_count_limit(
             evidence_type.information_concepts.len(),
-            format!("evidence_types[{index}].information_concepts"),
+            format!("evidenceTypes[{index}].informationConcepts"),
             MAX_URI_LIST_ITEMS,
             errors,
         );
@@ -2770,13 +2777,13 @@ fn validate_collection_limits(manifest: &MetadataManifest, errors: &mut Vec<Vali
         let dataset_path = format!("datasets[{dataset_index}]");
         validate_count_limit(
             dataset.conforms_to.len(),
-            format!("{dataset_path}.conforms_to"),
+            format!("{dataset_path}.conformsTo"),
             MAX_URI_LIST_ITEMS,
             errors,
         );
         validate_count_limit(
             dataset.applicable_legislation.len(),
-            format!("{dataset_path}.applicable_legislation"),
+            format!("{dataset_path}.applicableLegislation"),
             MAX_URI_LIST_ITEMS,
             errors,
         );
@@ -2795,10 +2802,10 @@ fn validate_collection_limits(manifest: &MetadataManifest, errors: &mut Vec<Vali
             );
         }
         for (offering_index, offering) in dataset.evidence_offerings.iter().enumerate() {
-            let offering_path = format!("{dataset_path}.evidence_offerings[{offering_index}]");
+            let offering_path = format!("{dataset_path}.evidenceOfferings[{offering_index}]");
             validate_count_limit(
                 offering.procedure_contexts.len(),
-                format!("{offering_path}.procedure_contexts"),
+                format!("{offering_path}.procedureContexts"),
                 MAX_URI_LIST_ITEMS,
                 errors,
             );
@@ -2862,7 +2869,7 @@ fn validate_count_limit(
 
 pub fn validate_manifest(manifest: &MetadataManifest) -> Result<(), MetadataError> {
     let mut errors = Vec::new();
-    if manifest.schema_version != "registry-manifest/v1" {
+    if manifest.api_version != METADATA_API_VERSION || manifest.kind != METADATA_KIND {
         return Err(MetadataError::VersionUnsupported);
     }
     validate_collection_limits(manifest, &mut errors);
@@ -2871,7 +2878,7 @@ pub fn validate_manifest(manifest: &MetadataManifest) -> Result<(), MetadataErro
     }
     validate_vocabularies(&manifest.vocabularies, &mut errors);
     validate_id(&manifest.catalog.id, "catalog.id", &mut errors);
-    validate_http_url(&manifest.catalog.base_url, "catalog.base_url", &mut errors);
+    validate_http_url(&manifest.catalog.base_url, "catalog.baseUrl", &mut errors);
     validate_non_empty(&manifest.catalog.title.text(), "catalog.title", &mut errors);
     validate_non_empty(
         &manifest.catalog.publisher.name,
@@ -2886,31 +2893,31 @@ pub fn validate_manifest(manifest: &MetadataManifest) -> Result<(), MetadataErro
     );
     validate_optional_uri(
         manifest.catalog.publisher.authority_type.as_deref(),
-        "catalog.publisher.authority_type",
+        "catalog.publisher.authorityType",
         &manifest.vocabularies,
         &mut errors,
     );
     validate_uri_list(
         &manifest.catalog.conforms_to,
-        "catalog.conforms_to",
+        "catalog.conformsTo",
         &manifest.vocabularies,
         &mut errors,
     );
     for (index, profile) in manifest.catalog.application_profiles.iter().enumerate() {
         validate_id(
             &profile.id,
-            format!("catalog.application_profiles[{index}].id"),
+            format!("catalog.applicationProfiles[{index}].id"),
             &mut errors,
         );
         validate_non_empty(
             &profile.version,
-            format!("catalog.application_profiles[{index}].version"),
+            format!("catalog.applicationProfiles[{index}].version"),
             &mut errors,
         );
         if !is_supported_application_profile(&profile.id) {
             errors.push(ValidationError::new(
                 ValidationCondition::Unsupported,
-                format!("catalog.application_profiles[{index}].id"),
+                format!("catalog.applicationProfiles[{index}].id"),
                 "application profile is not supported by the current renderer",
             ));
         }
@@ -2950,13 +2957,13 @@ pub fn validate_manifest(manifest: &MetadataManifest) -> Result<(), MetadataErro
         }
         validate_uri(
             &codelist.scheme_iri,
-            format!("{path}.scheme_iri"),
+            format!("{path}.schemeIri"),
             &manifest.vocabularies,
             &mut errors,
         );
         validate_optional_uri(
             codelist.external_ref.as_deref(),
-            format!("{path}.external_ref"),
+            format!("{path}.externalReference"),
             &manifest.vocabularies,
             &mut errors,
         );
@@ -2999,25 +3006,25 @@ pub fn validate_manifest(manifest: &MetadataManifest) -> Result<(), MetadataErro
         );
         validate_uri_list(
             &dataset.conforms_to,
-            format!("{path}.conforms_to"),
+            format!("{path}.conformsTo"),
             &manifest.vocabularies,
             &mut errors,
         );
         validate_uri_list(
             &dataset.applicable_legislation,
-            format!("{path}.applicable_legislation"),
+            format!("{path}.applicableLegislation"),
             &manifest.vocabularies,
             &mut errors,
         );
         validate_optional_uri(
             dataset.spatial_coverage.as_deref(),
-            format!("{path}.spatial_coverage"),
+            format!("{path}.spatialCoverage"),
             &manifest.vocabularies,
             &mut errors,
         );
         let mut dataset_public_service_ids = BTreeSet::new();
         for (service_index, service) in dataset.public_services.iter().enumerate() {
-            let service_path = format!("{path}.public_services[{service_index}]");
+            let service_path = format!("{path}.publicServices[{service_index}]");
             validate_non_empty(
                 &service.title.text(),
                 format!("{service_path}.title"),
@@ -3289,20 +3296,100 @@ pub fn render_catalog(compiled: &CompiledMetadata) -> Value {
     if !compiled.ecosystem_bindings().is_empty() {
         catalog["ecosystem_bindings"] = json!(compiled.ecosystem_bindings());
     }
-    catalog
+    publication_projection(catalog)
+}
+
+/// Project shared authored types into the publication contract. Embedded
+/// foreign values keep their vocabulary and are never traversed.
+fn publication_projection(value: Value) -> Value {
+    match value {
+        Value::Array(items) => {
+            Value::Array(items.into_iter().map(publication_projection).collect())
+        }
+        Value::Object(members) => Value::Object(
+            members
+                .into_iter()
+                .map(|(key, value)| {
+                    let foreign = matches!(
+                        key.as_str(),
+                        "sourceBasis"
+                            | "semanticProfile"
+                            | "evidenceEnvelope"
+                            | "sourceMapping"
+                            | "policy"
+                            | "fixtures"
+                            | "syntheticData"
+                            | "vocabulary"
+                            | "requestEnvelope"
+                            | "responseEnvelope"
+                            | "transport"
+                            | "trustFramework"
+                            | "credentialFormat"
+                            | "assuranceModel"
+                            | "conformance"
+                    );
+                    let value = if foreign {
+                        value
+                    } else {
+                        publication_projection(value)
+                    };
+                    let output_key = match key.as_str() {
+                        "documentationUrl" => "documentation_url",
+                        "claimId" => "claim_id",
+                        "subjectIdType" => "subject_id_type",
+                        "maxSourceObservedAgeSeconds" => "max_source_observed_age_seconds",
+                        "evidencePack" => "evidence_pack",
+                        "packId" => "pack_id",
+                        "packVersion" => "pack_version",
+                        "sourceBasis" => "source_basis",
+                        "semanticProfile" => "semantic_profile",
+                        "evidenceEnvelope" => "evidence_envelope",
+                        "requiredGates" => "required_gates",
+                        "allowedOutputs" => "allowed_outputs",
+                        "policyId" => "policy_id",
+                        "policyVersion" => "policy_version",
+                        "policyHash" => "policy_hash",
+                        "sourceMapping" => "source_mapping",
+                        "syntheticData" => "synthetic_data",
+                        "odrlPolicyUrl" => "odrl_policy_url",
+                        "odrlEnforcement" => "odrl_enforcement",
+                        "constraintTerms" => "constraint_terms",
+                        "requestEnvelope" => "request_envelope",
+                        "responseEnvelope" => "response_envelope",
+                        "trustFramework" => "trust_framework",
+                        "credentialFormat" => "credential_format",
+                        "assuranceModel" => "assurance_model",
+                        "conformsTo" => "conforms_to",
+                        "endpointUrl" => "endpoint_url",
+                        "discoveryUrl" => "discovery_url",
+                        "preferredMode" => "preferred_mode",
+                        "minLength" => "min_length",
+                        "maxLength" => "max_length",
+                        _ => key.as_str(),
+                    }
+                    .to_owned();
+                    (output_key, value)
+                })
+                .collect(),
+        ),
+        scalar => scalar,
+    }
 }
 
 pub fn render_evidence_offerings(compiled: &CompiledMetadata) -> Value {
-    json!({
+    publication_projection(json!({
         "schema_version": EVIDENCE_OFFERINGS_SCHEMA_VERSION,
         "evidence_offerings": compiled.evidence_offerings().collect::<Vec<_>>(),
-    })
+    }))
 }
 
 pub fn render_evidence_offering(compiled: &CompiledMetadata, offering_id: &str) -> Option<Value> {
-    compiled
-        .evidence_offering(offering_id)
-        .map(|offering| with_schema_version(json!(offering), EVIDENCE_OFFERING_SCHEMA_VERSION))
+    compiled.evidence_offering(offering_id).map(|offering| {
+        with_schema_version(
+            publication_projection(json!(offering)),
+            EVIDENCE_OFFERING_SCHEMA_VERSION,
+        )
+    })
 }
 
 fn with_schema_version(mut value: Value, schema_version: &str) -> Value {
@@ -3873,18 +3960,18 @@ fn validate_requirements<'a>(
         validate_non_empty(&requirement.title.text(), format!("{path}.title"), errors);
         validate_optional_uri(
             requirement.rdf_type.as_deref(),
-            format!("{path}.rdf_type"),
+            format!("{path}.rdfType"),
             &manifest.vocabularies,
             errors,
         );
         validate_uri_or_code_list(
             &requirement.procedure_contexts,
-            format!("{path}.procedure_contexts"),
+            format!("{path}.procedureContexts"),
             &manifest.vocabularies,
             errors,
         );
         for (framework_index, framework) in requirement.reference_frameworks.iter().enumerate() {
-            let framework_path = format!("{path}.reference_frameworks[{framework_index}]");
+            let framework_path = format!("{path}.referenceFrameworks[{framework_index}]");
             validate_uri(
                 &framework.iri,
                 format!("{framework_path}.iri"),
@@ -3908,7 +3995,7 @@ fn validate_evidence_types<'a>(
 ) -> BTreeSet<&'a str> {
     let mut ids = BTreeSet::new();
     for (index, evidence_type) in manifest.evidence_types.iter().enumerate() {
-        let path = format!("evidence_types[{index}]");
+        let path = format!("evidenceTypes[{index}]");
         validate_id(&evidence_type.id, format!("{path}.id"), errors);
         if !ids.insert(evidence_type.id.as_str()) {
             errors.push(ValidationError::new(
@@ -3947,7 +4034,7 @@ fn validate_evidence_types<'a>(
         }
         validate_uri_list(
             &evidence_type.information_concepts,
-            format!("{path}.information_concepts"),
+            format!("{path}.informationConcepts"),
             &manifest.vocabularies,
             errors,
         );
@@ -3979,8 +4066,7 @@ fn validate_requirement_evidence_type_lists(
         let total_lists = requirement.evidence_type_lists.len();
         let mut list_ids = BTreeSet::new();
         for (list_index, list) in requirement.evidence_type_lists.iter().enumerate() {
-            let path =
-                format!("requirements[{requirement_index}].evidence_type_lists[{list_index}]");
+            let path = format!("requirements[{requirement_index}].evidenceTypeLists[{list_index}]");
             let list_id = evidence_type_list_manifest_id(list, list_index, total_lists);
             validate_id(&list_id, format!("{path}.id"), errors);
             if !list_ids.insert(list_id) {
@@ -3996,14 +4082,14 @@ fn validate_requirement_evidence_type_lists(
             if list.evidence_types.is_empty() {
                 errors.push(ValidationError::new(
                     ValidationCondition::MissingMember,
-                    format!("{path}.evidence_types"),
+                    format!("{path}.evidenceTypes"),
                     "evidence type list must include at least one evidence type",
                 ));
             }
 
             let mut listed_evidence_types = BTreeSet::new();
             for (evidence_type_index, evidence_type_id) in list.evidence_types.iter().enumerate() {
-                let evidence_type_path = format!("{path}.evidence_types[{evidence_type_index}]");
+                let evidence_type_path = format!("{path}.evidenceTypes[{evidence_type_index}]");
                 validate_id(evidence_type_id, &evidence_type_path, errors);
                 if !listed_evidence_types.insert(evidence_type_id.as_str()) {
                     errors.push(ValidationError::new(
@@ -4067,7 +4153,7 @@ fn validate_service_catalog<'a>(
         validate_non_empty(&authority.name, format!("{path}.name"), errors);
         validate_optional_uri(
             authority.authority_type.as_deref(),
-            format!("{path}.authority_type"),
+            format!("{path}.authorityType"),
             &manifest.vocabularies,
             errors,
         );
@@ -4082,7 +4168,7 @@ fn validate_service_catalog<'a>(
     let mut service_ids = BTreeSet::new();
     let mut channel_ids = BTreeSet::new();
     for (index, service) in manifest.public_services.iter().enumerate() {
-        let path = format!("public_services[{index}]");
+        let path = format!("publicServices[{index}]");
         validate_id(&service.id, format!("{path}.id"), errors);
         if !service_ids.insert(service.id.as_str()) {
             errors.push(ValidationError::new(
@@ -4109,12 +4195,12 @@ fn validate_service_catalog<'a>(
             )),
         }
         if let Some(authority_id) = service.competent_authority.as_deref() {
-            validate_id(authority_id, format!("{path}.competent_authority"), errors);
+            validate_id(authority_id, format!("{path}.competentAuthority"), errors);
             if !authority_ids.contains(authority_id) {
                 errors.push(ValidationError::new(
                     ValidationCondition::UnknownReference,
-                    format!("{path}.competent_authority"),
-                    "public service competent_authority must reference a known authority",
+                    format!("{path}.competentAuthority"),
+                    "public service competentAuthority must reference a known authority",
                 ));
             }
         }
@@ -4127,14 +4213,14 @@ fn validate_service_catalog<'a>(
         for (requirement_index, requirement_id) in service.holds_requirements.iter().enumerate() {
             validate_id(
                 requirement_id,
-                format!("{path}.holds_requirements[{requirement_index}]"),
+                format!("{path}.holdsRequirements[{requirement_index}]"),
                 errors,
             );
             if !requirement_ids.contains(requirement_id.as_str()) {
                 errors.push(ValidationError::new(
                     ValidationCondition::UnknownReference,
-                    format!("{path}.holds_requirements[{requirement_index}]"),
-                    "public service holds_requirements must reference a known requirement",
+                    format!("{path}.holdsRequirements[{requirement_index}]"),
+                    "public service holdsRequirements must reference a known requirement",
                 ));
             }
         }
@@ -4162,13 +4248,13 @@ fn validate_service_catalog<'a>(
                 errors,
             );
             if let Some(access_url) = channel.access_url.as_deref() {
-                validate_http_url(access_url, format!("{channel_path}.access_url"), errors);
+                validate_http_url(access_url, format!("{channel_path}.accessUrl"), errors);
             }
         }
         for (index, data_service_id) in service.data_services.iter().enumerate() {
             validate_id(
                 data_service_id,
-                format!("{path}.data_services[{index}]"),
+                format!("{path}.dataServices[{index}]"),
                 errors,
             );
         }
@@ -4199,14 +4285,14 @@ fn validate_service_catalog<'a>(
         {
             errors.push(ValidationError::new(
                 ValidationCondition::InvalidUrl,
-                format!("{path}.documentation_url"),
+                format!("{path}.documentationUrl"),
                 "module documentation URL must be a well-formed absolute HTTP(S) IRI",
             ));
         }
     }
     let mut data_service_ids = BTreeSet::new();
     for (index, data_service) in manifest.data_services.iter().enumerate() {
-        let path = format!("data_services[{index}]");
+        let path = format!("dataServices[{index}]");
         validate_id(&data_service.id, format!("{path}.id"), errors);
         if !data_service_ids.insert(data_service.id.as_str()) {
             errors.push(ValidationError::new(
@@ -4223,18 +4309,18 @@ fn validate_service_catalog<'a>(
         );
         validate_non_empty(&data_service.title.text(), format!("{path}.title"), errors);
         if let Some(endpoint_url) = data_service.endpoint_url.as_deref() {
-            validate_http_url(endpoint_url, format!("{path}.endpoint_url"), errors);
+            validate_http_url(endpoint_url, format!("{path}.endpointUrl"), errors);
         }
         if let Some(endpoint_description) = data_service.endpoint_description.as_deref() {
             validate_http_url(
                 endpoint_description,
-                format!("{path}.endpoint_description"),
+                format!("{path}.endpointDescription"),
                 errors,
             );
         }
         validate_optional_uri(
             data_service.conforms_to.as_deref(),
-            format!("{path}.conforms_to"),
+            format!("{path}.conformsTo"),
             &manifest.vocabularies,
             errors,
         );
@@ -4244,8 +4330,8 @@ fn validate_service_catalog<'a>(
             if !data_service_ids.contains(data_service_id.as_str()) {
                 errors.push(ValidationError::new(
                     ValidationCondition::UnknownReference,
-                    format!("public_services[{service_index}].data_services[{index}]"),
-                    "public service data_services must reference a known data service",
+                    format!("publicServices[{service_index}].dataServices[{index}]"),
+                    "public service dataServices must reference a known data service",
                 ));
             }
         }
@@ -4282,13 +4368,13 @@ fn validate_service_catalog<'a>(
         if let Some(validation) = form.validates_with.as_ref() {
             validate_optional_uri(
                 validation.json_schema.as_deref(),
-                format!("{path}.validates_with.json_schema"),
+                format!("{path}.validatesWith.jsonSchema"),
                 &manifest.vocabularies,
                 errors,
             );
             validate_optional_uri(
                 validation.shacl.as_deref(),
-                format!("{path}.validates_with.shacl"),
+                format!("{path}.validatesWith.shacl"),
                 &manifest.vocabularies,
                 errors,
             );
@@ -4332,11 +4418,11 @@ fn validate_service_catalog<'a>(
             validate_occurs(
                 section.min_occurs,
                 section.max_occurs,
-                format!("{section_path}.min_occurs"),
+                format!("{section_path}.minOccurs"),
                 errors,
             );
             if let Some(visible_when) = section.visible_when.as_ref() {
-                validate_visibility(visible_when, format!("{section_path}.visible_when"), errors);
+                validate_visibility(visible_when, format!("{section_path}.visibleWhen"), errors);
             }
             for (field_index, field) in section.fields.iter().enumerate() {
                 let field_path = format!("{section_path}.fields[{field_index}]");
@@ -4356,13 +4442,13 @@ fn validate_service_catalog<'a>(
             if !form_ids.contains(form_id.as_str()) {
                 errors.push(ValidationError::new(
                     ValidationCondition::UnknownReference,
-                    format!("public_services[{service_index}].forms[{index}]"),
+                    format!("publicServices[{service_index}].forms[{index}]"),
                     "public service forms must reference a known form",
                 ));
             } else if form_service_by_id.get(form_id.as_str()) != Some(&service.id.as_str()) {
                 errors.push(ValidationError::new(
                     ValidationCondition::UnknownReference,
-                    format!("public_services[{service_index}].forms[{index}]"),
+                    format!("publicServices[{service_index}].forms[{index}]"),
                     "public service forms must reference forms owned by the same public service",
                 ));
             }
@@ -4405,32 +4491,32 @@ fn validate_form_field<'a>(
     );
     validate_optional_uri(
         field.data_type.as_deref(),
-        format!("{path}.data_type"),
+        format!("{path}.dataType"),
         vocabularies,
         errors,
     );
     if let Some(requirement_id) = field.supports_requirement.as_deref() {
         validate_id(
             requirement_id,
-            format!("{path}.supports_requirement"),
+            format!("{path}.supportsRequirement"),
             errors,
         );
         if !requirement_ids.contains(requirement_id) {
             errors.push(ValidationError::new(
                 ValidationCondition::UnknownReference,
-                format!("{path}.supports_requirement"),
-                "form field supports_requirement must reference a known requirement",
+                format!("{path}.supportsRequirement"),
+                "form field supportsRequirement must reference a known requirement",
             ));
         }
     }
     validate_occurs(
         field.min_occurs,
         field.max_occurs,
-        format!("{path}.min_occurs"),
+        format!("{path}.minOccurs"),
         errors,
     );
     if let Some(visible_when) = field.visible_when.as_ref() {
-        validate_visibility(visible_when, format!("{path}.visible_when"), errors);
+        validate_visibility(visible_when, format!("{path}.visibleWhen"), errors);
     }
     if let Some(fulfillment) = field.fulfillment.as_ref() {
         for (index, mode) in fulfillment.modes.iter().enumerate() {
@@ -4439,7 +4525,7 @@ fn validate_form_field<'a>(
         if let Some(preferred_mode) = fulfillment.preferred_mode.as_deref() {
             validate_fulfillment_mode(
                 preferred_mode,
-                format!("{path}.fulfillment.preferred_mode"),
+                format!("{path}.fulfillment.preferredMode"),
                 errors,
             );
             if !fulfillment.modes.is_empty()
@@ -4447,7 +4533,7 @@ fn validate_form_field<'a>(
             {
                 errors.push(ValidationError::new(
                     ValidationCondition::InvalidValue,
-                    format!("{path}.fulfillment.preferred_mode"),
+                    format!("{path}.fulfillment.preferredMode"),
                     "preferred fulfillment mode must be listed in modes",
                 ));
             }
@@ -4466,7 +4552,7 @@ fn validate_occurs(
             errors.push(ValidationError::new(
                 ValidationCondition::InvalidValue,
                 path,
-                "max_occurs must be greater than or equal to min_occurs",
+                "maxOccurs must be greater than or equal to minOccurs",
             ));
         }
     }
@@ -4514,13 +4600,13 @@ fn validate_service_catalog_dataset_refs(
         for (index, dataset_id) in service.produces.iter().enumerate() {
             validate_id(
                 dataset_id,
-                format!("public_services[{service_index}].produces[{index}]"),
+                format!("publicServices[{service_index}].produces[{index}]"),
                 errors,
             );
             if !dataset_ids.contains(dataset_id.as_str()) {
                 errors.push(ValidationError::new(
                     ValidationCondition::UnknownReference,
-                    format!("public_services[{service_index}].produces[{index}]"),
+                    format!("publicServices[{service_index}].produces[{index}]"),
                     "public service produces must reference a known dataset",
                 ));
             }
@@ -4530,29 +4616,29 @@ fn validate_service_catalog_dataset_refs(
         if data_service.serves_datasets.is_empty() {
             errors.push(ValidationError::new(
                 ValidationCondition::MissingMember,
-                format!("data_services[{index}].serves_datasets"),
-                "data service serves_datasets must contain at least one dataset",
+                format!("dataServices[{index}].servesDatasets"),
+                "data service servesDatasets must contain at least one dataset",
             ));
         }
         let mut served_dataset_ids = BTreeSet::new();
         for (dataset_index, dataset_id) in data_service.serves_datasets.iter().enumerate() {
             validate_id(
                 dataset_id,
-                format!("data_services[{index}].serves_datasets[{dataset_index}]"),
+                format!("dataServices[{index}].servesDatasets[{dataset_index}]"),
                 errors,
             );
             if !dataset_ids.contains(dataset_id.as_str()) {
                 errors.push(ValidationError::new(
                     ValidationCondition::UnknownReference,
-                    format!("data_services[{index}].serves_datasets[{dataset_index}]"),
-                    "data service serves_datasets must reference a known dataset",
+                    format!("dataServices[{index}].servesDatasets[{dataset_index}]"),
+                    "data service servesDatasets must reference a known dataset",
                 ));
             }
             if !served_dataset_ids.insert(dataset_id.as_str()) {
                 errors.push(ValidationError::new(
                     ValidationCondition::DuplicateValue,
-                    format!("data_services[{index}].serves_datasets[{dataset_index}]"),
-                    "data service serves_datasets must not contain duplicates",
+                    format!("dataServices[{index}].servesDatasets[{dataset_index}]"),
+                    "data service servesDatasets must not contain duplicates",
                 ));
             }
         }
@@ -4603,12 +4689,12 @@ fn validate_distributions(
             errors,
         );
         if let Some(access_service_id) = distribution.access_service.as_deref() {
-            validate_id(access_service_id, format!("{path}.access_service"), errors);
+            validate_id(access_service_id, format!("{path}.accessService"), errors);
             if !service_refs.data_service_ids.contains(access_service_id) {
                 errors.push(ValidationError::new(
                     ValidationCondition::UnknownReference,
-                    format!("{path}.access_service"),
-                    "distribution access_service must reference a known data service",
+                    format!("{path}.accessService"),
+                    "distribution accessService must reference a known data service",
                 ));
             } else if data_services.get(access_service_id).is_some_and(|service| {
                 !service
@@ -4618,8 +4704,8 @@ fn validate_distributions(
             }) {
                 errors.push(ValidationError::new(
                     ValidationCondition::UnknownReference,
-                    format!("{path}.access_service"),
-                    "distribution access_service must serve the distribution dataset",
+                    format!("{path}.accessService"),
+                    "distribution accessService must serve the distribution dataset",
                 ));
             }
         }
@@ -4630,21 +4716,21 @@ fn validate_distributions(
             errors.push(ValidationError::new(
                 ValidationCondition::MissingMember,
                 path.clone(),
-                "distribution must declare access_service, access_url, or download_url",
+                "distribution must declare accessService, accessUrl, or downloadUrl",
             ));
         }
         validate_optional_distribution_url(
             distribution.access_url.as_deref(),
-            format!("{path}.access_url"),
+            format!("{path}.accessUrl"),
             errors,
         );
         validate_optional_distribution_url(
             distribution.download_url.as_deref(),
-            format!("{path}.download_url"),
+            format!("{path}.downloadUrl"),
             errors,
         );
         if let Some(media_type) = distribution.media_type.as_deref() {
-            validate_media_type(media_type, format!("{path}.media_type"), errors);
+            validate_media_type(media_type, format!("{path}.mediaType"), errors);
         }
         validate_optional_uri(
             distribution.format.as_deref(),
@@ -4686,7 +4772,7 @@ fn validate_entities(
         }
         validate_optional_uri(
             entity.concept_uri.as_deref(),
-            format!("{entity_path}.concept_uri"),
+            format!("{entity_path}.conceptUri"),
             vocabularies,
             errors,
         );
@@ -4750,21 +4836,21 @@ fn validate_entities(
             let Some(target) = relationship.target_name() else {
                 errors.push(ValidationError::new(
                     ValidationCondition::MissingMember,
-                    format!("{relationship_path}.target_entity"),
-                    "relationship target_entity is required",
+                    format!("{relationship_path}.targetEntity"),
+                    "relationship targetEntity is required",
                 ));
                 continue;
             };
             if !entity_names.contains(target) {
                 errors.push(ValidationError::new(
                     ValidationCondition::UnknownReference,
-                    format!("{relationship_path}.target_entity"),
+                    format!("{relationship_path}.targetEntity"),
                     "relationship target must name an entity in the same dataset",
                 ));
             }
             validate_optional_uri(
                 relationship.concept_uri.as_deref(),
-                format!("{relationship_path}.concept_uri"),
+                format!("{relationship_path}.conceptUri"),
                 vocabularies,
                 errors,
             );
@@ -4808,7 +4894,7 @@ fn validate_evidence_offerings(
         })
         .collect::<BTreeMap<_, _>>();
     for (index, offering) in dataset.evidence_offerings.iter().enumerate() {
-        let offering_path = format!("{path}.evidence_offerings[{index}]");
+        let offering_path = format!("{path}.evidenceOfferings[{index}]");
         validate_id(&offering.id, format!("{offering_path}.id"), errors);
         if !offering_ids.insert(offering.id.clone()) {
             errors.push(ValidationError::new(
@@ -4830,30 +4916,30 @@ fn validate_evidence_offerings(
         );
         validate_id(
             &offering.evidence_type,
-            format!("{offering_path}.evidence_type"),
+            format!("{offering_path}.evidenceType"),
             errors,
         );
         if !evidence_type_ids.contains(offering.evidence_type.as_str()) {
             errors.push(ValidationError::new(
                 ValidationCondition::UnknownReference,
-                format!("{offering_path}.evidence_type"),
+                format!("{offering_path}.evidenceType"),
                 "evidence offering must reference a known evidence type",
             ));
         }
         validate_id(
             &offering.issuing_authority.id,
-            format!("{offering_path}.issuing_authority.id"),
+            format!("{offering_path}.issuingAuthority.id"),
             errors,
         );
         validate_optional_uri(
             offering.issuing_authority.iri.as_deref(),
-            format!("{offering_path}.issuing_authority.iri"),
+            format!("{offering_path}.issuingAuthority.iri"),
             vocabularies,
             errors,
         );
         validate_non_empty(
             &offering.issuing_authority.name,
-            format!("{offering_path}.issuing_authority.name"),
+            format!("{offering_path}.issuingAuthority.name"),
             errors,
         );
         if offering
@@ -4864,7 +4950,7 @@ fn validate_evidence_offerings(
         {
             errors.push(ValidationError::new(
                 ValidationCondition::EmptyValue,
-                format!("{offering_path}.issuing_authority.country"),
+                format!("{offering_path}.issuingAuthority.country"),
                 "issuing authority country must not be empty when present",
             ));
         }
@@ -4889,27 +4975,27 @@ fn validate_evidence_offerings(
         if offering.lookup_keys.is_empty() {
             errors.push(ValidationError::new(
                 ValidationCondition::MissingMember,
-                format!("{offering_path}.lookup_keys"),
+                format!("{offering_path}.lookupKeys"),
                 "evidence offering must declare at least one lookup key",
             ));
         }
         for (key_index, key) in offering.lookup_keys.iter().enumerate() {
             validate_id(
                 key,
-                format!("{offering_path}.lookup_keys[{key_index}]"),
+                format!("{offering_path}.lookupKeys[{key_index}]"),
                 errors,
             );
             if !fields.contains(key.as_str()) {
                 errors.push(ValidationError::new(
                     ValidationCondition::UnknownReference,
-                    format!("{offering_path}.lookup_keys[{key_index}]"),
+                    format!("{offering_path}.lookupKeys[{key_index}]"),
                     "lookup key must reference a field on the offering entity",
                 ));
             }
         }
         validate_uri_or_code_list(
             &offering.procedure_contexts,
-            format!("{offering_path}.procedure_contexts"),
+            format!("{offering_path}.procedureContexts"),
             vocabularies,
             errors,
         );
@@ -4923,7 +5009,7 @@ fn validate_evidence_offerings(
         if offering.access.kind != REGISTRY_EVIDENCE_ACCESS_KIND {
             validate_optional_uri(
                 offering.access.conforms_to.as_deref(),
-                format!("{offering_path}.access.conforms_to"),
+                format!("{offering_path}.access.conformsTo"),
                 vocabularies,
                 errors,
             );
@@ -4939,14 +5025,14 @@ fn validate_evidence_offerings(
             if let Some(endpoint_url) = offering.access.endpoint_url.as_deref() {
                 validate_http_url(
                     endpoint_url,
-                    format!("{offering_path}.access.endpoint_url"),
+                    format!("{offering_path}.access.endpointUrl"),
                     errors,
                 );
             }
             if let Some(discovery_url) = offering.access.discovery_url.as_deref() {
                 validate_http_url(
                     discovery_url,
-                    format!("{offering_path}.access.discovery_url"),
+                    format!("{offering_path}.access.discoveryUrl"),
                     errors,
                 );
             }
@@ -4984,31 +5070,31 @@ fn validate_registry_evidence_access(
         Some(conforms_to) if !conforms_to.trim().is_empty() => {}
         _ => errors.push(ValidationError::new(
             ValidationCondition::MissingMember,
-            format!("{offering_path}.access.conforms_to"),
+            format!("{offering_path}.access.conformsTo"),
             "registry-evidence access must declare the response profile it conforms to",
         )),
     }
     match offering.access.endpoint_url.as_deref() {
         Some(endpoint_url) => validate_https_url(
             endpoint_url,
-            format!("{offering_path}.access.endpoint_url"),
+            format!("{offering_path}.access.endpointUrl"),
             errors,
         ),
         None => errors.push(ValidationError::new(
             ValidationCondition::MissingMember,
-            format!("{offering_path}.access.endpoint_url"),
+            format!("{offering_path}.access.endpointUrl"),
             "registry-evidence access must declare an HTTPS endpoint URL",
         )),
     }
     match offering.access.discovery_url.as_deref() {
         Some(discovery_url) => validate_https_url(
             discovery_url,
-            format!("{offering_path}.access.discovery_url"),
+            format!("{offering_path}.access.discoveryUrl"),
             errors,
         ),
         None => errors.push(ValidationError::new(
             ValidationCondition::MissingMember,
-            format!("{offering_path}.access.discovery_url"),
+            format!("{offering_path}.access.discoveryUrl"),
             "registry-evidence access must declare an HTTPS discovery URL",
         )),
     }
@@ -5165,7 +5251,7 @@ fn validate_policy_constraint(
     let left_operand = expand_policy_uri(&constraint.left_operand, vocabularies);
     validate_policy_iri(
         &constraint.left_operand,
-        format!("{path}.left_operand"),
+        format!("{path}.leftOperand"),
         vocabularies,
         errors,
     );
@@ -5180,7 +5266,7 @@ fn validate_policy_constraint(
     match (has_iri, has_value) {
         (true, false) => {
             if let Some(iri) = constraint.right_operand.iri.as_deref() {
-                validate_policy_iri(iri, format!("{path}.right_operand"), vocabularies, errors);
+                validate_policy_iri(iri, format!("{path}.rightOperand"), vocabularies, errors);
             }
         }
         (false, true) => {
@@ -5190,14 +5276,14 @@ fn validate_policy_constraint(
             {
                 errors.push(ValidationError::new(
                     ValidationCondition::InvalidIri,
-                    format!("{path}.right_operand"),
+                    format!("{path}.rightOperand"),
                     "right operand must be an IRI for this left operand",
                 ));
             }
         }
         _ => errors.push(ValidationError::new(
             ValidationCondition::InvalidValue,
-            format!("{path}.right_operand"),
+            format!("{path}.rightOperand"),
             "right operand must contain exactly one of iri or value",
         )),
     }
@@ -8102,8 +8188,11 @@ mod digest_tests {
     const FORMAT: registry_platform_yaml::FormatSpec<'static> =
         registry_platform_yaml::FormatSpec {
             kind: "ManifestMetadata",
-            envelope: registry_platform_yaml::EnvelopeRule::Exempt {
-                reason: "a metadata manifest names its version in schema_version",
+            envelope: registry_platform_yaml::EnvelopeRule::ApiVersionKind {
+                api_versions: &[registry_platform_yaml::ApiVersion::current(
+                    METADATA_API_VERSION,
+                )],
+                retired_api_versions: &[],
             },
             removed_keys: &[],
         };
@@ -8123,10 +8212,11 @@ mod digest_tests {
     fn source_manifest_digest_is_stable_for_yaml_formatting_and_key_order() {
         let first = manifest(
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: demo
-  base_url: https://metadata.example.test
+  baseUrl: https://metadata.example.test
   title: Demo
   publisher:
     name: Publisher
@@ -8143,9 +8233,10 @@ datasets: []
 catalog:
   publisher: {name: "Publisher"}
   title: "Demo"
-  base_url: "https://metadata.example.test"
+  baseUrl: "https://metadata.example.test"
   id: demo
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 "#,
         );
 
@@ -8159,40 +8250,43 @@ schema_version: registry-manifest/v1
     fn source_manifest_digest_moves_for_typed_changes_and_array_order() {
         let first = manifest(
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: demo
-  base_url: https://metadata.example.test
+  baseUrl: https://metadata.example.test
   title: Demo
   publisher:
     name: Publisher
-  conforms_to: [https://example.test/a, https://example.test/b]
+  conformsTo: [https://example.test/a, https://example.test/b]
 datasets: []
 "#,
         );
         let changed_field = manifest(
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: demo
-  base_url: https://metadata.example.test
+  baseUrl: https://metadata.example.test
   title: Changed
   publisher:
     name: Publisher
-  conforms_to: [https://example.test/a, https://example.test/b]
+  conformsTo: [https://example.test/a, https://example.test/b]
 datasets: []
 "#,
         );
         let changed_order = manifest(
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: demo
-  base_url: https://metadata.example.test
+  baseUrl: https://metadata.example.test
   title: Demo
   publisher:
     name: Publisher
-  conforms_to: [https://example.test/b, https://example.test/a]
+  conformsTo: [https://example.test/b, https://example.test/a]
 datasets: []
 "#,
         );

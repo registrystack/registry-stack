@@ -1,21 +1,22 @@
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: example-multi-dataset
-  base_url: https://data.example.test
+  baseUrl: https://data.example.test
   title: Example multi-dataset Registry
   publisher:
     name: Example Registry Authority
 profiles:
   - id: example-multi-dataset
     version: "1"
-data_services:
+dataServices:
   - id: registry-api
     iri: https://data.example.test/services/registry-api
     title: Registry API
     description: API serving both master datasets.
-    endpoint_url: https://api.example.test/v1
-    endpoint_description: https://api.example.test/openapi.json
-    serves_datasets:
+    endpointUrl: https://api.example.test/v1
+    endpointDescription: https://api.example.test/openapi.json
+    servesDatasets:
       - legal-entities
       - beneficial-ownership
 datasets:
@@ -33,10 +34,10 @@ distributions:
   - id: legal-entities-snapshot
     iri: https://data.example.test/distributions/legal-entities-snapshot
     dataset: legal-entities
-    access_service: registry-api
-    access_url: https://api.example.test/v1/legal-entities
-    download_url: https://downloads.example.test/legal-entities.ndjson
-    media_type: application/x-ndjson
+    accessService: registry-api
+    accessUrl: https://api.example.test/v1/legal-entities
+    downloadUrl: https://downloads.example.test/legal-entities.ndjson
+    mediaType: application/x-ndjson
     format: http://publications.europa.eu/resource/authority/file-type/NDJSON
     title: Legal entities snapshot
     description: Deliberate release snapshot of the legal-entities dataset.

@@ -1,7 +1,8 @@
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: example-civil-registration
-  base_url: https://civil-registration.example.gov
+  baseUrl: https://civil-registration.example.gov
   title:
     en: Civil Registration Metadata
   description:
@@ -9,15 +10,15 @@ catalog:
   publisher:
     name: Civil Registration Authority
     iri: https://civil-registration.example.gov/authority
-    authority_type: eli:PublicAuthority
-  participant_id: https://civil-registration.example.gov/authority
-  conforms_to:
+    authorityType: eli:PublicAuthority
+  participantId: https://civil-registration.example.gov/authority
+  conformsTo:
     - https://semiceu.github.io/BRegDCAT-AP/releases/3.0.0/
   standards:
     dcat: "3.0"
     shacl: "1.1"
-    json_schema: "2020-12"
-  application_profiles:
+    jsonSchema: "2020-12"
+  applicationProfiles:
     - id: bregdcat-ap
       version: "3.0.0"
 vocabularies:
@@ -31,10 +32,10 @@ datasets:
   - id: vital-events
     title:
       en: Vital Events
-    conforms_to:
+    conformsTo:
       - https://semiceu.github.io/BRegDCAT-AP/releases/3.0.0/
     status: under-development
-    access_rights: restricted
+    accessRights: restricted
     entities:
       - name: person
         title:
@@ -47,8 +48,8 @@ datasets:
             type: string
             required: true
             constraints:
-              min_length: 1
-              max_length: 64
+              minLength: 1
+              maxLength: 64
               pattern: "^[A-Za-z0-9-]+$"
             concepts:
               - person:Person.identifier
@@ -90,8 +91,8 @@ datasets:
               - civreg:VitalEvent.registrationDate
 codelists:
   - id: sex
-    scheme_iri: https://civil-registration.example.gov/codelists/sex
-    external_ref: https://civil-registration.example.gov/codelists/sex.ttl
+    schemeIri: https://civil-registration.example.gov/codelists/sex
+    externalReference: https://civil-registration.example.gov/codelists/sex.ttl
     concepts:
       - code: female
         iri: https://civil-registration.example.gov/codelists/sex/female
@@ -102,8 +103,8 @@ codelists:
         label:
           en: Male
   - id: vital_event_type
-    scheme_iri: https://civil-registration.example.gov/codelists/vital-event-type
-    external_ref: https://civil-registration.example.gov/codelists/vital-event-type.ttl
+    schemeIri: https://civil-registration.example.gov/codelists/vital-event-type
+    externalReference: https://civil-registration.example.gov/codelists/vital-event-type.ttl
     concepts:
       - code: birth
         iri: https://civil-registration.example.gov/codelists/vital-event-type/birth

@@ -1,16 +1,17 @@
-schema_version: registry-manifest-profile/v1
+apiVersion: id.registrystack.org/formats/manifest/profile/v1
+kind: ManifestProfile
 profile:
   id: example-social-benefits
   version: "1"
   name: Hypothetical Social Benefits Profile
-  upstream_system: Hypothetical social benefits app
-  upstream_url: https://social-protection.example.gov/
+  upstreamSystem: Hypothetical social benefits app
+  upstreamUrl: https://social-protection.example.gov/
   description: Non-normative example metadata expectations for a fictional social benefits application.
-supported_input_artifacts:
+supportedInputArtifacts:
   - kind: metadata_manifest
-    media_type: application/yaml
+    mediaType: application/yaml
     description: Registry Manifest portable metadata manifest with fictional benefits and person schema concept references.
-required_concepts:
+requiredConcepts:
   - name: household identifier
     iri: benefits:Group.identifier
   - name: member identifier
@@ -19,19 +20,19 @@ required_concepts:
     iri: benefits:ProgramEnrollment.status
   - name: vulnerability category
     iri: benefits:SocialRegistry.vulnerabilityCategory
-optional_concepts:
+optionalConcepts:
   - name: household head relationship
     iri: benefits:GroupMembership.householdHead
   - name: benefit amount
     iri: benefits:Entitlement.amount
-required_identifiers:
+requiredIdentifiers:
   - entity: household
     name: household_id
     kind: local
   - entity: individual
     name: individual_id
     kind: local
-cardinality_expectations:
+cardinalityExpectations:
   - entity: household
     field: household_id
     min: 1
@@ -44,24 +45,24 @@ cardinality_expectations:
     field: enrollment_status
     min: 1
     max: 1
-codelist_expectations:
+codelistExpectations:
   - id: enrollment_status
-    required_codes:
+    requiredCodes:
       - active
       - suspended
       - closed
   - id: vulnerability_category
-    required_codes:
+    requiredCodes:
       - disability
       - elderly
       - low_income
-unsupported_mappings:
+unsupportedMappings:
   - source: payment provider transaction status
     reason: Payment execution and reconciliation are runtime integrations outside portable metadata.
   - source: eligibility scoring formula
     reason: Scoring formulas are policy logic and should be documented separately from generic metadata.
-conformance_checks:
-  - id: example-social-benefits.required_concepts
+conformanceChecks:
+  - id: example-social-benefits.requiredConcepts
     severity: error
     description: Manifest must include required fictional benefits and person schema concepts.
   - id: example-social-benefits.identifiers

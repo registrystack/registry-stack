@@ -1,7 +1,8 @@
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: example-person-schema
-  base_url: https://person-schema.example.gov
+  baseUrl: https://person-schema.example.gov
   title:
     en: Example Person Schema Metadata
   description:
@@ -9,15 +10,15 @@ catalog:
   publisher:
     name: Example Person Schema Publisher
     iri: https://person-schema.example.gov/publisher
-    authority_type: eli:PublicAuthority
-  participant_id: https://person-schema.example.gov/publisher
-  conforms_to:
+    authorityType: eli:PublicAuthority
+  participantId: https://person-schema.example.gov/publisher
+  conformsTo:
     - https://json-schema.org/draft/2020-12/schema
   standards:
     dcat: "3.0"
     shacl: "1.1"
-    json_schema: "2020-12"
-  application_profiles: []
+    jsonSchema: "2020-12"
+  applicationProfiles: []
 vocabularies:
   person: https://person-schema.example.gov/vocab/
   eli: http://data.europa.eu/eli/ontology#
@@ -28,10 +29,10 @@ datasets:
   - id: person-index
     title:
       en: Person Index
-    conforms_to:
+    conformsTo:
       - https://json-schema.org/draft/2020-12/schema
     status: active
-    access_rights: restricted
+    accessRights: restricted
     entities:
       - name: person
         title:
@@ -44,8 +45,8 @@ datasets:
             type: string
             required: true
             constraints:
-              min_length: 1
-              max_length: 64
+              minLength: 1
+              maxLength: 64
             concepts:
               - person:Person.identifier
           - name: given_name

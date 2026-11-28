@@ -9,8 +9,9 @@ no credentials, so it runs anywhere, including CI.
 
 ## What a manifest holds, and what it refuses
 
-A manifest declares `schema_version: registry-manifest/v1` and a `catalog`, then lists what the
-registry offers under `datasets`, `public_services`, `forms`, `requirements`, `evidence_types`,
+A manifest opens with `apiVersion: id.registrystack.org/formats/manifest/metadata/v1` and
+`kind: ManifestMetadata`. It declares a `catalog`, then lists what the
+registry offers under `datasets`, `publicServices`, `forms`, `requirements`, `evidenceTypes`,
 and the other top-level collections. Its format is closed: it refuses unknown keys, dangling
 references, and runtime bindings such as a source path, a table name, a database scope, a
 caller allowlist, a credential, or a signing key. Those belong to the runtime that serves the
@@ -25,7 +26,7 @@ for a registry, whatever runs it. A Base Registry Engine (BReg) project does not
 hand: `bregctl generate manifest` projects one from the project's `manifestProjection` through
 the Registry Manifest library, with a DCAT catalogue. The projection's `authorities` become the
 manifest's `authorities[]`, and its `publicService.competentAuthority` becomes the public
-service's `competent_authority`. The projection carries only the datasets within its access
+service's `competentAuthority`. The projection carries only the datasets within its access
 profile and classification ceiling, and keeps the labels and identifiers of every other dataset
 out of both the manifest and the catalogue, relationship edges included.
 
@@ -37,10 +38,10 @@ out of both the manifest and the catalogue, relationship edges included.
 - `render` writes one format to standard output: catalog JSON, DCAT or BRegDCAT-AP, CPSV-AP,
   SHACL, JSON Schema, form JSON Schema, OGC API Records, ODRL policies, or Evidence offerings.
   It renders BRegDCAT-AP and CPSV-AP only for a catalogue that lists that profile in
-  `catalog.application_profiles`.
+  `catalog.applicationProfiles`.
 - `publish` writes every format into a directory: catalog JSON, DCAT, SHACL, JSON Schema, form
   JSON Schema, OGC API Records, ODRL policies, and Evidence offerings always, plus the files for
-  each profile in `catalog.application_profiles`: `cpsv-ap.jsonld` and its extensionless alias
+  each profile in `catalog.applicationProfiles`: `cpsv-ap.jsonld` and its extensionless alias
   `cpsv-ap` for `cpsv-ap`, and `dcat.<profile>.jsonld` for `dcat-ap` and `bregdcat-ap`. Its
   `index.json` records the digest of the source manifest and of each file, so an operator can
   compare or pin a bundle.
@@ -58,5 +59,5 @@ Published metadata is descriptive. It grants no access, and naming a service in 
 not make it trusted. BReg and Registry Evidence each keep their own access decisions.
 Host the published directory as static files, and replace the whole directory to publish a new revision.
 
-Registry Manifest is pre-1.0. The `registry-manifest/v1` schema version is enforced in code, and
+Registry Manifest is pre-1.0. Its `apiVersion` and `kind` are enforced in code, and
 the five `example-*` profiles under `products/manifest/profiles/` are non-normative.

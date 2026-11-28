@@ -1,12 +1,13 @@
 {
-  "schema_version": "registry-manifest/v1",
+  "apiVersion": "id.registrystack.org/formats/manifest/metadata/v1",
+  "kind": "ManifestMetadata",
   "catalog": {
     "id": "json-minimal",
-    "base_url": "https://registry.example.test",
     "title": "JSON Minimal",
     "publisher": {
       "name": "Registry Authority"
-    }
+    },
+    "baseUrl": "https://registry.example.test"
   },
   "datasets": [],
   "codelists": []

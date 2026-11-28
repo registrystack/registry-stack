@@ -39,10 +39,11 @@ fn write_minimal_manifest(path: &Path, body: &str) {
         path,
         format!(
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: demo
-  base_url: https://metadata.example.test
+  baseUrl: https://metadata.example.test
   title: Demo
   publisher:
     name: Publisher
@@ -520,10 +521,11 @@ fn validate_reports_stable_manifest_error_codes() {
     fs::write(
         &unsupported,
         r#"
-schema_version: registry-manifest/v0
+apiVersion: id.registrystack.org/formats/manifest/metadata/v0
+kind: ManifestMetadata
 catalog:
   id: demo
-  base_url: https://metadata.example.test/
+  baseUrl: https://metadata.example.test/
   title: Demo
   publisher:
     name: Publisher
@@ -537,17 +539,18 @@ datasets: []
         .expect("run cli");
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8(output.stderr).expect("stderr utf8");
-    assert!(stderr.contains("error[manifest.metadata.unsupported-version]"));
-    assert!(stderr.contains("unsupported.yaml:2:17 /schema_version"));
+    assert!(stderr.contains("error[config.unsupported-api-version]"));
+    assert!(stderr.contains("unsupported.yaml:2:13 /apiVersion"));
 
     let invalid = dir.join("invalid.yaml");
     fs::write(
         &invalid,
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: demo
-  base_url: metadata.example.test
+  baseUrl: metadata.example.test
   title: Demo
   publisher:
     name: Publisher
@@ -562,7 +565,7 @@ datasets: []
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8(output.stderr).expect("stderr utf8");
     assert!(stderr.contains("error[manifest.metadata.invalid-url]"));
-    assert!(stderr.contains("invalid.yaml:5:13 /catalog/base_url"));
+    assert!(stderr.contains("invalid.yaml:6:12 /catalog/baseUrl"));
     assert!(
         !stderr.contains("metadata.example.test"),
         "a diagnostic must not repeat the refused value: {stderr}"
@@ -588,11 +591,11 @@ fn validate_prints_source_digest_and_rejects_runtime_only_keys() {
     write_minimal_manifest(
         &endpoints,
         r#"
-data_services:
+dataServices:
   - id: person_api
     title: Person API
-    endpoint_url: https://registry.example.test/v1/person
-    serves_datasets: [people]
+    endpointUrl: https://registry.example.test/v1/person
+    servesDatasets: [people]
 datasets:
   - id: people
     title: People
@@ -942,10 +945,11 @@ fn render_outputs_evidence_offerings_and_policy_artifacts() {
     fs::write(
         &manifest,
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: evidence-and-policy
-  base_url: https://metadata.example.test
+  baseUrl: https://metadata.example.test
   title: Evidence and Policy
   publisher:
     name: Publisher
@@ -953,7 +957,7 @@ requirements:
   - id: requirement
     iri: https://metadata.example.test/requirements/example
     title: Requirement
-evidence_types:
+evidenceTypes:
   - id: evidence
     iri: https://metadata.example.test/evidence-types/example
     title: Evidence
@@ -966,15 +970,15 @@ datasets:
         fields:
           - name: person_id
             type: string
-    evidence_offerings:
+    evidenceOfferings:
       - id: person_evidence
         title: Person evidence
-        evidence_type: evidence
-        issuing_authority:
+        evidenceType: evidence
+        issuingAuthority:
           id: authority
           name: Authority
         entity: person
-        lookup_keys: [person_id]
+        lookupKeys: [person_id]
         access:
           kind: partner-api
           ruleset: exact
@@ -1092,14 +1096,15 @@ fn validate_profiles_allows_empty_unsupported_mappings() {
     fs::write(
         profile_dir.join("profile.yaml"),
         r#"
-schema_version: registry-manifest-profile/v1
+apiVersion: id.registrystack.org/formats/manifest/profile/v1
+kind: ManifestProfile
 profile:
   id: empty-unsupported
   version: "1"
-supported_input_artifacts:
+supportedInputArtifacts:
   - kind: metadata_manifest
-unsupported_mappings: []
-conformance_checks:
+unsupportedMappings: []
+conformanceChecks:
   - id: empty-unsupported.check
 fixtures:
   - path: fixtures/metadata.yaml
@@ -1109,10 +1114,11 @@ fixtures:
     fs::write(
         fixtures_dir.join("metadata.yaml"),
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: empty-unsupported
-  base_url: https://metadata.example.test
+  baseUrl: https://metadata.example.test
   title: Empty Unsupported
   publisher:
     name: Publisher
@@ -1369,10 +1375,11 @@ fn publish_fails_closed_on_malformed_manifest() {
     fs::write(
         &manifest,
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: demo
-  base_url: not-a-url
+  baseUrl: not-a-url
   title: Demo
   publisher:
     name: Publisher
@@ -1676,10 +1683,11 @@ fn validate_rejects_yaml_anchors_and_aliases_from_parser_tokens() {
         (
             "anchored-scalar",
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: demo
-  base_url: https://metadata.example.test
+  baseUrl: https://metadata.example.test
   title: &title Demo
   publisher:
     name: *title
@@ -1689,10 +1697,11 @@ datasets: []
         (
             "anchored-sequence",
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: demo
-  base_url: https://metadata.example.test
+  baseUrl: https://metadata.example.test
   title: Demo
   publisher:
     name: Publisher
@@ -1702,10 +1711,11 @@ datasets: &datasets []
         (
             "anchored-mapping",
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog: &catalog
   id: demo
-  base_url: https://metadata.example.test
+  baseUrl: https://metadata.example.test
   title: Demo
   publisher:
     name: Publisher
@@ -1715,10 +1725,11 @@ datasets: []
         (
             "flow-alias",
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: demo
-  base_url: https://metadata.example.test
+  baseUrl: https://metadata.example.test
   title: Demo
   publisher:
     name: Publisher
@@ -1751,10 +1762,11 @@ fn validate_rejects_nested_anchored_mapping_quickly() {
     fs::write(
         &manifest,
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: demo
-  base_url: https://metadata.example.test
+  baseUrl: https://metadata.example.test
   title: Demo
   publisher:
     name: Publisher
@@ -1797,10 +1809,11 @@ fn validate_allows_literal_ampersands_and_asterisks_in_yaml_content() {
         &manifest,
         r#"
 # A comment with &anchor-looking and *alias-looking text.
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: demo
-  base_url: "https://metadata.example.test/catalog?left=a&right=*"
+  baseUrl: "https://metadata.example.test/catalog?left=a&right=*"
   title: |
     Demo title with & and * characters.
   publisher:
@@ -1830,10 +1843,11 @@ fn validate_allows_anchor_like_tokens_inside_yaml_content() {
         &manifest,
         r#"
 # A comment with : *alias, [*alias, and { *alias } text.
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: demo
-  base_url: "https://metadata.example.test/catalog?op=: *literal&next=: &literal"
+  baseUrl: "https://metadata.example.test/catalog?op=: *literal&next=: &literal"
   title: |
     Block scalar with : *alias, : &anchor, [*alias, and { *alias } text.
   publisher:
@@ -1894,13 +1908,14 @@ fn validate_profiles_rejects_descriptor_yaml_anchors() {
     fs::write(
         profile_dir.join("profile.yaml"),
         r#"
-schema_version: registry-manifest-profile/v1
+apiVersion: id.registrystack.org/formats/manifest/profile/v1
+kind: ManifestProfile
 profile: &profile
   id: anchored
   version: "1"
-supported_input_artifacts:
+supportedInputArtifacts:
   - kind: metadata_manifest
-conformance_checks:
+conformanceChecks:
   - id: anchored.check
 fixtures: []
 "#,
@@ -1915,7 +1930,7 @@ fixtures: []
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8(output.stderr).expect("stderr utf8");
     assert!(stderr.contains("error[yaml.anchor]"));
-    assert!(stderr.contains("profile.yaml:3:10 /profile"));
+    assert!(stderr.contains("profile.yaml:4:10 /profile"));
 }
 
 #[test]
@@ -1927,13 +1942,14 @@ fn validate_profiles_rejects_fixture_yaml_anchors_before_typed_or_value_parse() 
     fs::write(
         profile_dir.join("profile.yaml"),
         r#"
-schema_version: registry-manifest-profile/v1
+apiVersion: id.registrystack.org/formats/manifest/profile/v1
+kind: ManifestProfile
 profile:
   id: anchored-fixture
   version: "1"
-supported_input_artifacts:
+supportedInputArtifacts:
   - kind: metadata_manifest
-conformance_checks:
+conformanceChecks:
   - id: anchored-fixture.check
 fixtures:
   - path: fixtures/metadata.yaml
@@ -1943,10 +1959,11 @@ fixtures:
     fs::write(
         fixtures_dir.join("metadata.yaml"),
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: anchored-fixture
-  base_url: https://metadata.example.test
+  baseUrl: https://metadata.example.test
   title: &title Anchored Fixture
   publisher:
     name: *title
@@ -1967,7 +1984,7 @@ datasets: []
     let stderr = String::from_utf8(output.stderr).expect("stderr utf8");
     assert!(stderr.contains("error[yaml.anchor]"));
     assert!(stderr.contains("error[yaml.alias]"));
-    assert!(stderr.contains("fixtures/metadata.yaml:6:10"));
+    assert!(stderr.contains("fixtures/metadata.yaml:7:10"));
 }
 
 #[test]
@@ -1979,28 +1996,29 @@ fn validate_profiles_reports_descriptor_and_fixture_misalignment() {
     fs::write(
         profile_dir.join("profile.yaml"),
         r#"
-schema_version: registry-manifest-profile/v1
+apiVersion: id.registrystack.org/formats/manifest/profile/v1
+kind: ManifestProfile
 profile:
   id: misalign
   version: "1"
-supported_input_artifacts:
+supportedInputArtifacts:
   - kind: metadata_manifest
-conformance_checks:
+conformanceChecks:
   - id: misalign.check
-required_concepts:
+requiredConcepts:
   - iri: https://metadata.example.test/concepts/missing
-required_identifiers:
+requiredIdentifiers:
   - entity: person
     name: missing_id
     kind: legal-id
-cardinality_expectations:
+cardinalityExpectations:
   - entity: person
     field: missing_field
     min: 1
     max: 1
-codelist_expectations:
+codelistExpectations:
   - id: missing-codelist
-    required_codes: [alpha]
+    requiredCodes: [alpha]
 fixtures:
   - path: fixtures/metadata.yaml
 "#,
@@ -2009,10 +2027,11 @@ fixtures:
     fs::write(
         fixtures_dir.join("metadata.yaml"),
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: misalign
-  base_url: https://metadata.example.test
+  baseUrl: https://metadata.example.test
   title: Misalign
   publisher:
     name: Publisher
@@ -2063,12 +2082,13 @@ fn validate_profiles_reports_descriptor_field_errors() {
     fs::write(
         profile_dir.join("profile.yaml"),
         r#"
-schema_version: registry-manifest-profile/v1
+apiVersion: id.registrystack.org/formats/manifest/profile/v1
+kind: ManifestProfile
 profile:
   id: other-name
   version: ""
-supported_input_artifacts: []
-conformance_checks: []
+supportedInputArtifacts: []
+conformanceChecks: []
 fixtures: []
 "#,
     )
@@ -2085,8 +2105,8 @@ fixtures: []
     assert!(stderr.contains("error[manifest.profile.empty-value]"));
     assert!(stderr.contains("/profile/version"));
     for list in [
-        "/supported_input_artifacts",
-        "/conformance_checks",
+        "/supportedInputArtifacts",
+        "/conformanceChecks",
         "/fixtures",
     ] {
         assert!(
@@ -2108,13 +2128,14 @@ fn validate_profiles_reports_missing_fixture_and_claim() {
     fs::write(
         profile_dir.join("profile.yaml"),
         r#"
-schema_version: registry-manifest-profile/v1
+apiVersion: id.registrystack.org/formats/manifest/profile/v1
+kind: ManifestProfile
 profile:
   id: missing-fixture
   version: "1"
-supported_input_artifacts:
+supportedInputArtifacts:
   - kind: metadata_manifest
-conformance_checks:
+conformanceChecks:
   - id: missing-fixture.check
 fixtures:
   - path: fixtures/nonexistent.yaml
@@ -2141,13 +2162,14 @@ fn validate_profiles_reports_unparseable_fixture() {
     fs::write(
         profile_dir.join("profile.yaml"),
         r#"
-schema_version: registry-manifest-profile/v1
+apiVersion: id.registrystack.org/formats/manifest/profile/v1
+kind: ManifestProfile
 profile:
   id: unparseable
   version: "1"
-supported_input_artifacts:
+supportedInputArtifacts:
   - kind: metadata_manifest
-conformance_checks:
+conformanceChecks:
   - id: unparseable.check
 fixtures:
   - path: fixtures/metadata.yaml
@@ -2174,13 +2196,14 @@ fn validate_profiles_reports_claim_missing() {
     fs::write(
         profile_dir.join("profile.yaml"),
         r#"
-schema_version: registry-manifest-profile/v1
+apiVersion: id.registrystack.org/formats/manifest/profile/v1
+kind: ManifestProfile
 profile:
   id: claim-missing
   version: "1"
-supported_input_artifacts:
+supportedInputArtifacts:
   - kind: metadata_manifest
-conformance_checks:
+conformanceChecks:
   - id: claim-missing.check
 fixtures:
   - path: fixtures/metadata.yaml
@@ -2190,10 +2213,11 @@ fixtures:
     fs::write(
         fixtures_dir.join("metadata.yaml"),
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: claim-missing
-  base_url: https://metadata.example.test
+  baseUrl: https://metadata.example.test
   title: Claim Missing
   publisher:
     name: Publisher
@@ -2321,9 +2345,9 @@ fn write_profile(root: &Path, name: &str, extra: &str, fixtures: &str) -> PathBu
     fs::write(
         profile_dir.join("profile.yaml"),
         format!(
-            "schema_version: registry-manifest-profile/v1\nprofile:\n  id: {name}\n  \
-             version: \"1\"\nsupported_input_artifacts:\n  - kind: metadata_manifest\n\
-             conformance_checks:\n  - id: {name}.check\nfixtures:\n{fixtures}{extra}"
+            "apiVersion: id.registrystack.org/formats/manifest/profile/v1\nkind: ManifestProfile\nprofile:\n  id: {name}\n  \
+             version: \"1\"\nsupportedInputArtifacts:\n  - kind: metadata_manifest\n\
+             conformanceChecks:\n  - id: {name}.check\nfixtures:\n{fixtures}{extra}"
         ),
     )
     .expect("write profile");
@@ -2371,7 +2395,7 @@ fn validate_reports_json_with_the_shared_envelope_and_exit_codes() {
     let diagnostic = &report["diagnostics"][0];
     assert_eq!(diagnostic["code"], "config.unknown-key");
     assert_eq!(diagnostic["path"], "/unexpected");
-    assert_eq!(diagnostic["source"]["line"], 10);
+    assert_eq!(diagnostic["source"]["line"], 11);
 
     let output = Command::new(bin())
         .args(["validate", "--format", "json"])
@@ -2456,7 +2480,7 @@ fn validate_refuses_null_and_substitution_without_repeating_values() {
     let stderr = String::from_utf8(output.stderr).expect("stderr utf8");
     assert!(stderr.contains("error[config.null-value]"), "{stderr}");
     assert!(
-        stderr.contains("null.yaml:12:18 /datasets/0/description"),
+        stderr.contains("null.yaml:13:18 /datasets/0/description"),
         "{stderr}"
     );
 
@@ -2537,7 +2561,7 @@ fn validate_profiles_refuses_unsafe_display_text_with_safe_positioned_output() {
             assert_eq!(diagnostics.len(), 1);
             assert_eq!(diagnostics[0]["code"], "config.invalid-value");
             assert_eq!(diagnostics[0]["path"], "/profile/description");
-            assert_eq!(diagnostics[0]["source"]["line"], 5);
+            assert_eq!(diagnostics[0]["source"]["line"], 6);
             assert_eq!(diagnostics[0]["source"]["column"], 16);
             assert!(!String::from_utf8_lossy(&output.stdout).contains("sensitive-caption"));
             let human = Command::new(bin())
@@ -2609,7 +2633,7 @@ fn validate_profiles_refuses_a_fixture_link_that_resolves_outside_its_profile() 
         [(
             "manifest.profile.fixture-path-escapes",
             "/fixtures/0/path",
-            Some(10)
+            Some(11)
         )]
     );
     let text = String::from_utf8(output.stdout).expect("stdout utf8");

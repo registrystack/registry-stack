@@ -3388,13 +3388,14 @@ formats:
     stability: promised
     exceptionClass: exchange-model
     current:
-      apiVersion: none
-      kind: none
-      otherHeader: 'schema_version: registry-manifest/v1'
+      apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+      kind: ManifestMetadata
       checkedBy:
         file: crates/registry-manifest-cli/src/lib.rs
-        symbol: METADATA_SCHEMA_VERSION
-    target: none
+        symbol: METADATA_API_VERSION
+    target:
+      apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+      kind: ManifestMetadata
     schema:
       path: products/manifest/schemas/metadata.schema.json
       id: https://id.registrystack.org/schemas/manifest/metadata/metadata.v1.schema.json
@@ -3412,7 +3413,7 @@ formats:
     conformance:
       requiredText: /catalog/id
       optionalText: none
-      integer: /datasets/0/entities/0/fields/0/constraints/max_length
+      integer: /datasets/0/entities/0/fields/0/constraints/maxLength
       boolean: none
       idList: /datasets
     securityMembers: []
@@ -3426,13 +3427,14 @@ formats:
     stability: promised
     exceptionClass: exchange-model
     current:
-      apiVersion: none
-      kind: none
-      otherHeader: 'schema_version: registry-manifest-profile/v1'
+      apiVersion: id.registrystack.org/formats/manifest/profile/v1
+      kind: ManifestProfile
       checkedBy:
         file: crates/registry-manifest-cli/src/lib.rs
-        symbol: PROFILE_SCHEMA_VERSION
-    target: none
+        symbol: PROFILE_API_VERSION
+    target:
+      apiVersion: id.registrystack.org/formats/manifest/profile/v1
+      kind: ManifestProfile
     schema:
       path: products/manifest/schemas/profile.schema.json
       id: https://id.registrystack.org/schemas/manifest/profile/profile.v1.schema.json

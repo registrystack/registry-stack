@@ -1,7 +1,8 @@
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: example-social-benefits
-  base_url: https://social-protection.example.gov
+  baseUrl: https://social-protection.example.gov
   title:
     en: Social Protection Metadata
   description:
@@ -9,15 +10,15 @@ catalog:
   publisher:
     name: Social Protection Agency
     iri: https://social-protection.example.gov/agency
-    authority_type: eli:PublicAuthority
-  participant_id: https://social-protection.example.gov/agency
-  conforms_to:
+    authorityType: eli:PublicAuthority
+  participantId: https://social-protection.example.gov/agency
+  conformsTo:
     - https://semiceu.github.io/BRegDCAT-AP/releases/3.0.0/
   standards:
     dcat: "3.0"
     shacl: "1.1"
-    json_schema: "2020-12"
-  application_profiles:
+    jsonSchema: "2020-12"
+  applicationProfiles:
     - id: bregdcat-ap
       version: "3.0.0"
 vocabularies:
@@ -31,10 +32,10 @@ datasets:
   - id: social-registry
     title:
       en: Social Registry
-    conforms_to:
+    conformsTo:
       - https://semiceu.github.io/BRegDCAT-AP/releases/3.0.0/
     status: active
-    access_rights: restricted
+    accessRights: restricted
     entities:
       - name: household
         title:
@@ -94,8 +95,8 @@ datasets:
               - benefits:ProgramEnrollment.status
 codelists:
   - id: enrollment_status
-    scheme_iri: https://social-protection.example.gov/codelists/enrollment-status
-    external_ref: https://social-protection.example.gov/codelists/enrollment-status.ttl
+    schemeIri: https://social-protection.example.gov/codelists/enrollment-status
+    externalReference: https://social-protection.example.gov/codelists/enrollment-status.ttl
     concepts:
       - code: active
         iri: https://social-protection.example.gov/codelists/enrollment-status/active
@@ -110,8 +111,8 @@ codelists:
         label:
           en: Closed
   - id: vulnerability_category
-    scheme_iri: https://social-protection.example.gov/codelists/vulnerability-category
-    external_ref: https://social-protection.example.gov/codelists/vulnerability-category.ttl
+    schemeIri: https://social-protection.example.gov/codelists/vulnerability-category
+    externalReference: https://social-protection.example.gov/codelists/vulnerability-category.ttl
     concepts:
       - code: disability
         iri: https://social-protection.example.gov/codelists/vulnerability-category/disability

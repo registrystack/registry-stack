@@ -1,16 +1,17 @@
-schema_version: registry-manifest-profile/v1
+apiVersion: id.registrystack.org/formats/manifest/profile/v1
+kind: ManifestProfile
 profile:
   id: example-multi-dataset
   version: "1"
   name: Multi-dataset DCAT Example
-  upstream_system: Registry Manifest
-  upstream_url: https://registrystack.org/
+  upstreamSystem: Registry Manifest
+  upstreamUrl: https://registrystack.org/
   description: Non-normative example of two datasets, one shared data service, and one distribution.
-supported_input_artifacts:
+supportedInputArtifacts:
   - kind: metadata_manifest
-    media_type: application/yaml
+    mediaType: application/yaml
     description: Registry Manifest portable metadata manifest with explicit dataset and distribution relationships.
-conformance_checks:
+conformanceChecks:
   - id: example-multi-dataset.resource-model
     severity: error
     description: Manifest must validate the dataset, data-service, and distribution relationships.

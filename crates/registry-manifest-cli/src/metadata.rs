@@ -17,7 +17,7 @@ use registry_platform_yaml::{
     Report, Severity,
 };
 
-use crate::{contents, Contents, Findings, METADATA_FORMAT, METADATA_SCHEMA_VERSION};
+use crate::{contents, Contents, Findings, METADATA_FORMAT};
 
 const RUNTIME_ONLY_MESSAGE: &str =
     "this key configures a running service, and a metadata manifest describes data portably \
@@ -51,18 +51,7 @@ pub fn read_metadata(file: &str, bytes: &[u8]) -> Result<ReadManifest, Vec<Diagn
         .read(bytes, &Expect::one(&METADATA_FORMAT))
         .map_err(Report::into_diagnostics)?;
     let mut refused = Vec::new();
-    if let Some(entry) = document.root().get("schema_version") {
-        let current = matches!(
-            &entry.value.value,
-            NodeValue::String(text) if text.text == METADATA_SCHEMA_VERSION
-        );
-        if !current {
-            refused.push(unsupported_version(&document));
-        }
-    }
-    if refused.is_empty() {
-        refused_keys(&document, document.root(), "", &mut refused);
-    }
+    refused_keys(&document, document.root(), "", &mut refused);
     if !refused.is_empty() {
         return Err(document.report_with(refused).into_diagnostics());
     }
@@ -210,7 +199,7 @@ fn manifest_integrity_diagnostics(
         (
             "manifest.metadata.evaluation-profile-id-collision",
             list_ids(
-                "/evaluation_profiles",
+                "/evaluationProfiles",
                 manifest
                     .evaluation_profiles
                     .iter()
@@ -227,7 +216,7 @@ fn manifest_integrity_diagnostics(
         (
             "manifest.metadata.evidence-type-id-collision",
             list_ids(
-                "/evidence_types",
+                "/evidenceTypes",
                 manifest.evidence_types.iter().map(|item| item.id.as_str()),
             ),
         ),
@@ -241,7 +230,7 @@ fn manifest_integrity_diagnostics(
         (
             "manifest.metadata.public-service-id-collision",
             list_ids(
-                "/public_services",
+                "/publicServices",
                 manifest.public_services.iter().map(|item| item.id.as_str()),
             ),
         ),
@@ -255,7 +244,7 @@ fn manifest_integrity_diagnostics(
         (
             "manifest.metadata.data-service-id-collision",
             list_ids(
-                "/data_services",
+                "/dataServices",
                 manifest.data_services.iter().map(|item| item.id.as_str()),
             ),
         ),
@@ -292,7 +281,7 @@ fn manifest_integrity_diagnostics(
             document,
             "manifest.metadata.channel-id-collision",
             &list_ids(
-                &format!("/public_services/{index}/channels"),
+                &format!("/publicServices/{index}/channels"),
                 service.channels.iter().map(|item| item.id.as_str()),
             ),
         ));
@@ -331,7 +320,7 @@ fn manifest_integrity_diagnostics(
             .enumerate()
             .flat_map(|(dataset_index, dataset)| {
                 list_ids(
-                    &format!("/datasets/{dataset_index}/evidence_offerings"),
+                    &format!("/datasets/{dataset_index}/evidenceOfferings"),
                     dataset
                         .evidence_offerings
                         .iter()
@@ -356,7 +345,7 @@ fn manifest_integrity_diagnostics(
                         .map(|id| {
                             (
                                 id.clone(),
-                                format!("/datasets/{index}/public_services/{service_index}/id"),
+                                format!("/datasets/{index}/publicServices/{service_index}/id"),
                             )
                         })
                 })
@@ -427,9 +416,8 @@ fn manifest_integrity_diagnostics(
                 .iter()
                 .enumerate()
                 .map(|(list_index, list)| {
-                    let base = format!(
-                        "/requirements/{requirement_index}/evidence_type_lists/{list_index}"
-                    );
+                    let base =
+                        format!("/requirements/{requirement_index}/evidenceTypeLists/{list_index}");
                     match &list.id {
                         Some(id) => (id.clone(), format!("{base}/id")),
                         None if total == 1 => ("evidence-type-list".to_owned(), base),
@@ -484,7 +472,7 @@ fn manifest_integrity_diagnostics(
                     (
                         item.id.as_str(),
                         &item.title,
-                        format!("/evidence_types/{index}/title"),
+                        format!("/evidenceTypes/{index}/title"),
                     )
                 })
                 .collect(),
@@ -516,7 +504,7 @@ fn manifest_integrity_diagnostics(
                     (
                         item.id.as_str(),
                         &item.title,
-                        format!("/public_services/{index}/title"),
+                        format!("/publicServices/{index}/title"),
                     )
                 })
                 .collect(),
@@ -532,7 +520,7 @@ fn manifest_integrity_diagnostics(
                     (
                         item.id.as_str(),
                         &item.title,
-                        format!("/data_services/{index}/title"),
+                        format!("/dataServices/{index}/title"),
                     )
                 })
                 .collect(),
@@ -569,7 +557,7 @@ fn manifest_integrity_diagnostics(
             .filter_map(|(index, item)| {
                 item.title
                     .as_ref()
-                    .map(|title| (title, format!("/ecosystem_bindings/{index}/title")))
+                    .map(|title| (title, format!("/ecosystemBindings/{index}/title")))
             }),
     ));
     warnings.extend(localized_warnings(
@@ -604,7 +592,7 @@ fn manifest_integrity_diagnostics(
                         (
                             item.id.as_str(),
                             title,
-                            format!("/public_services/{service_index}/channels/{index}/title"),
+                            format!("/publicServices/{service_index}/channels/{index}/title"),
                         )
                     })
                 }),
@@ -640,7 +628,7 @@ fn manifest_integrity_diagnostics(
                         id.as_str(),
                         item.title.as_ref()?,
                         format!(
-                            "/requirements/{requirement_index}/evidence_type_lists/{index}/title"
+                            "/requirements/{requirement_index}/evidenceTypeLists/{index}/title"
                         ),
                     ))
                 }),
@@ -663,7 +651,7 @@ fn manifest_integrity_diagnostics(
                         (
                             item.id.as_str(),
                             &item.title,
-                            format!("/datasets/{dataset_index}/evidence_offerings/{index}/title"),
+                            format!("/datasets/{dataset_index}/evidenceOfferings/{index}/title"),
                         )
                     })
             }),
@@ -698,7 +686,7 @@ fn manifest_integrity_diagnostics(
                 .map(|(index, item)| {
                     (
                         &item.title,
-                        format!("/datasets/{dataset_index}/public_services/{index}/title"),
+                        format!("/datasets/{dataset_index}/publicServices/{index}/title"),
                     )
                 }),
         ));
@@ -815,9 +803,9 @@ fn unsupported_version(document: &Document) -> Diagnostic {
     document.diagnostic_at_value(
         Severity::Error,
         "manifest.metadata.unsupported-version",
-        "/schema_version",
-        "this release reads metadata manifests whose schema_version is registry-manifest/v1",
-        "Set schema_version to registry-manifest/v1, and write the manifest in that version's \
+        "/apiVersion",
+        "this release reads metadata manifests whose apiVersion is id.registrystack.org/formats/manifest/metadata/v1",
+        "Set apiVersion to id.registrystack.org/formats/manifest/metadata/v1, and write the manifest in that version's \
          shape.",
     )
 }
@@ -956,10 +944,11 @@ pub fn check_metadata_file(path: &Path) -> MetadataCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::METADATA_API_VERSION;
     use registry_manifest_core::{compile_manifest, render_base_dcat, ValidationError};
 
-    const MINIMAL: &str = "schema_version: registry-manifest/v1\ncatalog:\n  id: demo\n  \
-                           base_url: https://metadata.example.test\n  title: Demo\n  \
+    const MINIMAL: &str = "apiVersion: id.registrystack.org/formats/manifest/metadata/v1\nkind: ManifestMetadata\ncatalog:\n  id: demo\n  \
+                           baseUrl: https://metadata.example.test\n  title: Demo\n  \
                            publisher:\n    name: Publisher\n";
 
     fn refused(text: &str) -> Vec<Diagnostic> {
@@ -972,7 +961,7 @@ mod tests {
     #[test]
     fn validation_paths_become_pointers() {
         assert_eq!(validation_pointer(""), "");
-        assert_eq!(validation_pointer("catalog.base_url"), "/catalog/base_url");
+        assert_eq!(validation_pointer("catalog.baseUrl"), "/catalog/baseUrl");
         assert_eq!(
             validation_pointer("datasets[0].entities[12].fields[3].name"),
             "/datasets/0/entities/12/fields/3/name"
@@ -995,7 +984,7 @@ mod tests {
     fn endpoint_description_keeps_url_semantics_while_display_fields_stay_strict() {
         let endpoint_description = "https://api.example.test/openapi/\u{202e}definition.json";
         let text = format!(
-            "{MINIMAL}data_services:\n  - id: registry-api\n    title: Registry API\n    endpoint_description: {endpoint_description}\n    serves_datasets: [registry]\ndatasets:\n  - id: registry\n    title: Registry\n"
+            "{MINIMAL}dataServices:\n  - id: registry-api\n    title: Registry API\n    endpointDescription: {endpoint_description}\n    servesDatasets: [registry]\ndatasets:\n  - id: registry\n    title: Registry\n"
         );
         let read = read_metadata("metadata.yaml", text.as_bytes())
             .unwrap_or_else(|diagnostics| panic!("refused: {diagnostics:#?}"));
@@ -1014,14 +1003,14 @@ mod tests {
 
         let unsafe_url = "urn:SECRET-endpoint-definition";
         let invalid = format!(
-            "{MINIMAL}data_services:\n  - id: registry-api\n    title: Registry API\n    endpoint_description: {unsafe_url}\n    serves_datasets: [registry]\ndatasets:\n  - id: registry\n    title: Registry\n"
+            "{MINIMAL}dataServices:\n  - id: registry-api\n    title: Registry API\n    endpointDescription: {unsafe_url}\n    servesDatasets: [registry]\ndatasets:\n  - id: registry\n    title: Registry\n"
         );
         let diagnostics = refused(&invalid);
         let diagnostic = diagnostics
             .iter()
             .find(|diagnostic| diagnostic.code == "manifest.metadata.invalid-url")
             .expect("the URL validator refuses a non-HTTP endpoint description");
-        assert_eq!(diagnostic.path, "/data_services/0/endpoint_description");
+        assert_eq!(diagnostic.path, "/dataServices/0/endpointDescription");
         let report = Report::new(diagnostics);
         assert!(!report.to_json_value().to_string().contains(unsafe_url));
         assert!(!report.render_human().contains(unsafe_url));
@@ -1036,12 +1025,12 @@ mod tests {
                 format!("    title: Registry API\n    description: {value}\n")
             };
             let text = format!(
-                "{MINIMAL}data_services:\n  - id: registry-api\n{display}    serves_datasets: [registry]\ndatasets:\n  - id: registry\n    title: Registry\n"
+                "{MINIMAL}dataServices:\n  - id: registry-api\n{display}    servesDatasets: [registry]\ndatasets:\n  - id: registry\n    title: Registry\n"
             );
             let diagnostics = refused(&text);
             assert!(diagnostics.iter().any(|diagnostic| {
                 diagnostic.code == "config.invalid-value"
-                    && diagnostic.path == format!("/data_services/0/{member}")
+                    && diagnostic.path == format!("/dataServices/0/{member}")
             }));
         }
     }
@@ -1089,11 +1078,11 @@ mod tests {
                 .source
                 .as_ref()
                 .map(|source| (source.line, source.column)),
-            Some((Some(12), Some(11)))
+            Some((Some(13), Some(11)))
         );
         assert_eq!(
             (warning.related[0].line, warning.related[0].column),
-            (Some(10), Some(11))
+            (Some(11), Some(11))
         );
         let json = report.to_json_value().to_string();
         let human = report.render_human();
@@ -1118,11 +1107,11 @@ mod tests {
                 .source
                 .as_ref()
                 .map(|source| (source.line, source.column)),
-            Some((Some(12), Some(11)))
+            Some((Some(13), Some(11)))
         );
         assert_eq!(
             (warning.related[0].line, warning.related[0].column),
-            (Some(10), Some(11))
+            (Some(11), Some(11))
         );
         let json = report.to_json_value().to_string();
         let human = report.render_human();
@@ -1187,7 +1176,7 @@ mod tests {
     #[test]
     fn metadata_check_refuses_nested_definition_id_lookalikes() {
         let text = format!(
-            "{MINIMAL}datasets:\n  - id: people\n    title: People\n    public_services:\n      - id: registry-office\n        title: First\n      - id: registry_office\n        title: Second\n"
+            "{MINIMAL}datasets:\n  - id: people\n    title: People\n    publicServices:\n      - id: registry-office\n        title: First\n      - id: registry_office\n        title: Second\n"
         );
         let diagnostics = refused(&text);
         let finding = diagnostics
@@ -1196,11 +1185,11 @@ mod tests {
                 diagnostic.code == "manifest.metadata.dataset-public-service-id-collision"
             })
             .expect("the dataset public service collision has its own finding");
-        assert_eq!(finding.path, "/datasets/0/public_services/1/id");
-        assert_eq!(finding.related[0].path, "/datasets/0/public_services/0/id");
+        assert_eq!(finding.path, "/datasets/0/publicServices/1/id");
+        assert_eq!(finding.related[0].path, "/datasets/0/publicServices/0/id");
 
         let text = format!(
-            "{MINIMAL}requirements:\n  - id: identity\n    title: Identity\n    evidence_type_lists:\n      - id: passport-proof\n        evidence_types: [passport]\n      - id: passport_proof\n        evidence_types: [passport]\nevidence_types:\n  - id: passport\n    title: Passport\n    proves: [identity]\n"
+            "{MINIMAL}requirements:\n  - id: identity\n    title: Identity\n    evidenceTypeLists:\n      - id: passport-proof\n        evidenceTypes: [passport]\n      - id: passport_proof\n        evidenceTypes: [passport]\nevidenceTypes:\n  - id: passport\n    title: Passport\n    proves: [identity]\n"
         );
         let diagnostics = refused(&text);
         let finding = diagnostics
@@ -1209,17 +1198,17 @@ mod tests {
                 diagnostic.code == "manifest.metadata.evidence-type-list-id-collision"
             })
             .expect("the evidence type list collision has its own finding");
-        assert_eq!(finding.path, "/requirements/0/evidence_type_lists/1/id");
+        assert_eq!(finding.path, "/requirements/0/evidenceTypeLists/1/id");
         assert_eq!(
             finding.related[0].path,
-            "/requirements/0/evidence_type_lists/0/id"
+            "/requirements/0/evidenceTypeLists/0/id"
         );
     }
 
     #[test]
     fn evidence_offerings_share_global_id_and_title_namespaces_across_datasets() {
         let text = format!(
-            "{MINIMAL}evidence_types:\n  - id: proof\n    title: Proof\ndatasets:\n  - id: first\n    title: First\n    entities:\n      - name: person\n        fields:\n          - name: id\n            type: string\n    evidence_offerings:\n      - id: eligibility-route\n        title: Eligibility review\n        evidence_type: proof\n        issuing_authority:\n          id: authority\n          name: Authority\n        entity: person\n        lookup_keys: [id]\n        access:\n          kind: custom\n          ruleset: eligible\n  - id: second\n    title: Second\n    entities:\n      - name: person\n        fields:\n          - name: id\n            type: string\n    evidence_offerings:\n      - id: eligibility_route\n        title: \"Eligibility\\u200B review\"\n        evidence_type: proof\n        issuing_authority:\n          id: authority\n          name: Authority\n        entity: person\n        lookup_keys: [id]\n        access:\n          kind: custom\n          ruleset: eligible\n"
+            "{MINIMAL}evidenceTypes:\n  - id: proof\n    title: Proof\ndatasets:\n  - id: first\n    title: First\n    entities:\n      - name: person\n        fields:\n          - name: id\n            type: string\n    evidenceOfferings:\n      - id: eligibility-route\n        title: Eligibility review\n        evidenceType: proof\n        issuingAuthority:\n          id: authority\n          name: Authority\n        entity: person\n        lookupKeys: [id]\n        access:\n          kind: custom\n          ruleset: eligible\n  - id: second\n    title: Second\n    entities:\n      - name: person\n        fields:\n          - name: id\n            type: string\n    evidenceOfferings:\n      - id: eligibility_route\n        title: \"Eligibility\\u200B review\"\n        evidenceType: proof\n        issuingAuthority:\n          id: authority\n          name: Authority\n        entity: person\n        lookupKeys: [id]\n        access:\n          kind: custom\n          ruleset: eligible\n"
         );
         let diagnostics = refused(&text);
 
@@ -1229,21 +1218,21 @@ mod tests {
                 diagnostic.code == "manifest.metadata.evidence-offering-id-collision"
             })
             .expect("offerings in different datasets share one ID namespace");
-        assert_eq!(collision.path, "/datasets/1/evidence_offerings/0/id");
+        assert_eq!(collision.path, "/datasets/1/evidenceOfferings/0/id");
         assert_eq!(
             collision.related[0].path,
-            "/datasets/0/evidence_offerings/0/id"
+            "/datasets/0/evidenceOfferings/0/id"
         );
         assert_eq!(
             collision
                 .source
                 .as_ref()
                 .map(|source| (source.line, source.column)),
-            Some((Some(39), Some(13)))
+            Some((Some(40), Some(13)))
         );
         assert_eq!(
             (collision.related[0].line, collision.related[0].column),
-            (Some(20), Some(13))
+            (Some(21), Some(13))
         );
         assert!(collision.message.contains("`eligibility-route`"));
         assert!(collision.message.contains("`eligibility_route`"));
@@ -1254,21 +1243,21 @@ mod tests {
                 diagnostic.code == "manifest.metadata.duplicate-evidence-offering-title"
             })
             .expect("offerings in different datasets share one title namespace");
-        assert_eq!(warning.path, "/datasets/1/evidence_offerings/0/title");
+        assert_eq!(warning.path, "/datasets/1/evidenceOfferings/0/title");
         assert_eq!(
             warning.related[0].path,
-            "/datasets/0/evidence_offerings/0/title"
+            "/datasets/0/evidenceOfferings/0/title"
         );
         assert_eq!(
             warning
                 .source
                 .as_ref()
                 .map(|source| (source.line, source.column)),
-            Some((Some(40), Some(16)))
+            Some((Some(41), Some(16)))
         );
         assert_eq!(
             (warning.related[0].line, warning.related[0].column),
-            (Some(21), Some(16))
+            (Some(22), Some(16))
         );
         assert!(warning.message.contains("`eligibility-route`"));
         assert!(warning.message.contains("`eligibility_route`"));
@@ -1278,7 +1267,7 @@ mod tests {
     #[test]
     fn evidence_type_lists_use_their_effective_ids_for_integrity_checks() {
         let text = format!(
-            "{MINIMAL}requirements:\n  - id: identity\n    title: Identity\n    evidence_type_lists:\n      - evidence_types: [passport]\n      - id: evidence_type_list_1\n        evidence_types: [passport]\nevidence_types:\n  - id: passport\n    title: Passport\n    proves: [identity]\n"
+            "{MINIMAL}requirements:\n  - id: identity\n    title: Identity\n    evidenceTypeLists:\n      - evidenceTypes: [passport]\n      - id: evidence_type_list_1\n        evidenceTypes: [passport]\nevidenceTypes:\n  - id: passport\n    title: Passport\n    proves: [identity]\n"
         );
         let diagnostics = refused(&text);
         let collision = diagnostics
@@ -1287,20 +1276,20 @@ mod tests {
                 diagnostic.code == "manifest.metadata.evidence-type-list-id-collision"
             })
             .expect("an implicit list ID shares the authored list namespace");
-        assert_eq!(collision.path, "/requirements/0/evidence_type_lists/1/id");
+        assert_eq!(collision.path, "/requirements/0/evidenceTypeLists/1/id");
         assert_eq!(
             collision.related[0].path,
-            "/requirements/0/evidence_type_lists/0"
+            "/requirements/0/evidenceTypeLists/0"
         );
         let source = collision.source.as_ref().expect("authored ID position");
-        assert_eq!((source.line, source.column), (Some(13), Some(13)));
+        assert_eq!((source.line, source.column), (Some(14), Some(13)));
         assert_eq!(
             (collision.related[0].line, collision.related[0].column),
-            (Some(12), Some(9))
+            (Some(13), Some(9))
         );
 
         let reversed = format!(
-            "{MINIMAL}requirements:\n  - id: identity\n    title: Identity\n    evidence_type_lists:\n      - id: evidence_type_list_2\n        evidence_types: [passport]\n      - evidence_types: [passport]\nevidence_types:\n  - id: passport\n    title: Passport\n    proves: [identity]\n"
+            "{MINIMAL}requirements:\n  - id: identity\n    title: Identity\n    evidenceTypeLists:\n      - id: evidence_type_list_2\n        evidenceTypes: [passport]\n      - evidenceTypes: [passport]\nevidenceTypes:\n  - id: passport\n    title: Passport\n    proves: [identity]\n"
         );
         let diagnostics = refused(&reversed);
         let collision = diagnostics
@@ -1309,20 +1298,20 @@ mod tests {
                 diagnostic.code == "manifest.metadata.evidence-type-list-id-collision"
             })
             .expect("an implicit ID can be the primary collision site");
-        assert_eq!(collision.path, "/requirements/0/evidence_type_lists/1");
+        assert_eq!(collision.path, "/requirements/0/evidenceTypeLists/1");
         assert_eq!(
             collision.related[0].path,
-            "/requirements/0/evidence_type_lists/0/id"
+            "/requirements/0/evidenceTypeLists/0/id"
         );
         let source = collision.source.as_ref().expect("implicit item position");
-        assert_eq!((source.line, source.column), (Some(14), Some(9)));
+        assert_eq!((source.line, source.column), (Some(15), Some(9)));
         assert_eq!(
             (collision.related[0].line, collision.related[0].column),
-            (Some(12), Some(13))
+            (Some(13), Some(13))
         );
 
         let text = format!(
-            "{MINIMAL}requirements:\n  - id: identity\n    title: Identity\n    evidence_type_lists:\n      - title: Review\n        evidence_types: [passport]\n      - title: \"R\\u200Beview\"\n        evidence_types: [passport]\nevidence_types:\n  - id: passport\n    title: Passport\n    proves: [identity]\n"
+            "{MINIMAL}requirements:\n  - id: identity\n    title: Identity\n    evidenceTypeLists:\n      - title: Review\n        evidenceTypes: [passport]\n      - title: \"R\\u200Beview\"\n        evidenceTypes: [passport]\nevidenceTypes:\n  - id: passport\n    title: Passport\n    proves: [identity]\n"
         );
         let read = read_metadata("metadata.yaml", text.as_bytes())
             .unwrap_or_else(|diagnostics| panic!("refused: {diagnostics:#?}"));
@@ -1336,17 +1325,17 @@ mod tests {
             })
             .cloned()
             .expect("implicit list IDs still participate in title checks");
-        assert_eq!(warning.path, "/requirements/0/evidence_type_lists/1/title");
+        assert_eq!(warning.path, "/requirements/0/evidenceTypeLists/1/title");
         assert_eq!(
             warning.related[0].path,
-            "/requirements/0/evidence_type_lists/0/title"
+            "/requirements/0/evidenceTypeLists/0/title"
         );
     }
 
     #[test]
     fn global_dataset_service_iris_are_not_local_id_separator_collisions() {
         let text = format!(
-            "{MINIMAL}datasets:\n  - id: people\n    title: People\n    public_services:\n      - id: https://example.test/service-a\n        title: First\n      - id: https://example.test/service_a\n        title: Second\n"
+            "{MINIMAL}datasets:\n  - id: people\n    title: People\n    publicServices:\n      - id: https://example.test/service-a\n        title: First\n      - id: https://example.test/service_a\n        title: Second\n"
         );
         read_metadata("metadata.yaml", text.as_bytes())
             .unwrap_or_else(|diagnostics| panic!("refused: {diagnostics:#?}"));
@@ -1385,7 +1374,7 @@ mod tests {
 
     #[test]
     fn form_fields_share_one_id_and_label_namespace_across_sections() {
-        let form = "public_services:\n  - id: registry-service\n    title: Registry service\n    description: Registry service description\nforms:\n  - id: intake\n    title: Intake\n    service: registry-service\n    fields:\n      - id: case-number\n        label: Case number\n    sections:\n      - id: details\n        fields:\n          - id: case_number\n            label: Other value\n";
+        let form = "publicServices:\n  - id: registry-service\n    title: Registry service\n    description: Registry service description\nforms:\n  - id: intake\n    title: Intake\n    service: registry-service\n    fields:\n      - id: case-number\n        label: Case number\n    sections:\n      - id: details\n        fields:\n          - id: case_number\n            label: Other value\n";
         let diagnostics = refused(&format!("{MINIMAL}{form}"));
         let collision = diagnostics
             .iter()
@@ -1414,7 +1403,7 @@ mod tests {
     #[test]
     fn codelist_concept_labels_warn_without_echoing_arbitrary_codes() {
         let text = format!(
-            "{MINIMAL}codelists:\n  - id: status\n    scheme_iri: https://example.test/status\n    concepts:\n      - code: \"first <code>\"\n        label: Active\n      - code: \"second <code>\"\n        label:\n          en: \"A\\u200Bctive\"\n"
+            "{MINIMAL}codelists:\n  - id: status\n    schemeIri: https://example.test/status\n    concepts:\n      - code: \"first <code>\"\n        label: Active\n      - code: \"second <code>\"\n        label:\n          en: \"A\\u200Bctive\"\n"
         );
         let read = read_metadata("metadata.yaml", text.as_bytes())
             .unwrap_or_else(|diagnostics| panic!("refused: {diagnostics:#?}"));
@@ -1438,7 +1427,7 @@ mod tests {
     #[test]
     fn localized_warning_languages_compare_case_insensitively() {
         let text = format!(
-            "{MINIMAL}datasets:\n  - id: first\n    title:\n      en: Review\n  - id: second\n    title:\n      EN: \"R\\u200Beview\"\ncodelists:\n  - id: status\n    scheme_iri: https://example.test/status\n    concepts:\n      - code: first\n        label:\n          en: Active\n      - code: second\n        label:\n          EN: \"A\\u200Bctive\"\n"
+            "{MINIMAL}datasets:\n  - id: first\n    title:\n      en: Review\n  - id: second\n    title:\n      EN: \"R\\u200Beview\"\ncodelists:\n  - id: status\n    schemeIri: https://example.test/status\n    concepts:\n      - code: first\n        label:\n          en: Active\n      - code: second\n        label:\n          EN: \"A\\u200Bctive\"\n"
         );
         let read = read_metadata("metadata.yaml", text.as_bytes())
             .unwrap_or_else(|diagnostics| panic!("refused: {diagnostics:#?}"));
@@ -1468,7 +1457,7 @@ mod tests {
         let first_id = "urn:example:confidential-binding-one";
         let second_id = "urn:example:confidential-binding_one";
         let text = format!(
-            "{MINIMAL}ecosystem_bindings:\n  - id: {first_id}\n    version: v1\n    profile: demo\n    type: governed-evidence\n    title: Review\n  - id: {second_id}\n    version: v1\n    profile: demo\n    type: governed-evidence\n    title: \"R\\u200Beview\"\n"
+            "{MINIMAL}ecosystemBindings:\n  - id: {first_id}\n    version: v1\n    profile: demo\n    type: governed-evidence\n    title: Review\n  - id: {second_id}\n    version: v1\n    profile: demo\n    type: governed-evidence\n    title: \"R\\u200Beview\"\n"
         );
         let mut hook = registry_platform_config::AuthoredExpressions;
         let mut document = Reader::new("metadata.yaml")
@@ -1490,8 +1479,8 @@ mod tests {
                 diagnostic.code == "manifest.metadata.duplicate-ecosystem-binding-title"
             })
             .expect("peer ecosystem binding titles are still compared");
-        assert_eq!(warning.path, "/ecosystem_bindings/1/title");
-        assert_eq!(warning.related[0].path, "/ecosystem_bindings/0/title");
+        assert_eq!(warning.path, "/ecosystemBindings/1/title");
+        assert_eq!(warning.related[0].path, "/ecosystemBindings/0/title");
         assert!(!warning.message.contains(first_id));
         assert!(!warning.message.contains(second_id));
         for related in &warning.related {
@@ -1522,7 +1511,7 @@ mod tests {
     #[test]
     fn duplicate_title_warnings_survive_unrelated_semantic_errors() {
         let text = format!(
-            "{MINIMAL}datasets:\n  - id: first\n    title: Review\n  - id: second\n    title: \"R\\u200Beview\"\ndistributions:\n  - id: broken\n    dataset: missing\n    download_url: https://example.test/data.json\n"
+            "{MINIMAL}datasets:\n  - id: first\n    title: Review\n  - id: second\n    title: \"R\\u200Beview\"\ndistributions:\n  - id: broken\n    dataset: missing\n    downloadUrl: https://example.test/data.json\n"
         );
         let diagnostics = refused(&text);
         for code in [
@@ -1539,7 +1528,7 @@ mod tests {
     #[test]
     fn anonymous_dataset_service_titles_still_share_the_peer_scope() {
         let text = format!(
-            "{MINIMAL}datasets:\n  - id: people\n    title: People\n    public_services:\n      - title: Review\n      - title:\n          en: \"R\\u200Beview\"\n"
+            "{MINIMAL}datasets:\n  - id: people\n    title: People\n    publicServices:\n      - title: Review\n      - title:\n          en: \"R\\u200Beview\"\n"
         );
         let read = read_metadata("metadata.yaml", text.as_bytes())
             .unwrap_or_else(|diagnostics| panic!("refused: {diagnostics:#?}"));
@@ -1553,10 +1542,10 @@ mod tests {
             })
             .cloned()
             .expect("anonymous peer titles participate in duplicate checks");
-        assert_eq!(warning.path, "/datasets/0/public_services/1/title/en");
+        assert_eq!(warning.path, "/datasets/0/publicServices/1/title/en");
         assert_eq!(
             warning.related[0].path,
-            "/datasets/0/public_services/0/title"
+            "/datasets/0/publicServices/0/title"
         );
     }
 
@@ -1567,26 +1556,26 @@ mod tests {
         assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
         let diagnostic = &diagnostics[0];
         assert_eq!(diagnostic.code, "manifest.metadata.invalid-url");
-        assert_eq!(diagnostic.path, "/catalog/base_url");
+        assert_eq!(diagnostic.path, "/catalog/baseUrl");
         let source = diagnostic.source.as_ref().expect("a position");
-        assert_eq!((source.line, source.column), (Some(4), Some(13)));
+        assert_eq!((source.line, source.column), (Some(5), Some(12)));
         assert!(!diagnostic.message.contains("metadata.example.test"));
     }
 
     #[test]
     fn an_absent_member_is_placed_at_its_nearest_written_parent() {
         let text = format!(
-            "{MINIMAL}ecosystem_bindings:\n  - id: binding\n    version: \"1\"\n    \
+            "{MINIMAL}ecosystemBindings:\n  - id: binding\n    version: \"1\"\n    \
              profile: demo\n    type: governed-evidence\n"
         );
         let diagnostics = refused(&text);
         let missing = diagnostics
             .iter()
-            .find(|diagnostic| diagnostic.path == "/ecosystem_bindings/0/evidence_pack")
+            .find(|diagnostic| diagnostic.path == "/ecosystemBindings/0/evidencePack")
             .unwrap_or_else(|| panic!("no finding names the evidence pack: {diagnostics:#?}"));
         assert_eq!(missing.code, "manifest.metadata.missing-member");
         let source = missing.source.as_ref().expect("a position");
-        assert_eq!((source.line, source.column), (Some(9), Some(5)));
+        assert_eq!((source.line, source.column), (Some(10), Some(5)));
     }
 
     #[test]
@@ -1611,7 +1600,7 @@ mod tests {
             ]
         );
         let source = diagnostics[0].source.as_ref().expect("a position");
-        assert_eq!((source.line, source.column), (Some(11), Some(5)));
+        assert_eq!((source.line, source.column), (Some(12), Some(5)));
         assert!(diagnostics
             .iter()
             .all(|diagnostic| !diagnostic.message.contains("planted")));
@@ -1622,20 +1611,20 @@ mod tests {
         for (list, item) in [
             ("profiles", "{id: p, version: \"1\"}"),
             (
-                "evaluation_profiles",
-                "{id: e, ruleset: r, claim_id: c, subject_id_type: s}",
+                "evaluationProfiles",
+                "{id: e, ruleset: r, claimId: c, subjectIdType: s}",
             ),
             ("requirements", "{id: r, title: R}"),
-            ("evidence_types", "{id: t, title: T}"),
+            ("evidenceTypes", "{id: t, title: T}"),
             ("authorities", "{id: a, name: A}"),
-            ("public_services", "{id: s, title: S}"),
-            ("data_services", "{id: d, title: D}"),
+            ("publicServices", "{id: s, title: S}"),
+            ("dataServices", "{id: d, title: D}"),
             ("distributions", "{id: x, dataset: people}"),
             ("forms", "{id: f, title: F, service: s}"),
             ("datasets", "{id: people, title: People}"),
             (
                 "codelists",
-                "{id: c, scheme_iri: https://codelists.example.test/c}",
+                "{id: c, schemeIri: https://codelists.example.test/c}",
             ),
         ] {
             let text = format!("{MINIMAL}{list}:\n  - {item}\n  - {item}\n");
@@ -1701,12 +1690,14 @@ mod tests {
 
     #[test]
     fn another_schema_version_is_refused_before_its_shape_is_read() {
-        let text = MINIMAL.replace("registry-manifest/v1", "registry-manifest/v0")
-            + "retired_member: true\n";
+        let text = MINIMAL.replace(
+            METADATA_API_VERSION,
+            "id.registrystack.org/formats/manifest/metadata/v0",
+        ) + "retired_member: true\n";
         let diagnostics = refused(&text);
         assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-        assert_eq!(diagnostics[0].code, "manifest.metadata.unsupported-version");
-        assert_eq!(diagnostics[0].path, "/schema_version");
+        assert_eq!(diagnostics[0].code, "config.unsupported-api-version");
+        assert_eq!(diagnostics[0].path, "/apiVersion");
     }
 
     #[test]

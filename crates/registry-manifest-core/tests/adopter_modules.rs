@@ -7,7 +7,7 @@ use registry_manifest_core::{
 use serde_json::json;
 
 fn manifest(extra: serde_json::Value) -> MetadataManifest {
-    let mut value = json!({"schema_version":"registry-manifest/v1","catalog":{"id":"adopter","base_url":"https://registry.example.test","title":"Adopter catalog","publisher":{"name":"Licensing authority"}}});
+    let mut value = json!({"apiVersion":"id.registrystack.org/formats/manifest/metadata/v1","kind":"ManifestMetadata","catalog":{"id":"adopter","baseUrl":"https://registry.example.test","title":"Adopter catalog","publisher":{"name":"Licensing authority"}}});
     value
         .as_object_mut()
         .unwrap()
@@ -36,7 +36,7 @@ fn data_service_reuses_real_dataset_contract() {
 #[test]
 fn worker_has_static_portable_description_without_a_dataset_or_network() {
     let manifest = manifest(
-        json!({"modules":[{"id":"renewal-worker","title":"Renewal worker","description":"Prepares renewal reminders.","documentation_url":"https://unreachable.invalid/worker"}]}),
+        json!({"modules":[{"id":"renewal-worker","title":"Renewal worker","description":"Prepares renewal reminders.","documentationUrl":"https://unreachable.invalid/worker"}]}),
     );
     let compiled = compile_manifest(&manifest).unwrap();
     let catalog = render_catalog(&compiled);
@@ -54,12 +54,12 @@ fn worker_has_static_portable_description_without_a_dataset_or_network() {
 #[test]
 fn module_validation_names_invalid_members_and_refuses_live_configuration() {
     let invalid =
-        manifest(json!({"modules":[{"id":"bad id","title":"","documentation_url":"relative"}]}));
+        manifest(json!({"modules":[{"id":"bad id","title":"","documentationUrl":"relative"}]}));
     let text = format!("{:?}", validate_manifest(&invalid).unwrap_err());
     for path in [
         "modules[0].id",
         "modules[0].title",
-        "modules[0].documentation_url",
+        "modules[0].documentationUrl",
     ] {
         assert!(text.contains(path), "{text}");
     }
@@ -67,7 +67,7 @@ fn module_validation_names_invalid_members_and_refuses_live_configuration() {
     duplicate.modules.push(duplicate.modules[0].clone());
     assert!(validate_manifest(&duplicate).is_err());
     for key in ["health_url", "token", "capabilities"] {
-        let value = json!({"schema_version":"registry-manifest/v1","catalog":{"id":"adopter","base_url":"https://registry.example.test","title":"Adopter","publisher":{"name":"Authority"}},"modules":[{"id":"worker","title":"Worker",key:"value"}]});
+        let value = json!({"apiVersion":"id.registrystack.org/formats/manifest/metadata/v1","kind":"ManifestMetadata","catalog":{"id":"adopter","baseUrl":"https://registry.example.test","title":"Adopter","publisher":{"name":"Authority"}},"modules":[{"id":"worker","title":"Worker",key:"value"}]});
         assert!(
             serde_json::from_value::<MetadataManifest>(value).is_err(),
             "{key}"
@@ -84,9 +84,9 @@ fn module_documentation_uses_well_formed_http_https_iris() {
         "https://docs.example.test/<private>",
     ] {
         let source =
-            manifest(json!({"modules":[{"id":"worker","title":"Worker","documentation_url":url}]}));
+            manifest(json!({"modules":[{"id":"worker","title":"Worker","documentationUrl":url}]}));
         let errors = validate_manifest(&source).expect_err("malformed module documentation IRI");
-        assert!(format!("{errors:?}").contains("modules[0].documentation_url"));
+        assert!(format!("{errors:?}").contains("modules[0].documentationUrl"));
     }
     for url in [
         "https://docs.example.test/worker",
@@ -94,7 +94,7 @@ fn module_documentation_uses_well_formed_http_https_iris() {
         "https://docs.example.test/é",
     ] {
         let source =
-            manifest(json!({"modules":[{"id":"worker","title":"Worker","documentation_url":url}]}));
+            manifest(json!({"modules":[{"id":"worker","title":"Worker","documentationUrl":url}]}));
         assert!(
             validate_manifest(&source).is_ok(),
             "well-formed HTTP(S) IRI"

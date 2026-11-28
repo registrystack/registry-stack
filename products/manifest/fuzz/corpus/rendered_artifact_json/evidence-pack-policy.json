@@ -1,8 +1,8 @@
 {
-  "pack_id": "registry-fuzz-pack",
-  "pack_version": "1",
-  "required_gates": ["purpose", "jurisdiction"],
-  "allowed_outputs": ["minimized-json"],
+  "packId": "registry-fuzz-pack",
+  "packVersion": "1",
+  "requiredGates": ["purpose", "jurisdiction"],
+  "allowedOutputs": ["minimized-json"],
   "policy": {
     "profile": "registry-evidence-gateway-pdp/v1",
     "permissions": [

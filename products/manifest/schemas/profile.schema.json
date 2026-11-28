@@ -46,7 +46,7 @@
         "id": {
           "type": "string"
         },
-        "required_codes": {
+        "requiredCodes": {
           "items": {
             "type": "string"
           },
@@ -55,7 +55,7 @@
       },
       "required": [
         "id",
-        "required_codes"
+        "requiredCodes"
       ],
       "type": "object"
     },
@@ -140,7 +140,7 @@
         "kind": {
           "type": "string"
         },
-        "media_type": {
+        "mediaType": {
           "type": "string"
         }
       },
@@ -152,6 +152,13 @@
     "LocalId": {
       "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "ProfileApiVersion": {
+      "description": "The descriptor format version.",
+      "enum": [
+        "id.registrystack.org/formats/manifest/profile/v1"
+      ],
       "type": "string"
     },
     "ProfileFixture": {
@@ -197,10 +204,10 @@
         "name": {
           "$ref": "#/$defs/DisplayText"
         },
-        "upstream_system": {
+        "upstreamSystem": {
           "$ref": "#/$defs/DisplayText"
         },
-        "upstream_url": {
+        "upstreamUrl": {
           "$ref": "#/$defs/Url"
         },
         "version": {
@@ -214,13 +221,6 @@
         "version"
       ],
       "type": "object"
-    },
-    "ProfileSchemaVersion": {
-      "description": "The descriptor format version.",
-      "enum": [
-        "registry-manifest-profile/v1"
-      ],
-      "type": "string"
     },
     "UnsupportedMapping": {
       "additionalProperties": false,
@@ -252,21 +252,26 @@
   "additionalProperties": false,
   "description": "A profile descriptor: the portable expectations one application profile\nplaces on the metadata manifests that claim it, and the fixtures that\ndemonstrate them.",
   "properties": {
-    "cardinality_expectations": {
+    "apiVersion": {
+      "$ref": "#/$defs/ProfileApiVersion",
+      "const": "id.registrystack.org/formats/manifest/profile/v1",
+      "description": "The descriptor format version."
+    },
+    "cardinalityExpectations": {
       "description": "How many times a field occurs in an entity of a claiming manifest.",
       "items": {
         "$ref": "#/$defs/CardinalityExpectation"
       },
       "type": "array"
     },
-    "codelist_expectations": {
+    "codelistExpectations": {
       "description": "Codes a codelist of a claiming manifest must hold.",
       "items": {
         "$ref": "#/$defs/CodelistExpectation"
       },
       "type": "array"
     },
-    "conformance_checks": {
+    "conformanceChecks": {
       "description": "The checks the profile names. At least one.",
       "items": {
         "$ref": "#/$defs/ConformanceCheck"
@@ -282,7 +287,11 @@
       "minItems": 1,
       "type": "array"
     },
-    "optional_concepts": {
+    "kind": {
+      "const": "ManifestProfile",
+      "type": "string"
+    },
+    "optionalConcepts": {
       "description": "Concept IRIs a claiming manifest may reference. Documentation only.",
       "items": {
         "$ref": "#/$defs/ConceptExpectation"
@@ -293,25 +302,21 @@
       "$ref": "#/$defs/ProfileIdentity",
       "description": "The profile this descriptor describes."
     },
-    "required_concepts": {
+    "requiredConcepts": {
       "description": "Concept IRIs a claiming manifest's fields must reference.",
       "items": {
         "$ref": "#/$defs/ConceptExpectation"
       },
       "type": "array"
     },
-    "required_identifiers": {
+    "requiredIdentifiers": {
       "description": "Identifiers a claiming manifest's entities must declare.",
       "items": {
         "$ref": "#/$defs/IdentifierExpectation"
       },
       "type": "array"
     },
-    "schema_version": {
-      "$ref": "#/$defs/ProfileSchemaVersion",
-      "description": "The descriptor format version."
-    },
-    "supported_input_artifacts": {
+    "supportedInputArtifacts": {
       "description": "The artifacts the profile reads. At least one.",
       "items": {
         "$ref": "#/$defs/InputArtifact"
@@ -319,7 +324,7 @@
       "minItems": 1,
       "type": "array"
     },
-    "unsupported_mappings": {
+    "unsupportedMappings": {
       "description": "Upstream behavior the profile deliberately does not map, and why.",
       "items": {
         "$ref": "#/$defs/UnsupportedMapping"
@@ -328,10 +333,11 @@
     }
   },
   "required": [
-    "schema_version",
+    "apiVersion",
+    "kind",
     "profile",
-    "supported_input_artifacts",
-    "conformance_checks",
+    "supportedInputArtifacts",
+    "conformanceChecks",
     "fixtures"
   ],
   "title": "Registry Manifest profile descriptor",

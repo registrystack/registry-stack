@@ -1,15 +1,16 @@
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: fuzz-multi-dataset
-  base_url: https://metadata.example.test
+  baseUrl: https://metadata.example.test
   title: Fuzz multi-dataset
   publisher:
     name: Publisher
-data_services:
+dataServices:
   - id: shared-api
     title: Shared API
-    endpoint_url: https://api.example.test/v1
-    serves_datasets: [people, organisations]
+    endpointUrl: https://api.example.test/v1
+    servesDatasets: [people, organisations]
 datasets:
   - id: people
     iri: https://metadata.example.test/datasets/people
@@ -20,6 +21,6 @@ datasets:
 distributions:
   - id: people-json
     dataset: people
-    access_service: shared-api
-    download_url: https://metadata.example.test/downloads/people.json
-    media_type: application/json
+    accessService: shared-api
+    downloadUrl: https://metadata.example.test/downloads/people.json
+    mediaType: application/json

@@ -37,7 +37,7 @@
     "AuthorityManifest": {
       "additionalProperties": false,
       "properties": {
-        "authority_type": {
+        "authorityType": {
           "type": "string"
         },
         "id": {
@@ -62,17 +62,17 @@
     "CatalogManifest": {
       "additionalProperties": false,
       "properties": {
-        "application_profiles": {
+        "applicationProfiles": {
           "default": [],
           "items": {
             "$ref": "#/$defs/ApplicationProfile"
           },
           "type": "array"
         },
-        "base_url": {
+        "baseUrl": {
           "type": "string"
         },
-        "conforms_to": {
+        "conformsTo": {
           "default": [],
           "items": {
             "type": "string"
@@ -85,7 +85,7 @@
         "id": {
           "type": "string"
         },
-        "participant_id": {
+        "participantId": {
           "type": "string"
         },
         "publisher": {
@@ -101,7 +101,7 @@
       },
       "required": [
         "id",
-        "base_url",
+        "baseUrl",
         "title",
         "publisher"
       ],
@@ -110,7 +110,7 @@
     "ChannelManifest": {
       "additionalProperties": false,
       "properties": {
-        "access_url": {
+        "accessUrl": {
           "type": "string"
         },
         "description": {
@@ -162,19 +162,19 @@
           },
           "type": "array"
         },
-        "external_ref": {
+        "externalReference": {
           "type": "string"
         },
         "id": {
           "type": "string"
         },
-        "scheme_iri": {
+        "schemeIri": {
           "type": "string"
         },
-        "valid_from": {
+        "validFrom": {
           "type": "string"
         },
-        "valid_to": {
+        "validTo": {
           "type": "string"
         },
         "version": {
@@ -183,23 +183,23 @@
       },
       "required": [
         "id",
-        "scheme_iri"
+        "schemeIri"
       ],
       "type": "object"
     },
     "DataServiceManifest": {
       "additionalProperties": false,
       "properties": {
-        "conforms_to": {
+        "conformsTo": {
           "type": "string"
         },
         "description": {
           "$ref": "#/$defs/LocalizedText"
         },
-        "endpoint_description": {
+        "endpointDescription": {
           "type": "string"
         },
-        "endpoint_url": {
+        "endpointUrl": {
           "type": "string"
         },
         "id": {
@@ -208,7 +208,7 @@
         "iri": {
           "type": "string"
         },
-        "serves_datasets": {
+        "servesDatasets": {
           "default": [],
           "items": {
             "type": "string"
@@ -228,11 +228,11 @@
     "DatasetManifest": {
       "additionalProperties": false,
       "properties": {
-        "access_rights": {
+        "accessRights": {
           "$ref": "#/$defs/AccessRights",
           "default": "restricted"
         },
-        "applicable_legislation": {
+        "applicableLegislation": {
           "default": [],
           "description": "DCAT-AP `dcatap:applicableLegislation` IRIs. These are standard\nevidence links only; downstream systems may use them to infer legal\nreadiness, but metadata publication does not establish an authority verdict.",
           "items": {
@@ -240,7 +240,7 @@
           },
           "type": "array"
         },
-        "conforms_to": {
+        "conformsTo": {
           "default": [],
           "items": {
             "type": "string"
@@ -257,7 +257,7 @@
           },
           "type": "array"
         },
-        "evidence_offerings": {
+        "evidenceOfferings": {
           "default": [],
           "items": {
             "$ref": "#/$defs/EvidenceOfferingManifest"
@@ -276,7 +276,7 @@
         "policy": {
           "$ref": "#/$defs/DatasetPolicyManifest"
         },
-        "public_services": {
+        "publicServices": {
           "default": [],
           "description": "Related CPSV public services that produce this dataset. Published as\nJSON-LD `cpsv:PublicService` nodes with `cpsv:produces`; consumers can\ninterpret that evidence, but the manifest does not declare\nsource-of-truth status.",
           "items": {
@@ -288,7 +288,7 @@
           "$ref": "#/$defs/Sensitivity",
           "default": "public"
         },
-        "spatial_coverage": {
+        "spatialCoverage": {
           "type": "string"
         },
         "status": {
@@ -297,7 +297,7 @@
         "title": {
           "$ref": "#/$defs/LocalizedText"
         },
-        "update_frequency": {
+        "updateFrequency": {
           "$ref": "#/$defs/UpdateFrequency",
           "default": "unknown"
         },
@@ -361,10 +361,10 @@
     "DistributionManifest": {
       "additionalProperties": false,
       "properties": {
-        "access_service": {
+        "accessService": {
           "type": "string"
         },
-        "access_url": {
+        "accessUrl": {
           "type": "string"
         },
         "dataset": {
@@ -373,7 +373,7 @@
         "description": {
           "$ref": "#/$defs/LocalizedText"
         },
-        "download_url": {
+        "downloadUrl": {
           "type": "string"
         },
         "format": {
@@ -385,7 +385,7 @@
         "iri": {
           "type": "string"
         },
-        "media_type": {
+        "mediaType": {
           "type": "string"
         },
         "title": {
@@ -401,13 +401,13 @@
     "EcosystemBindingManifest": {
       "additionalProperties": false,
       "properties": {
-        "assurance_model": true,
+        "assuranceModel": true,
         "conformance": true,
-        "credential_format": true,
+        "credentialFormat": true,
         "description": {
           "$ref": "#/$defs/LocalizedText"
         },
-        "evidence_pack": {
+        "evidencePack": {
           "$ref": "#/$defs/EvidencePackMetadata"
         },
         "id": {
@@ -422,13 +422,13 @@
           },
           "type": "array"
         },
-        "request_envelope": true,
-        "response_envelope": true,
+        "requestEnvelope": true,
+        "responseEnvelope": true,
         "title": {
           "$ref": "#/$defs/LocalizedText"
         },
         "transport": true,
-        "trust_framework": true,
+        "trustFramework": true,
         "type": {
           "type": "string"
         },
@@ -448,7 +448,7 @@
     "EntityManifest": {
       "additionalProperties": false,
       "properties": {
-        "concept_uri": {
+        "conceptUri": {
           "type": "string"
         },
         "description": {
@@ -490,16 +490,16 @@
     "EvaluationProfileManifest": {
       "additionalProperties": false,
       "properties": {
-        "claim_id": {
+        "claimId": {
           "type": "string"
         },
-        "evidence_pack": {
+        "evidencePack": {
           "$ref": "#/$defs/EvidencePackMetadata"
         },
         "id": {
           "type": "string"
         },
-        "max_source_observed_age_seconds": {
+        "maxSourceObservedAgeSeconds": {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -507,28 +507,28 @@
         "ruleset": {
           "type": "string"
         },
-        "subject_id_type": {
+        "subjectIdType": {
           "type": "string"
         }
       },
       "required": [
         "id",
         "ruleset",
-        "claim_id",
-        "subject_id_type"
+        "claimId",
+        "subjectIdType"
       ],
       "type": "object"
     },
     "EvidenceOfferingAccessManifest": {
       "additionalProperties": false,
       "properties": {
-        "conforms_to": {
+        "conformsTo": {
           "type": "string"
         },
-        "discovery_url": {
+        "discoveryUrl": {
           "type": "string"
         },
-        "endpoint_url": {
+        "endpointUrl": {
           "type": "string"
         },
         "kind": {
@@ -550,7 +550,7 @@
         "access": {
           "$ref": "#/$defs/EvidenceOfferingAccessManifest"
         },
-        "attestation_id": {
+        "attestationId": {
           "type": "string"
         },
         "description": {
@@ -559,7 +559,7 @@
         "entity": {
           "type": "string"
         },
-        "evidence_type": {
+        "evidenceType": {
           "type": "string"
         },
         "id": {
@@ -568,16 +568,16 @@
         "iri": {
           "type": "string"
         },
-        "issuing_authority": {
+        "issuingAuthority": {
           "$ref": "#/$defs/IssuingAuthorityManifest"
         },
         "jurisdiction": {
           "$ref": "#/$defs/JurisdictionManifest"
         },
-        "level_of_assurance": {
+        "levelOfAssurance": {
           "type": "string"
         },
-        "lookup_keys": {
+        "lookupKeys": {
           "default": [],
           "items": {
             "type": "string"
@@ -587,7 +587,7 @@
         "policy": {
           "$ref": "#/$defs/EvidenceOfferingPolicyManifest"
         },
-        "procedure_contexts": {
+        "procedureContexts": {
           "default": [],
           "items": {
             "type": "string"
@@ -601,8 +601,8 @@
       "required": [
         "id",
         "title",
-        "evidence_type",
-        "issuing_authority",
+        "evidenceType",
+        "issuingAuthority",
         "entity",
         "access"
       ],
@@ -624,49 +624,49 @@
     "EvidencePackMetadata": {
       "additionalProperties": false,
       "properties": {
-        "allowed_outputs": {
+        "allowedOutputs": {
           "items": {
             "type": "string"
           },
           "type": "array"
         },
-        "evidence_envelope": true,
+        "evidenceEnvelope": true,
         "fixtures": {
           "items": true,
           "type": "array"
         },
-        "odrl_enforcement": {
+        "odrlEnforcement": {
           "$ref": "#/$defs/OdrlEnforcementProfile"
         },
-        "odrl_policy_url": {
+        "odrlPolicyUrl": {
           "type": "string"
         },
-        "pack_id": {
+        "packId": {
           "type": "string"
         },
-        "pack_version": {
+        "packVersion": {
           "type": "string"
         },
         "policy": true,
-        "policy_hash": {
+        "policyHash": {
           "type": "string"
         },
-        "policy_id": {
+        "policyId": {
           "type": "string"
         },
-        "policy_version": {
+        "policyVersion": {
           "type": "string"
         },
-        "required_gates": {
+        "requiredGates": {
           "items": {
             "type": "string"
           },
           "type": "array"
         },
-        "semantic_profile": true,
-        "source_basis": true,
-        "source_mapping": true,
-        "synthetic_data": {
+        "semanticProfile": true,
+        "sourceBasis": true,
+        "sourceMapping": true,
+        "syntheticData": {
           "items": true,
           "type": "array"
         }
@@ -679,7 +679,7 @@
         "description": {
           "$ref": "#/$defs/LocalizedText"
         },
-        "evidence_types": {
+        "evidenceTypes": {
           "default": [],
           "items": {
             "type": "string"
@@ -704,7 +704,7 @@
         "id": {
           "type": "string"
         },
-        "information_concepts": {
+        "informationConcepts": {
           "default": [],
           "items": {
             "type": "string"
@@ -741,12 +741,12 @@
           },
           "type": "array"
         },
-        "max_length": {
+        "maxLength": {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
-        "min_length": {
+        "minLength": {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -817,7 +817,7 @@
         "concept": {
           "type": "string"
         },
-        "data_type": {
+        "dataType": {
           "type": "string"
         },
         "fulfillment": {
@@ -829,12 +829,12 @@
         "label": {
           "$ref": "#/$defs/LocalizedText"
         },
-        "max_occurs": {
+        "maxOccurs": {
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
-        "min_occurs": {
+        "minOccurs": {
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -846,13 +846,13 @@
           "default": false,
           "type": "boolean"
         },
-        "supports_requirement": {
+        "supportsRequirement": {
           "type": "string"
         },
-        "visible_when": {
+        "visibleWhen": {
           "$ref": "#/$defs/FormVisibilityManifest"
         },
-        "widget_type": {
+        "widgetType": {
           "type": "string"
         }
       },
@@ -872,7 +872,7 @@
           },
           "type": "array"
         },
-        "preferred_mode": {
+        "preferredMode": {
           "type": "string"
         }
       },
@@ -913,7 +913,7 @@
         "title": {
           "$ref": "#/$defs/LocalizedText"
         },
-        "validates_with": {
+        "validatesWith": {
           "$ref": "#/$defs/FormValidationManifest"
         }
       },
@@ -937,12 +937,12 @@
         "id": {
           "type": "string"
         },
-        "max_occurs": {
+        "maxOccurs": {
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
-        "min_occurs": {
+        "minOccurs": {
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -954,7 +954,7 @@
         "title": {
           "$ref": "#/$defs/LocalizedText"
         },
-        "visible_when": {
+        "visibleWhen": {
           "$ref": "#/$defs/FormVisibilityManifest"
         }
       },
@@ -966,7 +966,7 @@
     "FormValidationManifest": {
       "additionalProperties": false,
       "properties": {
-        "json_schema": {
+        "jsonSchema": {
           "type": "string"
         },
         "shacl": {
@@ -1061,7 +1061,7 @@
         "description": {
           "$ref": "#/$defs/LocalizedText"
         },
-        "documentation_url": {
+        "documentationUrl": {
           "type": "string"
         },
         "id": {
@@ -1080,7 +1080,7 @@
     "OdrlEnforcementProfile": {
       "additionalProperties": false,
       "properties": {
-        "constraint_terms": {
+        "constraintTerms": {
           "items": {
             "type": "string"
           },
@@ -1101,13 +1101,13 @@
         "datatype": {
           "type": "string"
         },
-        "left_operand": {
+        "leftOperand": {
           "type": "string"
         },
         "operator": {
           "type": "string"
         },
-        "right_operand": {
+        "rightOperand": {
           "$ref": "#/$defs/PolicyOperandValue"
         },
         "unit": {
@@ -1115,9 +1115,9 @@
         }
       },
       "required": [
-        "left_operand",
+        "leftOperand",
         "operator",
-        "right_operand"
+        "rightOperand"
       ],
       "type": "object"
     },
@@ -1227,7 +1227,7 @@
     "PublisherManifest": {
       "additionalProperties": false,
       "properties": {
-        "authority_type": {
+        "authorityType": {
           "type": "string"
         },
         "iri": {
@@ -1264,7 +1264,7 @@
         "cardinality": {
           "type": "string"
         },
-        "concept_uri": {
+        "conceptUri": {
           "type": "string"
         },
         "name": {
@@ -1276,7 +1276,7 @@
         "target": {
           "type": "string"
         },
-        "target_entity": {
+        "targetEntity": {
           "type": "string"
         }
       },
@@ -1291,7 +1291,7 @@
         "description": {
           "$ref": "#/$defs/LocalizedText"
         },
-        "evidence_type_lists": {
+        "evidenceTypeLists": {
           "default": [],
           "items": {
             "$ref": "#/$defs/EvidenceTypeListManifest"
@@ -1304,17 +1304,17 @@
         "iri": {
           "type": "string"
         },
-        "procedure_contexts": {
+        "procedureContexts": {
           "default": [],
           "items": {
             "type": "string"
           },
           "type": "array"
         },
-        "rdf_type": {
+        "rdfType": {
           "type": "string"
         },
-        "reference_frameworks": {
+        "referenceFrameworks": {
           "default": [],
           "items": {
             "$ref": "#/$defs/ReferenceFrameworkManifest"
@@ -1351,10 +1351,10 @@
           },
           "type": "array"
         },
-        "competent_authority": {
+        "competentAuthority": {
           "type": "string"
         },
-        "data_services": {
+        "dataServices": {
           "default": [],
           "items": {
             "type": "string"
@@ -1371,7 +1371,7 @@
           },
           "type": "array"
         },
-        "holds_requirements": {
+        "holdsRequirements": {
           "default": [],
           "items": {
             "type": "string"
@@ -1410,7 +1410,7 @@
         "dcat": {
           "type": "string"
         },
-        "json_schema": {
+        "jsonSchema": {
           "type": "string"
         },
         "shacl": {
@@ -1440,6 +1440,10 @@
   "additionalProperties": false,
   "description": "A metadata manifest as written, decoded member by member. A reader that\nkeeps source positions decodes this type, refuses runtime-only and\nsecret-bearing keys itself, and converts it with `MetadataManifest::from`;\ndeserializing `MetadataManifest` directly applies the same key refusals\nwithout positions.",
   "properties": {
+    "apiVersion": {
+      "const": "id.registrystack.org/formats/manifest/metadata/v1",
+      "type": "string"
+    },
     "authorities": {
       "default": [],
       "items": {
@@ -1457,7 +1461,7 @@
       },
       "type": "array"
     },
-    "data_services": {
+    "dataServices": {
       "default": [],
       "items": {
         "$ref": "#/$defs/DataServiceManifest"
@@ -1478,21 +1482,21 @@
       },
       "type": "array"
     },
-    "ecosystem_bindings": {
+    "ecosystemBindings": {
       "default": [],
       "items": {
         "$ref": "#/$defs/EcosystemBindingManifest"
       },
       "type": "array"
     },
-    "evaluation_profiles": {
+    "evaluationProfiles": {
       "default": [],
       "items": {
         "$ref": "#/$defs/EvaluationProfileManifest"
       },
       "type": "array"
     },
-    "evidence_types": {
+    "evidenceTypes": {
       "default": [],
       "items": {
         "$ref": "#/$defs/EvidenceTypeManifest"
@@ -1505,6 +1509,10 @@
         "$ref": "#/$defs/FormManifest"
       },
       "type": "array"
+    },
+    "kind": {
+      "const": "ManifestMetadata",
+      "type": "string"
     },
     "modules": {
       "default": [],
@@ -1520,7 +1528,7 @@
       },
       "type": "array"
     },
-    "public_services": {
+    "publicServices": {
       "default": [],
       "items": {
         "$ref": "#/$defs/ServiceManifest"
@@ -1534,10 +1542,6 @@
       },
       "type": "array"
     },
-    "schema_version": {
-      "const": "registry-manifest/v1",
-      "type": "string"
-    },
     "vocabularies": {
       "additionalProperties": {
         "type": "string"
@@ -1547,7 +1551,8 @@
     }
   },
   "required": [
-    "schema_version",
+    "apiVersion",
+    "kind",
     "catalog"
   ],
   "title": "Registry Manifest metadata manifest",
