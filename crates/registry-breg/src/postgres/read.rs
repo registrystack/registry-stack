@@ -666,10 +666,11 @@ impl PostgresRecordReadService {
         let principal_reference = claims
             .principal()
             .map(|principal| {
-                key_hasher.audit_reference_hash(
-                    "breg-principal-v1",
+                crate::audit::principal_pseudonym(
+                    &key_hasher,
                     &self.expected.activation_id,
                     principal,
+                    claims.caller_issuer(),
                 )
             })
             .transpose()
@@ -799,6 +800,7 @@ impl RecordReadService for PostgresRecordReadService {
                     target_record: request.target_record.as_deref(),
                     action_id: None,
                     principal: request.principal.as_deref(),
+                    caller_issuer: request.caller_issuer.as_deref(),
                     selected_access_profile: request.selected_access_profile.as_deref(),
                     purpose_present: request.purpose_present,
                     correlation: &request.correlation,
@@ -1955,6 +1957,7 @@ pub(crate) fn strict_claim_context(
         row_boundaries,
     )
     .map(|claims| claims.with_audit_context(context.audit_context().cloned()))
+    .and_then(|claims| claims.with_verified_issuer(context.caller_issuer()))
     .and_then(|claims| claims.with_recipients(context.recipients().clone()))
     .and_then(|claims| match context.task_grant() {
         Some(grant) => claims.with_task_grant(grant.clone()),
@@ -3484,6 +3487,57 @@ mod tests {
             ),
             Err(ReadServiceError::Unavailable)
         ));
+    }
+
+    /// A statistics or read claim context carries the issuer that verified
+    /// the caller, so a statistics key is spent under it.
+    #[test]
+    fn strict_claim_context_carries_the_issuer_that_verified_the_caller() {
+        const ISSUER: &str = "https://issuer.example.test";
+        let registry = compile_project(
+            &parse_project_json(
+                r#"{
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "kind":"BRegProject",
+              "project":{"id":"issuer-context","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
+              "datasets":{"test-dataset": {}},"recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable","classification":"public",
+                "fields":[{"id":"label","type":"string","required":true,"maximumLength":32,"classification":"public"}]
+              }},
+              "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+                "permissions":{"records":[{
+                  "recordType":"entry","operations":["get"],"readableFields":["label"],"rowBoundaries":"unrestricted"
+                }]}
+              }}
+            }"#
+                .as_bytes(),
+            )
+            .expect("fixture parses"),
+            &[],
+            CompileProfile::Authoring,
+        )
+        .expect("fixture compiles");
+        let claims = crate::api::VerifiedRequestClaims::authenticated(
+            "registry_principal",
+            "agent",
+            std::collections::BTreeSet::new(),
+            None,
+            std::collections::BTreeMap::new(),
+        )
+        .and_then(|claims| claims.with_caller_issuer(ISSUER))
+        .expect("the claims are bounded");
+        let context = AuthorizedRequestContext::new(
+            Some("agent".to_owned()),
+            None,
+            "operator".to_owned(),
+            Vec::new(),
+        )
+        .with_audit_context(&claims);
+        assert_eq!(
+            super::strict_claim_context(&registry, &context, "entry")
+                .expect("the context is exact")
+                .caller_issuer(),
+            Some(ISSUER)
+        );
     }
 
     #[test]

@@ -49,8 +49,12 @@ pub(crate) fn references(
 ) -> Result<CursorBindingReferences, CursorError> {
     let principal_reference = context
         .principal()
-        .map(|principal| {
-            cursors.binding_digest_bytes(b"breg-cursor-principal-v3", principal.as_bytes())
+        .map(|principal| match context.caller_issuer() {
+            None => cursors.binding_digest_bytes(b"breg-cursor-principal-v3", principal.as_bytes()),
+            Some(issuer) => cursors.binding_digest(
+                b"breg-cursor-issuer-principal-v3",
+                &json!({"issuer": issuer, "subject": principal}),
+            ),
         })
         .transpose()?;
     let purpose_reference = context
@@ -217,5 +221,108 @@ fn read_filter_operator_name(operator: ReadFilterOperator) -> &'static str {
         ReadFilterOperator::IsNotNull => "is-not-null",
         ReadFilterOperator::StartsWith => "startswith",
         ReadFilterOperator::Contains => "contains",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::VerifiedRequestClaims;
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+    use zeroize::Zeroizing;
+
+    #[test]
+    fn cursor_principal_binding_separates_callers_across_issuers_and_preserves_single_issuer() {
+        let project = crate::contract::parse_project_yaml(include_bytes!(
+            "../../../products/breg/examples/minimal/registry.yaml"
+        ))
+        .expect("minimal project parses");
+        let compiled = crate::compiler::compile_project(
+            &project,
+            &[],
+            crate::compiler::CompileProfile::Authoring,
+        )
+        .expect("project compiles");
+        let operation = compiled
+            .queries()
+            .operations
+            .iter()
+            .find(|op| op.entity_id == "contact")
+            .expect("contact query operation");
+        let cursors = CursorCodec::new(Zeroizing::new(vec![0x42; 32]), Duration::from_secs(300))
+            .expect("cursor codec");
+        let scope = CursorQueryScope::Collection {};
+        let selected_fields = BTreeSet::new();
+        let query = CursorBindingQuery {
+            selected_fields: &selected_fields,
+            projection: &[],
+            filter: None,
+            spatial: None,
+            order: None,
+            include_count: false,
+            page_size: 10,
+            temporal_instant: None,
+            scope: &scope,
+            representation: CursorRepresentation::Json,
+            adapter: CursorAdapter::Native,
+            adapter_origin: None,
+        };
+        let make_context = |issuer: Option<&str>| {
+            let mut claims = VerifiedRequestClaims::authenticated(
+                "sub",
+                "alice",
+                BTreeSet::new(),
+                None,
+                BTreeMap::new(),
+            )
+            .expect("claims");
+            if let Some(issuer) = issuer {
+                claims = claims.with_caller_issuer(issuer).expect("issuer");
+            }
+            AuthorizedRequestContext::new(
+                Some("alice".to_owned()),
+                None,
+                "directory-editor".to_owned(),
+                Vec::new(),
+            )
+            .with_audit_context(&claims)
+        };
+
+        let single = references(
+            &cursors,
+            "records.contact.list",
+            operation,
+            &make_context(None),
+            query,
+        )
+        .expect("single-issuer binding");
+        let staff = references(
+            &cursors,
+            "records.contact.list",
+            operation,
+            &make_context(Some("https://staff.example")),
+            query,
+        )
+        .expect("staff binding");
+        let partner = references(
+            &cursors,
+            "records.contact.list",
+            operation,
+            &make_context(Some("https://partner.example")),
+            query,
+        )
+        .expect("partner binding");
+
+        assert_eq!(
+            single.principal,
+            Some(
+                cursors
+                    .binding_digest_bytes(b"breg-cursor-principal-v3", b"alice")
+                    .expect("single-issuer cursor principal stays byte-identical")
+            )
+        );
+        assert_ne!(staff.principal, partner.principal);
+        assert_ne!(staff.principal, single.principal);
     }
 }

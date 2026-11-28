@@ -269,7 +269,7 @@ pub(crate) fn append_statistics_openapi(
                     &readers,
                     &admission_readers,
                     release_list_parameters(),
-                    json!({"200": json_response("StatisticalReleasePage", false), "400": problem_response(), "401": problem_response(), "404": problem_response(), "503": problem_response(), "504":problem_response()}),
+                    json!({"200": json_response("StatisticalReleasePage", false), "400": problem_response(), "401": bearer_refusal_response(), "404": problem_response(), "503": problem_response(), "504":problem_response()}),
                     None,
                 ),
             );
@@ -338,7 +338,7 @@ pub(crate) fn append_statistics_openapi(
                     &publisher,
                     &admission_publisher,
                     publish_parameters(false),
-                    json!({"201": json_response("StatisticalReleaseHeader", true), "400":problem_response(), "401":problem_response(), "404":problem_response(), "409":problem_response(), "410":problem_response(), "415":problem_response(), "422":problem_response(), "500":problem_response(), "503":problem_response(), "504":problem_response()}),
+                    json!({"201": json_response("StatisticalReleaseHeader", true), "400":problem_response(), "401":bearer_refusal_response(), "404":problem_response(), "409":problem_response(), "410":problem_response(), "415":problem_response(), "422":problem_response(), "500":problem_response(), "503":problem_response(), "504":problem_response()}),
                     Some("StatisticalReleaseRequest"),
                 ),
             );
@@ -353,7 +353,7 @@ pub(crate) fn append_statistics_openapi(
                     &publisher,
                     &admission_publisher,
                     dry_run_parameters(),
-                    json!({"200": json_response("StatisticalReleaseDryRun", true), "400":problem_response(), "401":problem_response(), "404":problem_response(), "409":problem_response(), "415":problem_response(), "422":problem_response(), "500":problem_response(), "503":problem_response(), "504":problem_response()}),
+                    json!({"200": json_response("StatisticalReleaseDryRun", true), "400":problem_response(), "401":bearer_refusal_response(), "404":problem_response(), "409":problem_response(), "415":problem_response(), "422":problem_response(), "500":problem_response(), "503":problem_response(), "504":problem_response()}),
                     Some("StatisticalReleaseRequest"),
                 ),
             );
@@ -368,7 +368,7 @@ pub(crate) fn append_statistics_openapi(
                     &publisher,
                     &admission_publisher,
                     publish_parameters(true),
-                    json!({"200": json_response("StatisticalReleaseHeader", true), "400":problem_response(), "401":problem_response(), "404":problem_response(), "409":problem_response(), "410":problem_response(), "415":problem_response(), "422":problem_response(), "500":problem_response(), "503":problem_response(), "504":problem_response()}),
+                    json!({"200": json_response("StatisticalReleaseHeader", true), "400":problem_response(), "401":bearer_refusal_response(), "404":problem_response(), "409":problem_response(), "410":problem_response(), "415":problem_response(), "422":problem_response(), "500":problem_response(), "503":problem_response(), "504":problem_response()}),
                     Some("StatisticalWithdrawalRequest"),
                 ),
             );
@@ -561,7 +561,7 @@ fn success_document_response() -> Value {
                 "text/csv":{"schema":{"type":"string"}}
             }
         },
-        "400":problem_response(), "401":problem_response(), "404":problem_response(),
+        "400":problem_response(), "401":bearer_refusal_response(), "404":problem_response(),
         "410":problem_response(), "500":problem_response(), "503":problem_response(), "504":problem_response()
     })
 }
@@ -572,6 +572,14 @@ fn json_response(schema: &str, digest: bool) -> Value {
         "headers":read_headers(digest),
         "content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{schema}")}}}
     })
+}
+
+/// [`problem_response`] for a 401, with the challenge the route sends with
+/// every refused credential.
+fn bearer_refusal_response() -> Value {
+    let mut response = problem_response();
+    response["headers"]["WWW-Authenticate"] = crate::artifacts::bearer_challenge_header();
+    response
 }
 
 fn problem_response() -> Value {

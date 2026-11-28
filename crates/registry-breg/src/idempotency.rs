@@ -124,6 +124,12 @@ impl HeldResponse {
 /// [`IdempotencyPolicy::new`] refuses any issuer in it, so a configured
 /// issuer never shares a scope with the engine's own keys.
 const RESERVED_ISSUER_PREFIX: &str = "urn:registry-breg:";
+/// Whether `issuer` lies in the namespace the engine reserves for its own keys.
+/// No caller is recorded under such an issuer.
+pub(crate) fn is_reserved_issuer(issuer: &str) -> bool {
+    issuer.starts_with(RESERVED_ISSUER_PREFIX)
+}
+
 /// The issuer a coordinator scopes caller keys under when no verified token
 /// issuer is configured, as in an embedded coordinator that serves no HTTP
 /// surface. A runtime started from its configuration always scopes keys under
@@ -140,8 +146,10 @@ pub const MAX_RECEIPT_RETENTION_DAYS: u16 = 365;
 
 /// Who a spent key belongs to and how long its held response is kept.
 ///
-/// A key is spent per caller: the verified token issuer and subject, the key
-/// scope, and the key itself find the spent row. Every ordinary write shares
+/// A key is spent per caller: the issuer that verified the caller's token and
+/// its subject, the key scope, and the key itself find the spent row. A write
+/// no token verified, such as one the engine starts itself, is spent under
+/// the policy's issuer. Every ordinary write shares
 /// one scope, so a key is not spent per operation. Nothing that finds
 /// or binds a row is derived from the audit hash key, so rotating
 /// `audit.hashKeyRef` changes pseudonyms only.
@@ -152,8 +160,9 @@ pub struct IdempotencyPolicy {
 }
 
 impl IdempotencyPolicy {
-    /// Scope caller keys under `caller_issuer` and keep each held response
-    /// for `receipt_retention_days` days after its commit. Every issuer the
+    /// Spend the keys of a write no token verified under `caller_issuer`,
+    /// and keep each held response for `receipt_retention_days` days after
+    /// its commit. Every issuer the
     /// engine reserves for its own keys is refused; the embedded policy is
     /// [`IdempotencyPolicy::default`].
     pub fn new(
@@ -162,7 +171,7 @@ impl IdempotencyPolicy {
     ) -> Result<Self, IdempotencyError> {
         let caller_issuer = caller_issuer.into();
         if caller_issuer.is_empty()
-            || caller_issuer.starts_with(RESERVED_ISSUER_PREFIX)
+            || is_reserved_issuer(&caller_issuer)
             || !(1..=MAX_RECEIPT_RETENTION_DAYS).contains(&receipt_retention_days)
         {
             return Err(IdempotencyError::InvalidInput);
@@ -353,16 +362,23 @@ pub(crate) fn resolve_binding(
         .ok_or(IdempotencyError::InvalidInput)?;
     let caller = SpentKeyCaller::new(
         policy,
-        policy.caller_issuer(),
+        binding
+            .context
+            .caller_issuer()
+            .unwrap_or(policy.caller_issuer()),
         subject,
         binding.key_domain.scope(),
         binding.key,
     )?;
 
     let key_hasher = profile.key_hasher();
-    let principal_reference = key_hasher
-        .audit_reference_hash("breg-principal-v1", binding.package_revision, subject)
-        .map_err(|_| IdempotencyError::InvalidInput)?;
+    let principal_reference = crate::audit::principal_pseudonym(
+        &key_hasher,
+        binding.package_revision,
+        subject,
+        binding.context.caller_issuer(),
+    )
+    .map_err(|_| IdempotencyError::InvalidInput)?;
     let record_reference = binding
         .target_record
         .map(|target_record| {
@@ -422,7 +438,10 @@ pub(crate) fn resolve_action_binding(
 ) -> Result<ResolvedIdempotencyBinding, IdempotencyError> {
     let caller = SpentKeyCaller::new(
         policy,
-        policy.caller_issuer(),
+        binding
+            .context
+            .caller_issuer()
+            .unwrap_or(policy.caller_issuer()),
         binding.context.principal(),
         KEY_SCOPE_MUTATION,
         binding.key,
@@ -469,14 +488,13 @@ fn resolve_action_binding_for_caller(
     {
         return Err(IdempotencyError::InvalidInput);
     }
-    let principal_reference = profile
-        .key_hasher()
-        .audit_reference_hash(
-            "breg-principal-v1",
-            binding.package_revision,
-            binding.context.principal(),
-        )
-        .map_err(|_| IdempotencyError::InvalidInput)?;
+    let principal_reference = crate::audit::principal_pseudonym(
+        &profile.key_hasher(),
+        binding.package_revision,
+        binding.context.principal(),
+        binding.context.caller_issuer(),
+    )
+    .map_err(|_| IdempotencyError::InvalidInput)?;
     let pseudonymous_authority = binding
         .target_authority
         .iter()
@@ -670,9 +688,13 @@ pub(crate) fn canonical_claim_context(
 ) -> Result<Value, IdempotencyError> {
     let principal = context.principal().ok_or(IdempotencyError::InvalidInput)?;
     let key_hasher = profile.key_hasher();
-    let principal_reference = key_hasher
-        .audit_reference_hash("breg-principal-v1", package_revision, principal)
-        .map_err(|_| IdempotencyError::InvalidInput)?;
+    let principal_reference = crate::audit::principal_pseudonym(
+        &key_hasher,
+        package_revision,
+        principal,
+        context.caller_issuer(),
+    )
+    .map_err(|_| IdempotencyError::InvalidInput)?;
     let row_boundaries = context
         .row_boundaries()
         .iter()
@@ -717,9 +739,13 @@ pub(crate) fn canonical_action_context(
     package_revision: &str,
 ) -> Result<Value, IdempotencyError> {
     let key_hasher = profile.key_hasher();
-    let principal_reference = key_hasher
-        .audit_reference_hash("breg-principal-v1", package_revision, context.principal())
-        .map_err(|_| IdempotencyError::InvalidInput)?;
+    let principal_reference = crate::audit::principal_pseudonym(
+        &key_hasher,
+        package_revision,
+        context.principal(),
+        context.caller_issuer(),
+    )
+    .map_err(|_| IdempotencyError::InvalidInput)?;
     Ok(json!({
         "actionId": context.action_id(),
         "principalReference": principal_reference,
@@ -1328,5 +1354,141 @@ mod tests {
             EMBEDDED_CALLER_ISSUER,
             "the embedded policy is built without the configured-issuer check"
         );
+    }
+
+    #[test]
+    fn resolve_binding_and_action_binding_include_caller_issuer_in_audit_pseudonyms() {
+        let project = crate::contract::parse_project_yaml(include_bytes!(
+            "../../../products/breg/examples/minimal/registry.yaml"
+        ))
+        .expect("minimal example project parses");
+        let compiled = crate::compiler::compile_project(
+            &project,
+            &[],
+            crate::compiler::CompileProfile::Authoring,
+        )
+        .expect("project compiles");
+        let profile = AuditProfile::production_from_secret_bytes(vec![0x51; 32].into())
+            .expect("keyed audit profile");
+        let policy =
+            IdempotencyPolicy::new("https://staff.example", DEFAULT_RECEIPT_RETENTION_DAYS)
+                .expect("policy");
+        let revision = "sha256:0000000000000000000000000000000000000000000000000000000000000001";
+        let fields = BTreeSet::from(["name".to_owned()]);
+        let digest = [0x22; 32];
+
+        let base_claims = ClaimContext::for_compiled(
+            &compiled,
+            "contact",
+            Some("alice".to_owned()),
+            "directory-editor",
+            Some("directory-administration".to_owned()),
+            vec![RowBoundaryContext::Equals {
+                field: "jurisdiction".to_owned(),
+                value: "north".to_owned(),
+            }],
+        )
+        .expect("claims");
+        let staff_claims = base_claims
+            .clone()
+            .with_caller_issuer("https://staff.example")
+            .expect("staff issuer");
+        let partner_claims = base_claims
+            .clone()
+            .with_caller_issuer("https://partner.example")
+            .expect("partner issuer");
+
+        let resolve = |context: &ClaimContext| {
+            resolve_binding(
+                &profile,
+                &policy,
+                &IdempotencyBinding {
+                    key: "k1",
+                    context,
+                    method: HttpMethod::Post,
+                    route: "/v1/records/contacts",
+                    target_record: None,
+                    package_revision: revision,
+                    response_fields: &fields,
+                    canonical_request_digest: digest,
+                    key_domain: IdempotencyKeyDomain::Caller,
+                },
+            )
+            .expect("binding resolves")
+        };
+
+        let single = resolve(&base_claims);
+        let staff = resolve(&staff_claims);
+        let partner = resolve(&partner_claims);
+        let hasher = profile.key_hasher();
+        assert_eq!(
+            single.principal_reference,
+            hasher
+                .audit_reference_hash("breg-principal-v1", revision, "alice")
+                .expect("single-issuer principal reference stays byte-identical")
+        );
+        assert_eq!(
+            staff.principal_reference,
+            crate::audit::principal_pseudonym(
+                &hasher,
+                revision,
+                "alice",
+                Some("https://staff.example"),
+            )
+            .expect("staff pseudonym")
+        );
+        assert_ne!(staff.principal_reference, partner.principal_reference);
+        assert_ne!(staff.principal_reference, single.principal_reference);
+        assert_ne!(staff.request_reference, partner.request_reference);
+        assert_ne!(staff.request_reference, single.request_reference);
+
+        let base_action = ActionClaimContext::new(
+            "update-contact-email".to_owned(),
+            "alice".to_owned(),
+            "directory-editor".to_owned(),
+            Some("directory-administration".to_owned()),
+            BTreeSet::new(),
+        )
+        .expect("action claims");
+        let staff_action = base_action
+            .clone()
+            .with_caller_issuer("https://staff.example")
+            .expect("staff issuer");
+        let partner_action = base_action
+            .clone()
+            .with_caller_issuer("https://partner.example")
+            .expect("partner issuer");
+
+        let resolve_action = |context: &ActionClaimContext| {
+            resolve_action_binding(
+                &profile,
+                &policy,
+                &ActionIdempotencyBinding {
+                    key: "a1",
+                    context,
+                    method: HttpMethod::Post,
+                    route: "/v1/actions/update-contact-email",
+                    package_revision: revision,
+                    action_contract_fingerprint: "sha256:action",
+                    target_authority: &BTreeMap::new(),
+                    result_effects: &BTreeSet::new(),
+                    canonical_request_digest: digest,
+                    answer_digest: None,
+                },
+            )
+            .expect("action binding resolves")
+        };
+
+        let single_act = resolve_action(&base_action);
+        let staff_act = resolve_action(&staff_action);
+        let partner_act = resolve_action(&partner_action);
+        assert_eq!(single_act.principal_reference, single.principal_reference);
+        assert_eq!(staff_act.principal_reference, staff.principal_reference);
+        assert_ne!(
+            staff_act.principal_reference,
+            partner_act.principal_reference
+        );
+        assert_ne!(staff_act.request_reference, partner_act.request_reference);
+        assert_ne!(staff_act.request_reference, single_act.request_reference);
     }
 }

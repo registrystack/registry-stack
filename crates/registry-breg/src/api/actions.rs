@@ -510,6 +510,7 @@ async fn action_refusal(
                 target_record: None,
                 action_id: None,
                 principal: claims.principal(),
+                caller_issuer: claims.caller_issuer(),
                 selected_access_profile,
                 purpose_present: claims.purpose().is_some(),
                 correlation,

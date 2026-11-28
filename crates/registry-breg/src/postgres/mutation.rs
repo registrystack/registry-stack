@@ -873,16 +873,15 @@ impl PostgresRecordMutationService {
     fn ingestion_principal_reference(
         &self,
         principal: &str,
+        caller_issuer: Option<&str>,
     ) -> Result<String, IngestionServiceError> {
-        self.audit
-            .profile()
-            .key_hasher()
-            .audit_reference_hash(
-                "breg-ingestion-principal-v1",
-                &self.expected.database_id,
-                principal,
-            )
-            .map_err(|_| IngestionServiceError::Unavailable)
+        crate::audit::ingestion_principal_pseudonym(
+            &self.audit.profile().key_hasher(),
+            &self.expected.database_id,
+            principal,
+            caller_issuer,
+        )
+        .map_err(|_| IngestionServiceError::Unavailable)
     }
 
     /// The reference of the claim context one run is bound to. It covers the
@@ -898,11 +897,16 @@ impl PostgresRecordMutationService {
         ingestion_context_reference(&self.expected.database_id, claims)
     }
 
-    /// Whether the verified caller is the one that created `run`. The issuer
-    /// is the one the runtime scopes every caller under; the subject is the
-    /// verified principal.
-    fn created_by(&self, run: &ingestion_store::IngestionRunRecord, principal: &str) -> bool {
-        run.created_issuer == self.coordinator.caller_issuer() && run.created_subject == principal
+    /// Whether the verified caller is the one that created `run`: the issuer
+    /// that verified the caller's token and its principal.
+    fn created_by(
+        &self,
+        run: &ingestion_store::IngestionRunRecord,
+        claims: &ClaimContext,
+        principal: &str,
+    ) -> bool {
+        run.created_issuer == self.coordinator.caller_issuer(claims.caller_issuer())
+            && run.created_subject == principal
     }
 
     async fn client(&self) -> Result<deadpool_postgres::Client, IngestionServiceError> {
@@ -931,7 +935,7 @@ impl PostgresRecordMutationService {
             .await
             .map_err(|_| IngestionServiceError::Unavailable)?
             .ok_or(IngestionServiceError::NotFound)?;
-        if run.entity_id != entity_id || !self.created_by(&run, principal) {
+        if run.entity_id != entity_id || !self.created_by(&run, &claims, principal) {
             return Err(IngestionServiceError::NotFound);
         }
         Ok(run)
@@ -1124,9 +1128,13 @@ impl PostgresRecordMutationService {
             return Err(IngestionServiceError::RequestInvalid);
         }
         let run = ingestion_store::NewIngestionRun {
-            created_issuer: self.coordinator.caller_issuer().to_owned(),
+            created_issuer: self
+                .coordinator
+                .caller_issuer(claims.caller_issuer())
+                .to_owned(),
             created_subject: principal.to_owned(),
-            created_principal_reference: self.ingestion_principal_reference(principal)?,
+            created_principal_reference: self
+                .ingestion_principal_reference(principal, claims.caller_issuer())?,
             package_revision: input.package_revision,
             schema_fingerprint: input.schema_fingerprint,
             entity_id: input.entity_id,
@@ -1282,7 +1290,7 @@ impl PostgresRecordMutationService {
                     .await
                     .map_err(|_| IngestionServiceError::Unavailable)?
                     .filter(|run| {
-                        self.created_by(run, principal)
+                        self.created_by(run, &claims, principal)
                             && run.bound_context_reference == context_reference
                             && run.entity_id == query.entity_id
                     })
@@ -1293,7 +1301,7 @@ impl PostgresRecordMutationService {
         let page = ingestion_store::list_runs(
             &**client,
             &ingestion_store::IngestionRunListFilter {
-                created_issuer: self.coordinator.caller_issuer(),
+                created_issuer: self.coordinator.caller_issuer(claims.caller_issuer()),
                 created_subject: principal,
                 bound_context_reference: &context_reference,
                 entity_id: Some(&query.entity_id),
@@ -1426,7 +1434,8 @@ impl PostgresRecordMutationService {
                     package_revision: &self.expected.package_digest,
                     entity_id,
                     profile_id: claims.access_profile(),
-                    principal_reference: &self.ingestion_principal_reference(principal)?,
+                    principal_reference: &self
+                        .ingestion_principal_reference(principal, claims.caller_issuer())?,
                     correlation: &request_correlation,
                 },
             )
@@ -1515,12 +1524,15 @@ impl PostgresRecordMutationService {
         {
             return Err(IngestionServiceError::RequestInvalid);
         }
-        let principal_reference = self.ingestion_principal_reference(principal)?;
+        let principal_reference =
+            self.ingestion_principal_reference(principal, claims.caller_issuer())?;
         let client = self.client().await?;
         let run = ingestion_store::load_run(&**client, input.run_id)
             .await
             .map_err(|_| IngestionServiceError::Unavailable)?
-            .filter(|run| run.entity_id == input.entity_id && self.created_by(run, principal))
+            .filter(|run| {
+                run.entity_id == input.entity_id && self.created_by(run, &claims, principal)
+            })
             .ok_or(IngestionServiceError::NotFound)?;
         if run.profile_id != claims.access_profile() {
             return Err(IngestionServiceError::ProfileMismatch);
@@ -2171,7 +2183,8 @@ impl PostgresRecordMutationService {
         let Some(principal) = claims.principal() else {
             return Err(IngestionServiceError::RequestInvalid);
         };
-        let principal_reference = self.ingestion_principal_reference(principal)?;
+        let principal_reference =
+            self.ingestion_principal_reference(principal, claims.caller_issuer())?;
         let request_correlation = correlation.request_id().to_string();
         // The request entry is accepted before the run or the stored chunk is
         // read: an audit outage refuses the recovery instead of releasing a
@@ -2397,6 +2410,7 @@ fn strict_claim_context(
         row_boundaries,
     )
     .map(|claims| claims.with_audit_context(context.audit_context().cloned()))
+    .and_then(|claims| claims.with_verified_issuer(context.caller_issuer()))
     .and_then(|claims| claims.with_human_identity(context.human_identity().cloned()))
     .and_then(|claims| claims.with_recipients(context.recipients().clone()))
     .and_then(|claims| match context.task_grant() {
@@ -2434,6 +2448,7 @@ fn strict_action_context(
         context.result_effects().clone(),
     )
     .map(|claims| claims.with_audit_context(context.audit_context().cloned()))
+    .and_then(|claims| claims.with_verified_issuer(context.caller_issuer()))
     .and_then(|claims| match context.task_grant() {
         Some(binding) => claims.with_task_grant(binding.clone()),
         None => Ok(claims),
@@ -2605,6 +2620,77 @@ mod ingestion_context_tests {
             "expiresAt": chrono::Utc::now().timestamp() + 900,
         }))
         .expect("the fixture grant binds")
+    }
+
+    /// A write's claim context carries the issuer that verified the caller,
+    /// so its keys and runs are recorded under it. A context no token produced
+    /// names none.
+    #[test]
+    fn write_contexts_carry_the_issuer_that_verified_the_caller() {
+        const ISSUER: &str = "https://issuer.example.test";
+        let project = parse_project_json(
+            r#"{
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "kind":"BRegProject",
+              "project":{"id":"issuer-context","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
+              "datasets":{"test-dataset": {}},"recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable","classification":"public",
+                "fields":[{"id":"label","type":"string","required":true,"maximumLength":32,"classification":"public"}]
+              }},
+              "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+                "permissions":{"records":[{
+                  "recordType":"entry","operations":["get"],"readableFields":["label"],"rowBoundaries":"unrestricted"
+                }]}
+              }}
+            }"#
+            .as_bytes(),
+        )
+        .expect("the fixture project parses");
+        let registry = compile_project(&project, &[], CompileProfile::Authoring)
+            .expect("the fixture project compiles");
+        let claims = crate::api::VerifiedRequestClaims::authenticated(
+            "registry_principal",
+            "agent",
+            std::collections::BTreeSet::new(),
+            None,
+            std::collections::BTreeMap::new(),
+        )
+        .and_then(|claims| claims.with_caller_issuer(ISSUER))
+        .expect("the claims are bounded");
+        let record = || {
+            AuthorizedRequestContext::new(
+                Some("agent".to_owned()),
+                None,
+                "operator".to_owned(),
+                Vec::new(),
+            )
+        };
+        assert_eq!(
+            strict_claim_context(&registry, &record().with_audit_context(&claims), "entry")
+                .expect("the record context is exact")
+                .caller_issuer(),
+            Some(ISSUER)
+        );
+        assert_eq!(
+            strict_claim_context(&registry, &record(), "entry")
+                .expect("the record context is exact")
+                .caller_issuer(),
+            None
+        );
+        let action = AuthorizedActionContext::new(
+            "rename".to_owned(),
+            "agent".to_owned(),
+            None,
+            "operator".to_owned(),
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeSet::new(),
+        )
+        .with_audit_context(&claims);
+        assert_eq!(
+            strict_action_context(&action, "rename")
+                .expect("the action context is exact")
+                .caller_issuer(),
+            Some(ISSUER)
+        );
     }
 
     /// The run context reference is total over the verified authorization

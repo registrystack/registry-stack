@@ -415,6 +415,12 @@ Hook delivery entries changed their reference domains with the schema.
 A reference written under an earlier `breg-webhook-*` domain does not match one written under a hook domain for the same delivery, so a reader joining hook delivery entries across that change must branch on the schema.
 Attachment verification entries changed the same way: `breg-attachment-verification-audit/v3` replaces `v2` with the same record fields, and its keyed verification reference is derived under the `breg-attachment-verification-v2` domain from the verification ID and the lease token of the attempt.
 
+Caller pseudonyms also depend on whether one or more entries are configured under `authentication.oidc.issuers`, while `auditSchema` stays `breg-audit/v3`.
+With one issuer entry, `principalReference`, `authorization.principalPseudonym`, `authorization.actorPseudonym`, and ingestion `principalReference` are derived over the subject alone under `breg-principal-v1`, `breg-actor-v1`, and `breg-ingestion-principal-v1`.
+With more than one issuer entry, every authenticated caller is derived over its verified issuer and subject under `breg-issuer-principal-v1`, `breg-issuer-actor-v1`, and `breg-issuer-ingestion-principal-v1`, so the same subject from two issuers produces distinct pseudonyms.
+Moving from one issuer entry to more changes callers' audit pseudonyms, like rotating `audit.hashKeyRef`, and returning to one entry restores the single-entry form.
+Engine-initiated writes that no bearer token verified (record timers, review-authority completions, and hook-declared proposals) are recorded under the issuer of the first entry in issuer-ID order.
+
 A read authorisation refusal may carry `refusalReason` with one of three fixed values:
 
 - `surface_unavailable`: the authorised surface is unavailable.

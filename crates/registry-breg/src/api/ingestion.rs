@@ -1444,20 +1444,24 @@ fn ingestion_responses(
                 )
             })
             .collect::<Map<_, _>>();
+        let mut headers = json!({
+            "traceparent": {
+                "description": "Trace context for this problem response.",
+                "schema": {"type": "string", "minLength": 55, "maxLength": 55}
+            },
+            "Cache-Control": {
+                "description": "Caller-dependent responses must not be stored.",
+                "schema": {"const": "no-store"}
+            }
+        });
+        if status == 401 {
+            headers["WWW-Authenticate"] = crate::artifacts::bearer_challenge_header();
+        }
         responses.insert(
             status.to_string(),
             json!({
                 "description": "Problem response",
-                "headers": {
-                    "traceparent": {
-                        "description": "Trace context for this problem response.",
-                        "schema": {"type": "string", "minLength": 55, "maxLength": 55}
-                    },
-                    "Cache-Control": {
-                        "description": "Caller-dependent responses must not be stored.",
-                        "schema": {"const": "no-store"}
-                    }
-                },
+                "headers": headers,
                 "content": {
                     "application/problem+json": {
                         "schema": {"$ref": "#/components/schemas/Problem"},
@@ -1603,4 +1607,20 @@ fn ingestion_chunk_receipt_schema() -> Value {
             "batch": {"type": "object"}
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ingestion_openapi_401_declares_www_authenticate_bearer() {
+        let responses = ingestion_responses(
+            "201",
+            json!({"description": "Created"}),
+            &[ProblemCode::AuthenticationRefused],
+        );
+        let header = &responses["401"]["headers"]["WWW-Authenticate"];
+        assert_eq!(header, &crate::artifacts::bearer_challenge_header());
+    }
 }

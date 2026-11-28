@@ -414,7 +414,9 @@ pub(crate) fn authorize_checked(
     .map_err(|_| FailedCheck::Operation)?;
     authority.common = authority
         .common
-        .with_audit_context(crate::audit::RequestAuditContext::from_claims(claims));
+        .with_audit_context(crate::audit::RequestAuditContext::from_claims(claims))
+        .with_verified_issuer(claims.caller_issuer())
+        .map_err(|_| FailedCheck::TokenClaims)?;
     // An applicant's answers and the files they cite reach human reviewers
     // only: a verified human caller, on a profile written for humans or for
     // any kind, acting for no one else and under no task grant. A delegated
@@ -609,6 +611,7 @@ pub(super) async fn known_action_refusal(
                 target_record: None,
                 action_id: Some(&action.id),
                 principal: claims.principal(),
+                caller_issuer: claims.caller_issuer(),
                 selected_access_profile: profile,
                 purpose_present: claims.purpose().is_some(),
                 correlation,
@@ -650,6 +653,7 @@ async fn audited_list_concealment(
             target_record: None,
             action_id: None,
             principal: claims.principal(),
+            caller_issuer: claims.caller_issuer(),
             selected_access_profile,
             purpose_present: claims.purpose().is_some(),
             correlation,
@@ -1767,6 +1771,7 @@ pub(crate) fn review_record_authorities(
                 claims.purpose().map(str::to_owned),
                 row_boundaries,
             )
+            .and_then(|context| context.with_verified_issuer(claims.caller_issuer()))
             .and_then(|context| context.with_recipients(claims.recipients().clone())) else {
                 return None;
             };

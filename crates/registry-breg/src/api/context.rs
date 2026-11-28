@@ -86,6 +86,7 @@ pub struct VerifiedRequestClaims {
     human_identity: Option<registry_review_client::HumanIdentity>,
     recipients: BTreeSet<String>,
     scope_declaration: Option<ScopeDeclaration>,
+    caller_issuer: Option<String>,
 }
 
 /// Where a scope refusal records the values the operator declared: the name of
@@ -193,7 +194,30 @@ impl VerifiedRequestClaims {
             human_identity: None,
             recipients: BTreeSet::new(),
             scope_declaration: None,
+            caller_issuer: None,
         })
+    }
+
+    /// Name the issuer the caller is recorded under: the issuer of the entry
+    /// that verified the token, where the registry has more than one issuer
+    /// entry. A caller's idempotency keys, proposals, ingestion runs and audit
+    /// pseudonyms are recorded under it, so one subject verified by two
+    /// issuers is two callers. With one entry a caller names none and is
+    /// recorded under the registry's own issuer, which is that entry's.
+    pub fn with_caller_issuer(
+        mut self,
+        issuer: impl Into<String>,
+    ) -> Result<Self, VerifiedContextError> {
+        let issuer = validate_value(issuer.into())?;
+        if crate::idempotency::is_reserved_issuer(&issuer) {
+            return Err(VerifiedContextError::InvalidDirectValue);
+        }
+        self.caller_issuer = Some(issuer);
+        Ok(self)
+    }
+
+    pub(crate) fn caller_issuer(&self) -> Option<&str> {
+        self.caller_issuer.as_deref()
     }
 
     /// Construct authenticated authority material with an explicitly verified
@@ -411,6 +435,7 @@ pub struct AuthorizedRequestContext {
     audit_context: Option<crate::audit::RequestAuditContext>,
     human_identity: Option<registry_review_client::HumanIdentity>,
     recipients: BTreeSet<String>,
+    caller_issuer: Option<String>,
 }
 
 impl AuthorizedRequestContext {
@@ -433,6 +458,7 @@ impl AuthorizedRequestContext {
             audit_context: None,
             human_identity: None,
             recipients: BTreeSet::new(),
+            caller_issuer: None,
         }
     }
 
@@ -451,7 +477,14 @@ impl AuthorizedRequestContext {
         self.audit_context = crate::audit::RequestAuditContext::from_claims(claims);
         self.human_identity = claims.human_identity().cloned();
         self.requester_client = claims.requester_client().map(str::to_owned);
+        self.caller_issuer = claims.caller_issuer().map(str::to_owned);
         self
+    }
+
+    /// The issuer the caller is recorded under, absent where the registry
+    /// has one issuer entry and for a context no token produced.
+    pub fn caller_issuer(&self) -> Option<&str> {
+        self.caller_issuer.as_deref()
     }
 
     pub(crate) fn requester_client(&self) -> Option<&str> {
@@ -570,6 +603,7 @@ pub struct AuthorizedActionContext {
     result_effects: BTreeSet<String>,
     audit_context: Option<crate::audit::RequestAuditContext>,
     task_grant: Option<TaskGrantBinding>,
+    caller_issuer: Option<String>,
 }
 
 impl AuthorizedActionContext {
@@ -590,12 +624,20 @@ impl AuthorizedActionContext {
             result_effects,
             audit_context: None,
             task_grant: None,
+            caller_issuer: None,
         }
     }
 
     pub(crate) fn with_audit_context(mut self, claims: &VerifiedRequestClaims) -> Self {
         self.audit_context = crate::audit::RequestAuditContext::from_claims(claims);
+        self.caller_issuer = claims.caller_issuer().map(str::to_owned);
         self
+    }
+
+    /// The issuer the caller is recorded under, absent where the registry
+    /// has one issuer entry and for a context no token produced.
+    pub fn caller_issuer(&self) -> Option<&str> {
+        self.caller_issuer.as_deref()
     }
     pub(crate) fn audit_context(&self) -> Option<&crate::audit::RequestAuditContext> {
         self.audit_context.as_ref()
@@ -697,5 +739,28 @@ mod tests {
             identity.check().is_err(),
             "review submission remains bounded"
         );
+    }
+
+    #[test]
+    fn with_caller_issuer_refuses_reserved_engine_namespace() {
+        for reserved in [
+            "urn:registry-breg:embedded",
+            "urn:registry-breg:embedded-issuer",
+            "urn:registry-breg:hook-delivery",
+        ] {
+            let claims = VerifiedRequestClaims::authenticated(
+                "sub",
+                "alice",
+                BTreeSet::new(),
+                None,
+                BTreeMap::new(),
+            )
+            .unwrap();
+            assert_eq!(
+                claims.with_caller_issuer(reserved),
+                Err(VerifiedContextError::InvalidDirectValue),
+                "{reserved}"
+            );
+        }
     }
 }

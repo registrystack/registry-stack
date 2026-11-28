@@ -409,10 +409,11 @@ impl PostgresRevisionReadService {
         let principal_reference = claims
             .principal()
             .map(|principal| {
-                key_hasher.audit_reference_hash(
-                    "breg-principal-v1",
+                crate::audit::principal_pseudonym(
+                    &key_hasher,
                     &self.expected.activation_id,
                     principal,
+                    claims.caller_issuer(),
                 )
             })
             .transpose()
@@ -494,6 +495,7 @@ impl RevisionReadService for PostgresRevisionReadService {
                     target_record: request.target_record.as_deref(),
                     action_id: None,
                     principal: request.principal.as_deref(),
+                    caller_issuer: request.caller_issuer.as_deref(),
                     selected_access_profile: request.selected_access_profile.as_deref(),
                     purpose_present: request.purpose_present,
                     correlation: &request.correlation,

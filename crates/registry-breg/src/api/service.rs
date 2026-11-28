@@ -616,6 +616,9 @@ pub struct RecordReadRefusal {
     pub operation_id: String,
     pub target_record: Option<String>,
     pub principal: Option<String>,
+    /// The issuer `principal` is recorded under, absent where the registry
+    /// has one issuer entry.
+    pub caller_issuer: Option<String>,
     pub requester_client: Option<String>,
     pub selected_access_profile: Option<String>,
     pub purpose_present: bool,
@@ -699,6 +702,9 @@ pub struct RevisionReadRefusal {
     pub operation_id: String,
     pub target_record: Option<String>,
     pub principal: Option<String>,
+    /// The issuer `principal` is recorded under, absent where the registry
+    /// has one issuer entry.
+    pub caller_issuer: Option<String>,
     pub requester_client: Option<String>,
     pub selected_access_profile: Option<String>,
     pub purpose_present: bool,

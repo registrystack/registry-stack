@@ -5635,6 +5635,145 @@ async fn real_postgres_idempotency_keys_are_scoped_per_caller() {
     database.cleanup().await;
 }
 
+/// A key is spent in the namespace of the issuer that verified the caller.
+/// The same subject verified by another issuer spends its own keys. A caller
+/// verified by the issuer the runtime scopes unverified writes under shares
+/// the namespace such a write always had.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_spent_under_one_issuer_is_not_spent_for_the_same_subject_under_another() {
+    const FIRST_ISSUER: &str = "https://first-issuer.example";
+    const SECOND_ISSUER: &str = "https://second-issuer.example";
+    let database = TestDatabase::create(2).await;
+    let (compiled, identity, pool) = prepared_mutation_registry(&database).await;
+    let plan = MutationPlan::from_compiled(&compiled, "records.widget.create")
+        .expect("create plan comes from the compiled inventory");
+    let caller = || mutation_claims(&compiled, PRINCIPAL_CANARY, "zone-a");
+    let under_first = caller()
+        .with_caller_issuer(FIRST_ISSUER)
+        .expect("the issuer is bounded");
+    let under_second = caller()
+        .with_caller_issuer(SECOND_ISSUER)
+        .expect("the issuer is bounded");
+    let unverified = caller();
+    let table = &compiled.entities()["widget"].physical_table;
+    let mut client = pool
+        .get_for_test()
+        .await
+        .expect("runtime connection is available");
+    let coordinator = audited_coordinator(&database, &identity).with_idempotency_policy(
+        IdempotencyPolicy::new(FIRST_ISSUER, 7).expect("the policy is within bounds"),
+    );
+
+    let first = coordinator
+        .execute(
+            &mut client,
+            create_request(
+                &plan,
+                "shared-key",
+                &under_first,
+                RECORD_POSITIVE,
+                "first-issuer-label",
+                Some(1),
+            ),
+        )
+        .await
+        .expect("the caller under the first issuer executes");
+    let second = coordinator
+        .execute(
+            &mut client,
+            create_request(
+                &plan,
+                "shared-key",
+                &under_second,
+                RECORD_PATCH,
+                "second-issuer-label",
+                Some(2),
+            ),
+        )
+        .await
+        .expect("the same subject under the second issuer executes its own request");
+    assert!(!first.replayed());
+    assert!(!second.replayed());
+    assert_ne!(first.response(), second.response());
+
+    let replay = coordinator
+        .execute(
+            &mut client,
+            create_request(
+                &plan,
+                "shared-key",
+                &unverified,
+                RECORD_POSITIVE,
+                "first-issuer-label",
+                Some(1),
+            ),
+        )
+        .await
+        .expect("the policy's issuer names the first issuer's namespace");
+    assert!(replay.replayed());
+    assert_eq!(replay.response(), first.response());
+
+    let counts = durable_counts(&database, table).await;
+    assert_eq!(counts.current, 2);
+    assert_eq!(counts.idempotency, 2);
+    let issuers = database
+        .admin
+        .query(
+            "SELECT caller_issuer FROM registry_internal.registry_idempotency
+              ORDER BY caller_issuer",
+            &[],
+        )
+        .await
+        .expect("administrator can inspect the spent keys")
+        .into_iter()
+        .map(|row| row.get::<_, String>(0))
+        .collect::<Vec<_>>();
+    assert_eq!(issuers, [FIRST_ISSUER, SECOND_ISSUER]);
+
+    // Terminal mutation audit records and stored revision/commit provenance must
+    // match the issuer-qualified attempt pseudonym and stay distinct per issuer.
+    let audit_records = database.audit_records();
+    let attempts = audit_records
+        .iter()
+        .filter(|record| record["phase"] == "attempt")
+        .collect::<Vec<_>>();
+    let terminals = audit_records
+        .iter()
+        .filter(|record| record["phase"] == "terminal")
+        .collect::<Vec<_>>();
+    assert_eq!(attempts.len(), 3);
+    assert_eq!(terminals.len(), 3);
+    assert_eq!(
+        terminals[0]["principalReference"], attempts[0]["principalReference"],
+        "first-issuer terminal audit must match its attempt principalReference"
+    );
+    assert_eq!(
+        terminals[1]["principalReference"], attempts[1]["principalReference"],
+        "second-issuer terminal audit must match its attempt principalReference"
+    );
+    assert_ne!(
+        terminals[0]["principalReference"], terminals[1]["principalReference"],
+        "same subject from two issuers must not share terminal principalReference"
+    );
+    let distinct_provenance = database
+        .admin
+        .query_one(
+            "SELECT
+               (SELECT count(DISTINCT principal_reference)::bigint FROM registry_internal.registry_revisions),
+               (SELECT count(DISTINCT request_reference)::bigint FROM registry_internal.registry_revisions),
+               (SELECT count(DISTINCT actor_reference)::bigint FROM registry_internal.registry_revision_commits)",
+            &[],
+        )
+        .await
+        .expect("administrator inspects revision provenance");
+    assert_eq!(distinct_provenance.get::<_, i64>(0), 2);
+    assert_eq!(distinct_provenance.get::<_, i64>(1), 2);
+    assert_eq!(distinct_provenance.get::<_, i64>(2), 2);
+
+    drop(client);
+    database.cleanup().await;
+}
+
 /// A held response is kept for the receipt horizon. A retry after it is
 /// refused as expired and never executed, before and after the operator
 /// sweep drops the held body and clears the raw caller and key; the key stays

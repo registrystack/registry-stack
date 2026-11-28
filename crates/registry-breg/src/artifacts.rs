@@ -1987,22 +1987,23 @@ fn action_operation_responses(
                     }),
             );
         }
-        responses.insert(
-            status.to_owned(),
-            json!({
-                "description": "Problem response",
-                "headers": {
-                    "traceparent": traceparent_header("Trace context for this problem response."),
-                    "Cache-Control": no_store_header()
-                },
-                "content": {
-                    "application/problem+json": {
-                        "schema": {"$ref": "#/components/schemas/Problem"},
-                        "examples": examples
-                    }
+        let mut response = json!({
+            "description": "Problem response",
+            "headers": {
+                "traceparent": traceparent_header("Trace context for this problem response."),
+                "Cache-Control": no_store_header()
+            },
+            "content": {
+                "application/problem+json": {
+                    "schema": {"$ref": "#/components/schemas/Problem"},
+                    "examples": examples
                 }
-            }),
-        );
+            }
+        });
+        if status == "401" {
+            response["headers"]["WWW-Authenticate"] = bearer_challenge_header();
+        }
+        responses.insert(status.to_owned(), response);
     }
     Value::Object(responses)
 }
@@ -3693,22 +3694,23 @@ fn operation_responses(spec: OpenApiOperationSpec<'_>) -> Value {
                 (problem.code.to_owned(), json!({"value": value}))
             })
             .collect::<Map<_, _>>();
-        responses.insert(
-            status.to_owned(),
-            json!({
-                "description": "Problem response",
-                "headers": {
-                    "traceparent": traceparent_header("Trace context for this problem response."),
-                    "Cache-Control": no_store_header()
-                },
-                "content": {
-                    "application/problem+json": {
-                        "schema": {"$ref": "#/components/schemas/Problem"},
-                        "examples": examples
-                    }
+        let mut response = json!({
+            "description": "Problem response",
+            "headers": {
+                "traceparent": traceparent_header("Trace context for this problem response."),
+                "Cache-Control": no_store_header()
+            },
+            "content": {
+                "application/problem+json": {
+                    "schema": {"$ref": "#/components/schemas/Problem"},
+                    "examples": examples
                 }
-            }),
-        );
+            }
+        });
+        if status == "401" {
+            response["headers"]["WWW-Authenticate"] = bearer_challenge_header();
+        }
+        responses.insert(status.to_owned(), response);
     }
     Value::Object(responses)
 }
@@ -3788,6 +3790,15 @@ fn registry_record_success_response(
         "schema": {"type": "string"}
     });
     response
+}
+
+/// The challenge a bearer-authenticated route sends with every 401. It is the
+/// same for every refused credential.
+pub(crate) fn bearer_challenge_header() -> Value {
+    json!({
+        "description": "The authentication scheme the route accepts. The challenge is the same for every refused credential.",
+        "schema": {"type": "string", "const": "Bearer"}
+    })
 }
 
 fn no_store_header() -> Value {

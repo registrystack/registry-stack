@@ -836,18 +836,22 @@ impl MutationTransaction {
         }
     }
 
-    /// Scope spent idempotency keys under the verified token issuer and keep
-    /// held responses for the configured receipt horizon.
+    /// Spend the keys of a write no token verified under the policy's issuer,
+    /// and keep held responses for the configured receipt horizon.
     #[must_use]
     pub fn with_idempotency_policy(mut self, policy: IdempotencyPolicy) -> Self {
         self.idempotency = policy;
         self
     }
 
-    /// The verified token issuer every caller is scoped under. Ingestion runs
-    /// store it beside the verified principal as their creator.
-    pub(crate) fn caller_issuer(&self) -> &str {
-        self.idempotency.caller_issuer()
+    /// The issuer a caller is recorded under: `verified`, the issuer of the
+    /// entry that verified its token where the registry has more than one
+    /// issuer entry, or else the policy's issuer. With one entry that is the
+    /// entry's own issuer, and a write no token verified uses it too.
+    /// Ingestion runs store it beside the principal as their creator, and
+    /// proposals name their owner and actor under it.
+    pub(crate) fn caller_issuer<'a>(&'a self, verified: Option<&'a str>) -> &'a str {
+        verified.unwrap_or(self.idempotency.caller_issuer())
     }
 
     #[must_use]
@@ -2306,7 +2310,12 @@ pub(crate) fn strong_record_etag_for_representation(
     let principal_reference = claims
         .principal()
         .map(|principal| {
-            key_hasher.audit_reference_hash("breg-principal-v1", package_revision, principal)
+            crate::audit::principal_pseudonym(
+                &key_hasher,
+                package_revision,
+                principal,
+                claims.caller_issuer(),
+            )
         })
         .transpose()
         .map_err(|_| MutationError::Unavailable)?;
@@ -5236,6 +5245,19 @@ mod tests {
             etag(&changed_boundary, "package-1", &baseline_fields)
         );
         assert_ne!(baseline_etag, etag(&baseline, "package-1", &changed_fields));
+
+        let staff = baseline
+            .clone()
+            .with_caller_issuer("https://staff.example")
+            .expect("staff issuer");
+        let partner = baseline
+            .clone()
+            .with_caller_issuer("https://partner.example")
+            .expect("partner issuer");
+        let staff_etag = etag(&staff, "package-1", &baseline_fields);
+        let partner_etag = etag(&partner, "package-1", &baseline_fields);
+        assert_ne!(staff_etag, partner_etag);
+        assert_ne!(staff_etag, baseline_etag);
     }
 
     #[test]

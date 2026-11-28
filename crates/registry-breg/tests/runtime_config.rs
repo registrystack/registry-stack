@@ -348,6 +348,15 @@ const PARTNER_ENTRY: &str = "      partners:
         leewayMilliseconds: 0
 ";
 
+/// The refusal of a member of `primary`, the issuer entry of `valid_runtime`,
+/// that holds an invalid OIDC binding: located at the entry.
+fn invalid_oidc_in_primary() -> RuntimeConfigError {
+    RuntimeConfigError::IssuerEntry {
+        pointer: "/authentication/oidc/issuers/primary".to_owned(),
+        refusal: Box::new(RuntimeConfigError::InvalidOidc),
+    }
+}
+
 fn with_partner_entry(base: &str, entry: &str) -> String {
     let runtime = base.replacen(
         "  authorityClaims:\n",
@@ -463,6 +472,181 @@ fn two_issuers_with_the_same_iss_refuse_at_startup() {
     assert!(!rendered.contains("issuer.example"), "{rendered}");
 }
 
+/// The runtime of `valid_runtime` with the `partners` entry, where `primary`
+/// takes its issuer from `primary_issuer` and the partner entry is edited by
+/// `partner`.
+fn two_entry_runtime(
+    fixture: &RuntimeFixture,
+    primary_issuer: &str,
+    partner: impl Fn(&str) -> String,
+) -> String {
+    let base = valid_runtime(&fixture.secret_root, &fixture.package_root).replace(
+        "        issuer: https://issuer.example\n",
+        &format!("        issuer: {primary_issuer}\n"),
+    );
+    with_partner_entry(&base, &partner(PARTNER_ENTRY))
+}
+
+#[test]
+fn an_offline_check_says_it_stopped_where_two_entries_hold_issuer_expressions() {
+    let fixture = RuntimeFixture::new();
+    let raw = two_entry_runtime(&fixture, "${BREG_CHECK_TEST_ISSUER_A}", |entry| {
+        entry.replace(
+            "https://login.partner.example/v2.0",
+            "${BREG_CHECK_TEST_ISSUER_B}",
+        )
+    });
+    let path = fixture.path("runtime-two-issuer-expressions.yaml");
+    fs::write(&path, &raw).expect("runtime fixture writes");
+    let diagnostics = check_runtime_config(&path, false, None, PRODUCTION_POSTURE).diagnostics;
+    assert!(
+        diagnostics.iter().any(|diagnostic| diagnostic.code
+            == registry_platform_config::INCOMPLETE_CODE
+            && diagnostic.path == "/authentication/oidc/issuers"
+            && diagnostic.severity == registry_platform_yaml::Severity::Warning),
+        "the check says the rules after the issuer set were not checked: {diagnostics:?}"
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.severity != registry_platform_yaml::Severity::Error),
+        "two stand-ins are not a repeated issuer: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn an_invalid_member_of_one_issuer_entry_is_refused_at_that_entry() {
+    let fixture = RuntimeFixture::new();
+    let raw = two_entry_runtime(&fixture, "${BREG_CHECK_TEST_STAFF_ISSUER}", |entry| {
+        entry.replace(
+            "        allowedClients: [partner-batch]\n",
+            "        allowedClients: [partner-batch]\n        revokedKeyIds: [k1, k1]\n",
+        )
+    });
+    let partners = "/authentication/oidc/issuers/partners";
+    // Offline, the expression in `primary` does not defer the refusal in
+    // `partners`.
+    let path = fixture.path("runtime-partner-refusal.yaml");
+    fs::write(&path, &raw).expect("runtime fixture writes");
+    let diagnostics = check_runtime_config(&path, false, None, PRODUCTION_POSTURE).diagnostics;
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "breg.runtime.invalid-oidc"
+                && diagnostic.path == partners
+                && diagnostic.severity == registry_platform_yaml::Severity::Error),
+        "{diagnostics:?}"
+    );
+    // With the environment, the refusal names the entry.
+    let error = parse_runtime_config_with_env(
+        &raw,
+        |name| match name {
+            "BREG_CHECK_TEST_STAFF_ISSUER" => Some("https://issuer.example".to_owned()),
+            other => env_lookup(other),
+        },
+        PRODUCTION_POSTURE,
+    )
+    .expect_err("a repeated revoked key id is refused");
+    assert_eq!(
+        error,
+        RuntimeConfigError::IssuerEntry {
+            pointer: partners.to_owned(),
+            refusal: Box::new(RuntimeConfigError::InvalidOidc),
+        }
+    );
+    assert_eq!(code_of(&error), "breg.runtime.invalid-oidc");
+    assert_eq!(path_of(&error), partners);
+}
+
+/// With more than one issuer entry, BReg records the writes it starts
+/// itself (record timers, the review authority, hook-declared proposals, the
+/// embedded client) under the issuer of the entry whose id sorts first:
+/// those writes carry no caller issuer, so the idempotency policy's issuer
+/// names them. Renaming the entries so another id sorts first moves them to
+/// that entry's issuer.
+#[test]
+fn the_registry_records_its_own_writes_under_the_entry_whose_id_sorts_first() {
+    let fixture = RuntimeFixture::new();
+    let policy_issuer = |partner: &str| {
+        let runtime = with_partner_entry(
+            &valid_runtime(&fixture.secret_root, &fixture.package_root),
+            partner,
+        );
+        parse_runtime_config_with_env(&runtime, env_lookup, PRODUCTION_POSTURE)
+            .expect("two issuer entries load")
+            .idempotency_policy()
+            .expect("the idempotency policy builds")
+            .caller_issuer()
+            .to_owned()
+    };
+    assert_eq!(
+        policy_issuer(PARTNER_ENTRY),
+        "https://login.partner.example/v2.0",
+        "`partners` sorts before `primary`"
+    );
+    assert_eq!(
+        policy_issuer(&PARTNER_ENTRY.replace("      partners:", "      secondary:")),
+        "https://issuer.example",
+        "`primary` sorts before `secondary`"
+    );
+}
+
+/// Task-grant status reads every token with one audience, so where it is
+/// configured, issuer entries that name different audiences are refused, at
+/// load and in an offline check. Without it, each entry keeps its own.
+#[test]
+fn task_grant_status_needs_one_audience_across_issuer_entries() {
+    let fixture = RuntimeFixture::new();
+    let status = json!({
+        "sourceIssuer":"urn:casework:source",
+        "baseUrl":"https://unreachable-status.invalid",
+        "tokenEndpoint":"https://identity.example/token",
+        "clientAssertionAudience":"urn:identity:test",
+        "clientId":"breg-task-status",
+        "privateKeyRef":"secret:file/missing-task-status-key",
+        "statusResource":"urn:casework:test"
+    });
+    let two = with_partner_entry(
+        &valid_runtime(&fixture.secret_root, &fixture.package_root),
+        PARTNER_ENTRY,
+    );
+    parse_runtime_config_with_env(&two, env_lookup, PRODUCTION_POSTURE)
+        .expect("without task-grant status each entry keeps its audience");
+    let with_status = |runtime: &str| format!("{runtime}\ntaskGrantStatus: {}\n", json!([status]));
+    // `partners` is first in issuer id order, so `primary` is the entry
+    // whose audience differs.
+    let differs = "/authentication/oidc/issuers/primary/audience";
+    let error = parse_runtime_config_with_env(&with_status(&two), env_lookup, PRODUCTION_POSTURE)
+        .expect_err("task-grant status needs one audience");
+    assert_eq!(code_of(&error), "platform.oidc.audiences-differ");
+    assert_eq!(path_of(&error), differs);
+
+    let path = fixture.path("runtime-task-status-audiences.yaml");
+    fs::write(&path, with_status(&two)).expect("runtime fixture writes");
+    let diagnostics = check_runtime_config(&path, false, None, PRODUCTION_POSTURE).diagnostics;
+    assert!(
+        diagnostics.iter().any(
+            |diagnostic| diagnostic.code == "platform.oidc.audiences-differ"
+                && diagnostic.path == differs
+                && diagnostic.severity == registry_platform_yaml::Severity::Error
+        ),
+        "{diagnostics:?}"
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code != registry_platform_config::INCOMPLETE_CODE),
+        "the refusal is reported, not deferred: {diagnostics:?}"
+    );
+
+    let one_audience = with_partner_entry(
+        &valid_runtime(&fixture.secret_root, &fixture.package_root),
+        &PARTNER_ENTRY.replace("audience: api://registry", "audience: urn:breg:test"),
+    );
+    parse_runtime_config_with_env(&with_status(&one_audience), env_lookup, PRODUCTION_POSTURE)
+        .expect("entries that name one audience load with task-grant status");
+}
+
 /// `valid_runtime` written in the shape that held one issuer's members
 /// directly under `authentication.oidc`, with the members the base leaves
 /// out added.
@@ -541,6 +725,84 @@ fn a_jwt_entry_is_listed_as_an_explicit_setting_and_ready_does_not_show_it() {
     let ready = serde_json::Value::Object(config.posture_report().ready_member()).to_string();
     assert!(!ready.contains("jwt-access-token"), "{ready}");
     assert!(!ready.contains("accessTokenType"), "{ready}");
+}
+
+#[test]
+fn each_issuer_entry_setting_production_must_state_is_listed_at_its_member() {
+    let fixture = RuntimeFixture::new();
+    let base = valid_runtime(&fixture.secret_root, &fixture.package_root);
+    let primary = "/authentication/oidc/issuers/primary";
+    for (edit, code, member) in [
+        (
+            ("        scopeClaim: scope\n", "        scopeClaim: scp\n"),
+            "platform.posture.scope-claim",
+            "scopeClaim",
+        ),
+        (
+            (
+                "        allowedClients: [registry-client]\n",
+                "        allowedClients: unrestricted\n",
+            ),
+            "platform.posture.unrestricted-clients",
+            "allowedClients",
+        ),
+        (
+            (
+                "        allowedClients: [registry-client]\n",
+                "        allowedClients: [registry-client]\n        actorKind: service\n",
+            ),
+            "platform.posture.issuer-actor-kind",
+            "actorKind",
+        ),
+        (
+            (
+                "        allowedClients: [registry-client]\n",
+                "        allowedClients: [registry-client]\n        clientActorKinds:\n          registry-client: service\n",
+            ),
+            "platform.posture.client-actor-kinds",
+            "clientActorKinds",
+        ),
+    ] {
+        let (before, after) = edit;
+        let raw = base.replace(before, after);
+        assert_ne!(raw, base, "{code}: the edit applies");
+        let config = parse_runtime_config_with_env(&raw, env_lookup, PRODUCTION_POSTURE)
+            .unwrap_or_else(|error| panic!("{code}: {error:?}"));
+        let explicit = config
+            .posture_report()
+            .explicit_settings()
+            .iter()
+            .map(|found| (found.setting.code, found.pointer.clone()))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            explicit,
+            std::collections::BTreeSet::from([
+                (
+                    "platform.posture.jwt-access-token",
+                    Some(format!("{primary}/accessTokenType"))
+                ),
+                (code, Some(format!("{primary}/{member}"))),
+            ]),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn production_refuses_a_test_issuer_key_source_in_an_issuer_entry() {
+    let fixture = RuntimeFixture::new();
+    let raw = valid_runtime(&fixture.secret_root, &fixture.package_root).replace(
+        "        jwksCache:\n",
+        "        jwksSource:\n          type: test-issuer\n          documentRef: secret:file/oidc-jwks\n        jwksCache:\n",
+    );
+    let error = parse_runtime_config_with_env(&raw, env_lookup, PRODUCTION_POSTURE)
+        .expect_err("production refuses a test issuer");
+    assert_eq!(code_of(&error), "platform.posture.test-issuer");
+    assert!(
+        path_of(&error).starts_with("/authentication/oidc/issuers/primary/jwksSource"),
+        "{}",
+        path_of(&error)
+    );
 }
 
 #[test]
@@ -704,7 +966,7 @@ fn non_loopback_http_issuer_refusal_names_the_opt_in() {
         .replace("https://issuer.example", "http://issuer.example");
     let error = parse_runtime_config_with_env(&raw, |_| None, PRODUCTION_POSTURE)
         .expect_err("plain HTTP beyond loopback needs an explicit opt-in");
-    assert_eq!(error, RuntimeConfigError::InvalidOidc);
+    assert_eq!(error, invalid_oidc_in_primary());
     let rendered = error.render_human(Some(Path::new("runtime.yaml")));
     assert!(
         rendered.contains("authentication.oidc.issuers entry"),
@@ -1812,6 +2074,14 @@ fn runtime_config_errors_expose_stable_value_free_metadata() {
             RuntimeConfigError::InvalidOidc,
             "breg.runtime.invalid-oidc",
             "/authentication/oidc/issuers",
+        ),
+        (
+            RuntimeConfigError::IssuerEntry {
+                pointer: "/authentication/oidc/issuers/partners".to_owned(),
+                refusal: Box::new(RuntimeConfigError::InvalidOidc),
+            },
+            "breg.runtime.invalid-oidc",
+            "/authentication/oidc/issuers/partners",
         ),
         (
             RuntimeConfigError::InvalidEventDestination,
@@ -3523,7 +3793,7 @@ fn invalid_assertion_issuer_shapes_are_refused() {
                 "            - https://issuer-a.example\n",
                 "            - https://issuer-a.example\n",
             )),
-            Refusal::Runtime(RuntimeConfigError::InvalidOidc),
+            Refusal::Runtime(invalid_oidc_in_primary()),
         ),
         (
             "empty issuer string",
@@ -3532,7 +3802,7 @@ fn invalid_assertion_issuer_shapes_are_refused() {
                 "          registry-client:\n",
                 "            - \"\"\n",
             )),
-            Refusal::Runtime(RuntimeConfigError::InvalidOidc),
+            Refusal::Runtime(invalid_oidc_in_primary()),
         ),
         (
             "empty client key",
@@ -3557,17 +3827,17 @@ fn invalid_assertion_issuer_shapes_are_refused() {
                 "        assertionIssuers:\n          registry-client:\n            - https://{}.example\n",
                 "i".repeat(513)
             )),
-            Refusal::Runtime(RuntimeConfigError::InvalidOidc),
+            Refusal::Runtime(invalid_oidc_in_primary()),
         ),
         (
             "too many client entries",
             insert(&too_many_clients),
-            Refusal::Runtime(RuntimeConfigError::InvalidOidc),
+            Refusal::Runtime(invalid_oidc_in_primary()),
         ),
         (
             "too many issuers for one client",
             insert(&too_many_issuers),
-            Refusal::Runtime(RuntimeConfigError::InvalidOidc),
+            Refusal::Runtime(invalid_oidc_in_primary()),
         ),
     ] {
         assert_eq!(
@@ -4005,7 +4275,14 @@ async fn static_jwks_validation_refuses_unsafe_documents_value_free() {
             }
             _ => RuntimeConfigError::InvalidOidc,
         };
-        assert_eq!(error, expected, "{name}");
+        assert_eq!(
+            error,
+            RuntimeConfigError::IssuerEntry {
+                pointer: "/authentication/oidc/issuers/primary".to_owned(),
+                refusal: Box::new(expected),
+            },
+            "{name}"
+        );
         let rendered = format!("{error:?} {error} {config:?}");
         for canary in [
             "oidc-jwks",
@@ -4103,6 +4380,62 @@ async fn a_private_member_in_a_static_key_set_is_named_in_the_startup_refusal() 
         record.error(),
         Some("the Registry OIDC key source was refused")
     );
+}
+
+#[tokio::test]
+async fn issuer_entry_refusals_keep_their_startup_class_and_locate_static_jwks_errors() {
+    assert!(matches!(
+        registry_breg::startup::map_runtime_config_error(invalid_oidc_in_primary()),
+        registry_breg::startup::StartupError::Oidc
+    ));
+
+    let fixture = RuntimeFixture::new();
+    let valid_jwks = static_jwks_document(&[static_ed25519_jwk("primary-kid")]);
+    let bad_jwks = static_jwks_document(&[with_member(
+        static_ed25519_jwk("partner-kid"),
+        "d",
+        json!("private-partner-canary"),
+    )]);
+    fixture.write_secret("primary-jwks", valid_jwks.as_bytes());
+    fixture.write_secret("partner-jwks", bad_jwks.as_bytes());
+    let base = runtime_with_static_jwks_ref(&fixture, "secret:file/primary-jwks");
+    let partner = format!(
+        "{PARTNER_ENTRY}        jwksSource:\n          type: static\n          documentRef: secret:file/partner-jwks\n"
+    )
+    .replace("allowedAlgorithm: ES256", "allowedAlgorithm: EdDSA");
+    let raw = with_partner_entry(&base, &partner);
+    let config = parse_runtime_config_with_env(&raw, env_lookup, PRODUCTION_POSTURE)
+        .expect("multi-issuer runtime shell parses");
+    let error = config
+        .authenticator_issuers()
+        .await
+        .expect_err("partner private member refused");
+    assert_eq!(
+        error,
+        RuntimeConfigError::IssuerEntry {
+            pointer: "/authentication/oidc/issuers/partners".to_owned(),
+            refusal: Box::new(RuntimeConfigError::InvalidStaticJwks(
+                StaticJwksError::PrivateKeyMember {
+                    key: 0,
+                    member: "d",
+                }
+            )),
+        }
+    );
+    let rendered = error.render_human(None);
+    assert!(
+        rendered.contains("/authentication/oidc/issuers/partners"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("private-key member \"d\""), "{rendered}");
+    assert!(!rendered.contains("private-partner-canary"), "{rendered}");
+    assert!(matches!(
+        registry_breg::startup::map_runtime_config_error(error),
+        registry_breg::startup::StartupError::StaticKeySet(StaticJwksError::PrivateKeyMember {
+            key: 0,
+            member: "d"
+        })
+    ));
 }
 
 #[tokio::test]
@@ -4346,7 +4679,7 @@ fn oidc_issuer_and_audience_follow_the_shared_issuer_block() {
                 "{issuer}"
             );
         } else {
-            assert_eq!(error, RuntimeConfigError::InvalidOidc, "{issuer}");
+            assert_eq!(error, invalid_oidc_in_primary(), "{issuer}");
         }
     }
     let long_audience = "a".repeat(513);
@@ -4357,7 +4690,7 @@ fn oidc_issuer_and_audience_follow_the_shared_issuer_block() {
             PRODUCTION_POSTURE
         )
         .expect_err("audience above 512 characters refused"),
-        RuntimeConfigError::InvalidOidc
+        invalid_oidc_in_primary()
     );
 }
 
@@ -4402,7 +4735,7 @@ fn jwks_source_uri_kind_skips_discovery_under_the_shared_rules() {
                 "{uri}"
             );
         } else {
-            assert_eq!(error, RuntimeConfigError::InvalidOidc, "{uri}");
+            assert_eq!(error, invalid_oidc_in_primary(), "{uri}");
         }
     }
 }

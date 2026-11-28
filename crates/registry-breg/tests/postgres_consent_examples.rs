@@ -111,10 +111,54 @@ async fn land_registry_consent_journeys_run_through_the_authenticated_postgres_r
 /// self caller could probe whether a subject id exists if an unknown id
 /// answered differently from an existing subject the caller's link does not
 /// cover. An unknown subject and an existing subject outside the caller's
-/// link must be indistinguishable: both produce the same response.
+/// link must be indistinguishable: both produce the same bare 412 response
+/// without `failedCheck`, even under the development posture.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn self_action_answers_an_unknown_subject_like_a_subject_its_link_does_not_cover() {
-    let fixture = RunningFixture::start("consent-person-registry", &[]).await;
+    let (unknown, uncovered) =
+        unknown_and_uncovered_subject_answers(registry_platform_config::Posture::Development).await;
+    let failed_check = registry_platform_httpsec::refusal_detail::FAILED_CHECK_MEMBER;
+    assert!(unknown.get(failed_check).is_none(), "{unknown}");
+    assert!(uncovered.get(failed_check).is_none(), "{uncovered}");
+    assert_eq!(
+        without_trace(unknown),
+        without_trace(uncovered),
+        "an unknown subject and an existing subject outside the caller's link answer alike"
+    );
+}
+
+/// The production answer to the same two requests, compared over the whole
+/// body except its per-request `traceId`: no `failedCheck` in either, and
+/// every other member equal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn in_production_an_unknown_and_an_uncovered_subject_get_the_same_refusal_body() {
+    let (unknown, uncovered) =
+        unknown_and_uncovered_subject_answers(registry_platform_config::Posture::Production).await;
+    let failed_check = registry_platform_httpsec::refusal_detail::FAILED_CHECK_MEMBER;
+    assert!(unknown.get(failed_check).is_none(), "{unknown}");
+    assert!(uncovered.get(failed_check).is_none(), "{uncovered}");
+    let without_trace_id = |mut body: Value| {
+        let trace = body
+            .as_object_mut()
+            .and_then(|object| object.remove("traceId"))
+            .expect("a refusal carries its trace id");
+        assert!(trace.is_string(), "{trace}");
+        body
+    };
+    assert_eq!(
+        without_trace_id(unknown),
+        without_trace_id(uncovered),
+        "an unknown subject and an existing subject outside the caller's link answer alike"
+    );
+}
+
+/// Under `posture`, the bodies of a self action for an unknown subject and
+/// for an existing subject the caller's link does not cover, both 412, after
+/// checking that the subject the link covers succeeds.
+async fn unknown_and_uncovered_subject_answers(
+    posture: registry_platform_config::Posture,
+) -> (Value, Value) {
+    let fixture = RunningFixture::start_under("consent-person-registry", &[], posture).await;
     let app = fixture.prepared.app();
     let steward = fixture.token(json!({
         "registry_principal": "synthetic-consent-steward",
@@ -215,15 +259,11 @@ async fn self_action_answers_an_unknown_subject_like_a_subject_its_link_does_not
         "unknown: {} uncovered: {}",
         unknown.1, uncovered.1
     );
-    assert_eq!(
-        without_trace(unknown.1),
-        without_trace(uncovered.1),
-        "an unknown subject and an existing subject outside the caller's link answer alike"
-    );
     // Control: the same action and link succeed for the subject the link covers.
     let covered = give(&own, "oracle-covered").await;
     assert_eq!(covered.0, StatusCode::OK, "covered subject: {}", covered.1);
     fixture.finish().await;
+    (unknown.1, uncovered.1)
 }
 
 struct RunningFixture {
@@ -239,6 +279,19 @@ struct RunningFixture {
 
 impl RunningFixture {
     async fn start(name: &str, feed_clients: &[(&str, &str)]) -> Self {
+        Self::start_under(
+            name,
+            feed_clients,
+            registry_platform_config::Posture::Development,
+        )
+        .await
+    }
+
+    async fn start_under(
+        name: &str,
+        feed_clients: &[(&str, &str)],
+        posture: registry_platform_config::Posture,
+    ) -> Self {
         let runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
         let sources = ExampleSources::load(name);
         let registry = Arc::new(sources.compiled.clone());
@@ -262,7 +315,7 @@ impl RunningFixture {
                 database_id: &package.database_id,
                 label: package.package.package_digest(),
             },
-            registry_platform_config::Posture::Development,
+            posture,
         )
         .await
         .expect("database initializes from the exact consent example identity");
@@ -276,7 +329,7 @@ impl RunningFixture {
             &config_path,
             database.runtime_config.clone(),
             registry_platform_config::DeclaredPosture {
-                posture: registry_platform_config::Posture::Development,
+                posture,
                 source: registry_platform_config::PostureSource::Flag,
             },
         )

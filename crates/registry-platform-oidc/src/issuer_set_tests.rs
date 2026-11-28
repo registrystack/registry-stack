@@ -780,3 +780,224 @@ async fn a_refusal_carries_the_remedy_for_the_entry_that_refused() {
     let refused = set.verify("not-a-token").await.unwrap_err();
     assert_eq!(refused.remedy, None);
 }
+
+/// A product that serves delegated tokens names them with a predicate. The
+/// trusted agent is the caller, so a token the predicate accepts is an agent
+/// whatever kind it copies from the person or its entry declares.
+async fn delegating_entry(declared: DeclaredKinds) -> IssuerSet {
+    issuers(vec![IssuerEntry::new(
+        "staff",
+        verifier(
+            ISSUER_A,
+            "a-key",
+            SECRET_A,
+            "at+jwt",
+            vec!["assistant".into()],
+        )
+        .await,
+        declared,
+    )])
+    .unwrap()
+}
+
+fn delegated_token(extra: Value) -> String {
+    let mut claims = claims(
+        ISSUER_A,
+        json!({"client_id": "assistant", "act": {"sub": "assistant-actor"}}),
+    );
+    for (key, value) in extra.as_object().expect("object") {
+        if value.is_null() {
+            claims.as_object_mut().unwrap().remove(key);
+        } else {
+            claims[key] = value.clone();
+        }
+    }
+    sign("a-key", SECRET_A, Some("at+jwt"), claims)
+}
+
+fn names_its_actor(token: &VerifiedToken) -> bool {
+    token.claims.extra.get("act").is_some()
+}
+
+#[tokio::test]
+async fn a_delegated_token_is_an_agent_whatever_kind_its_entry_declares_or_it_copies() {
+    for declared in [
+        DeclaredKinds::None,
+        DeclaredKinds::Issuer(ActorKind::Human),
+        DeclaredKinds::Issuer(ActorKind::Service),
+        DeclaredKinds::Clients(
+            [("assistant".to_owned(), ActorKind::Agent)]
+                .into_iter()
+                .collect(),
+        ),
+    ] {
+        let set = delegating_entry(declared.clone()).await;
+        for copied in [json!("human"), json!("service"), Value::Null] {
+            let token = delegated_token(json!({"registry_actor_kind": copied}));
+            let verified = set
+                .verify_with_delegation(&token, &names_its_actor)
+                .await
+                .unwrap_or_else(|refused| panic!("{declared:?} {copied}: {refused:?}"));
+            assert_eq!(
+                verified.kind,
+                CallerKind::Declared(ActorKind::Agent),
+                "{declared:?} {copied}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_delegated_token_with_no_scope_is_not_identity_only() {
+    let set = delegating_entry(DeclaredKinds::None).await;
+    for scope in [Value::Null, json!("openid profile email")] {
+        let token = delegated_token(json!({"scope": scope}));
+        let verified = set
+            .verify_with_delegation(&token, &names_its_actor)
+            .await
+            .unwrap_or_else(|refused| panic!("{scope}: {refused:?}"));
+        assert_eq!(verified.kind, CallerKind::Declared(ActorKind::Agent));
+    }
+}
+
+/// A token the predicate rejects is settled exactly as [`IssuerSet::verify`]
+/// settles it: the same kind when admitted, the same refusal when not,
+/// identity-only included.
+#[tokio::test]
+async fn a_token_the_predicate_rejects_settles_exactly_as_verify_does() {
+    let cases = [
+        // A contradicting claim against a declared kind.
+        (
+            DeclaredKinds::Issuer(ActorKind::Service),
+            delegated_token(json!({"registry_actor_kind": "human"})),
+        ),
+        // No scope and no declared kind: identity only.
+        (DeclaredKinds::None, delegated_token(json!({"scope": null}))),
+        // A claimed kind does not lift identity only.
+        (
+            DeclaredKinds::None,
+            delegated_token(json!({"scope": null, "registry_actor_kind": "agent"})),
+        ),
+        // An unreadable kind claim.
+        (
+            DeclaredKinds::None,
+            delegated_token(json!({"registry_actor_kind": "robot"})),
+        ),
+        // Admitted: a claimed kind, a declared kind, no kind.
+        (
+            DeclaredKinds::None,
+            delegated_token(json!({"registry_actor_kind": "human"})),
+        ),
+        (
+            DeclaredKinds::Issuer(ActorKind::Service),
+            delegated_token(json!({})),
+        ),
+        (DeclaredKinds::None, delegated_token(json!({}))),
+    ];
+    let mut refused = 0;
+    for (declared, token) in cases {
+        let set = delegating_entry(declared.clone()).await;
+        let plain = set.verify(&token).await;
+        let rejected = set
+            .verify_with_delegation(&token, &|_: &VerifiedToken| false)
+            .await;
+        match (&plain, &rejected) {
+            (Ok(plain), Ok(rejected)) => assert_eq!(plain.kind, rejected.kind, "{declared:?}"),
+            (Err(plain), Err(rejected)) => {
+                refused += 1;
+                assert_eq!(
+                    format!("{:?}", plain.error),
+                    format!("{:?}", rejected.error),
+                    "{declared:?}"
+                );
+                assert_eq!(plain.remedy, rejected.remedy, "{declared:?}");
+            }
+            _ => {
+                panic!("{declared:?}: verify gave {plain:?}, the rejecting predicate {rejected:?}")
+            }
+        }
+    }
+    assert_eq!(
+        refused, 4,
+        "the contradicting, identity-only and unreadable cases"
+    );
+}
+
+/// The predicate is asked only about a token its entry verified, so a
+/// product's delegation rule never reads an unverified claim.
+#[tokio::test]
+async fn the_predicate_never_sees_a_token_its_entry_did_not_verify() {
+    let set = delegating_entry(DeclaredKinds::None).await;
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let counting = |token: &VerifiedToken| {
+        asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        names_its_actor(token)
+    };
+    let delegated = |extra: Value| {
+        let mut claims = claims(
+            ISSUER_A,
+            json!({"client_id": "assistant", "act": {"sub": "assistant-actor"}}),
+        );
+        for (key, value) in extra.as_object().expect("object") {
+            claims[key] = value.clone();
+        }
+        claims
+    };
+    let unverified = [
+        // Signed with another key under the entry's key id.
+        sign("a-key", SECRET_B, Some("at+jwt"), delegated(json!({}))),
+        // An issuer no entry names.
+        sign(
+            "a-key",
+            SECRET_A,
+            Some("at+jwt"),
+            delegated(json!({"iss": "https://unknown.example.org"})),
+        ),
+        // A type the entry does not admit.
+        sign("a-key", SECRET_A, Some("JWT"), delegated(json!({}))),
+        // Expired.
+        sign(
+            "a-key",
+            SECRET_A,
+            Some("at+jwt"),
+            delegated(json!({"exp": 1_700_000_100_i64})),
+        ),
+        // Another audience.
+        sign(
+            "a-key",
+            SECRET_A,
+            Some("at+jwt"),
+            delegated(json!({"aud": "another-api"})),
+        ),
+        // A client the entry does not list.
+        sign(
+            "a-key",
+            SECRET_A,
+            Some("at+jwt"),
+            delegated(json!({"client_id": "case-portal"})),
+        ),
+    ];
+    for token in &unverified {
+        set.verify_with_delegation(token, &counting)
+            .await
+            .expect_err("the entry refuses it");
+    }
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let verified = set
+        .verify_with_delegation(&delegated_token(json!({})), &counting)
+        .await
+        .expect("a delegated token its entry verified");
+    assert_eq!(verified.kind, CallerKind::Declared(ActorKind::Agent));
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_delegated_token_with_an_unreadable_kind_claim_is_refused_as_malformed() {
+    let set = delegating_entry(DeclaredKinds::None).await;
+    let token = delegated_token(json!({"registry_actor_kind": "robot"}));
+    let refused = set
+        .verify_with_delegation(&token, &names_its_actor)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused.error, OidcError::ActorKindMalformed));
+}

@@ -1,5 +1,5 @@
 // Generated for Stack version 0.49.0, client version 0.49.0.
-// Source SHA-256 26ee3e0e0c6380b3df0a7d37fd2d056df260cfe9d9ac3487bba7cf3afd1846dd
+// Source SHA-256 bfee0b3fe89e1b6bb4a00d64827b1dcda3a02a2b721b8a9086330fe67de8cff4
 // Unconstrained JSON /paths/~1v1~1records~1contacts~1{record_id}/patch/requestBody/content/application~1json-patch+json/schema/items/properties/value
 import { assertClientVersion, type Transport, type Answer, type CallOptions, type JsonValue, type Operation, type Page, type RequestValues, type ResponseVariant, type WireBytes, type WireText } from "../core.ts"
 import { actionAvailability, type ActionAvailability, type DescribeOptions } from "../core.ts"

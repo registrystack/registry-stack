@@ -15,8 +15,8 @@ use reqwest::Url;
 
 use crate::caller_kind::{caller_kind, refuse_identity_only, CallerKind, CallerKindError};
 use crate::{
-    issuer_claim, untrusted_payload, ClaimNames, DeclaredKinds, OidcError, TokenVerifier,
-    VerifiedToken,
+    issuer_claim, untrusted_payload, ActorKind, ClaimNames, DeclaredKinds, OidcError,
+    TokenVerifier, VerifiedToken,
 };
 
 /// One issuer of an [`IssuerSet`].
@@ -152,6 +152,30 @@ impl IssuerSet {
     /// verification, so a wrongly typed claim elsewhere is refused by the
     /// entry's own checks.
     pub async fn verify(&self, token: &str) -> Result<VerifiedCaller, CallerRefusal> {
+        self.verify_settling(token, None).await
+    }
+
+    /// [`Self::verify`] for a product that serves delegated tokens, which
+    /// `delegated` names. A token it accepts is an agent acting for a person:
+    /// it is [`CallerKind::Declared`] [`ActorKind::Agent`] whatever kind it
+    /// claims or its entry declares, because a token exchange copies the
+    /// person's claims into it, and it is not identity only. Its kind claim
+    /// must still be readable. `delegated` sees only a token its entry
+    /// verified, and every other token is settled as [`Self::verify`] settles
+    /// it.
+    pub async fn verify_with_delegation(
+        &self,
+        token: &str,
+        delegated: &(dyn Fn(&VerifiedToken) -> bool + Sync),
+    ) -> Result<VerifiedCaller, CallerRefusal> {
+        self.verify_settling(token, Some(delegated)).await
+    }
+
+    async fn verify_settling(
+        &self,
+        token: &str,
+        delegated: Option<&(dyn Fn(&VerifiedToken) -> bool + Sync)>,
+    ) -> Result<VerifiedCaller, CallerRefusal> {
         let issuer = untrusted_issuer(token).map_err(|error| CallerRefusal::new(error, None))?;
         let entry = issuer
             .and_then(|issuer| self.by_iss.get(&issuer))
@@ -170,19 +194,26 @@ impl IssuerSet {
                 .clone()
                 .or_else(|| verified.claims.client_id.clone()),
         };
-        let kind = caller_kind(
-            &entry.declared,
-            client.as_deref(),
-            &verified.claims,
-            &self.names,
-        )
-        .map_err(|error| {
-            refused(match error {
-                CallerKindError::Conflict => OidcError::ActorKindConflict,
-                CallerKindError::Claim(_) => OidcError::ActorKindMalformed,
-            })
-        })?;
-        refuse_identity_only(&kind, &verified.scopes).map_err(refused)?;
+        let settle = |declared: &DeclaredKinds| {
+            caller_kind(declared, client.as_deref(), &verified.claims, &self.names).map_err(
+                |error| {
+                    refused(match error {
+                        CallerKindError::Conflict => OidcError::ActorKindConflict,
+                        CallerKindError::Claim(_) => OidcError::ActorKindMalformed,
+                    })
+                },
+            )
+        };
+        let kind = if delegated.is_some_and(|delegated| delegated(&verified)) {
+            // The kind claim describes the person, so it decides nothing, but
+            // it must still be readable.
+            settle(&DeclaredKinds::None)?;
+            CallerKind::Declared(ActorKind::Agent)
+        } else {
+            let kind = settle(&entry.declared)?;
+            refuse_identity_only(&kind, &verified.scopes).map_err(refused)?;
+            kind
+        };
         Ok(VerifiedCaller {
             issuer_id: Arc::clone(&entry.id),
             token: verified,
