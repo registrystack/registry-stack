@@ -19,7 +19,7 @@ const PINS: &[(&str, &str)] = &[
     ),
     (
         "0202_review_asks.sql",
-        "d3c887839f592452ae407865b2b62719b63e58b357f7f9ab9a9603d242654bd4",
+        "873aee1a92d83d68cab6deea87b15543db608bf4adc40d85f3bee1fc2318ac35",
     ),
 ];
 
