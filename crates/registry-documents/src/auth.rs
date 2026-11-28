@@ -298,31 +298,22 @@ impl AuthenticationError {
 
 /// Separate a verifier outage from a bad credential.
 ///
-/// A 401 tells a caller its credential is the problem, so it is reserved
-/// for credentials. When the issuer's discovery document or key set cannot
-/// be fetched, read, parsed, or used, nothing has been learned about the
-/// credential.
+/// A 401/403 tells a caller its credential or admission is the problem. When
+/// the issuer's discovery document or key set cannot be fetched, read, parsed,
+/// or used (including a configuration-refused key source), nothing has been
+/// learned about the credential and the check's class is `Unavailable` (503).
 ///
 /// A refusal of the credential names the check the verifier says it failed.
 fn verifier_failure(error: &OidcError) -> AuthenticationError {
-    match error {
-        OidcError::Transport(_)
-        | OidcError::BoundedRead(_)
-        | OidcError::FetchUrl(_)
-        | OidcError::HttpStatus(_)
-        | OidcError::InvalidUrl
-        | OidcError::Parse
-        | OidcError::InvalidJwk
-        | OidcError::EmptyKeySet
-        | OidcError::MissingIssuer
-        | OidcError::ConflictingEndpointConfiguration => AuthenticationError::Unavailable,
-        OidcError::DevelopmentAssertion => AuthenticationError::DevelopmentAssertion,
-        // Every other outcome is a judgement about the credential, including
-        // an unknown `kid`: a key the issuer never published is a forgery
-        // signal. A variant the platform adds later reads as a refusal until
-        // it is classified here, so a new outcome can never widen the door.
-        _ => AuthenticationError::Refused(error.failed_check()),
+    use registry_platform_authcommon::RefusalClass;
+    if matches!(error, OidcError::DevelopmentAssertion) {
+        return AuthenticationError::DevelopmentAssertion;
     }
+    let check = error.failed_check();
+    if check.class() == RefusalClass::Unavailable {
+        return AuthenticationError::Unavailable;
+    }
+    AuthenticationError::Refused(check)
 }
 
 /// The kind the verifier settled, as the access profiles read it. The
@@ -741,10 +732,9 @@ pub(crate) mod tests {
 
     /// A key endpoint the verifier refuses to contact, or a static key set it
     /// cannot use, is counted under `key-source-unavailable` and answers the
-    /// refusal a credential gets (401), not the 503 of a key set that could
-    /// not be fetched or read. The operator pages say so.
+    /// generic 503 `service.unavailable` via `RefusalClass::Unavailable`.
     #[test]
-    fn a_key_source_the_verifier_refuses_is_counted_unavailable_and_answers_a_refusal() {
+    fn a_key_source_the_verifier_refuses_is_counted_unavailable_and_answers_unavailable() {
         use registry_platform_oidc::{OidcEndpoint, StaticJwksError};
         for error in [
             OidcError::EndpointRefused {
@@ -753,10 +743,11 @@ pub(crate) mod tests {
             },
             OidcError::InsecureHttpRequiresOptIn,
             OidcError::StaticKeySet(StaticJwksError::Empty),
+            OidcError::ConflictingEndpointConfiguration,
         ] {
             assert_eq!(
                 verifier_failure(&error),
-                AuthenticationError::Refused(FailedCheck::KeySourceUnavailable),
+                AuthenticationError::Unavailable,
                 "{error:?}"
             );
         }
