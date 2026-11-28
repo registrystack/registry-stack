@@ -617,7 +617,7 @@ class Journey:
         return next(line.removeprefix("Authorization: Bearer ") for line in lines if line.startswith("Authorization: Bearer "))
 
     def start_breg(self, project, resource=None):
-        registration = project / "dev-clients.yaml"
+        registration = project / "fixture/issuer-registration.json"
         authored = json.loads(registration.read_text())
         if self.issuer_clients is None:
             self.issuer_clients = registration

@@ -133,7 +133,7 @@ class InvitationBookingExample(unittest.TestCase):
         )
 
     def test_source_project_has_native_guard_and_replay_journey(self):
-        clients = load_yaml(EXAMPLE / "source-registry/dev-clients.yaml")
+        clients = load_yaml(EXAMPLE / "fixtures/issuer-registration.yaml")
         journeys = load_yaml(EXAMPLE / "source-registry/tests/journeys.yaml")
         client = next(
             item

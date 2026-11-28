@@ -40,12 +40,13 @@ class CandidateFixtureTests(unittest.TestCase):
         config = runtime_config(Path("/w"), {}, Path("/p"), "127.0.0.1:0")
         self.assertIn("licensing-refresh", config["authentication"]["oidc"]["issuers"]["primary"]["allowedClients"])
 
-    def test_saved_native_project_is_staged_byte_for_byte_and_requires_all_three_files(self):
+    def test_saved_native_project_is_staged_byte_for_byte_and_requires_all_inputs(self):
         with tempfile.TemporaryDirectory() as scratch:
             work = Path(scratch)
             source = work / "studio"
             (source / "tests").mkdir(parents=True)
-            files = {"registry.yaml": b"registry", "dev-clients.yaml": b"clients",
+            (source / "dev").mkdir()
+            files = {"registry.yaml": b"registry", "dev.yaml": b"plan", "dev/scenarios.yaml": b"scenarios",
                      "tests/journeys.yaml": b"journeys"}
             for name, data in files.items():
                 (source / name).write_bytes(data)

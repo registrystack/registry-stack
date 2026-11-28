@@ -159,7 +159,6 @@ class BaseRegistryEngineHarnessTests(unittest.TestCase):
                 json.loads((project / "registry.yaml").read_text(encoding="utf-8")),
                 expected_registry,
             )
-            self.assertFalse((project / "dev-clients.yaml").exists())
             plan = (project / "dev.yaml").read_text(encoding="utf-8")
             self.assertIn("kind: RStackDev", plan)
             self.assertIn("loadtest-driver:", plan)
