@@ -258,8 +258,13 @@ mod fixture {
         )
         .with_audience(issuer)
         .with_resource(resource.to_owned());
-        if !client.scopes.is_empty() {
-            config = config.with_scopes(client.scopes.clone());
+        let scopes = client
+            .grants
+            .iter()
+            .find(|grant| grant.audience == resource)
+            .map_or(&client.scopes, |grant| &grant.scopes);
+        if !scopes.is_empty() {
+            config = config.with_scopes(scopes.clone());
         }
         let provider = PrivateKeyJwt::new(config)?;
         let runtime = tokio::runtime::Builder::new_current_thread()

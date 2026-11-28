@@ -312,8 +312,6 @@ impl Issuer {
         ensure!(expires > now, "the development run has expired");
         let plan = &input.plan;
         let grant = &person.grants[&product];
-        let forward_context =
-            browser_alias.is_none() && product == Product::Casework && person.casework_context;
         let mut claims = grant.claims.clone();
         if browser_alias.is_some() {
             let principal = match product {
@@ -344,15 +342,8 @@ impl Issuer {
             .map(String::as_str)
             .collect::<std::collections::BTreeSet<_>>();
         let scope_value = scopes.into_iter().collect::<Vec<_>>().join(" ");
-        let audience = if forward_context {
-            json!([
-                plan.product(product).audience,
-                plan.product(Product::Breg).audience
-            ])
-        } else {
-            json!(plan.product(product).audience)
-        };
-        if product == Product::Breg || forward_context {
+        let audience = json!(plan.product(product).audience);
+        if product == Product::Breg {
             let authority = input.breg_authority.as_ref().expect("BReg authority");
             claims.insert(authority.principal.clone(), json!(person.subject));
         }
@@ -780,5 +771,39 @@ mod tests {
         let cw_claims = payload(&cw_token);
         assert_eq!(cw_claims["sub"], "subject-1");
         assert_eq!(cw_claims["casework_principal"], "subject-1");
+    }
+
+    #[test]
+    fn cli_reviewer_tokens_carry_one_scalar_audience_per_product() {
+        let scratch = tempfile::tempdir().unwrap();
+        let issuer = Issuer::create(scratch.path()).unwrap();
+        let mut input = browser_input();
+        input.plan.products.push(plan::ProductPlan {
+            product: Product::Casework,
+            project: ".".into(),
+            audience: "urn:dev:casework".to_owned(),
+        });
+        input.plan.people.get_mut("person").unwrap().grants.insert(
+            Product::Casework,
+            plan::Grant {
+                profile: "staff".to_owned(),
+                scopes: vec!["casework:staff".to_owned()],
+                claims: serde_json::Map::new(),
+            },
+        );
+        input
+            .casework_principals
+            .insert("staff".to_owned(), "sub".to_owned());
+        let person = &input.plan.people["person"];
+        let breg_token = issuer
+            .token(&input, person, Product::Breg, clock().unwrap() + 1800)
+            .unwrap();
+        let casework_token = issuer
+            .token(&input, person, Product::Casework, clock().unwrap() + 1800)
+            .unwrap();
+        assert_eq!(payload(&breg_token)["aud"], json!("registry-service"));
+        assert_eq!(payload(&casework_token)["aud"], json!("urn:dev:casework"));
+        assert_eq!(payload(&breg_token)["scope"], json!("registry.read"));
+        assert_eq!(payload(&casework_token)["scope"], json!("casework:staff"));
     }
 }

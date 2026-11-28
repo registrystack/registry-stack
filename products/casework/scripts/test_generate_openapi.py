@@ -76,6 +76,12 @@ class GeneratedContractTests(unittest.TestCase):
         self.assertTrue(any(parameter["name"]==GEN.REVIEW_PROFILE and parameter["required"] for parameter in parameters))
         self.assertFalse(any(parameter["name"]==GEN.PROFILE for parameter in parameters))
 
+    def test_review_accountability_rejects_source_headers_in_openapi(self):
+        parameters=self.operation("/v1/review-accountability/{event_id}")["parameters"]
+        header_names={parameter["name"] for parameter in parameters if parameter["in"]=="header"}
+        self.assertNotIn(GEN.SOURCE_PROFILE,header_names)
+        self.assertNotIn("registry-source-authorization",header_names)
+
     def test_mutation_revision_and_idempotency_fences_are_explicit(self):
         parameters=self.operation("/v1/review-tasks/{task_id}/decisions","post")["parameters"]
         self.assertEqual({parameter["name"] for parameter in parameters if parameter["required"] and parameter["in"]=="header"},{GEN.PROFILE,"If-Match","Idempotency-Key"})

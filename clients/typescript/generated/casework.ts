@@ -1,5 +1,5 @@
 // Generated for Stack version 0.49.0, client version 0.49.0.
-// Source SHA-256 d3371a309551cd41d18144ec9d46ec351f57140ef11bd39250cf845f3118d9ba
+// Source SHA-256 c42191648d333433ed27c78d4a63d372f7dc4204d5a7ae354d34f4031084f32e
 // Unconstrained JSON /components/schemas/ReviewHistoryEntry/properties/detail
 // Unconstrained JSON /components/schemas/ReviewPolicy/properties/displaySchema
 // Unconstrained JSON /components/schemas/ReviewPolicy/properties/resultSchema
@@ -258,7 +258,7 @@ export interface Operations {
   "getHolidayRevision": { input: CallOptions & { path: { "id": (string); "revision": (number) } } & { headers: { "traceparent"?: (string); "registry-casework-profile": (string) } } & { accept?: "application/json" | "*/*" }; required: true; output: Schema_HolidaySetDocument }
   "listDirectoryTargets": { input: CallOptions & { query: { "cursor"?: (string | null); "limit"?: (number | null); "personIssuer"?: (string | null); "personSubject"?: (string | null); "purpose": Schema_InputDirectoryTargetPurpose; "queue"?: (string | null) } } & { headers: { "traceparent"?: (string); "registry-casework-profile": (string) } } & { accept?: "application/json" | "*/*" }; required: true; output: Schema_DirectoryTargetPage }
   "updateDirectoryTeam": { input: CallOptions & { path: { "team_id": (string) } } & { headers: { "traceparent"?: (string); "registry-casework-profile": (string); "If-Match": (string) } } & ({ body: Schema_DirectoryTeamUpdateRequest }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_DirectoryResponse }
-  "getReviewAccountability": { input: CallOptions & { path: { "event_id": (string) } } & { headers: { "traceparent"?: (string); "registry-casework-profile": (string); "registry-source-profile"?: (string); "registry-source-authorization"?: (string) } } & { accept?: "application/json" | "*/*" }; required: true; output: Schema_ReviewAccountabilityRecord }
+  "getReviewAccountability": { input: CallOptions & { path: { "event_id": (string) } } & { headers: { "traceparent"?: (string); "registry-casework-profile": (string) } } & { accept?: "application/json" | "*/*" }; required: true; output: Schema_ReviewAccountabilityRecord }
   "listReviewAsks": { input: CallOptions & { query?: { "cursor"?: (string); "limit"?: (number) } } & { headers: { "traceparent"?: (string); "registry-review-profile": (string) } } & { accept?: "application/json" | "*/*" }; required: true; output: Schema_ReviewAskFeedPage }
   "listReviewPolicies": { input: CallOptions & { headers: { "traceparent"?: (string); "registry-casework-profile": (string) } } & { accept?: "application/json" | "*/*" }; required: true; output: Schema_ReviewPolicyClosureList }
   "getReviewPolicy": { input: CallOptions & { path: { "policy_id": (string) } } & { headers: { "traceparent"?: (string); "registry-casework-profile": (string) } } & { accept?: "application/json" | "*/*" }; required: true; output: Schema_ReviewPolicyClosure }

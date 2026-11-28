@@ -3,7 +3,7 @@
 use registry_casework_client::{
     AssignmentRequest, BootstrapDirectoryRequest, CaseworkAuth, CaseworkClient,
     CaseworkClientConfig, ContentDigest, DirectoryMember, DirectoryTeamUpdateRequest,
-    IssuerPrincipal, ReviewStaffingQuery, ReviewTask, ReviewTaskOwnership,
+    HumanSourceCredential, IssuerPrincipal, ReviewStaffingQuery, ReviewTask, ReviewTaskOwnership,
 };
 use registry_platform_httputil::client::BearerToken;
 use registry_platform_testing::TestAuthorizationServer;
@@ -147,6 +147,7 @@ impl Casework {
                     "clientAssertionAudience":issuer.issuer(),
                     "resource":BREG_AUDIENCE,"scopes":["registry:proposal:review-status"],
                     "clientIdRef":"secret:file/status-client-id","clientAssertionKeyRef":"secret:file/status-client-key",
+                    "humanSourceAuthentication":{"audience":BREG_AUDIENCE},
                     "delegatedDisplayExchange":{
                         "tokenEndpoint":issuer.token_endpoint(),"clientAssertionAudience":issuer.issuer(),
                         "clientIdRef":"secret:file/source-client-id","clientAssertionKeyRef":"secret:file/source-client-key",
@@ -237,6 +238,7 @@ impl Casework {
     pub async fn task_for_proposal(
         &self,
         staff_token: &BearerToken,
+        source_token: &BearerToken,
         fixture: &ProposalFixture,
     ) -> Uuid {
         let proposal = &fixture.proposal;
@@ -262,8 +264,9 @@ impl Casework {
             let page = self
                 .client
                 .review_tasks(
-                    CaseworkAuth::new(staff_token, STAFF_PROFILE)
-                        .with_source_profile(HUMAN_SOURCE_PROFILE),
+                    CaseworkAuth::new(staff_token, STAFF_PROFILE).with_source_credential(
+                        HumanSourceCredential::new(source_token, HUMAN_SOURCE_PROFILE),
+                    ),
                     &query,
                 )
                 .await
@@ -279,43 +282,48 @@ impl Casework {
         }
     }
 
-    pub async fn claim(&self, staff_token: &BearerToken, task_id: Uuid, key: &str) -> ReviewTask {
+    pub async fn claim(
+        &self,
+        staff_token: &BearerToken,
+        source_token: &BearerToken,
+        task_id: Uuid,
+        key: &str,
+    ) -> ReviewTask {
+        let auth = || {
+            CaseworkAuth::new(staff_token, STAFF_PROFILE).with_source_credential(
+                HumanSourceCredential::new(source_token, HUMAN_SOURCE_PROFILE),
+            )
+        };
         let current = self
             .client
-            .review_task(
-                CaseworkAuth::new(staff_token, STAFF_PROFILE)
-                    .with_source_profile(HUMAN_SOURCE_PROFILE),
-                task_id,
-            )
+            .review_task(auth(), task_id)
             .await
             .expect("read unclaimed task")
             .value;
         self.client
-            .claim_review_task(
-                CaseworkAuth::new(staff_token, STAFF_PROFILE)
-                    .with_source_profile(HUMAN_SOURCE_PROFILE),
-                task_id,
-                current.revision,
-                key,
-            )
+            .claim_review_task(auth(), task_id, current.revision, key)
             .await
             .expect("claim native task")
             .value
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn transfer(
         &self,
         issuer: &TestAuthorizationServer,
         supervisor_token: &BearerToken,
+        supervisor_source_token: &BearerToken,
         holder_token: &BearerToken,
+        holder_source_token: &BearerToken,
         task_id: Uuid,
         assignee: &str,
     ) -> ReviewTask {
         let current = self
             .client
             .review_task(
-                CaseworkAuth::new(holder_token, STAFF_PROFILE)
-                    .with_source_profile(HUMAN_SOURCE_PROFILE),
+                CaseworkAuth::new(holder_token, STAFF_PROFILE).with_source_credential(
+                    HumanSourceCredential::new(holder_source_token, HUMAN_SOURCE_PROFILE),
+                ),
                 task_id,
             )
             .await
@@ -323,8 +331,9 @@ impl Casework {
             .value;
         self.client
             .assign_review_task(
-                CaseworkAuth::new(supervisor_token, SUPERVISOR_PROFILE)
-                    .with_source_profile(HUMAN_SOURCE_PROFILE),
+                CaseworkAuth::new(supervisor_token, SUPERVISOR_PROFILE).with_source_credential(
+                    HumanSourceCredential::new(supervisor_source_token, HUMAN_SOURCE_PROFILE),
+                ),
                 task_id,
                 current.revision,
                 "native-staff-transfer-to-bob",

@@ -2688,7 +2688,7 @@ fn check_breg_grants(
 fn casework_principals(
     root: &Path,
     plan: &Plan,
-    breg: Option<&BregAuthority>,
+    _breg: Option<&BregAuthority>,
     terminate: &AtomicBool,
     resolve_tool: &impl Fn(Product) -> Result<PathBuf>,
 ) -> Result<BTreeMap<String, String>> {
@@ -2742,12 +2742,11 @@ fn casework_principals(
     if let Some(binding) = &plan.bindings.casework_context_provider {
         check_casework_binding(&tool, &project, plan, binding, terminate)?;
     }
-    Ok(casework_principals_from_facts(plan, breg, &facts)?)
+    Ok(casework_principals_from_facts(plan, &facts)?)
 }
 
 fn casework_principals_from_facts(
     plan: &Plan,
-    breg: Option<&BregAuthority>,
     facts: &CaseworkFacts,
 ) -> plan::SemanticResult<BTreeMap<String, String>> {
     let mut principals = BTreeMap::new();
@@ -2777,14 +2776,6 @@ fn casework_principals_from_facts(
             "The Casework grant claims cannot replace the principal claim selected by its access profile.",
             "Remove the selected principal claim from this grant's additional claims.",
         )?;
-        if person.casework_context {
-            plan::require(
-                claim == "sub" || breg.is_some_and(|authority| authority.principal == claim),
-                &format!("/people/{escaped}/caseworkContext"),
-                "Casework context forwarding requires Casework to read `sub` or the BReg principal claim.",
-                "Choose a compatible Casework access profile or remove caseworkContext.",
-            )?;
-        }
         principals.insert(grant.profile.clone(), claim.to_owned());
     }
     Ok(principals)
@@ -3887,7 +3878,7 @@ mod tests {
             .contains("incompatible report"));
     }
 
-    fn authority_plan(breg_claims: Value, casework_claims: Value, context: bool) -> Plan {
+    fn authority_plan(breg_claims: Value, casework_claims: Value) -> Plan {
         serde_json::from_value(json!({
             "issuer": "https://issuer.example.invalid",
             "products": [
@@ -3899,8 +3890,7 @@ mod tests {
                 "grants": {
                     "breg": {"profile": "operator", "scopes": [], "claims": breg_claims},
                     "casework": {"profile": "reviewer", "scopes": [], "claims": casework_claims}
-                },
-                "caseworkContext": context
+                }
             }},
             "scenarioFile": "tests/scenarios.yaml"
         }))
@@ -3912,7 +3902,6 @@ mod tests {
         let plan = authority_plan(
             json!({"registry_principal": "private-claim-marker"}),
             json!({}),
-            false,
         );
         let error = breg_principal(&plan, &BTreeSet::from(["registry_principal".to_owned()]))
             .unwrap_err()
@@ -3936,8 +3925,8 @@ mod tests {
             context_providers: BTreeMap::new(),
         };
 
-        let plan = authority_plan(json!({}), json!({}), false);
-        let error = casework_principals_from_facts(&plan, None, &facts("registry_actor_kind"))
+        let plan = authority_plan(json!({}), json!({}));
+        let error = casework_principals_from_facts(&plan, &facts("registry_actor_kind"))
             .unwrap_err()
             .to_string();
         assert!(
@@ -3946,8 +3935,8 @@ mod tests {
         );
         assert!(error.contains("incompatible principal claim"), "{error}");
 
-        let plan = authority_plan(json!({}), json!({"sub": "private-claim-marker"}), false);
-        let error = casework_principals_from_facts(&plan, None, &facts("sub"))
+        let plan = authority_plan(json!({}), json!({"sub": "private-claim-marker"}));
+        let error = casework_principals_from_facts(&plan, &facts("sub"))
             .unwrap_err()
             .to_string();
         assert!(
@@ -3959,26 +3948,6 @@ mod tests {
             "{error}"
         );
         assert!(!error.contains("private-claim-marker"), "{error}");
-
-        let plan = authority_plan(json!({}), json!({}), true);
-        let breg = BregAuthority {
-            principal: "registry_principal".to_owned(),
-            purpose: false,
-            requires_postgis: false,
-            encrypts_fields: false,
-            named_clients: BTreeSet::new(),
-        };
-        let error = casework_principals_from_facts(&plan, Some(&breg), &facts("custom_principal"))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("/people/operator/caseworkContext"),
-            "{error}"
-        );
-        assert!(
-            error.contains("requires Casework to read `sub` or the BReg principal claim"),
-            "{error}"
-        );
     }
 
     fn product_bindings() -> Bindings {

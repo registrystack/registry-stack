@@ -2039,6 +2039,28 @@ fn token_from_report(root: &Path, run_id: &str, person: &str, report: &Value) ->
         credentials
             .push(json!({"product": product, "profile": grant.profile, "header_file": path}));
     }
+    if input.plan.bindings.casework_context_provider.is_some() {
+        if let (Some(breg_grant), Some(_)) = (
+            subject.grants.get(&Product::Breg),
+            subject.grants.get(&Product::Casework),
+        ) {
+            let source_token = signer.token(&input, subject, Product::Breg, expires)?;
+            let path = root.join(format!(
+                "headers-casework-source-{person}-{}",
+                Uuid::new_v4().simple()
+            ));
+            let headers = format!(
+                "Registry-Source-Authorization: Bearer {}\nRegistry-Source-Profile: {}\n",
+                &*source_token, breg_grant.profile
+            );
+            write_private(&path, Zeroizing::new(headers).as_bytes())?;
+            credentials.push(json!({
+                "product": "casework-source",
+                "profile": breg_grant.profile,
+                "header_file": path
+            }));
+        }
+    }
     Ok(json!({
         "schema_version": SCHEMA, "run_id": run_id, "status": "token",
         "alias": person, "credentials": credentials, "expires_at": expires,
@@ -4005,5 +4027,112 @@ EOF
         .unwrap();
         assert_eq!(casework_claims["sub"], "staff-subject-1");
         assert_eq!(casework_claims["casework_principal"], "staff-subject-1");
+    }
+
+    #[test]
+    fn token_from_report_emits_casework_source_companion_file_for_paired_reviewer() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap().join(RUN_ID);
+        private_directory(&root).unwrap();
+        let _issuer = Issuer::create(&root).unwrap();
+        let plan: plan::Plan = serde_json::from_value(json!({
+            "issuer": "https://issuer.example.test",
+            "products": [
+                {"product": "breg", "project": "registry", "audience": "urn:dev:breg"},
+                {"product": "casework", "project": "casework", "audience": "urn:dev:casework"}
+            ],
+            "bindings": {
+                "caseworkContextProvider": {"id": "registry", "identity": "context-reader", "action": "review"}
+            },
+            "people": {
+                "context-reader": {
+                    "subject": "context-reader",
+                    "client": "context-client",
+                    "grants": {"breg": {"profile": "status-reader", "scopes": ["registry:status"]}}
+                },
+                "reviewer": {
+                    "subject": "staff-1",
+                    "client": "staff-client",
+                    "grants": {
+                        "breg": {"profile": "proposal-reviewer", "scopes": ["registry:review"]},
+                        "casework": {"profile": "staff", "scopes": ["casework:staff"]}
+                    }
+                }
+            },
+            "scenarioFile": "tests/scenarios.yaml"
+        }))
+        .unwrap();
+        let input = RunInput {
+            run_id: RUN_ID.to_owned(),
+            project: root.clone(),
+            application_root: None,
+            application_node: None,
+            plan,
+            scenarios: Vec::new(),
+            scenario_digest: String::new(),
+            ttl_seconds: 1800,
+            schema_people: Vec::new(),
+            breg_authority: Some(BregAuthority {
+                principal: "registry_principal".to_owned(),
+                purpose: false,
+                requires_postgis: false,
+                encrypts_fields: false,
+                named_clients: std::collections::BTreeSet::new(),
+            }),
+            casework_principals: BTreeMap::from([("staff".to_owned(), "sub".to_owned())]),
+            binaries: BTreeMap::new(),
+            managed_database: false,
+            project_key: None,
+            clean: false,
+        };
+        write_private(
+            &root.join("input.json"),
+            &serde_json::to_vec(&input).unwrap(),
+        )
+        .unwrap();
+        let report = json!({
+            "status": "ready",
+            "expires_at": clock().unwrap() + 1800
+        });
+        let output = token_from_report(&root, RUN_ID, "reviewer", &report).unwrap();
+        let credentials = output["credentials"].as_array().unwrap();
+        assert_eq!(credentials.len(), 3, "{output}");
+        let by_product: BTreeMap<&str, &Value> = credentials
+            .iter()
+            .map(|entry| (entry["product"].as_str().unwrap(), entry))
+            .collect();
+        let cw_text =
+            fs::read_to_string(by_product["casework"]["header_file"].as_str().unwrap()).unwrap();
+        let src_entry = by_product["casework-source"];
+        assert_eq!(src_entry["profile"], "proposal-reviewer");
+        let src_path = Path::new(src_entry["header_file"].as_str().unwrap());
+        assert_eq!(fs::metadata(src_path).unwrap().mode() & 0o777, 0o600);
+        let src_text = fs::read_to_string(src_path).unwrap();
+        assert!(src_text.contains("Registry-Source-Profile: proposal-reviewer\n"));
+        let decode_aud = |line: &str, prefix: &str| {
+            let token = line.strip_prefix(prefix).unwrap().trim();
+            let payload_b64 = token.split('.').nth(1).unwrap();
+            let payload: Value =
+                serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload_b64).unwrap()).unwrap();
+            payload["aud"].clone()
+        };
+        let cw_auth = cw_text
+            .lines()
+            .find(|l| l.starts_with("Authorization: Bearer "))
+            .unwrap();
+        let src_auth = src_text
+            .lines()
+            .find(|l| l.starts_with("Registry-Source-Authorization: Bearer "))
+            .unwrap();
+        assert_eq!(
+            decode_aud(cw_auth, "Authorization: Bearer "),
+            json!("urn:dev:casework")
+        );
+        assert_eq!(
+            decode_aud(src_auth, "Registry-Source-Authorization: Bearer "),
+            json!("urn:dev:breg")
+        );
     }
 }

@@ -55,7 +55,7 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
       crates/registry-casework/tests/review_http.rs, producer_progress_omits_an_unmapped_active_stage. */}
 - Applicant answer disclosure: displayed task context reads validated source answers live and joins them only to known ask IDs.
   Claim, ask and decide preflight, and inbox hydration, request no answers.
-  The BReg provider adds `include=answers` only for displayed context, under the reviewer's own bearer.
+  The Base Registry Engine (BReg) provider adds `include=answers` only for displayed context, under the reviewer's verified source bearer.
   Delegated institutional reads receive neither asks nor answers nor task markers.
   Casework stores no source answer text or file descriptors (`CASEWORK-SEC-46`, `CASEWORK-SEC-48`).
   {/* Evidence: crates/registry-casework/tests/support/source_ask_answers.rs,
@@ -132,16 +132,26 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
   authority, and the receiving product still authenticates and authorises every protected request
   ([Call an API with rstack](../../configure/api-connections/)).
   `rstack dev` uses a loopback listener and a private static key pin for each development run.
-  The shared issuer gives a named synthetic person only the scopes and additional claims declared
-  in their Casework grant.
-  A reviewer token forwarded to Base Registry Engine (BReg) uses authority explicitly declared in
-  both grants.
+  The shared issuer gives a named synthetic person one single-audience token per granted product,
+  with only the scopes and additional claims declared in that grant.
+  When a reviewer reads a current source through Casework, `rstack dev` sends the BReg-audience
+  token in `Registry-Source-Authorization` and writes a `casework-source` companion header file
+  alongside the `casework` header file.
   Casework applies its usual client, profile, and human-identity checks
   ([run isolation](../../configure/run-a-project-with-rstack-dev/#run-isolation)).
   {/* Evidence: crates/registry-cli-api/README.md, Security boundary. */}
-- Separate credentials for the same human: when a provider declares a `humanSourceAuthentication`
-  audience, collection authentication resolves one immutable provider before filtering or output,
-  including empty pages; missing or ambiguous providers and invalid pairs fail the invocation.
+- Separate credentials for the same human: every current-source provider binding requires
+  `humanSourceAuthentication.audience`, distinct from every Casework issuer entry's audience, and
+  every human read of a current source requires `Registry-Source-Authorization` alongside
+  `Registry-Source-Profile` in both development and production postures.
+  A human request to a current-source target without `Registry-Source-Authorization` is refused
+  before source I/O with 401 `source-authorization.required` on the `credential-missing` check,
+  while preserving 404 concealment for unknown or invisible single targets.
+  Casework-retained reads that make no source call (a decided task on `GET /v1/review-tasks/{id}`
+  and terminal history on `GET /v1/review-requests/{id}/history`) do not require
+  `Registry-Source-Authorization`, though a supplied source header is still validated.
+  Collection authentication resolves one immutable provider before filtering or output, including
+  empty pages; missing or ambiguous providers and invalid pairs fail the invocation.
   A single submitted-context task or request reads no source, so Casework ignores a well-formed
   pair from a staff caller there: it neither verifies nor forwards the source bearer, and the call
   is decided as without the pair, by the primary bearer, profile and ordinary authorisation.
@@ -162,16 +172,17 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
   mode is observable to an authenticated staff caller.
   This is accepted: the caller is authenticated staff, ids are random UUIDs, and the response
   reveals the context mode only.
-  On this separate-credential path, only the source bearer is forwarded, never the Casework or
-  unattended status credential.
-  Without the pair, Casework forwards the human's Casework bearer to BReg for the current display read.
+  Only the verified source bearer reaches BReg; Casework never forwards its own bearer and never
+  falls back to the unattended status credential.
   Credentials are redacted, zeroised and dropped with the request, with no cross-call cache or
   durable recovery capture.
   This is two independently authorised credentials for one existing human, not delegation,
   authority transfer or a grant union
   ([separate source credential](../../reference/casework-configuration/#separate-source-credential)).
   {/* Evidence: crates/registry-casework/tests/review_http.rs,
-      separate_human_source_credentials_bind_before_empty_inbox_and_guard_mutations;
+      separate_human_source_credentials_bind_before_empty_inbox_and_guard_mutations,
+      current_source_targets_without_source_token_refuse_before_io_in_both_postures,
+      missing_source_token_conceals_unknown_and_invisible_targets_byte_identically_in_development;
       crates/registry-casework/src/http/source_credentials.rs,
       verified_provider_handles_do_not_forward_casework_or_mix_invocations. */}
 - Casework counts every refused request by the check that refused it, in
@@ -437,13 +448,19 @@ identifiers.
     a_token_signed_by_a_revoked_key_id_is_refused_like_any_other_verification_failure,
     a_token_outliving_the_maximum_token_lifetime_is_refused. */}
 
-### `CASEWORK-RES-10`: an empty inbox without a source profile discloses one bit
+### `CASEWORK-RES-10`: an empty inbox without source headers discloses one bit
 
-- Condition: a caller lists review tasks without the `Registry-Source-Profile` header, and the page
-  would be empty with no continuation because at least one candidate was skipped only for the
-  missing header.
-- Consequence: the caller receives `source-profile.required` instead of an empty page, which tells
-  it that its queues hold at least one source-backed candidate.
+- Condition: a caller lists review tasks in a mixed project without `Registry-Source-Authorization`
+  and `Registry-Source-Profile`, and the page would be empty with no continuation because at least
+  one candidate was skipped only for the missing source credential.
+  (Sending `Registry-Source-Authorization` without `Registry-Source-Profile` is refused
+  unconditionally with 400 `source-profile.required` before reading rows, and sending
+  `Registry-Source-Profile` without `Registry-Source-Authorization` is refused unconditionally with
+  401 `source-authorization.required` before reading rows. In a statically source-only project,
+  omitting both headers is also refused unconditionally with 401 `source-authorization.required`
+  before reading rows.)
+- Consequence: the caller receives 401 `source-authorization.required` instead of an empty page,
+  which tells it that its queues hold at least one source-backed candidate.
   The problem body names no task, request, subject, count, queue or source.
   A page that lists anything, or an empty page cut short by its source-read budget, candidate scan
   or deadline, is unchanged.
@@ -452,7 +469,8 @@ identifiers.
 - Related: `CASEWORK-SEC-03`.
 
 {/* Evidence: crates/registry-casework/tests/review_http.rs,
-    a_statically_source_only_inbox_requires_a_source_profile;
+    a_statically_source_only_inbox_requires_a_source_profile,
+    mixed_project_staffing_pages_and_clocks_preview_enforce_visibility_before_source_challenge;
     crates/registry-casework/tests/review_acceptance_postgres.rs,
     reference_selection_conceals_before_sort_and_rejects_stale_continuation. */}
 

@@ -36,15 +36,14 @@ people:
   reviewer:
     subject: staff
     client: staff
-    caseworkContext: true
     grants:
       breg:
         profile: reviewer
-        scopes: ["registry:review", "casework:staff"]
+        scopes: ["registry:review"]
         claims: {registry_actor_kind: human, registry_purpose: registry-operations}
       casework:
         profile: staff
-        scopes: ["registry:review", "casework:staff"]
+        scopes: ["casework:staff"]
         claims: {registry_actor_kind: human, registry_purpose: registry-operations}
   administrator:
     subject: administrator

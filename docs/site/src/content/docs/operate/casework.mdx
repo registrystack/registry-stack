@@ -145,10 +145,15 @@ contextProviders:
     scopes: [registry:proposal:review-status]
     clientIdRef: secret:file/breg-status-client-id
     clientAssertionKeyRef: secret:file/breg-status-client-key
+    humanSourceAuthentication:
+      audience: urn:breg:facility-registry
 ```
 
 This Base Registry Engine (BReg) status reader checks reviewability only; its `statusProfile`
-must match the authored service-status profile. Human display uses the reviewer's own bearer, so
+must match the authored service-status profile. Human reads and mutations of current-source work
+require a separate source-audience bearer in `Registry-Source-Authorization` paired with
+`Registry-Source-Profile`. Casework verifies that both bearers belong to the same direct human
+against `humanSourceAuthentication.audience` and forwards only the source bearer to BReg, so
 source authorisation and disclosure still apply. A Casework approval never applies a BReg
 Proposal.
 

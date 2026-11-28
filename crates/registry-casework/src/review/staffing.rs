@@ -149,6 +149,7 @@ impl CaseworkService {
                 Ok(Err(
                     ReviewRuntimeError::Forbidden(_)
                     | ReviewRuntimeError::NotFound
+                    | ReviewRuntimeError::SourceAuthorizationRequired
                     | ReviewRuntimeError::SourceProfileRequired
                     | ReviewRuntimeError::SourceProfileNotApplicable,
                 )) => {
@@ -288,6 +289,16 @@ impl CaseworkService {
             after = page.items.last().map(staffing_position);
         }
         if ordinary {
+            if items.is_empty() && skipped_without_source_profile {
+                observations.log_refusal_summary(skipped_without_source_profile);
+                return Err(
+                    if delegated.is_none() && !self.source_admitted && token.trim().is_empty() {
+                        ReviewRuntimeError::SourceAuthorizationRequired
+                    } else {
+                        ReviewRuntimeError::SourceProfileRequired
+                    },
+                );
+            }
             observations.log_refusal_summary(skipped_without_source_profile);
             return Ok(ReviewTaskPage {
                 items,
@@ -357,6 +368,16 @@ impl CaseworkService {
         } else {
             None
         };
+        if items.is_empty() && skipped_without_source_profile && next_cursor.is_none() {
+            observations.log_refusal_summary(skipped_without_source_profile);
+            return Err(
+                if delegated.is_none() && !self.source_admitted && token.trim().is_empty() {
+                    ReviewRuntimeError::SourceAuthorizationRequired
+                } else {
+                    ReviewRuntimeError::SourceProfileRequired
+                },
+            );
+        }
         observations.log_refusal_summary(skipped_without_source_profile);
         Ok(ReviewTaskPage {
             items: items.into_iter().skip(offset).take(limit).collect(),
@@ -659,10 +680,13 @@ impl CaseworkService {
         if actor.role != CaseworkActsAs::Administrator {
             return Err(ReviewRuntimeError::Forbidden(FailedCheck::Operation));
         }
+        let mut records = Vec::with_capacity(request.task_ids.len());
         for id in &request.task_ids {
-            let record = self.store.review_request_for_task(*id).await?;
+            records.push(self.store.active_review_request_for_task(*id).await?);
+        }
+        for record in &records {
             self.preflight_review_record_source(
-                &record,
+                record,
                 if matches!(record.policy.context, ReviewContextPolicy::Submitted) {
                     None
                 } else {

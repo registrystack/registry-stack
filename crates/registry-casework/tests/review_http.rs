@@ -752,6 +752,7 @@ fn source_token_for_value(idp: &MockIdp, subject: &str) -> String {
         "aud": TEST_SOURCE_AUDIENCE,
         "sub": subject,
         "client_id": "source-client",
+        "scope": "source:read",
         "registry_actor_kind": "human"
     }))
 }
@@ -1684,15 +1685,47 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         )
         .await
         .expect("task list response without source profile");
-    // A mixed-capability policy query cannot reveal source task existence through a missing-profile error.
-    assert_eq!(tasks_without_source_profile.status(), StatusCode::OK);
-    let hidden: ReviewTaskPage = serde_json::from_slice(
+    // Under CASEWORK-RES-10, a mixed-project inbox that would be empty only
+    // because an eligible reviewer's current-source candidates were skipped
+    // without source credentials refuses with 401 source-authorization.required.
+    assert_eq!(
+        tasks_without_source_profile.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        tasks_without_source_profile
+            .headers()
+            .get("www-authenticate")
+            .and_then(|v| v.to_str().ok()),
+        Some("Bearer")
+    );
+    let challenge: Value = serde_json::from_slice(
         &to_bytes(tasks_without_source_profile.into_body(), 32768)
             .await
             .unwrap(),
     )
     .unwrap();
-    assert!(hidden.items.is_empty());
+    assert_eq!(challenge["code"], "source-authorization.required");
+    // A non-member has no visible candidates to skip, so their mixed-project
+    // inbox still returns an empty 200 OK page (disclosing zero bits).
+    let outsider_token = human_token(&idp, "outsider", "staff");
+    let outsider_tasks = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/review-tasks")
+                .header("authorization", outsider_token.authorization_header_value())
+                .header(CASEWORK_PROFILE_HEADER, "staff")
+                .body(Body::empty())
+                .expect("outsider task list without source headers"),
+        )
+        .await
+        .expect("outsider task list response");
+    assert_eq!(outsider_tasks.status(), StatusCode::OK);
+    let outsider_page: ReviewTaskPage =
+        serde_json::from_slice(&to_bytes(outsider_tasks.into_body(), 32768).await.unwrap())
+            .unwrap();
+    assert!(outsider_page.items.is_empty());
 
     let source_auth = source_token_value(&idp);
     let visible_tasks = app
@@ -6114,6 +6147,7 @@ impl ReviewContextProvider for SeparateHumanSource {
         &self,
         identity: &ReviewContextIdentity,
     ) -> Result<ServiceStatusObservation, ReviewContextError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(ServiceStatusObservation {
             identity: identity.clone(),
             reviewable: true,
@@ -7801,6 +7835,7 @@ impl ReviewContextProvider for RecordingSourceProvider {
         &self,
         identity: &ReviewContextIdentity,
     ) -> Result<ServiceStatusObservation, ReviewContextError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(ServiceStatusObservation {
             identity: identity.clone(),
             reviewable: true,
@@ -8012,120 +8047,152 @@ async fn current_source_targets_without_source_token_refuse_before_io_in_both_po
         .await
         .unwrap();
 
-    let single_targets: Vec<(&str, String, &BearerToken, &str)> = vec![
+    let issuer = idp.issuer();
+    let single_targets: Vec<(
+        &str,
+        String,
+        &BearerToken,
+        &str,
+        Vec<(&str, &str)>,
+        Option<Value>,
+    )> = vec![
         (
             "GET",
             format!("/v1/review-tasks/{task}"),
             &staff_primary,
             "staff",
+            vec![],
+            None,
         ),
         (
             "GET",
             format!("/v1/review-tasks/{task}/context"),
             &staff_primary,
             "staff",
+            vec![],
+            None,
         ),
         (
             "GET",
             format!("/v1/review-tasks/{task}/draft"),
             &staff_primary,
             "staff",
+            vec![],
+            None,
         ),
         (
             "PUT",
             format!("/v1/review-tasks/{task}/draft"),
             &staff_primary,
             "staff",
+            vec![
+                ("if-match", "\"1\""),
+                ("idempotency-key", "no-src-save-draft"),
+            ],
+            Some(json!({"body": {"note": "draft"}})),
         ),
         (
             "DELETE",
             format!("/v1/review-tasks/{task}/draft"),
             &staff_primary,
             "staff",
-        ),
-        (
-            "GET",
-            format!("/v1/review-tasks/{task}/task-templates"),
-            &staff_primary,
-            "staff",
-        ),
-        (
-            "GET",
-            format!("/v1/review-tasks/{task}/task-grants"),
-            &staff_primary,
-            "staff",
-        ),
-        (
-            "POST",
-            format!("/v1/review-tasks/{task}/task-grants"),
-            &staff_primary,
-            "staff",
+            vec![
+                ("if-match", "\"1\""),
+                ("idempotency-key", "no-src-del-draft"),
+            ],
+            None,
         ),
         (
             "POST",
             format!("/v1/review-tasks/{task}/claim"),
             &staff_primary,
             "staff",
+            vec![("if-match", "\"1\""), ("idempotency-key", "no-src-claim")],
+            None,
         ),
         (
             "POST",
             format!("/v1/review-tasks/{task}/assign"),
             &supervisor_primary,
             "supervisor",
+            vec![("if-match", "\"1\""), ("idempotency-key", "no-src-assign")],
+            Some(json!({"assignee": {"issuer": issuer, "subject": "reviewer"}})),
         ),
         (
             "POST",
             format!("/v1/review-tasks/{task}/delegate"),
             &staff_primary,
             "staff",
+            vec![
+                ("if-match", "\"1\""),
+                ("idempotency-key", "no-src-delegate"),
+            ],
+            Some(json!({"delegate": {"issuer": issuer, "subject": "reviewer"}})),
         ),
         (
             "POST",
             format!("/v1/review-tasks/{task}/decisions"),
             &staff_primary,
             "staff",
+            vec![("if-match", "\"1\""), ("idempotency-key", "no-src-decide")],
+            Some(json!({"decision": {"type": "approve", "outcome": "approved"}})),
         ),
         (
             "POST",
             format!("/v1/review-tasks/{task}/asks"),
             &staff_primary,
             "staff",
+            vec![("if-match", "\"1\""), ("idempotency-key", "no-src-ask")],
+            Some(json!({"text": "Clarify", "wants": [{"kind": "answer"}]})),
         ),
         (
             "GET",
             format!("/v1/review-requests/{}/history", created.request_id),
             &staff_primary,
             "staff",
+            vec![],
+            None,
         ),
         (
             "GET",
             format!("/v1/review-requests/{}/clocks", created.request_id),
             &staff_primary,
             "staff",
+            vec![],
+            None,
         ),
         (
             "POST",
             format!("/v1/review-requests/{}/notes", created.request_id),
             &staff_primary,
             "staff",
+            vec![("idempotency-key", "no-src-note")],
+            Some(json!({"note": "note", "audience": "reviewers"})),
         ),
     ];
 
     for posture in [Posture::Production, Posture::Development] {
         let app = build_app(posture, project(&idp.issuer()));
-        for (method, path, token, profile) in &single_targets {
+        for (method, path, token, profile, extra_headers, body) in &single_targets {
+            let mut builder = Request::builder()
+                .method(*method)
+                .uri(path.as_str())
+                .header("traceparent", TRACE)
+                .header("authorization", token.authorization_header_value())
+                .header(CASEWORK_PROFILE_HEADER, *profile);
+            for (name, val) in extra_headers {
+                builder = builder.header(*name, *val);
+            }
+            let payload = match body {
+                Some(json_body) => {
+                    builder = builder.header(CONTENT_TYPE, "application/json");
+                    Body::from(serde_json::to_vec(json_body).unwrap())
+                }
+                None => Body::empty(),
+            };
             let response = app
                 .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(*method)
-                        .uri(path.as_str())
-                        .header("traceparent", TRACE)
-                        .header("authorization", token.authorization_header_value())
-                        .header(CASEWORK_PROFILE_HEADER, *profile)
-                        .body(Body::empty())
-                        .unwrap(),
-                )
+                .oneshot(builder.body(payload).unwrap())
                 .await
                 .unwrap();
             assert_eq!(
@@ -8208,31 +8275,109 @@ async fn missing_source_token_conceals_unknown_and_invisible_targets_byte_identi
     const TRACE: &str = "00-abcdef0123456789abcdef0123456789-0123456789abcdef-01";
     let idp = MockIdp::start().await;
     let (legacy, service, _, _, _, _, database) = app_with_database(&idp).await;
-    let proj = project(&idp.issuer());
+    let mut proj = project(&idp.issuer());
+    proj.access_profiles
+        .push(profile("junior-staff", CaseworkActsAs::Staff));
+    proj.teams[0].member_profiles.push("junior-staff".into());
     let (created, task) = create_task(
         &legacy,
         &database,
         &idp,
-        &review_request("conceal-missing-source", &idp.issuer()),
+        &review_request_for_subject(
+            "conceal-missing-source-active",
+            "conceal-missing-source",
+            &idp.issuer(),
+        ),
     )
     .await;
-    // Remove staff membership so `outsider` cannot see `task` or `created.request_id`.
-    let outsider = BearerToken::new(idp.mint_token(json!({
-        "aud": AUDIENCE,
-        "sub": "human-outsider",
-        "client_id": "casework-client",
-        "registry_principal": "outsider",
-        "scope": "casework:staff",
+    // Also create a settled current-source task (approved and terminal) to verify
+    // supervisor concealment on POST /assign for non-reviewing tasks.
+    let (_settled_created, settled_task) = create_task(
+        &legacy,
+        &database,
+        &idp,
+        &review_request_for_subject(
+            "conceal-settled-source-id",
+            "conceal-settled-source",
+            &idp.issuer(),
+        ),
+    )
+    .await;
+    database
+        .execute(
+            "INSERT INTO casework_memberships(team_id,issuer,subject,membership_kind) \
+             VALUES \
+               ('review-team',$1,'junior','staff'), \
+               ('review-team',$1,'supervisor','supervisor') \
+             ON CONFLICT DO NOTHING",
+            &[&idp.issuer()],
+        )
+        .await
+        .unwrap();
+    let mint = |sub: &str, principal: &str, scope: &str, aud: &str| {
+        BearerToken::new(idp.mint_token(json!({
+            "aud": aud,
+            "sub": sub,
+            "client_id": if aud == AUDIENCE { "casework-client" } else { "source-client" },
+            "registry_principal": principal,
+            "scope": scope,
+            "registry_actor_kind": "human"
+        })))
+        .unwrap()
+    };
+    let staff_primary = mint("human-reviewer", "reviewer", "casework:staff", AUDIENCE);
+    let staff_source_text = idp.mint_token(json!({
+        "aud": SOURCE_AUDIENCE,
+        "sub": "human-reviewer",
+        "client_id": "source-client",
+        "registry_principal": "reviewer",
+        "scope": "source:read",
         "registry_actor_kind": "human"
-    })))
-    .unwrap();
+    }));
+    let staff_source = BearerToken::new(staff_source_text.clone()).unwrap();
+    let outsider = mint("human-outsider", "outsider", "casework:staff", AUDIENCE);
+    let outsider_source = mint("human-outsider", "outsider", "source:read", SOURCE_AUDIENCE);
+    let outsider_wrong_aud = mint(
+        "human-outsider",
+        "outsider",
+        "source:read",
+        "urn:test:other",
+    );
+    let outsider_wrong_sub = mint("human-other", "outsider", "source:read", SOURCE_AUDIENCE);
+    let junior = mint("human-junior", "junior", "casework:junior-staff", AUDIENCE);
+    let junior_source = mint("human-junior", "junior", "source:read", SOURCE_AUDIENCE);
+    let supervisor = mint(
+        "human-supervisor",
+        "supervisor",
+        "casework:supervisor",
+        AUDIENCE,
+    );
+    let supervisor_source = mint(
+        "human-supervisor",
+        "supervisor",
+        "source:read",
+        SOURCE_AUDIENCE,
+    );
+    let admin = mint(
+        "human-admin",
+        "administrator",
+        "casework:administrator",
+        AUDIENCE,
+    );
+    let admin_source = mint(
+        "human-admin",
+        "administrator",
+        "source:read",
+        SOURCE_AUDIENCE,
+    );
+
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let provider = Arc::new(RecordingSourceProvider {
-        expected_token: "unused".into(),
+        expected_token: staff_source_text,
         calls: calls.clone(),
         tokens_seen: Arc::new(Mutex::new(Vec::new())),
         answers: Arc::new(Mutex::new(BTreeMap::new())),
-        fields: BTreeMap::new(),
+        fields: BTreeMap::from([("summary".into(), json!("Authorized view"))]),
     });
     let keys = Arc::new(JwksFetcher::new_with_fetch_url_policy(
         idp.jwks_uri(),
@@ -8270,87 +8415,693 @@ async fn missing_source_token_conceals_unknown_and_invisible_targets_byte_identi
         project: Arc::new(proj),
     });
 
-    for (method, existing, unknown, extra_headers, body) in [
+    // Claim and approve `settled_task` so it becomes terminal.
+    let claim = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/review-tasks/{settled_task}/claim"))
+                .header("authorization", staff_primary.authorization_header_value())
+                .header(CASEWORK_PROFILE_HEADER, "staff")
+                .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(
+                    SOURCE_AUTHORIZATION_HEADER,
+                    staff_source.authorization_header_value(),
+                )
+                .header("if-match", "\"1\"")
+                .header("idempotency-key", "conceal-settle-claim")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(claim.status(), StatusCode::OK);
+    let decide = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/review-tasks/{settled_task}/decisions"))
+                .header("authorization", staff_primary.authorization_header_value())
+                .header(CASEWORK_PROFILE_HEADER, "staff")
+                .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(
+                    SOURCE_AUTHORIZATION_HEADER,
+                    staff_source.authorization_header_value(),
+                )
+                .header("if-match", "\"2\"")
+                .header("idempotency-key", "conceal-settle-decide")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "decision": {"type": "approve", "outcome": "approved"}
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(decide.status(), StatusCode::NO_CONTENT);
+
+    let baseline_calls = calls.load(Ordering::SeqCst);
+    let issuer = idp.issuer();
+    let send = |method: &str,
+                path: &str,
+                primary: &BearerToken,
+                profile: &str,
+                source: Option<&BearerToken>,
+                extra_headers: &[(&str, &str)],
+                body: &Option<Value>| {
+        let app = app.clone();
+        let method = method.to_owned();
+        let path = path.to_owned();
+        let primary = primary.authorization_header_value();
+        let profile = profile.to_owned();
+        let source = source.map(BearerToken::authorization_header_value);
+        let extra_headers: Vec<(String, String)> = extra_headers
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let body = body.clone();
+        async move {
+            let mut builder = Request::builder()
+                .method(method.as_str())
+                .uri(path.as_str())
+                .header("traceparent", TRACE)
+                .header("authorization", primary)
+                .header(CASEWORK_PROFILE_HEADER, profile);
+            if let Some(source) = source {
+                builder = builder
+                    .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                    .header(SOURCE_AUTHORIZATION_HEADER, source);
+            }
+            for (name, val) in &extra_headers {
+                builder = builder.header(name.as_str(), val.as_str());
+            }
+            let payload = match body {
+                Some(json_body) => {
+                    builder = builder.header(CONTENT_TYPE, "application/json");
+                    Body::from(serde_json::to_vec(&json_body).unwrap())
+                }
+                None => Body::empty(),
+            };
+            let response = app.oneshot(builder.body(payload).unwrap()).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 32768).await.unwrap();
+            (status, bytes)
+        }
+    };
+
+    let all_16_routes = |target_task: Uuid,
+                         target_request: Uuid|
+     -> Vec<(&str, String, String, Vec<(&str, &str)>, Option<Value>)> {
+        vec![
+            (
+                "GET",
+                format!("/v1/review-tasks/{target_task}"),
+                format!("/v1/review-tasks/{}", Uuid::new_v4()),
+                vec![],
+                None,
+            ),
+            (
+                "GET",
+                format!("/v1/review-tasks/{target_task}/context"),
+                format!("/v1/review-tasks/{}/context", Uuid::new_v4()),
+                vec![],
+                None,
+            ),
+            (
+                "GET",
+                format!("/v1/review-tasks/{target_task}/draft"),
+                format!("/v1/review-tasks/{}/draft", Uuid::new_v4()),
+                vec![],
+                None,
+            ),
+            (
+                "PUT",
+                format!("/v1/review-tasks/{target_task}/draft"),
+                format!("/v1/review-tasks/{}/draft", Uuid::new_v4()),
+                vec![
+                    ("if-match", "\"1\""),
+                    ("idempotency-key", "conceal-save-draft"),
+                ],
+                Some(json!({"body": {"note": "draft"}})),
+            ),
+            (
+                "DELETE",
+                format!("/v1/review-tasks/{target_task}/draft"),
+                format!("/v1/review-tasks/{}/draft", Uuid::new_v4()),
+                vec![
+                    ("if-match", "\"1\""),
+                    ("idempotency-key", "conceal-del-draft"),
+                ],
+                None,
+            ),
+            (
+                "GET",
+                format!("/v1/review-tasks/{target_task}/task-templates"),
+                format!("/v1/review-tasks/{}/task-templates", Uuid::new_v4()),
+                vec![],
+                None,
+            ),
+            (
+                "GET",
+                format!("/v1/review-tasks/{target_task}/task-grants"),
+                format!("/v1/review-tasks/{}/task-grants", Uuid::new_v4()),
+                vec![],
+                None,
+            ),
+            (
+                "POST",
+                format!("/v1/review-tasks/{target_task}/task-grants"),
+                format!("/v1/review-tasks/{}/task-grants", Uuid::new_v4()),
+                vec![("if-match", "\"1\""), ("idempotency-key", "conceal-grant")],
+                Some(json!({"templateId": "missing", "templateVersion": "1"})),
+            ),
+            (
+                "POST",
+                format!("/v1/review-tasks/{target_task}/claim"),
+                format!("/v1/review-tasks/{}/claim", Uuid::new_v4()),
+                vec![("if-match", "\"1\""), ("idempotency-key", "conceal-claim")],
+                None,
+            ),
+            (
+                "POST",
+                format!("/v1/review-tasks/{target_task}/assign"),
+                format!("/v1/review-tasks/{}/assign", Uuid::new_v4()),
+                vec![("if-match", "\"1\""), ("idempotency-key", "conceal-assign")],
+                Some(json!({"assignee": {"issuer": issuer, "subject": "reviewer"}})),
+            ),
+            (
+                "POST",
+                format!("/v1/review-tasks/{target_task}/delegate"),
+                format!("/v1/review-tasks/{}/delegate", Uuid::new_v4()),
+                vec![
+                    ("if-match", "\"1\""),
+                    ("idempotency-key", "conceal-delegate"),
+                ],
+                Some(json!({"delegate": {"issuer": issuer, "subject": "reviewer"}})),
+            ),
+            (
+                "POST",
+                format!("/v1/review-tasks/{target_task}/decisions"),
+                format!("/v1/review-tasks/{}/decisions", Uuid::new_v4()),
+                vec![("if-match", "\"1\""), ("idempotency-key", "conceal-decide")],
+                Some(json!({"decision": {"type": "approve", "outcome": "approved"}})),
+            ),
+            (
+                "POST",
+                format!("/v1/review-tasks/{target_task}/asks"),
+                format!("/v1/review-tasks/{}/asks", Uuid::new_v4()),
+                vec![("if-match", "\"1\""), ("idempotency-key", "conceal-ask")],
+                Some(json!({"text": "Clarify", "wants": [{"kind": "answer"}]})),
+            ),
+            (
+                "GET",
+                format!("/v1/review-requests/{target_request}/history"),
+                format!("/v1/review-requests/{}/history", Uuid::new_v4()),
+                vec![],
+                None,
+            ),
+            (
+                "GET",
+                format!("/v1/review-requests/{target_request}/clocks"),
+                format!("/v1/review-requests/{}/clocks", Uuid::new_v4()),
+                vec![],
+                None,
+            ),
+            (
+                "POST",
+                format!("/v1/review-requests/{target_request}/notes"),
+                format!("/v1/review-requests/{}/notes", Uuid::new_v4()),
+                vec![("idempotency-key", "conceal-note")],
+                Some(json!({"note": "note", "audience": "reviewers"})),
+            ),
+        ]
+    };
+
+    // 1) Non-member outsider Staff, queue-member junior-staff (excluded by decidingProfiles),
+    //    and Administrator across all 16 single-target routes, without source header,
+    //    with valid source header, and (for outsider) with invalid aud/sub source headers.
+    for (label, primary, profile, sources) in [
         (
-            "GET",
-            format!("/v1/review-tasks/{task}"),
-            format!("/v1/review-tasks/{}", Uuid::new_v4()),
-            vec![],
-            None,
+            "outsider",
+            &outsider,
+            "staff",
+            vec![
+                ("none", None),
+                ("valid", Some(&outsider_source)),
+                ("wrong-aud", Some(&outsider_wrong_aud)),
+                ("wrong-sub", Some(&outsider_wrong_sub)),
+            ],
         ),
         (
-            "GET",
-            format!("/v1/review-tasks/{task}/context"),
-            format!("/v1/review-tasks/{}/context", Uuid::new_v4()),
-            vec![],
-            None,
+            "junior-staff",
+            &junior,
+            "junior-staff",
+            vec![("none", None), ("valid", Some(&junior_source))],
         ),
+        (
+            "administrator",
+            &admin,
+            "administrator",
+            vec![("none", None), ("valid", Some(&admin_source))],
+        ),
+    ] {
+        for (src_label, src_token) in sources {
+            for (method, existing, unknown, extra_headers, body) in
+                all_16_routes(task, created.request_id)
+            {
+                let got_existing = send(
+                    method,
+                    &existing,
+                    primary,
+                    profile,
+                    src_token,
+                    &extra_headers,
+                    &body,
+                )
+                .await;
+                let got_unknown = send(
+                    method,
+                    &unknown,
+                    primary,
+                    profile,
+                    src_token,
+                    &extra_headers,
+                    &body,
+                )
+                .await;
+                assert_eq!(
+                    got_existing, got_unknown,
+                    "caller={label} source={src_label} must conceal invisible vs unknown byte-identically in dev posture ({method} {existing})"
+                );
+                if got_existing.0 == StatusCode::NOT_FOUND {
+                    let parsed: Value = serde_json::from_slice(&got_existing.1).unwrap();
+                    assert_eq!(parsed["code"], "request.not-found");
+                    assert_eq!(
+                        parsed["failedCheck"], "visibility",
+                        "dev failedCheck must not disclose existence (caller={label} source={src_label} {method} {existing})"
+                    );
+                }
+            }
+        }
+    }
+
+    // 2) Supervisor (not in decidingProfiles):
+    //    - Active task is invisible on non-assign routes.
+    //    - Settled task is invisible on POST /assign as well.
+    for (src_label, src_token) in [("none", None), ("valid", Some(&supervisor_source))] {
+        for (method, existing, unknown, extra_headers, body) in
+            all_16_routes(task, created.request_id)
+        {
+            if existing.ends_with("/assign") {
+                continue;
+            }
+            let got_existing = send(
+                method,
+                &existing,
+                &supervisor,
+                "supervisor",
+                src_token,
+                &extra_headers,
+                &body,
+            )
+            .await;
+            let got_unknown = send(
+                method,
+                &unknown,
+                &supervisor,
+                "supervisor",
+                src_token,
+                &extra_headers,
+                &body,
+            )
+            .await;
+            assert_eq!(
+                got_existing, got_unknown,
+                "supervisor source={src_label} must conceal non-deciding active task ({method} {existing})"
+            );
+        }
+        let assign_body = Some(json!({"assignee": {"issuer": issuer, "subject": "reviewer"}}));
+        let assign_headers = [
+            ("if-match", "\"1\""),
+            ("idempotency-key", "conceal-settled-assign"),
+        ];
+        let got_settled = send(
+            "POST",
+            &format!("/v1/review-tasks/{settled_task}/assign"),
+            &supervisor,
+            "supervisor",
+            src_token,
+            &assign_headers,
+            &assign_body,
+        )
+        .await;
+        let got_unknown = send(
+            "POST",
+            &format!("/v1/review-tasks/{}/assign", Uuid::new_v4()),
+            &supervisor,
+            "supervisor",
+            src_token,
+            &assign_headers,
+            &assign_body,
+        )
+        .await;
+        assert_eq!(got_settled.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            got_settled, got_unknown,
+            "supervisor source={src_label} must conceal settled task on POST /assign"
+        );
+    }
+
+    // 3) Mutations sent with valid two-token headers and NO If-Match/Idempotency-Key must
+    //    answer identically for unknown and existing-invisible tasks (never 404 vs 428/400).
+    for (method, existing, unknown, body) in [
         (
             "POST",
             format!("/v1/review-tasks/{task}/claim"),
             format!("/v1/review-tasks/{}/claim", Uuid::new_v4()),
-            vec![("if-match", "\"1\""), ("idempotency-key", "conceal-claim")],
             None,
         ),
         (
-            "GET",
-            format!("/v1/review-requests/{}/history", created.request_id),
-            format!("/v1/review-requests/{}/history", Uuid::new_v4()),
-            vec![],
-            None,
+            "POST",
+            format!("/v1/review-tasks/{task}/decisions"),
+            format!("/v1/review-tasks/{}/decisions", Uuid::new_v4()),
+            Some(json!({"decision": {"type": "approve", "outcome": "approved"}})),
         ),
         (
-            "GET",
-            format!("/v1/review-requests/{}/clocks", created.request_id),
-            format!("/v1/review-requests/{}/clocks", Uuid::new_v4()),
-            vec![],
+            "PUT",
+            format!("/v1/review-tasks/{task}/draft"),
+            format!("/v1/review-tasks/{}/draft", Uuid::new_v4()),
+            Some(json!({"body": {"note": "draft"}})),
+        ),
+        (
+            "DELETE",
+            format!("/v1/review-tasks/{task}/draft"),
+            format!("/v1/review-tasks/{}/draft", Uuid::new_v4()),
             None,
         ),
         (
             "POST",
             format!("/v1/review-requests/{}/notes", created.request_id),
             format!("/v1/review-requests/{}/notes", Uuid::new_v4()),
-            vec![("idempotency-key", "conceal-note")],
             Some(json!({"note": "note", "audience": "reviewers"})),
         ),
     ] {
-        let mut replies = Vec::new();
-        for path in [&existing, &unknown] {
-            let mut builder = Request::builder()
-                .method(method)
-                .uri(path.as_str())
-                .header("traceparent", TRACE)
-                .header("authorization", outsider.authorization_header_value())
-                .header(CASEWORK_PROFILE_HEADER, "staff");
-            for (name, val) in &extra_headers {
-                builder = builder.header(*name, *val);
-            }
-            let payload = match &body {
-                Some(json_body) => {
-                    builder = builder.header(CONTENT_TYPE, "application/json");
-                    Body::from(serde_json::to_vec(json_body).unwrap())
-                }
-                None => Body::empty(),
-            };
-            let response = app
-                .clone()
-                .oneshot(builder.body(payload).unwrap())
-                .await
-                .unwrap();
-            let status = response.status();
-            let bytes = to_bytes(response.into_body(), 32768).await.unwrap();
-            replies.push((status, bytes));
-        }
-        assert_eq!(replies[0].0, StatusCode::NOT_FOUND, "{method} {existing}");
+        let got_existing = send(
+            method,
+            &existing,
+            &outsider,
+            "staff",
+            Some(&outsider_source),
+            &[],
+            &body,
+        )
+        .await;
+        let got_unknown = send(
+            method,
+            &unknown,
+            &outsider,
+            "staff",
+            Some(&outsider_source),
+            &[],
+            &body,
+        )
+        .await;
         assert_eq!(
-            replies[0], replies[1],
-            "missing source header must answer byte-identically for invisible vs unknown in dev posture ({method} {existing})"
+            got_existing, got_unknown,
+            "missing preconditions with valid two-token headers must not leak existence ({method} {existing})"
         );
-        let body: Value = serde_json::from_slice(&replies[0].1).unwrap();
-        assert_eq!(body["code"], "request.not-found");
-        assert_eq!(body["failedCheck"], "visibility");
     }
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    assert_eq!(calls.load(Ordering::SeqCst), baseline_calls);
+    idp.stop().await;
+}
+
+#[tokio::test]
+async fn mixed_project_staffing_pages_and_clocks_preview_enforce_visibility_before_source_challenge(
+) {
+    const SOURCE_AUDIENCE: &str = "urn:test:breg-mixed-ordering";
+    const TRACE: &str = "00-1234567890abcdef1234567890abcdef-0123456789abcdef-01";
+    let idp = MockIdp::start().await;
+    let (legacy, service, _, _, _, _, database) = app_with_database(&idp).await;
+    let proj = project(&idp.issuer());
+    let (_open_created, _open_task) = create_task(
+        &legacy,
+        &database,
+        &idp,
+        &review_request_for_subject("mixed-open-id", "mixed-open", &idp.issuer()),
+    )
+    .await;
+    let (_created, active_task) = create_task(
+        &legacy,
+        &database,
+        &idp,
+        &review_request_for_subject("mixed-active-id", "mixed-active", &idp.issuer()),
+    )
+    .await;
+    let (_settled_created, settled_task) = create_task(
+        &legacy,
+        &database,
+        &idp,
+        &review_request_for_subject("mixed-settled-id", "mixed-settled", &idp.issuer()),
+    )
+    .await;
+    let staff_primary = BearerToken::new(idp.mint_token(json!({
+        "aud": AUDIENCE,
+        "sub": "human-reviewer",
+        "client_id": "casework-client",
+        "registry_principal": "reviewer",
+        "scope": "casework:staff",
+        "registry_actor_kind": "human"
+    })))
+    .unwrap();
+    let staff_source_text = idp.mint_token(json!({
+        "aud": SOURCE_AUDIENCE,
+        "sub": "human-reviewer",
+        "client_id": "source-client",
+        "registry_principal": "reviewer",
+        "scope": "source:read",
+        "registry_actor_kind": "human"
+    }));
+    let staff_source = BearerToken::new(staff_source_text.clone()).unwrap();
+    let admin_primary = BearerToken::new(idp.mint_token(json!({
+        "aud": AUDIENCE,
+        "sub": "human-admin",
+        "client_id": "casework-client",
+        "registry_principal": "administrator",
+        "scope": "casework:administrator",
+        "registry_actor_kind": "human"
+    })))
+    .unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let provider = Arc::new(RecordingSourceProvider {
+        expected_token: staff_source_text,
+        calls: calls.clone(),
+        tokens_seen: Arc::new(Mutex::new(Vec::new())),
+        answers: Arc::new(Mutex::new(BTreeMap::new())),
+        fields: BTreeMap::from([("summary".into(), json!("Mixed summary"))]),
+    });
+    let keys = Arc::new(JwksFetcher::new_with_fetch_url_policy(
+        idp.jwks_uri(),
+        JwksFetcherConfig::defaults(),
+        FetchUrlPolicy::https_or_loopback(),
+    ));
+    let authenticator = CaseworkAuthenticator::new(
+        &proj,
+        vec![CaseworkIssuerVerifier {
+            id: "main".to_owned(),
+            verifier: oidc_verifier_config(idp.issuer(), vec![AUDIENCE.into()])
+                .with_allowed_clients(vec!["casework-client".into()]),
+            keys,
+            declared: DeclaredKinds::None,
+        }],
+    )
+    .unwrap()
+    .with_human_source_audiences(BTreeMap::from([(
+        "registry".into(),
+        SOURCE_AUDIENCE.into(),
+    )]));
+    let svc = CaseworkService::new(
+        service.store().clone(),
+        proj.clone(),
+        [provider as Arc<dyn ReviewContextProvider>],
+    )
+    .unwrap();
+    let app = router(HttpState {
+        posture: PostureReport::new(DeclaredPosture {
+            posture: Posture::Development,
+            source: PostureSource::Flag,
+        }),
+        service: svc,
+        authenticator: Arc::new(authenticator),
+        project: Arc::new(proj),
+    });
+
+    // Claim `active_task` so /holdings also has a current-source candidate,
+    // and settle `settled_task` so it is no longer active.
+    for (path, key, revision, body) in [
+        (
+            format!("/v1/review-tasks/{active_task}/claim"),
+            "mixed-claim-active",
+            "\"1\"",
+            None,
+        ),
+        (
+            format!("/v1/review-tasks/{settled_task}/claim"),
+            "mixed-claim-settled",
+            "\"1\"",
+            None,
+        ),
+        (
+            format!("/v1/review-tasks/{settled_task}/decisions"),
+            "mixed-decide-settled",
+            "\"2\"",
+            Some(json!({"decision": {"type": "approve", "outcome": "approved"}})),
+        ),
+    ] {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(path.as_str())
+            .header("authorization", staff_primary.authorization_header_value())
+            .header(CASEWORK_PROFILE_HEADER, "staff")
+            .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+            .header(
+                SOURCE_AUTHORIZATION_HEADER,
+                staff_source.authorization_header_value(),
+            )
+            .header("if-match", revision)
+            .header("idempotency-key", key);
+        let payload = match body {
+            Some(b) => {
+                req = req.header(CONTENT_TYPE, "application/json");
+                Body::from(serde_json::to_vec(&b).unwrap())
+            }
+            None => Body::empty(),
+        };
+        let resp = app
+            .clone()
+            .oneshot(req.body(payload).unwrap())
+            .await
+            .unwrap();
+        assert!(resp.status().is_success(), "{path}: {}", resp.status());
+    }
+    let baseline_calls = calls.load(Ordering::SeqCst);
+
+    // 1) Mixed project with only current-source candidates: omitting both source headers on
+    //    /v1/review-tasks, /next, and /holdings returns 401 source-authorization.required.
+    for path in [
+        "/v1/review-tasks",
+        "/v1/review-tasks/next",
+        "/v1/review-tasks/holdings",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(path)
+                    .header("traceparent", TRACE)
+                    .header("authorization", staff_primary.authorization_header_value())
+                    .header(CASEWORK_PROFILE_HEADER, "staff")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "mixed project {path} with skipped current-source candidates must refuse with 401"
+        );
+        assert_eq!(
+            resp.headers()
+                .get("www-authenticate")
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer")
+        );
+        let body: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), 32768).await.unwrap()).unwrap();
+        assert_eq!(body["code"], "source-authorization.required");
+    }
+
+    // 2) Without taskAuthority configured, GET /task-templates returns 200 empty and
+    //    GET /task-grants returns 404 visibility (identically to an unknown task), never 401.
+    let templates_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/review-tasks/{active_task}/task-templates"))
+                .header("traceparent", TRACE)
+                .header("authorization", staff_primary.authorization_header_value())
+                .header(CASEWORK_PROFILE_HEADER, "staff")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(templates_resp.status(), StatusCode::OK);
+    let templates_body: Value =
+        serde_json::from_slice(&to_bytes(templates_resp.into_body(), 32768).await.unwrap())
+            .unwrap();
+    assert_eq!(templates_body, json!({"taskRevision": 0, "templates": []}));
+
+    let mut grant_replies = Vec::new();
+    for id in [active_task, Uuid::new_v4()] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/v1/review-tasks/{id}/task-grants"))
+                    .header("traceparent", TRACE)
+                    .header("authorization", staff_primary.authorization_header_value())
+                    .header(CASEWORK_PROFILE_HEADER, "staff")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), 32768).await.unwrap();
+        grant_replies.push((status, bytes));
+    }
+    assert_eq!(grant_replies[0].0, StatusCode::NOT_FOUND);
+    assert_eq!(grant_replies[0], grant_replies[1]);
+
+    // 3) POST /v1/directory/clocks/recompute/preview in a mixed project without source headers
+    //    must answer a settled current-source task identically to an unknown task (404), not 401.
+    let mut clock_replies = Vec::new();
+    for id in [settled_task, Uuid::new_v4()] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/directory/clocks/recompute/preview")
+                    .header("traceparent", TRACE)
+                    .header("authorization", admin_primary.authorization_header_value())
+                    .header(CASEWORK_PROFILE_HEADER, "administrator")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({"taskIds": [id]})).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), 32768).await.unwrap();
+        clock_replies.push((status, bytes));
+    }
+    assert_eq!(clock_replies[0].0, StatusCode::NOT_FOUND);
+    assert_eq!(clock_replies[0], clock_replies[1]);
+
+    assert_eq!(calls.load(Ordering::SeqCst), baseline_calls);
     idp.stop().await;
 }
 
@@ -8504,28 +9255,44 @@ async fn decided_task_and_terminal_history_read_retained_state_without_source_to
     assert_eq!(calls.load(Ordering::SeqCst), before);
 
     // Context (even on decided task), clocks, and notes still read live source and require Registry-Source-Authorization.
-    for (method, path) in [
-        ("GET", format!("/v1/review-tasks/{task}/context")),
+    for (method, path, extra_headers, body) in [
+        (
+            "GET",
+            format!("/v1/review-tasks/{task}/context"),
+            vec![],
+            None,
+        ),
         (
             "GET",
             format!("/v1/review-requests/{}/clocks", created.request_id),
+            vec![],
+            None,
         ),
         (
             "POST",
             format!("/v1/review-requests/{}/notes", created.request_id),
+            vec![("idempotency-key", "decided-note-missing-source")],
+            Some(json!({"note": "follow-up", "audience": "reviewers"})),
         ),
     ] {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path.as_str())
+            .header("authorization", primary.authorization_header_value())
+            .header(CASEWORK_PROFILE_HEADER, "staff");
+        for (name, val) in extra_headers {
+            builder = builder.header(name, val);
+        }
+        let payload = match body {
+            Some(b) => {
+                builder = builder.header(CONTENT_TYPE, "application/json");
+                Body::from(serde_json::to_vec(&b).unwrap())
+            }
+            None => Body::empty(),
+        };
         let refused = app
             .clone()
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(path.as_str())
-                    .header("authorization", primary.authorization_header_value())
-                    .header(CASEWORK_PROFILE_HEADER, "staff")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(builder.body(payload).unwrap())
             .await
             .unwrap();
         assert_eq!(
@@ -8761,13 +9528,22 @@ async fn human_source_disclosure_matches_breg_release_refuses_other_subject_and_
     // Store holds neither the source fields nor the applicant's answer.
     let tables = database
         .query(
-            "SELECT tablename FROM pg_tables WHERE schemaname = 'public'",
+            "SELECT tablename FROM pg_tables WHERE schemaname = current_schema()",
             &[],
         )
         .await
         .unwrap();
-    for row in tables {
-        let table: String = row.get(0);
+    let table_names: Vec<String> = tables.iter().map(|row| row.get(0)).collect();
+    assert!(
+        table_names
+            .iter()
+            .any(|name| name == "casework_review_requests")
+            && table_names
+                .iter()
+                .any(|name| name == "casework_review_tasks"),
+        "expected isolated schema Casework tables to be enumerated, found: {table_names:?}"
+    );
+    for table in table_names {
         let query = format!(
             "SELECT count(*) FROM \"{table}\" WHERE row_to_json(\"{table}\")::text LIKE $1 OR row_to_json(\"{table}\")::text LIKE $2"
         );

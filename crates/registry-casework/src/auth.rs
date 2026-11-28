@@ -7,7 +7,7 @@ use registry_casework_core::{
 };
 use registry_platform_authcommon::{validate_compact_access_token, DeclaredScope, FailedCheck};
 use registry_platform_oidc::{
-    caller_kind, refuses_development_assertion, ActorKind, CallerKind, CallerKindError, ClaimNames,
+    caller_kind, refuse_identity_only, refuses_development_assertion, ActorKind, CallerKind, CallerKindError, ClaimNames,
     DeclaredKinds, IssuerEntry, IssuerSet, IssuerSetError, JwksFetcher, OidcError, PeerPolicy,
     TokenVerifier, TokenVerifierConfig, VerifiedCaller,
 };
@@ -186,6 +186,8 @@ impl CaseworkAuthenticator {
                     existing.allowed_algorithms.clone(),
                     existing.allowed_typ.clone(),
                 );
+                config.scope_claim = existing.scope_claim.clone();
+                config.scope_separator = existing.scope_separator;
                 config.denied_kids = existing.denied_kids.clone();
                 config.max_token_lifetime = existing.max_token_lifetime;
                 config.leeway = existing.leeway;
@@ -271,6 +273,10 @@ impl CaseworkAuthenticator {
                 .remedy(false),
             );
             AuthenticationError::Refused(FailedCheck::ActorKind)
+        })?;
+        refuse_identity_only(&secondary_kind, &secondary.scopes).map_err(|error| {
+            declare_caller_remedy(error.remedy(false));
+            AuthenticationError::Refused(error.failed_check())
         })?;
         for (verified, kind) in [(&primary.token, primary.kind), (&secondary, secondary_kind)] {
             if !matches!(
@@ -782,7 +788,7 @@ mod tests {
         }));
         let mut source = json!({
             "iss":OTHER_ISSUER, "aud":"urn:breg:source", "sub":"same-human",
-            "client_id":"source-client", "registry_actor_kind":"human"
+            "client_id":"source-client", "scope":"source-only", "registry_actor_kind":"human"
         });
         auth.verify_human_source_pair(&primary, &token(source.clone()), "registry")
             .await
@@ -941,13 +947,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn human_source_pair_honors_scope_claim_and_refuses_identity_only_tokens() {
+        let mut project = project();
+        project.access_profiles.push(AccessProfile {
+            id: "staff".into(),
+            label: None,
+            description: None,
+            principal_claim: "casework_principal".into(),
+            required_scopes: vec!["casework-review".into()],
+            acts_as: CaseworkActsAs::Staff,
+        });
+        let verifier = TokenVerifierConfig::access_token_profile(
+            ISSUER,
+            vec![AUDIENCE.into()],
+            vec![Algorithm::HS256],
+            vec!["at+jwt".into()],
+        )
+        .with_scope_claim("scp")
+        .with_allowed_clients(vec![CLIENT.into()]);
+        let auth =
+            build(&project, verifier, keys()).with_human_source_audiences(BTreeMap::from([(
+                "registry".into(),
+                "urn:breg:source".into(),
+            )]));
+        let primary = token(json!({
+            "sub": "same-human",
+            "casework_principal": "casework-alias",
+            "client_id": CLIENT,
+            "scp": "casework-review",
+            "registry_actor_kind": "human"
+        }));
+        // Source token uses the issuer entry's configured scopeClaim ("scp") and
+        // has a non-scope application claim named "scope".
+        let source_custom_scope = token(json!({
+            "aud": "urn:breg:source",
+            "sub": "same-human",
+            "client_id": "source-client",
+            "scp": "breg:review",
+            "scope": {"unit": "north"},
+            "registry_actor_kind": "human"
+        }));
+        auth.verify_human_source_pair(&primary, &source_custom_scope, "registry")
+            .await
+            .expect("source verifier must use the issuer entry's configured scopeClaim");
+
+        // Identity-only source token under DeclaredKinds::None must be refused.
+        for scopes in ["openid profile email", "openid", ""] {
+            let identity_only = token(json!({
+                "aud": "urn:breg:source",
+                "sub": "same-human",
+                "client_id": "source-client",
+                "scp": scopes,
+                "registry_actor_kind": "human"
+            }));
+            assert_eq!(
+                auth.verify_human_source_pair(&primary, &identity_only, "registry")
+                    .await,
+                Err(AuthenticationError::Refused(FailedCheck::ActorKind)),
+                "identity-only source scopes {scopes:?} must be refused"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn separate_human_source_refusals_name_the_check_that_failed() {
         let auth = authenticator(BTreeMap::new()).with_human_source_audiences(BTreeMap::from([(
             "registry".into(),
             "urn:breg:source".into(),
         )]));
         let primary_claims = json!({"sub":"same-human", "client_id":CLIENT, "scope":"casework-review", "registry_actor_kind":"human"});
-        let source_claims = json!({"aud":"urn:breg:source", "sub":"same-human", "client_id":"source-client", "registry_actor_kind":"human"});
+        let source_claims = json!({"aud":"urn:breg:source", "sub":"same-human", "client_id":"source-client", "scope":"source-only", "registry_actor_kind":"human"});
         let primary = token(primary_claims.clone());
         auth.verify_human_source_pair(&primary, &token(source_claims.clone()), "registry")
             .await

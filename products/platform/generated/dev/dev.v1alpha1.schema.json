@@ -479,11 +479,6 @@
       "additionalProperties": false,
       "description": "A named test identity that signs in to the started products.",
       "properties": {
-        "caseworkContext": {
-          "default": false,
-          "description": "Forward the same authority to both products. Both grants must declare the same scopes and additional claims.",
-          "type": "boolean"
-        },
         "client": {
           "$ref": "#/$defs/ExternalId",
           "description": "Client identifier of this person's tokens: 1 to 256 characters without whitespace or control characters."

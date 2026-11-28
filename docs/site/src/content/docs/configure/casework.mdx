@@ -750,7 +750,7 @@ Peer command output and secret values are excluded.
 ### Bind the provider at runtime
 
 Bind the provider's `deploymentRef` in `runtime.yaml` under `contextProviders`, as `contextProviders.facility-registry` does in the canonical runtime example.
-The binding carries the BReg URL, the token endpoint, `statusProfile`, the exact audience, resource and scopes, and secret references for a purpose-specific service reader.
+The binding carries `humanSourceAuthentication.audience` (the BReg audience verified for human source tokens, distinct from every Casework issuer entry's audience), the BReg URL, the token endpoint, `statusProfile`, the exact audience, resource and scopes, and secret references for a purpose-specific service reader.
 The status profile must equal `serviceProfiles.service-status` in `casework.yaml`, and BReg must grant that service client `get-review-status` for the action.
 The status reader needs only that purpose; it never supplies fields displayed to a person.
 
@@ -773,10 +773,10 @@ Casework does not start BReg or modify its access profiles.
 
 ### How a human read reaches the source
 
-The reviewer sends the current human bearer and selects an authorised BReg source profile with `Registry-Source-Profile` for open Casework work, source context, lists, decisions and new notes.
+The reviewer sends their Casework token in `Authorization`, a separate BReg-audience token for the same human in `Registry-Source-Authorization`, and an authorised BReg source profile in `Registry-Source-Profile` for open Casework work, source context, lists, decisions, asks, clocks and new notes.
+Only the verified source token reaches BReg; Casework never forwards its own bearer token and never substitutes its service credential for a human display read.
 BReg must trust that issuer and audience, authorise the selected profile and subject, and grant `get-review-context` with the intended field disclosure.
 It applies that profile's disclosure and checks the exact Proposal binding.
-Casework never substitutes its service credential for a human display read.
 
 Casework joins live source answers onto the request's asks by ask ID.
 Your task context shows each matching answer beside its question.

@@ -203,7 +203,7 @@ def breg_runtime(h, name, package, origin, casework):
                         "accessTokenType": "at+jwt",
                         "scopeClaim": "scope",
                         "scopeSeparator": " ",
-                        "allowedClients": list(h.tokens),
+                        "allowedClients": list(getattr(h, "clients", h.tokens)),
                         "maximumTokenLifetimeSeconds": 3600,
                         "leewayMilliseconds": 60000,
                         "jwksCache": {
@@ -230,7 +230,7 @@ def breg_runtime(h, name, package, origin, casework):
                 "ask-observer": {
                     "origin": h.hook_origin,
                     "path": "/events",
-                    "networkProfile": "loopback-development-http",
+                    "networkProfile": "loopback-http",
                     "dnsFamily": "dual-stack-strict",
                     "allowedPrivateCidrs": [],
                     "hmacSha256KeyRef": "secret:file/ask-hook-key",
@@ -373,7 +373,7 @@ def activate_casework(h, source_package, source, origin):
                     "main": {
                         "issuer": h.issuer_url,
                         "audience": "urn:journey:casework",
-                        "allowedClients": list(h.tokens),
+                        "allowedClients": list(getattr(h, "clients", h.tokens)),
                         "jwksSource": {"type": "static", "documentRef": "secret:file/oidc-jwks"},
                     }
                 }
@@ -382,6 +382,7 @@ def activate_casework(h, source_package, source, origin):
         "audit": {"path": str(h.output / "review-audit/audit.ndjson"), "hashKeyRef": "secret:file/audit-key"},
         "contextProviders": {
             "registry": {
+                "humanSourceAuthentication": {"audience": "urn:journey:breg"},
                 "baseUrl": source,
                 "statusProfile": "review-status",
                 "tokenEndpoint": h.issuer_url + "/oauth2/token",
@@ -687,6 +688,22 @@ def await_served(label, read, ready):
         time.sleep(0.25)
 
 
+def staff_source_headers(h, extra=None):
+    return {
+        "Registry-Source-Authorization": "Bearer " + h.tokens["staff-source"],
+        "Registry-Source-Profile": "reviewer",
+        **(extra or {}),
+    }
+
+
+UNAUTHORIZED_APPLY_CHECKS = (
+    ("staff-source", "staff", (403, 404)),
+    ("source", "source", (403, 404)),
+    ("context-status", "context-status", (403, 404)),
+    ("producer", "producer", (401,)),
+)
+
+
 def ask_and_answer(h, source, casework, source_call, task_path, claimed, submitted, accepted, correlation):
     observed = {"submitted": submitted, "accepted": accepted, "correlations": [correlation]}
     status, asked, _ = h.http(
@@ -696,11 +713,13 @@ def ask_and_answer(h, source, casework, source_call, task_path, claimed, submitt
         "staff",
         {"text": "Please provide one supporting document.", "wants": [{"kind": "document"}]},
         "POST",
-        {
-            "If-Match": '"' + str(claimed["revision"]) + '"',
-            "Idempotency-Key": "ask-document",
-            "Registry-Source-Profile": "reviewer",
-        },
+        staff_source_headers(
+            h,
+            {
+                "If-Match": '"' + str(claimed["revision"]) + '"',
+                "Idempotency-Key": "ask-document",
+            },
+        ),
     )
     h.check(
         "task-holder-asks-for-one-document-with-due-date", status == 200 and bool(asked["ask"].get("dueAt"))
@@ -774,7 +793,7 @@ def ask_and_answer(h, source, casework, source_call, task_path, claimed, submitt
     _, task, _ = await_served(
         "delivered answer marker",
         lambda: h.http(
-            casework, task_path, h.tokens["staff"], "staff", headers={"Registry-Source-Profile": "reviewer"}
+            casework, task_path, h.tokens["staff"], "staff", headers=staff_source_headers(h)
         ),
         lambda value: value.get("marker") == "answered",
     )
@@ -785,7 +804,7 @@ def ask_and_answer(h, source, casework, source_call, task_path, claimed, submitt
         task_path + "/context",
         h.tokens["staff"],
         "staff",
-        headers={"Registry-Source-Profile": "reviewer"},
+        headers=staff_source_headers(h),
     )
     h.check("holder-reads-live-answer", status == 200)
     observed["context"] = context
@@ -793,7 +812,7 @@ def ask_and_answer(h, source, casework, source_call, task_path, claimed, submitt
     link = answer["documents"][0]["download"]
     separator = "&" if "?" in link["path"] else "?"
     status, downloaded, headers = h.raw(
-        source, link["path"] + separator + "accessProfile=" + link["accessProfile"], h.tokens["staff"]
+        source, link["path"] + separator + "accessProfile=" + link["accessProfile"], h.tokens["staff-source"]
     )
     h.check(
         "holder-downloads-the-cited-file-under-own-token",
@@ -861,7 +880,7 @@ def reviewed_correction(h, source, casework, policy, record_id):
             "/v1/review-tasks?queue=reviews&limit=25",
             h.tokens["staff"],
             "staff",
-            headers={"Registry-Source-Profile": "reviewer"},
+            headers=staff_source_headers(h),
         )
         assert status == 200, "Casework inbox unavailable"
         tasks = [task for task in page["items"] if task["subject"]["id"] == submitted["id"]]
@@ -915,7 +934,7 @@ def reviewed_correction(h, source, casework, policy, record_id):
         task_path + "/context",
         h.tokens["staff"],
         "staff",
-        headers={"Registry-Source-Profile": "reviewer"},
+        headers=staff_source_headers(h),
     )
     h.check(
         "reviewer-current-source-context",
@@ -930,11 +949,13 @@ def reviewed_correction(h, source, casework, policy, record_id):
         "staff",
         None,
         "POST",
-        {
-            "If-Match": '"' + str(task["revision"]) + '"',
-            "Idempotency-Key": "claim",
-            "Registry-Source-Profile": "reviewer",
-        },
+        staff_source_headers(
+            h,
+            {
+                "If-Match": '"' + str(task["revision"]) + '"',
+                "Idempotency-Key": "claim",
+            },
+        ),
     )
     h.check("independent-human-claimed", status == 200)
     observed, claimed, answer_text, file_bytes = ask_and_answer(
@@ -947,16 +968,16 @@ def reviewed_correction(h, source, casework, policy, record_id):
         "staff",
         {"decision": {"type": "approve", "outcome": "approved"}},
         "POST",
-        {
-            "If-Match": '"' + str(claimed["revision"]) + '"',
-            "Idempotency-Key": "approve",
-            "Registry-Source-Profile": "reviewer",
-        },
+        staff_source_headers(
+            h,
+            {
+                "If-Match": '"' + str(claimed["revision"]) + '"',
+                "Idempotency-Key": "approve",
+            },
+        ),
     )
     h.check("human-decision-recorded", status == 204)
-    status, decided, _ = h.http(
-        casework, task_path, h.tokens["staff"], "staff", headers={"Registry-Source-Profile": "reviewer"}
-    )
+    status, decided, _ = h.http(casework, task_path, h.tokens["staff"], "staff")
     h.check(
         "the-task-that-asked-is-the-task-that-decided", status == 200 and decided["taskId"] == task["taskId"]
     )
@@ -989,7 +1010,7 @@ def reviewed_correction(h, source, casework, policy, record_id):
         "approval-does-not-apply-source",
         status == 200 and before["data"]["domainData"]["status"] == "retired",
     )
-    for role in ("staff", "source", "producer"):
+    for role, label, expected_statuses in UNAUTHORIZED_APPLY_CHECKS:
         status, _, _ = source_call(
             proposal_path + "/apply",
             role,
@@ -998,7 +1019,7 @@ def reviewed_correction(h, source, casework, policy, record_id):
             "POST",
             {"If-Match": etag["etag"], "Idempotency-Key": "denied-" + role},
         )
-        h.check(role + "-has-no-source-apply-authority", status in (403, 404))
+        h.check(label + "-has-no-source-apply-authority", status in expected_statuses)
     status, applied, _ = source_call(
         proposal_path + "/apply",
         "applier",

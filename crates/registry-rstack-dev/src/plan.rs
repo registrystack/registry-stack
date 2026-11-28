@@ -70,10 +70,16 @@ pub(crate) const FORMAT: FormatSpec<'static> = FormatSpec {
         api_versions: &[ApiVersion::current(API_VERSION)],
         retired_api_versions: &[],
     },
-    removed_keys: &[RemovedKey {
-        pointer: "/journey",
-        replacement: "Move the inline journey steps into a scenarios file (for example tests/scenarios.yaml, under `scenarios`) and set `scenarioFile` to its project-relative path.",
-    }],
+    removed_keys: &[
+        RemovedKey {
+            pointer: "/journey",
+            replacement: "Move the inline journey steps into a scenarios file (for example tests/scenarios.yaml, under `scenarios`) and set `scenarioFile` to its project-relative path.",
+        },
+        RemovedKey {
+            pointer: "/people/*/caseworkContext",
+            replacement: "Remove `caseworkContext` and declare separate `breg` and `casework` grants with each product's own scopes. `rstack dev` issues one-audience tokens for each product and sends the BReg token in `Registry-Source-Authorization` when calling Casework.",
+        },
+    ],
 };
 
 pub(crate) const SCENARIOS_FORMAT: FormatSpec<'static> = FormatSpec {
@@ -407,9 +413,6 @@ pub(super) struct TestPerson {
     #[serde(deserialize_with = "deserialize_grants")]
     #[cfg_attr(feature = "schema", schemars(with = "GrantsDocument"))]
     pub grants: BTreeMap<Product, Grant>,
-    /// Forward the same authority to both products. Both grants must declare the same scopes and additional claims.
-    #[serde(default, rename = "caseworkContext")]
-    pub casework_context: bool,
 }
 
 /// The authority a test person holds in one product.
@@ -1400,34 +1403,6 @@ impl Plan {
                         "Remove the claim or rename it to bounded text that is not reserved by the token contract.",
                     )?;
                 }
-            }
-            if person.casework_context {
-                require(
-                    self.bindings.casework_context_provider.is_some(),
-                    &format!("{field}/caseworkContext"),
-                    "Casework context forwarding requires /bindings/caseworkContextProvider.",
-                    "Configure bindings.caseworkContextProvider or remove caseworkContext from this person.",
-                )?;
-                let breg = person.grants.get(&Product::Breg);
-                let casework = person.grants.get(&Product::Casework);
-                require(
-                    breg.is_some() && casework.is_some(),
-                    &format!("{field}/caseworkContext"),
-                    "Casework context forwarding requires both BReg and Casework grants.",
-                    "Add both product grants to this person or remove caseworkContext.",
-                )?;
-                let (breg, casework) = (
-                    breg.expect("checked grant"),
-                    casework.expect("checked grant"),
-                );
-                require(
-                    breg.claims == casework.claims
-                        && breg.scopes.iter().collect::<BTreeSet<_>>()
-                            == casework.scopes.iter().collect(),
-                    &format!("{field}/caseworkContext"),
-                    "Casework context forwarding requires the same scopes and additional claims in both grants.",
-                    "Make the BReg and Casework grant scopes and additional claims identical.",
-                )?;
             }
         }
         for (journey, steps) in &self.schema_test_people {
@@ -2679,7 +2654,6 @@ mod tests {
         assert_eq!(step.expect.status.first(), 200);
         assert!(step.expect.status.contains(201));
         assert!(matches!(step.capture["etag"], Capture::Header { .. }));
-        assert!(!plan.people["operator"].casework_context);
     }
 
     #[test]
@@ -2933,93 +2907,6 @@ mod tests {
             "poll": {"maximumWaitMilliseconds": 60000, "pollIntervalMilliseconds": 250}
         }));
         validate_all(&canonical(&root), &plan).unwrap();
-    }
-
-    #[test]
-    fn casework_context_requires_the_binding_and_both_grants() {
-        let (root, plan) = plan(json!({
-            "id": "read", "product": "breg", "as": "operator",
-            "method": "GET", "path": "/v1/records", "expect": {"status": 200}
-        }));
-        let mut value = serde_json::to_value(plan).unwrap();
-        value["people"]["operator"]["caseworkContext"] = json!(true);
-        let plan: Plan = serde_json::from_value(value).unwrap();
-        let error = validate_all(&canonical(&root), &plan)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("requires /bindings/caseworkContextProvider"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn casework_context_requires_both_grants_to_declare_all_forwarded_authority() {
-        let root = tempfile::tempdir().unwrap();
-        fs::write(root.path().join("registry.yaml"), "fixture").unwrap();
-        fs::write(root.path().join("casework.yaml"), "fixture").unwrap();
-        let value = |casework_jurisdiction: &str, casework_scopes: &[&str]| {
-            json!({
-                "issuer": "https://issuer.example.invalid",
-                "products": [
-                    {"product": "breg", "project": ".", "audience": "urn:example:registry"},
-                    {"product": "casework", "project": ".", "audience": "urn:example:review"}
-                ],
-                "people": {
-                    "context-reader": {
-                        "subject": "context-reader", "client": "context-client",
-                        "grants": {"breg": {
-                            "profile": "context-reader", "scopes": ["registry:read"]
-                        }}
-                    },
-                    "reviewer": {
-                        "subject": "reviewer", "client": "reviewer-client",
-                        "caseworkContext": true,
-                        "grants": {
-                            "breg": {
-                                "profile": "reviewer", "scopes": ["registry:read", "casework:review"],
-                                "claims": {"jurisdiction": "north"}
-                            },
-                            "casework": {
-                                "profile": "reviewer", "scopes": casework_scopes,
-                                "claims": {"jurisdiction": casework_jurisdiction}
-                            }
-                        }
-                    }
-                },
-                "bindings": {"caseworkContextProvider": {
-                    "id": "registry", "identity": "context-reader", "action": "review-record"
-                }},
-                "scenarioFile": "tests/scenarios.yaml"
-            })
-        };
-        write_scenarios(
-            root.path(),
-            json!({"id": "review", "steps": [{
-                "id": "read", "product": "breg", "as": "reviewer",
-                "method": "GET", "path": "/v1/records", "expect": {"status": 200}
-            }]}),
-        );
-        let shared_scopes = ["casework:review", "registry:read"];
-        let valid: Plan = serde_json::from_value(value("north", &shared_scopes)).unwrap();
-        validate_all(&canonical(&root), &valid).unwrap();
-
-        let mut one_sided_claim = value("north", &shared_scopes);
-        one_sided_claim["people"]["reviewer"]["grants"]["breg"]["claims"]["extra"] = json!(true);
-        for invalid in [
-            value("south", &shared_scopes),
-            value("north", &["casework:review"]),
-            one_sided_claim,
-        ] {
-            let invalid: Plan = serde_json::from_value(invalid).unwrap();
-            let error = validate_all(&canonical(&root), &invalid)
-                .unwrap_err()
-                .to_string();
-            assert!(
-                error.contains("same scopes and additional claims"),
-                "{error}"
-            );
-        }
     }
 
     #[test]
@@ -3280,5 +3167,54 @@ mod tests {
     #[test]
     fn registry_posture_is_reserved_for_the_development_issuer() {
         assert!(reserved_claim("registry_posture"));
+    }
+
+    #[test]
+    fn casework_context_key_is_refused_with_two_token_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let plan = json!({
+            "apiVersion": API_VERSION,
+            "kind": KIND,
+            "issuer": "https://issuer.example.invalid",
+            "products": [
+                {"product": "breg", "project": ".", "audience": "urn:example:registry"},
+                {"product": "casework", "project": ".", "audience": "urn:example:review"}
+            ],
+            "people": {
+                "reviewer": {
+                    "subject": "reviewer",
+                    "client": "console",
+                    "caseworkContext": true,
+                    "grants": {
+                        "breg": {"profile": "reviewer", "scopes": ["registry:read"]},
+                        "casework": {"profile": "staff", "scopes": ["casework:staff"]}
+                    }
+                },
+                "context-status": {
+                    "subject": "context-status",
+                    "client": "context-status",
+                    "grants": {
+                        "breg": {"profile": "review-status", "scopes": ["registry:review-status"]}
+                    }
+                }
+            },
+            "bindings": {
+                "caseworkContextProvider": {
+                    "id": "registry",
+                    "identity": "context-status",
+                    "action": "correct-status"
+                }
+            },
+            "scenarioFile": "scenarios.yaml",
+        });
+        fs::write(root.path().join("dev.yaml"), plan.to_string()).unwrap();
+        let error = read_plan(root.path())
+            .err()
+            .expect("caseworkContext must be refused as a removed key");
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("config.removed-key") && text.contains("caseworkContext"),
+            "expected removed-key refusal naming caseworkContext and replacement, got: {text}"
+        );
     }
 }

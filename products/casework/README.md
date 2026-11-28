@@ -334,12 +334,15 @@ The offline check compares the export's exact source, action, context contract,
 and schema bytes with the Casework package. The registry revision is diagnostic
 metadata; unrelated package changes do not alter the accepted context binding. Set
 `runtime.yaml` `contextProviders.facility-registry` to the BReg URL,
-`statusProfile`, token endpoint, exact audience/resource/scopes, and status
-reader secret references. The status reader needs only the BReg
-`get-review-status` purpose. It never supplies fields displayed to a person.
-The human caller sends the current bearer and selects an authorized
+`statusProfile`, token endpoint, exact audience/resource/scopes, status
+reader secret references, and `humanSourceAuthentication.audience` (the BReg
+resource audience for human source tokens). The status reader needs only the
+BReg `get-review-status` purpose. It never supplies fields displayed to a
+person. The human caller sends a separate source-audience bearer in
+`Registry-Source-Authorization` alongside an authorized
 `Registry-Source-Profile` for open work, source context, lists, decisions, and
-new notes. BReg applies that
+new notes; Casework verifies that both bearers belong to the same direct human
+and forwards only the source bearer to BReg. BReg applies that
 profile's `get-review-context` disclosure and checks the exact Proposal
 binding; Casework refuses or omits concealed or changed work. Open work must
 also still be reviewable at the source: claim, decide, `next`, and reads of an
@@ -353,7 +356,7 @@ read that task's context, and only that task's. Other eligible reviewers,
 including the authors of other tasks on the same request, receive not found,
 and an earlier stage's author receives not found while the request is still
 in review. The author reads the source's current projection, still authorized
-by the source with the caller's own token and source profile, until the
+by the source with the caller's own source bearer and source profile, until the
 result's retention ends. Casework checks authorship and the reviewer's current
 membership, profile and retention before the provider read and re-checks them
 after it (defence in depth). New notes still require current source

@@ -426,30 +426,32 @@ sed -i 's/^host /hostssl /' /var/lib/postgresql/data/pg_hba.conf
         threading.Thread(target=self.issuer.serve_forever, daemon=True).start()
         write(self.secret_root / "oidc-jwks", {"keys": [public]})
         roles = {
-            "operator": ("registry:generic:operate", "registry-operations", "human"),
-            "applier": ("registry:apply", "registry-operations", "human"),
-            "staff": ("registry:review casework:staff", "registry-operations", "human"),
-            "administrator": ("casework:admin", "registry-operations", "human"),
-            "producer": ("casework:request", "registry-operations", "service"),
-            "context-status": ("registry:review-status", "registry-operations", "service"),
-            "source": ("registry:evidence:lookup", "evidence-source-read", "service"),
-            "consumer": ("evidence:request", "record-verification", "service"),
-            "ungranted": ("evidence:request", "record-verification", "service"),
+            "operator": ("operator", "urn:journey:breg", "registry:generic:operate", "registry-operations", "human"),
+            "applier": ("applier", "urn:journey:breg", "registry:apply", "registry-operations", "human"),
+            "staff": ("staff", "urn:journey:casework", "casework:staff", "registry-operations", "human"),
+            "staff-source": ("staff", "urn:journey:breg", "registry:review", "registry-operations", "human"),
+            "administrator": ("administrator", "urn:journey:casework", "casework:admin", "registry-operations", "human"),
+            "producer": ("producer", "urn:journey:casework", "casework:request", "registry-operations", "service"),
+            "context-status": ("context-status", "urn:journey:breg", "registry:review-status", "registry-operations", "service"),
+            "source": ("source", "urn:journey:breg", "registry:evidence:lookup", "evidence-source-read", "service"),
+            "consumer": ("consumer", "urn:example:audience:local-evidence", "evidence:request", "record-verification", "service"),
+            "ungranted": ("ungranted", "urn:example:audience:local-evidence", "evidence:request", "record-verification", "service"),
         }
-        for role, (scope, purpose, actor) in roles.items():
+        self.clients = sorted({client for client, *_ in roles.values()})
+        for role, (subject, audience, scope, purpose, actor) in roles.items():
             now = int(time.time())
             claims = {
                 "iss": self.issuer_url,
-                "aud": ["urn:journey:breg", "urn:journey:casework", "urn:example:audience:local-evidence"],
-                "sub": role,
-                "client_id": role,
+                "aud": audience,
+                "sub": subject,
+                "client_id": subject,
                 "iat": now - 1,
                 "exp": now + 1800,
-                "registry_principal": role,
+                "registry_principal": subject,
                 "registry_purpose": purpose,
                 "registry_actor_kind": actor,
                 "scope": scope,
-                "evidence_tags": [role],
+                "evidence_tags": [subject],
                 "evidence_audience": "urn:example:audience:local-evidence",
             }
             self.tokens[role] = crypto.sign_token(pem, public, claims)
