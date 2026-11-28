@@ -855,7 +855,10 @@ impl RuntimeConfig {
                 });
             }
             if !admitted.contains(client) {
-                findings.push(RuntimeConfigError::AssertionIssuerClientNotAllowed { pointer });
+                findings.push(RuntimeConfigError::AssertionIssuerClientNotAllowed {
+                    issuer: issuer.to_owned(),
+                    pointer,
+                });
             }
         }
     }
@@ -1696,12 +1699,9 @@ fn reads_deferred_value(
         RuntimeConfigError::AllowedClientsRequired { issuer } => {
             vec![allowed_clients_pointer(issuer)]
         }
-        RuntimeConfigError::AssertionIssuerClientNotAllowed { .. } => pointer
-            .split('/')
-            .nth(5)
-            .map(allowed_clients_pointer)
-            .into_iter()
-            .collect(),
+        RuntimeConfigError::AssertionIssuerClientNotAllowed { issuer, .. } => {
+            vec![allowed_clients_pointer(issuer)]
+        }
         RuntimeConfigError::ProfileClientNotAllowed { .. } | RuntimeConfigError::Resolved(_) => {
             config
                 .authentication
@@ -1813,7 +1813,7 @@ pub enum RuntimeConfigError {
     #[error("{} must list at least one issuer", dotted(.pointer))]
     EmptyAssertionIssuers { pointer: String },
     #[error("{} names a client its issuer entry does not admit", dotted(.pointer))]
-    AssertionIssuerClientNotAllowed { pointer: String },
+    AssertionIssuerClientNotAllowed { issuer: String, pointer: String },
     #[error(
         "database.runtimeUrlRef and database.migrationUrlRef must be non-empty secret references"
     )]
@@ -1887,7 +1887,7 @@ impl RuntimeConfigError {
             Self::Load(error) => error.deciding_diagnostic().path.clone(),
             Self::BindingSecret { pointer, .. }
             | Self::EmptyAssertionIssuers { pointer }
-            | Self::AssertionIssuerClientNotAllowed { pointer }
+            | Self::AssertionIssuerClientNotAllowed { pointer, .. }
             | Self::Connection { pointer, .. } => pointer.clone(),
             Self::Block(error) => pointer_to(&error.field().split('.').collect::<Vec<_>>()),
             Self::MissingIdentity => "/identity".to_owned(),
@@ -2801,21 +2801,76 @@ pub(crate) mod tests {
             checked.diagnostics
         );
 
-        // An unfilled list of clients is left to the deployment.
+        // An unfilled list of clients, or a list mixing literals and an
+        // expression, is left to the deployment.
+        for allowed in [
+            json!("${MESSAGING_CHECK_UNSET_CLIENTS}"),
+            json!(["case-system", "${MESSAGING_CHECK_UNSET_CLIENT}"]),
+        ] {
+            let mut runtime = runtime_value(root.path());
+            runtime["authentication"]["oidc"]["issuers"]["main"]["allowedClients"] = allowed;
+            let path = write_project(root.path(), &runtime, &package_value());
+            let checked =
+                check_runtime_file(&path, CheckedAgainst::NamedPackage, false, DEFAULT_POSTURE);
+            assert!(
+                checked.diagnostics.iter().all(|diagnostic| {
+                    diagnostic.code != "messaging.runtime.profile-client-not-allowed"
+                }),
+                "{:?}",
+                checked.diagnostics
+            );
+        }
+    }
+
+    #[test]
+    fn an_unfilled_client_expression_does_not_refuse_an_assertion_issuer_client() {
+        let root = tempfile::tempdir().unwrap();
+        let assertions = json!({"case-system": ["https://assertions.example.test"]});
+
+        // A literal client list still refuses an unlisted assertion-issuer
+        // client, even when another member of the issuer entry is deferred.
         let mut runtime = runtime_value(root.path());
+        runtime["authentication"]["oidc"]["issuers"]["main"]["issuer"] =
+            json!("${MESSAGING_CHECK_UNSET_ISSUER}");
         runtime["authentication"]["oidc"]["issuers"]["main"]["allowedClients"] =
-            json!("${MESSAGING_CHECK_UNSET_CLIENTS}");
+            json!(["operations-console"]);
+        runtime["authentication"]["oidc"]["issuers"]["main"]["assertionIssuers"] =
+            assertions.clone();
         let path = write_project(root.path(), &runtime, &package_value());
         let checked =
             check_runtime_file(&path, CheckedAgainst::NamedPackage, false, DEFAULT_POSTURE);
         assert!(
-            checked
-                .diagnostics
-                .iter()
-                .all(|diagnostic| diagnostic.code != "messaging.runtime.profile-client-not-allowed"),
+            codes_and_pointers(&checked.diagnostics).contains(&(
+                "messaging.runtime.assertion-issuer-client-not-allowed",
+                "/authentication/oidc/issuers/main/assertionIssuers/case-system"
+            )),
             "{:?}",
             checked.diagnostics
         );
+
+        // An unfilled allowedClients expression, whether replacing the list,
+        // alone in the list, or mixed with literal clients, defers the
+        // assertion-issuer client check.
+        for allowed in [
+            json!("${MESSAGING_CHECK_UNSET_CLIENTS}"),
+            json!(["${MESSAGING_CHECK_UNSET_CLIENT}"]),
+            json!(["operations-console", "${MESSAGING_CHECK_UNSET_CLIENT}"]),
+        ] {
+            let mut runtime = runtime_value(root.path());
+            runtime["authentication"]["oidc"]["issuers"]["main"]["allowedClients"] = allowed;
+            runtime["authentication"]["oidc"]["issuers"]["main"]["assertionIssuers"] =
+                assertions.clone();
+            let path = write_project(root.path(), &runtime, &package_value());
+            let checked =
+                check_runtime_file(&path, CheckedAgainst::NamedPackage, false, DEFAULT_POSTURE);
+            assert!(
+                checked.diagnostics.iter().all(|diagnostic| {
+                    diagnostic.code != "messaging.runtime.assertion-issuer-client-not-allowed"
+                }),
+                "{:?}",
+                checked.diagnostics
+            );
+        }
     }
 
     #[test]
