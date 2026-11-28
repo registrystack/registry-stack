@@ -999,14 +999,19 @@ mod shape_authority {
             Self { registry, task }
         }
     }
-    fn authenticated(headers: &HeaderMap) -> bool {
+    fn authenticated(
+        headers: &HeaderMap,
+        query: &std::collections::BTreeMap<String, String>,
+    ) -> bool {
         headers
             .get("authorization")
             .and_then(|value| value.to_str().ok())
             == Some("Bearer canary-shape-review-token")
-            && headers
-                .get(registry_review_protocol::REVIEW_PROFILE_HEADER)
-                .and_then(|value| value.to_str().ok())
+            && headers.get("registry-review-profile").is_none()
+            && headers.get("registry-casework-profile").is_none()
+            && query
+                .get(registry_review_protocol::ACCESS_PROFILE_QUERY_PARAM)
+                .map(String::as_str)
                 == Some("producer")
     }
     fn response(status: StatusCode, value: Value) -> Response {
@@ -1021,10 +1026,13 @@ mod shape_authority {
     }
     async fn create(
         State(state): State<Arc<StateData>>,
+        axum::extract::Query(query): axum::extract::Query<
+            std::collections::BTreeMap<String, String>,
+        >,
         headers: HeaderMap,
         Json(request): Json<ReviewCreateRequest>,
     ) -> Response {
-        assert!(authenticated(&headers));
+        assert!(authenticated(&headers, &query));
         assert!(headers.contains_key("idempotency-key"));
         request.check().unwrap();
         assert!(
@@ -1075,9 +1083,12 @@ mod shape_authority {
     async fn request(
         State(state): State<Arc<StateData>>,
         Path(id): Path<Uuid>,
+        axum::extract::Query(query): axum::extract::Query<
+            std::collections::BTreeMap<String, String>,
+        >,
         headers: HeaderMap,
     ) -> Response {
-        assert!(authenticated(&headers));
+        assert!(authenticated(&headers, &query));
         let accepted = state.accepted.lock().unwrap().get(&id).unwrap().clone();
         assert_eq!(id, accepted.request_id);
         let approved = state.result.lock().unwrap().contains_key(&id);
@@ -1105,17 +1116,25 @@ mod shape_authority {
     async fn result(
         State(state): State<Arc<StateData>>,
         Path(id): Path<Uuid>,
+        axum::extract::Query(query): axum::extract::Query<
+            std::collections::BTreeMap<String, String>,
+        >,
         headers: HeaderMap,
     ) -> Response {
-        assert!(authenticated(&headers));
+        assert!(authenticated(&headers, &query));
         let Some(result) = state.result.lock().unwrap().get(&id).cloned() else {
             return response(StatusCode::NOT_FOUND, json!({}));
         };
         assert_eq!(id, result.request_id);
         response(StatusCode::OK, json!(result))
     }
-    async fn feed(headers: HeaderMap) -> Response {
-        assert!(authenticated(&headers));
+    async fn feed(
+        axum::extract::Query(query): axum::extract::Query<
+            std::collections::BTreeMap<String, String>,
+        >,
+        headers: HeaderMap,
+    ) -> Response {
+        assert!(authenticated(&headers, &query));
         response(StatusCode::OK, json!({"items":[]}))
     }
 }

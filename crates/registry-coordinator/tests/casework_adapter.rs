@@ -15,7 +15,7 @@ use registry_coordinator::{
 use registry_platform_config::SecretReference;
 use serde_json::{json, Value};
 use wiremock::{
-    matchers::{body_json, header, method, path},
+    matchers::{body_json, header, method, path, query_param},
     Mock, MockServer, ResponseTemplate,
 };
 
@@ -188,8 +188,8 @@ async fn submit_review_request_recovers_the_accepted_request_under_the_same_key(
     let fixture = fixture().await;
     Mock::given(method("POST"))
         .and(path("/v1/review-requests"))
+        .and(query_param("accessProfile", PROFILE))
         .and(header("authorization", "Bearer fixture-token"))
-        .and(header("registry-review-profile", PROFILE))
         .and(header("idempotency-key", "review-key"))
         .and(body_json(create()))
         .respond_with(json_answer(200, accepted(&digest(PRODUCER))))
@@ -261,8 +261,8 @@ async fn cancel_review_request_counts_a_request_that_already_ended_as_done() {
         let answer = json!({"outcome": outcome, "result": result(status)});
         Mock::given(method("POST"))
             .and(path(format!("/v1/review-requests/{REQUEST}/cancel")))
+            .and(query_param("accessProfile", PROFILE))
             .and(header("authorization", "Bearer fixture-token"))
-            .and(header("registry-review-profile", PROFILE))
             .and(header("idempotency-key", "cancel-key"))
             .and(body_json(
                 json!({"subject": create()["subject"], "reason": "review-timed-out"}),
@@ -502,8 +502,8 @@ async fn a_result_read_names_each_casework_answer_without_a_value() {
         let fixture = fixture().await;
         Mock::given(method("GET"))
             .and(path(format!("/v1/review-requests/{REQUEST}/result")))
+            .and(query_param("accessProfile", PROFILE))
             .and(header("authorization", "Bearer fixture-token"))
-            .and(header("registry-review-profile", PROFILE))
             .respond_with(answer)
             .expect(1)
             .mount(&fixture.casework)

@@ -1,7 +1,7 @@
 use registry_casework_core::{ReviewValidationError, ReviewValidationReason};
 use registry_casework_core::{
     ABSENCE_COVER_CYCLE_PROBLEM, ABSENCE_INVALID_PERIOD_PROBLEM, ABSENCE_OVERLAP_PROBLEM,
-    ABSENCE_SELF_COVER_PROBLEM, AUTHENTICATION_REFUSED_PROBLEM,
+    ABSENCE_SELF_COVER_PROBLEM, ACCESS_PROFILE_AMBIGUOUS_PROBLEM, AUTHENTICATION_REFUSED_PROBLEM,
     CLOCK_RECOMPUTE_PREVIEW_EXPIRED_PROBLEM, CURSOR_EXPIRED_PROBLEM, CURSOR_INVALID_PROBLEM,
     IDEMPOTENCY_EXPIRED_PROBLEM, IDEMPOTENCY_KEY_REUSED_PROBLEM, OPERATION_NOT_AUTHORIZED_PROBLEM,
     PRECONDITION_FAILED_PROBLEM, PRECONDITION_REQUIRED_PROBLEM, PROFILE_NOT_AUTHORIZED_PROBLEM,
@@ -42,6 +42,7 @@ pub enum CaseworkProblemCode {
     AbsenceInvalidPeriod,
     AbsenceOverlap,
     AbsenceSelfCover,
+    AccessProfileAmbiguous,
     AuthenticationRefused,
     ClockRecomputePreviewExpired,
     CursorExpired,
@@ -92,11 +93,12 @@ impl CaseworkProblemCode {
     ///
     /// `Unknown` is absent: it carries whatever a newer Casework service
     /// answered, so it names no registered code.
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 46] = [
         Self::AbsenceCoverCycle,
         Self::AbsenceInvalidPeriod,
         Self::AbsenceOverlap,
         Self::AbsenceSelfCover,
+        Self::AccessProfileAmbiguous,
         Self::AuthenticationRefused,
         Self::ClockRecomputePreviewExpired,
         Self::CursorExpired,
@@ -147,6 +149,7 @@ impl CaseworkProblemCode {
             Self::AbsenceInvalidPeriod => ABSENCE_INVALID_PERIOD_PROBLEM,
             Self::AbsenceOverlap => ABSENCE_OVERLAP_PROBLEM,
             Self::AbsenceSelfCover => ABSENCE_SELF_COVER_PROBLEM,
+            Self::AccessProfileAmbiguous => ACCESS_PROFILE_AMBIGUOUS_PROBLEM,
             Self::AuthenticationRefused => AUTHENTICATION_REFUSED_PROBLEM,
             Self::ClockRecomputePreviewExpired => CLOCK_RECOMPUTE_PREVIEW_EXPIRED_PROBLEM,
             Self::CursorExpired => CURSOR_EXPIRED_PROBLEM,
@@ -198,6 +201,7 @@ impl CaseworkProblemCode {
             ABSENCE_INVALID_PERIOD_PROBLEM => Self::AbsenceInvalidPeriod,
             ABSENCE_OVERLAP_PROBLEM => Self::AbsenceOverlap,
             ABSENCE_SELF_COVER_PROBLEM => Self::AbsenceSelfCover,
+            ACCESS_PROFILE_AMBIGUOUS_PROBLEM => Self::AccessProfileAmbiguous,
             AUTHENTICATION_REFUSED_PROBLEM => Self::AuthenticationRefused,
             CLOCK_RECOMPUTE_PREVIEW_EXPIRED_PROBLEM => Self::ClockRecomputePreviewExpired,
             CURSOR_EXPIRED_PROBLEM => Self::CursorExpired,
@@ -263,7 +267,8 @@ impl CaseworkProblemCode {
             | Self::OperationNotAuthorized
             | Self::ReviewDistinctApproverRequired
             | Self::ReviewInitiatorExcluded => 403,
-            Self::RequestInvalid
+            Self::AccessProfileAmbiguous
+            | Self::RequestInvalid
             | Self::RequestLimitOutOfRange
             | Self::SourceProfileNotApplicable
             | Self::SourceProfileRequired => 400,
@@ -310,6 +315,10 @@ impl CaseworkProblemCode {
             Self::AbsenceSelfCover => (
                 "Absence self-cover not allowed",
                 "Choose a different staff member as cover.",
+            ),
+            Self::AccessProfileAmbiguous => (
+                "Bad Request",
+                "Multiple access profiles admit this request on this route; select one with accessProfile.",
             ),
             Self::AuthenticationRefused => (
                 "Authentication refused",

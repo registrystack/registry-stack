@@ -6,6 +6,7 @@
     - ['`absence.invalid-period`', '422', 'Set until later than from.']
     - ['`absence.overlap`', '422', 'Adjust the period so this person has no overlapping absence.']
     - ['`absence.self-cover`', '422', 'Choose a different staff member as cover.']
+    - ['`access-profile.ambiguous`', '400', 'Multiple access profiles admit this request on this route; select one with accessProfile.']
     - ['`authentication.refused`', '401', 'The bearer credential is missing, invalid, or expired. Sign in again.']
     - ['`clock.recompute-preview-expired`', '410', 'Create a new recompute preview and review it before applying.']
     - ['`cursor.expired`', '410', 'This cursor has expired. Start again without a cursor and deduplicate entries by eventId.']

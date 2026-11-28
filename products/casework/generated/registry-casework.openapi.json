@@ -124,6 +124,10 @@
           "actsAs": {
             "$ref": "#/components/schemas/CaseworkActsAs"
           },
+          "default": {
+            "description": "When true, this profile wins when several profiles admit a request on a\nroute without an explicit `accessProfile` query parameter. At most one\naccess profile in a project may set `default: true`.",
+            "type": "boolean"
+          },
           "description": {
             "anyOf": [
               {
@@ -1656,6 +1660,54 @@
             }
           }
         ]
+      },
+      "ProblemAccessProfileAmbiguous": {
+        "additionalProperties": false,
+        "properties": {
+          "accessProfiles": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
+              "type": "string",
+              "x-maximum-utf8-bytes": 128
+            },
+            "type": "array"
+          },
+          "code": {
+            "const": "access-profile.ambiguous",
+            "type": "string"
+          },
+          "detail": {
+            "const": "Multiple access profiles admit this request on this route; select one with accessProfile.",
+            "type": "string"
+          },
+          "status": {
+            "const": 400,
+            "type": "integer"
+          },
+          "title": {
+            "const": "Bad Request",
+            "type": "string"
+          },
+          "traceId": {
+            "type": "string"
+          },
+          "type": {
+            "const": "https://id.registrystack.org/problems/registry-casework/access-profile/ambiguous",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail",
+          "code",
+          "traceId",
+          "accessProfiles"
+        ],
+        "type": "object"
       },
       "ProblemAuthenticationRefused": {
         "allOf": [
@@ -6597,10 +6649,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -6632,6 +6684,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -6650,7 +6705,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -6944,6 +6999,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -6962,7 +7020,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -7245,6 +7303,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -7263,7 +7324,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -7488,10 +7549,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -7523,6 +7584,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -7541,7 +7605,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -7766,10 +7830,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -7827,6 +7891,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -7845,7 +7912,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -8069,10 +8136,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -8136,6 +8203,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -8148,7 +8218,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -8470,10 +8540,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -8530,6 +8600,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -8542,7 +8615,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -8849,10 +8922,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -8926,6 +8999,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -8938,7 +9014,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -9260,10 +9336,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -9327,6 +9403,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -9339,7 +9418,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -9660,10 +9739,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -9730,6 +9809,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -9742,7 +9824,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -10063,10 +10145,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -10133,6 +10215,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -10145,7 +10230,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -10466,10 +10551,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -10536,6 +10621,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -10548,7 +10636,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -10869,10 +10957,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -10939,6 +11027,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -10951,7 +11042,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -11273,10 +11364,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -11330,6 +11421,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -11342,7 +11436,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -11663,10 +11757,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -11721,6 +11815,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -11739,7 +11836,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -11964,10 +12061,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -12070,6 +12167,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -12088,7 +12188,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -12314,10 +12414,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -12394,6 +12494,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -12406,7 +12509,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -12727,10 +12830,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -12772,6 +12875,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -12790,7 +12896,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -13015,10 +13121,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-review-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -13071,6 +13177,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -13089,7 +13198,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -13314,10 +13423,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -13349,6 +13458,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -13367,7 +13479,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -13592,10 +13704,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -13640,6 +13752,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -13658,7 +13773,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -13884,10 +13999,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-review-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -13974,6 +14089,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -13986,7 +14104,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "Registry-Review-Validation-Path": {
                 "description": "Bounded value-free JSON path; present together with the validation reason.",
@@ -14320,10 +14438,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-review-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -14381,6 +14499,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -14399,7 +14520,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -14624,10 +14745,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-review-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -14679,6 +14800,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -14697,7 +14821,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -14916,10 +15040,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-review-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -14991,11 +15115,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemRequestInvalid"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestInvalid"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: request.invalid",
+            "description": "Problem: access-profile.ambiguous, request.invalid",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -15214,10 +15345,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-review-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -15281,6 +15412,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -15293,7 +15427,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -15614,10 +15748,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -15684,6 +15818,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -15702,7 +15839,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -15927,10 +16064,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -16018,6 +16155,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -16036,7 +16176,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -16262,10 +16402,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -16354,6 +16494,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -16366,7 +16509,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -16687,10 +16830,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-review-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -16740,6 +16883,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -16758,7 +16904,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -16962,10 +17108,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-review-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -17018,6 +17164,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -17036,7 +17185,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -17261,10 +17410,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -17479,6 +17628,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -17497,7 +17649,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -17722,10 +17874,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -17940,6 +18092,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -17958,7 +18113,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -18183,10 +18338,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -18401,6 +18556,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -18419,7 +18577,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -18644,10 +18802,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -18738,6 +18896,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -18756,7 +18917,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -18981,10 +19142,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -19085,6 +19246,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -19103,7 +19267,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -19328,10 +19492,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -19398,6 +19562,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -19416,7 +19583,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -19642,10 +19809,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -19744,6 +19911,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -19756,7 +19926,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -20055,10 +20225,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -20157,6 +20327,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -20169,7 +20342,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -20491,10 +20664,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -20583,6 +20756,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -20595,7 +20771,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -20903,10 +21079,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -20973,6 +21149,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -20991,7 +21170,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -21217,10 +21396,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -21312,6 +21491,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -21324,7 +21506,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "Registry-Casework-Validation-Allowed": {
                 "description": "Comma-separated outcome identifiers available at the current stage, or the single outcome chosen by an earlier approval in that stage. Present when outcome-not-declared or approval-outcome-differs can name an allowed choice.",
@@ -21667,10 +21849,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -21769,6 +21951,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -21781,7 +21966,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -22103,10 +22288,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -22188,6 +22373,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -22200,7 +22388,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -22506,10 +22694,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -22576,6 +22764,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -22594,7 +22785,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -22811,10 +23002,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -22913,6 +23104,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -22925,7 +23119,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -23247,10 +23441,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -23327,6 +23521,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -23339,7 +23536,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -23647,10 +23844,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -23717,6 +23914,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -23735,7 +23935,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -23959,10 +24159,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -24061,6 +24261,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -24073,7 +24276,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -24394,10 +24597,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -24449,6 +24652,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -24461,7 +24667,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -24769,10 +24975,10 @@
             }
           },
           {
-            "description": "The caller's exact governed access profile for this protocol.",
-            "in": "header",
-            "name": "registry-casework-profile",
-            "required": true,
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "maxLength": 128,
               "minLength": 1,
@@ -24839,6 +25045,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -24857,7 +25066,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -25114,6 +25323,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -25126,7 +25338,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -25466,6 +25678,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -25484,7 +25699,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"

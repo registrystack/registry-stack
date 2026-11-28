@@ -115,10 +115,10 @@ assert_json() {
 # Signs a short-lived access token for one caller and writes the request
 # header file curl reads, so the token never appears on a command line.
 header_for() {
-  local person=$1 scope=$2 human=$3 profile=$4 header="$work/header-$1"
-  python3 - "$temporary_root/issuer.pem" "$issuer" "$person" "$scope" "$human" "$profile" "$header" <<'PY'
+  local person=$1 scope=$2 human=$3 header="$work/header-$1"
+  python3 - "$temporary_root/issuer.pem" "$issuer" "$person" "$scope" "$human" "$header" <<'PY'
 import base64, json, subprocess, sys, time, uuid
-key, issuer, person, scope, human, profile, output = sys.argv[1:]
+key, issuer, person, scope, human, output = sys.argv[1:]
 def b64(value):
     return base64.urlsafe_b64encode(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).rstrip(b"=").decode()
 now = int(time.time())
@@ -137,7 +137,7 @@ r, next_offset = integer(2 + (der[1] & 0x7F if der[1] & 0x80 else 0))
 s, _ = integer(next_offset)
 signature = r.to_bytes(32, "big") + s.to_bytes(32, "big")
 token = f"{signing_input}.{base64.urlsafe_b64encode(signature).rstrip(b'=').decode()}"
-open(output, "w", encoding="ascii").write(f"Authorization: Bearer {token}\nRegistry-Casework-Profile: {profile}\nRegistry-Review-Profile: {profile}\n")
+open(output, "w", encoding="ascii").write(f"Authorization: Bearer {token}\n")
 PY
   printf '%s' "$header"
 }
@@ -165,10 +165,11 @@ expect_status() {
   fi
 }
 call_as() {
-  local person=$1 scope=$2 human=$3 method=$4 path=$5 output=$6
+  local person=$1 scope=$2 human=$3 method=$4 path=$5 output=$6 separator='?'
   shift 6
+  [[ "$path" == *\?* ]] && separator='&'
   # Each caller is named for the access profile the starter declares for it.
-  http "$method" "$casework_origin$path" "$(header_for "$person" "$scope" "$human" "$person")" "$output" "$@"
+  http "$method" "$casework_origin$path${separator}accessProfile=$person" "$(header_for "$person" "$scope" "$human")" "$output" "$@"
 }
 as_staff() { call_as staff casework:staff human "$@"; }
 as_requester() { call_as requester casework:request service "$@"; }

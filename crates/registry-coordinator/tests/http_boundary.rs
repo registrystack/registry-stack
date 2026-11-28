@@ -642,6 +642,10 @@ async fn authority_deadline_mismatch_and_revocation_never_reach_breg() {
     assert_eq!(received.len(), 1);
     assert!(received[0].body.is_empty());
     assert!(received[0]
+        .url
+        .query_pairs()
+        .all(|(k, _)| k != "accessProfile"));
+    assert!(received[0]
         .headers
         .get("registry-casework-profile")
         .is_none());

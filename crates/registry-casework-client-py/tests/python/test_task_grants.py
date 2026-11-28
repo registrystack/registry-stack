@@ -4,6 +4,7 @@ import json
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlsplit
 from bootstrap import ensure_built
 
 ensure_built()
@@ -33,10 +34,11 @@ class TaskGrantTests(unittest.TestCase):
             def respond(self):
                 body = self.rfile.read(int(self.headers.get("content-length", "0")))
                 requests.append((self.path, dict(self.headers), body))
-                if self.path.endswith("/task-templates"): value = {"taskRevision": 7, "templates": [preview]}
-                elif self.path.endswith("/assertion"): value = {"assertion": "synthetic-assertion", "expiresAt": 2000000060, "grantExpiresAt": view["expiresAt"]}
-                elif self.path.endswith("/status"): value = {"active": False}
-                elif self.path.endswith("/revoke"): value = {"id": GRANT, "invalidated": True}
+                route_path = urlsplit(self.path).path
+                if route_path.endswith("/task-templates"): value = {"taskRevision": 7, "templates": [preview]}
+                elif route_path.endswith("/assertion"): value = {"assertion": "synthetic-assertion", "expiresAt": 2000000060, "grantExpiresAt": view["expiresAt"]}
+                elif route_path.endswith("/status"): value = {"active": False}
+                elif route_path.endswith("/revoke"): value = {"id": GRANT, "invalidated": True}
                 else: value = view if self.command == "POST" else {"grants": [view]}
                 self.send_response(200); self.send_header("content-type", "application/json"); self.send_header("traceparent", "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"); self.end_headers()
                 self.wfile.write(json.dumps(value).encode())
@@ -48,8 +50,8 @@ class TaskGrantTests(unittest.TestCase):
             args = ("human-token", "staff", ITEM)
             self.assertEqual(client.preview_review_task_templates(*args, source_profile="source-reviewer")["value"]["templates"], [preview])
             self.assertEqual(client.list_review_task_grants(*args, source_profile="source-reviewer")["value"]["grants"], [view])
-            self.assertEqual(requests[0][0], f"/v1/review-tasks/{ITEM}/task-templates")
-            self.assertEqual(requests[1][0], f"/v1/review-tasks/{ITEM}/task-grants")
+            self.assertEqual(requests[0][0], f"/v1/review-tasks/{ITEM}/task-templates?accessProfile=staff")
+            self.assertEqual(requests[1][0], f"/v1/review-tasks/{ITEM}/task-grants?accessProfile=staff")
             approval = {"templateId": "verify-status", "templateVersion": "1"}
             self.assertEqual(client.approve_review_task_grant(*args, 7, "caller-attempt-key", approval, "source-reviewer")["value"], view)
             headers = {k.lower(): v for k, v in requests[2][1].items()}
@@ -60,12 +62,14 @@ class TaskGrantTests(unittest.TestCase):
             self.assertEqual(requests[3][2], b"")
             self.assertEqual(client.task_assertion("bootstrap-token", GRANT)["value"], {"assertion": "synthetic-assertion", "expiresAt": 2000000060, "grantExpiresAt": view["expiresAt"]})
             self.assertEqual(client.task_grant_status("resource-token", GRANT)["value"], {"active": False})
-            for _, headers, _ in requests[:3]:
+            for path, headers, _ in requests[:3]:
                 headers = {k.lower(): v for k, v in headers.items()}
-                self.assertEqual(headers["registry-casework-profile"], "staff")
+                self.assertEqual(parse_qs(urlsplit(path).query).get("accessProfile"), ["staff"])
+                self.assertNotIn("registry-casework-profile", headers)
                 self.assertEqual(headers["registry-source-profile"], "source-reviewer")
-            for _, headers, _ in requests[4:]:
+            for path, headers, _ in requests[4:]:
                 headers = {k.lower(): v for k, v in headers.items()}
+                self.assertNotIn("accessProfile", parse_qs(urlsplit(path).query))
                 self.assertNotIn("registry-casework-profile", headers)
                 self.assertNotIn("registry-source-profile", headers)
             self.assertEqual(client.preview_review_task_templates(*args)["value"]["templates"], [preview])

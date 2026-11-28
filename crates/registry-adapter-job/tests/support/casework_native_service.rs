@@ -363,9 +363,8 @@ impl Casework {
         );
         let http = reqwest::Client::new();
         let directory: Value = http
-            .get(format!("{origin}/v1/directory"))
+            .get(format!("{origin}/v1/directory?accessProfile=administrator"))
             .bearer_auth(&admin_token)
-            .header("Registry-Casework-Profile", "administrator")
             .send()
             .await
             .expect("read the native Casework directory")
@@ -374,20 +373,21 @@ impl Casework {
             .json()
             .await
             .expect("the native Casework directory is JSON");
-        http.post(format!("{origin}/v1/directory/bootstrap"))
-            .bearer_auth(&admin_token)
-            .header("Registry-Casework-Profile", "administrator")
-            .header("If-Match", format!("\"{}\"", directory["revision"]))
-            .header("Idempotency-Key", "adapter-native-casework-bootstrap")
-            .json(&json!({
-                "teamId": "reviewers", "queueId": "applications", "supervisors": [],
-                "staff": [{"issuer": issuer.issuer(), "subject": STAFF_SUBJECT}]
-            }))
-            .send()
-            .await
-            .expect("bootstrap the native Casework directory")
-            .error_for_status()
-            .expect("the native Casework directory bootstrap succeeds");
+        http.post(format!(
+            "{origin}/v1/directory/bootstrap?accessProfile=administrator"
+        ))
+        .bearer_auth(&admin_token)
+        .header("If-Match", format!("\"{}\"", directory["revision"]))
+        .header("Idempotency-Key", "adapter-native-casework-bootstrap")
+        .json(&json!({
+            "teamId": "reviewers", "queueId": "applications", "supervisors": [],
+            "staff": [{"issuer": issuer.issuer(), "subject": STAFF_SUBJECT}]
+        }))
+        .send()
+        .await
+        .expect("bootstrap the native Casework directory")
+        .error_for_status()
+        .expect("the native Casework directory bootstrap succeeds");
 
         Self {
             origin,
@@ -410,11 +410,10 @@ impl Casework {
         let task = loop {
             let page: Value = http
                 .get(format!(
-                    "{}/v1/review-tasks?queue=applications&limit=100",
+                    "{}/v1/review-tasks?queue=applications&limit=100&accessProfile=staff",
                     self.origin
                 ))
                 .bearer_auth(&self.staff_token)
-                .header("Registry-Casework-Profile", "staff")
                 .send()
                 .await
                 .expect("list native Casework tasks")
@@ -441,9 +440,8 @@ impl Casework {
             .expect("the Casework task identifier")
             .to_owned();
         let task_url = format!("{}/v1/review-tasks/{task_id}", self.origin);
-        http.post(format!("{task_url}/claim"))
+        http.post(format!("{task_url}/claim?accessProfile=staff"))
             .bearer_auth(&self.staff_token)
-            .header("Registry-Casework-Profile", "staff")
             .header("If-Match", format!("\"{}\"", task["revision"]))
             .header("Idempotency-Key", format!("adapter-native-claim-{task_id}"))
             .send()
@@ -452,9 +450,8 @@ impl Casework {
             .error_for_status()
             .expect("the native Casework claim succeeds");
         let current: Value = http
-            .get(&task_url)
+            .get(format!("{task_url}?accessProfile=staff"))
             .bearer_auth(&self.staff_token)
-            .header("Registry-Casework-Profile", "staff")
             .send()
             .await
             .expect("read the claimed native Casework task")
@@ -464,9 +461,8 @@ impl Casework {
             .await
             .expect("the claimed native Casework task is JSON");
         let response = http
-            .post(format!("{task_url}/decisions"))
+            .post(format!("{task_url}/decisions?accessProfile=staff"))
             .bearer_auth(&self.staff_token)
-            .header("Registry-Casework-Profile", "staff")
             .header("If-Match", format!("\"{}\"", current["revision"]))
             .header(
                 "Idempotency-Key",

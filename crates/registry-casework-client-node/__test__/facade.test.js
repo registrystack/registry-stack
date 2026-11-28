@@ -116,8 +116,9 @@ test('review result feed preserves distinct identifiers and refuses nil correlat
   assert.equal(observations.length, 3);
   assert.equal(pages.length, 0);
   for (const observation of observations) {
-    assert.equal(observation.path, `/tenant/v1/review-results?cursor=${entry.eventId}&limit=1`);
-    assert.equal(observation.headers['registry-review-profile'], 'requester');
+    assert.equal(observation.path, `/tenant/v1/review-results?cursor=${entry.eventId}&limit=1&accessProfile=requester`);
+    assert.equal(observation.headers['registry-review-profile'], undefined);
+    assert.equal(observation.headers['registry-casework-profile'], undefined);
   }
 });
 
@@ -232,9 +233,10 @@ test('review task context uses the exact route and forwards the optional source 
 
   assert.deepEqual(result.value.asks[0].answer, {"text": "source answer from BReg", "documents": [], "answeredAt": "2026-11-27T01:00:00Z"});
   assert.equal(result.value.context.projection.displayReference, 'Correction 42');
-  assert.equal(observed.path, '/v1/review-tasks/00000000-0000-0000-0000-000000000000/context');
+  assert.equal(observed.path, '/v1/review-tasks/00000000-0000-0000-0000-000000000000/context?accessProfile=staff');
   assert.equal(observed.headers.authorization, 'Bearer one-call-secret');
-  assert.equal(observed.headers['registry-casework-profile'], 'staff');
+  assert.equal(observed.headers['registry-casework-profile'], undefined);
+  assert.equal(observed.headers['registry-review-profile'], undefined);
   assert.equal(observed.headers['registry-source-profile'], 'reviewer');
 });
 
@@ -283,8 +285,9 @@ test('supervisory review task discovery preserves the bounded row and query', as
   );
 
   assert.equal(result.value.items[0].accountabilityEventId, '00000000-0000-0000-0000-000000000011');
-  assert.equal(observed.path, '/v1/review-tasks/supervision?queue=reviews&requestId=00000000-0000-0000-0000-000000000009&cursor=00000000-0000-0000-0000-000000000008&limit=10');
-  assert.equal(observed.headers['registry-casework-profile'], 'supervisor');
+  assert.equal(observed.path, '/v1/review-tasks/supervision?queue=reviews&requestId=00000000-0000-0000-0000-000000000009&cursor=00000000-0000-0000-0000-000000000008&limit=10&accessProfile=supervisor');
+  assert.equal(observed.headers['registry-casework-profile'], undefined);
+  assert.equal(observed.headers['registry-review-profile'], undefined);
   assert.equal(observed.headers['registry-source-profile'], 'reviewer');
   await assert.rejects(client.supervisoryReviewTasks(
     'one-call-secret', 'supervisor',
@@ -329,8 +332,9 @@ test('own decisions preserve the reference and pinned receipt through the native
   assert.equal(page.value.items[0].requesterReference, 'BATCH-0042');
   assert.equal(page.value.items[0].decisionReceipt.outcome, 'confirm');
   assert.equal(page.value.items[0].decisionReceipt.outcomeLabel, 'Confirm');
-  assert.equal(observed.path, '/v1/review-tasks/own-decisions?queue=reviews&limit=10');
-  assert.equal(observed.headers['registry-casework-profile'], 'staff');
+  assert.equal(observed.path, '/v1/review-tasks/own-decisions?queue=reviews&limit=10&accessProfile=staff');
+  assert.equal(observed.headers['registry-casework-profile'], undefined);
+  assert.equal(observed.headers['registry-review-profile'], undefined);
   assert.equal(observed.headers['registry-source-profile'], 'reviewer');
   await assert.rejects(client.ownReviewDecisions('staff-token', 'staff', { queue: 'another' }),
     (error) => error.kind === 'protocol' && error.protocolFailure === 'body');
@@ -374,9 +378,10 @@ test('review note forwards the optional source profile and idempotency key', asy
   );
 
   assert.equal(result.value.kind, 'note');
-  assert.equal(observed.path, '/v1/review-requests/00000000-0000-0000-0000-000000000000/notes');
+  assert.equal(observed.path, '/v1/review-requests/00000000-0000-0000-0000-000000000000/notes?accessProfile=staff');
   assert.equal(observed.headers.authorization, 'Bearer one-call-secret');
-  assert.equal(observed.headers['registry-casework-profile'], 'staff');
+  assert.equal(observed.headers['registry-casework-profile'], undefined);
+  assert.equal(observed.headers['registry-review-profile'], undefined);
   assert.equal(observed.headers['registry-source-profile'], 'reviewer');
   assert.equal(observed.headers['idempotency-key'], 'note-1');
 });
@@ -411,16 +416,17 @@ test('review clocks forward the optional source profile', async (context) => {
   );
 
   assert.deepEqual(result.value, []);
-  assert.equal(observed.path, '/v1/review-requests/00000000-0000-0000-0000-000000000000/clocks');
+  assert.equal(observed.path, '/v1/review-requests/00000000-0000-0000-0000-000000000000/clocks?accessProfile=staff');
   assert.equal(observed.headers.authorization, 'Bearer one-call-secret');
-  assert.equal(observed.headers['registry-casework-profile'], 'staff');
+  assert.equal(observed.headers['registry-casework-profile'], undefined);
+  assert.equal(observed.headers['registry-review-profile'], undefined);
   assert.equal(observed.headers['registry-source-profile'], 'reviewer');
 });
 
 test('decision forwards the selected source profile with mutation headers', async (context) => {
   let observed;
   const server = http.createServer((request, response) => {
-    observed = request.headers;
+    observed = { path: request.url, headers: request.headers };
     request.resume();
     request.on('end', () => {
       response.writeHead(200, {
@@ -444,11 +450,13 @@ test('decision forwards the selected source profile with mutation headers', asyn
     9, 'attempt-9', { decision: { type: 'approve', outcome: 'approved' } }, 'reviewer',
   ), (error) => error.kind === 'protocol');
 
-  assert.equal(observed.authorization, 'Bearer one-call-secret');
-  assert.equal(observed['registry-casework-profile'], 'staff');
-  assert.equal(observed['registry-source-profile'], 'reviewer');
-  assert.equal(observed['if-match'], '"9"');
-  assert.equal(observed['idempotency-key'], 'attempt-9');
+  assert.equal(observed.path, '/v1/review-tasks/00000000-0000-0000-0000-000000000009/decisions?accessProfile=staff');
+  assert.equal(observed.headers.authorization, 'Bearer one-call-secret');
+  assert.equal(observed.headers['registry-casework-profile'], undefined);
+  assert.equal(observed.headers['registry-review-profile'], undefined);
+  assert.equal(observed.headers['registry-source-profile'], 'reviewer');
+  assert.equal(observed.headers['if-match'], '"9"');
+  assert.equal(observed.headers['idempotency-key'], 'attempt-9');
 });
 
 test('an undeclared outcome refusal names the outcomes the review policy declares', async (context) => {
@@ -528,7 +536,9 @@ test('directory target discovery preserves its exact purpose context without sou
   assert.equal(query.get('personSubject'), 'absent-officer');
   assert.equal(query.get('cursor'), 'opaque-target-cursor');
   assert.equal(query.get('limit'), '25');
-  assert.equal(observed.headers['registry-casework-profile'], 'supervisor');
+  assert.equal(query.get('accessProfile'), 'supervisor');
+  assert.equal(observed.headers['registry-casework-profile'], undefined);
+  assert.equal(observed.headers['registry-review-profile'], undefined);
   assert.equal(observed.headers['registry-source-profile'], undefined);
   assert.deepEqual(page.value, {
     items: [{ issuer: 'https://id.example', subject: 'cover-officer', displayName: 'Cover Officer' }],
@@ -564,10 +574,16 @@ test('absence list carries caller pagination and the next cursor', async (contex
   assert.equal(absences.value.directoryRevision, 12);
   assert.deepEqual(absences.value.items, []);
   assert.equal(absences.value.nextCursor, 'absence-next');
-  assert.equal(observed.path, '/v1/directory/absences?cursor=opaque-absence-cursor&limit=1000');
+  assert.equal(observed.path, '/v1/directory/absences?cursor=opaque-absence-cursor&limit=1000&accessProfile=staff');
   assert.equal(observed.headers.authorization, 'Bearer one-call-secret');
-  assert.equal(observed.headers['registry-casework-profile'], 'staff');
+  assert.equal(observed.headers['registry-casework-profile'], undefined);
+  assert.equal(observed.headers['registry-review-profile'], undefined);
   assert.equal(observed.headers['registry-source-profile'], undefined);
+
+  await client.absences('one-call-secret');
+  assert.equal(observed.path, '/v1/directory/absences');
+  assert.equal(observed.headers['registry-casework-profile'], undefined);
+  assert.equal(observed.headers['registry-review-profile'], undefined);
 });
 
 test('unknown future problem code stays a problem without recovery metadata', async (context) => {
@@ -695,7 +711,7 @@ test('review cancellation sends the full accepted binding', async (context) => {
   );
 
   assert.equal(result.value.outcome, 'cancelled');
-  assert.equal(observed.path, `/v1/review-requests/${requestId}/cancel`);
+  assert.equal(observed.path, `/v1/review-requests/${requestId}/cancel?accessProfile=requester`);
   assert.deepEqual(observed.body, cancellation);
 });
 

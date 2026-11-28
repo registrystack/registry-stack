@@ -8,7 +8,8 @@ Business sources such as BReg use the types to bind submissions and verify
 results without depending on the Casework runtime, task model, policy engine,
 or database.
 
-Producer operations use `Registry-Review-Profile` and bounded
+Producer operations select an optional provider profile with the
+`accessProfile` query parameter and bounded
 `Registry-Review-Validation-Path`/`Registry-Review-Validation-Reason` diagnostics.
 Problem type URIs may belong to the provider. Clients treat them as opaque
 identifiers, never dereference them, and conservatively classify unknown failures.

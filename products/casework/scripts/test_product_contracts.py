@@ -104,8 +104,22 @@ class ProductContractTests(unittest.TestCase):
             for parameter in delegated["parameters"]
             if parameter["in"] == "header"
         }
+        query_names = {
+            parameter["name"]
+            for parameter in delegated["parameters"]
+            if parameter["in"] == "query"
+        }
         self.assertIn("registry-casework-delegated-reader", header_names)
         self.assertNotIn("registry-casework-profile", header_names)
+        self.assertNotIn("registry-review-profile", header_names)
+        self.assertNotIn("accessProfile", query_names)
+        tasks_query = {
+            parameter["name"]: parameter
+            for parameter in paths["/v1/review-tasks"]["get"]["parameters"]
+            if parameter["in"] == "query"
+        }
+        self.assertIn("accessProfile", tasks_query)
+        self.assertFalse(tasks_query["accessProfile"]["required"])
         self.assertFalse(any("work-items" in path or "events/sources" in path for path in paths))
         create = document["components"]["schemas"]["ReviewCreateRequest"]
         self.assertIn("policy", create["required"])

@@ -122,11 +122,18 @@ impl CaseworkClient {
     }
 
     #[napi]
-    pub async fn description(&self, token: String, profile: String) -> Result<CaseworkOutcome> {
+    pub async fn description(
+        &self,
+        token: String,
+        profile: Option<String>,
+    ) -> Result<CaseworkOutcome> {
         let token = bearer(token)?;
         outcome(
             self.inner
-                .description(CaseworkAuth::new(&token, &profile))
+                .description(CaseworkAuth::with_optional_profile(
+                    &token,
+                    profile.as_deref(),
+                ))
                 .await,
         )
     }
@@ -135,7 +142,7 @@ impl CaseworkClient {
     pub async fn create_or_recover_review_request(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         idempotency_key: String,
         request: Value,
         expected_submission_digest: String,
@@ -147,7 +154,7 @@ impl CaseworkClient {
         outcome(
             self.inner
                 .create_or_recover_review_request(
-                    CaseworkAuth::new(&token, &profile),
+                    CaseworkAuth::with_optional_profile(&token, profile.as_deref()),
                     &idempotency_key,
                     &request,
                     &digest,
@@ -160,13 +167,16 @@ impl CaseworkClient {
     pub async fn review_request(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         request_id: String,
     ) -> Result<CaseworkOutcome> {
         let token = bearer(token)?;
         outcome(
             self.inner
-                .review_request(CaseworkAuth::new(&token, &profile), uuid(&request_id)?)
+                .review_request(
+                    CaseworkAuth::with_optional_profile(&token, profile.as_deref()),
+                    uuid(&request_id)?,
+                )
                 .await,
         )
     }
@@ -175,7 +185,7 @@ impl CaseworkClient {
     pub async fn review_result(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         accepted: Value,
     ) -> Result<CaseworkOutcome> {
         let accepted = registry_casework_client::accepted_binding(accepted).map_err(|error| NapiError::from_reason(json!({
@@ -185,7 +195,10 @@ impl CaseworkClient {
         let token = bearer(token)?;
         review_result_outcome(
             self.inner
-                .review_result(CaseworkAuth::new(&token, &profile), &accepted)
+                .review_result(
+                    CaseworkAuth::with_optional_profile(&token, profile.as_deref()),
+                    &accepted,
+                )
                 .await,
         )
     }
@@ -194,14 +207,17 @@ impl CaseworkClient {
     pub async fn review_results(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         query: Option<Value>,
     ) -> Result<CaseworkOutcome> {
         let token = bearer(token)?;
         let query: ReviewPageQuery = query.map(input).transpose()?.unwrap_or_default();
         outcome(
             self.inner
-                .review_results(CaseworkAuth::new(&token, &profile), &query)
+                .review_results(
+                    CaseworkAuth::with_optional_profile(&token, profile.as_deref()),
+                    &query,
+                )
                 .await,
         )
     }
@@ -210,7 +226,7 @@ impl CaseworkClient {
     pub async fn cancel_review_request(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         accepted: Value,
         idempotency_key: String,
         request: Value,
@@ -221,7 +237,7 @@ impl CaseworkClient {
         outcome(
             self.inner
                 .cancel_review_request(
-                    CaseworkAuth::new(&token, &profile),
+                    CaseworkAuth::with_optional_profile(&token, profile.as_deref()),
                     &accepted,
                     &idempotency_key,
                     &request,
@@ -231,11 +247,18 @@ impl CaseworkClient {
     }
 
     #[napi]
-    pub async fn review_policies(&self, token: String, profile: String) -> Result<CaseworkOutcome> {
+    pub async fn review_policies(
+        &self,
+        token: String,
+        profile: Option<String>,
+    ) -> Result<CaseworkOutcome> {
         let token = bearer(token)?;
         outcome(
             self.inner
-                .review_policies(CaseworkAuth::new(&token, &profile))
+                .review_policies(CaseworkAuth::with_optional_profile(
+                    &token,
+                    profile.as_deref(),
+                ))
                 .await,
         )
     }
@@ -244,13 +267,16 @@ impl CaseworkClient {
     pub async fn review_policy(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         policy_id: String,
     ) -> Result<CaseworkOutcome> {
         let token = bearer(token)?;
         outcome(
             self.inner
-                .review_policy(CaseworkAuth::new(&token, &profile), &policy_id)
+                .review_policy(
+                    CaseworkAuth::with_optional_profile(&token, profile.as_deref()),
+                    &policy_id,
+                )
                 .await,
         )
     }
@@ -259,7 +285,7 @@ impl CaseworkClient {
     pub async fn review_tasks(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         query: Option<Value>,
         source_profile: Option<String>,
         source_credential: Option<HumanSourceCredential>,
@@ -275,7 +301,7 @@ impl CaseworkClient {
                 .review_tasks(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -290,7 +316,7 @@ impl CaseworkClient {
     pub async fn next_review_task(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         query: Option<Value>,
         source_profile: Option<String>,
         source_credential: Option<HumanSourceCredential>,
@@ -306,7 +332,7 @@ impl CaseworkClient {
                 .next_review_task(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -321,7 +347,7 @@ impl CaseworkClient {
     pub async fn review_task_holdings(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         query: Option<Value>,
         source_profile: Option<String>,
         source_credential: Option<HumanSourceCredential>,
@@ -337,7 +363,7 @@ impl CaseworkClient {
                 .review_task_holdings(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -352,7 +378,7 @@ impl CaseworkClient {
     pub async fn review_task(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         task_id: String,
         source_profile: Option<String>,
         source_credential: Option<HumanSourceCredential>,
@@ -367,7 +393,7 @@ impl CaseworkClient {
                 .review_task(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -382,7 +408,7 @@ impl CaseworkClient {
     pub async fn own_review_decisions(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         query: Option<Value>,
         source_profile: Option<String>,
         source_credential: Option<HumanSourceCredential>,
@@ -398,7 +424,7 @@ impl CaseworkClient {
                 .own_review_decisions(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -413,7 +439,7 @@ impl CaseworkClient {
     pub async fn supervisory_review_tasks(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         query: Option<Value>,
         source_profile: Option<String>,
         source_credential: Option<HumanSourceCredential>,
@@ -429,7 +455,7 @@ impl CaseworkClient {
                 .supervisory_review_tasks(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -444,7 +470,7 @@ impl CaseworkClient {
     pub async fn review_task_context(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         task_id: String,
         source_profile: Option<String>,
         source_credential: Option<HumanSourceCredential>,
@@ -459,7 +485,7 @@ impl CaseworkClient {
                 .review_task_context(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -474,7 +500,7 @@ impl CaseworkClient {
     pub async fn preview_review_task_templates(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         options: ReviewTaskGrantReadOptions,
     ) -> Result<CaseworkOutcome> {
         let task_id = uuid(&options.task_id)?;
@@ -489,7 +515,7 @@ impl CaseworkClient {
                 .preview_review_task_templates(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         options.source_profile.as_deref(),
                         options.source_credential.as_ref(),
                         source_token.as_ref(),
@@ -504,7 +530,7 @@ impl CaseworkClient {
     pub async fn list_review_task_grants(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         options: ReviewTaskGrantReadOptions,
     ) -> Result<CaseworkOutcome> {
         let task_id = uuid(&options.task_id)?;
@@ -519,7 +545,7 @@ impl CaseworkClient {
                 .list_review_task_grants(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         options.source_profile.as_deref(),
                         options.source_credential.as_ref(),
                         source_token.as_ref(),
@@ -535,7 +561,7 @@ impl CaseworkClient {
     pub async fn approve_review_task_grant(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         task_id: String,
         expected_revision: i64,
         idempotency_key: String,
@@ -556,7 +582,7 @@ impl CaseworkClient {
                 .approve_review_task_grant(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -574,7 +600,7 @@ impl CaseworkClient {
     pub async fn revoke_review_task_grant(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         task_id: String,
         grant_id: String,
     ) -> Result<CaseworkOutcome> {
@@ -584,7 +610,7 @@ impl CaseworkClient {
         outcome(
             self.inner
                 .revoke_review_task_grant(
-                    optional_source_auth(&token, &profile, None, None, None),
+                    optional_source_auth(&token, profile.as_deref(), None, None, None),
                     task_id,
                     grant_id,
                 )
@@ -598,7 +624,7 @@ impl CaseworkClient {
     pub async fn claim_review_task(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         task_id: String,
         expected_revision: i64,
         idempotency_key: String,
@@ -616,7 +642,7 @@ impl CaseworkClient {
                 .claim_review_task(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -633,7 +659,7 @@ impl CaseworkClient {
     pub async fn release_review_task(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         task_id: String,
         expected_revision: i64,
         idempotency_key: String,
@@ -643,7 +669,7 @@ impl CaseworkClient {
         outcome(
             self.inner
                 .release_review_task(
-                    CaseworkAuth::new(&token, &profile),
+                    CaseworkAuth::with_optional_profile(&token, profile.as_deref()),
                     uuid(&task_id)?,
                     expected_revision,
                     &idempotency_key,
@@ -657,7 +683,7 @@ impl CaseworkClient {
     pub async fn assign_review_task(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         task_id: String,
         expected_revision: i64,
         idempotency_key: String,
@@ -677,7 +703,7 @@ impl CaseworkClient {
                 .assign_review_task(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -696,7 +722,7 @@ impl CaseworkClient {
     pub async fn delegate_review_task(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         task_id: String,
         expected_revision: i64,
         idempotency_key: String,
@@ -716,7 +742,7 @@ impl CaseworkClient {
                 .delegate_review_task(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -734,7 +760,7 @@ impl CaseworkClient {
     pub async fn review_task_draft(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         task_id: String,
         source_profile: Option<String>,
         source_credential: Option<HumanSourceCredential>,
@@ -749,7 +775,7 @@ impl CaseworkClient {
                 .review_task_draft(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -765,7 +791,7 @@ impl CaseworkClient {
     pub async fn save_review_task_draft(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         task_id: String,
         expected_revision: i64,
         idempotency_key: String,
@@ -785,7 +811,7 @@ impl CaseworkClient {
                 .save_review_task_draft(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -805,7 +831,7 @@ impl CaseworkClient {
     pub async fn delete_review_task_draft(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         task_id: String,
         expected_revision: i64,
         idempotency_key: String,
@@ -823,7 +849,7 @@ impl CaseworkClient {
                 .delete_review_task_draft(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -841,7 +867,7 @@ impl CaseworkClient {
     pub async fn ask_applicant(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         task_id: String,
         expected_revision: i64,
         idempotency_key: String,
@@ -861,7 +887,7 @@ impl CaseworkClient {
                 .ask_applicant(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -880,7 +906,7 @@ impl CaseworkClient {
     pub async fn decide_review_task(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         task_id: String,
         expected_revision: i64,
         idempotency_key: String,
@@ -900,7 +926,7 @@ impl CaseworkClient {
                 .decide_review_task(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -918,7 +944,7 @@ impl CaseworkClient {
     pub async fn review_history(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         request_id: String,
         query: Option<Value>,
         source_profile: Option<String>,
@@ -935,7 +961,7 @@ impl CaseworkClient {
                 .review_history(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -953,7 +979,7 @@ impl CaseworkClient {
     pub async fn add_review_note(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         request_id: String,
         idempotency_key: String,
         note: Value,
@@ -971,7 +997,7 @@ impl CaseworkClient {
                 .add_review_note(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -988,7 +1014,7 @@ impl CaseworkClient {
     pub async fn review_clocks(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         request_id: String,
         source_profile: Option<String>,
         source_credential: Option<HumanSourceCredential>,
@@ -1003,7 +1029,7 @@ impl CaseworkClient {
                 .review_clocks(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -1018,13 +1044,16 @@ impl CaseworkClient {
     pub async fn review_accountability(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         event_id: String,
     ) -> Result<CaseworkOutcome> {
         let token = bearer(token)?;
         outcome(
             self.inner
-                .review_accountability(CaseworkAuth::new(&token, &profile), uuid(&event_id)?)
+                .review_accountability(
+                    CaseworkAuth::with_optional_profile(&token, profile.as_deref()),
+                    uuid(&event_id)?,
+                )
                 .await,
         )
     }
@@ -1054,11 +1083,18 @@ impl CaseworkClient {
     }
 
     #[napi]
-    pub async fn directory(&self, token: String, profile: String) -> Result<CaseworkOutcome> {
+    pub async fn directory(
+        &self,
+        token: String,
+        profile: Option<String>,
+    ) -> Result<CaseworkOutcome> {
         let token = bearer(token)?;
         outcome(
             self.inner
-                .directory(CaseworkAuth::new(&token, &profile))
+                .directory(CaseworkAuth::with_optional_profile(
+                    &token,
+                    profile.as_deref(),
+                ))
                 .await,
         )
     }
@@ -1067,14 +1103,17 @@ impl CaseworkClient {
     pub async fn directory_targets(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         query: Value,
     ) -> Result<CaseworkOutcome> {
         let token = bearer(token)?;
         let query: DirectoryTargetsQuery = input(query)?;
         outcome(
             self.inner
-                .directory_targets(CaseworkAuth::new(&token, &profile), &query)
+                .directory_targets(
+                    CaseworkAuth::with_optional_profile(&token, profile.as_deref()),
+                    &query,
+                )
                 .await,
         )
     }
@@ -1083,7 +1122,7 @@ impl CaseworkClient {
     pub async fn bootstrap_directory(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         expected_revision: i64,
         idempotency_key: String,
         bootstrap: Value,
@@ -1094,7 +1133,7 @@ impl CaseworkClient {
         outcome(
             self.inner
                 .bootstrap_directory(
-                    CaseworkAuth::new(&token, &profile),
+                    CaseworkAuth::with_optional_profile(&token, profile.as_deref()),
                     expected_revision,
                     &idempotency_key,
                     &bootstrap,
@@ -1110,14 +1149,17 @@ impl CaseworkClient {
     pub async fn absences(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         query: Option<Value>,
     ) -> Result<CaseworkOutcome> {
         let token = bearer(token)?;
         let query: AbsencesQuery = query.map(input).transpose()?.unwrap_or_default();
         outcome(
             self.inner
-                .absences_page(CaseworkAuth::new(&token, &profile), &query)
+                .absences_page(
+                    CaseworkAuth::with_optional_profile(&token, profile.as_deref()),
+                    &query,
+                )
                 .await,
         )
     }
@@ -1126,7 +1168,7 @@ impl CaseworkClient {
     pub async fn create_absence(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         expected_revision: i64,
         idempotency_key: String,
         request: Value,
@@ -1137,7 +1179,7 @@ impl CaseworkClient {
         outcome(
             self.inner
                 .create_absence(
-                    CaseworkAuth::new(&token, &profile),
+                    CaseworkAuth::with_optional_profile(&token, profile.as_deref()),
                     expected_revision,
                     &idempotency_key,
                     &request,
@@ -1150,7 +1192,7 @@ impl CaseworkClient {
     pub async fn update_absence(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         absence_id: String,
         expected_revision: i64,
         idempotency_key: String,
@@ -1162,7 +1204,7 @@ impl CaseworkClient {
         outcome(
             self.inner
                 .update_absence(
-                    CaseworkAuth::new(&token, &profile),
+                    CaseworkAuth::with_optional_profile(&token, profile.as_deref()),
                     uuid(&absence_id)?,
                     expected_revision,
                     &idempotency_key,
@@ -1176,7 +1218,7 @@ impl CaseworkClient {
     pub async fn delete_absence(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         absence_id: String,
         expected_revision: i64,
         idempotency_key: String,
@@ -1186,7 +1228,7 @@ impl CaseworkClient {
         outcome(
             self.inner
                 .delete_absence(
-                    CaseworkAuth::new(&token, &profile),
+                    CaseworkAuth::with_optional_profile(&token, profile.as_deref()),
                     uuid(&absence_id)?,
                     expected_revision,
                     &idempotency_key,
@@ -1199,7 +1241,7 @@ impl CaseworkClient {
     pub async fn preview_caseload_move(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         movement: Value,
         source_profile: Option<String>,
         source_credential: Option<HumanSourceCredential>,
@@ -1215,7 +1257,7 @@ impl CaseworkClient {
                 .preview_caseload_move(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -1230,7 +1272,7 @@ impl CaseworkClient {
     pub async fn apply_caseload_move(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         idempotency_key: String,
         request: Value,
         source_profile: Option<String>,
@@ -1247,7 +1289,7 @@ impl CaseworkClient {
                 .apply_caseload_move(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         source_profile.as_deref(),
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -1266,7 +1308,7 @@ impl CaseworkClient {
     pub async fn update_directory_team(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         team_id: String,
         expected_revision: i64,
         idempotency_key: String,
@@ -1278,7 +1320,7 @@ impl CaseworkClient {
         outcome(
             self.inner
                 .update_directory_team(
-                    CaseworkAuth::new(&token, &profile),
+                    CaseworkAuth::with_optional_profile(&token, profile.as_deref()),
                     &team_id,
                     expected_revision,
                     &idempotency_key,
@@ -1292,7 +1334,7 @@ impl CaseworkClient {
     pub async fn holiday_revision(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         holiday_set: String,
         revision: i64,
     ) -> Result<CaseworkOutcome> {
@@ -1301,7 +1343,7 @@ impl CaseworkClient {
         outcome(
             self.inner
                 .holiday_revision(
-                    CaseworkAuth::new(&token, &profile),
+                    CaseworkAuth::with_optional_profile(&token, profile.as_deref()),
                     &holiday_set,
                     revision as u64,
                 )
@@ -1313,7 +1355,7 @@ impl CaseworkClient {
     pub async fn create_holiday_revision(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         idempotency_key: String,
         request: Value,
     ) -> Result<CaseworkOutcome> {
@@ -1322,7 +1364,7 @@ impl CaseworkClient {
         outcome(
             self.inner
                 .create_holiday_revision(
-                    CaseworkAuth::new(&token, &profile),
+                    CaseworkAuth::with_optional_profile(&token, profile.as_deref()),
                     &idempotency_key,
                     &request,
                 )
@@ -1334,7 +1376,7 @@ impl CaseworkClient {
     pub async fn preview_clock_recompute(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         request: Value,
         source_credential: Option<HumanSourceCredential>,
     ) -> Result<CaseworkOutcome> {
@@ -1349,7 +1391,7 @@ impl CaseworkClient {
                 .preview_clock_recompute(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         None,
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -1364,7 +1406,7 @@ impl CaseworkClient {
     pub async fn apply_clock_recompute(
         &self,
         token: String,
-        profile: String,
+        profile: Option<String>,
         idempotency_key: String,
         request: Value,
         source_credential: Option<HumanSourceCredential>,
@@ -1380,7 +1422,7 @@ impl CaseworkClient {
                 .apply_clock_recompute(
                     optional_source_auth(
                         &token,
-                        &profile,
+                        profile.as_deref(),
                         None,
                         source_credential.as_ref(),
                         source_token.as_ref(),
@@ -1395,12 +1437,12 @@ impl CaseworkClient {
 
 fn optional_source_auth<'a>(
     token: &'a registry_casework_client::BearerToken,
-    profile: &'a str,
+    profile: Option<&'a str>,
     source_profile: Option<&'a str>,
     source: Option<&'a HumanSourceCredential>,
     source_token: Option<&'a registry_casework_client::BearerToken>,
 ) -> CaseworkAuth<'a> {
-    let auth = CaseworkAuth::new(token, profile);
+    let auth = CaseworkAuth::with_optional_profile(token, profile);
     let auth = match source_profile {
         Some(source) => auth.with_source_profile(source),
         None => auth,

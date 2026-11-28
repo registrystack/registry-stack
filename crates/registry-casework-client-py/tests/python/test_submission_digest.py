@@ -94,7 +94,7 @@ class SubmissionDigestTests(unittest.TestCase):
         self.assertEqual(raised.exception.kind, "protocol")
         self.assertEqual(len(seen), 3, "admission never silently retries")
         self.assertEqual(
-            seen[0][:2], ("/tenant/v1/review-requests", "retained-submission-key"),
+            seen[0][:2], ("/tenant/v1/review-requests?accessProfile=requester", "retained-submission-key"),
         )
         self.assertEqual(json.loads(seen[0][2]), request)
         self.assertEqual(seen[1], seen[0])

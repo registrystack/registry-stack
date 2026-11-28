@@ -915,11 +915,7 @@ fn api(args: registry_cli_api::ApiArgs, format_supplied: bool, stderr: &mut dyn 
         );
         return ExitCode::from(report::USAGE_EXIT);
     }
-    match registry_cli_api::run_api_with_profile_headers(
-        "casework",
-        args,
-        &["Registry-Casework-Profile", "Registry-Review-Profile"],
-    ) {
+    match registry_cli_api::run_api_with_profile_query_param("casework", args, "accessProfile") {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let _ = writeln!(stderr, "error: {error}");

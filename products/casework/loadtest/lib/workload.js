@@ -28,15 +28,12 @@ function authorizationFrom(variable) {
   if (!path) {
     throw new Error(`${variable} must name one rstack dev Authorization header file`);
   }
-  // The bearer line comes first; the Casework and review profiles follow.
   const lines = open(path, 'r').trim().split('\n');
   const header = lines[0];
   if (
     !header.startsWith('Authorization: Bearer ')
     || header.split('.').length !== 3
-    || lines.length > 3
-    || (lines.length > 1 && !lines[1].startsWith('Registry-Casework-Profile: '))
-    || (lines.length > 2 && !lines[2].startsWith('Registry-Review-Profile: '))
+    || lines.length !== 1
   ) {
     throw new Error(`${variable} must contain one rstack dev Authorization header`);
   }
@@ -79,9 +76,14 @@ if (!Number.isInteger(flowOffset) || flowOffset < 0) {
   throw new Error('FLOW_OFFSET must be a non-negative integer');
 }
 
-function params(authorization, profile, name, extra = {}) {
+function withProfile(url, profile) {
+  const separator = url.includes('?') ? '&' : '?';
+  return `${url}${separator}accessProfile=${encodeURIComponent(profile)}`;
+}
+
+function params(authorization, name, extra = {}) {
   return {
-    headers: Object.assign({ Authorization: authorization, 'Registry-Casework-Profile': profile }, extra),
+    headers: Object.assign({ Authorization: authorization }, extra),
     tags: { name },
   };
 }
@@ -144,9 +146,9 @@ export class Workload {
       },
     });
     const response = http.post(
-      `${this.baseUrl}/v1/review-requests`,
+      withProfile(`${this.baseUrl}/v1/review-requests`, PRODUCER),
       body,
-      params(producerAuthorization, PRODUCER, 'create_request', {
+      params(producerAuthorization, 'create_request', {
         'Content-Type': 'application/json',
         'Idempotency-Key': this.idempotencyKey('create'),
       })
@@ -157,8 +159,8 @@ export class Workload {
 
   listTasks() {
     const response = http.get(
-      `${this.baseUrl}/v1/review-tasks?queue=decisions&limit=25`,
-      params(staffAuthorization, STAFF, 'list_tasks')
+      withProfile(`${this.baseUrl}/v1/review-tasks?queue=decisions&limit=25`, STAFF),
+      params(staffAuthorization, 'list_tasks')
     );
     check(response, { 'list status 200': (r) => r.status === 200 });
     if (response.status === 200 && __ENV.FOLLOW_CURSOR === '1') {
@@ -166,8 +168,8 @@ export class Workload {
       const cursor = page && page.nextCursor;
       if (cursor) {
         const follow = http.get(
-          `${this.baseUrl}/v1/review-tasks?queue=decisions&limit=25&cursor=${encodeURIComponent(cursor)}`,
-          params(staffAuthorization, STAFF, 'list_tasks_page2')
+          withProfile(`${this.baseUrl}/v1/review-tasks?queue=decisions&limit=25&cursor=${encodeURIComponent(cursor)}`, STAFF),
+          params(staffAuthorization, 'list_tasks_page2')
         );
         check(follow, { 'page-2 status 200': (r) => r.status === 200 });
         if (follow.status === 200) taskPagesFollowed.add(1);
@@ -179,8 +181,8 @@ export class Workload {
   getTask() {
     const task = this.readTask();
     const response = http.get(
-      `${this.baseUrl}/v1/review-tasks/${task.taskId}`,
-      params(staffAuthorization, STAFF, 'get_task')
+      withProfile(`${this.baseUrl}/v1/review-tasks/${task.taskId}`, STAFF),
+      params(staffAuthorization, 'get_task')
     );
     check(response, { 'task status 200': (r) => r.status === 200 });
     return response;
@@ -189,8 +191,8 @@ export class Workload {
   getTaskContext() {
     const task = this.readTask();
     const response = http.get(
-      `${this.baseUrl}/v1/review-tasks/${task.taskId}/context`,
-      params(staffAuthorization, STAFF, 'get_task_context')
+      withProfile(`${this.baseUrl}/v1/review-tasks/${task.taskId}/context`, STAFF),
+      params(staffAuthorization, 'get_task_context')
     );
     check(response, { 'context status 200': (r) => r.status === 200 });
     return response;
@@ -199,8 +201,8 @@ export class Workload {
   getRequest() {
     const task = this.readTask();
     const response = http.get(
-      `${this.baseUrl}/v1/review-requests/${task.requestId}`,
-      params(producerAuthorization, PRODUCER, 'get_request')
+      withProfile(`${this.baseUrl}/v1/review-requests/${task.requestId}`, PRODUCER),
+      params(producerAuthorization, 'get_request')
     );
     check(response, { 'request status 200': (r) => r.status === 200 });
     return response;
@@ -210,8 +212,8 @@ export class Workload {
   pollPendingResult() {
     const task = this.readTask();
     const response = http.get(
-      `${this.baseUrl}/v1/review-requests/${task.requestId}/result`,
-      params(producerAuthorization, PRODUCER, 'poll_result_pending')
+      withProfile(`${this.baseUrl}/v1/review-requests/${task.requestId}/result`, PRODUCER),
+      params(producerAuthorization, 'poll_result_pending')
     );
     check(response, { 'pending result status 202': (r) => r.status === 202 });
     return response;
@@ -222,9 +224,9 @@ export class Workload {
   // succeeded.
   decide(task, revision) {
     const claim = http.post(
-      `${this.baseUrl}/v1/review-tasks/${task.taskId}/claim`,
+      withProfile(`${this.baseUrl}/v1/review-tasks/${task.taskId}/claim`, STAFF),
       null,
-      params(staffAuthorization, STAFF, 'claim_task', {
+      params(staffAuthorization, 'claim_task', {
         'If-Match': `"${revision}"`,
         'Idempotency-Key': this.idempotencyKey('claim'),
       })
@@ -232,9 +234,9 @@ export class Workload {
     const claimed = jsonBody(claim);
     if (!check(claim, { 'claim status 200': (r) => r.status === 200 }) || !claimed) return false;
     const draft = http.put(
-      `${this.baseUrl}/v1/review-tasks/${task.taskId}/draft`,
+      withProfile(`${this.baseUrl}/v1/review-tasks/${task.taskId}/draft`, STAFF),
       JSON.stringify({ body: { note: 'Synthetic load-test draft' } }),
-      params(staffAuthorization, STAFF, 'save_draft', {
+      params(staffAuthorization, 'save_draft', {
         'Content-Type': 'application/json',
         'If-Match': `"${claimed.revision}"`,
         'Idempotency-Key': this.idempotencyKey('draft'),
@@ -243,9 +245,9 @@ export class Workload {
     if (!check(draft, { 'draft status 200': (r) => r.status === 200 })) return false;
     // Saving a draft advances the task revision by one.
     const decision = http.post(
-      `${this.baseUrl}/v1/review-tasks/${task.taskId}/decisions`,
+      withProfile(`${this.baseUrl}/v1/review-tasks/${task.taskId}/decisions`, STAFF),
       JSON.stringify({ decision: { type: 'answer', outcome: 'confirmed' } }),
-      params(staffAuthorization, STAFF, 'decide_task', {
+      params(staffAuthorization, 'decide_task', {
         'Content-Type': 'application/json',
         'If-Match': `"${claimed.revision + 1}"`,
         'Idempotency-Key': this.idempotencyKey('decide'),
@@ -253,8 +255,8 @@ export class Workload {
     );
     if (!check(decision, { 'decision status 204': (r) => r.status === 204 })) return false;
     const result = http.get(
-      `${this.baseUrl}/v1/review-requests/${task.requestId}/result`,
-      params(producerAuthorization, PRODUCER, 'poll_result_answered')
+      withProfile(`${this.baseUrl}/v1/review-requests/${task.requestId}/result`, PRODUCER),
+      params(producerAuthorization, 'poll_result_answered')
     );
     const answered = jsonBody(result);
     return check(result, {
@@ -283,13 +285,13 @@ export class Workload {
     const accepted = jsonBody(created);
     if (created.status !== 201 || !accepted || !accepted.requestId) return;
     const requested = http.get(
-      `${this.baseUrl}/v1/review-requests/${accepted.requestId}`,
-      params(producerAuthorization, PRODUCER, 'get_request')
+      withProfile(`${this.baseUrl}/v1/review-requests/${accepted.requestId}`, PRODUCER),
+      params(producerAuthorization, 'get_request')
     );
     check(requested, { 'request status 200': (r) => r.status === 200 });
     const pending = http.get(
-      `${this.baseUrl}/v1/review-requests/${accepted.requestId}/result`,
-      params(producerAuthorization, PRODUCER, 'poll_result_pending')
+      withProfile(`${this.baseUrl}/v1/review-requests/${accepted.requestId}/result`, PRODUCER),
+      params(producerAuthorization, 'poll_result_pending')
     );
     check(pending, { 'pending result status 202': (r) => r.status === 202 });
 
@@ -298,8 +300,8 @@ export class Workload {
     for (let page = 0; page < MAXIMUM_SCAN_PAGES && found === null; page += 1) {
       const suffix = cursor ? `&cursor=${encodeURIComponent(cursor)}` : '';
       const listed = http.get(
-        `${this.baseUrl}/v1/review-tasks?queue=decisions&limit=100${suffix}`,
-        params(staffAuthorization, STAFF, page === 0 ? 'list_tasks' : 'list_tasks_scan')
+        withProfile(`${this.baseUrl}/v1/review-tasks?queue=decisions&limit=100${suffix}`, STAFF),
+        params(staffAuthorization, page === 0 ? 'list_tasks' : 'list_tasks_scan')
       );
       if (!check(listed, { 'list status 200': (r) => r.status === 200 })) return;
       if (page > 0) taskPagesFollowed.add(1);
@@ -312,11 +314,14 @@ export class Workload {
     if (!check(found, { 'created task listed': (value) => value !== null })) return;
 
     const task = { taskId: found.taskId, requestId: accepted.requestId };
-    const opened = http.get(`${this.baseUrl}/v1/review-tasks/${task.taskId}`, params(staffAuthorization, STAFF, 'get_task'));
+    const opened = http.get(
+      withProfile(`${this.baseUrl}/v1/review-tasks/${task.taskId}`, STAFF),
+      params(staffAuthorization, 'get_task')
+    );
     check(opened, { 'task status 200': (r) => r.status === 200 });
     const context = http.get(
-      `${this.baseUrl}/v1/review-tasks/${task.taskId}/context`,
-      params(staffAuthorization, STAFF, 'get_task_context')
+      withProfile(`${this.baseUrl}/v1/review-tasks/${task.taskId}/context`, STAFF),
+      params(staffAuthorization, 'get_task_context')
     );
     check(context, { 'context status 200': (r) => r.status === 200 });
     if (this.decide(task, found.revision)) lifecyclesCompleted.add(1);

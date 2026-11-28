@@ -12,11 +12,11 @@ test(`${mode ?? 'immediate'} task grants preserve preview, approval revision/key
  const shownPreview=mode?{...preview,authorizationMode:mode,lifetimeSeconds:604800}:{...preview};
  const shownView=mode?{...view,authorizationMode:mode,expiresAt:2000604800}:{...view};
  const requests=[];
- const server=http.createServer((req,res)=>{let body='';req.on('data',b=>body+=b);req.on('end',()=>{requests.push({path:req.url,method:req.method,headers:req.headers,body});let value;
- if(req.url.endsWith('/task-templates'))value={taskRevision:7,templates:[shownPreview]};
- else if(req.url.endsWith('/assertion'))value={assertion:'synthetic-assertion',expiresAt:2000000060,grantExpiresAt:shownView.expiresAt};
- else if(req.url.endsWith('/status'))value={active:false};
- else if(req.url.endsWith('/revoke'))value={id:grant,invalidated:true};
+ const server=http.createServer((req,res)=>{let body='';req.on('data',b=>body+=b);req.on('end',()=>{requests.push({path:req.url,method:req.method,headers:req.headers,body});const pathname=new URL(req.url,'http://fixture').pathname;let value;
+ if(pathname.endsWith('/task-templates'))value={taskRevision:7,templates:[shownPreview]};
+ else if(pathname.endsWith('/assertion'))value={assertion:'synthetic-assertion',expiresAt:2000000060,grantExpiresAt:shownView.expiresAt};
+ else if(pathname.endsWith('/status'))value={active:false};
+ else if(pathname.endsWith('/revoke'))value={id:grant,invalidated:true};
  else value=req.method==='POST'?shownView:{grants:[shownView]};
  res.writeHead(200,{'content-type':'application/json',traceparent:'00-0123456789abcdef0123456789abcdef-0123456789abcdef-01'});res.end(JSON.stringify(value));});});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
@@ -24,8 +24,8 @@ test(`${mode ?? 'immediate'} task grants preserve preview, approval revision/key
  assert.equal(client.taskAssertionEndpoint(grant),`http://127.0.0.1:${server.address().port}/v1/task-grants/${grant}/assertion`);
  assert.deepEqual((await client.previewReviewTaskTemplates('human-token','staff',{taskId:item,sourceProfile:'source-reviewer'})).value.templates,[shownPreview]);
  assert.deepEqual((await client.listReviewTaskGrants('human-token','staff',{taskId:item,sourceProfile:'source-reviewer'})).value.grants,[shownView]);
- assert.equal(requests[0].path,`/v1/review-tasks/${item}/task-templates`);
- assert.equal(requests[1].path,`/v1/review-tasks/${item}/task-grants`);
+ assert.equal(requests[0].path,`/v1/review-tasks/${item}/task-templates?accessProfile=staff`);
+ assert.equal(requests[1].path,`/v1/review-tasks/${item}/task-grants?accessProfile=staff`);
  const approval={templateId:'verify-status',templateVersion:'1'};
  assert.deepEqual((await client.approveReviewTaskGrant('human-token','staff',item,7,'caller-attempt-key',approval,'source-reviewer')).value,shownView);
  assert.deepEqual(JSON.parse(requests[2].body),approval);assert.equal(requests[2].headers['if-match'],'"7"');assert.equal(requests[2].headers['idempotency-key'],'caller-attempt-key');
@@ -33,8 +33,8 @@ test(`${mode ?? 'immediate'} task grants preserve preview, approval revision/key
  assert.equal(requests[3].body,'');assert.equal(requests[3].headers['registry-source-profile'],undefined);
  assert.deepEqual((await client.taskAssertion('bootstrap-token',grant)).value,{assertion:'synthetic-assertion',expiresAt:2000000060,grantExpiresAt:shownView.expiresAt});
  assert.deepEqual((await client.taskGrantStatus('resource-token',grant)).value,{active:false});
- for(const request of requests.slice(0,3)){assert.equal(request.headers['registry-casework-profile'],'staff');assert.equal(request.headers['registry-source-profile'],'source-reviewer');}
- for(const request of requests.slice(4)){assert.equal(request.headers['registry-casework-profile'],undefined);assert.equal(request.headers['registry-source-profile'],undefined);}
+ for(const request of requests.slice(0,3)){assert.equal(new URL(request.path,'http://fixture').searchParams.get('accessProfile'),'staff');assert.equal(request.headers['registry-casework-profile'],undefined);assert.equal(request.headers['registry-source-profile'],'source-reviewer');}
+ for(const request of requests.slice(4)){assert.equal(new URL(request.path,'http://fixture').searchParams.get('accessProfile'),null);assert.equal(request.headers['registry-casework-profile'],undefined);assert.equal(request.headers['registry-source-profile'],undefined);}
  assert.deepEqual((await client.previewReviewTaskTemplates('human-token','staff',{taskId:item})).value.templates,[shownPreview]);
  assert.equal(requests.at(-1).headers['registry-source-profile'],undefined);
  const before=requests.length;

@@ -852,13 +852,14 @@ async fn review_task_discovery_forwards_ownership_and_supervision_without_expand
     let observations = observations.lock().expect("observations");
     assert_eq!(
         observations[0].0,
-        "/v1/review-tasks?queue=reviews&ownership=assigned-to-me&sort=due&cursor=00000000-0000-0000-0000-000000000007&limit=25"
+        "/v1/review-tasks?queue=reviews&ownership=assigned-to-me&sort=due&cursor=00000000-0000-0000-0000-000000000007&limit=25&accessProfile=staff"
     );
     assert_eq!(
         observations[1].0,
-        "/v1/review-tasks/supervision?queue=reviews&requestId=00000000-0000-0000-0000-000000000009&cursor=00000000-0000-0000-0000-000000000008&limit=10"
+        "/v1/review-tasks/supervision?queue=reviews&requestId=00000000-0000-0000-0000-000000000009&cursor=00000000-0000-0000-0000-000000000008&limit=10&accessProfile=supervisor"
     );
-    assert_eq!(observations[1].1["registry-casework-profile"], "supervisor");
+    assert!(observations[1].1.get("registry-casework-profile").is_none());
+    assert!(observations[1].1.get("registry-review-profile").is_none());
     assert_eq!(observations[1].1["registry-source-profile"], "reviewer");
     server.abort();
 }
@@ -2626,7 +2627,7 @@ async fn review_task_context_refuses_a_current_projection_that_violates_the_disp
 
 #[tokio::test]
 async fn mutation_forwards_one_call_token_profile_revision_and_key_once() {
-    let observations = Arc::new(Mutex::new(Vec::<HeaderMap>::new()));
+    let observations = Arc::new(Mutex::new(Vec::<(String, HeaderMap)>::new()));
     let app = Router::new()
         .route("/v1/review-tasks/{item}/claim", post(capture_headers))
         .with_state(observations.clone());
@@ -2665,9 +2666,14 @@ async fn mutation_forwards_one_call_token_profile_revision_and_key_once() {
         1,
         "an unreadable 2xx mutation answer is never resent"
     );
-    let headers = &observations[0];
+    let (uri, headers) = &observations[0];
+    assert_eq!(
+        uri,
+        "/v1/review-tasks/00000000-0000-0000-0000-000000000000/claim?accessProfile=staff"
+    );
     assert_eq!(headers["authorization"], "Bearer one-call-secret");
-    assert_eq!(headers["registry-casework-profile"], "staff");
+    assert!(headers.get("registry-casework-profile").is_none());
+    assert!(headers.get("registry-review-profile").is_none());
     assert_eq!(headers["registry-source-profile"], "reviewer");
     assert_eq!(headers["if-match"], "\"7\"");
     assert_eq!(headers["idempotency-key"], "attempt-7");
@@ -2676,7 +2682,7 @@ async fn mutation_forwards_one_call_token_profile_revision_and_key_once() {
 
 #[tokio::test]
 async fn review_note_forwards_the_selected_source_profile() {
-    let observations = Arc::new(Mutex::new(Vec::<HeaderMap>::new()));
+    let observations = Arc::new(Mutex::new(Vec::<(String, HeaderMap)>::new()));
     let app = Router::new()
         .route(
             "/v1/review-requests/{request}/notes",
@@ -2712,18 +2718,27 @@ async fn review_note_forwards_the_selected_source_profile() {
     assert_eq!(response.value.kind, "note");
     let observations = observations.lock().expect("observations");
     assert_eq!(observations.len(), 1, "a settled review note is sent once");
-    assert_eq!(observations[0]["authorization"], "Bearer one-call-secret");
-    assert_eq!(observations[0]["registry-casework-profile"], "staff");
-    assert_eq!(observations[0]["registry-source-profile"], "reviewer");
-    assert_eq!(observations[0]["idempotency-key"], "note-1");
+    assert_eq!(
+        observations[0].0,
+        "/v1/review-requests/00000000-0000-0000-0000-000000000000/notes?accessProfile=staff"
+    );
+    assert_eq!(observations[0].1["authorization"], "Bearer one-call-secret");
+    assert!(observations[0].1.get("registry-casework-profile").is_none());
+    assert!(observations[0].1.get("registry-review-profile").is_none());
+    assert_eq!(observations[0].1["registry-source-profile"], "reviewer");
+    assert_eq!(observations[0].1["idempotency-key"], "note-1");
     server.abort();
 }
 
 async fn capture_review_note(
-    State(observations): State<Arc<Mutex<Vec<HeaderMap>>>>,
+    State(observations): State<HistoryObservations>,
+    uri: axum::http::Uri,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    observations.lock().expect("observations").push(headers);
+    observations
+        .lock()
+        .expect("observations")
+        .push((uri.to_string(), headers));
     (
         StatusCode::OK,
         [
@@ -2736,7 +2751,7 @@ async fn capture_review_note(
 
 #[tokio::test]
 async fn review_clocks_forward_the_selected_source_profile() {
-    let observations = Arc::new(Mutex::new(Vec::<HeaderMap>::new()));
+    let observations = Arc::new(Mutex::new(Vec::<(String, HeaderMap)>::new()));
     let app = Router::new()
         .route(
             "/v1/review-requests/{request}/clocks",
@@ -2768,17 +2783,26 @@ async fn review_clocks_forward_the_selected_source_profile() {
     assert_eq!(response.value[0].request_id, Uuid::nil());
     let observations = observations.lock().expect("observations");
     assert_eq!(observations.len(), 1, "review clocks are never retried");
-    assert_eq!(observations[0]["authorization"], "Bearer one-call-secret");
-    assert_eq!(observations[0]["registry-casework-profile"], "staff");
-    assert_eq!(observations[0]["registry-source-profile"], "reviewer");
+    assert_eq!(
+        observations[0].0,
+        "/v1/review-requests/00000000-0000-0000-0000-000000000000/clocks?accessProfile=staff"
+    );
+    assert_eq!(observations[0].1["authorization"], "Bearer one-call-secret");
+    assert!(observations[0].1.get("registry-casework-profile").is_none());
+    assert!(observations[0].1.get("registry-review-profile").is_none());
+    assert_eq!(observations[0].1["registry-source-profile"], "reviewer");
     server.abort();
 }
 
 async fn capture_review_clocks(
-    State(observations): State<Arc<Mutex<Vec<HeaderMap>>>>,
+    State(observations): State<HistoryObservations>,
+    uri: axum::http::Uri,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    observations.lock().expect("observations").push(headers);
+    observations
+        .lock()
+        .expect("observations")
+        .push((uri.to_string(), headers));
     (
         StatusCode::OK,
         [
@@ -2995,10 +3019,14 @@ fn cancel_response(request_id: Uuid, subject_id: &str, outcome: &str, status: &s
 }
 
 async fn capture_headers(
-    State(observations): State<Arc<Mutex<Vec<HeaderMap>>>>,
+    State(observations): State<HistoryObservations>,
+    uri: axum::http::Uri,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    observations.lock().expect("observations").push(headers);
+    observations
+        .lock()
+        .expect("observations")
+        .push((uri.to_string(), headers));
     (
         StatusCode::OK,
         [
@@ -3114,9 +3142,10 @@ async fn directory_targets_forward_the_exact_context_without_a_source_profile() 
     assert_eq!(observations.len(), 1);
     assert_eq!(
         observations[0].0,
-        "/v1/directory/targets?purpose=absence-cover&personIssuer=https%3A%2F%2Fid.example&personSubject=absent-officer&cursor=opaque-target-cursor&limit=25"
+        "/v1/directory/targets?purpose=absence-cover&personIssuer=https%3A%2F%2Fid.example&personSubject=absent-officer&cursor=opaque-target-cursor&limit=25&accessProfile=supervisor"
     );
-    assert_eq!(observations[0].1["registry-casework-profile"], "supervisor");
+    assert!(observations[0].1.get("registry-casework-profile").is_none());
+    assert!(observations[0].1.get("registry-review-profile").is_none());
     assert!(!observations[0].1.contains_key("registry-source-profile"));
     server.abort();
 }
@@ -3195,10 +3224,14 @@ async fn absence_list_propagates_pagination_and_decodes_the_next_cursor() {
     assert_eq!(observations.len(), 2);
     assert_eq!(
         observations[0].0,
-        "/v1/directory/absences?cursor=opaque-absence-cursor&limit=1000"
+        "/v1/directory/absences?cursor=opaque-absence-cursor&limit=1000&accessProfile=staff"
     );
-    assert_eq!(observations[1].0, "/v1/directory/absences");
-    assert_eq!(observations[0].1["registry-casework-profile"], "staff");
+    assert_eq!(
+        observations[1].0,
+        "/v1/directory/absences?accessProfile=staff"
+    );
+    assert!(observations[0].1.get("registry-casework-profile").is_none());
+    assert!(observations[0].1.get("registry-review-profile").is_none());
     assert!(!observations[0].1.contains_key("registry-source-profile"));
     server.abort();
 }
@@ -3884,4 +3917,36 @@ async fn review_task_context_carries_the_asks_and_tasks_the_marker() {
         context.asks[0].state,
         registry_casework_client::ReviewAskState::Answered
     );
+}
+
+#[tokio::test]
+async fn omitted_profile_sends_no_access_profile_query_or_header() {
+    let observations = Arc::new(Mutex::new(Vec::<(String, HeaderMap)>::new()));
+    let app = Router::new()
+        .route("/v1/directory/absences", get(capture_absences))
+        .with_state(observations.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fixture");
+    let address = listener.local_addr().expect("fixture address");
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("serve fixture");
+    });
+
+    let client = CaseworkClient::new(CaseworkClientConfig::new_without_peer_policy(
+        Url::parse(&format!("http://{address}/")).expect("fixture URL"),
+    ))
+    .expect("client");
+    let token = BearerToken::new("one-call-secret").expect("fixture token");
+    client
+        .absences(CaseworkAuth::without_profile(&token))
+        .await
+        .expect("absences without profile");
+
+    let observations = observations.lock().expect("observations");
+    assert_eq!(observations.len(), 1);
+    assert_eq!(observations[0].0, "/v1/directory/absences");
+    assert!(observations[0].1.get("registry-casework-profile").is_none());
+    assert!(observations[0].1.get("registry-review-profile").is_none());
+    server.abort();
 }

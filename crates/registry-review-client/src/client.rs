@@ -15,8 +15,8 @@ use registry_review_protocol::{
     ReviewCancelRequest, ReviewCancelResponse, ReviewCreateRequest, ReviewProgressCode,
     ReviewRequestAccepted, ReviewRequestLifecycle, ReviewRequestView, ReviewResult,
     ReviewResultFeedPage, ReviewResultStatus, SubjectBinding, SubmissionDigest,
-    REVIEW_ASKS_FEED_PATH, REVIEW_ASK_NOT_OPEN_PROBLEM, REVIEW_PRODUCER_HEADER,
-    REVIEW_PROFILE_HEADER, REVIEW_REQUESTS_PATH, REVIEW_RESULTS_FEED_PATH,
+    ACCESS_PROFILE_QUERY_PARAM, REVIEW_ASKS_FEED_PATH, REVIEW_ASK_NOT_OPEN_PROBLEM,
+    REVIEW_PRODUCER_HEADER, REVIEW_REQUESTS_PATH, REVIEW_RESULTS_FEED_PATH,
     REVIEW_VALIDATION_PATH_HEADER, REVIEW_VALIDATION_REASON_HEADER,
 };
 use reqwest::header::{HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
@@ -866,12 +866,13 @@ impl ReviewClient {
         auth: &ReviewAuth<'_>,
     ) -> Result<RequestBuilder, ReviewClientError> {
         auth.check().map_err(ReviewClientError::invalid_request)?;
-        let profile = HeaderValue::from_str(auth.profile)
-            .map_err(|_| ReviewClientError::invalid_request("the review profile is invalid"))?;
-        Ok(request
+        let mut request = request
             .header(AUTHORIZATION, auth.token.authorization_header_value())
-            .header(HeaderName::from_static(REVIEW_PROFILE_HEADER), profile)
-            .header(ACCEPT, JSON_MEDIA_TYPE))
+            .header(ACCEPT, JSON_MEDIA_TYPE);
+        if let Some(profile) = auth.profile {
+            request = request.query(&[(ACCESS_PROFILE_QUERY_PARAM, profile)]);
+        }
+        Ok(request)
     }
 
     fn url_from_constant(&self, path: &str) -> Result<Url, ReviewClientError> {

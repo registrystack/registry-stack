@@ -7,22 +7,41 @@ use uuid::Uuid;
 
 const MAXIMUM_PAGE_SIZE: usize = 100;
 
-/// Authentication and authority profile for exactly one producer operation.
+/// Authentication and optional authority profile for exactly one producer operation.
 pub struct ReviewAuth<'a> {
     pub token: &'a BearerToken,
-    pub profile: &'a str,
+    pub profile: Option<&'a str>,
 }
 
 impl<'a> ReviewAuth<'a> {
     #[must_use]
     pub fn new(token: &'a BearerToken, profile: &'a str) -> Self {
+        Self {
+            token,
+            profile: Some(profile),
+        }
+    }
+
+    #[must_use]
+    pub fn without_profile(token: &'a BearerToken) -> Self {
+        Self {
+            token,
+            profile: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_optional_profile(token: &'a BearerToken, profile: Option<&'a str>) -> Self {
         Self { token, profile }
     }
 
     pub(crate) fn check(&self) -> Result<(), &'static str> {
-        if self.profile.is_empty()
-            || self.profile.len() > 128
-            || !self.profile.bytes().all(|byte| {
+        let Some(profile) = self.profile else {
+            return Ok(());
+        };
+        if profile.is_empty()
+            || profile.len() > 128
+            || !profile.bytes().all(|byte| {
                 byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
             })
         {
@@ -37,7 +56,7 @@ impl std::fmt::Debug for ReviewAuth<'_> {
         formatter
             .debug_struct("ReviewAuth")
             .field("token", &"<redacted>")
-            .field("profile", &"<selected>")
+            .field("profile", &self.profile.map(|_| "<selected>"))
             .finish()
     }
 }

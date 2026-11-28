@@ -47,7 +47,14 @@ pub(super) async fn feed(
     headers: HeaderMap,
 ) -> Response {
     assert_eq!(headers["authorization"], format!("Bearer {OUTGOING_TOKEN}"));
-    assert_eq!(headers["registry-review-profile"], "producer");
+    assert!(headers.get("registry-review-profile").is_none());
+    assert!(headers.get("registry-casework-profile").is_none());
+    assert_eq!(
+        query
+            .get(registry_review_protocol::ACCESS_PROFILE_QUERY_PARAM)
+            .map(String::as_str),
+        Some("producer")
+    );
     let cursor = query.get("cursor").map(|id| Uuid::parse_str(id).unwrap());
     let mut asks = state.asks.lock().unwrap();
     asks.feed_cursors.push(cursor);
@@ -72,10 +79,18 @@ pub(super) async fn feed(
 pub(super) async fn read(
     State(state): State<Arc<AuthorityState>>,
     AxumPath((_request, ask)): AxumPath<(Uuid, Uuid)>,
+    axum::extract::Query(query): axum::extract::Query<BTreeMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
     assert_eq!(headers["authorization"], format!("Bearer {OUTGOING_TOKEN}"));
-    assert_eq!(headers["registry-review-profile"], "producer");
+    assert!(headers.get("registry-review-profile").is_none());
+    assert!(headers.get("registry-casework-profile").is_none());
+    assert_eq!(
+        query
+            .get(registry_review_protocol::ACCESS_PROFILE_QUERY_PARAM)
+            .map(String::as_str),
+        Some("producer")
+    );
     let mut asks = state.asks.lock().unwrap();
     asks.reads.push(ask);
     let (status, body) = asks.replies.get(&ask).unwrap();
@@ -996,10 +1011,11 @@ async fn answer_command_commits_once_with_a_new_etag_and_its_own_delivery_deadli
 pub(super) async fn answer_remote(
     State(state): State<Arc<AuthorityState>>,
     AxumPath((_request, ask)): AxumPath<(Uuid, Uuid)>,
+    axum::extract::Query(query): axum::extract::Query<BTreeMap<String, String>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    authenticated(&headers);
+    authenticated(&headers, &query);
     assert_eq!(
         body.as_object()
             .unwrap()

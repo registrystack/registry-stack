@@ -70,11 +70,11 @@ class GeneratedContractTests(unittest.TestCase):
     def test_deleted_paths_and_service_profile_boundaries(self):
         self.assertFalse(any(path.startswith(("/v1/work-items","/events/sources")) for path in self.document["paths"]))
         parameters=self.operation("/v1/task-grants/{grant_id}/assertion","post")["parameters"]
-        self.assertFalse(any(parameter["name"] in (GEN.PROFILE,GEN.SOURCE_PROFILE) for parameter in parameters))
+        self.assertFalse(any(parameter["name"] in (GEN.ACCESS_PROFILE_QUERY,GEN.SOURCE_PROFILE) for parameter in parameters))
         parameters=self.operation("/v1/review-requests","post")["parameters"]
         self.assertFalse(any(parameter["name"]==GEN.SOURCE_PROFILE for parameter in parameters))
-        self.assertTrue(any(parameter["name"]==GEN.REVIEW_PROFILE and parameter["required"] for parameter in parameters))
-        self.assertFalse(any(parameter["name"]==GEN.PROFILE for parameter in parameters))
+        self.assertTrue(any(parameter["name"]==GEN.ACCESS_PROFILE_QUERY and parameter["in"]=="query" and not parameter["required"] for parameter in parameters))
+        self.assertFalse(any(parameter["name"] in ("registry-casework-profile","registry-review-profile") for parameter in parameters))
 
     def test_review_accountability_rejects_source_headers_in_openapi(self):
         parameters=self.operation("/v1/review-accountability/{event_id}")["parameters"]
@@ -84,7 +84,8 @@ class GeneratedContractTests(unittest.TestCase):
 
     def test_mutation_revision_and_idempotency_fences_are_explicit(self):
         parameters=self.operation("/v1/review-tasks/{task_id}/decisions","post")["parameters"]
-        self.assertEqual({parameter["name"] for parameter in parameters if parameter["required"] and parameter["in"]=="header"},{GEN.PROFILE,"If-Match","Idempotency-Key"})
+        self.assertEqual({parameter["name"] for parameter in parameters if parameter["required"] and parameter["in"]=="header"},{"If-Match","Idempotency-Key"})
+        self.assertTrue(any(parameter["name"]==GEN.ACCESS_PROFILE_QUERY and parameter["in"]=="query" and not parameter["required"] for parameter in parameters))
         body=self.operation("/v1/review-tasks/{task_id}/decisions","post")["requestBody"]
         self.assertEqual(body["content"]["application/json"]["schema"],GEN.ref("ReviewTaskDecisionRequest"))
         preview=self.operation("/v1/directory/caseload/preview","post")

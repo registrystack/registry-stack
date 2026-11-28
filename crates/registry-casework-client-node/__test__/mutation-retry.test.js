@@ -74,7 +74,7 @@ test('an absence answered 503 is resent once under the same key and succeeds', a
   assert.equal(requests.length, 2);
   for (const request of requests) {
     assert.equal(request.method, 'POST');
-    assert.equal(request.path, '/v1/directory/absences');
+    assert.equal(request.path, '/v1/directory/absences?accessProfile=administrator');
     assert.equal(request.headers['idempotency-key'], 'absence-1');
     assert.equal(request.headers['if-match'], '"2"');
     assert.equal(request.body, requests[0].body);

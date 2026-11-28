@@ -151,7 +151,7 @@ test('a product 401 keeps its validated problem and identifies the module', asyn
     type: 'https://id.registrystack.org/problems/registry-casework/authentication/refused',
   }), { status: 401, headers: { 'content-type': 'application/problem+json' } }))
   await assert.rejects(make(Casework, { baseUrl, fetch }).call('describeCasework', {
-    headers: { 'registry-casework-profile': 'fixture' },
+    query: { accessProfile: 'fixture' },
   }), (error: unknown) => {
     assert.ok(error instanceof RegistryError)
     assert.deepEqual([error.kind, error.reason, error.outcomeUnknown, error.problem?.code],

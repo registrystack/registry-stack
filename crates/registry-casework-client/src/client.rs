@@ -15,8 +15,8 @@ use registry_casework_core::{
     ReviewRequestAccepted, ReviewRequestView, ReviewResultFeedPage, ReviewSourceBindingStatus,
     ReviewStaffingQuery, ReviewTask, ReviewTaskContext, ReviewTaskContextData, ReviewTaskDraft,
     ReviewTaskDraftInput, ReviewTaskMarker, ReviewTaskPage, ReviewTaskState, ReviewValidationError,
-    ReviewValidationReason, SupervisoryReviewTaskPage, CASEWORK_PROBLEM_TYPE_BASE,
-    CASEWORK_PROFILE_HEADER, DIRECTORY_TARGETS_PATH, IDEMPOTENCY_KEY_HEADER,
+    ReviewValidationReason, SupervisoryReviewTaskPage, ACCESS_PROFILE_QUERY_PARAM,
+    CASEWORK_PROBLEM_TYPE_BASE, DIRECTORY_TARGETS_PATH, IDEMPOTENCY_KEY_HEADER,
     MAXIMUM_CASEWORK_IDEMPOTENCY_KEY_BYTES, MAXIMUM_CASEWORK_PROFILE_BYTES, SOURCE_PROFILE_HEADER,
     VALIDATION_ALLOWED_HEADER, VALIDATION_PATH_HEADER, VALIDATION_REASON_HEADER,
 };
@@ -133,7 +133,7 @@ impl CaseworkClient {
         reject_source_profile(&auth)?;
         self.review
             .create_or_recover_request(
-                ProducerReviewAuth::new(auth.token, auth.profile),
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
                 idempotency_key,
                 request,
                 expected_submission_digest,
@@ -151,7 +151,7 @@ impl CaseworkClient {
         reject_source_profile(&auth)?;
         self.review
             .request(
-                ProducerReviewAuth::new(auth.token, auth.profile),
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
                 request_id,
             )
             .await
@@ -180,7 +180,10 @@ impl CaseworkClient {
         }
         let observation = self
             .review
-            .result_observation(ProducerReviewAuth::new(auth.token, auth.profile), expected)
+            .result_observation(
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
+                expected,
+            )
             .await;
         let outcome = observation
             .outcome
@@ -213,7 +216,7 @@ impl CaseworkClient {
         reject_source_profile(&auth)?;
         self.review
             .requester_results(
-                ProducerReviewAuth::new(auth.token, auth.profile),
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
                 &ReviewResultsQuery {
                     cursor: query.cursor,
                     limit: query.limit,
@@ -234,7 +237,7 @@ impl CaseworkClient {
         reject_source_profile(&auth)?;
         self.review
             .cancel_request(
-                ProducerReviewAuth::new(auth.token, auth.profile),
+                ProducerReviewAuth::with_optional_profile(auth.token, auth.profile),
                 expected,
                 idempotency_key,
                 cancellation,
@@ -314,10 +317,12 @@ impl CaseworkClient {
                         .queue
                         .as_ref()
                         .is_some_and(|queue| &task.queue != queue)
-                    || !task
-                        .eligible_profiles
-                        .iter()
-                        .any(|profile| profile == auth.profile)
+                    || auth.profile.is_some_and(|selected| {
+                        !task
+                            .eligible_profiles
+                            .iter()
+                            .any(|profile| profile == selected)
+                    })
             })
         {
             return Err(protocol(
@@ -1555,14 +1560,13 @@ impl CaseworkClient {
         request: RequestBuilder,
         auth: &CaseworkAuth<'_>,
     ) -> Result<RequestBuilder, CaseworkClientError> {
-        validate_identifier(auth.profile, "the selected Casework profile is invalid")?;
-        let profile = HeaderValue::from_str(auth.profile).map_err(|_| {
-            CaseworkClientError::invalid_request("the selected Casework profile is invalid")
-        })?;
         let mut request = request
             .header(AUTHORIZATION, auth.token.authorization_header_value())
-            .header(HeaderName::from_static(CASEWORK_PROFILE_HEADER), profile)
             .header(ACCEPT, JSON_MEDIA_TYPE);
+        if let Some(profile) = auth.profile {
+            validate_identifier(profile, "the selected Casework profile is invalid")?;
+            request = request.query(&[(ACCESS_PROFILE_QUERY_PARAM, profile)]);
+        }
         let source_profile = match auth.source_credential {
             Some(source) => {
                 if auth
@@ -2089,7 +2093,11 @@ fn valid_staffing_page(tasks: &[ReviewTask], query: &ReviewStaffingQuery) -> boo
     })
 }
 
-fn staffing_task_matches(task: &ReviewTask, query: &ReviewStaffingQuery, profile: &str) -> bool {
+fn staffing_task_matches(
+    task: &ReviewTask,
+    query: &ReviewStaffingQuery,
+    profile: Option<&str>,
+) -> bool {
     task.revision > 0
         && !task.task_id.is_nil()
         && query
@@ -2105,10 +2113,13 @@ fn staffing_task_matches(task: &ReviewTask, query: &ReviewStaffingQuery, profile
             .reference
             .as_ref()
             .is_none_or(|reference| task.display_reference.as_ref() == Some(reference))
-        && task
-            .eligible_profiles
-            .iter()
-            .any(|eligible| eligible == profile)
+        && match profile {
+            Some(selected) => task
+                .eligible_profiles
+                .iter()
+                .any(|eligible| eligible == selected),
+            None => !task.eligible_profiles.is_empty(),
+        }
 }
 
 fn valid_staffing_tasks(tasks: impl Iterator<Item = (Uuid, i64)>) -> bool {

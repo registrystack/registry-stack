@@ -35,7 +35,7 @@ pub const REVIEW_ASK_NOT_OPEN_PROBLEM: &str = "review.ask-not-open";
 /// Authenticated producer identity on successful create/recovery responses.
 /// One ASCII identifier of at most 128 bytes; never an identity inferred from a digest.
 pub const REVIEW_PRODUCER_HEADER: &str = "registry-review-producer";
-pub const REVIEW_PROFILE_HEADER: &str = "registry-review-profile";
+pub const ACCESS_PROFILE_QUERY_PARAM: &str = "accessProfile";
 pub const REVIEW_VALIDATION_PATH_HEADER: &str = "registry-review-validation-path";
 pub const REVIEW_VALIDATION_REASON_HEADER: &str = "registry-review-validation-reason";
 

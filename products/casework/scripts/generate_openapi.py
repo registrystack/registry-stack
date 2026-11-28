@@ -13,8 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 OUTPUT = ROOT / "products/casework/generated/registry-casework.openapi.json"
-PROFILE = "registry-casework-profile"
-REVIEW_PROFILE = "registry-review-profile"
+ACCESS_PROFILE_QUERY = "accessProfile"
 SOURCE_PROFILE = "registry-source-profile"
 DELEGATED_READER = "registry-casework-delegated-reader"
 
@@ -177,7 +176,18 @@ def problem_schemas(entries: list[dict]) -> dict:
     result={"Problem":base}
     for entry in entries:
         uri=entry["uri"]
-        result[problem_component_name(entry["code"])]={"allOf":[ref("Problem"),{"properties":{"type":{"const":uri},"title":{"const":entry["title"]},"status":{"const":entry["httpStatuses"][0]},"detail":{"const":entry["description"]},"code":{"const":entry["code"]}}}]}
+        if entry["code"]=="access-profile.ambiguous":
+            result[problem_component_name(entry["code"])]=object_schema({
+                "type":{"type":"string","const":uri},
+                "title":{"type":"string","const":entry["title"]},
+                "status":{"type":"integer","const":entry["httpStatuses"][0]},
+                "detail":{"type":"string","const":entry["description"]},
+                "code":{"type":"string","const":entry["code"]},
+                "traceId":text,
+                "accessProfiles":{"type":"array","items":bounded_identifier()},
+            },["type","title","status","detail","code","traceId","accessProfiles"])
+        else:
+            result[problem_component_name(entry["code"])]={"allOf":[ref("Problem"),{"properties":{"type":{"const":uri},"title":{"const":entry["title"]},"status":{"const":entry["httpStatuses"][0]},"detail":{"const":entry["description"]},"code":{"const":entry["code"]}}}]}
     return result
 
 def problem_responses(codes: set[str], catalog: dict) -> dict:
@@ -194,8 +204,11 @@ def problem_responses(codes: set[str], catalog: dict) -> dict:
         result[str(status)]=value
     return result
 
+def problem_properties(component: dict) -> dict:
+    return component["allOf"][1]["properties"] if "allOf" in component else component["properties"]
+
 def schema_problem_codes(openapi: dict, schema: dict) -> set[str]:
-    return {openapi["components"]["schemas"][variant["$ref"].rsplit("/",1)[1]]["allOf"][1]["properties"]["code"]["const"] for variant in schema.get("oneOf",[schema])}
+    return {problem_properties(openapi["components"]["schemas"][variant["$ref"].rsplit("/",1)[1]])["code"]["const"] for variant in schema.get("oneOf",[schema])}
 
 def verify_operation_responses(openapi: dict, contract: dict) -> None:
     catalog={entry["code"]:entry for entry in contract["entries"]}
@@ -230,7 +243,7 @@ def document(contract: dict, wire: dict) -> dict:
             if endpoint.delegated:
                 parameters.append(parameter(DELEGATED_READER,"header",bounded_identifier(),True,"The exact operator-configured delegated staff reader policy."))
             else:
-                parameters.append(parameter(REVIEW_PROFILE if endpoint.review else PROFILE,"header",bounded_identifier(),True,"The caller's exact governed access profile for this protocol."))
+                parameters.append(parameter(ACCESS_PROFILE_QUERY,"query",bounded_identifier(),False,"Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit."))
         if endpoint.source:
             source_description = (
                 "The source profile admitted by the selected delegated reader policy. The source provider acquires separate per-call downstream authority."

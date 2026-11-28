@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Conforming authenticated loopback Review authority with synthetic values.
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
@@ -12,6 +12,7 @@ use registry_review_client::{
     ReviewRequestView, ReviewResult, ReviewResultStatus,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc, Mutex,
@@ -146,14 +147,16 @@ impl LocalAuthority {
             .submission_digest = digest;
     }
 }
-fn authenticated(headers: &HeaderMap) -> bool {
+fn authenticated(headers: &HeaderMap, query: &BTreeMap<String, String>) -> bool {
     headers
         .get("authorization")
         .and_then(|value| value.to_str().ok())
         == Some("Bearer synthetic-loopback-review-token")
-        && headers
-            .get(registry_review_protocol::REVIEW_PROFILE_HEADER)
-            .and_then(|value| value.to_str().ok())
+        && headers.get("registry-review-profile").is_none()
+        && headers.get("registry-casework-profile").is_none()
+        && query
+            .get(registry_review_protocol::ACCESS_PROFILE_QUERY_PARAM)
+            .map(String::as_str)
             == Some("producer")
 }
 fn response(status: StatusCode, value: Value) -> Response {
@@ -168,10 +171,11 @@ fn response(status: StatusCode, value: Value) -> Response {
 }
 async fn create(
     State(state): State<Arc<StateData>>,
+    Query(query): Query<BTreeMap<String, String>>,
     headers: HeaderMap,
     Json(request): Json<ReviewCreateRequest>,
 ) -> Response {
-    assert!(authenticated(&headers));
+    assert!(authenticated(&headers, &query));
     assert!(headers.contains_key("idempotency-key"));
     request.check().unwrap();
     assert!(
@@ -212,9 +216,10 @@ async fn create(
 async fn request(
     State(state): State<Arc<StateData>>,
     Path(id): Path<Uuid>,
+    Query(query): Query<BTreeMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    assert!(authenticated(&headers));
+    assert!(authenticated(&headers, &query));
     state.reads.fetch_add(1, Ordering::SeqCst);
     let accepted = state.accepted.lock().unwrap().clone().unwrap();
     assert_eq!(id, accepted.request_id);
@@ -238,9 +243,10 @@ async fn request(
 async fn result(
     State(state): State<Arc<StateData>>,
     Path(id): Path<Uuid>,
+    Query(query): Query<BTreeMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    assert!(authenticated(&headers));
+    assert!(authenticated(&headers, &query));
     state.results.fetch_add(1, Ordering::SeqCst);
     if state.results_unavailable.load(Ordering::SeqCst) {
         return response(StatusCode::SERVICE_UNAVAILABLE, json!({}));
@@ -249,7 +255,7 @@ async fn result(
     assert_eq!(id, result.request_id);
     response(StatusCode::OK, json!(result))
 }
-async fn feed(headers: HeaderMap) -> Response {
-    assert!(authenticated(&headers));
+async fn feed(Query(query): Query<BTreeMap<String, String>>, headers: HeaderMap) -> Response {
+    assert!(authenticated(&headers, &query));
     response(StatusCode::OK, json!({"items":[]}))
 }
