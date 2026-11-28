@@ -33,6 +33,8 @@ pub(super) async fn install(client: &impl GenericClient) -> Result<(), MutationE
         ALTER TABLE registry_internal.registry_proposal_review_asks
             ADD COLUMN IF NOT EXISTS last_feed_changed_at_wire text
             CHECK (last_feed_changed_at_wire IS NULL OR octet_length(last_feed_changed_at_wire)<=64);
+        ALTER TABLE registry_internal.registry_proposal_review_asks
+            ADD COLUMN IF NOT EXISTS last_feed_event_id uuid;
         CREATE INDEX IF NOT EXISTS registry_proposal_review_asks_version
             ON registry_internal.registry_proposal_review_asks(action_id,proposal_id,submission_version,asked_at DESC,ask_id);
         CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_review_ask_answers (
