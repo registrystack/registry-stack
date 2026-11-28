@@ -51,8 +51,9 @@ booking authorization. The request excludes manager identity, duplicate keys,
 external references and task capabilities. A later admission checks current
 capacity and its own authority and policy.
 
-`preview_source_busy(token, profile, snapshot)` and `apply_source_busy` reconcile
-a bounded source-owned busy snapshot under one explicitly selected profile.
+`preview_source_busy(token, snapshot, *, access_profile=None)` and
+`apply_source_busy` reconcile a bounded source-owned busy snapshot under the
+server-chosen or explicitly selected access profile.
 Inputs contain coverage, freshness, external event identifiers/revisions and
 busy intervals, with no descriptions, attendees or booking identities.
 Apply makes one attempt. Recover uncertainty with the exact original body and

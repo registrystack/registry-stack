@@ -128,7 +128,7 @@ async fn collect_staff(
             state: None,
             resource: None,
             external_reference: None,
-            profile: Some(profile.clone()),
+            access_profile: Some(profile.clone()),
             cursor: cursor.clone(),
             limit: Some(OPERATIONAL_PAGE_SIZE),
         };
@@ -308,7 +308,7 @@ mod tests {
                     Some("north-counter")
                 );
                 assert_eq!(
-                    query.get("profile").map(String::as_str),
+                    query.get("accessProfile").map(String::as_str),
                     Some("calendar-export")
                 );
                 assert_eq!(

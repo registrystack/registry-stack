@@ -166,7 +166,7 @@ def main() -> None:
         "start": args.start,
         "end": args.end,
         "timeBasis": "occupied",
-        "profile": args.profile,
+        "accessProfile": args.profile,
     }
     for name in ("offering", "resource"):
         if getattr(args, name):

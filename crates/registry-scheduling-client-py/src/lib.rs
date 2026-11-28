@@ -495,12 +495,13 @@ impl SchedulingClient {
         )
     }
 
+    #[pyo3(signature = (token, request, *, access_profile=None))]
     fn preview_source_busy<'py>(
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
         request: &Bound<'_, PyAny>,
+        access_profile: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
         let request: BusyReconciliationRequest = input(py, request)?;
@@ -509,19 +510,20 @@ impl SchedulingClient {
             py.detach(|| {
                 self.runtime.block_on(self.inner.preview_source_busy(
                     SchedulingAuth::new(&token),
-                    profile,
+                    access_profile,
                     &request,
                 ))
             }),
         )
     }
 
+    #[pyo3(signature = (token, request, *, access_profile=None))]
     fn apply_source_busy<'py>(
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
         request: &Bound<'_, PyAny>,
+        access_profile: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
         let request: BusyReconciliationRequest = input(py, request)?;
@@ -530,7 +532,7 @@ impl SchedulingClient {
             py.detach(|| {
                 self.runtime.block_on(self.inner.apply_source_busy(
                     SchedulingAuth::new(&token),
-                    profile,
+                    access_profile,
                     &request,
                 ))
             }),

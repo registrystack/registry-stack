@@ -131,7 +131,7 @@ async fn an_assisted_manager_is_selected_only_from_fresh_exact_source_authority(
         appointments_by_reference_uri("manager-detail-only", 10, None),
         format!("/v1/appointments/{appointment_id}/history"),
         format!(
-            "/v1/operational/appointments?service=registry-update&location=north-counter&start={}&end={}&timeBasis=displayed&profile=desk",
+            "/v1/operational/appointments?service=registry-update&location=north-counter&start={}&end={}&timeBasis=displayed&accessProfile=desk",
             stamp(pinned_now()),
             stamp(pinned_now() + TimeDelta::days(1)),
         ),

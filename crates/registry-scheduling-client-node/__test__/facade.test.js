@@ -449,12 +449,13 @@ test('source busy preview and apply select one profile and preserve CAS and mini
   const preview = { ...common, expectedRevision: 0, currentRevision: 0 };
   const applied = { ...common, kind: 'applied', revision: 1 };
   const { client: scheduling, requests } = await client(context, (_, url) => answered(200, url.pathname.endsWith('/preview') ? preview : applied));
-  assert.deepEqual((await scheduling.previewSourceBusy('synthetic-token', 'calendar-main', request)).value, preview);
-  assert.deepEqual((await scheduling.applySourceBusy('synthetic-token', 'calendar-main', request)).value, applied);
+  assert.deepEqual((await scheduling.previewSourceBusy('synthetic-token', request)).value, preview);
+  assert.deepEqual((await scheduling.applySourceBusy('synthetic-token', request, 'calendar-main')).value, applied);
   assert.deepEqual(requests.map(({ path }) => path), ['/v1/source-busy/preview', '/v1/source-busy/apply']);
+  assert.deepEqual(requests[0].query, {});
+  assert.deepEqual(requests[1].query, { accessProfile: 'calendar-main' });
   for (const sent of requests) {
     assert.equal(sent.method, 'POST');
-    assert.deepEqual(sent.query, { profile: 'calendar-main' });
     assert.equal(sent.headers['idempotency-key'], undefined);
     assert.deepEqual(JSON.parse(sent.body), request);
   }
@@ -463,18 +464,18 @@ test('source busy preview and apply select one profile and preserve CAS and mini
 test('source busy rejects unbounded, inconsistent and descriptive data before I/O', async (context) => {
   const request = busySnapshot();
   await refusedBeforeAnyRequest(context, [
-    (scheduling) => scheduling.previewSourceBusy('synthetic-token', '../other', request),
-    (scheduling) => scheduling.applySourceBusy('synthetic-token', 'calendar-main', { ...request, sourceId: 'other-source' }),
-    (scheduling) => scheduling.applySourceBusy('synthetic-token', 'calendar-main', { ...request, records: [{ ...request.records[0], attendees: ['private'] }] }),
-    (scheduling) => scheduling.applySourceBusy('synthetic-token', 'calendar-main', { ...request, records: Array.from({ length: 4097 }, () => request.records[0]) }),
-    (scheduling) => scheduling.applySourceBusy('synthetic-token', 'calendar-main', { ...request, coverage: { ...request.coverage, resources: [] } }),
-    (scheduling) => scheduling.applySourceBusy('synthetic-token', 'calendar-main', { ...request, status: 'unavailable' }),
+    (scheduling) => scheduling.previewSourceBusy('synthetic-token', request, '../other'),
+    (scheduling) => scheduling.applySourceBusy('synthetic-token', { ...request, sourceId: 'other-source' }, 'calendar-main'),
+    (scheduling) => scheduling.applySourceBusy('synthetic-token', { ...request, records: [{ ...request.records[0], attendees: ['private'] }] }, 'calendar-main'),
+    (scheduling) => scheduling.applySourceBusy('synthetic-token', { ...request, records: Array.from({ length: 4097 }, () => request.records[0]) }, 'calendar-main'),
+    (scheduling) => scheduling.applySourceBusy('synthetic-token', { ...request, coverage: { ...request.coverage, resources: [] } }, 'calendar-main'),
+    (scheduling) => scheduling.applySourceBusy('synthetic-token', { ...request, status: 'unavailable' }, 'calendar-main'),
   ]);
 });
 
 test('source busy apply leaves an uncertain outcome for explicit same-body recovery without resending', async (context) => {
   const { client: scheduling, requests } = await client(context, () => ({ status: 503 }));
-  await assert.rejects(scheduling.applySourceBusy('synthetic-token', 'calendar-main', busySnapshot()), (error) => {
+  await assert.rejects(scheduling.applySourceBusy('synthetic-token', busySnapshot(), 'calendar-main'), (error) => {
     assert.equal(error.outcomeUnknown, true);
     return true;
   });
@@ -641,7 +642,7 @@ test('listOperationalAppointments carries one role-bounded work-list query', asy
     state: 'confirmed',
     resource: 'clerk-2',
     externalReference: REFERENCE,
-    profile: 'desk',
+    accessProfile: 'desk',
     cursor: 'next',
     limit: 25,
   };
@@ -660,10 +661,14 @@ test('listOperationalAppointments carries one role-bounded work-list query', asy
     externalReferenceProduct: 'casework',
     externalReferenceRecordType: 'review-task',
     externalReferenceIdentifier: 'case:1234',
-    profile: 'desk',
+    accessProfile: 'desk',
     cursor: 'next',
     limit: '25',
   });
+  const withoutSelector = { ...query };
+  delete withoutSelector.accessProfile;
+  await scheduling.listOperationalAppointments('one-call-secret', withoutSelector);
+  assert.equal('accessProfile' in requests[1].query, false);
 });
 
 test('listOperationalAppointments refuses an invalid role query before any request', async (context) => {

@@ -11,7 +11,7 @@ fn operator(subject: &str) -> String {
 
 pub(super) fn operational_uri(start: DateTime<Utc>, end: DateTime<Utc>, profile: &str) -> String {
     format!(
-        "/v1/operational/appointments?service=registry-update&location=north-counter&start={}&end={}&timeBasis=displayed&profile={profile}",
+        "/v1/operational/appointments?service=registry-update&location=north-counter&start={}&end={}&timeBasis=displayed&accessProfile={profile}",
         stamp(start),
         stamp(end),
     )
@@ -65,9 +65,12 @@ async fn operational_pages_require_one_profile_and_bind_every_authority_dimensio
     }
 
     let credential = operator("operations-one");
-    let (status, ambiguous) = fx.get(&uri.replace("&profile=desk", ""), &credential).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{ambiguous}");
-    assert_eq!(ambiguous["code"], "profile.not-authorized");
+    let (status, ambiguous) = fx
+        .get(&uri.replace("&accessProfile=desk", ""), &credential)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{ambiguous}");
+    assert_eq!(ambiguous["code"], "access-profile.ambiguous");
+    assert_eq!(ambiguous["accessProfiles"], json!(["desk", "supervisor"]));
     let (status, first_page) = fx.get(&uri, &credential).await;
     assert_eq!(status, StatusCode::OK, "{first_page}");
     let item = &first_page["items"][0];
@@ -117,7 +120,7 @@ async fn operational_pages_require_one_profile_and_bind_every_authority_dimensio
     );
     assert_eq!(
         fx.get(
-            &continuation.replace("profile=desk", "profile=supervisor"),
+            &continuation.replace("accessProfile=desk", "accessProfile=supervisor"),
             &credential,
         )
         .await
@@ -254,6 +257,7 @@ pub(super) fn arrival_operational_authority(
             ],
             external_reference_products: Vec::new(),
         },
+        default: false,
     };
     authorize_operational_read(
         &BTreeMap::from([("arrivals".into(), profile)]),

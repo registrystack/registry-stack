@@ -48,12 +48,13 @@ use thiserror::Error;
 
 use crate::config::OidcConfig;
 use crate::operational::{
-    authorize_operational_read, AuthorizedOperationalRead, OperationalIdentity,
-    OperationalReadFilter, OperationalReadProfileConfig,
+    authorize_operational_read, AuthorizedOperationalRead, OperationalAuthorizationError,
+    OperationalIdentity, OperationalReadFilter, OperationalReadProfileConfig,
 };
 use crate::service::{Caller, DetailAdmission, APPOINTMENT_READ_ACTION};
 use crate::source_busy::{
-    authorize_busy_source, AuthorizedBusySource, BusyImportProfileConfig, BusySourceIdentity,
+    authorize_busy_source, AuthorizedBusySource, BusyAuthorizationError, BusyImportProfileConfig,
+    BusySourceIdentity,
 };
 
 /// The actor kind recorded for a caller that neither the operator nor the
@@ -332,7 +333,7 @@ impl SchedulingAuthenticator {
     pub async fn authenticate_busy_source(
         &self,
         token: &str,
-        profile_selector: &str,
+        profile_selector: Option<&str>,
     ) -> Result<AuthorizedBusySource, AuthenticationFailure> {
         let authenticated = self.verified_caller(token).await?;
         let client = authenticated
@@ -347,12 +348,24 @@ impl SchedulingAuthenticator {
         authorize_busy_source(
             &self.busy_import_profiles,
             &authenticated.scopes,
-            Some(profile_selector),
+            profile_selector,
             identity,
         )
-        .map_err(|error| {
-            AuthenticationFailure::from(AuthenticationError::Profile(error.failed_check()))
-                .declaring(self.declared_busy_scope(&authenticated.scope_claim, profile_selector))
+        .map_err(|error| match error {
+            BusyAuthorizationError::Ambiguous(profiles) => {
+                AuthenticationFailure::from(AuthenticationError::AmbiguousProfile(profiles))
+            }
+            BusyAuthorizationError::Profile => AuthenticationFailure::from(
+                AuthenticationError::Profile(FailedCheck::AccessProfile),
+            ),
+            BusyAuthorizationError::NotAdmitted(check) => {
+                let mut failure = AuthenticationFailure::from(AuthenticationError::Profile(check));
+                if let Some(selector) = profile_selector {
+                    failure = failure
+                        .declaring(self.declared_busy_scope(&authenticated.scope_claim, selector));
+                }
+                failure
+            }
         })
     }
 
@@ -362,6 +375,21 @@ impl SchedulingAuthenticator {
     fn declared_busy_scope(&self, scope_claim: &str, profile_selector: &str) -> DeclaredScope {
         let declared = DeclaredScope::new(scope_claim);
         match self.busy_import_profiles.get(profile_selector) {
+            Some(profile) => declared
+                .with_required_scope(&profile.scope)
+                .with_access_profile(profile_selector),
+            None => declared,
+        }
+    }
+
+    /// The configured values an operational-read scope refusal's log line names.
+    fn declared_operational_scope(
+        &self,
+        scope_claim: &str,
+        profile_selector: &str,
+    ) -> DeclaredScope {
+        let declared = DeclaredScope::new(scope_claim);
+        match self.appointment_read_profiles.get(profile_selector) {
             Some(profile) => declared
                 .with_required_scope(&profile.scope)
                 .with_access_profile(profile_selector),
@@ -397,8 +425,26 @@ impl SchedulingAuthenticator {
             filter,
             now,
         )
-        .map_err(|_| {
-            AuthenticationFailure::from(AuthenticationError::Profile(FailedCheck::AccessProfile))
+        .map_err(|error| match error {
+            OperationalAuthorizationError::Ambiguous(profiles) => {
+                AuthenticationFailure::from(AuthenticationError::AmbiguousProfile(profiles))
+            }
+            OperationalAuthorizationError::Profile => AuthenticationFailure::from(
+                AuthenticationError::Profile(FailedCheck::AccessProfile),
+            ),
+            OperationalAuthorizationError::MissingScope => {
+                let mut failure =
+                    AuthenticationFailure::from(AuthenticationError::Profile(FailedCheck::Scope));
+                if let Some(selector) = profile_selector {
+                    failure = failure.declaring(
+                        self.declared_operational_scope(&authenticated.scope_claim, selector),
+                    );
+                }
+                failure
+            }
+            OperationalAuthorizationError::Operation => {
+                AuthenticationFailure::from(AuthenticationError::Profile(FailedCheck::Operation))
+            }
         })
     }
 
@@ -515,7 +561,7 @@ impl std::fmt::Debug for SchedulingAuthenticator {
 /// Why authentication refused a request. Each refusal carries the check it
 /// failed, which only the operator sees: the answer to the caller is the same
 /// for every check of one kind.
-#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum AuthenticationError {
     #[error("the bearer credential was refused")]
     Refused(FailedCheck),
@@ -523,6 +569,8 @@ pub enum AuthenticationError {
     Claims(FailedCheck),
     #[error("the caller's authentication profile is not authorized for this request")]
     Profile(FailedCheck),
+    #[error("multiple access profiles admit this request on this route")]
+    AmbiguousProfile(Vec<String>),
     #[error("production refuses task assertions issued in development")]
     DevelopmentAssertion,
     /// The verifier could not reach a verdict at all.
@@ -665,6 +713,7 @@ mod tests {
                         fields: vec![crate::operational::OperationalProjectionField::Resource],
                         external_reference_products: Vec::new(),
                     },
+                    default: false,
                 },
             ),
             (
@@ -683,6 +732,7 @@ mod tests {
                         fields: vec![crate::operational::OperationalProjectionField::Resource],
                         external_reference_products: Vec::new(),
                     },
+                    default: false,
                 },
             ),
         ]);
@@ -965,9 +1015,12 @@ mod tests {
             authenticator
                 .authenticate_operational_read(&two_roles, None, operational_filter(), Utc::now(),)
                 .await,
-            Err(AuthenticationFailure::from(AuthenticationError::Profile(
-                FailedCheck::AccessProfile
-            )))
+            Err(AuthenticationFailure::from(
+                AuthenticationError::AmbiguousProfile(vec![
+                    "north-desk".to_owned(),
+                    "south-desk".to_owned(),
+                ])
+            ))
         );
         let authorized = authenticator
             .authenticate_operational_read(

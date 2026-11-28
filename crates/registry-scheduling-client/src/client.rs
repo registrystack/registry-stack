@@ -55,7 +55,7 @@ const SERVICE_QUERY_PARAMETER: &str = "service";
 const LOCATION_QUERY_PARAMETER: &str = "location";
 const TIME_BASIS_QUERY_PARAMETER: &str = "timeBasis";
 const STATE_QUERY_PARAMETER: &str = "state";
-const PROFILE_QUERY_PARAMETER: &str = "profile";
+const ACCESS_PROFILE_QUERY_PARAMETER: &str = "accessProfile";
 
 pub struct SchedulingClient {
     peer_policy: PeerPolicy,
@@ -263,15 +263,16 @@ impl SchedulingClient {
         self.send_json(request, StatusCode::OK).await
     }
 
-    /// Preview one source-owned snapshot under the explicitly selected profile.
+    /// Preview one source-owned snapshot under the server-chosen or explicitly
+    /// selected access profile.
     pub async fn preview_source_busy(
         &self,
         auth: SchedulingAuth<'_>,
-        profile: &str,
+        access_profile: Option<&str>,
         snapshot: &BusyReconciliationRequest,
     ) -> Result<SchedulingComplete<BusyReconciliationPreview>, SchedulingClientError> {
         let request =
-            self.source_busy_request(auth, profile, snapshot, BUSY_SOURCE_PREVIEW_PATH)?;
+            self.source_busy_request(auth, access_profile, snapshot, BUSY_SOURCE_PREVIEW_PATH)?;
         self.send_json(request, StatusCode::OK).await
     }
 
@@ -281,32 +282,33 @@ impl SchedulingClient {
     pub async fn apply_source_busy(
         &self,
         auth: SchedulingAuth<'_>,
-        profile: &str,
+        access_profile: Option<&str>,
         snapshot: &BusyReconciliationRequest,
     ) -> Result<SchedulingComplete<BusyApplyOutcome>, SchedulingClientError> {
-        let request = self.source_busy_request(auth, profile, snapshot, BUSY_SOURCE_APPLY_PATH)?;
+        let request =
+            self.source_busy_request(auth, access_profile, snapshot, BUSY_SOURCE_APPLY_PATH)?;
         self.send_json(request, StatusCode::OK).await
     }
 
     fn source_busy_request(
         &self,
         auth: SchedulingAuth<'_>,
-        profile: &str,
+        access_profile: Option<&str>,
         snapshot: &BusyReconciliationRequest,
         path: &str,
     ) -> Result<RequestBuilder, SchedulingClientError> {
-        if !valid_identifier(profile) || snapshot.validate_wire().is_err() {
+        if access_profile.is_some_and(|profile| !valid_identifier(profile))
+            || snapshot.validate_wire().is_err()
+        {
             return Err(SchedulingClientError::invalid_request(
                 "the source busy request is invalid",
             ));
         }
-        Ok(self.authorized(
-            self.http
-                .post(self.url_from_constant(path)?)
-                .query(&[(PROFILE_QUERY_PARAMETER, profile)])
-                .json(snapshot),
-            &auth,
-        ))
+        let mut builder = self.http.post(self.url_from_constant(path)?);
+        if let Some(profile) = access_profile {
+            builder = builder.query(&[(ACCESS_PROFILE_QUERY_PARAMETER, profile)]);
+        }
+        Ok(self.authorized(builder.json(snapshot), &auth))
     }
 
     /// Reserve an admission instead of committing it. The request body is
@@ -487,8 +489,8 @@ impl SchedulingClient {
                 ),
             ]);
         }
-        if let Some(profile) = selection.profile.as_deref() {
-            query.push((PROFILE_QUERY_PARAMETER, profile.to_owned()));
+        if let Some(profile) = selection.access_profile.as_deref() {
+            query.push((ACCESS_PROFILE_QUERY_PARAMETER, profile.to_owned()));
         }
         if let Some(cursor) = selection.cursor.as_deref() {
             query.push((CURSOR_QUERY_PARAMETER, cursor.to_owned()));
@@ -1030,7 +1032,7 @@ fn validate_operational_selection(
         Some(selection.location.as_str()),
         selection.offering.as_deref(),
         selection.resource.as_deref(),
-        selection.profile.as_deref(),
+        selection.access_profile.as_deref(),
     ]
     .into_iter()
     .flatten()

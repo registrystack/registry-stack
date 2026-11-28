@@ -699,6 +699,7 @@ fn authenticator_declaring(
             .collect(),
             external_reference_products: vec!["registry-casework".to_owned()],
         },
+        default: false,
     };
     let profiles = AuthorizationProfiles {
         reads_scope: "scheduling-read".to_owned(),

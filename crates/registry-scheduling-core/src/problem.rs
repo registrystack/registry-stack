@@ -17,6 +17,7 @@
 
 use crate::naming::SCHEDULING_PROBLEM_TYPE_BASE;
 
+pub const ACCESS_PROFILE_AMBIGUOUS_PROBLEM: &str = "access-profile.ambiguous";
 pub const AUTHENTICATION_REFUSED_PROBLEM: &str = "authentication.refused";
 pub const BOOKING_DUPLICATE_ACTIVE_PROBLEM: &str = "booking.duplicate-active";
 pub const CANCELLATION_CUTOFF_PASSED_PROBLEM: &str = "cancellation.cutoff-passed";
@@ -56,6 +57,7 @@ pub const SERVICE_UNAVAILABLE_PROBLEM: &str = "service.unavailable";
 /// Every problem code Registry Scheduling can return, in code-string order.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ProblemCode {
+    AccessProfileAmbiguous,
     AuthenticationRefused,
     BookingDuplicateActive,
     CancellationCutoffPassed,
@@ -96,6 +98,7 @@ pub enum ProblemCode {
 impl ProblemCode {
     /// The complete closed vocabulary, in code-string order.
     pub const ALL: &'static [Self] = &[
+        Self::AccessProfileAmbiguous,
         Self::AuthenticationRefused,
         Self::BookingDuplicateActive,
         Self::CancellationCutoffPassed,
@@ -136,6 +139,7 @@ impl ProblemCode {
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
+            Self::AccessProfileAmbiguous => ACCESS_PROFILE_AMBIGUOUS_PROBLEM,
             Self::AuthenticationRefused => AUTHENTICATION_REFUSED_PROBLEM,
             Self::BookingDuplicateActive => BOOKING_DUPLICATE_ACTIVE_PROBLEM,
             Self::CancellationCutoffPassed => CANCELLATION_CUTOFF_PASSED_PROBLEM,
@@ -200,7 +204,7 @@ impl ProblemCode {
     #[must_use]
     pub const fn http_status(self) -> u16 {
         match self {
-            Self::CursorInvalid | Self::RequestInvalid => 400,
+            Self::AccessProfileAmbiguous | Self::CursorInvalid | Self::RequestInvalid => 400,
             Self::AuthenticationRefused | Self::PlatformTaskGrantDevelopmentAssertion => 401,
             Self::GrantLifetimeTooLong
             | Self::OperationNotAuthorized
@@ -237,6 +241,7 @@ impl ProblemCode {
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
+            Self::AccessProfileAmbiguous => "Ambiguous access profile",
             Self::AuthenticationRefused => "Authentication refused",
             Self::PlatformTaskGrantDevelopmentAssertion => "Development task assertion",
             Self::BookingDuplicateActive => "Duplicate active booking",
@@ -279,6 +284,9 @@ impl ProblemCode {
     #[must_use]
     pub const fn detail(self) -> &'static str {
         match self {
+            Self::AccessProfileAmbiguous => {
+                "Multiple access profiles admit this request on this route; select one with accessProfile."
+            }
             Self::AuthenticationRefused => {
                 "The bearer credential is missing, invalid, or expired. Sign in again."
             }
@@ -383,7 +391,7 @@ mod tests {
 
     #[test]
     fn the_vocabulary_is_complete_and_closed() {
-        assert_eq!(ProblemCode::ALL.len(), 35);
+        assert_eq!(ProblemCode::ALL.len(), 36);
         for code in ProblemCode::ALL {
             assert_eq!(ProblemCode::from_code(code.code()), Some(*code));
         }

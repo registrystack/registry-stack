@@ -409,24 +409,35 @@ async fn source_busy_uses_one_profile_and_validates_rust_structs_before_http() {
     let mut request: registry_scheduling_client::BusyReconciliationRequest =
         serde_json::from_value(body.clone()).unwrap();
     let preview = client
-        .preview_source_busy(auth(&token), "calendar-main", &request)
+        .preview_source_busy(auth(&token), None, &request)
         .await
         .unwrap();
     assert_eq!(preview.value.current_revision, 0);
     let applied = client
-        .apply_source_busy(auth(&token), "calendar-main", &request)
+        .apply_source_busy(auth(&token), Some("calendar-main"), &request)
         .await
         .unwrap();
     assert_eq!(applied.value.revision, 1);
+    assert!(matches!(
+        client
+            .preview_source_busy(auth(&token), Some("../other"), &request)
+            .await,
+        Err(SchedulingClientError::InvalidRequest { .. })
+    ));
     request.coverage.resources.clear();
     assert!(matches!(
         client
-            .apply_source_busy(auth(&token), "calendar-main", &request)
+            .apply_source_busy(auth(&token), Some("calendar-main"), &request)
             .await,
         Err(SchedulingClientError::InvalidRequest { .. })
     ));
     let captured = observations.lock().unwrap();
     assert_eq!(captured.len(), 2);
+    assert_eq!(captured[0].uri, "/v1/source-busy/preview");
+    assert_eq!(
+        captured[1].uri,
+        "/v1/source-busy/apply?accessProfile=calendar-main"
+    );
     for sent in captured.iter() {
         assert_eq!(sent.method, "POST");
         assert_eq!(
@@ -791,7 +802,7 @@ async fn operational_listing_forwards_one_bounded_role_query() {
             record_type: "case".to_owned(),
             identifier: "case:42".to_owned(),
         }),
-        profile: Some("desk".to_owned()),
+        access_profile: Some("desk".to_owned()),
         cursor: Some("next".to_owned()),
         limit: Some(25),
     };
@@ -804,13 +815,20 @@ async fn operational_listing_forwards_one_bounded_role_query() {
         Some("station-2")
     );
     assert_eq!(complete.value.items[0].units, Some(1));
+    let mut without_selector = query.clone();
+    without_selector.access_profile = None;
+    client(&address)
+        .list_operational_appointments(auth(&token), &without_selector)
+        .await
+        .expect("operational page without explicit selector");
     {
         let captured = observations.lock().expect("observations");
-        assert_eq!(captured.len(), 1);
+        assert_eq!(captured.len(), 2);
         assert_eq!(
             captured[0].uri,
-            "/v1/operational/appointments?service=registry-update&location=north-counter&start=2026-10-05T02%3A00%3A00Z&end=2026-10-07T02%3A00%3A00Z&timeBasis=occupied&offering=registry-update-30&state=confirmed&resource=station-2&externalReferenceProduct=registry-casework&externalReferenceRecordType=case&externalReferenceIdentifier=case%3A42&profile=desk&cursor=next&limit=25"
+            "/v1/operational/appointments?service=registry-update&location=north-counter&start=2026-10-05T02%3A00%3A00Z&end=2026-10-07T02%3A00%3A00Z&timeBasis=occupied&offering=registry-update-30&state=confirmed&resource=station-2&externalReferenceProduct=registry-casework&externalReferenceRecordType=case&externalReferenceIdentifier=case%3A42&accessProfile=desk&cursor=next&limit=25"
         );
+        assert!(!captured[1].uri.contains("accessProfile="));
     }
     let mut invalid = query;
     invalid.resource = Some("station/2".to_owned());

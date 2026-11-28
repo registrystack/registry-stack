@@ -181,7 +181,7 @@ export interface OperationalAppointmentQuery {
   state?: AppointmentState
   resource?: string
   externalReference?: ExternalReference
-  profile?: string
+  accessProfile?: string
   cursor?: string
   limit?: SafeInteger
 }
@@ -309,6 +309,7 @@ export interface SchedulingOutcome<T> { kind: 'complete'; value: T; traceId: str
 
 /** The closed catalogue: the client answers any other code as a protocol failure. */
 export type SchedulingProblemCode =
+  | 'access-profile.ambiguous'
   | 'authentication.refused'
   | 'booking.duplicate-active'
   | 'cancellation.cutoff-passed'
@@ -377,9 +378,9 @@ export class SchedulingClient {
   listOfferings(token: string, cursor?: string | null): Promise<SchedulingOutcome<PageDocument<OfferingDocument>>>
   availability(token: string, offering: string, query?: AvailabilityQuery | null): Promise<SchedulingOutcome<PageDocument<AvailabilityEntry>>>
   previewAvailability(token: string, request: AvailabilityPreviewRequest): Promise<SchedulingOutcome<AvailabilityPreviewDocument>>
-  previewSourceBusy(token: string, profile: string, request: BusyReconciliationRequest): Promise<SchedulingOutcome<BusyReconciliationPreview>>
+  previewSourceBusy(token: string, request: BusyReconciliationRequest, accessProfile?: string | null): Promise<SchedulingOutcome<BusyReconciliationPreview>>
   /** Apply once; recover uncertainty with the exact body and expected revision. */
-  applySourceBusy(token: string, profile: string, request: BusyReconciliationRequest): Promise<SchedulingOutcome<BusyApplyOutcome>>
+  applySourceBusy(token: string, request: BusyReconciliationRequest, accessProfile?: string | null): Promise<SchedulingOutcome<BusyApplyOutcome>>
   explain(token: string, offering: string, start: Instant, selection?: AvailabilitySelection | null): Promise<SchedulingOutcome<ExplainDocument>>
   createHold(token: string, idempotencyKey: string, request: AdmissionRequest): Promise<SchedulingOutcome<HoldDocument>>
   releaseHold(token: string, holdId: string): Promise<SchedulingOutcome<null>>

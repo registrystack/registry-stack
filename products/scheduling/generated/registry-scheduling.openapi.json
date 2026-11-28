@@ -1582,6 +1582,7 @@
         "properties": {
           "code": {
             "enum": [
+              "access-profile.ambiguous",
               "authentication.refused",
               "booking.duplicate-active",
               "cancellation.cutoff-passed",
@@ -1644,6 +1645,53 @@
           "detail",
           "code",
           "traceId"
+        ],
+        "type": "object"
+      },
+      "ProblemAccessProfileAmbiguous": {
+        "additionalProperties": false,
+        "properties": {
+          "accessProfiles": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 2,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "code": {
+            "const": "access-profile.ambiguous",
+            "type": "string"
+          },
+          "detail": {
+            "const": "Multiple access profiles admit this request on this route; select one with accessProfile.",
+            "type": "string"
+          },
+          "status": {
+            "const": 400,
+            "type": "integer"
+          },
+          "title": {
+            "const": "Ambiguous access profile",
+            "type": "string"
+          },
+          "traceId": {
+            "type": "string"
+          },
+          "type": {
+            "const": "https://id.registrystack.org/problems/registry-scheduling/access-profile/ambiguous",
+            "format": "uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail",
+          "code",
+          "traceId",
+          "accessProfiles"
         ],
         "type": "object"
       },
@@ -7399,9 +7447,9 @@
             }
           },
           {
-            "description": "Optional operational profile selector; the profile is not grant material.",
+            "description": "Optional operational profile selector; the profile is not grant material. When omitted, one admitting profile or an admitting default profile is selected, else 400 access-profile.ambiguous.",
             "in": "query",
-            "name": "profile",
+            "name": "accessProfile",
             "required": false,
             "schema": {
               "type": "string"
@@ -7459,12 +7507,15 @@
                     },
                     {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     }
                   ]
                 }
               }
             },
-            "description": "Problem response: request.invalid, cursor.invalid",
+            "description": "Problem response: request.invalid, cursor.invalid, access-profile.ambiguous",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControlHeader"
@@ -8219,10 +8270,10 @@
             }
           },
           {
-            "description": "One explicit configured import profile; profiles are never combined.",
+            "description": "Optional configured import profile selector; profiles are never combined. When omitted, one admitting profile or an admitting default profile is selected, else 400 access-profile.ambiguous.",
             "in": "query",
-            "name": "profile",
-            "required": true,
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -8261,11 +8312,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemRequestInvalid"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem response: request.invalid",
+            "description": "Problem response: request.invalid, access-profile.ambiguous",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControlHeader"
@@ -8490,10 +8548,10 @@
             }
           },
           {
-            "description": "One explicit configured import profile; profiles are never combined.",
+            "description": "Optional configured import profile selector; profiles are never combined. When omitted, one admitting profile or an admitting default profile is selected, else 400 access-profile.ambiguous.",
             "in": "query",
-            "name": "profile",
-            "required": true,
+            "name": "accessProfile",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -8532,11 +8590,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemRequestInvalid"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem response: request.invalid",
+            "description": "Problem response: request.invalid, access-profile.ambiguous",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControlHeader"

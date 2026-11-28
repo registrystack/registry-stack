@@ -42,7 +42,7 @@ pub struct OperationalAppointmentQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_reference: Option<ExternalReference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<String>,
+    pub access_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,7 +120,7 @@ mod tests {
                 record_type: "case".to_owned(),
                 identifier: "case:42".to_owned(),
             }),
-            profile: Some("desk".to_owned()),
+            access_profile: Some("desk".to_owned()),
             cursor: None,
             limit: Some(50),
         };

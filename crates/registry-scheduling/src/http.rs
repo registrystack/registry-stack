@@ -139,9 +139,10 @@ pub fn router(state: HttpState) -> Router {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BusySourceProfileQuery {
-    profile: String,
+    #[serde(default)]
+    access_profile: Option<String>,
 }
 
 async fn preview_source_busy(
@@ -150,7 +151,8 @@ async fn preview_source_busy(
     Query(query): Query<BusySourceProfileQuery>,
     Json(request): Json<BusyReconciliationRequest>,
 ) -> Result<Json<crate::source_busy::BusyReconciliationPreview>, HttpError> {
-    let authority = authenticate_busy_source(&state, &headers, &query.profile).await?;
+    let authority =
+        authenticate_busy_source(&state, &headers, query.access_profile.as_deref()).await?;
     validate_busy_reconciliation_request(&request, &authority, state.service.observed_now())
         .map_err(busy_request_problem)?;
     state
@@ -167,7 +169,8 @@ async fn apply_source_busy(
     Query(query): Query<BusySourceProfileQuery>,
     Json(request): Json<BusyReconciliationRequest>,
 ) -> Result<Json<crate::source_busy::BusyApplyOutcome>, HttpError> {
-    let authority = authenticate_busy_source(&state, &headers, &query.profile).await?;
+    let authority =
+        authenticate_busy_source(&state, &headers, query.access_profile.as_deref()).await?;
     validate_busy_reconciliation_request(&request, &authority, state.service.observed_now())
         .map_err(busy_request_problem)?;
     state
@@ -181,15 +184,15 @@ async fn apply_source_busy(
 async fn authenticate_busy_source(
     state: &HttpState,
     headers: &HeaderMap,
-    profile: &str,
+    access_profile: Option<&str>,
 ) -> Result<crate::source_busy::AuthorizedBusySource, HttpError> {
-    if !valid_identifier(profile) {
+    if access_profile.is_some_and(|profile| !valid_identifier(profile)) {
         return Err(HttpError::plain(ProblemCode::RequestInvalid));
     }
     let token = bearer_token(headers)?;
     state
         .authenticator
-        .authenticate_busy_source(token, profile)
+        .authenticate_busy_source(token, access_profile)
         .await
         .map_err(authentication_problem)
 }
@@ -619,7 +622,7 @@ async fn list_operational_appointments(
         external_reference_product,
         external_reference_record_type,
         external_reference_identifier,
-        profile,
+        access_profile,
         cursor,
         limit,
     } = query;
@@ -636,7 +639,7 @@ async fn list_operational_appointments(
         }),
         _ => return Err(HttpError::plain(ProblemCode::RequestInvalid)),
     };
-    if profile
+    if access_profile
         .as_deref()
         .is_some_and(|profile| !valid_identifier(profile))
     {
@@ -659,7 +662,7 @@ async fn list_operational_appointments(
         .authenticator
         .authenticate_operational_read(
             token,
-            profile.as_deref(),
+            access_profile.as_deref(),
             filter,
             state.service.observed_now(),
         )
@@ -835,7 +838,7 @@ struct OperationalAppointmentHttpQuery {
     #[serde(default)]
     external_reference_identifier: Option<String>,
     #[serde(default)]
-    profile: Option<String>,
+    access_profile: Option<String>,
     #[serde(default)]
     cursor: Option<String>,
     #[serde(default)]
@@ -969,6 +972,9 @@ fn authentication_error_problem(error: AuthenticationError) -> HttpError {
         ),
         AuthenticationError::Profile(check) => {
             HttpError::refused(RefusalCode::ProfileNotAuthorized, check)
+        }
+        AuthenticationError::AmbiguousProfile(access_profiles) => {
+            HttpError::ambiguous_profile(access_profiles)
         }
         // The verifier reached no verdict, so the credential is not what is
         // wrong. Answering 401 here would challenge a caller holding a good
@@ -1109,6 +1115,8 @@ pub struct HttpError {
     note: Option<RefusalNote>,
     /// The operator-declared scope values a scope refusal's log line names.
     declared: Option<DeclaredScope>,
+    /// Admitting access profile ids for `access-profile.ambiguous` answers.
+    access_profiles: Option<Vec<String>>,
 }
 
 impl HttpError {
@@ -1127,6 +1135,7 @@ impl HttpError {
             note: None,
             declared: None,
             development_grant_peer: false,
+            access_profiles: None,
         }
     }
 
@@ -1137,6 +1146,7 @@ impl HttpError {
             note: Some(RefusalNote::new(check)),
             declared: None,
             development_grant_peer: false,
+            access_profiles: None,
         }
     }
 
@@ -1147,6 +1157,19 @@ impl HttpError {
             note: Some(RefusalNote::new(check)),
             declared: None,
             development_grant_peer: false,
+            access_profiles: None,
+        }
+    }
+
+    /// `access-profile.ambiguous`, naming the sorted profiles that admitted
+    /// this token on this route. Not counted as a refusal.
+    pub(crate) fn ambiguous_profile(access_profiles: Vec<String>) -> Self {
+        Self {
+            problem: ProblemCode::AccessProfileAmbiguous,
+            note: None,
+            declared: None,
+            development_grant_peer: false,
+            access_profiles: Some(access_profiles),
         }
     }
 
@@ -1183,7 +1206,10 @@ impl From<ServiceError> for HttpError {
 
 impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
-        let mut response = problem_response(self.problem);
+        let mut response = match self.access_profiles {
+            Some(access_profiles) => ambiguous_profile_response(access_profiles),
+            None => problem_response(self.problem),
+        };
         if self.development_grant_peer {
             response.extensions_mut().insert(DevelopmentGrantPeer);
         }
@@ -1254,6 +1280,34 @@ fn current_trace() -> TraceContext {
         .unwrap_or_else(|_| TraceContext::server_created())
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AmbiguousProfileProblemBody {
+    #[serde(flatten)]
+    problem: ProblemBody,
+    access_profiles: Vec<String>,
+}
+
+/// Render `access-profile.ambiguous` with the sorted profile ids that admitted
+/// this token on this route.
+fn ambiguous_profile_response(access_profiles: Vec<String>) -> Response {
+    let trace = current_trace();
+    let problem = ProblemCode::AccessProfileAmbiguous;
+    let status = problem.http_status();
+    let body = AmbiguousProfileProblemBody {
+        problem: ProblemBody {
+            type_uri: type_uri(problem.code()),
+            title: problem.title(),
+            status,
+            detail: problem.detail(),
+            code: problem.code(),
+            trace_id: trace.trace_id.clone(),
+        },
+        access_profiles,
+    };
+    finish_problem(status, body, &trace)
+}
+
 /// Render one problem: the pinned code, title, status, and detail
 /// from the closed vocabulary, under the answering request's trace.
 fn problem_response(problem: ProblemCode) -> Response {
@@ -1270,7 +1324,7 @@ fn problem_response(problem: ProblemCode) -> Response {
     finish_problem(status, body, &trace)
 }
 
-fn finish_problem(status: u16, body: ProblemBody, trace: &TraceContext) -> Response {
+fn finish_problem<T: serde::Serialize>(status: u16, body: T, trace: &TraceContext) -> Response {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut response = (
         status,
