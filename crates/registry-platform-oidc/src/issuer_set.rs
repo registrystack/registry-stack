@@ -15,12 +15,12 @@ use reqwest::Url;
 
 use crate::caller_kind::{caller_kind, refuse_identity_only, CallerKind, CallerKindError};
 use crate::{
-    issuer_claim, untrusted_payload, ActorKind, ClaimNames, DeclaredKinds, OidcError,
-    TokenVerifier, VerifiedToken,
+    issuer_claim, refuses_development_assertion, untrusted_payload, ActorKind, ClaimNames,
+    DeclaredKinds, OidcError, PeerPolicy, TokenVerifier, VerifiedToken,
 };
 
 /// One issuer of an [`IssuerSet`].
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct IssuerEntry {
     /// The issuer id the operator gave the entry.
     pub id: Arc<str>,
@@ -65,11 +65,12 @@ pub enum IssuerSetError {
 }
 
 /// The issuers a resource server accepts tokens from.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct IssuerSet {
     entries: Vec<IssuerEntry>,
     by_iss: BTreeMap<String, usize>,
     names: ClaimNames,
+    peer_policy: Option<PeerPolicy>,
 }
 
 /// Why [`IssuerSet::verify`] refused a token.
@@ -138,7 +139,23 @@ impl IssuerSet {
             entries,
             by_iss,
             names,
+            peer_policy: None,
         })
+    }
+
+    /// Enforce `peer_policy` against the development posture mark on every
+    /// verified token, from every entry and on delegated tokens alike. A set
+    /// that does not call this method does not inspect the posture claim.
+    #[must_use]
+    pub fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
+        self.peer_policy = Some(peer_policy);
+        self
+    }
+
+    /// The peer policy configured on this set, if the caller opted in.
+    #[must_use]
+    pub const fn peer_policy(&self) -> Option<PeerPolicy> {
+        self.peer_policy
     }
 
     /// The entries, in the order they were given.
@@ -189,6 +206,12 @@ impl IssuerSet {
             .ok_or_else(|| CallerRefusal::new(OidcError::IssuerNotConfigured, None))?;
         let refused = |error| CallerRefusal::new(error, Some(entry));
         let verified = entry.verifier.verify(token).await.map_err(refused)?;
+        if self
+            .peer_policy
+            .is_some_and(|peer_policy| refuses_development_assertion(&verified, peer_policy))
+        {
+            return Err(refused(OidcError::DevelopmentAssertion));
+        }
         let client = match verified
             .matched_client_id()
             .map_err(|_| refused(OidcError::ClientNotAllowed))?
