@@ -23,7 +23,9 @@ use axum::{
     Json, Router,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
-use registry_platform_authcommon::{DeclaredScope, FailedCheck, RefusalNote, RefusalRecorder};
+use registry_platform_authcommon::{
+    DeclaredScope, FailedCheck, RefusalClass, RefusalNote, RefusalRecorder,
+};
 use registry_platform_canonical_json::parse_json_strict;
 use registry_platform_httpsec::{
     normalize_framework_rejection, request_body_limit, security_headers, CspBuilder,
@@ -533,7 +535,8 @@ fn is_refusal(status: StatusCode) -> bool {
 }
 
 /// A problem answer that is not an authentication or authorization refusal.
-/// Those are built by [`unauthorized`], which takes the failed check.
+/// Those are built by [`unauthorized`] or [`forbidden`], which take the failed
+/// check.
 fn problem(code: ProblemCode, detail: &str) -> Response {
     let response = problem_answer(code, detail);
     if is_refusal(response.status()) {
@@ -543,7 +546,7 @@ fn problem(code: ProblemCode, detail: &str) -> Response {
         );
         debug_assert!(
             false,
-            "a refusal is built with `unauthorized`, which names its check"
+            "a refusal is built with `unauthorized` or `forbidden`, which names its check"
         );
     }
     response
@@ -571,6 +574,23 @@ fn refused(mut response: Response, check: FailedCheck) -> Response {
     response
 }
 
+/// Every failed check maps to its problem code through the shared refusal
+/// classification, so a new check cannot pick a status without a class.
+#[deny(clippy::wildcard_enum_match_arm)]
+const fn refusal_problem_for_check(check: FailedCheck) -> ProblemCode {
+    match check.class() {
+        RefusalClass::Credential => ProblemCode::Unauthorized,
+        RefusalClass::Admission => ProblemCode::Forbidden,
+        RefusalClass::Unavailable => {
+            if matches!(check, FailedCheck::RateLimit) {
+                ProblemCode::RateLimited
+            } else {
+                ProblemCode::IssuerUnavailable
+            }
+        }
+    }
+}
+
 /// The 401 a caller without an acceptable bearer credential receives.
 fn unauthorized(check: FailedCheck) -> Response {
     let mut response = problem_answer(
@@ -583,10 +603,41 @@ fn unauthorized(check: FailedCheck) -> Response {
     refused(response, check)
 }
 
-/// The 401 for a caller the authenticator refused. A scope refusal also
-/// carries the gate's configured values for the operator's log line.
+/// The 403 an authenticated caller receives when not admitted to the operation.
+fn forbidden(check: FailedCheck) -> Response {
+    refused(
+        problem_answer(
+            ProblemCode::Forbidden,
+            "the caller is not authorized for this operation",
+        ),
+        check,
+    )
+}
+
+/// The refusal answer for a caller the authenticator refused. A scope refusal
+/// also carries the gate's configured values for the operator's log line.
+///
+/// A development-marked token at a production verifier keeps the `401`
+/// credential challenge because the token itself is unacceptable to this
+/// deployment's trust posture.
 fn refused_by(error: AuthError) -> Response {
-    let mut response = unauthorized(error.failed_check());
+    let check = error.failed_check();
+    let mut response = match error {
+        AuthError::DevelopmentAssertion => unauthorized(check),
+        _ => match refusal_problem_for_check(check) {
+            ProblemCode::Unauthorized => unauthorized(check),
+            ProblemCode::Forbidden => forbidden(check),
+            ProblemCode::IssuerUnavailable => issuer_unavailable_answer(),
+            ProblemCode::RateLimited => refused(
+                retry_after(
+                    problem(ProblemCode::RateLimited, "too many requests; retry later"),
+                    1,
+                ),
+                check,
+            ),
+            code => refused(problem_answer(code, code.detail()), check),
+        },
+    };
     match error {
         AuthError::Caller(note) => {
             response.extensions_mut().insert(note);
@@ -594,7 +645,7 @@ fn refused_by(error: AuthError) -> Response {
         AuthError::Scope(scope) => {
             response.extensions_mut().insert(scope);
         }
-        _ => {}
+        AuthError::Refused(_) | AuthError::DevelopmentAssertion | AuthError::KeySource => {}
     }
     response
 }
@@ -720,7 +771,7 @@ async fn applicant(service: &VerifierService, headers: &HeaderMap) -> Result<Pri
         Ok(principal) => Ok(principal),
         Err(AuthError::KeySource) => {
             service.metrics.record(Event::SessionRefusedUnavailable);
-            Err(issuer_unavailable_answer())
+            Err(refused_by(AuthError::KeySource))
         }
         Err(error) => {
             service.metrics.record(Event::SessionRefusedAuthentication);
@@ -1299,7 +1350,7 @@ async fn read_presentation(
         Ok(reader) => reader,
         Err(AuthError::KeySource) => {
             service.metrics.record(Event::ReadUnavailable);
-            return issuer_unavailable_answer();
+            return refused_by(AuthError::KeySource);
         }
         Err(error) => {
             service.metrics.record(Event::ReadRefusedAuthentication);
@@ -1599,20 +1650,48 @@ mod tests {
     }
 
     #[test]
-    fn every_problem_code_answered_as_a_refusal_is_built_by_unauthorized() {
+    fn every_problem_code_answered_as_a_refusal_is_built_by_a_refusal_builder() {
         for &code in ProblemCode::ALL {
             let status = problem_answer(code, "detail").status();
             assert_eq!(
                 is_refusal(status),
-                code == ProblemCode::Unauthorized,
+                matches!(code, ProblemCode::Unauthorized | ProblemCode::Forbidden),
                 "{code:?} answers {status}"
             );
         }
     }
 
     #[test]
+    fn every_failed_check_maps_through_refusal_class() {
+        for check in FailedCheck::ALL {
+            let code = refusal_problem_for_check(check);
+            match check.class() {
+                RefusalClass::Credential => {
+                    assert_eq!(code, ProblemCode::Unauthorized, "{check:?}")
+                }
+                RefusalClass::Admission => assert_eq!(code, ProblemCode::Forbidden, "{check:?}"),
+                RefusalClass::Unavailable if check == FailedCheck::RateLimit => {
+                    assert_eq!(code, ProblemCode::RateLimited, "{check:?}");
+                }
+                RefusalClass::Unavailable => {
+                    assert_eq!(code, ProblemCode::IssuerUnavailable, "{check:?}");
+                }
+            }
+        }
+        let response = refused_by(AuthError::DevelopmentAssertion);
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response
+                .headers()
+                .get(WWW_AUTHENTICATE)
+                .and_then(|value| value.to_str().ok()),
+            Some("Bearer")
+        );
+    }
+
+    #[test]
     #[cfg(debug_assertions)]
-    #[should_panic(expected = "a refusal is built with `unauthorized`")]
+    #[should_panic(expected = "a refusal is built with `unauthorized` or `forbidden`")]
     fn a_refusal_built_without_a_failed_check_is_caught() {
         let _ = problem(
             ProblemCode::Unauthorized,

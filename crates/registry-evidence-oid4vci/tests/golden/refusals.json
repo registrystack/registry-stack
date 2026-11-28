@@ -101,6 +101,18 @@
     },
     "status": 429
   },
+  "offer-admission-refused": {
+    "body": {
+      "error": "access_denied",
+      "error_description": "the caller is not authorized to create offers"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json",
+      "pragma": "no-cache"
+    },
+    "status": 403
+  },
   "offer-evidence-refused": {
     "body": {
       "error": "invalid_credential_request",

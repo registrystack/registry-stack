@@ -76,18 +76,17 @@
   },
   "create-wrong-scope": {
     "body": {
-      "detail": "a valid bearer token is required",
-      "status": 401,
-      "title": "Unauthorized",
-      "type": "https://id.registrystack.org/problems/registry-evidence-oid4vp/unauthorized"
+      "detail": "the caller is not authorized for this operation",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-evidence-oid4vp/forbidden"
     },
     "headers": {
       "cache-control": "no-store",
       "content-type": "application/problem+json",
-      "www-authenticate": "Bearer",
       "x-content-type-options": "nosniff"
     },
-    "status": 401
+    "status": 403
   },
   "read-another-principal": {
     "body": {
@@ -105,18 +104,17 @@
   },
   "read-client-not-allowed": {
     "body": {
-      "detail": "a valid bearer token is required",
-      "status": 401,
-      "title": "Unauthorized",
-      "type": "https://id.registrystack.org/problems/registry-evidence-oid4vp/unauthorized"
+      "detail": "the caller is not authorized for this operation",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-evidence-oid4vp/forbidden"
     },
     "headers": {
       "cache-control": "no-store",
       "content-type": "application/problem+json",
-      "www-authenticate": "Bearer",
       "x-content-type-options": "nosniff"
     },
-    "status": 401
+    "status": 403
   },
   "read-garbage-token": {
     "body": {
@@ -179,18 +177,17 @@
   },
   "read-wrong-scope": {
     "body": {
-      "detail": "a valid bearer token is required",
-      "status": 401,
-      "title": "Unauthorized",
-      "type": "https://id.registrystack.org/problems/registry-evidence-oid4vp/unauthorized"
+      "detail": "the caller is not authorized for this operation",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-evidence-oid4vp/forbidden"
     },
     "headers": {
       "cache-control": "no-store",
       "content-type": "application/problem+json",
-      "www-authenticate": "Bearer",
       "x-content-type-options": "nosniff"
     },
-    "status": 401
+    "status": 403
   },
   "request-rate-limited": {
     "body": {

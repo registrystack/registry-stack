@@ -3215,7 +3215,7 @@
       "description": "The audit destination did not accept the operation. Try again after the service recovers.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/problem.rs",
-        "sha256": "50c4a646136a40b41e7026302ca16d6cfa757e84cc3b11394ca669fedfe8d644"
+        "sha256": "4f524246af99b4b05ed72f279dd9dcc55048ec5ec4e2be36e6a66413dee9c229"
       },
       "problem": {
         "code": "audit-unavailable",
@@ -3234,7 +3234,7 @@
       "description": "The request body exceeds the accepted size.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/problem.rs",
-        "sha256": "50c4a646136a40b41e7026302ca16d6cfa757e84cc3b11394ca669fedfe8d644"
+        "sha256": "4f524246af99b4b05ed72f279dd9dcc55048ec5ec4e2be36e6a66413dee9c229"
       },
       "problem": {
         "code": "body-too-large",
@@ -3253,12 +3253,31 @@
       "description": "The service is at capacity or holds as many sessions as it allows. Retry after the interval given.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/problem.rs",
-        "sha256": "50c4a646136a40b41e7026302ca16d6cfa757e84cc3b11394ca669fedfe8d644"
+        "sha256": "4f524246af99b4b05ed72f279dd9dcc55048ec5ec4e2be36e6a66413dee9c229"
       },
       "problem": {
         "code": "capacity",
         "httpStatuses": [
           503
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-evidence-oid4vp/forbidden",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "evidence",
+      "title": "Forbidden",
+      "description": "The caller is not authorized for this operation.",
+      "source": {
+        "path": "crates/registry-evidence-oid4vp/src/problem.rs",
+        "sha256": "4f524246af99b4b05ed72f279dd9dcc55048ec5ec4e2be36e6a66413dee9c229"
+      },
+      "problem": {
+        "code": "forbidden",
+        "httpStatuses": [
+          403
         ]
       }
     },
@@ -3272,7 +3291,7 @@
       "description": "The request could not be completed.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/problem.rs",
-        "sha256": "50c4a646136a40b41e7026302ca16d6cfa757e84cc3b11394ca669fedfe8d644"
+        "sha256": "4f524246af99b4b05ed72f279dd9dcc55048ec5ec4e2be36e6a66413dee9c229"
       },
       "problem": {
         "code": "internal-error",
@@ -3291,7 +3310,7 @@
       "description": "The request body is malformed or does not have the required members.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/problem.rs",
-        "sha256": "50c4a646136a40b41e7026302ca16d6cfa757e84cc3b11394ca669fedfe8d644"
+        "sha256": "4f524246af99b4b05ed72f279dd9dcc55048ec5ec4e2be36e6a66413dee9c229"
       },
       "problem": {
         "code": "invalid-request",
@@ -3310,7 +3329,7 @@
       "description": "The token issuer is unavailable. Retry after the interval given.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/problem.rs",
-        "sha256": "50c4a646136a40b41e7026302ca16d6cfa757e84cc3b11394ca669fedfe8d644"
+        "sha256": "4f524246af99b4b05ed72f279dd9dcc55048ec5ec4e2be36e6a66413dee9c229"
       },
       "problem": {
         "code": "issuer-unavailable",
@@ -3329,7 +3348,7 @@
       "description": "The route exists but not for this method.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/problem.rs",
-        "sha256": "50c4a646136a40b41e7026302ca16d6cfa757e84cc3b11394ca669fedfe8d644"
+        "sha256": "4f524246af99b4b05ed72f279dd9dcc55048ec5ec4e2be36e6a66413dee9c229"
       },
       "problem": {
         "code": "method-not-allowed",
@@ -3348,7 +3367,7 @@
       "description": "The requested route does not exist.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/problem.rs",
-        "sha256": "50c4a646136a40b41e7026302ca16d6cfa757e84cc3b11394ca669fedfe8d644"
+        "sha256": "4f524246af99b4b05ed72f279dd9dcc55048ec5ec4e2be36e6a66413dee9c229"
       },
       "problem": {
         "code": "not-found",
@@ -3367,7 +3386,7 @@
       "description": "The wallet has not presented yet.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/problem.rs",
-        "sha256": "50c4a646136a40b41e7026302ca16d6cfa757e84cc3b11394ca669fedfe8d644"
+        "sha256": "4f524246af99b4b05ed72f279dd9dcc55048ec5ec4e2be36e6a66413dee9c229"
       },
       "problem": {
         "code": "not-yet-presented",
@@ -3386,7 +3405,7 @@
       "description": "Too many requests. Retry after the interval given.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/problem.rs",
-        "sha256": "50c4a646136a40b41e7026302ca16d6cfa757e84cc3b11394ca669fedfe8d644"
+        "sha256": "4f524246af99b4b05ed72f279dd9dcc55048ec5ec4e2be36e6a66413dee9c229"
       },
       "problem": {
         "code": "rate-limited",
@@ -3405,7 +3424,7 @@
       "description": "The request object is unknown, expired, or no longer pending.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/problem.rs",
-        "sha256": "50c4a646136a40b41e7026302ca16d6cfa757e84cc3b11394ca669fedfe8d644"
+        "sha256": "4f524246af99b4b05ed72f279dd9dcc55048ec5ec4e2be36e6a66413dee9c229"
       },
       "problem": {
         "code": "request-not-found",
@@ -3424,7 +3443,7 @@
       "description": "The request took longer than the service waits.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/problem.rs",
-        "sha256": "50c4a646136a40b41e7026302ca16d6cfa757e84cc3b11394ca669fedfe8d644"
+        "sha256": "4f524246af99b4b05ed72f279dd9dcc55048ec5ec4e2be36e6a66413dee9c229"
       },
       "problem": {
         "code": "request-timeout",
@@ -3443,7 +3462,7 @@
       "description": "The session is unknown, expired, already read, or created by another principal.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/problem.rs",
-        "sha256": "50c4a646136a40b41e7026302ca16d6cfa757e84cc3b11394ca669fedfe8d644"
+        "sha256": "4f524246af99b4b05ed72f279dd9dcc55048ec5ec4e2be36e6a66413dee9c229"
       },
       "problem": {
         "code": "session-not-found",
@@ -3462,7 +3481,7 @@
       "description": "A valid bearer token is required.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/problem.rs",
-        "sha256": "50c4a646136a40b41e7026302ca16d6cfa757e84cc3b11394ca669fedfe8d644"
+        "sha256": "4f524246af99b4b05ed72f279dd9dcc55048ec5ec4e2be36e6a66413dee9c229"
       },
       "problem": {
         "code": "unauthorized",
@@ -3481,7 +3500,7 @@
       "description": "No presentation policy has the identifier given.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/problem.rs",
-        "sha256": "50c4a646136a40b41e7026302ca16d6cfa757e84cc3b11394ca669fedfe8d644"
+        "sha256": "4f524246af99b4b05ed72f279dd9dcc55048ec5ec4e2be36e6a66413dee9c229"
       },
       "problem": {
         "code": "unknown-policy",
@@ -3500,7 +3519,7 @@
       "description": "The request body is not application/json.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/problem.rs",
-        "sha256": "50c4a646136a40b41e7026302ca16d6cfa757e84cc3b11394ca669fedfe8d644"
+        "sha256": "4f524246af99b4b05ed72f279dd9dcc55048ec5ec4e2be36e6a66413dee9c229"
       },
       "problem": {
         "code": "unsupported-media-type",
@@ -3519,7 +3538,7 @@
       "description": "The wallet reported an error instead of presenting. The closed category names it.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/problem.rs",
-        "sha256": "50c4a646136a40b41e7026302ca16d6cfa757e84cc3b11394ca669fedfe8d644"
+        "sha256": "4f524246af99b4b05ed72f279dd9dcc55048ec5ec4e2be36e6a66413dee9c229"
       },
       "problem": {
         "code": "wallet-error",

@@ -52,6 +52,7 @@ pub fn openapi_document() -> Value {
                     "201": json_response("Session created", "CreateSessionResponse"),
                     "400": problem_response("The body is not a JSON object with one policy member"),
                     "401": bearer_problem_response("The applicant token is missing or refused"),
+                    "403": problem_response("The caller is not authorized for this operation"),
                     "408": problem_response("The configured request deadline elapsed"),
                     "413": problem_response("The request body exceeds the configured byte limit"),
                     "415": problem_response("The request is not application/json"),
@@ -77,6 +78,7 @@ pub fn openapi_document() -> Value {
                 "responses": {
                     "200": json_response("Session status, never the presented content", "SessionStatus"),
                     "401": bearer_problem_response("The applicant token is missing or refused"),
+                    "403": problem_response("The caller is not authorized for this operation"),
                     "404": problem_response("Unknown, expired, or created by another applicant"),
                     "408": problem_response("The configured request deadline elapsed"),
                     "503": retry_response("The token issuer is unavailable")
@@ -152,6 +154,7 @@ pub fn openapi_document() -> Value {
                     "200": json_response("The presentation and the session context; the first successful read consumes the result", "ReadResponse"),
                     "400": problem_response("The body does not name a reference and the applicant principal"),
                     "401": bearer_problem_response("The Evidence service credential is missing or refused"),
+                    "403": problem_response("The caller is not authorized for this operation"),
                     "404": problem_response("Unknown, expired, already read, or created by another principal"),
                     "408": problem_response("The configured request deadline elapsed"),
                     "409": problem_response("The wallet has not presented yet"),
@@ -546,6 +549,12 @@ mod tests {
                     ["schema"]["const"],
                 "Bearer",
                 "{path}"
+            );
+            let forbidden = &document["paths"][path][method]["responses"]["403"];
+            assert!(forbidden.is_object(), "{path} publishes 403");
+            assert!(
+                forbidden["headers"].get("WWW-Authenticate").is_none(),
+                "{path} 403 omits WWW-Authenticate"
             );
         }
     }

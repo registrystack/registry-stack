@@ -64,7 +64,7 @@ pub fn openapi_document() -> Value {
                     "201": json_response("Credential offer", "OfferResponse"),
                     "400": problem_response("The offer request is outside the published catalog"),
                     "401": bearer_problem_response("The offer bearer token is missing or refused"),
-                    "403": catalog_refusal_response(),
+                    "403": offer_forbidden_response(),
                     "408": problem_response("The configured request deadline elapsed"),
                     "429": retry_response("The request budget is spent; retry after the interval in Retry-After"),
                     "413": framework_response("The request body exceeds the configured byte limit"),
@@ -260,6 +260,40 @@ fn credential_bad_request_response() -> Value {
     response
 }
 
+pub(crate) fn offer_forbidden_response() -> Value {
+    let mut response = problem_response(
+        "The authenticated caller is not admitted to create offers, or backing Evidence refused authenticated catalog discovery",
+    );
+    response["content"]["application/json"]["schema"] = json!({
+        "allOf": [
+            {"$ref": "#/components/schemas/Problem"},
+            {
+                "type": "object",
+                "properties": {
+                    "error": {"enum": ["access_denied", "invalid_credential_request"]}
+                }
+            }
+        ]
+    });
+    response["content"]["application/json"]["examples"] = json!({
+        "callerNotAuthorized": {
+            "summary": "The verified offer caller is not admitted",
+            "value": {
+                "error": "access_denied",
+                "error_description": "the caller is not authorized to create offers"
+            }
+        },
+        "catalogRefused": {
+            "summary": "The authenticated Evidence catalog was refused",
+            "value": {
+                "error": "invalid_credential_request",
+                "error_description": "the credential source refused this request"
+            }
+        }
+    });
+    response
+}
+
 pub(crate) fn catalog_refusal_response() -> Value {
     let mut response = problem_response("Backing Evidence refused authenticated catalog discovery");
     response["content"]["application/json"]["schema"] = json!({
@@ -329,8 +363,8 @@ fn schemas() -> Value {
             "required": ["error", "error_description"],
             "properties": {
                 "error": {"enum": [
-                    "invalid_request", "invalid_token", "unsupported_grant_type", "invalid_grant",
-                    "invalid_credential_request", "invalid_proof", "invalid_nonce",
+                    "access_denied", "invalid_request", "invalid_token", "unsupported_grant_type",
+                    "invalid_grant", "invalid_credential_request", "invalid_proof", "invalid_nonce",
                     "credential_request_denied", "temporarily_unavailable", "server_error"
                 ]},
                 "error_description": {"type": "string"}
@@ -637,14 +671,32 @@ mod tests {
                 &document["paths"][path]["post"]
             };
             let refusal = &operation["responses"]["403"];
-            assert_eq!(
-                refusal["description"],
-                "Backing Evidence refused authenticated catalog discovery"
-            );
+            let expected_errors = if path == ISSUER_METADATA_PATH {
+                assert_eq!(
+                    refusal["description"],
+                    "Backing Evidence refused authenticated catalog discovery"
+                );
+                json!(["invalid_credential_request"])
+            } else {
+                assert_eq!(
+                    refusal["description"],
+                    "The authenticated caller is not admitted to create offers, or backing Evidence refused authenticated catalog discovery"
+                );
+                assert_eq!(
+                    refusal["content"]["application/json"]["examples"]["callerNotAuthorized"]
+                        ["value"],
+                    json!({
+                        "error": "access_denied",
+                        "error_description": "the caller is not authorized to create offers"
+                    }),
+                    "{path}"
+                );
+                json!(["access_denied", "invalid_credential_request"])
+            };
             assert_eq!(
                 refusal["content"]["application/json"]["schema"]["allOf"][1]["properties"]["error"]
                     ["enum"],
-                json!(["invalid_credential_request"]),
+                expected_errors,
                 "{path}"
             );
             assert_eq!(
