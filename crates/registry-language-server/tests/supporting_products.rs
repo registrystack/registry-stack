@@ -44,26 +44,27 @@ fn maintained_manifest_examples_resolve_their_local_references() {
     }
 }
 
-const MANIFEST: &str = r#"schema_version: registry-manifest/v1
-catalog: {id: example, title: Example, base_url: 'https://example.test'}
+const MANIFEST: &str = r#"apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
+catalog: {id: example, title: Example, baseUrl: 'https://example.test'}
 requirements:
   - id: <|requirement|>identity
-    evidence_type_lists:
+    evidenceTypeLists:
       - id: identity-proof
-        evidence_types: [<|evidence-type-use|>identity-certificate]
-evidence_types:
+        evidenceTypes: [<|evidence-type-use|>identity-certificate]
+evidenceTypes:
   - id: <|evidence-type|>identity-certificate
     proves: [<|requirement-use|>identity]
-evaluation_profiles:
+evaluationProfiles:
   - id: identity-evaluation
     ruleset: <|ruleset|>identity-rules
-data_services:
+dataServices:
   - id: <|service|>api
-    serves_datasets: [<|dataset-use|>first]
+    servesDatasets: [<|dataset-use|>first]
 distributions:
   - id: snapshot
     dataset: first
-    access_service: <|service-use|>api
+    accessService: <|service-use|>api
 datasets:
   - id: <|dataset|>first
     title: First
@@ -80,22 +81,22 @@ datasets:
             kind: local
         relationships:
           - name: link
-            target_entity: <|entity-use|>other
+            targetEntity: <|entity-use|>other
             target: ignored-legacy-alias
       - name: <|entity|>other
         fields: []
-    evidence_offerings:
+    evidenceOfferings:
       - id: identity-evidence
-        evidence_type: identity-certificate
+        evidenceType: identity-certificate
         entity: record
-        lookup_keys: [id]
+        lookupKeys: [id]
         access:
           kind: registry-evidence
           ruleset: <|ruleset-use|>identity-rules
       - id: external-evidence
-        evidence_type: identity-certificate
+        evidenceType: identity-certificate
         entity: record
-        lookup_keys: [id]
+        lookupKeys: [id]
         access:
           kind: external-provider
           ruleset: <|external-ruleset|>remote-rules
@@ -111,7 +112,7 @@ datasets:
             kind: local
 codelists:
   - id: <|codelist|>statuses
-    scheme_iri: https://example.test/status
+    schemeIri: https://example.test/status
     concepts: [{code: active}]
 "#;
 

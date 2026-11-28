@@ -52,11 +52,11 @@ source_manifest_digest: sha256:3867f310494f2817077e8fc44f5c64d424a60ed9caa047d82
 
 On a refusal, the CLI prints one sentence and then every finding to standard error, and
 exits 1. Each finding names its code, the file, line, and column, the member's JSON
-Pointer, and the fix, and never repeats the refused value. For a `base_url` with no scheme:
+Pointer, and the fix, and never repeats the refused value. For a `baseUrl` with no scheme:
 
 ```text
 registry-manifest validate refused the manifest.
-error[manifest.metadata.invalid-url] metadata.yaml:4:13 /catalog/base_url
+error[manifest.metadata.invalid-url] metadata.yaml:4:13 /catalog/baseUrl
   URL must start with http:// or https://
   next: Write an absolute URL with the scheme the message names and a host.
 1 error, 0 warnings in 1 file
@@ -67,8 +67,8 @@ Add `--format json` for a machine-readable report. The exit codes are listed in 
 
 Validation checks include:
 
-- `schema_version` equals `"registry-manifest/v1"`.
-- Catalog `base_url` is a valid HTTP URL.
+- `apiVersion` equals `id.registrystack.org/formats/manifest/metadata/v1` and `kind` equals `ManifestMetadata`.
+- Catalog `baseUrl` is a valid HTTP URL.
 - Entity names match the required identifier pattern.
 - A relationship's `cardinality` value is one of `one`, `zero_or_one`, `many`, or
   `zero_or_more`.
@@ -76,7 +76,7 @@ Validation checks include:
 - Grouped evidence type lists reference known evidence types that prove the owning requirement.
 - Public service, authority, channel, form, and data-service references resolve.
 - Every distribution names one existing dataset, names a serving data service
-  when `access_service` is present, and declares at least one access mechanism.
+  when `accessService` is present, and declares at least one access mechanism.
 - ODRL policy terms use recognized action and operator values.
 - Evidence offering references are internally consistent.
 - Runtime-only keys such as table names, source paths, scopes, and backend bindings are absent.
@@ -190,7 +190,7 @@ cargo run --bin registry-manifest -- render \
 ```
 
 Render a single evidence offering by ID (substitute the offering ID defined in your manifest's
-`evidence_offerings` list):
+`evidenceOfferings` list):
 
 ```sh
 cargo run --bin registry-manifest -- render \
@@ -285,9 +285,9 @@ written when the manifest declares the corresponding application profile.
 
 ## Troubleshooting
 
-### `manifest.metadata.unsupported-version` on `/schema_version`
+### `config.unsupported-api-version` on `/apiVersion`
 
-The manifest root must declare `schema_version: registry-manifest/v1`.
+The manifest root must declare `apiVersion: id.registrystack.org/formats/manifest/metadata/v1` and `kind: ManifestMetadata`.
 Check the first line of your YAML.
 
 ### `config.null-value` or `config.substitution-not-allowed`
@@ -301,7 +301,7 @@ portable description that nothing substitutes values into, so text that contains
 A relationship's `cardinality` field must be one of `one`, `zero_or_one`, `many`, or
 `zero_or_more`. Check each entity's `relationships` list.
 
-Profile-level cardinality expectations (`cardinality_expectations` in a profile descriptor)
+Profile-level cardinality expectations (`cardinalityExpectations` in a profile descriptor)
 are a different check, run by `validate-profiles`. See
 [Validate against profile fixtures](./profile-fixtures.md).
 

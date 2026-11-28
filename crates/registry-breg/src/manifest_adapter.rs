@@ -200,7 +200,8 @@ fn project_manifest(
     let codelists = project_codelists(projection, entities);
 
     MetadataManifest {
-        schema_version: "registry-manifest/v1".to_owned(),
+        api_version: registry_manifest_core::METADATA_API_VERSION.to_owned(),
+        kind: registry_manifest_core::METADATA_KIND.to_owned(),
         catalog: CatalogManifest {
             id: registry_id.to_owned(),
             base_url: projection.catalog.base_url.clone(),

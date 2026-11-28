@@ -10,6 +10,10 @@ rendering standards-facing registry metadata without running a service.
 
 It owns metadata manifests, compiled metadata models, validation, vocabulary prefix expansion, and pure renderers for catalog JSON, DCAT JSON-LD, BRegDCAT-AP JSON-LD, CPSV-AP JSON-LD, SHACL, JSON Schema Draft 2020-12, form JSON Schema, OGC API Records item collections, policy documents, evidence-offering metadata, and embedded SKOS-shaped codelist metadata.
 
+Metadata files open with `apiVersion: id.registrystack.org/formats/manifest/metadata/v1` and `kind: ManifestMetadata`.
+Profile descriptors open with `apiVersion: id.registrystack.org/formats/manifest/profile/v1` and `kind: ManifestProfile`.
+Authored members use camelCase, including `baseUrl`, `conformsTo`, and `supportedInputArtifacts`.
+
 ## Monorepo layout
 
 - [`crates/registry-manifest-core`](../../crates/registry-manifest-core/README.md):
@@ -108,10 +112,10 @@ claim boundary and known BRegDCAT-AP warning behavior.
 Registry Manifest can publish public metadata that helps a partner find and
 connect to a service that answers evidence requests:
 
-- top-level `evaluation_profiles` that bind public profile IDs and `ruleset`
-  IDs to public claim IDs and subject ID types, optionally with `evidence_pack`
+- top-level `evaluationProfiles` that bind public profile IDs and `ruleset`
+  IDs to public claim IDs and subject ID types, optionally with `evidencePack`
   policy identity metadata;
-- top-level `ecosystem_bindings` that publish governed evidence binding IDs,
+- top-level `ecosystemBindings` that publish governed evidence binding IDs,
   versions, profiles, and ODRL enforcement metadata for runtime PDP selection;
 - evidence offerings whose `access.ruleset` references one of those evaluation
   profile rulesets.

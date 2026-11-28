@@ -8,15 +8,16 @@ For basic manifest validation (schema version, field format, reference integrity
 
 A profile fixture is a pair of files in a `profiles/<profile-id>/` directory:
 
-- `profile.yaml`: the profile descriptor (schema version `registry-manifest-profile/v1`). It
+- `profile.yaml`: the profile descriptor (`kind: ManifestProfile`). It
   declares the artifacts the profile reads, required concept IRIs, required identifiers,
   codelist expectations, cardinality expectations per entity field, the conformance checks it
   names, and a list of fixture paths to validate.
-- `fixtures/metadata.yaml`: a portable manifest (schema version `registry-manifest/v1`) that
+- `fixtures/metadata.yaml`: a portable manifest (`kind: ManifestMetadata`) that
   the validator checks against the profile descriptor.
 
-The two schema versions govern different files: `registry-manifest/v1` governs the manifest;
-`registry-manifest-profile/v1` governs the descriptor. The CLI enforces both.
+Metadata uses `apiVersion: id.registrystack.org/formats/manifest/metadata/v1`.
+Descriptors use `apiVersion: id.registrystack.org/formats/manifest/profile/v1`.
+Each file writes `apiVersion` and `kind` as its first two keys. The CLI enforces both envelopes.
 
 The five example profiles in the repository are non-normative examples.
 
@@ -105,7 +106,7 @@ This validates only the profiles in `/tmp/profile-check` rather than the full su
 Each finding is printed as:
 
 ```text
-error[manifest.profile.required-concept-missing] profiles/example/profile.yaml:12:11 /required_concepts/0/iri
+error[manifest.profile.required-concept-missing] profiles/example/profile.yaml:12:11 /requiredConcepts/0/iri
   no field of the fixture references this concept
   next: Reference the concept from a field's concepts list in the fixture.
   note: profiles/example/fixtures/metadata.yaml the fixture checked against this expectation
@@ -142,9 +143,9 @@ If you are authoring a new domain profile (for example, adapting Registry Manife
 program area or official standard), follow these steps to create and validate it:
 
 1. Create a directory under `profiles/<your-profile-id>/`.
-2. Write `profile.yaml` with `schema_version: registry-manifest-profile/v1`.
-3. Declare `required_concepts`, `required_identifiers`, `codelist_expectations`, and
-   `cardinality_expectations` for the entities the profile governs.
+2. Open `profile.yaml` with `apiVersion: id.registrystack.org/formats/manifest/profile/v1` and `kind: ManifestProfile`.
+3. Declare `requiredConcepts`, `requiredIdentifiers`, `codelistExpectations`, and
+   `cardinalityExpectations` for the entities the profile governs.
 4. Add a `fixtures/metadata.yaml` that satisfies all the declared requirements.
 5. List the fixture path under `fixtures:` in `profile.yaml`.
 6. Run `validate-profiles profiles` to confirm the fixture passes alongside all existing profiles.
@@ -167,10 +168,9 @@ five example profiles.
 
 ## Troubleshooting
 
-### `config.unknown-variant` at `/schema_version` on profile.yaml
+### `config.unsupported-api-version` at `/apiVersion` on profile.yaml
 
-The profile descriptor must declare `schema_version: registry-manifest-profile/v1`.
-Do not use `registry-manifest/v1` (which is the manifest schema version) in the descriptor.
+The profile descriptor must declare `apiVersion: id.registrystack.org/formats/manifest/profile/v1` and `kind: ManifestProfile`.
 
 ### `manifest.profile.required-concept-missing` on a concept you believe is present
 

@@ -1,12 +1,13 @@
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: fuzz-entity
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title:
     en: Fuzz Entity
   publisher:
     name: Registry Authority
-  application_profiles:
+  applicationProfiles:
     - id: bregdcat-ap
       version: "3.0.0"
 vocabularies:
@@ -27,14 +28,14 @@ datasets:
             type: string
             required: true
             constraints:
-              min_length: 1
-              max_length: 64
+              minLength: 1
+              maxLength: 64
           - name: sex
             type: code
             codelist: sex
 codelists:
   - id: sex
-    scheme_iri: https://registry.example.test/codelists/sex
+    schemeIri: https://registry.example.test/codelists/sex
     concepts:
       - code: female
         label:

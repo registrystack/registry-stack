@@ -17,7 +17,7 @@ use registry_manifest_core::MetadataManifestFields;
 use serde_json::{json, Value};
 
 use crate::profile::ProfileDescriptor;
-use crate::METADATA_SCHEMA_VERSION;
+use crate::{METADATA_API_VERSION, METADATA_KIND, PROFILE_API_VERSION, PROFILE_KIND};
 
 /// The `$id` of the metadata manifest schema.
 pub const METADATA_SCHEMA_ID: &str =
@@ -120,15 +120,21 @@ fn render(derived: Value, id: &str, title: &str) -> Result<String, serde_json::E
 /// State in the schema what `read_metadata` enforces beyond the types: the
 /// one schema version it reads.
 fn install_metadata_constraints(schema: &mut Value) {
+    install_envelope(schema, METADATA_API_VERSION, METADATA_KIND);
     if let Some(member) = schema
-        .pointer_mut("/properties/schema_version")
+        .pointer_mut("/properties/apiVersion")
         .and_then(Value::as_object_mut)
     {
         member.insert(
             "const".to_owned(),
-            Value::String(METADATA_SCHEMA_VERSION.to_owned()),
+            Value::String(METADATA_API_VERSION.to_owned()),
         );
     }
+}
+
+fn install_envelope(schema: &mut Value, api_version: &str, kind: &str) {
+    schema["properties"]["apiVersion"]["const"] = json!(api_version);
+    schema["properties"]["kind"]["const"] = json!(kind);
 }
 
 /// State in the schema what `check_profiles` enforces beyond the types: a
@@ -137,11 +143,8 @@ fn install_metadata_constraints(schema: &mut Value) {
 /// id names the descriptor's directory and that `min` is at most `max` are
 /// left to the check, and the members' descriptions say so.
 fn install_profile_constraints(schema: &mut Value) {
-    for list in [
-        "supported_input_artifacts",
-        "conformance_checks",
-        "fixtures",
-    ] {
+    install_envelope(schema, PROFILE_API_VERSION, PROFILE_KIND);
+    for list in ["supportedInputArtifacts", "conformanceChecks", "fixtures"] {
         if let Some(member) = schema
             .pointer_mut(&format!("/properties/{list}"))
             .and_then(Value::as_object_mut)
@@ -253,15 +256,15 @@ mod tests {
     fn the_schema_version_is_judged_alike_by_schema_and_reader() {
         let validator = validator(METADATA_SCHEMA_FILE);
         for (version, accepted) in [
-            ("registry-manifest/v1", true),
-            ("registry-manifest/v2", false),
+            (METADATA_API_VERSION, true),
+            ("id.registrystack.org/formats/manifest/metadata/v2", false),
             ("registry-manifest-profile/v1", false),
         ] {
             let document = json!({
-                "schema_version": version,
+                "apiVersion": version, "kind": METADATA_KIND,
                 "catalog": {
                     "id": "demo",
-                    "base_url": "https://metadata.example.test",
+                    "baseUrl": "https://metadata.example.test",
                     "title": "Demo",
                     "publisher": {"name": "Publisher"}
                 }
@@ -280,10 +283,10 @@ mod tests {
     fn null_is_refused_by_schema_and_reader() {
         let validator = validator(METADATA_SCHEMA_FILE);
         let document = json!({
-            "schema_version": METADATA_SCHEMA_VERSION,
+            "apiVersion": METADATA_API_VERSION, "kind": METADATA_KIND,
             "catalog": {
                 "id": "demo",
-                "base_url": "https://metadata.example.test",
+                "baseUrl": "https://metadata.example.test",
                 "title": "Demo",
                 "description": null,
                 "publisher": {"name": "Publisher"}
@@ -302,25 +305,25 @@ mod tests {
         let rendered = schema_documents().unwrap();
         let schema: Value = serde_json::from_str(&rendered[METADATA_SCHEMA_FILE]).unwrap();
         assert_eq!(
-            schema.pointer("/$defs/DataServiceManifest/properties/endpoint_description"),
+            schema.pointer("/$defs/DataServiceManifest/properties/endpointDescription"),
             Some(&json!({"type": "string"}))
         );
         let validator = validator(METADATA_SCHEMA_FILE);
         let endpoint_description = "https://api.example.test/openapi/\u{202e}definition.json";
         let document = json!({
-            "schema_version": METADATA_SCHEMA_VERSION,
+            "apiVersion": METADATA_API_VERSION, "kind": METADATA_KIND,
             "catalog": {
                 "id": "demo",
-                "base_url": "https://metadata.example.test",
+                "baseUrl": "https://metadata.example.test",
                 "title": "Demo",
                 "publisher": {"name": "Publisher"}
             },
-            "data_services": [{
+            "dataServices": [{
                 "id": "registry-api",
                 "title": "Registry API",
                 "description": "Registry description",
-                "endpoint_description": endpoint_description,
-                "serves_datasets": ["registry"]
+                "endpointDescription": endpoint_description,
+                "servesDatasets": ["registry"]
             }],
             "datasets": [{"id": "registry", "title": "Registry"}]
         });
@@ -331,7 +334,7 @@ mod tests {
 
         for member in ["title", "description"] {
             let mut refused = document.clone();
-            refused["data_services"][0][member] = json!(format!("unsafe\u{202e}{member}"));
+            refused["dataServices"][0][member] = json!(format!("unsafe\u{202e}{member}"));
             let text = serde_json::to_string(&refused).unwrap();
             assert!(read_metadata("metadata.yaml", text.as_bytes()).is_err());
             assert!(!validator.is_valid(&refused));
@@ -343,13 +346,13 @@ mod tests {
         let validator = validator(PROFILE_SCHEMA_FILE);
         let descriptor = |version: &str, path: &str, min: u32, artifacts: Value| {
             json!({
-                "schema_version": "registry-manifest-profile/v1",
+                "apiVersion":"id.registrystack.org/formats/manifest/profile/v1","kind":"ManifestProfile",
                 "profile": {"id": "demo", "version": version},
-                "supported_input_artifacts": artifacts,
-                "cardinality_expectations": [
+                "supportedInputArtifacts": artifacts,
+                "cardinalityExpectations": [
                     {"entity": "person", "field": "person_id", "min": min, "max": 1}
                 ],
-                "conformance_checks": [{"id": "demo.check"}],
+                "conformanceChecks": [{"id": "demo.check"}],
                 "fixtures": [{"path": path}]
             })
         };
@@ -398,8 +401,8 @@ mod tests {
             .unwrap();
             std::fs::write(
                 directory.join("fixtures/metadata.yaml"),
-                "schema_version: registry-manifest/v1\ncatalog:\n  id: demo\n  \
-                 base_url: https://metadata.example.test\n  title: Demo\n  publisher:\n    \
+                "apiVersion: id.registrystack.org/formats/manifest/metadata/v1\nkind: ManifestMetadata\ncatalog:\n  id: demo\n  \
+                 baseUrl: https://metadata.example.test\n  title: Demo\n  publisher:\n    \
                  name: Publisher\nprofiles:\n  - id: demo\n    version: \"1\"\ndatasets:\n  \
                  - id: people\n    title: People\n    entities:\n      - name: person\n        \
                  fields:\n          - name: person_id\n            type: string\n",
@@ -426,28 +429,28 @@ mod tests {
     fn profile_display_text_is_judged_alike_by_schema_and_reader() {
         let validator = validator(PROFILE_SCHEMA_FILE);
         let descriptor = json!({
-            "schema_version": "registry-manifest-profile/v1",
+            "apiVersion":"id.registrystack.org/formats/manifest/profile/v1","kind":"ManifestProfile",
             "profile": {
-                "id": "demo", "version": "1", "name": "", "upstream_system": "",
+                "id": "demo", "version": "1", "name": "", "upstreamSystem": "",
                 "description": ""
             },
-            "supported_input_artifacts": [{"kind": "metadata_manifest", "description": ""}],
-            "required_concepts": [{"iri": "https://example.test/required", "name": ""}],
-            "optional_concepts": [{"iri": "https://example.test/optional", "name": ""}],
-            "unsupported_mappings": [{"source": "", "reason": ""}],
-            "conformance_checks": [{"id": "demo.check", "description": ""}],
+            "supportedInputArtifacts": [{"kind": "metadata_manifest", "description": ""}],
+            "requiredConcepts": [{"iri": "https://example.test/required", "name": ""}],
+            "optionalConcepts": [{"iri": "https://example.test/optional", "name": ""}],
+            "unsupportedMappings": [{"source": "", "reason": ""}],
+            "conformanceChecks": [{"id": "demo.check", "description": ""}],
             "fixtures": [{"path": "fixtures/metadata.yaml", "description": ""}]
         });
         for pointer in [
             "/profile/description",
             "/profile/name",
-            "/profile/upstream_system",
-            "/supported_input_artifacts/0/description",
-            "/required_concepts/0/name",
-            "/optional_concepts/0/name",
-            "/unsupported_mappings/0/source",
-            "/unsupported_mappings/0/reason",
-            "/conformance_checks/0/description",
+            "/profile/upstreamSystem",
+            "/supportedInputArtifacts/0/description",
+            "/requiredConcepts/0/name",
+            "/optionalConcepts/0/name",
+            "/unsupportedMappings/0/source",
+            "/unsupportedMappings/0/reason",
+            "/conformanceChecks/0/description",
             "/fixtures/0/description",
         ] {
             for (text, accepted) in [

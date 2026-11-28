@@ -133,29 +133,30 @@ Use `--artifact-format cpsv-ap` for the service catalogue rather than `--artifac
 
 ## Manifest top-level keys
 
-Schema version enforced: `registry-manifest/v1`.
+The enforced envelope is `apiVersion: id.registrystack.org/formats/manifest/metadata/v1` and `kind: ManifestMetadata`.
 Source:
 [`crates/registry-manifest-core/src/lib.rs`](../../../crates/registry-manifest-core/src/lib.rs)
 (`MetadataManifest` struct).
 
 | Key | Type | Required | Description |
 | --- | --- | --- | --- |
-| `schema_version` | string | Yes | Must equal `"registry-manifest/v1"`. |
+| `apiVersion` | string | Yes | Must equal `id.registrystack.org/formats/manifest/metadata/v1`. |
+| `kind` | string | Yes | Must equal `ManifestMetadata`. |
 | `catalog` | `CatalogManifest` | Yes | Catalog title, publisher, base URL, application profiles list, standards versions. |
 | `datasets` | list of `DatasetManifest` | No | One entry per dataset. |
 | `vocabularies` | map | No | Prefix expansions used by concept, requirement, form, and evidence references. |
 | `profiles` | list of `ProfileClaim` | No | Local profile claims included in catalog output. |
 | `requirements` | list of `RequirementManifest` | No | CCCEV-aligned requirement definitions. |
-| `evidence_types` | list of `EvidenceTypeManifest` | No | Evidence type definitions. |
+| `evidenceTypes` | list of `EvidenceTypeManifest` | No | Evidence type definitions. |
 | `authorities` | list of `AuthorityManifest` | No | Public authority records referenced by public services. |
-| `public_services` | list of `ServiceManifest` | No | CPSV-AP public services and channels. |
-| `data_services` | list of `DataServiceManifest` | No | DCAT data services referenced by services and evidence offerings. |
+| `publicServices` | list of `ServiceManifest` | No | CPSV-AP public services and channels. |
+| `dataServices` | list of `DataServiceManifest` | No | DCAT data services referenced by services and evidence offerings. |
 | `distributions` | list of `DistributionManifest` | No | Concrete deliveries or representations, each belonging to exactly one dataset. Empty and absent collections are canonically equivalent. |
 | `forms` | list of `FormManifest` | No | Local form-profile records linked from public services and channels. |
 | `codelists` | list of `CodelistManifest` | No | Enumerated value schemes with concept URIs. |
-| `evaluation_profiles` | list of `EvaluationProfileManifest` | No | Public profile-to-ruleset bindings for delegated evaluation. |
+| `evaluationProfiles` | list of `EvaluationProfileManifest` | No | Public profile-to-ruleset bindings for delegated evaluation. |
 | `modules` | list of `ModuleManifest` | No | Static descriptions of adopter-owned modules. See [Adopter-owned modules](#adopter-owned-modules). |
-| `ecosystem_bindings` | list of `EcosystemBindingManifest` | No | Ecosystem-specific integration bindings, such as governed-evidence gateway metadata. See [Ecosystem binding keys](#ecosystem-binding-keys). |
+| `ecosystemBindings` | list of `EcosystemBindingManifest` | No | Ecosystem-specific integration bindings, such as governed-evidence gateway metadata. See [Ecosystem binding keys](#ecosystem-binding-keys). |
 
 ### Collection limits
 
@@ -166,13 +167,13 @@ Source:
 
 | Collection | Most items |
 | --- | --- |
-| `profiles`, `catalog.conforms_to` | 64 |
-| `catalog.application_profiles` | 32 |
-| Each other top-level list: `evaluation_profiles`, `ecosystem_bindings`, `requirements`, `evidence_types`, `authorities`, `public_services`, `modules`, `data_services`, `distributions`, `forms`, `datasets`, `codelists` | 256 |
+| `profiles`, `catalog.conformsTo` | 64 |
+| `catalog.applicationProfiles` | 32 |
+| Each other top-level list: `evaluationProfiles`, `ecosystemBindings`, `requirements`, `evidenceTypes`, `authorities`, `publicServices`, `modules`, `dataServices`, `distributions`, `forms`, `datasets`, `codelists` | 256 |
 | `entities` in one dataset | 256 |
 | `fields` or `relationships` in one entity | 512 each |
 | `concepts` in one codelist | 1024 |
-| Each URI list, such as `conforms_to`, `applicable_legislation`, `procedure_contexts`, `information_concepts`, and a field's `concepts` | 128 |
+| Each URI list, such as `conformsTo`, `applicableLegislation`, `procedureContexts`, `informationConcepts`, and a field's `concepts` | 128 |
 
 ### CatalogManifest keys
 
@@ -181,11 +182,11 @@ Source:
 | `id` | string | Yes | Catalog identifier string. |
 | `title` | `LocalizedText` | Yes | Human-readable catalog title. Plain string or `{en: "...", fr: "..."}` locale map. |
 | `description` | `LocalizedText` | No | Human-readable catalog description. Same shape as `title`. |
-| `publisher` | `PublisherManifest` | Yes | Publisher record with `name` (string, required), `iri` (optional), and `authority_type` (optional). |
-| `base_url` | string | Yes | HTTP URL used as the base for all relative artifact references. |
-| `participant_id` | string | No | Federation participant identifier. Defaults to `base_url` when omitted. Rendered in catalog JSON. |
-| `conforms_to` | list of string | No | Conformance URIs, expanded through `vocabularies`. Rendered as `dcterms:conformsTo` in DCAT output and as `conforms_to` in catalog JSON. |
-| `application_profiles` | list of `ApplicationProfile` | No | Profile IDs and versions the catalog declares support for (for example, `[{id: "bregdcat-ap", version: "3.0.0"}]`). |
+| `publisher` | `PublisherManifest` | Yes | Publisher record with `name` (string, required), `iri` (optional), and `authorityType` (optional). |
+| `baseUrl` | string | Yes | HTTP URL used as the base for all relative artifact references. |
+| `participantId` | string | No | Federation participant identifier. Defaults to `baseUrl` when omitted. Rendered in catalog JSON. |
+| `conformsTo` | list of string | No | Conformance URIs, expanded through `vocabularies`. Rendered as `dcterms:conformsTo` in DCAT output and as `conforms_to` in catalog JSON. |
+| `applicationProfiles` | list of `ApplicationProfile` | No | Profile IDs and versions the catalog declares support for (for example, `[{id: "bregdcat-ap", version: "3.0.0"}]`). |
 | `standards` | `StandardsManifest` | No | Declares DCAT, SHACL, and JSON Schema versions in use. |
 
 ### DatasetManifest keys (common keys; see [source](../../../crates/registry-manifest-core/src/lib.rs) for the full type definition)
@@ -198,17 +199,17 @@ Source:
 | `title` | Human-readable dataset title. |
 | `entities` | List of `EntityManifest` entries describing domain resources and their fields. |
 | `policies` | List of `DatasetPolicyManifest` entries describing ODRL access policies. |
-| `evidence_offerings` | List of `EvidenceOfferingManifest` entries. |
-| `public_services` | Dataset-scoped public registry services, when a dataset is itself the produced registry resource. |
+| `evidenceOfferings` | List of `EvidenceOfferingManifest` entries. |
+| `publicServices` | Dataset-scoped public registry services, when a dataset is itself the produced registry resource. |
 | `codelists` | List of codelist IDs referenced by this dataset's fields. |
 
 ### Semantic concept keys
 
 | Key | Type | Required | Description |
 | --- | --- | --- | --- |
-| `datasets[].entities[].concept_uri` | IRI or configured CURIE | No | Class concept for the entity. Rendered as the node shape `sh:targetClass` and as `concept_uri` in catalog JSON. |
+| `datasets[].entities[].conceptUri` | IRI or configured CURIE | No | Class concept for the entity. Rendered as the node shape `sh:targetClass` and as `concept_uri` in catalog JSON. |
 | `datasets[].entities[].fields[].concepts` | ordered list of IRI or configured CURIE | No | Semantic concepts the field carries. See [Ordering and authority of `fields[].concepts`](#ordering-and-authority-of-fieldsconcepts). |
-| `datasets[].entities[].relationships[].concept_uri` | IRI or configured CURIE | No | Property concept for the relationship. Rendered as the relationship property shape `sh:path`. |
+| `datasets[].entities[].relationships[].conceptUri` | IRI or configured CURIE | No | Property concept for the relationship. Rendered as the relationship property shape `sh:path`. |
 
 #### Ordering and authority of `fields[].concepts`
 
@@ -222,7 +223,7 @@ contract:
   `datasets[].entities[].fields[].concepts`. Entries after the first are
   additional references. They change no generated identifier.
 - **An empty list falls back to a deterministic manifest URI**,
-  `<base_url>/metadata/datasets/<dataset>/entities/<entity>/fields/<field>`. The
+  `<baseUrl>/metadata/datasets/<dataset>/entities/<entity>/fields/<field>`. The
   entity JSON Schema then omits `x-concept-uri`, and catalog JSON reports an
   empty `concepts` list rather than the fallback.
 
@@ -328,43 +329,43 @@ a manifest that references their terms.
 | --- | --- | --- | --- |
 | `id` | string | Yes | Unique distribution identifier. |
 | `dataset` | string | Yes | Exactly one existing dataset id. |
-| `access_service` | string | No | Existing data-service id. The service must include the distribution dataset in `serves_datasets`. |
-| `access_url` | HTTP(S) URL | No | Access location for the distribution. |
-| `download_url` | HTTP(S) URL | No | Direct download location for the distribution. |
-| `media_type` | string | No | IANA `type/subtype` value without parameters, rendered as its IANA media-type IRI. |
+| `accessService` | string | No | Existing data-service id. The service must include the distribution dataset in `servesDatasets`. |
+| `accessUrl` | HTTP(S) URL | No | Access location for the distribution. |
+| `downloadUrl` | HTTP(S) URL | No | Direct download location for the distribution. |
+| `mediaType` | string | No | IANA `type/subtype` value without parameters, rendered as its IANA media-type IRI. |
 | `format` | IRI or configured CURIE | No | Distribution format identifier rendered as `dcterms:format`. |
 | `title` | `LocalizedText` | No | Human-readable title. |
 | `description` | `LocalizedText` | No | Human-readable description. |
 | `iri` | IRI or configured CURIE | No | Canonical distribution IRI. A deterministic metadata IRI is derived when absent. |
 
-A distribution must declare at least one of `access_service`, `access_url`, or
-`download_url`.
+A distribution must declare at least one of `accessService`, `accessUrl`, or
+`downloadUrl`.
 
 ### CodelistManifest keys
 
 | Key | Type | Required | Description |
 | --- | --- | --- | --- |
 | `id` | string | Yes | Codelist identifier. Must be unique within the manifest. |
-| `scheme_iri` | string | Yes | Concept scheme IRI or CURIE. |
+| `schemeIri` | string | Yes | Concept scheme IRI or CURIE. |
 | `version` | string | No | Version marker for this codelist scheme. Rendered on generated codelist nodes when present. |
-| `valid_from` | string | No | Start date or instant for this codelist version's validity window. Rendered on generated codelist nodes when present. |
-| `valid_to` | string | No | End date or instant for this codelist version's validity window. Rendered on generated codelist nodes when present. |
-| `external_ref` | string | No | Optional external codelist document IRI. |
+| `validFrom` | string | No | Start date or instant for this codelist version's validity window. Rendered on generated codelist nodes when present. |
+| `validTo` | string | No | End date or instant for this codelist version's validity window. Rendered on generated codelist nodes when present. |
+| `externalReference` | string | No | Optional external codelist document IRI. |
 | `concepts` | list of `CodelistConcept` | No | Code values and optional concept IRIs or labels. |
 
 ### Service-first keys
 
 | Key | Description |
 | --- | --- |
-| `public_services[].holds_requirements` | Requirement IDs rendered as `cv:holdsRequirement`. |
-| `public_services[].channels` | CPSV-AP channel records for online, office, phone, or other access paths. |
-| `public_services[].forms` | Form IDs linked through the local `registry_manifest:hasForm` predicate. |
-| `requirements[].evidence_type_lists` | Grouped CCCEV evidence options. All evidence types inside one list are required together; multiple lists are alternatives. |
+| `publicServices[].holdsRequirements` | Requirement IDs rendered as `cv:holdsRequirement`. |
+| `publicServices[].channels` | CPSV-AP channel records for online, office, phone, or other access paths. |
+| `publicServices[].forms` | Form IDs linked through the local `registry_manifest:hasForm` predicate. |
+| `requirements[].evidenceTypeLists` | Grouped CCCEV evidence options. All evidence types inside one list are required together; multiple lists are alternatives. |
 | `forms[].sections[].fields[].concept` | Information concept IRI collected by the form field. |
-| `forms[].sections[].fields[].supports_requirement` | Requirement ID supported by the field. |
+| `forms[].sections[].fields[].supportsRequirement` | Requirement ID supported by the field. |
 | `forms[].sections[].fields[].fulfillment` | Manual input, file upload, registry lookup, evidence exchange, self-declaration, or already-known mode metadata. |
 
-Every `data_services[]` entry requires a non-empty `serves_datasets` list of
+Every `dataServices[]` entry requires a non-empty `servesDatasets` list of
 existing dataset ids. Filtered metadata removes hidden dataset memberships,
 hidden-only data services, and public-service relationships to either.
 
@@ -382,22 +383,22 @@ Fields of `EvaluationProfileManifest`.
 | --- | --- | --- |
 | `id` | Yes | Public profile id. Must be unique. |
 | `ruleset` | Yes | Public ruleset id. Must be unique and referenced by `registry-evidence` offerings. |
-| `claim_id` | Yes | Public claim id evaluated for the profile. |
-| `subject_id_type` | Yes | Subject id type the profile accepts. |
-| `max_source_observed_age_seconds` | No | Optional public freshness hint. Runtime enforcement belongs to the service that answers the offering, not to the manifest. |
-| `evidence_pack` | No | Optional `EvidencePackMetadata` object. Shares its shape with `ecosystem_bindings[].evidence_pack`. See [Ecosystem binding keys](#ecosystem-binding-keys). |
+| `claimId` | Yes | Public claim id evaluated for the profile. |
+| `subjectIdType` | Yes | Subject id type the profile accepts. |
+| `maxSourceObservedAgeSeconds` | No | Optional public freshness hint. Runtime enforcement belongs to the service that answers the offering, not to the manifest. |
+| `evidencePack` | No | Optional `EvidencePackMetadata` object. Shares its shape with `ecosystemBindings[].evidencePack`. See [Ecosystem binding keys](#ecosystem-binding-keys). |
 
 For `EvidenceOfferingAccessManifest` with `kind: registry-evidence`:
 
-- `conforms_to` must be present and non-blank. It names the response profile the endpoint
+- `conformsTo` must be present and non-blank. It names the response profile the endpoint
   returns, for example `registry.assertion-evidence/v1`. The manifest layer does not pin a
   particular profile version, so it is not required to be a URI.
-- `endpoint_url` is required and must be HTTPS.
-- `discovery_url` is required and must be HTTPS. It points at the document a relying party
+- `endpointUrl` is required and must be HTTPS.
+- `discoveryUrl` is required and must be HTTPS. It points at the document a relying party
   reads to verify what the endpoint returns, for example an issuer JWKS.
-- `ruleset`, when set, must reference an existing `evaluation_profiles[].ruleset`.
+- `ruleset`, when set, must reference an existing `evaluationProfiles[].ruleset`.
 
-For every other `kind`, `conforms_to` is validated as an ordinary optional URI and the rest of
+For every other `kind`, `conformsTo` is validated as an ordinary optional URI and the rest of
 the `access` block is left to the consuming runtime.
 
 ### Ecosystem binding keys
@@ -419,25 +420,25 @@ Fields of `EcosystemBindingManifest`.
 | `title` | No | `LocalizedText`. Must be non-empty when present. |
 | `description` | No | `LocalizedText`. Must be non-empty when present. |
 | `vocabulary` | No | Opaque object. Not structurally validated. |
-| `request_envelope` | No | Opaque object. Not structurally validated. |
-| `response_envelope` | No | Opaque object. Not structurally validated. |
+| `requestEnvelope` | No | Opaque object. Not structurally validated. |
+| `responseEnvelope` | No | Opaque object. Not structurally validated. |
 | `transport` | No | Opaque object. Not structurally validated. |
-| `trust_framework` | No | Opaque object. Not structurally validated. |
-| `credential_format` | No | Opaque object. Not structurally validated. |
-| `assurance_model` | No | Opaque object. Not structurally validated. |
+| `trustFramework` | No | Opaque object. Not structurally validated. |
+| `credentialFormat` | No | Opaque object. Not structurally validated. |
+| `assuranceModel` | No | Opaque object. Not structurally validated. |
 | `conformance` | No | Opaque object. Not structurally validated. |
-| `evidence_pack` | Conditional | `EvidencePackMetadata` object. Required, with the fields marked Yes in the `EvidencePackMetadata` table, when `type` is `governed-evidence`. Optional otherwise, though any fields present are still validated. |
+| `evidencePack` | Conditional | `EvidencePackMetadata` object. Required, with the fields marked Yes in the `EvidencePackMetadata` table, when `type` is `governed-evidence`. Optional otherwise, though any fields present are still validated. |
 | `profiles` | No | List of `ProfileClaim` (`id`, `version`). Each `id` must be unique within the binding. |
 
-Fields of `EvidencePackMetadata`. This type is shared by `ecosystem_bindings[].evidence_pack`
-and `evaluation_profiles[].evidence_pack`. Whenever an `evidence_pack` is present, every field
+Fields of `EvidencePackMetadata`. This type is shared by `ecosystemBindings[].evidencePack`
+and `evaluationProfiles[].evidencePack`. Whenever an `evidencePack` is present, every field
 in this table is validated for shape (object fields must be objects, string lists must use only
-supported values and be unique, `policy_hash` must match the `sha256:<64 lowercase hex>`
-pattern, `odrl_policy_url` must be HTTPS). The "Required" column applies only when the
-`evidence_pack` belongs to a `governed-evidence` ecosystem binding; outside that case, every
+supported values and be unique, `policyHash` must match the `sha256:<64 lowercase hex>`
+pattern, `odrlPolicyUrl` must be HTTPS). The "Required" column applies only when the
+`evidencePack` belongs to a `governed-evidence` ecosystem binding; outside that case, every
 field is optional.
 
-The `policy_hash` pattern is exact. A digest whose hex uses an uppercase digit,
+The `policyHash` pattern is exact. A digest whose hex uses an uppercase digit,
 or whose prefix is not the literal `sha256:`, is refused with a diagnostic that
 names the field rather than normalised into the documented spelling, because the
 manifest is a closed contract and the digest is compared byte for byte against
@@ -445,29 +446,29 @@ the canonical inline policy.
 
 | Key | Required (governed-evidence) | Description |
 | --- | --- | --- |
-| `pack_id` | Yes | Evidence pack identifier. |
-| `pack_version` | Yes | Evidence pack version string. |
-| `source_basis` | Yes | Object describing the evidence pack's source basis. |
-| `semantic_profile` | Yes | Object describing the evidence pack's semantic profile. |
-| `evidence_envelope` | Yes | Object describing the evidence pack's evidence envelope shape. |
-| `required_gates` | Yes | Must include all of: `purpose`, `jurisdiction`, `legal-basis`, `consent`, `authority-basis`, `requester-identity`, `subject-identity`, `subject-relationship`, `assurance`, `source-binding`, `source-freshness`, `requested-disclosure`, `credential-format`, `route-scope`. |
-| `allowed_outputs` | Yes | Must include `minimized-json`, currently the only supported output value. |
-| `policy_id` | Yes | Policy identifier. |
-| `policy_version` | No | Policy version string. |
-| `policy_hash` | Yes | Digest of the canonical inline policy, formatted `sha256:<64 lowercase hex>`. Must match the digest of `policy` when `policy` is present. |
-| `source_mapping` | No | Opaque object. Not structurally validated. |
-| `policy` | No | Canonical inline policy object. When present, its digest must match `policy_hash`. |
+| `packId` | Yes | Evidence pack identifier. |
+| `packVersion` | Yes | Evidence pack version string. |
+| `sourceBasis` | Yes | Object describing the evidence pack's source basis. |
+| `semanticProfile` | Yes | Object describing the evidence pack's semantic profile. |
+| `evidenceEnvelope` | Yes | Object describing the evidence pack's evidence envelope shape. |
+| `requiredGates` | Yes | Must include all of: `purpose`, `jurisdiction`, `legal-basis`, `consent`, `authority-basis`, `requester-identity`, `subject-identity`, `subject-relationship`, `assurance`, `source-binding`, `source-freshness`, `requested-disclosure`, `credential-format`, `route-scope`. |
+| `allowedOutputs` | Yes | Must include `minimized-json`, currently the only supported output value. |
+| `policyId` | Yes | Policy identifier. |
+| `policyVersion` | No | Policy version string. |
+| `policyHash` | Yes | Digest of the canonical inline policy, formatted `sha256:<64 lowercase hex>`. Must match the digest of `policy` when `policy` is present. |
+| `sourceMapping` | No | Opaque object. Not structurally validated. |
+| `policy` | No | Canonical inline policy object. When present, its digest must match `policyHash`. |
 | `fixtures` | No | Opaque list. Not structurally validated. |
-| `synthetic_data` | No | Opaque list. Not structurally validated. |
-| `odrl_policy_url` | No | Must be an HTTPS URL when present. |
-| `odrl_enforcement` | Yes | `OdrlEnforcementProfile` object; see the `OdrlEnforcementProfile` table that follows. |
+| `syntheticData` | No | Opaque list. Not structurally validated. |
+| `odrlPolicyUrl` | No | Must be an HTTPS URL when present. |
+| `odrlEnforcement` | Yes | `OdrlEnforcementProfile` object; see the `OdrlEnforcementProfile` table that follows. |
 
 Fields of `OdrlEnforcementProfile`.
 
 | Key | Required | Description |
 | --- | --- | --- |
 | `profile` | Yes | Must equal `registry-evidence-gateway-pdp/v1`. This is a legacy name, kept from the retired Registry Relay policy decision point. Nothing in the stack enforces these terms. |
-| `constraint_terms` | Yes | At least one term. Each must be `odrl:purpose` or `odrl:spatial`. Terms must be unique. |
+| `constraintTerms` | Yes | At least one term. Each must be `odrl:purpose` or `odrl:spatial`. Terms must be unique. |
 
 Source:
 [`crates/registry-manifest-core/src/lib.rs`](../../../crates/registry-manifest-core/src/lib.rs)
@@ -491,13 +492,12 @@ Source:
 
 ## Schema versions
 
-The root version marker field is `schema_version`.
-Source manifests, profile descriptors, and generated manifest-owned formats use explicit format IDs:
+Metadata opens with `apiVersion: id.registrystack.org/formats/manifest/metadata/v1` and `kind: ManifestMetadata`.
+Profile descriptors open with `apiVersion: id.registrystack.org/formats/manifest/profile/v1` and `kind: ManifestProfile`.
+Authored member names use camelCase. Published artifacts carry the following `schema_version` markers:
 
 | Format | `schema_version` value |
 | --- | --- |
-| Metadata manifest | `registry-manifest/v1` |
-| Profile descriptor | `registry-manifest-profile/v1` |
 | Publish index | `registry-manifest-index/v1` |
 | Catalog JSON | `registry-manifest-catalog/v1` |
 | Evidence offerings collection JSON | `registry-manifest-evidence-offerings/v1` |
@@ -511,7 +511,7 @@ Source manifests, profile descriptors, and generated manifest-owned formats use 
 | OGC Records FeatureCollection JSON | `registry-manifest-ogc-records/v1` |
 
 Codelist source definitions use `version` for the codelist scheme version and
-`valid_from` / `valid_to` for the codelist validity window.
+`validFrom` / `validTo` for the codelist validity window.
 Manifest-owned JSON-LD maps these bare keys to stable Registry Manifest RDF terms:
 `schema_version` -> `registry_manifest:schemaVersion`,
 `version` -> `registry_manifest:version`,
@@ -520,7 +520,7 @@ Manifest-owned JSON-LD maps these bare keys to stable Registry Manifest RDF term
 
 ### Extension policy
 
-`registry-manifest/v1` and the manifest-owned `*/v1` generated formats reject an
+The authored metadata format and the manifest-owned `*/v1` generated formats reject an
 unknown key at parse time (issue #249). `MetadataManifestFields` and its nested
 manifest structs carry `deny_unknown_fields`. The command line reports the offending
 key as `config.unknown-key` at its JSON Pointer, line, and column, for example
@@ -538,17 +538,17 @@ compound variants such as `secret_key`, `credential_env`, `password_env`, and
 `client_secret_env`.
 
 Extensions belong in the manifest's modeled extension points, not in ad-hoc keys.
-`EvidencePackMetadata` (`source_basis`, `semantic_profile`, `evidence_envelope`,
-`source_mapping`, `policy`, `fixtures`, `synthetic_data`) and
-`EcosystemBindingManifest` (`vocabulary`, `request_envelope`, `response_envelope`,
-`transport`, `trust_framework`, `credential_format`, `assurance_model`,
+`EvidencePackMetadata` (`sourceBasis`, `semanticProfile`, `evidenceEnvelope`,
+`sourceMapping`, `policy`, `fixtures`, `syntheticData`) and
+`EcosystemBindingManifest` (`vocabulary`, `requestEnvelope`, `responseEnvelope`,
+`transport`, `trustFramework`, `credentialFormat`, `assuranceModel`,
 `conformance`) hold arbitrary JSON under a named, already-modeled field, and the
 top-level `vocabularies` map holds an open set of prefix expansions. A field that is
 not one of these must be added to the struct in `registry-manifest-core` before a
 producer can send it; the schema no longer tolerates a key it does not model.
 
 Before Registry Stack v1.0.0, a minor release may make a breaking Manifest
-change while retaining `registry-manifest/v1`. The affected Manifest changelog
+change while retaining its `apiVersion`. The affected Manifest changelog
 must mark it `BREAKING:` and give concrete migration steps. Breaking changes include removing or renaming
 required fields, changing the meaning or type of an existing field, or making
 previously valid V1 manifests invalid except for validation bugs and security
@@ -566,7 +566,7 @@ documents, which are relative to `--site-root` when that flag is set.
 
 | Artifact path | Format | Source renderer | Version marker |
 | --- | --- | --- | --- |
-| `metadata.yaml` | YAML | Copy of input manifest | Root `schema_version` |
+| `metadata.yaml` | YAML | Copy of input manifest | Root `apiVersion` and `kind` |
 | `catalog.json` | JSON | `render_catalog()` | `schema_version: registry-manifest-catalog/v1` |
 | `dcat.jsonld` | JSON-LD | `render_base_dcat()` | Standards profile output |
 | `cpsv-ap` | JSON-LD | `render_cpsv_ap()` when the catalog declares the `cpsv-ap` profile | Standards profile output |
@@ -580,7 +580,7 @@ documents, which are relative to `--site-root` when that flag is set.
 | `schema/<dataset-id>/<entity-name>/schema.json` | JSON Schema Draft 2020-12 | `render_entity_schema_draft_2020_12()` per entity | `schema_version: registry-manifest-entity-json-schema/v1` |
 | `forms/<form-id>/schema.json` | JSON Schema Draft 2020-12 | `render_form_schema_draft_2020_12()` per form | `schema_version: registry-manifest-form-json-schema/v1` |
 | `ogc-records/items.json` | GeoJSON FeatureCollection | `render_ogc_records_items()` | `schema_version: registry-manifest-ogc-records/v1` |
-| `profiles/<profile-id>.json` | JSON | Compiled profile structure | Profile descriptor `schema_version` |
+| `profiles/<profile-id>.json` | JSON | Compiled profile structure | Profile id and version |
 | `index.json` | JSON | Bundle manifest index | `schema_version: registry-manifest-index/v1` |
 | `.well-known/api-catalog` | JSON | `write_api_catalog()`, always written | n/a; a linkset object with no `schema_version` field |
 | `.well-known/registry-manifest.json` | JSON | `write_legacy_registry_manifest_discovery()`, always written | `schema_version: registry-manifest-discovery/v1` |
@@ -688,8 +688,8 @@ These golden files live under `crates/registry-manifest-core/tests/fixtures/gold
 
 ## Adopter-owned modules
 
-Describe a real data service through existing `data_services` and its actual
-`serves_datasets` references. A worker or another non-data module can use
+Describe a real data service through existing `dataServices` and its actual
+`servesDatasets` references. A worker or another non-data module can use
 optional static `modules` metadata instead:
 
 ```yaml
@@ -697,11 +697,11 @@ modules:
   - id: renewal-worker
     title: Renewal reminder worker
     description: Prepares reminder requests for the licensing application.
-    documentation_url: https://example.org/renewal-worker
+    documentationUrl: https://example.org/renewal-worker
 ```
 
 Each module has an `id` unique within `modules` and a non-empty `title`.
-`description` and the absolute HTTP(S) `documentation_url` are optional.
+`description` and the absolute HTTP(S) `documentationUrl` are optional.
 Titles and descriptions use the existing localized-text form. The catalog
 JSON renders these descriptions separately under `modules`; they do not
 become DCAT data services or introduce datasets.

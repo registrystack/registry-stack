@@ -26,7 +26,7 @@ holding several products can be read without guessing which tool is talking.
 | Scheduling | `scheduling.yaml`: `SchedulingProject` or Scheduling `apiVersion` | `scheduling` |
 | Messaging | `messaging.yaml`: `MessagingProject` or Messaging `apiVersion` | `messaging` |
 | Discovery | `origins.yaml`: `DiscoveryOrigins` or Discovery origins `apiVersion` | `discovery` |
-| Manifest | `metadata.yaml` with `schema_version: registry-manifest/v1`, or an explicit project marker | `manifest` |
+| Manifest | `metadata.yaml` with `kind: ManifestMetadata` or Manifest `apiVersion`, or an explicit project marker | `manifest` |
 | Render | `render.yaml`: `RenderProject` or Render `apiVersion` | `render` |
 | Evidence OID4VCI | an explicit project marker | `evidence-oid4vci` |
 | Evidence OID4VP | an explicit project marker | `evidence-oid4vp` |

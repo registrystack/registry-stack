@@ -17,20 +17,21 @@ use serde_json::{json, Value};
 fn as_needed_update_frequency_maps_to_eu_as_needed_iri() {
     let manifest: MetadataManifest = support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: as-needed-freq
-  base_url: https://data.example.test
+  baseUrl: https://data.example.test
   title: As Needed Frequency
   publisher:
     name: Publisher
-  application_profiles:
+  applicationProfiles:
     - id: bregdcat-ap
       version: "3.0.0"
 datasets:
   - id: dataset
     title: Dataset
-    update_frequency: as-needed
+    updateFrequency: as-needed
     entities: []
 codelists: []
 "#,
@@ -49,14 +50,15 @@ codelists: []
 fn dataset_manifest(dataset_members: &str) -> String {
     format!(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: protocol-words
-  base_url: https://data.example.test
+  baseUrl: https://data.example.test
   title: Protocol Words
   publisher:
     name: Publisher
-  application_profiles:
+  applicationProfiles:
     - id: bregdcat-ap
       version: "3.0.0"
 datasets:
@@ -72,7 +74,7 @@ codelists: []
 #[test]
 fn multi_word_dataset_values_are_kebab_case() {
     let manifest: MetadataManifest = support::from_yaml(&dataset_manifest(
-        "    access_rights: non-public\n    update_frequency: as-needed\n    status: under-development",
+        "    accessRights: non-public\n    updateFrequency: as-needed\n    status: under-development",
     ))
     .expect("kebab-case values parse");
     let compiled = compile_manifest(&manifest).expect("compile");
@@ -87,8 +89,8 @@ fn multi_word_dataset_values_are_kebab_case() {
 #[test]
 fn snake_case_dataset_values_are_refused_naming_the_kebab_word() {
     for (member, old, new) in [
-        ("access_rights", "non_public", "non-public"),
-        ("update_frequency", "as_needed", "as-needed"),
+        ("accessRights", "non_public", "non-public"),
+        ("updateFrequency", "as_needed", "as-needed"),
         ("status", "under_development", "under-development"),
     ] {
         let error = support::from_yaml(&dataset_manifest(&format!("    {member}: {old}")))
@@ -126,10 +128,11 @@ fn assert_matches_golden(label: &str, actual: &Value, expected: &str) {
 fn minimal_manifest() -> MetadataManifest {
     support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: validation-regression
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Validation Regression
   publisher:
     name: Publisher
@@ -143,18 +146,20 @@ codelists: []
 #[test]
 fn validate_manifest_rejects_unsupported_core_schema_version() {
     let raw = r#"
-schema_version: registry-manifest/v0
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: validation-regression
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Validation Regression
   publisher:
     name: Publisher
 datasets: []
 codelists: []
 "#;
-    let manifest: MetadataManifest = support::from_yaml(raw).expect("manifest parses");
+    let mut manifest: MetadataManifest = support::from_yaml(raw).expect("manifest parses");
 
+    manifest.api_version = "id.registrystack.org/formats/manifest/metadata/v0".to_owned();
     let error = validate_manifest(&manifest).expect_err("unsupported core schema_version rejected");
 
     assert!(
@@ -178,11 +183,12 @@ fn post_beta_unknown_manifest_fields_are_rejected() {
         (
             "manifest root",
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 x_post_beta_manifest_note: ignored by beta readers
 catalog:
   id: extension-policy
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Extension Policy
   publisher:
     name: Publisher
@@ -194,10 +200,11 @@ codelists: []
         (
             "catalog",
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: extension-policy
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Extension Policy
   x_post_beta_catalog_hint: optional future catalog metadata
   publisher:
@@ -210,10 +217,11 @@ codelists: []
         (
             "catalog.publisher",
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: extension-policy
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Extension Policy
   publisher:
     name: Publisher
@@ -226,10 +234,11 @@ codelists: []
         (
             "datasets[]",
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: extension-policy
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Extension Policy
   publisher:
     name: Publisher
@@ -245,10 +254,11 @@ codelists: []
         (
             "datasets[].entities[]",
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: extension-policy
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Extension Policy
   publisher:
     name: Publisher
@@ -265,10 +275,11 @@ codelists: []
         (
             "datasets[].entities[].fields[]",
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: extension-policy
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Extension Policy
   publisher:
     name: Publisher
@@ -286,16 +297,17 @@ codelists: []
             "x_post_beta_field_hint",
         ),
         (
-            "datasets[].evidence_offerings[].issuing_authority",
+            "datasets[].evidenceOfferings[].issuingAuthority",
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: extension-policy
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Extension Policy
   publisher:
     name: Publisher
-evidence_types:
+evidenceTypes:
   - id: eligibility-evidence
     title: Eligibility Evidence
 datasets:
@@ -303,17 +315,17 @@ datasets:
     title: Dataset
     entities:
       - name: person
-    evidence_offerings:
+    evidenceOfferings:
       - id: eligibility
         title: Eligibility
-        evidence_type: eligibility-evidence
-        issuing_authority:
+        evidenceType: eligibility-evidence
+        issuingAuthority:
           id: authority
           name: Authority
           country: ZZ
           x_post_beta_authority_hint: optional future authority metadata
         entity: person
-        lookup_keys: [id]
+        lookupKeys: [id]
         access:
           kind: registry-evidence
           ruleset: exact
@@ -322,16 +334,17 @@ codelists: []
             "x_post_beta_authority_hint",
         ),
         (
-            "datasets[].evidence_offerings[].access",
+            "datasets[].evidenceOfferings[].access",
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: extension-policy
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Extension Policy
   publisher:
     name: Publisher
-evidence_types:
+evidenceTypes:
   - id: eligibility-evidence
     title: Eligibility Evidence
 datasets:
@@ -339,16 +352,16 @@ datasets:
     title: Dataset
     entities:
       - name: person
-    evidence_offerings:
+    evidenceOfferings:
       - id: eligibility
         title: Eligibility
-        evidence_type: eligibility-evidence
-        issuing_authority:
+        evidenceType: eligibility-evidence
+        issuingAuthority:
           id: authority
           name: Authority
           country: ZZ
         entity: person
-        lookup_keys: [id]
+        lookupKeys: [id]
         access:
           kind: registry-evidence
           ruleset: exact
@@ -373,10 +386,11 @@ codelists: []
 #[test]
 fn runtime_only_manifest_fields_are_rejected_before_unknown_fields_are_ignored() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: runtime-only-direct-parse
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Runtime-only Direct Parse
   publisher:
     name: Publisher
@@ -434,11 +448,12 @@ fn secret_bearing_unknown_manifest_fields_are_rejected_before_unknown_fields_are
     ] {
         let raw = format!(
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 {key}: leaked
 catalog:
   id: secret-bearing-direct-parse
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Secret-bearing Direct Parse
   publisher:
     name: Publisher
@@ -463,20 +478,21 @@ codelists: []
 #[test]
 fn secret_bearing_extension_map_keys_are_rejected() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: secret-bearing-extension
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Secret-bearing Extension
   publisher:
     name: Publisher
-evaluation_profiles:
+evaluationProfiles:
   - id: eligibility_profile
     ruleset: eligibility-rules-v1
-    claim_id: eligibility
-    subject_id_type: national_id
-    evidence_pack:
-      source_basis:
+    claimId: eligibility
+    subjectIdType: national_id
+    evidencePack:
+      sourceBasis:
         partnerCredentials:
           username: partner
           password: leaked
@@ -521,12 +537,12 @@ codelists: []
             "notary",
             r#"
 datasets: []
-evidence_types:
+evidenceTypes:
   - id: birth-record
     title: Birth Record
     source_connections:
       civil:
-        base_url: http://registry-service:8080
+        baseUrl: http://registry-service:8080
 codelists: []
 "#,
             "source_connections",
@@ -547,10 +563,11 @@ codelists: []
     for (label, body, expected_key) in cases {
         let raw = format!(
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: runtime-only-{label}
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Runtime-only {label}
   publisher:
     name: Publisher
@@ -576,10 +593,11 @@ catalog:
 fn manifest_with_body(body: &str) -> MetadataManifest {
     support::from_yaml(&format!(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: validation-regression
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Validation Regression
   publisher:
     name: Publisher
@@ -637,7 +655,7 @@ fn validation_rejects_collection_counts_above_security_limits() {
     manifest.catalog.conforms_to = (0..65)
         .map(|index| format!("https://example.test/profile/{index}"))
         .collect();
-    assert_has_limit_error(&manifest, "catalog.conforms_to", 64);
+    assert_has_limit_error(&manifest, "catalog.conformsTo", 64);
 
     let mut manifest = fixture("example-civil-registration");
     manifest.catalog.application_profiles = (0..33)
@@ -646,7 +664,7 @@ fn validation_rejects_collection_counts_above_security_limits() {
             version: "1".to_string(),
         })
         .collect();
-    assert_has_limit_error(&manifest, "catalog.application_profiles", 32);
+    assert_has_limit_error(&manifest, "catalog.applicationProfiles", 32);
 
     let mut manifest = service_first_fixture();
     let requirement = manifest.requirements[0].clone();
@@ -706,7 +724,7 @@ fn validation_rejects_collection_counts_above_security_limits() {
     manifest.datasets[0].applicable_legislation = (0..129)
         .map(|index| format!("https://example.test/legislation/{index}"))
         .collect();
-    assert_has_limit_error(&manifest, "datasets[0].applicable_legislation", 128);
+    assert_has_limit_error(&manifest, "datasets[0].applicableLegislation", 128);
 
     let mut manifest = fixture("example-civil-registration");
     manifest.datasets[0].entities[0].fields[0].concepts = (0..129)
@@ -718,32 +736,32 @@ fn validation_rejects_collection_counts_above_security_limits() {
 #[test]
 fn validation_rejects_all_top_level_collection_counts_above_security_limits() {
     let mut manifest = manifest_with_body(&format!(
-        "evaluation_profiles:\n{}",
+        "evaluationProfiles:\n{}",
         yaml_items(257, |index| {
             format!(
-            "  - id: evaluation-{index}\n    ruleset: ruleset-{index}\n    claim_id: claim\n    subject_id_type: subject\n"
+            "  - id: evaluation-{index}\n    ruleset: ruleset-{index}\n    claimId: claim\n    subjectIdType: subject\n"
         )
         })
     ));
-    assert_has_limit_error(&manifest, "evaluation_profiles", 256);
+    assert_has_limit_error(&manifest, "evaluationProfiles", 256);
 
     manifest = manifest_with_body(&format!(
-        "evidence_types:\n{}",
+        "evidenceTypes:\n{}",
         yaml_items(257, |index| {
             format!("  - id: evidence-{index}\n    title: Evidence {index}\n")
         })
     ));
-    assert_has_limit_error(&manifest, "evidence_types", 256);
+    assert_has_limit_error(&manifest, "evidenceTypes", 256);
 
     manifest = manifest_with_body(&format!(
-        "ecosystem_bindings:\n{}",
+        "ecosystemBindings:\n{}",
         yaml_items(257, |index| {
             format!(
                 "  - id: binding-{index}\n    version: v1\n    profile: baseline-dpi\n    type: governed-evidence\n"
             )
         })
     ));
-    assert_has_limit_error(&manifest, "ecosystem_bindings", 256);
+    assert_has_limit_error(&manifest, "ecosystemBindings", 256);
 
     manifest = manifest_with_body(&format!(
         "authorities:\n{}",
@@ -754,20 +772,20 @@ fn validation_rejects_all_top_level_collection_counts_above_security_limits() {
     assert_has_limit_error(&manifest, "authorities", 256);
 
     manifest = manifest_with_body(&format!(
-        "public_services:\n{}",
+        "publicServices:\n{}",
         yaml_items(257, |index| {
             format!("  - id: service-{index}\n    title: Service {index}\n")
         })
     ));
-    assert_has_limit_error(&manifest, "public_services", 256);
+    assert_has_limit_error(&manifest, "publicServices", 256);
 
     manifest = manifest_with_body(&format!(
-        "data_services:\n{}",
+        "dataServices:\n{}",
         yaml_items(257, |index| {
             format!("  - id: data-service-{index}\n    title: Data Service {index}\n")
         })
     ));
-    assert_has_limit_error(&manifest, "data_services", 256);
+    assert_has_limit_error(&manifest, "dataServices", 256);
 
     manifest = manifest_with_body(&format!(
         "forms:\n{}",
@@ -788,7 +806,9 @@ fn validation_rejects_all_top_level_collection_counts_above_security_limits() {
     manifest = manifest_with_body(&format!(
         "codelists:\n{}",
         yaml_items(257, |index| {
-            format!("  - id: codelist-{index}\n    scheme_iri: https://example.test/codelists/{index}\n")
+            format!(
+                "  - id: codelist-{index}\n    schemeIri: https://example.test/codelists/{index}\n"
+            )
         })
     ));
     assert_has_limit_error(&manifest, "codelists", 256);
@@ -797,22 +817,22 @@ fn validation_rejects_all_top_level_collection_counts_above_security_limits() {
 #[test]
 fn validation_rejects_all_uri_list_counts_above_security_limits() {
     let mut manifest = manifest_with_body(&format!(
-        "requirements:\n  - id: requirement\n    title: Requirement\n    procedure_contexts:\n{}",
+        "requirements:\n  - id: requirement\n    title: Requirement\n    procedureContexts:\n{}",
         yaml_uri_list(129, 4)
     ));
-    assert_has_limit_error(&manifest, "requirements[0].procedure_contexts", 128);
+    assert_has_limit_error(&manifest, "requirements[0].procedureContexts", 128);
 
     manifest = manifest_with_body(&format!(
-        "evidence_types:\n  - id: evidence\n    title: Evidence\n    information_concepts:\n{}",
+        "evidenceTypes:\n  - id: evidence\n    title: Evidence\n    informationConcepts:\n{}",
         yaml_uri_list(129, 4)
     ));
-    assert_has_limit_error(&manifest, "evidence_types[0].information_concepts", 128);
+    assert_has_limit_error(&manifest, "evidenceTypes[0].informationConcepts", 128);
 
     manifest = manifest_with_body(&format!(
-        "datasets:\n  - id: dataset\n    title: Dataset\n    conforms_to:\n{}",
+        "datasets:\n  - id: dataset\n    title: Dataset\n    conformsTo:\n{}",
         yaml_uri_list(129, 4)
     ));
-    assert_has_limit_error(&manifest, "datasets[0].conforms_to", 128);
+    assert_has_limit_error(&manifest, "datasets[0].conformsTo", 128);
 
     manifest = manifest_with_body(&format!(
         "datasets:\n  - id: dataset\n    title: Dataset\n    policy:\n      profile:\n{}",
@@ -821,22 +841,22 @@ fn validation_rejects_all_uri_list_counts_above_security_limits() {
     assert_has_limit_error(&manifest, "datasets[0].policy.profile", 128);
 
     manifest = manifest_with_body(&format!(
-        "datasets:\n  - id: dataset\n    title: Dataset\n    evidence_offerings:\n      - id: offering\n        title: Offering\n        evidence_type: evidence\n        issuing_authority:\n          id: authority\n          name: Authority\n        entity: person\n        procedure_contexts:\n{}        access:\n          kind: partner-api\n          ruleset: exact\n",
+        "datasets:\n  - id: dataset\n    title: Dataset\n    evidenceOfferings:\n      - id: offering\n        title: Offering\n        evidenceType: evidence\n        issuingAuthority:\n          id: authority\n          name: Authority\n        entity: person\n        procedureContexts:\n{}        access:\n          kind: partner-api\n          ruleset: exact\n",
         yaml_uri_list(129, 10)
     ));
     assert_has_limit_error(
         &manifest,
-        "datasets[0].evidence_offerings[0].procedure_contexts",
+        "datasets[0].evidenceOfferings[0].procedureContexts",
         128,
     );
 
     manifest = manifest_with_body(&format!(
-        "datasets:\n  - id: dataset\n    title: Dataset\n    evidence_offerings:\n      - id: offering\n        title: Offering\n        evidence_type: evidence\n        issuing_authority:\n          id: authority\n          name: Authority\n        entity: person\n        access:\n          kind: partner-api\n          ruleset: exact\n        policy:\n          purpose:\n{}",
+        "datasets:\n  - id: dataset\n    title: Dataset\n    evidenceOfferings:\n      - id: offering\n        title: Offering\n        evidenceType: evidence\n        issuingAuthority:\n          id: authority\n          name: Authority\n        entity: person\n        access:\n          kind: partner-api\n          ruleset: exact\n        policy:\n          purpose:\n{}",
         yaml_uri_list(129, 12)
     ));
     assert_has_limit_error(
         &manifest,
-        "datasets[0].evidence_offerings[0].policy.purpose",
+        "datasets[0].evidenceOfferings[0].policy.purpose",
         128,
     );
 }
@@ -867,17 +887,18 @@ fn validation_rejects_malformed_http_https_iris_with_real_parser() {
     ] {
         let raw = format!(
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: public-service-validation
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Public Service Validation
   publisher:
     name: Publisher
 datasets:
   - id: dataset
     title: Dataset
-    public_services:
+    publicServices:
       - id: '{service_id}'
         title: Broken
 codelists: []
@@ -887,7 +908,7 @@ codelists: []
         assert!(
             validation_errors(&manifest)
                 .iter()
-                .any(|error| error.path == "datasets[0].public_services[0].id"),
+                .any(|error| error.path == "datasets[0].publicServices[0].id"),
             "{service_id:?} should fail"
         );
     }
@@ -896,10 +917,11 @@ codelists: []
 #[test]
 fn validation_rejects_malformed_curie_suffixes_after_expansion() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: malformed-curies
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Malformed CURIEs
   publisher:
     name: Publisher
@@ -908,11 +930,11 @@ vocabularies:
 requirements:
   - id: requirement
     title: Requirement
-    rdf_type: cccev:%zz
-evidence_types:
+    rdfType: cccev:%zz
+evidenceTypes:
   - id: evidence
     title: Evidence
-    information_concepts:
+    informationConcepts:
       - skos:%zz
 datasets:
   - id: dataset
@@ -929,8 +951,8 @@ codelists: []
     let manifest: MetadataManifest = support::from_yaml(raw).expect("manifest parses");
     let errors = validation_errors(&manifest);
     for path in [
-        "requirements[0].rdf_type",
-        "evidence_types[0].information_concepts[0]",
+        "requirements[0].rdfType",
+        "evidenceTypes[0].informationConcepts[0]",
         "datasets[0].entities[0].fields[0].concepts[0]",
     ] {
         assert!(
@@ -1049,10 +1071,11 @@ fn vocabularies_protect_builtins_and_validate_custom_namespaces() {
 #[test]
 fn expanded_iris_are_sanity_checked_after_curie_expansion() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: iri-sanity
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: IRI Sanity
   publisher:
     name: Publisher
@@ -1061,7 +1084,7 @@ vocabularies:
 requirements:
   - id: eligibility
     title: Eligibility
-    rdf_type: example:Placeholder
+    rdfType: example:Placeholder
 datasets: []
 codelists: []
 "#;
@@ -1085,7 +1108,7 @@ codelists: []
         assert!(
             validation_errors(&manifest)
                 .iter()
-                .any(|error| error.path == "requirements[0].rdf_type"),
+                .any(|error| error.path == "requirements[0].rdfType"),
             "{suffix:?} suffix should fail"
         );
     }
@@ -1094,17 +1117,18 @@ codelists: []
 #[test]
 fn builtin_curie_rendering_uses_canonical_namespace() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: builtin-rendering
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Builtin Rendering
   publisher:
     name: Publisher
 requirements:
   - id: eligibility
     title: Eligibility
-    rdf_type: cccev:Requirement
+    rdfType: cccev:Requirement
 datasets: []
 codelists: []
 "#;
@@ -1120,17 +1144,18 @@ codelists: []
 #[test]
 fn dataset_public_service_ids_are_structural_identifiers() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: public-service-validation
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Public Service Validation
   publisher:
     name: Publisher
 datasets:
   - id: dataset
     title: Dataset
-    public_services:
+    publicServices:
       - id: relative/path
         title: Relative
       - id: compact:Service
@@ -1160,13 +1185,13 @@ codelists: []
         assert!(
             errors
                 .iter()
-                .any(|error| error.path == format!("datasets[0].public_services[{index}].id")),
+                .any(|error| error.path == format!("datasets[0].publicServices[{index}].id")),
             "public service id {index} should fail"
         );
     }
     assert!(errors
         .iter()
-        .any(|error| error.path == "datasets[0].public_services[9].id"));
+        .any(|error| error.path == "datasets[0].publicServices[9].id"));
 }
 
 #[test]
@@ -1302,10 +1327,11 @@ fn codelist_concept_iris_expand_configured_prefixes() {
 fn codelists_carry_version_and_validity_window() {
     let manifest: MetadataManifest = support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: codelist-versioning
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Codelist Versioning
   publisher:
     name: Publisher
@@ -1320,10 +1346,10 @@ datasets:
             codelist: status
 codelists:
   - id: status
-    scheme_iri: https://registry.example.test/codelists/status
+    schemeIri: https://registry.example.test/codelists/status
     version: "2026-06-11"
-    valid_from: "2026-06-11"
-    valid_to: "2027-06-11"
+    validFrom: "2026-06-11"
+    validTo: "2027-06-11"
     concepts:
       - code: ACTIVE
 "#,
@@ -1543,10 +1569,10 @@ fn validation_rejects_invalid_form_profile_references() {
         MetadataError::Validation { errors } => {
             assert!(errors
                 .iter()
-                .any(|error| error.path == "forms[0].validates_with.json_schema"));
+                .any(|error| error.path == "forms[0].validatesWith.jsonSchema"));
             assert!(errors.iter().any(|error| error
                 .path
-                .ends_with("sections[0].fields[0].supports_requirement")));
+                .ends_with("sections[0].fields[0].supportsRequirement")));
         }
         other => panic!("unexpected error: {other:?}"),
     }
@@ -1565,7 +1591,7 @@ fn validation_rejects_service_forms_owned_by_another_service() {
     let error = validate_manifest(&manifest).expect_err("mismatched form owner rejected");
     match error {
         MetadataError::Validation { errors } => assert!(errors.iter().any(|error| {
-            error.path == "public_services[1].forms[0]"
+            error.path == "publicServices[1].forms[0]"
                 && error
                     .message
                     .contains("forms owned by the same public service")
@@ -1582,7 +1608,7 @@ fn validation_requires_public_service_description() {
     let error = validate_manifest(&manifest).expect_err("missing service description rejected");
     match error {
         MetadataError::Validation { errors } => assert!(errors.iter().any(|error| {
-            error.path == "public_services[0].description"
+            error.path == "publicServices[0].description"
                 && error.message.contains("description is required")
         })),
         other => panic!("unexpected error: {other:?}"),
@@ -1629,7 +1655,7 @@ fn validation_reports_manifest_errors() {
     let MetadataError::Validation { errors } = err else {
         panic!("expected validation errors");
     };
-    assert!(errors.iter().any(|error| error.path == "catalog.base_url"));
+    assert!(errors.iter().any(|error| error.path == "catalog.baseUrl"));
     assert!(errors
         .iter()
         .any(|error| error.path.ends_with("entities[0].fields[0].name")));
@@ -1638,7 +1664,7 @@ fn validation_reports_manifest_errors() {
         .any(|error| error.path.ends_with("entities[0].fields[2].codelist")));
     assert!(errors
         .iter()
-        .any(|error| error.path == "catalog.application_profiles[1].id"));
+        .any(|error| error.path == "catalog.applicationProfiles[1].id"));
     assert!(errors
         .iter()
         .any(|error| error.path.ends_with("relationships[0].cardinality")));
@@ -1782,27 +1808,28 @@ fn validation_rejects_bad_dataset_public_service_ids() {
     };
     assert!(errors
         .iter()
-        .any(|error| error.path == "datasets[1].public_services[0].id"));
+        .any(|error| error.path == "datasets[1].publicServices[0].id"));
     assert!(errors
         .iter()
-        .any(|error| error.path == "datasets[1].public_services[1].id"));
+        .any(|error| error.path == "datasets[1].publicServices[1].id"));
 }
 
 #[test]
 fn validation_checks_codelist_concepts_and_preserves_real_world_codes() {
     let manifest: MetadataManifest = support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: codelist-codes
-  base_url: https://data.example.test
+  baseUrl: https://data.example.test
   title: Codelist Codes
   publisher:
     name: Publisher
 datasets: []
 codelists:
   - id: statuses
-    scheme_iri: https://data.example.test/codelists/statuses
+    schemeIri: https://data.example.test/codelists/statuses
     concepts:
       - code: US
       - code: USD
@@ -1822,17 +1849,18 @@ codelists:
 fn validation_rejects_invalid_codelist_concepts() {
     let manifest: MetadataManifest = support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: bad-codelist
-  base_url: https://data.example.test
+  baseUrl: https://data.example.test
   title: Bad Codelist
   publisher:
     name: Publisher
 datasets: []
 codelists:
   - id: statuses
-    scheme_iri: https://data.example.test/codelists/statuses
+    schemeIri: https://data.example.test/codelists/statuses
     concepts:
       - code: ""
       - code: duplicate
@@ -1862,17 +1890,18 @@ codelists:
 fn codelist_fallback_ids_percent_encode_unsafe_code_bytes() {
     let manifest: MetadataManifest = support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: encoded-codes
-  base_url: https://data.example.test
+  baseUrl: https://data.example.test
   title: Encoded Codes
   publisher:
     name: Publisher
 datasets: []
 codelists:
   - id: statuses
-    scheme_iri: https://data.example.test/codelists/statuses
+    schemeIri: https://data.example.test/codelists/statuses
     concepts:
       - code: "A/B value"
 "#,
@@ -1957,10 +1986,11 @@ fn validation_rejects_a_repeated_identifiers_item_in_one_entity() {
 fn validation_rejects_duplicate_evidence_offering_ids_globally() {
     let manifest: MetadataManifest = support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: duplicate-offerings
-  base_url: https://data.example.test
+  baseUrl: https://data.example.test
   title: Duplicate Offerings
   publisher:
     name: Example Authority
@@ -1968,7 +1998,7 @@ requirements:
   - id: requirement
     iri: https://data.example.test/requirements/example
     title: Example requirement
-evidence_types:
+evidenceTypes:
   - id: evidence
     iri: https://data.example.test/evidence-types/example
     title: Example evidence
@@ -1981,16 +2011,16 @@ datasets:
         fields:
           - name: id
             type: string
-    evidence_offerings:
+    evidenceOfferings:
       - id: duplicate_evidence
         title: First evidence
-        evidence_type: evidence
-        issuing_authority:
+        evidenceType: evidence
+        issuingAuthority:
           id: authority
           name: Authority
           country: ZZ
         entity: person
-        lookup_keys: [id]
+        lookupKeys: [id]
         access:
           kind: registry-evidence
           ruleset: exact
@@ -2001,16 +2031,16 @@ datasets:
         fields:
           - name: id
             type: string
-    evidence_offerings:
+    evidenceOfferings:
       - id: duplicate_evidence
         title: Second evidence
-        evidence_type: evidence
-        issuing_authority:
+        evidenceType: evidence
+        issuingAuthority:
           id: authority
           name: Authority
           country: ZZ
         entity: person
-        lookup_keys: [id]
+        lookupKeys: [id]
         access:
           kind: registry-evidence
           ruleset: exact
@@ -2023,7 +2053,7 @@ datasets:
         panic!("expected validation errors");
     };
     assert!(errors.iter().any(|error| {
-        error.path.ends_with("datasets[1].evidence_offerings[0].id")
+        error.path.ends_with("datasets[1].evidenceOfferings[0].id")
             && error.message.contains("unique globally")
     }));
 }
@@ -2032,10 +2062,11 @@ datasets:
 fn validation_rejects_blank_issuing_authority_country() {
     let manifest: MetadataManifest = support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: blank-country
-  base_url: https://data.example.test
+  baseUrl: https://data.example.test
   title: Blank Country
   publisher:
     name: Example Authority
@@ -2043,7 +2074,7 @@ requirements:
   - id: requirement
     iri: https://data.example.test/requirements/example
     title: Example requirement
-evidence_types:
+evidenceTypes:
   - id: evidence
     iri: https://data.example.test/evidence-types/example
     title: Example evidence
@@ -2056,16 +2087,16 @@ datasets:
         fields:
           - name: id
             type: string
-    evidence_offerings:
+    evidenceOfferings:
       - id: person_evidence
         title: Person evidence
-        evidence_type: evidence
-        issuing_authority:
+        evidenceType: evidence
+        issuingAuthority:
           id: authority
           name: Authority
           country: ""
         entity: person
-        lookup_keys: [id]
+        lookupKeys: [id]
         access:
           kind: registry-evidence
           ruleset: exact
@@ -2080,7 +2111,7 @@ datasets:
     assert!(errors.iter().any(|error| {
         error
             .path
-            .ends_with("evidence_offerings[0].issuing_authority.country")
+            .ends_with("evidenceOfferings[0].issuingAuthority.country")
     }));
 }
 
@@ -2088,10 +2119,11 @@ datasets:
 fn validation_allows_portable_evidence_access_kinds() {
     let manifest: MetadataManifest = support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: portable-access-kind
-  base_url: https://data.example.test
+  baseUrl: https://data.example.test
   title: Portable Access Kind
   publisher:
     name: Example Authority
@@ -2099,7 +2131,7 @@ requirements:
   - id: requirement
     iri: https://data.example.test/requirements/example
     title: Example requirement
-evidence_types:
+evidenceTypes:
   - id: evidence
     iri: https://data.example.test/evidence-types/example
     title: Example evidence
@@ -2112,15 +2144,15 @@ datasets:
         fields:
           - name: id
             type: string
-    evidence_offerings:
+    evidenceOfferings:
       - id: person_evidence
         title: Person evidence
-        evidence_type: evidence
-        issuing_authority:
+        evidenceType: evidence
+        issuingAuthority:
           id: authority
           name: Authority
         entity: person
-        lookup_keys: [id]
+        lookupKeys: [id]
         access:
           kind: partner-api
           ruleset: exact
@@ -2135,10 +2167,11 @@ datasets:
 fn evidence_server_offerings_publish_endpoint_metadata() {
     let manifest: MetadataManifest = support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: evidence-discovery
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Evidence Discovery
   publisher:
     name: Example Authority
@@ -2146,7 +2179,7 @@ requirements:
   - id: smallholder_requirement
     iri: https://registry.example.test/requirements/smallholder
     title: Smallholder requirement
-evidence_types:
+evidenceTypes:
   - id: smallholder_evidence
     iri: https://registry.example.test/evidence-types/smallholder
     title: Smallholder evidence
@@ -2154,20 +2187,20 @@ evidence_types:
 datasets:
   - id: farmers
     title: Farmers
-    evidence_offerings:
+    evidenceOfferings:
       - id: smallholder_evidence_service
         title: Smallholder evidence service
-        evidence_type: smallholder_evidence
-        issuing_authority:
+        evidenceType: smallholder_evidence
+        issuingAuthority:
           id: agriculture
           name: Ministry of Agriculture
         entity: farmer
-        lookup_keys: [national_id]
+        lookupKeys: [national_id]
         access:
           kind: evidence-server
-          conforms_to: https://example.test/evidence-server/v1
-          endpoint_url: https://evidence.example.test
-          discovery_url: https://evidence.example.test/.well-known/evidence-service
+          conformsTo: https://example.test/evidence-server/v1
+          endpointUrl: https://evidence.example.test
+          discoveryUrl: https://evidence.example.test/.well-known/evidence-service
           ruleset: smallholder-v1
     entities:
       - name: farmer
@@ -2219,43 +2252,44 @@ datasets:
 fn evidence_offering_manifest() -> MetadataManifest {
     support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: federated-evaluation
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Federated Evaluation
   publisher:
     name: Example Registry
-evaluation_profiles:
+evaluationProfiles:
   - id: age_eligibility_profile
     ruleset: age-eligibility-v1
-    claim_id: age_eligibility
-    subject_id_type: national_id
-    max_source_observed_age_seconds: 86400
+    claimId: age_eligibility
+    subjectIdType: national_id
+    maxSourceObservedAgeSeconds: 86400
 requirements:
   - id: age_requirement
     title: Age requirement
-evidence_types:
+evidenceTypes:
   - id: age_evidence
     title: Age evidence
     proves: [age_requirement]
 datasets:
   - id: residents
     title: Residents
-    evidence_offerings:
+    evidenceOfferings:
       - id: age_evidence_offering
         title: Age evidence service
-        evidence_type: age_evidence
-        issuing_authority:
+        evidenceType: age_evidence
+        issuingAuthority:
           id: civil_registry
           name: Civil Registry
         entity: resident
-        lookup_keys: [national_id]
+        lookupKeys: [national_id]
         access:
           kind: registry-evidence
-          conforms_to: registry.assertion-evidence/v1
-          endpoint_url: https://evidence.example.test/v1/assertions
-          discovery_url: https://evidence.example.test/.well-known/evidence/jwks.json
+          conformsTo: registry.assertion-evidence/v1
+          endpointUrl: https://evidence.example.test/v1/assertions
+          discoveryUrl: https://evidence.example.test/.well-known/evidence/jwks.json
           ruleset: age-eligibility-v1
     entities:
       - name: resident
@@ -2292,32 +2326,32 @@ fn evidence_offering_manifest_validates_and_renders_catalog_fields() {
 #[test]
 fn evaluation_profile_evidence_pack_parses_compiles_and_renders_catalog() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: evidence-pack-profile
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Evidence Pack Profile
   publisher:
     name: Example Registry
-evaluation_profiles:
+evaluationProfiles:
   - id: income_eligibility_profile
     ruleset: income-eligibility-v1
-    claim_id: income_eligibility
-    subject_id_type: national_id
-    evidence_pack:
-      policy_id: income-policy
-      policy_version: "2026.06"
-      policy_hash: sha256:1111111111111111111111111111111111111111111111111111111111111111
-      odrl_policy_url: https://policies.example.test/odrl/income-policy.json
+    claimId: income_eligibility
+    subjectIdType: national_id
+    evidencePack:
+      policyId: income-policy
+      policyVersion: "2026.06"
+      policyHash: sha256:1111111111111111111111111111111111111111111111111111111111111111
+      odrlPolicyUrl: https://policies.example.test/odrl/income-policy.json
 datasets: []
 codelists: []
 "#;
-    let manifest: MetadataManifest =
-        support::from_yaml(raw).expect("evidence_pack manifest parses");
+    let manifest: MetadataManifest = support::from_yaml(raw).expect("evidencePack manifest parses");
 
-    validate_manifest(&manifest).expect("evidence_pack manifest validates");
+    validate_manifest(&manifest).expect("evidencePack manifest validates");
     let profile = &manifest.evaluation_profiles[0];
-    let evidence_pack = profile.evidence_pack.as_ref().expect("evidence_pack");
+    let evidence_pack = profile.evidence_pack.as_ref().expect("evidencePack");
     assert_eq!(evidence_pack.policy_id.as_deref(), Some("income-policy"));
     assert_eq!(evidence_pack.policy_version.as_deref(), Some("2026.06"));
     assert_eq!(
@@ -2325,7 +2359,7 @@ codelists: []
         Some("sha256:1111111111111111111111111111111111111111111111111111111111111111")
     );
 
-    let compiled = compile_manifest(&manifest).expect("evidence_pack manifest compiles");
+    let compiled = compile_manifest(&manifest).expect("evidencePack manifest compiles");
     let catalog = render_catalog(&compiled);
     assert_eq!(
         catalog["evaluation_profiles"][0]["evidence_pack"]["policy_id"],
@@ -2343,35 +2377,36 @@ codelists: []
 
 #[test]
 fn validation_rejects_blank_evidence_pack_policy_fields() {
-    for field in ["policy_id", "policy_hash", "policy_version"] {
+    for field in ["policyId", "policyHash", "policyVersion"] {
         let raw = format!(
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: blank-evidence-pack
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Blank Evidence Pack
   publisher:
     name: Example Registry
-evaluation_profiles:
+evaluationProfiles:
   - id: blank_evidence_pack_profile
     ruleset: blank-evidence-pack-v1
-    claim_id: blank_evidence_pack
-    subject_id_type: national_id
-    evidence_pack:
+    claimId: blank_evidence_pack
+    subjectIdType: national_id
+    evidencePack:
       {field}: "   "
 datasets: []
 codelists: []
 "#
         );
         let manifest: MetadataManifest =
-            support::from_yaml(&raw).expect("blank evidence_pack manifest parses");
+            support::from_yaml(&raw).expect("blank evidencePack manifest parses");
 
-        let error = validate_manifest(&manifest).expect_err("blank evidence_pack field rejected");
+        let error = validate_manifest(&manifest).expect_err("blank evidencePack field rejected");
         let MetadataError::Validation { errors } = error else {
             panic!("unexpected error: {error:?}");
         };
-        let expected_path = format!("evaluation_profiles[0].evidence_pack.{field}");
+        let expected_path = format!("evaluationProfiles[0].evidencePack.{field}");
         assert!(
             errors.iter().any(|error| {
                 error.path == expected_path && error.message.contains("must not be empty")
@@ -2385,27 +2420,27 @@ codelists: []
 fn validation_rejects_malformed_evidence_pack_policy_metadata() {
     let cases = [
         (
-            "policy_hash",
+            "policyHash",
             "sha256:not-a-digest",
-            "evaluation_profiles[0].evidence_pack.policy_hash",
+            "evaluationProfiles[0].evidencePack.policyHash",
             "sha256:<64 lowercase hex>",
         ),
         (
-            "policy_hash",
+            "policyHash",
             "sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-            "evaluation_profiles[0].evidence_pack.policy_hash",
+            "evaluationProfiles[0].evidencePack.policyHash",
             "sha256:<64 lowercase hex>",
         ),
         (
-            "odrl_policy_url",
+            "odrlPolicyUrl",
             "not-a-url",
-            "evaluation_profiles[0].evidence_pack.odrl_policy_url",
+            "evaluationProfiles[0].evidencePack.odrlPolicyUrl",
             "URL must start",
         ),
         (
-            "odrl_policy_url",
+            "odrlPolicyUrl",
             "http://policies.example.test/odrl/policy.json",
-            "evaluation_profiles[0].evidence_pack.odrl_policy_url",
+            "evaluationProfiles[0].evidencePack.odrlPolicyUrl",
             "https://",
         ),
     ];
@@ -2413,28 +2448,29 @@ fn validation_rejects_malformed_evidence_pack_policy_metadata() {
     for (field, value, expected_path, expected_message) in cases {
         let raw = format!(
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: malformed-evidence-pack
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Malformed Evidence Pack
   publisher:
     name: Example Registry
-evaluation_profiles:
+evaluationProfiles:
   - id: malformed_evidence_pack_profile
     ruleset: malformed-evidence-pack-v1
-    claim_id: malformed_evidence_pack
-    subject_id_type: national_id
-    evidence_pack:
+    claimId: malformed_evidence_pack
+    subjectIdType: national_id
+    evidencePack:
       {field}: "{value}"
 datasets: []
 codelists: []
 "#
         );
         let manifest: MetadataManifest =
-            support::from_yaml(&raw).expect("malformed evidence_pack manifest parses");
+            support::from_yaml(&raw).expect("malformed evidencePack manifest parses");
 
-        let error = validate_manifest(&manifest).expect_err("malformed evidence_pack rejected");
+        let error = validate_manifest(&manifest).expect_err("malformed evidencePack rejected");
         let MetadataError::Validation { errors } = error else {
             panic!("unexpected error: {error:?}");
         };
@@ -2451,20 +2487,21 @@ codelists: []
 fn evidence_pack_odrl_policy_url_serializes_when_present() {
     let manifest: MetadataManifest = support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: odrl-policy-url
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: ODRL Policy URL
   publisher:
     name: Example Registry
-evaluation_profiles:
+evaluationProfiles:
   - id: odrl_policy_profile
     ruleset: odrl-policy-v1
-    claim_id: odrl_policy
-    subject_id_type: national_id
-    evidence_pack:
-      odrl_policy_url: https://policies.example.test/odrl/policy.json
+    claimId: odrl_policy
+    subjectIdType: national_id
+    evidencePack:
+      odrlPolicyUrl: https://policies.example.test/odrl/policy.json
 datasets: []
 codelists: []
 "#,
@@ -2474,7 +2511,7 @@ codelists: []
     validate_manifest(&manifest).expect("odrl policy url manifest validates");
     let value = serde_json::to_value(&manifest).expect("manifest serializes");
     assert_eq!(
-        value["evaluation_profiles"][0]["evidence_pack"]["odrl_policy_url"],
+        value["evaluationProfiles"][0]["evidencePack"]["odrlPolicyUrl"],
         json!("https://policies.example.test/odrl/policy.json")
     );
 }
@@ -2484,7 +2521,7 @@ fn evidence_pack_policy_hash_helpers_use_canonical_policy_json() {
     let first = json!({
         "purpose_allowlist": ["benefit_eligibility", "case_review"],
         "freshness": {
-            "max_source_observed_age_seconds": 86_400
+            "maxSourceObservedAgeSeconds": 86_400
         },
         "legal_basis": {
             "required": true,
@@ -2497,7 +2534,7 @@ fn evidence_pack_policy_hash_helpers_use_canonical_policy_json() {
             "required": true
         },
         "freshness": {
-            "max_source_observed_age_seconds": 86_400
+            "maxSourceObservedAgeSeconds": 86_400
         },
         "purpose_allowlist": ["benefit_eligibility", "case_review"]
     });
@@ -2512,7 +2549,7 @@ fn evidence_pack_policy_hash_helpers_use_canonical_policy_json() {
         compute_policy_hash(&json!({
             "purpose_allowlist": ["case_review", "benefit_eligibility"],
             "freshness": {
-                "max_source_observed_age_seconds": 86_400
+                "maxSourceObservedAgeSeconds": 86_400
             },
             "legal_basis": {
                 "required": true,
@@ -2527,25 +2564,26 @@ fn evidence_pack_policy_hash_helpers_use_canonical_policy_json() {
 fn evidence_pack_policy_hash_helpers_verify_inline_pack_policy() {
     let manifest: MetadataManifest = support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: inline-policy-pack
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Inline Policy Pack
   publisher:
     name: Example Registry
-evaluation_profiles:
+evaluationProfiles:
   - id: inline_policy_profile
     ruleset: inline-policy-v1
-    claim_id: inline_policy
-    subject_id_type: national_id
-    evidence_pack:
-      policy_id: inline-policy
+    claimId: inline_policy
+    subjectIdType: national_id
+    evidencePack:
+      policyId: inline-policy
       policy:
         purpose_allowlist:
           - benefit_eligibility
         freshness:
-          max_source_observed_age_seconds: 86400
+          maxSourceObservedAgeSeconds: 86400
 datasets: []
 codelists: []
 "#,
@@ -2554,7 +2592,7 @@ codelists: []
     let mut evidence_pack = manifest.evaluation_profiles[0]
         .evidence_pack
         .clone()
-        .expect("evidence_pack");
+        .expect("evidencePack");
 
     let computed = compute_evidence_pack_policy_hash(&evidence_pack)
         .expect("pack policy hash computes")
@@ -2581,26 +2619,27 @@ codelists: []
 #[test]
 fn validation_rejects_inline_evidence_pack_policy_hash_mismatch() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: inline-policy-hash-mismatch
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Inline Policy Hash Mismatch
   publisher:
     name: Example Registry
-evaluation_profiles:
+evaluationProfiles:
   - id: inline_policy_profile
     ruleset: inline-policy-v1
-    claim_id: inline_policy
-    subject_id_type: national_id
-    evidence_pack:
-      policy_id: inline-policy
-      policy_hash: sha256:0000000000000000000000000000000000000000000000000000000000000000
+    claimId: inline_policy
+    subjectIdType: national_id
+    evidencePack:
+      policyId: inline-policy
+      policyHash: sha256:0000000000000000000000000000000000000000000000000000000000000000
       policy:
         purpose_allowlist:
           - benefit_eligibility
         freshness:
-          max_source_observed_age_seconds: 86400
+          maxSourceObservedAgeSeconds: 86400
 datasets: []
 codelists: []
 "#;
@@ -2613,10 +2652,10 @@ codelists: []
     };
     assert!(
         errors.iter().any(|error| {
-            error.path == "evaluation_profiles[0].evidence_pack.policy_hash"
+            error.path == "evaluationProfiles[0].evidencePack.policyHash"
                 && error.message.contains("does not match")
         }),
-        "expected policy_hash mismatch error; got {errors:?}"
+        "expected policyHash mismatch error; got {errors:?}"
     );
 }
 
@@ -2629,20 +2668,21 @@ fn ecosystem_bindings_default_empty_for_backwards_compatible_manifests() {
 
     let compiled = compile_manifest(&manifest).expect("minimal manifest compiles");
     let catalog = render_catalog(&compiled);
-    assert!(catalog.get("ecosystem_bindings").is_none());
+    assert!(catalog.get("ecosystemBindings").is_none());
 }
 
 #[test]
 fn ecosystem_binding_parses_validates_compiles_and_renders_catalog() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: ecosystem-binding
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Ecosystem Binding
   publisher:
     name: Example Registry
-ecosystem_bindings:
+ecosystemBindings:
   - id: baseline-dpi/v1
     version: v1
     profile: baseline-dpi
@@ -2653,45 +2693,45 @@ ecosystem_bindings:
       kind: PublicSchema
       concept_maps:
         person_is_alive: publicschema:Person.isAlive
-    request_envelope:
+    requestEnvelope:
       kind: REST
-      media_type: application/json
-    response_envelope:
+      mediaType: application/json
+    responseEnvelope:
       kind: minimized-json
-      media_type: application/json
+      mediaType: application/json
     transport:
       kind: HTTPS
       trust_connector_required: true
-    trust_framework:
+    trustFramework:
       kind: national-pki
       trust_list_url: https://trust.example.test/list.json
-    credential_format:
+    credentialFormat:
       kind: SD-JWT VC
       profile: registry-evidence/v1
-    assurance_model:
+    assuranceModel:
       scheme: registry-assurance
       minimum_assurance: substantial
     conformance:
       fixtures:
         - id: success-person-is-alive
           path: fixtures/success/person-is-alive.json
-    evidence_pack:
-      pack_id: oots-birth-evidence/v1
-      pack_version: v1
-      source_basis:
+    evidencePack:
+      packId: oots-birth-evidence/v1
+      packVersion: v1
+      sourceBasis:
         family: oots-common-data-model
-        evidence_type: Birth Evidence
-      semantic_profile:
+        evidenceType: Birth Evidence
+      semanticProfile:
         vocabulary: publicschema
         fit: strong
-      evidence_envelope:
+      evidenceEnvelope:
         identifier: required
         issuing_date: required
-        issuing_authority: required
+        issuingAuthority: required
         is_about: required
         is_conformant_to: required
         distribution: one_or_more
-      required_gates:
+      requiredGates:
         - purpose
         - jurisdiction
         - legal-basis
@@ -2706,12 +2746,12 @@ ecosystem_bindings:
         - requested-disclosure
         - credential-format
         - route-scope
-      allowed_outputs:
+      allowedOutputs:
         - minimized-json
-      policy_id: baseline-policy
-      policy_version: "2026.06"
-      policy_hash: sha256:54fcbb33655ddd98d628a0342af2ecd891e89067a167092d86e8a38d94552a3f
-      source_mapping:
+      policyId: baseline-policy
+      policyVersion: "2026.06"
+      policyHash: sha256:54fcbb33655ddd98d628a0342af2ecd891e89067a167092d86e8a38d94552a3f
+      sourceMapping:
         relay_config_ref: relay/source-bindings/person.yaml
         crosswalk_ref: crosswalk/person-public.yaml
       policy:
@@ -2726,12 +2766,12 @@ ecosystem_bindings:
         - id: denied-purpose
           kind: denial
           path: fixtures/denial/purpose.json
-      synthetic_data:
+      syntheticData:
         - id: person-seed
           path: synthetic/person.csv
-      odrl_enforcement:
+      odrlEnforcement:
         profile: registry-evidence-gateway-pdp/v1
-        constraint_terms:
+        constraintTerms:
           - odrl:purpose
           - odrl:spatial
     profiles:
@@ -2850,35 +2890,36 @@ fn ecosystem_binding_accepts_every_supported_odrl_enforcement_term() {
         .collect::<String>();
     let raw = format!(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: all-supported-odrl-enforcement
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: All Supported ODRL Enforcement
   publisher:
     name: Example Registry
-ecosystem_bindings:
+ecosystemBindings:
   - id: baseline-dpi/v1
     version: v1
     profile: baseline-dpi
     type: governed-evidence
-    evidence_pack:
-      pack_id: oots-birth-evidence/v1
-      pack_version: v1
-      source_basis:
+    evidencePack:
+      packId: oots-birth-evidence/v1
+      packVersion: v1
+      sourceBasis:
         family: oots-common-data-model
-        evidence_type: Birth Evidence
-      semantic_profile:
+        evidenceType: Birth Evidence
+      semanticProfile:
         vocabulary: publicschema
         fit: strong
-      evidence_envelope:
+      evidenceEnvelope:
         identifier: required
         issuing_date: required
-        issuing_authority: required
+        issuingAuthority: required
         is_about: required
         is_conformant_to: required
         distribution: one_or_more
-      required_gates:
+      requiredGates:
         - purpose
         - jurisdiction
         - legal-basis
@@ -2893,13 +2934,13 @@ ecosystem_bindings:
         - requested-disclosure
         - credential-format
         - route-scope
-      allowed_outputs:
+      allowedOutputs:
         - minimized-json
-      policy_id: baseline-policy
-      policy_hash: sha256:2222222222222222222222222222222222222222222222222222222222222222
-      odrl_enforcement:
+      policyId: baseline-policy
+      policyHash: sha256:2222222222222222222222222222222222222222222222222222222222222222
+      odrlEnforcement:
         profile: {ODRL_ENFORCEMENT_PROFILE}
-        constraint_terms:
+        constraintTerms:
 {term_list}datasets: []
 codelists: []
 "#
@@ -2919,22 +2960,23 @@ codelists: []
 #[test]
 fn validation_rejects_unsupported_odrl_enforcement_terms() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: unsupported-odrl-enforcement
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Unsupported ODRL Enforcement
   publisher:
     name: Example Registry
-ecosystem_bindings:
+ecosystemBindings:
   - id: baseline-dpi/v1
     version: v1
     profile: baseline-dpi
     type: governed-evidence
-    evidence_pack:
-      odrl_enforcement:
+    evidencePack:
+      odrlEnforcement:
         profile: registry-evidence-gateway-pdp/v1
-        constraint_terms:
+        constraintTerms:
           - odrl:purpose
           - odrl:count
 datasets: []
@@ -2949,7 +2991,7 @@ codelists: []
     };
     assert!(
         errors.iter().any(|error| {
-            error.path == "ecosystem_bindings[0].evidence_pack.odrl_enforcement.constraint_terms[1]"
+            error.path == "ecosystemBindings[0].evidencePack.odrlEnforcement.constraintTerms[1]"
                 && error.message.contains("unsupported ODRL enforcement term")
         }),
         "expected unsupported ODRL enforcement term error; got {errors:?}"
@@ -2959,24 +3001,25 @@ codelists: []
 #[test]
 fn validation_rejects_wrong_governed_evidence_odrl_enforcement_profile() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: wrong-odrl-enforcement-profile
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Wrong ODRL Enforcement Profile
   publisher:
     name: Example Registry
-ecosystem_bindings:
+ecosystemBindings:
   - id: baseline-dpi/v1
     version: v1
     profile: baseline-dpi
     type: governed-evidence
-    evidence_pack:
-      policy_id: baseline-policy
-      policy_hash: sha256:2222222222222222222222222222222222222222222222222222222222222222
-      odrl_enforcement:
+    evidencePack:
+      policyId: baseline-policy
+      policyHash: sha256:2222222222222222222222222222222222222222222222222222222222222222
+      odrlEnforcement:
         profile: registry-evidence-gateway-pdp/v2
-        constraint_terms:
+        constraintTerms:
           - odrl:purpose
 datasets: []
 codelists: []
@@ -2990,7 +3033,7 @@ codelists: []
     };
     assert!(
         errors.iter().any(|error| {
-            error.path == "ecosystem_bindings[0].evidence_pack.odrl_enforcement.profile"
+            error.path == "ecosystemBindings[0].evidencePack.odrlEnforcement.profile"
                 && error
                     .message
                     .contains("ODRL enforcement profile must be registry-evidence-gateway-pdp/v1")
@@ -3002,24 +3045,25 @@ codelists: []
 #[test]
 fn validation_rejects_governed_evidence_empty_odrl_enforcement_terms() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: empty-odrl-enforcement-terms
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Empty ODRL Enforcement Terms
   publisher:
     name: Example Registry
-ecosystem_bindings:
+ecosystemBindings:
   - id: baseline-dpi/v1
     version: v1
     profile: baseline-dpi
     type: governed-evidence
-    evidence_pack:
-      policy_id: baseline-policy
-      policy_hash: sha256:2222222222222222222222222222222222222222222222222222222222222222
-      odrl_enforcement:
+    evidencePack:
+      policyId: baseline-policy
+      policyHash: sha256:2222222222222222222222222222222222222222222222222222222222222222
+      odrlEnforcement:
         profile: registry-evidence-gateway-pdp/v1
-        constraint_terms: []
+        constraintTerms: []
 datasets: []
 codelists: []
 "#;
@@ -3032,7 +3076,7 @@ codelists: []
     };
     assert!(
         errors.iter().any(|error| {
-            error.path == "ecosystem_bindings[0].evidence_pack.odrl_enforcement.constraint_terms"
+            error.path == "ecosystemBindings[0].evidencePack.odrlEnforcement.constraintTerms"
                 && error
                     .message
                     .contains("must list at least one constraint term")
@@ -3044,20 +3088,21 @@ codelists: []
 #[test]
 fn validation_rejects_governed_evidence_binding_without_odrl_enforcement() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: governed-without-enforcement
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Governed Without Enforcement
   publisher:
     name: Example Registry
-ecosystem_bindings:
+ecosystemBindings:
   - id: baseline-dpi/v1
     version: v1
     profile: baseline-dpi
     type: governed-evidence
-    evidence_pack:
-      policy_id: baseline-policy
+    evidencePack:
+      policyId: baseline-policy
 datasets: []
 codelists: []
 "#;
@@ -3069,7 +3114,7 @@ codelists: []
     };
     assert!(
         errors.iter().any(|error| {
-            error.path == "ecosystem_bindings[0].evidence_pack.odrl_enforcement"
+            error.path == "ecosystemBindings[0].evidencePack.odrlEnforcement"
                 && error
                     .message
                     .contains("must declare an ODRL enforcement profile")
@@ -3081,22 +3126,23 @@ codelists: []
 #[test]
 fn validation_rejects_governed_evidence_binding_without_policy_identity() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: governed-without-policy-identity
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Governed Without Policy Identity
   publisher:
     name: Example Registry
-ecosystem_bindings:
+ecosystemBindings:
   - id: baseline-dpi/v1
     version: v1
     profile: baseline-dpi
     type: governed-evidence
-    evidence_pack:
-      odrl_enforcement:
+    evidencePack:
+      odrlEnforcement:
         profile: registry-evidence-gateway-pdp/v1
-        constraint_terms:
+        constraintTerms:
           - odrl:purpose
 datasets: []
 codelists: []
@@ -3109,45 +3155,44 @@ codelists: []
     };
     assert!(
         errors.iter().any(|error| {
-            error.path == "ecosystem_bindings[0].evidence_pack.policy_id"
-                && error
-                    .message
-                    .contains("must declare evidence_pack policy_id")
+            error.path == "ecosystemBindings[0].evidencePack.policyId"
+                && error.message.contains("must declare evidencePack policyId")
         }),
-        "expected missing policy_id error; got {errors:?}"
+        "expected missing policyId error; got {errors:?}"
     );
     assert!(
         errors.iter().any(|error| {
-            error.path == "ecosystem_bindings[0].evidence_pack.policy_hash"
+            error.path == "ecosystemBindings[0].evidencePack.policyHash"
                 && error
                     .message
-                    .contains("must declare evidence_pack policy_hash")
+                    .contains("must declare evidencePack policyHash")
         }),
-        "expected missing policy_hash error; got {errors:?}"
+        "expected missing policyHash error; got {errors:?}"
     );
 }
 
 #[test]
 fn validation_rejects_governed_evidence_binding_without_pack_metadata() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: governed-without-pack-metadata
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Governed Without Pack Metadata
   publisher:
     name: Example Registry
-ecosystem_bindings:
+ecosystemBindings:
   - id: baseline-dpi/v1
     version: v1
     profile: baseline-dpi
     type: governed-evidence
-    evidence_pack:
-      policy_id: baseline-policy
-      policy_hash: sha256:2222222222222222222222222222222222222222222222222222222222222222
-      odrl_enforcement:
+    evidencePack:
+      policyId: baseline-policy
+      policyHash: sha256:2222222222222222222222222222222222222222222222222222222222222222
+      odrlEnforcement:
         profile: registry-evidence-gateway-pdp/v1
-        constraint_terms:
+        constraintTerms:
           - odrl:purpose
 datasets: []
 codelists: []
@@ -3159,13 +3204,13 @@ codelists: []
         panic!("unexpected error: {error:?}");
     };
     for expected_path in [
-        "ecosystem_bindings[0].evidence_pack.pack_id",
-        "ecosystem_bindings[0].evidence_pack.pack_version",
-        "ecosystem_bindings[0].evidence_pack.source_basis",
-        "ecosystem_bindings[0].evidence_pack.semantic_profile",
-        "ecosystem_bindings[0].evidence_pack.evidence_envelope",
-        "ecosystem_bindings[0].evidence_pack.required_gates",
-        "ecosystem_bindings[0].evidence_pack.allowed_outputs",
+        "ecosystemBindings[0].evidencePack.packId",
+        "ecosystemBindings[0].evidencePack.packVersion",
+        "ecosystemBindings[0].evidencePack.sourceBasis",
+        "ecosystemBindings[0].evidencePack.semanticProfile",
+        "ecosystemBindings[0].evidencePack.evidenceEnvelope",
+        "ecosystemBindings[0].evidencePack.requiredGates",
+        "ecosystemBindings[0].evidencePack.allowedOutputs",
     ] {
         assert!(
             errors.iter().any(|error| error.path == expected_path),
@@ -3177,33 +3222,34 @@ codelists: []
 #[test]
 fn validation_rejects_governed_evidence_binding_missing_required_gate() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: governed-missing-required-gate
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Governed Missing Required Gate
   publisher:
     name: Example Registry
-ecosystem_bindings:
+ecosystemBindings:
   - id: baseline-dpi/v1
     version: v1
     profile: baseline-dpi
     type: governed-evidence
-    evidence_pack:
-      pack_id: oots-birth-evidence/v1
-      pack_version: v1
-      source_basis: { family: oots-common-data-model, evidence_type: Birth Evidence }
-      semantic_profile: { vocabulary: publicschema, fit: strong }
-      evidence_envelope: { identifier: required, distribution: one_or_more }
-      required_gates:
+    evidencePack:
+      packId: oots-birth-evidence/v1
+      packVersion: v1
+      sourceBasis: { family: oots-common-data-model, evidenceType: Birth Evidence }
+      semanticProfile: { vocabulary: publicschema, fit: strong }
+      evidenceEnvelope: { identifier: required, distribution: one_or_more }
+      requiredGates:
         - purpose
-      allowed_outputs:
+      allowedOutputs:
         - minimized-json
-      policy_id: baseline-policy
-      policy_hash: sha256:2222222222222222222222222222222222222222222222222222222222222222
-      odrl_enforcement:
+      policyId: baseline-policy
+      policyHash: sha256:2222222222222222222222222222222222222222222222222222222222222222
+      odrlEnforcement:
         profile: registry-evidence-gateway-pdp/v1
-        constraint_terms:
+        constraintTerms:
           - odrl:purpose
 datasets: []
 codelists: []
@@ -3216,7 +3262,7 @@ codelists: []
     };
     assert!(
         errors.iter().any(|error| {
-            error.path == "ecosystem_bindings[0].evidence_pack.required_gates"
+            error.path == "ecosystemBindings[0].evidencePack.requiredGates"
                 && error.message.contains("jurisdiction")
         }),
         "expected missing jurisdiction gate error; got {errors:?}"
@@ -3226,25 +3272,26 @@ codelists: []
 #[test]
 fn validation_refuses_snake_case_gate_and_output_words_naming_the_kebab_word() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: governed-snake-case-words
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Governed Snake Case Words
   publisher:
     name: Example Registry
-ecosystem_bindings:
+ecosystemBindings:
   - id: baseline-dpi/v1
     version: v1
     profile: baseline-dpi
     type: governed-evidence
-    evidence_pack:
-      pack_id: oots-birth-evidence/v1
-      pack_version: v1
-      source_basis: { family: oots-common-data-model, evidence_type: Birth Evidence }
-      semantic_profile: { vocabulary: publicschema, fit: strong }
-      evidence_envelope: { identifier: required, distribution: one_or_more }
-      required_gates:
+    evidencePack:
+      packId: oots-birth-evidence/v1
+      packVersion: v1
+      sourceBasis: { family: oots-common-data-model, evidenceType: Birth Evidence }
+      semanticProfile: { vocabulary: publicschema, fit: strong }
+      evidenceEnvelope: { identifier: required, distribution: one_or_more }
+      requiredGates:
         - purpose
         - jurisdiction
         - legal_basis
@@ -3259,13 +3306,13 @@ ecosystem_bindings:
         - requested-disclosure
         - credential-format
         - route-scope
-      allowed_outputs:
+      allowedOutputs:
         - minimized_json
-      policy_id: baseline-policy
-      policy_hash: sha256:2222222222222222222222222222222222222222222222222222222222222222
-      odrl_enforcement:
+      policyId: baseline-policy
+      policyHash: sha256:2222222222222222222222222222222222222222222222222222222222222222
+      odrlEnforcement:
         profile: registry-evidence-gateway-pdp/v1
-        constraint_terms:
+        constraintTerms:
           - odrl:purpose
 datasets: []
 codelists: []
@@ -3277,8 +3324,8 @@ codelists: []
         panic!("unexpected error: {error:?}");
     };
     for expected in [
-        "required_gates must include legal-basis",
-        "allowed_outputs must include minimized-json",
+        "requiredGates must include legal-basis",
+        "allowedOutputs must include minimized-json",
     ] {
         assert!(
             errors.iter().any(|error| error.message.contains(expected)),
@@ -3290,25 +3337,26 @@ codelists: []
 #[test]
 fn validation_rejects_unsupported_evidence_pack_allowed_output() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: governed-unsupported-output
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Governed Unsupported Output
   publisher:
     name: Example Registry
-ecosystem_bindings:
+ecosystemBindings:
   - id: baseline-dpi/v1
     version: v1
     profile: baseline-dpi
     type: governed-evidence
-    evidence_pack:
-      pack_id: oots-birth-evidence/v1
-      pack_version: v1
-      source_basis: { family: oots-common-data-model, evidence_type: Birth Evidence }
-      semantic_profile: { vocabulary: publicschema, fit: strong }
-      evidence_envelope: { identifier: required, distribution: one_or_more }
-      required_gates:
+    evidencePack:
+      packId: oots-birth-evidence/v1
+      packVersion: v1
+      sourceBasis: { family: oots-common-data-model, evidenceType: Birth Evidence }
+      semanticProfile: { vocabulary: publicschema, fit: strong }
+      evidenceEnvelope: { identifier: required, distribution: one_or_more }
+      requiredGates:
         - purpose
         - jurisdiction
         - legal-basis
@@ -3323,13 +3371,13 @@ ecosystem_bindings:
         - requested-disclosure
         - credential-format
         - route-scope
-      allowed_outputs:
+      allowedOutputs:
         - sd_jwt_vc
-      policy_id: baseline-policy
-      policy_hash: sha256:2222222222222222222222222222222222222222222222222222222222222222
-      odrl_enforcement:
+      policyId: baseline-policy
+      policyHash: sha256:2222222222222222222222222222222222222222222222222222222222222222
+      odrlEnforcement:
         profile: registry-evidence-gateway-pdp/v1
-        constraint_terms:
+        constraintTerms:
           - odrl:purpose
 datasets: []
 codelists: []
@@ -3342,10 +3390,10 @@ codelists: []
     };
     assert!(
         errors.iter().any(|error| {
-            error.path == "ecosystem_bindings[0].evidence_pack.allowed_outputs[0]"
+            error.path == "ecosystemBindings[0].evidencePack.allowedOutputs[0]"
                 && error
                     .message
-                    .contains("unsupported evidence_pack allowed output")
+                    .contains("unsupported evidencePack allowed output")
         }),
         "expected unsupported output error; got {errors:?}"
     );
@@ -3354,24 +3402,25 @@ codelists: []
 #[test]
 fn validation_rejects_unknown_ecosystem_binding_type() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: unknown-ecosystem-binding-type
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Unknown Ecosystem Binding Type
   publisher:
     name: Example Registry
-ecosystem_bindings:
+ecosystemBindings:
   - id: baseline-dpi/v1
     version: v1
     profile: baseline-dpi
     type: "governed-evidence "
-    evidence_pack:
-      policy_id: baseline-policy
-      policy_hash: sha256:2222222222222222222222222222222222222222222222222222222222222222
-      odrl_enforcement:
+    evidencePack:
+      policyId: baseline-policy
+      policyHash: sha256:2222222222222222222222222222222222222222222222222222222222222222
+      odrlEnforcement:
         profile: registry-evidence-gateway-pdp/v1
-        constraint_terms:
+        constraintTerms:
           - odrl:purpose
 datasets: []
 codelists: []
@@ -3385,7 +3434,7 @@ codelists: []
     };
     assert!(
         errors.iter().any(|error| {
-            error.path == "ecosystem_bindings[0].type"
+            error.path == "ecosystemBindings[0].type"
                 && error
                     .message
                     .contains("ecosystem binding type must be governed-evidence")
@@ -3402,28 +3451,28 @@ fn ecosystem_binding_blank_fields_are_rejected() {
     version: v1
     profile: baseline-dpi
     type: governed-evidence"#,
-            "ecosystem_bindings[0].id",
+            "ecosystemBindings[0].id",
         ),
         (
             r#"id: baseline-dpi/v1
     version: "   "
     profile: baseline-dpi
     type: governed-evidence"#,
-            "ecosystem_bindings[0].version",
+            "ecosystemBindings[0].version",
         ),
         (
             r#"id: baseline-dpi/v1
     version: v1
     profile: "   "
     type: governed-evidence"#,
-            "ecosystem_bindings[0].profile",
+            "ecosystemBindings[0].profile",
         ),
         (
             r#"id: baseline-dpi/v1
     version: v1
     profile: baseline-dpi
     type: "   ""#,
-            "ecosystem_bindings[0].type",
+            "ecosystemBindings[0].type",
         ),
         (
             r#"id: baseline-dpi/v1
@@ -3431,7 +3480,7 @@ fn ecosystem_binding_blank_fields_are_rejected() {
     profile: baseline-dpi
     type: governed-evidence
     title: "   ""#,
-            "ecosystem_bindings[0].title",
+            "ecosystemBindings[0].title",
         ),
         (
             r#"id: baseline-dpi/v1
@@ -3439,16 +3488,16 @@ fn ecosystem_binding_blank_fields_are_rejected() {
     profile: baseline-dpi
     type: governed-evidence
     description: "   ""#,
-            "ecosystem_bindings[0].description",
+            "ecosystemBindings[0].description",
         ),
         (
             r#"id: baseline-dpi/v1
     version: v1
     profile: baseline-dpi
     type: governed-evidence
-    evidence_pack:
-      policy_id: "   ""#,
-            "ecosystem_bindings[0].evidence_pack.policy_id",
+    evidencePack:
+      policyId: "   ""#,
+            "ecosystemBindings[0].evidencePack.policyId",
         ),
         (
             r#"id: baseline-dpi/v1
@@ -3458,19 +3507,20 @@ fn ecosystem_binding_blank_fields_are_rejected() {
     profiles:
       - id: profile
         version: "   ""#,
-            "ecosystem_bindings[0].profiles[0].version",
+            "ecosystemBindings[0].profiles[0].version",
         ),
     ] {
         let raw = format!(
             r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: blank-ecosystem-binding
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Blank Ecosystem Binding
   publisher:
     name: Example Registry
-ecosystem_bindings:
+ecosystemBindings:
   - {binding_body}
 datasets: []
 codelists: []
@@ -3503,7 +3553,7 @@ fn validation_rejects_registry_evidence_unresolved_ruleset() {
         panic!("unexpected error: {error:?}");
     };
     assert!(errors.iter().any(|error| {
-        error.path == "datasets[0].evidence_offerings[0].access.ruleset"
+        error.path == "datasets[0].evidenceOfferings[0].access.ruleset"
             && error
                 .message
                 .contains("must reference a known evaluation profile")
@@ -3522,7 +3572,7 @@ fn validation_rejects_blank_registry_evidence_conforms_to() {
         panic!("unexpected error: {error:?}");
     };
     assert!(errors.iter().any(|error| {
-        error.path == "datasets[0].evidence_offerings[0].access.conforms_to"
+        error.path == "datasets[0].evidenceOfferings[0].access.conformsTo"
             && error.message.contains("registry-evidence access")
     }));
 }
@@ -3553,7 +3603,7 @@ fn validation_rejects_duplicate_evaluation_profile_ids() {
         panic!("unexpected error: {error:?}");
     };
     assert!(errors.iter().any(|error| {
-        error.path == "evaluation_profiles[1].id"
+        error.path == "evaluationProfiles[1].id"
             && error
                 .message
                 .contains("evaluation profile id must be unique")
@@ -3563,10 +3613,11 @@ fn validation_rejects_duplicate_evaluation_profile_ids() {
 #[test]
 fn manifest_rejects_a_retired_federation_block() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: retired-federation
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Retired Federation
   publisher:
     name: Example Registry
@@ -3601,14 +3652,14 @@ fn validation_requires_https_endpoints_for_registry_evidence_access() {
     assert!(
         errors
             .iter()
-            .any(|error| error.path == "datasets[0].evidence_offerings[0].access.endpoint_url"),
-        "expected an endpoint_url error, got: {errors:?}"
+            .any(|error| error.path == "datasets[0].evidenceOfferings[0].access.endpointUrl"),
+        "expected an endpointUrl error, got: {errors:?}"
     );
     assert!(
         errors
             .iter()
-            .any(|error| error.path == "datasets[0].evidence_offerings[0].access.discovery_url"),
-        "expected a discovery_url error, got: {errors:?}"
+            .any(|error| error.path == "datasets[0].evidenceOfferings[0].access.discoveryUrl"),
+        "expected a discoveryUrl error, got: {errors:?}"
     );
 }
 
@@ -3624,8 +3675,8 @@ fn validation_requires_declared_endpoints_for_registry_evidence_access() {
     let MetadataError::Validation { errors } = error else {
         panic!("unexpected error: {error:?}");
     };
-    for field in ["endpoint_url", "discovery_url", "conforms_to"] {
-        let path = format!("datasets[0].evidence_offerings[0].access.{field}");
+    for field in ["endpointUrl", "discoveryUrl", "conformsTo"] {
+        let path = format!("datasets[0].evidenceOfferings[0].access.{field}");
         assert!(
             errors
                 .iter()
@@ -3873,7 +3924,7 @@ fn standards_profile_outputs_do_not_carry_manifest_schema_versions() {
             render_dcat_profile(&compiled, "bregdcat-ap").expect("profile renders"),
         ),
     ] {
-        for key in ["schema_version", "version", "valid_from", "valid_to"] {
+        for key in ["schema_version", "version", "validFrom", "validTo"] {
             assert!(
                 !contains_key(&document, key),
                 "{label} is standards-owned and must not carry manifest-owned `{key}` markers"
@@ -3951,7 +4002,7 @@ fn policy_validation_rejects_ambiguous_or_textual_terms() {
         .iter()
         .any(|error| error.path == "datasets[0].policy.permissions[0].action"));
     assert!(errors.iter().any(|error| {
-        error.path == "datasets[0].policy.permissions[0].constraints[0].right_operand"
+        error.path == "datasets[0].policy.permissions[0].constraints[0].rightOperand"
     }));
     assert!(errors
         .iter()
@@ -4063,15 +4114,16 @@ fn dcat_profiles_render_separate_artifacts() {
 fn breg_dcat_corporate_body_publisher_renders_controlled_scheme_reference() {
     let manifest: MetadataManifest = support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: corporate-body-publisher
-  base_url: https://data.example.test
+  baseUrl: https://data.example.test
   title: Corporate Body Publisher
   publisher:
     name: Directorate-General for Digital Services
     iri: http://publications.europa.eu/resource/authority/corporate-body/DIGIT
-    authority_type: http://purl.org/adms/publishertype/NonProfitOrganisation
+    authorityType: http://purl.org/adms/publishertype/NonProfitOrganisation
 datasets:
   - id: dataset
     title: Dataset
@@ -4142,11 +4194,11 @@ datasets:
             codelist: hidden_status
 codelists:
   - id: public_status
-    scheme_iri: https://registry.example.test/codelists/public-status
+    schemeIri: https://registry.example.test/codelists/public-status
     concepts:
       - code: active
   - id: hidden_status
-    scheme_iri: https://registry.example.test/codelists/hidden-status
+    schemeIri: https://registry.example.test/codelists/hidden-status
     concepts:
       - code: secret
 "#,
@@ -4279,14 +4331,15 @@ fn breg_dcat_preserves_active_adms_status() {
 fn breg_dcat_omits_empty_cccev_predicates_on_requirements() {
     let manifest: MetadataManifest = support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: minimal-requirement
-  base_url: https://data.example.test
+  baseUrl: https://data.example.test
   title: Minimal Requirement
   publisher:
     name: Example Authority
-  application_profiles:
+  applicationProfiles:
     - id: bregdcat-ap
       version: "3.0.0"
 requirements:
@@ -4294,7 +4347,7 @@ requirements:
     iri: https://data.example.test/requirements/bare
     title: Bare requirement
     description: Requirement without information concepts or reference frameworks.
-evidence_types:
+evidenceTypes:
   - id: bare_evidence
     iri: https://data.example.test/evidence-types/bare
     title: Bare evidence
@@ -4332,23 +4385,24 @@ datasets:
 fn validation_rejects_grouped_evidence_list_that_does_not_prove_requirement() {
     let manifest: MetadataManifest = support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: grouped-evidence-validation
-  base_url: https://data.example.test
+  baseUrl: https://data.example.test
   title: Grouped Evidence Validation
   publisher:
     name: Example Authority
 requirements:
   - id: target_requirement
     title: Target requirement
-    evidence_type_lists:
+    evidenceTypeLists:
       - id: grouped-option
-        evidence_types:
+        evidenceTypes:
           - unrelated_evidence
   - id: unrelated_requirement
     title: Unrelated requirement
-evidence_types:
+evidenceTypes:
   - id: unrelated_evidence
     title: Unrelated evidence
     proves:
@@ -4363,7 +4417,7 @@ evidence_types:
     };
     assert!(
         errors.iter().any(|error| {
-            error.path == "requirements[0].evidence_type_lists[0].evidence_types[0]"
+            error.path == "requirements[0].evidenceTypeLists[0].evidenceTypes[0]"
                 && error
                     .message
                     .contains("listed evidence type must prove the owning requirement")
@@ -4611,10 +4665,11 @@ fn manifest_with_field_concepts(concepts: &[&str]) -> MetadataManifest {
         .collect::<String>();
     support::from_yaml(&format!(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: concept-terms
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Concept Terms
   publisher:
     name: Publisher
@@ -4686,10 +4741,11 @@ fn vocabulary_prefix_expansion_is_string_concatenation_only() {
     // succeed, which proves nothing is fetched or reasoned over at compile time.
     let manifest: MetadataManifest = support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: prefix-expansion
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Prefix Expansion
   publisher:
     name: Publisher
@@ -4769,15 +4825,16 @@ const EXAMPLE_CIVIL_REGISTRATION_FIXTURE: &str = include_str!(
 );
 
 const EXAMPLE_SOCIAL_BENEFITS_FIXTURE: &str = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: example-social-benefits
-  base_url: https://social-protection.example.gov
+  baseUrl: https://social-protection.example.gov
   title:
     en: Social Protection Metadata
   publisher:
     name: Social Protection Agency
-  application_profiles:
+  applicationProfiles:
     - id: bregdcat-ap
       version: "3.0.0"
 vocabularies:
@@ -4790,7 +4847,7 @@ datasets:
     title:
       en: Social Registry
     status: active
-    access_rights: restricted
+    accessRights: restricted
     entities:
       - name: enrollment
         title:
@@ -4812,7 +4869,7 @@ datasets:
               - benefits:ProgramEnrollment.status
 codelists:
   - id: enrollment_status
-    scheme_iri: https://social-protection.example.gov/codelists/enrollment-status
+    schemeIri: https://social-protection.example.gov/codelists/enrollment-status
     concepts:
       - code: active
       - code: suspended
@@ -4820,10 +4877,11 @@ codelists:
 "#;
 
 const EXAMPLE_PERSON_SCHEMA_FIXTURE: &str = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: example-person-schema
-  base_url: https://person-schema.example.gov
+  baseUrl: https://person-schema.example.gov
   title:
     en: Example Person Schema Metadata
   publisher:
@@ -4852,15 +4910,16 @@ codelists: []
 "#;
 
 const EXAMPLE_BENEFITS_SYNC_FIXTURE: &str = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: example-benefits-sync
-  base_url: https://dci.example.gov
+  baseUrl: https://dci.example.gov
   title:
     en: Example Benefits Sync Metadata
   publisher:
     name: Disability Registry Authority
-  application_profiles:
+  applicationProfiles:
     - id: bregdcat-ap
       version: "3.0.0"
 vocabularies:
@@ -4889,7 +4948,7 @@ datasets:
               - sync:DisabilityRegistry.disabilityStatus
 codelists:
   - id: disability_status
-    scheme_iri: https://dci.example.gov/codelists/disability-status
+    schemeIri: https://dci.example.gov/codelists/disability-status
     concepts:
       - code: certified
       - code: not_certified
@@ -4924,10 +4983,11 @@ codelists: []"#,
 fn reading_a_manifest_refuses_a_repeated_top_level_id() {
     let error = support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: validation-regression
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Validation Regression
   publisher:
     name: Publisher

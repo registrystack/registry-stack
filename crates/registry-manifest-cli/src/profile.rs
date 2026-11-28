@@ -26,10 +26,11 @@ use crate::{
 /// demonstrate them.
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ProfileDescriptor {
     /// The descriptor format version.
-    pub schema_version: ProfileSchemaVersion,
+    pub api_version: ProfileApiVersion,
+    pub kind: String,
     /// The profile this descriptor describes.
     pub profile: ProfileIdentity,
     /// The artifacts the profile reads. At least one.
@@ -62,15 +63,15 @@ pub struct ProfileDescriptor {
 /// The descriptor format version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum ProfileSchemaVersion {
-    #[serde(rename = "registry-manifest-profile/v1")]
+pub enum ProfileApiVersion {
+    #[serde(rename = "id.registrystack.org/formats/manifest/profile/v1")]
     V1,
 }
 
 /// The profile a descriptor describes.
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ProfileIdentity {
     /// The profile id. It names the directory that holds the descriptor, and
     /// a claiming manifest lists it under `profiles`.
@@ -92,7 +93,7 @@ pub struct ProfileIdentity {
 /// An artifact the profile reads.
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct InputArtifact {
     pub kind: String,
     pub media_type: Option<String>,
@@ -104,7 +105,7 @@ pub struct InputArtifact {
 /// A concept a claiming manifest's fields reference by IRI.
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ConceptExpectation {
     #[serde(default, deserialize_with = "optional_display_text")]
     #[cfg_attr(feature = "schema", schemars(with = "Option<DisplayText>"))]
@@ -116,7 +117,7 @@ pub struct ConceptExpectation {
 /// An identifier a claiming manifest's entity declares.
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct IdentifierExpectation {
     pub entity: String,
     pub name: String,
@@ -127,7 +128,7 @@ pub struct IdentifierExpectation {
 /// once in an entity, so both bounds are 0 or 1, and `min` is at most `max`.
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CardinalityExpectation {
     pub entity: String,
     pub field: String,
@@ -138,7 +139,7 @@ pub struct CardinalityExpectation {
 /// Codes a codelist holds.
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CodelistExpectation {
     pub id: String,
     pub required_codes: Vec<String>,
@@ -147,7 +148,7 @@ pub struct CodelistExpectation {
 /// Upstream behavior the profile does not map.
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct UnsupportedMapping {
     #[serde(deserialize_with = "display_text")]
     #[cfg_attr(feature = "schema", schemars(with = "DisplayText"))]
@@ -161,7 +162,7 @@ pub struct UnsupportedMapping {
 /// expectations above, not these entries.
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ConformanceCheck {
     pub id: String,
     pub severity: Option<CheckSeverity>,
@@ -182,7 +183,7 @@ pub enum CheckSeverity {
 /// A metadata manifest that demonstrates the profile.
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ProfileFixture {
     /// The fixture's path, relative to the descriptor's directory and inside
     /// it.
@@ -369,10 +370,10 @@ fn descriptor_findings(
     }
     for (member, list_len) in [
         (
-            "supported_input_artifacts",
+            "supportedInputArtifacts",
             descriptor.supported_input_artifacts.len(),
         ),
-        ("conformance_checks", descriptor.conformance_checks.len()),
+        ("conformanceChecks", descriptor.conformance_checks.len()),
         ("fixtures", descriptor.fixtures.len()),
     ] {
         if list_len == 0 {
@@ -390,7 +391,7 @@ fn descriptor_findings(
             found.push(document.diagnostic_at_value(
                 Severity::Error,
                 "manifest.profile.invalid-range",
-                &format!("/cardinality_expectations/{index}"),
+                &format!("/cardinalityExpectations/{index}"),
                 "min is greater than max",
                 "Set min to a value no greater than max.",
             ));
@@ -554,7 +555,7 @@ fn expectation_findings(
     for (index, required) in descriptor.required_concepts.iter().enumerate() {
         if !concepts.contains(required.iri.as_str()) {
             at(
-                &format!("/required_concepts/{index}/iri"),
+                &format!("/requiredConcepts/{index}/iri"),
                 "manifest.profile.required-concept-missing",
                 "no field of the fixture references this concept",
                 "Reference the concept from a field's concepts list in the fixture.",
@@ -571,7 +572,7 @@ fn expectation_findings(
         });
         if !declared {
             at(
-                &format!("/required_identifiers/{index}"),
+                &format!("/requiredIdentifiers/{index}"),
                 "manifest.profile.identifier-missing",
                 "the fixture's entity does not declare this identifier with this kind",
                 "Declare the identifier, with the expected name and kind, on the fixture's \
@@ -590,7 +591,7 @@ fn expectation_findings(
         let within = (expected.min.get() as usize..=expected.max.get() as usize).contains(&count);
         if !within {
             at(
-                &format!("/cardinality_expectations/{index}"),
+                &format!("/cardinalityExpectations/{index}"),
                 "manifest.profile.cardinality-mismatch",
                 "the fixture's entity holds this field a number of times outside the expected \
                  bounds",
@@ -603,7 +604,7 @@ fn expectation_findings(
     for (index, expected) in descriptor.codelist_expectations.iter().enumerate() {
         let Some(codes) = codelists.get(expected.id.as_str()) else {
             at(
-                &format!("/codelist_expectations/{index}/id"),
+                &format!("/codelistExpectations/{index}/id"),
                 "manifest.profile.codelist-mismatch",
                 "the fixture declares no codelist with this id",
                 "Declare the codelist, with every required code, in the fixture.",
@@ -613,7 +614,7 @@ fn expectation_findings(
         for (code_index, code) in expected.required_codes.iter().enumerate() {
             if !codes.contains(code.as_str()) {
                 at(
-                    &format!("/codelist_expectations/{index}/required_codes/{code_index}"),
+                    &format!("/codelistExpectations/{index}/requiredCodes/{code_index}"),
                     "manifest.profile.codelist-mismatch",
                     "the fixture's codelist does not hold this code",
                     "Add the code to the fixture's codelist.",

@@ -1,35 +1,36 @@
-schema_version: registry-manifest-profile/v1
+apiVersion: id.registrystack.org/formats/manifest/profile/v1
+kind: ManifestProfile
 profile:
   id: example-benefits-sync
   version: "1"
   name: Hypothetical Benefits Sync Profile
-  upstream_system: Hypothetical benefits sync app
-  upstream_url: https://example-benefits-sync.org/
+  upstreamSystem: Hypothetical benefits sync app
+  upstreamUrl: https://example-benefits-sync.org/
   description: Portable metadata expectations for benefits sync registry sync descriptors and related metadata publication.
-supported_input_artifacts:
+supportedInputArtifacts:
   - kind: metadata_manifest
-    media_type: application/yaml
+    mediaType: application/yaml
     description: Registry Manifest portable metadata manifest with benefits sync concept references.
   - kind: sync_response_schema
-    media_type: application/schema+json
+    mediaType: application/schema+json
     description: Optional benefits sync response schema used by runtime sync adapters.
-required_concepts:
+requiredConcepts:
   - name: registry subject identifier
     iri: sync:RegistrySubject.identifier
   - name: disability status
     iri: sync:DisabilityRegistry.disabilityStatus
   - name: consent status
     iri: sync:RegistrySubject.consentStatus
-optional_concepts:
+optionalConcepts:
   - name: program identifier
     iri: sync:Program.identifier
   - name: transaction status
     iri: sync:Transaction.status
-required_identifiers:
+requiredIdentifiers:
   - entity: disabled_person
     name: subject_id
     kind: local
-cardinality_expectations:
+cardinalityExpectations:
   - entity: disabled_person
     field: subject_id
     min: 1
@@ -42,22 +43,22 @@ cardinality_expectations:
     field: consent_status
     min: 1
     max: 1
-codelist_expectations:
+codelistExpectations:
   - id: disability_status
-    required_codes:
+    requiredCodes:
       - certified
       - not_certified
   - id: consent_status
-    required_codes:
+    requiredCodes:
       - granted
       - revoked
-unsupported_mappings:
+unsupportedMappings:
   - source: async subscribe and callback flow
     reason: Benefits sync async operations are runtime behavior, not static metadata.
   - source: transaction status polling
     reason: Transaction status is runtime state and is not represented in this metadata fixture.
-conformance_checks:
-  - id: example-benefits-sync.required_concepts
+conformanceChecks:
+  - id: example-benefits-sync.requiredConcepts
     severity: error
     description: Manifest must include required benefits sync concepts.
   - id: example-benefits-sync.identifiers

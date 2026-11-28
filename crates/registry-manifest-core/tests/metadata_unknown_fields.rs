@@ -13,10 +13,11 @@ mod support;
 fn minimal_manifest_with(extra: &str) -> String {
     format!(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: unknown-key-regression
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Unknown Key Regression
   publisher:
     name: Publisher
@@ -37,7 +38,7 @@ fn top_level_section_key_typos_are_rejected() {
         ),
         (
             "catalog",
-            "catalogg:\n  id: unknown-key-regression-dup\n  base_url: https://registry.example.test\n  title: Unknown Key Regression Dup\n  publisher:\n    name: Publisher",
+            "catalogg:\n  id: unknown-key-regression-dup\n  baseUrl: https://registry.example.test\n  title: Unknown Key Regression Dup\n  publisher:\n    name: Publisher",
             "catalogg",
         ),
         ("vocabularies", "vocabularys:\n  ex: https://example.test/", "vocabularys"),
@@ -52,12 +53,12 @@ fn top_level_section_key_typos_are_rejected() {
             "federaton",
         ),
         (
-            "evaluation_profiles",
-            "evaluaton_profiles:\n  - id: eligibility\n    ruleset: eligibility-rules-v1\n    claim_id: eligibility\n    subject_id_type: national_id",
+            "evaluationProfiles",
+            "evaluaton_profiles:\n  - id: eligibility\n    ruleset: eligibility-rules-v1\n    claimId: eligibility\n    subjectIdType: national_id",
             "evaluaton_profiles",
         ),
         (
-            "ecosystem_bindings",
+            "ecosystemBindings",
             "ecosytem_bindings:\n  - id: binding-a\n    version: \"1.0.0\"\n    profile: governed-evidence\n    type: governed-evidence",
             "ecosytem_bindings",
         ),
@@ -67,7 +68,7 @@ fn top_level_section_key_typos_are_rejected() {
             "requirments",
         ),
         (
-            "evidence_types",
+            "evidenceTypes",
             "evidenc_types:\n  - id: eligibility-evidence\n    title: Eligibility Evidence",
             "evidenc_types",
         ),
@@ -77,18 +78,18 @@ fn top_level_section_key_typos_are_rejected() {
             "authorties",
         ),
         (
-            "public_services",
+            "publicServices",
             "public_service:\n  - title: Service A",
             "public_service",
         ),
         (
-            "data_services",
+            "dataServices",
             "data_service:\n  - id: service-a\n    title: Service A",
             "data_service",
         ),
         (
             "distributions",
-            "distributons:\n  - id: distribution-a\n    dataset: dataset-a\n    download_url: https://example.test/data.json",
+            "distributons:\n  - id: distribution-a\n    dataset: dataset-a\n    downloadUrl: https://example.test/data.json",
             "distributons",
         ),
         (
@@ -103,7 +104,7 @@ fn top_level_section_key_typos_are_rejected() {
         ),
         (
             "codelists",
-            "codelist:\n  - id: codelist-a\n    scheme_iri: https://example.test/codelist",
+            "codelist:\n  - id: codelist-a\n    schemeIri: https://example.test/codelist",
             "codelist",
         ),
     ];
@@ -123,10 +124,11 @@ fn top_level_section_key_typos_are_rejected() {
 #[test]
 fn catalog_nested_section_key_typo_is_rejected() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: unknown-key-regression
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Unknown Key Regression
   publisher:
     name: Publisher
@@ -148,10 +150,11 @@ codelists: []
 #[test]
 fn nested_item_struct_key_typo_is_rejected() {
     let raw = r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: unknown-key-regression
-  base_url: https://registry.example.test
+  baseUrl: https://registry.example.test
   title: Unknown Key Regression
   publisher:
     name: Publisher
@@ -165,7 +168,7 @@ codelists: []
 "#;
 
     let error = support::from_yaml(raw)
-        .expect_err("typo of entities[].concept_uri must be rejected, got: parsed ok");
+        .expect_err("typo of entities[].conceptUri must be rejected, got: parsed ok");
 
     assert!(
         error.to_string().contains("concept_ur"),

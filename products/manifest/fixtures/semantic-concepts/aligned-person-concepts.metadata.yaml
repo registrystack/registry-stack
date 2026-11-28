@@ -19,10 +19,11 @@
 # no skos:exactMatch, skos:closeMatch, or any other mapping predicate, and it
 # resolves neither IRI. PublicSchema does publish its own skos:exactMatch to the
 # SEMIC term; that claim belongs to PublicSchema, not to this manifest.
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: example-aligned-person-concepts
-  base_url: https://person-register.example.gov
+  baseUrl: https://person-register.example.gov
   title:
     en: Aligned Person Concepts Example
   description:
@@ -30,12 +31,12 @@ catalog:
   publisher:
     name: Example Person Register Authority
     iri: https://person-register.example.gov/authority
-    authority_type: eli:PublicAuthority
+    authorityType: eli:PublicAuthority
   standards:
     dcat: "3.0"
     shacl: "1.1"
-    json_schema: "2020-12"
-  application_profiles: []
+    jsonSchema: "2020-12"
+  applicationProfiles: []
 vocabularies:
   eli: http://data.europa.eu/eli/ontology#
 datasets:
@@ -43,12 +44,12 @@ datasets:
     title:
       en: Person Register
     status: active
-    access_rights: restricted
+    accessRights: restricted
     entities:
       - name: person
         title:
           en: Person
-        concept_uri: https://publicschema.org/Person
+        conceptUri: https://publicschema.org/Person
         identifiers:
           - name: person_id
             kind: local
@@ -59,8 +60,8 @@ datasets:
             type: string
             required: true
             constraints:
-              min_length: 1
-              max_length: 64
+              minLength: 1
+              maxLength: 64
           # One concept. It is the generated property identifier.
           - name: given_name
             type: string

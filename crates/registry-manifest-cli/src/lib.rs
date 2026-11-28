@@ -3,9 +3,8 @@
 //! checks `registry-manifest validate` and `registry-manifest
 //! validate-profiles` run (CFG-CHECK-1).
 //!
-//! A metadata manifest and a profile descriptor are exchange models that
-//! name their version in `schema_version`, so neither carries `apiVersion`
-//! and `kind`. Both are read by the shared configuration reader: every
+//! Metadata manifests and profile descriptors carry `apiVersion` and `kind`.
+//! Both are read by the shared configuration reader: every
 //! finding is a diagnostic with a stable code, a JSON pointer, a line and
 //! column where the file has one, a message that never repeats a value from
 //! the file, and the action that fixes it.
@@ -16,7 +15,8 @@ use std::path::Path;
 
 use clap::{Arg, ArgAction, Command};
 use registry_platform_yaml::{
-    Diagnostic, EnvelopeRule, FormatSpec, Report, Severity, Source, MAXIMUM_DOCUMENT_BYTES,
+    ApiVersion, Diagnostic, EnvelopeRule, FormatSpec, Report, Severity, Source,
+    MAXIMUM_DOCUMENT_BYTES,
 };
 
 mod metadata;
@@ -30,8 +30,8 @@ pub use metadata::{
 };
 pub use profile::{
     check_profiles, CardinalityExpectation, CheckSeverity, CodelistExpectation, ConceptExpectation,
-    ConformanceCheck, FixtureExpectation, IdentifierExpectation, InputArtifact, ProfileDescriptor,
-    ProfileFixture, ProfileIdentity, ProfileSchemaVersion, ProfilesCheck, UnsupportedMapping,
+    ConformanceCheck, FixtureExpectation, IdentifierExpectation, InputArtifact, ProfileApiVersion,
+    ProfileDescriptor, ProfileFixture, ProfileIdentity, ProfilesCheck, UnsupportedMapping,
 };
 
 /// The `apiVersion` of the report `validate --format json` and
@@ -44,10 +44,10 @@ pub const CTL_REPORT_KIND: &str = "ManifestCtlReport";
 pub const METADATA_KIND: &str = "ManifestMetadata";
 /// The artifact name a profile descriptor's diagnostics carry.
 pub const PROFILE_KIND: &str = "ManifestProfile";
-/// The `schema_version` a metadata manifest declares.
-pub const METADATA_SCHEMA_VERSION: &str = "registry-manifest/v1";
-/// The `schema_version` a profile descriptor declares.
-pub const PROFILE_SCHEMA_VERSION: &str = "registry-manifest-profile/v1";
+/// The `apiVersion` a metadata manifest declares.
+pub const METADATA_API_VERSION: &str = "id.registrystack.org/formats/manifest/metadata/v1";
+/// The `apiVersion` a profile descriptor declares.
+pub const PROFILE_API_VERSION: &str = "id.registrystack.org/formats/manifest/profile/v1";
 /// The file name of a profile descriptor inside its profile's directory.
 pub const PROFILE_FILE_NAME: &str = "profile.yaml";
 
@@ -201,9 +201,9 @@ fn report_format() -> Arg {
 /// A metadata manifest, as the shared reader reads it.
 pub const METADATA_FORMAT: FormatSpec<'static> = FormatSpec {
     kind: METADATA_KIND,
-    envelope: EnvelopeRule::Exempt {
-        reason: "a metadata manifest is an exchange model that names its version in \
-                 schema_version",
+    envelope: EnvelopeRule::ApiVersionKind {
+        api_versions: &[ApiVersion::current(METADATA_API_VERSION)],
+        retired_api_versions: &[],
     },
     removed_keys: &[],
 };
@@ -211,9 +211,9 @@ pub const METADATA_FORMAT: FormatSpec<'static> = FormatSpec {
 /// A profile descriptor, as the shared reader reads it.
 pub const PROFILE_FORMAT: FormatSpec<'static> = FormatSpec {
     kind: PROFILE_KIND,
-    envelope: EnvelopeRule::Exempt {
-        reason: "a profile descriptor is an exchange model that names its version in \
-                 schema_version",
+    envelope: EnvelopeRule::ApiVersionKind {
+        api_versions: &[ApiVersion::current(PROFILE_API_VERSION)],
+        retired_api_versions: &[],
     },
     removed_keys: &[],
 };

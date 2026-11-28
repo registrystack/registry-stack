@@ -141,23 +141,25 @@ fn rejects_duplicate_and_dangling_distribution_relationships() {
 
     let mut dangling_service = fixture();
     dangling_service.distributions[0].access_service = Some("missing-service".to_string());
-    assert!(validation_paths(&dangling_service)
-        .contains(&"distributions[0].access_service".to_string()));
+    assert!(
+        validation_paths(&dangling_service).contains(&"distributions[0].accessService".to_string())
+    );
 
     let mut wrong_membership = fixture();
     wrong_membership.distributions[0].dataset = "beneficial-ownership".to_string();
     wrong_membership.data_services[0]
         .serves_datasets
         .retain(|dataset| dataset != "beneficial-ownership");
-    assert!(validation_paths(&wrong_membership)
-        .contains(&"distributions[0].access_service".to_string()));
+    assert!(
+        validation_paths(&wrong_membership).contains(&"distributions[0].accessService".to_string())
+    );
 
     let mut duplicate_membership = fixture();
     duplicate_membership.data_services[0]
         .serves_datasets
         .push("legal-entities".to_string());
     assert!(validation_paths(&duplicate_membership)
-        .contains(&"data_services[0].serves_datasets[2]".to_string()));
+        .contains(&"dataServices[0].servesDatasets[2]".to_string()));
 }
 
 #[test]
@@ -165,7 +167,7 @@ fn rejects_data_service_without_dataset_membership() {
     let mut manifest = fixture();
     manifest.data_services[0].serves_datasets.clear();
 
-    assert!(validation_paths(&manifest).contains(&"data_services[0].serves_datasets".to_string()));
+    assert!(validation_paths(&manifest).contains(&"dataServices[0].servesDatasets".to_string()));
 }
 
 #[test]
@@ -188,9 +190,9 @@ fn rejects_distribution_without_access_and_malformed_optional_fields() {
     for expected in [
         "datasets[0].iri",
         "datasets[0].version",
-        "distributions[0].access_url",
-        "distributions[0].download_url",
-        "distributions[0].media_type",
+        "distributions[0].accessUrl",
+        "distributions[0].downloadUrl",
+        "distributions[0].mediaType",
         "distributions[0].format",
     ] {
         assert!(
@@ -231,13 +233,14 @@ fn rejects_distribution_collection_above_the_top_level_bound() {
 }
 
 #[test]
-fn existing_manifest_canonical_bytes_and_digest_are_unchanged() {
+fn manifest_canonical_bytes_and_digest_are_pinned() {
     let absent: MetadataManifest = support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: digest-regression
-  base_url: https://metadata.example.test
+  baseUrl: https://metadata.example.test
   title: Digest Regression
   publisher:
     name: Publisher
@@ -250,10 +253,11 @@ datasets:
     .expect("baseline parses");
     let explicit_empty: MetadataManifest = support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: digest-regression
-  base_url: https://metadata.example.test
+  baseUrl: https://metadata.example.test
   title: Digest Regression
   publisher:
     name: Publisher
@@ -274,11 +278,11 @@ distributions: []
     assert_eq!(canonical, empty_canonical);
     assert_eq!(
         String::from_utf8(canonical).expect("canonical UTF-8"),
-        "{\"authorities\":[],\"catalog\":{\"application_profiles\":[],\"base_url\":\"https://metadata.example.test\",\"conforms_to\":[],\"description\":null,\"id\":\"digest-regression\",\"participant_id\":null,\"publisher\":{\"authority_type\":null,\"iri\":null,\"name\":\"Publisher\"},\"standards\":{\"dcat\":null,\"json_schema\":null,\"shacl\":null},\"title\":\"Digest Regression\"},\"codelists\":[],\"data_services\":[],\"datasets\":[{\"access_rights\":\"restricted\",\"applicable_legislation\":[],\"conforms_to\":[],\"description\":null,\"entities\":[],\"evidence_offerings\":[],\"id\":\"people\",\"owner\":null,\"policy\":null,\"public_services\":[],\"sensitivity\":\"public\",\"spatial_coverage\":null,\"status\":null,\"title\":\"People\",\"update_frequency\":\"unknown\"}],\"ecosystem_bindings\":[],\"evaluation_profiles\":[],\"evidence_types\":[],\"forms\":[],\"profiles\":[],\"public_services\":[],\"requirements\":[],\"schema_version\":\"registry-manifest/v1\",\"vocabularies\":{}}"
+        "{\"apiVersion\":\"id.registrystack.org/formats/manifest/metadata/v1\",\"authorities\":[],\"catalog\":{\"applicationProfiles\":[],\"baseUrl\":\"https://metadata.example.test\",\"conformsTo\":[],\"description\":null,\"id\":\"digest-regression\",\"participantId\":null,\"publisher\":{\"authorityType\":null,\"iri\":null,\"name\":\"Publisher\"},\"standards\":{\"dcat\":null,\"jsonSchema\":null,\"shacl\":null},\"title\":\"Digest Regression\"},\"codelists\":[],\"dataServices\":[],\"datasets\":[{\"accessRights\":\"restricted\",\"applicableLegislation\":[],\"conformsTo\":[],\"description\":null,\"entities\":[],\"evidenceOfferings\":[],\"id\":\"people\",\"owner\":null,\"policy\":null,\"publicServices\":[],\"sensitivity\":\"public\",\"spatialCoverage\":null,\"status\":null,\"title\":\"People\",\"updateFrequency\":\"unknown\"}],\"ecosystemBindings\":[],\"evaluationProfiles\":[],\"evidenceTypes\":[],\"forms\":[],\"kind\":\"ManifestMetadata\",\"profiles\":[],\"publicServices\":[],\"requirements\":[],\"vocabularies\":{}}"
     );
     assert_eq!(
         source_manifest_digest(&absent).expect("digest"),
-        "sha256:9588c8ce3418034b1124731fd4c8777634321d516a67c0f89367de6aa71ee980"
+        "sha256:de77354254bda893a991a58915a518cb6e5bbe1ff010083d94982fe604779dec"
     );
 }
 
@@ -356,28 +360,29 @@ fn filtering_preserves_dataset_version_and_prunes_hidden_distributions() {
 fn filtered_catalog_and_dcat_do_not_reveal_hidden_dataset_or_service_relationships() {
     let manifest: MetadataManifest = support::from_yaml(
         r#"
-schema_version: registry-manifest/v1
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
 catalog:
   id: filtered-resource-model
-  base_url: https://metadata.example.test
+  baseUrl: https://metadata.example.test
   title: Filtered resource model
   publisher:
     name: Publisher
-public_services:
+publicServices:
   - id: registry-service
     title: Registry service
     description: Public service metadata retained after filtering.
     produces: [public-dataset, protected-dataset]
-    data_services: [shared-api, protected-api]
-data_services:
+    dataServices: [shared-api, protected-api]
+dataServices:
   - id: shared-api
     title: Shared API
-    endpoint_url: https://api.example.test/shared
-    serves_datasets: [public-dataset, protected-dataset]
+    endpointUrl: https://api.example.test/shared
+    servesDatasets: [public-dataset, protected-dataset]
   - id: protected-api
     title: Protected API
-    endpoint_url: https://api.example.test/protected
-    serves_datasets: [protected-dataset]
+    endpointUrl: https://api.example.test/protected
+    servesDatasets: [protected-dataset]
 datasets:
   - id: public-dataset
     title: Public dataset
@@ -392,10 +397,10 @@ datasets:
 distributions:
   - id: public-distribution
     dataset: public-dataset
-    access_service: shared-api
+    accessService: shared-api
   - id: protected-distribution
     dataset: protected-dataset
-    access_service: protected-api
+    accessService: protected-api
 "#,
     )
     .expect("filter fixture parses");
