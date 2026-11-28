@@ -4,10 +4,9 @@ use crate::runtime::{IssuerRuntime, RenderRuntime};
 use registry_platform_authcommon::FailedCheck;
 use registry_platform_config::{Admitted, CallerIssuerEntry, ClientRule};
 use registry_platform_oidc::{
-    fetch_discovery_for_issuer, refuses_development_assertion, AccessTokenAlgorithm, CallerRefusal,
-    ClaimNames, DeclaredKinds, IssuerEntry, IssuerNetworkPolicy, IssuerSet, IssuerSetError,
-    JwksFetcher, JwksFetcherConfig, OidcDiscoveryConfig, OidcError, PeerPolicy, TokenVerifier,
-    TokenVerifierConfig,
+    fetch_discovery_for_issuer, AccessTokenAlgorithm, CallerRefusal, ClaimNames, DeclaredKinds,
+    IssuerEntry, IssuerNetworkPolicy, IssuerSet, IssuerSetError, JwksFetcher, JwksFetcherConfig,
+    OidcDiscoveryConfig, OidcError, PeerPolicy, TokenVerifier, TokenVerifierConfig,
 };
 use registry_platform_yaml::LocalId;
 use std::collections::BTreeMap;
@@ -103,7 +102,6 @@ pub(crate) struct Callers {
     /// The issuer id of the entry that lists a client. A client belongs to
     /// that one issuer: a token another issuer signs never carries it.
     client_issuers: BTreeMap<String, String>,
-    peer_policy: PeerPolicy,
 }
 
 /// The two routes that take an OIDC credential, each with its own scope.
@@ -123,22 +121,26 @@ impl Callers {
         render_scope: String,
         seal_scope: String,
     ) -> Result<Self, RenderProblem> {
-        let issuers = IssuerSet::new(entries, ClaimNames::default()).map_err(|error| {
-            RenderProblem::new(
-                ProblemKind::RuntimeInvalid,
-                match error {
-                    IssuerSetError::Empty => {
-                        "authentication.oidc.issuers lists no issuer".to_owned()
-                    }
-                    IssuerSetError::DuplicateIss { first, second } => {
-                        format!("authentication.oidc.issuers.{second} names the issuer of {first}")
-                    }
-                    IssuerSetError::InvalidClaimNames => {
-                        "the caller claim names are invalid".to_owned()
-                    }
-                },
-            )
-        })?;
+        let issuers = IssuerSet::new(entries, ClaimNames::default())
+            .map_err(|error| {
+                RenderProblem::new(
+                    ProblemKind::RuntimeInvalid,
+                    match error {
+                        IssuerSetError::Empty => {
+                            "authentication.oidc.issuers lists no issuer".to_owned()
+                        }
+                        IssuerSetError::DuplicateIss { first, second } => {
+                            format!(
+                                "authentication.oidc.issuers.{second} names the issuer of {first}"
+                            )
+                        }
+                        IssuerSetError::InvalidClaimNames => {
+                            "the caller claim names are invalid".to_owned()
+                        }
+                    },
+                )
+            })?
+            .with_peer_policy(registry_platform_oidc::PeerPolicy::RefuseDevelopmentPeer);
         if let Some(entry) = issuers
             .entries()
             .find(|entry| !scope_claims.contains_key(&*entry.id))
@@ -157,14 +159,14 @@ impl Callers {
             seal_scope,
             scope_claims,
             client_issuers,
-            peer_policy: PeerPolicy::RefuseDevelopmentPeer,
         })
     }
 
-    /// Configures whether development-marked bearer tokens are accepted.
+    /// Enforce `peer_policy` on development-marked tokens across every issuer
+    /// entry.
     #[must_use]
-    pub(crate) const fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
-        self.peer_policy = peer_policy;
+    pub(crate) fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
+        self.issuers = self.issuers.with_peer_policy(peer_policy);
         self
     }
 
@@ -202,9 +204,6 @@ impl Callers {
         registry_platform_authcommon::validate_compact_access_token(token)
             .map_err(|_| AuthenticationError::refused(FailedCheck::CredentialMalformed))?;
         let caller = self.issuers.verify(token).await.map_err(verifier_failure)?;
-        if refuses_development_assertion(&caller.token, self.peer_policy) {
-            return Err(AuthenticationError::refused(FailedCheck::TokenClaims));
-        }
         // The entry's verifier owns resource membership and the configured
         // client binding. Unrelated task-grant claims confer no Render
         // authority.
@@ -258,6 +257,7 @@ impl Callers {
 pub(crate) async fn callers(
     runtime: &RenderRuntime,
     witness: Option<&registry_platform_config::DevelopmentWitness>,
+    peer_policy: PeerPolicy,
 ) -> Result<Option<Callers>, RenderProblem> {
     let Some(oidc) = &runtime.authentication.oidc else {
         return Ok(None);
@@ -295,7 +295,7 @@ pub(crate) async fn callers(
         oidc.render_scope().as_str().to_owned(),
         oidc.seal_scope().as_str().to_owned(),
     )
-    .map(Some)
+    .map(|callers| Some(callers.with_peer_policy(peer_policy)))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -667,7 +667,12 @@ pub(crate) mod tests {
             std::fs::write(&path, runtime).expect("write the runtime file");
             let (loaded, _) = crate::runtime::load_with_positions(&path, declared)
                 .expect("the runtime file loads");
-            callers(&loaded.config, loaded.development.as_ref()).await
+            callers(
+                &loaded.config,
+                loaded.development.as_ref(),
+                PeerPolicy::from_posture(declared.posture),
+            )
+            .await
         }
 
         /// A token signed by the key of issuer `name`.
@@ -1102,7 +1107,7 @@ pub(crate) mod tests {
         let path = home.join("runtime.yaml");
         std::fs::write(&path, runtime).expect("write the runtime file");
         let (runtime, _) = crate::runtime::load(&path).expect("the runtime file loads");
-        callers(&runtime, None).await
+        callers(&runtime, None, PeerPolicy::RefuseDevelopmentPeer).await
     }
 
     fn ec_public_key() -> Value {
@@ -1178,7 +1183,7 @@ pub(crate) mod tests {
                 .authenticate(&marked, Route::Render)
                 .await
                 .unwrap_err(),
-            AuthenticationError::refused(FailedCheck::TokenClaims)
+            AuthenticationError::refused(FailedCheck::TaskGrantClaims)
         );
 
         let exchanged = token(json!({
@@ -1190,7 +1195,7 @@ pub(crate) mod tests {
                 .authenticate(&exchanged, Route::Render)
                 .await
                 .unwrap_err(),
-            AuthenticationError::refused(FailedCheck::TokenClaims)
+            AuthenticationError::refused(FailedCheck::TaskGrantClaims)
         );
 
         let dev = callers.with_peer_policy(PeerPolicy::AcceptDevelopmentPeer);
