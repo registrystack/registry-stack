@@ -291,7 +291,11 @@ destinations:
         }
         Err(AuthenticationError::Claims(_)) => refusal("claims"),
         Err(AuthenticationError::Unavailable) => refusal("unavailable"),
-        Err(error @ (AuthenticationError::Refused(_) | AuthenticationError::Profile(_))) => {
+        Err(
+            error @ (AuthenticationError::Refused(_)
+            | AuthenticationError::Profile(_)
+            | AuthenticationError::DevelopmentAssertion),
+        ) => {
             match verdict {
                 Err(failure) => Outcome::refused_by(&failure.error),
                 Ok(verified) if matches!(error, AuthenticationError::Profile(_)) => {

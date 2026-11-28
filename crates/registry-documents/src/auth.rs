@@ -277,6 +277,9 @@ pub enum AuthenticationError {
     /// The verifier could not reach a verdict at all.
     #[error("the credential could not be verified because this verifier cannot answer")]
     Unavailable,
+    /// A production runtime refused a token marked for development.
+    #[error("a production runtime refuses a development assertion")]
+    DevelopmentAssertion,
 }
 
 impl AuthenticationError {
@@ -288,6 +291,7 @@ impl AuthenticationError {
         match self {
             Self::Refused(check) | Self::Claims(check) | Self::Profile(check) => *check,
             Self::Unavailable => FailedCheck::KeySourceUnavailable,
+            Self::DevelopmentAssertion => FailedCheck::TaskGrantClaims,
         }
     }
 }
@@ -312,6 +316,7 @@ fn verifier_failure(error: &OidcError) -> AuthenticationError {
         | OidcError::EmptyKeySet
         | OidcError::MissingIssuer
         | OidcError::ConflictingEndpointConfiguration => AuthenticationError::Unavailable,
+        OidcError::DevelopmentAssertion => AuthenticationError::DevelopmentAssertion,
         // Every other outcome is a judgement about the credential, including
         // an unknown `kid`: a key the issuer never published is a forgery
         // signal. A variant the platform adds later reads as a refusal until
@@ -392,7 +397,7 @@ pub(crate) mod tests {
 
     /// The verifier profile the runtime builds, with the symmetric test
     /// algorithm in place of the production asymmetric pair.
-    fn verifier() -> TokenVerifierConfig {
+    pub(crate) fn verifier() -> TokenVerifierConfig {
         verifier_typed(AccessTokenType::AtJwt)
     }
 
@@ -445,7 +450,7 @@ pub(crate) mod tests {
     }
 
     /// One issuer entry over `verifier` and the shared test keys.
-    fn authenticator_with(
+    pub(crate) fn authenticator_with(
         verifier: TokenVerifierConfig,
         declared: DeclaredKinds,
     ) -> DocumentsAuthenticator {
@@ -1112,7 +1117,7 @@ pub(crate) mod tests {
         ));
         assert_eq!(
             auth.authenticate(&marked).await.unwrap_err(),
-            AuthenticationError::Claims(FailedCheck::TokenClaims)
+            AuthenticationError::DevelopmentAssertion
         );
 
         let exchanged = token(with(
@@ -1122,7 +1127,7 @@ pub(crate) mod tests {
         ));
         assert_eq!(
             auth.authenticate(&exchanged).await.unwrap_err(),
-            AuthenticationError::Claims(FailedCheck::TokenClaims)
+            AuthenticationError::DevelopmentAssertion
         );
 
         let dev = auth.with_peer_policy(PeerPolicy::AcceptDevelopmentPeer);

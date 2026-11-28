@@ -27,7 +27,7 @@ use registry_documents_core::{
     READY_PATH,
 };
 use registry_platform_authcommon::{
-    parse_bearer_token, BearerParseError, DeclaredScope, FailedCheck, RefusalNote,
+    parse_bearer_token, BearerParseError, DeclaredScope, FailedCheck, RefusalClass, RefusalNote,
 };
 use registry_platform_httpsec::{
     normalize_framework_rejection, request_body_limit_default, security_headers, CspBuilder,
@@ -294,16 +294,30 @@ fn bearer_token(headers: &HeaderMap) -> Result<&str, ServiceError> {
     })
 }
 
-/// How authentication's refusal answers: a credential or claims refusal is
-/// `authentication.refused`, a profile refusal is `profile.not-authorized`,
-/// and a verifier that cannot answer is `service.unavailable`.
+/// Map any failed check to its HTTP refusal error through the shared
+/// [`RefusalClass`], so a new check cannot get a status without a class.
+#[deny(clippy::wildcard_enum_match_arm)]
+const fn refusal_error_for_check(check: FailedCheck) -> ServiceError {
+    match check.class() {
+        RefusalClass::Credential => ServiceError::unauthenticated(check),
+        RefusalClass::Admission => ServiceError::not_authorized(check),
+        RefusalClass::Unavailable => ServiceError::KeySourceUnavailable,
+    }
+}
+
+/// How authentication's refusal answers: every check maps through the shared
+/// [`RefusalClass`], except a production refusal of a development-marked
+/// assertion (which answers 401 `authentication.refused` while recording
+/// `task-grant-claims`) and a key source refused by verifier policy.
 fn authentication_refusal(error: AuthenticationError) -> ServiceError {
     match error {
-        AuthenticationError::Refused(check) | AuthenticationError::Claims(check) => {
-            ServiceError::unauthenticated(check)
+        AuthenticationError::DevelopmentAssertion => {
+            ServiceError::unauthenticated(FailedCheck::TaskGrantClaims)
         }
-        AuthenticationError::Profile(check) => ServiceError::not_authorized(check),
-        AuthenticationError::Unavailable => ServiceError::KeySourceUnavailable,
+        AuthenticationError::Refused(FailedCheck::KeySourceUnavailable) => {
+            ServiceError::unauthenticated(FailedCheck::KeySourceUnavailable)
+        }
+        other => refusal_error_for_check(other.failed_check()),
     }
 }
 
@@ -1232,5 +1246,164 @@ mod tests {
         let bytes = to_bytes(dev_response.into_body(), 64 * 1024).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["profile"], "citizen");
+    }
+
+    fn authenticating_shell_with(
+        authenticator: DocumentsAuthenticator,
+        posture: Posture,
+    ) -> Router {
+        async fn who(
+            axum::extract::State(authenticator): axum::extract::State<Arc<DocumentsAuthenticator>>,
+            headers: HeaderMap,
+        ) -> Response {
+            answer(
+                async {
+                    let token = bearer_token(&headers)?;
+                    let caller =
+                        authenticator
+                            .authenticate_declaring(token)
+                            .await
+                            .map_err(|refusal| Refusal {
+                                error: authentication_refusal(refusal.error),
+                                declared: refusal.declared,
+                                remedy: refusal.remedy,
+                            })?;
+                    Ok(
+                        Json(serde_json::json!({"profile": caller.profile_id.as_str()}))
+                            .into_response(),
+                    )
+                }
+                .await,
+            )
+        }
+        finish(
+            Router::new()
+                .route(DOCUMENTS_PATH, get(who))
+                .route(DOCUMENT_PATH, get(concealed_route))
+                .with_state(Arc::new(authenticator)),
+            Router::new(),
+            posture,
+        )
+        .layer(name_failed_check(posture))
+    }
+
+    async fn concealed_route() -> Response {
+        refusal_response(ServiceError::concealed(FailedCheck::Visibility))
+    }
+
+    #[tokio::test]
+    async fn admission_refusals_answer_403_while_anonymous_and_concealed_keep_their_status() {
+        let app =
+            authenticating_shell_with(crate::auth::tests::authenticator(), Posture::Production);
+
+        // Identity-only token -> 403 profile.not-authorized without Bearer challenge.
+        let mut identity_only = crate::auth::tests::citizen_claims();
+        identity_only["scope"] = serde_json::json!("openid profile");
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(DOCUMENTS_PATH)
+                    .header(
+                        "authorization",
+                        format!("Bearer {}", crate::auth::tests::token(identity_only)),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let headers = expect_problem(response, ProblemCode::ProfileNotAuthorized).await;
+        assert!(headers.get(WWW_AUTHENTICATE).is_none());
+
+        // Unlisted client -> 403 profile.not-authorized without Bearer challenge.
+        let mut unlisted = crate::auth::tests::citizen_claims();
+        unlisted["azp"] = serde_json::json!("unlisted-client");
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(DOCUMENTS_PATH)
+                    .header(
+                        "authorization",
+                        format!("Bearer {}", crate::auth::tests::token(unlisted)),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let headers = expect_problem(response, ProblemCode::ProfileNotAuthorized).await;
+        assert!(headers.get(WWW_AUTHENTICATE).is_none());
+
+        // Kind conflict against declared issuer kind -> 403 profile.not-authorized.
+        let declared_app = authenticating_shell_with(
+            crate::auth::tests::authenticator_with(
+                crate::auth::tests::verifier(),
+                registry_platform_oidc::DeclaredKinds::Issuer(
+                    registry_platform_oidc::ActorKind::Service,
+                ),
+            ),
+            Posture::Production,
+        );
+        let response = declared_app
+            .oneshot(
+                Request::builder()
+                    .uri(DOCUMENTS_PATH)
+                    .header(
+                        "authorization",
+                        format!(
+                            "Bearer {}",
+                            crate::auth::tests::token(crate::auth::tests::citizen_claims())
+                        ),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let headers = expect_problem(response, ProblemCode::ProfileNotAuthorized).await;
+        assert!(headers.get(WWW_AUTHENTICATE).is_none());
+
+        // Anonymous request still answers 401 with Bearer challenge.
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(DOCUMENTS_PATH)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let headers = expect_problem(response, ProblemCode::AuthenticationRefused).await;
+        assert_eq!(headers.get(WWW_AUTHENTICATE).unwrap(), "Bearer");
+
+        // Concealed resource still answers 404.
+        let concealed = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/documents/00000000-0000-0000-0000-000000000000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let headers = expect_problem(concealed, ProblemCode::ResourceNotFound).await;
+        assert!(headers.get(WWW_AUTHENTICATE).is_none());
+    }
+
+    #[test]
+    fn every_failed_check_maps_through_refusal_class() {
+        for check in FailedCheck::ALL {
+            let error = refusal_error_for_check(check);
+            let problem = error.problem();
+            let expected = match check.class() {
+                RefusalClass::Credential => ProblemCode::AuthenticationRefused,
+                RefusalClass::Admission => ProblemCode::ProfileNotAuthorized,
+                RefusalClass::Unavailable => ProblemCode::ServiceUnavailable,
+            };
+            assert_eq!(problem, expected, "{check:?}");
+        }
     }
 }
