@@ -55,9 +55,9 @@ of the shared audit writer that these products and Registry Render use.
 - Escrow the BReg Transit key before the first encrypted field goes live. The
   runtime stores only the wrapped data-encryption key, so losing the Transit key irrecoverably loses
   every value sealed with it. A health check does not certify escrow.
-- Keep the BReg base64 local-file DEK out of production. Startup permits it only when
-  `identity.databaseInitializationEnvironment` is `local`, and `bregctl doctor` reports the same
-  refusal.
+- Keep the BReg base64 local-file DEK out of production. Production uses Transit for field
+  encryption: startup permits `fieldEncryption.provider.type: local-file` only in the development
+  posture, and `bregctl doctor` reports the same refusal.
 - Retire or encrypt every backup taken before a BReg field was encrypted. A pre-flip backup holds
   plaintext for as long as it is retained. See
   [Field encryption for restricted fields](../../configure/breg-field-encryption/).
