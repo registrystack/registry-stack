@@ -861,6 +861,28 @@ async fn admission_refusals_answer_403_while_anonymous_keeps_401() {
 }
 
 #[test]
+fn config_refused_key_sources_answer_503_service_unavailable() {
+    use registry_platform_oidc::{OidcEndpoint, OidcError, StaticJwksError};
+    for error in [
+        OidcError::StaticKeySet(StaticJwksError::Empty),
+        OidcError::ConflictingEndpointConfiguration,
+        OidcError::InsecureHttpRequiresOptIn,
+        OidcError::EndpointRefused {
+            endpoint: OidcEndpoint::Issuer,
+            remedy: "review the issuer endpoint",
+        },
+    ] {
+        let check = error.failed_check();
+        assert_eq!(check, FailedCheck::KeySourceUnavailable, "{error:?}");
+        assert_eq!(
+            crate::runtime::refusal_problem_for_check(check),
+            ProblemCode::ServiceUnavailable,
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
 fn every_failed_check_maps_through_refusal_class() {
     use registry_platform_authcommon::RefusalClass;
     for check in FailedCheck::ALL {
