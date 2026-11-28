@@ -368,7 +368,7 @@ rows:
       casework: { main: refused/claims, basis: observed, target: refused/claims, changedBy: dev-posture, landed: true, targetReason: "rstack dev tokens carry registry_posture: development, which production refuses while development admits" }
       messaging: { main: refused/claims, basis: observed, target: refused/claims, changedBy: dev-posture, landed: true, targetReason: "rstack dev tokens carry registry_posture: development, which production refuses while development admits" }
       scheduling: { main: refused/claims, basis: observed, target: refused/claims, changedBy: dev-posture, landed: true, targetReason: "rstack dev tokens carry registry_posture: development, which production refuses while development admits" }
-      documents: { main: refused/profile, basis: observed, target: refused/profile, changedBy: caller-contract, landed: true, targetReason: "every Documents profile names a kind, service or human, and this token names none" }
+      documents: { main: refused/claims, basis: observed, target: refused/claims, changedBy: dev-posture, landed: true, targetReason: "rstack dev tokens carry registry_posture: development, which production refuses while development admits" }
       coordinator: { main: refused/scope, basis: observed, target: admitted, changedBy: caller-contract, landed: true }
       adapter: { main: admitted, basis: observed, target: admitted, changedBy: none }
       evidence: { main: refused/claims, basis: observed, target: refused/claims, changedBy: dev-posture, landed: true, targetReason: "rstack dev tokens carry registry_posture: development, which production refuses while development admits" }
