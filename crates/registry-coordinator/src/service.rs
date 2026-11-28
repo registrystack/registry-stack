@@ -65,7 +65,7 @@ async fn execute(cli: Cli, declared: registry_platform_config::DeclaredPosture) 
         d.authentication
             .authenticator(&runtime.secret_providers, runtime.development.as_ref())
             .await?
-            .with_peer_policy(crate::adapters::peer_policy(declared.posture)),
+            .with_peer_policy(crate::adapters::peer_policy(runtime.posture())),
     );
     let store = deployment::open(&runtime, false).await?;
     // One worker serves every workflow: start it with each pinned definition

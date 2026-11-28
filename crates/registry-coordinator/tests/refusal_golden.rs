@@ -41,6 +41,25 @@ impl AdapterSet for NoAdapters {
 }
 
 async fn router(root: &Path, database: &str, signer: &TokenSigner) -> Router {
+    router_in_posture(
+        root,
+        database,
+        signer,
+        registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Production,
+            source: registry_platform_config::PostureSource::Flag,
+        },
+    )
+    .await
+    .0
+}
+
+async fn router_in_posture(
+    root: &Path,
+    database: &str,
+    signer: &TokenSigner,
+    declared: registry_platform_config::DeclaredPosture,
+) -> (Router, Arc<Store>) {
     let mut public_keys = signer.public_key_set();
     public_keys["keys"]
         .as_array_mut()
@@ -75,25 +94,37 @@ async fn router(root: &Path, database: &str, signer: &TokenSigner) -> Router {
 
     let runtime_file = root.join("runtime.yaml");
     fs::write(&runtime_file, document.to_string()).unwrap();
-    let runtime = RuntimeConfig::load(&runtime_file).unwrap();
+    let runtime = RuntimeConfig::load_with_posture(&runtime_file, declared).unwrap();
     let config = deployment::config(&runtime).unwrap();
     let workflows = deployment::load_workflows(config).unwrap();
+    let peer_policy = match runtime.posture() {
+        registry_platform_config::Posture::Production => {
+            registry_platform_oidc::PeerPolicy::RefuseDevelopmentPeer
+        }
+        registry_platform_config::Posture::Development => {
+            registry_platform_oidc::PeerPolicy::AcceptDevelopmentPeer
+        }
+    };
     let authenticator = config
         .authentication
         .authenticator(&runtime.secret_providers, runtime.development.as_ref())
         .await
-        .unwrap();
-    let store = Store::connect(database, "coordinator_refusal_golden")
-        .await
-        .unwrap();
-    http::router(HttpState {
-        store: Arc::new(store),
+        .unwrap()
+        .with_peer_policy(peer_policy);
+    let store = Arc::new(
+        Store::connect(database, "coordinator_refusal_golden")
+            .await
+            .unwrap(),
+    );
+    let router = http::router(HttpState {
+        store: Arc::clone(&store),
         recovery_only: false,
         workflows: Arc::new(workflows),
         authenticator: Arc::new(authenticator),
         adapters: Arc::new(NoAdapters),
         runtime: Arc::new(runtime),
-    })
+    });
+    (router, store)
 }
 
 async fn answer(app: &Router, credential: Option<&str>, expected_status: StatusCode) -> Value {
@@ -237,4 +268,77 @@ async fn production_caller_refusals_match_the_golden() {
         fs::write(&path, &observed).unwrap();
     }
     assert_eq!(observed, fs::read_to_string(path).unwrap());
+}
+
+#[tokio::test]
+async fn production_router_refuses_a_development_marked_token_and_development_admits_it() {
+    let database = std::env::var("COORDINATOR_TEST_DATABASE_URL")
+        .expect("set COORDINATOR_TEST_DATABASE_URL to a disposable PostgreSQL 17 database");
+    let signer = TokenSigner::new();
+    let corpus = TokenCorpus::load().unwrap();
+    let mut fixture = corpus
+        .fixture("keycloak-client-credentials")
+        .unwrap()
+        .clone();
+    fixture.header = Some(FixtureHeader {
+        alg: "RS256".into(),
+        typ: Some("at+jwt".into()),
+    });
+    for (claim, value) in [
+        ("azp", json!(CLIENT)),
+        ("client_id", json!(CLIENT)),
+        ("sub", json!(SUBJECT)),
+        ("scope", json!("coordinator:start")),
+        (registry_platform_oidc::POSTURE_CLAIM, json!("development")),
+    ] {
+        fixture
+            .claims
+            .insert(claim.into(), ClaimValue::Literal(value));
+    }
+    let marked = signer
+        .sign(
+            &fixture,
+            &Binding {
+                issuer: ISSUER.into(),
+                audience: AUDIENCE.into(),
+            },
+        )
+        .unwrap();
+    let credential = format!("Bearer {}", marked.expose());
+
+    let prod_root = tempfile::tempdir().unwrap();
+    let (prod_app, _) = router_in_posture(
+        prod_root.path(),
+        &database,
+        &signer,
+        registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Production,
+            source: registry_platform_config::PostureSource::Flag,
+        },
+    )
+    .await;
+    let prod_observed = answer(&prod_app, Some(&credential), StatusCode::UNAUTHORIZED).await;
+    assert_eq!(prod_observed["headers"]["www-authenticate"], "Bearer");
+    assert_eq!(prod_observed["body"]["code"], "authentication.refused");
+    assert!(
+        prod_observed["body"].get("failedCheck").is_none(),
+        "production refusal body must not gain failedCheck: {}",
+        prod_observed["body"]
+    );
+
+    let dev_root = tempfile::tempdir().unwrap();
+    let (dev_app, _) = router_in_posture(
+        dev_root.path(),
+        &database,
+        &signer,
+        registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Development,
+            source: registry_platform_config::PostureSource::Flag,
+        },
+    )
+    .await;
+    // Authentication admits the marked token in development posture; the route then
+    // refuses with 403 because the policy only allows `status`, not `start`.
+    let dev_observed = answer(&dev_app, Some(&credential), StatusCode::FORBIDDEN).await;
+    assert_eq!(dev_observed["body"]["code"], "operation.not-authorized");
 }
