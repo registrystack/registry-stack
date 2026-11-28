@@ -918,7 +918,7 @@ export function listQuery(rules: ListRules, options: ListRequest, cursor?: strin
     predicates.push(...text)
   }
   const required = profile.requiredFilters
-  if (required && !required.some(alternative => alternative.every(property => equalities.has(property)))) {
+  if (required?.length && !required.some(alternative => alternative.every(property => equalities.has(property)))) {
     throw new TypeError('Profile `' + name + '` lists only with an equality filter on ' +
       required.map(alternative => alternative.map(property => '`' + property + '`').join(' and ')).join(', or on '))
   }
