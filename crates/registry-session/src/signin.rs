@@ -18,11 +18,11 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::check::{clean_path, session_cookie};
-use crate::config::Route;
+use crate::config::{Route, FLOW_COOKIE, SESSION_COOKIE};
 use crate::grants::{GrantError, Grants, Redeemer, Redemption, RefreshToken};
 use crate::journal::{Action, Journal, Outcome};
 use crate::pages::{self, Failure};
-use crate::public::{html, rate_limited, App};
+use crate::public::{clear_cookie, cookie, html, rate_limited, App};
 use crate::store::{
     random_token, tokens_match, AudienceGrant, PendingSignIn, Person, Session, Store,
 };
@@ -141,11 +141,7 @@ fn authorize_redirect<G>(app: &App<G>, location: &str, flow_cookie: &str) -> Res
     );
     headers.append(
         header::SET_COOKIE,
-        app.cookie(
-            app.config.flow_cookie(),
-            flow_cookie,
-            lifetime(app).as_secs(),
-        ),
+        cookie(FLOW_COOKIE, flow_cookie, lifetime(app).as_secs()),
     );
     response
 }
@@ -170,7 +166,7 @@ pub(crate) async fn start<G: Grants + Redeemer>(
     // A flow cookie the browser already presents belongs to a sign-in it
     // walked away from: that sign-in ends here, and the refresh tokens of the
     // hops it finished are revoked.
-    if let Some(abandoned) = session_cookie(&headers, app.config.flow_cookie()) {
+    if let Some(abandoned) = session_cookie(&headers, FLOW_COOKIE) {
         app.store.abandon_sign_in(abandoned);
     }
     let audiences: Vec<String> = app
@@ -277,7 +273,6 @@ pub(crate) async fn callback<G: Grants + Redeemer>(
     RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
-    let flow_name = app.config.flow_cookie();
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let worker = app.clone();
     tokio::spawn(async move {
@@ -302,7 +297,7 @@ pub(crate) async fn callback<G: Grants + Redeemer>(
             let mut response = html(StatusCode::OK, pages::continue_to(&return_to));
             response.headers_mut().append(
                 header::SET_COOKIE,
-                app.cookie(app.config.session_cookie(), &session.disarm(), max_age),
+                cookie(SESSION_COOKIE, &session.disarm(), max_age),
             );
             response
         }
@@ -324,7 +319,7 @@ pub(crate) async fn callback<G: Grants + Redeemer>(
     };
     response
         .headers_mut()
-        .append(header::SET_COOKIE, app.clear_cookie(flow_name));
+        .append(header::SET_COOKIE, clear_cookie(FLOW_COOKIE));
     response
 }
 
@@ -408,8 +403,8 @@ async fn complete<G: Grants + Redeemer>(
 ) -> Step {
     // Taking the pending sign-in consumes it, so a replayed callback finds
     // nothing, whatever it carries.
-    let pending = session_cookie(headers, app.config.flow_cookie())
-        .and_then(|cookie| app.store.finish_sign_in(cookie));
+    let pending =
+        session_cookie(headers, FLOW_COOKIE).and_then(|cookie| app.store.finish_sign_in(cookie));
     let Some(mut pending) = pending else {
         return Step::Failed {
             failure: Failure::Refused,
@@ -507,7 +502,7 @@ async fn complete<G: Grants + Redeemer>(
     if !pending.is_last_hop() {
         return next_hop(app, pending, grant).await;
     }
-    let previous = session_cookie(headers, app.config.session_cookie());
+    let previous = session_cookie(headers, SESSION_COOKIE);
     open_session(app, pending, grant, previous).await
 }
 

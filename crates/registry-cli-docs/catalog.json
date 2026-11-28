@@ -16807,12 +16807,12 @@
               "invocation": "documentsctl generate identity-facts",
               "about": "Write the identity facts this runtime states about one issuer",
               "long_about": null,
-              "usage": "documentsctl generate identity-facts [OPTIONS] --runtime-config <ABSOLUTE_FILE> --output <FILE> <PROJECT>",
+              "usage": "documentsctl generate identity-facts [OPTIONS] --runtime-config <ABSOLUTE_FILE> --output <FILE> [PROJECT]",
               "arguments": [
                 {
-                  "display": "<PROJECT>",
-                  "description": "The project directory holding documents.yaml",
-                  "always_required": true,
+                  "display": "[PROJECT]",
+                  "description": "A project directory holding documents.yaml. Omit it to read the package the runtime names",
+                  "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
@@ -16822,7 +16822,7 @@
               "options": [
                 {
                   "display": "--runtime-config <ABSOLUTE_FILE>",
-                  "description": "Runtime configuration file: its authentication.oidc block and the project's access profiles state the facts",
+                  "description": "Runtime configuration file: its authentication.oidc block and the access profiles in the project or package state the facts",
                   "always_required": true,
                   "repeatable": false,
                   "default_values": [],
@@ -17527,95 +17527,6 @@
                 {
                   "display": "--expected-generation <GENERATION>",
                   "description": "The generation the list command reported for the job",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [
-                    "human"
-                  ],
-                  "possible_values": [
-                    "human",
-                    "json"
-                  ],
-                  "environment": null
-                },
-                {
-                  "display": "-h, --help",
-                  "description": "Print help",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                }
-              ],
-              "constraints": [],
-              "subcommands": []
-            }
-          ]
-        },
-        {
-          "name": "generate",
-          "invocation": "documentsctl generate",
-          "about": "Write files derived from a deployment's configuration",
-          "long_about": null,
-          "usage": "documentsctl generate [OPTIONS] <COMMAND>",
-          "arguments": [],
-          "options": [
-            {
-              "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [
-                "human"
-              ],
-              "possible_values": [
-                "human",
-                "json"
-              ],
-              "environment": null
-            },
-            {
-              "display": "-h, --help",
-              "description": "Print help",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            }
-          ],
-          "constraints": [],
-          "subcommands": [
-            {
-              "name": "identity-facts",
-              "invocation": "documentsctl generate identity-facts",
-              "about": "Write the identity facts this runtime states about its issuer",
-              "long_about": null,
-              "usage": "documentsctl generate identity-facts [OPTIONS] --runtime-config <FILE> --output <FILE>",
-              "arguments": [],
-              "options": [
-                {
-                  "display": "--runtime-config <FILE>",
-                  "description": "Runtime configuration file: its authentication.oidc block and the package it names state the facts",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--output <FILE>",
-                  "description": "New YAML file to create. Existing files are never overwritten",
                   "always_required": true,
                   "repeatable": false,
                   "default_values": [],

@@ -121,6 +121,17 @@ Keep `issuer.attemptTimeoutMilliseconds` below `gateway.checkTimeoutMilliseconds
     gateway_findings;
     crates/registry-session/src/runtime.rs Service. */}
 
+For a local HTTP gateway, set `listener.tlsTermination` to `development-loopback`.
+Open the app in Chrome at its `http://127.0.0.1:<port>` URL.
+`rstack dev` uses this numeric loopback form when it starts a local application.
+Set `publicOrigin` to the exact origin you open.
+Use the HTTPS configuration above for a browser that requires TLS for `Secure` cookies.
+
+{/* Evidence: crates/registry-session/src/config.rs loopback_origin;
+    crates/registry-session/src/public.rs cookie;
+    crates/registry-rstack-dev/src/products.rs prepare_application;
+    crates/registry-session/tests/public.rs session_cookies_are_secure_and_host_only_in_both_postures. */}
+
 Each module names a path prefix and its token audience.
 `audience: person` selects `personAudience`.
 Use the member product's name as its `id`, such as `breg` or `documents`.
@@ -204,6 +215,9 @@ The `personAudience` member in an `rstack dev` plan supports BReg membership onl
     crates/registry-rstack-dev/src/plan.rs person_audience, breg_may_be_a_person_audience_member. */}
 
 Generate the identity configuration through [Generate ThunderID configuration](../../operate/advanced/generate-identity-configuration/).
+Place the front gateway from `front-gateway/envoy.yaml` in front of the identity provider.
+Route nothing to the provider directly.
+
 When including the Document Store, `rstack identity generate thunderid` accepts `--documents-runtime-config FILE`.
 It drives `documentsctl generate identity-facts` against that runtime and its package.
 `RSTACK_DOCUMENTSCTL_BIN` selects an explicit tool binary.
@@ -222,6 +236,7 @@ If a value uses an environment expression, add `--environment` with that variabl
 
 {/* Evidence: crates/registry-rstack/src/identity.rs;
     crates/registry-documentsctl/src/identity_facts.rs generate;
+    crates/registry-thunderid-tooling/src/front_gateway.rs render;
     crates/registry-session/src/offline.rs run, receipt_diagnostics, receipt_findings;
     crates/registry-session/src/lib.rs command. */}
 
@@ -302,13 +317,18 @@ The browser holds the opaque `__Host-registry-session` cookie.
 The gateway strips cookies before forwarding signed-in module calls and attaches the person's token.
 Page upstreams receive neither cookies nor a bearer.
 For a write, your page sends `Registry-Client: page`.
-Browsers do not add this header, and general-purpose HTTP clients and platform SDKs do not either, such as Supabase's `functions.invoke`. A page that calls a module route with one of them adds the header to every write.
+The TypeScript client's [page mode](../../reference/typescript-clients/#page-mode) sends this header on every call.
+Use `createRegistryClient` to create a client in page mode.
+Add the header to every write you send with a general-purpose HTTP client or platform SDK.
+This includes browser `fetch` and Supabase's `functions.invoke`.
 The request must also carry an `Origin` matching `publicOrigin` and, when present, `Sec-Fetch-Site: same-origin`.
 
 {/* Evidence: crates/registry-session/src/config.rs SESSION_COOKIE;
     crates/registry-session/src/public.rs cookie;
     crates/registry-session/src/check.rs same_origin_page_call, Decision;
-    crates/registry-session/src/gateway.rs routes. */}
+    crates/registry-session/src/gateway.rs routes;
+    clients/typescript/core.ts registryClientHeader;
+    docs/site/src/content/docs/reference/typescript-clients.mdx createRegistryClient. */}
 
 A module call without a live session answers 401 `session.expired`.
 The session check answers 403 `session.refused` when it rejects a route or origin.

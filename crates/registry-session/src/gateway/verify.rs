@@ -762,6 +762,12 @@ fn verify_routes(expected: &Expected, configuration: &Value, findings: &mut Vec<
     for (host_index, host) in hosts.iter().enumerate() {
         let host_name = text(host, "name").map_or_else(|| format!("#{host_index}"), str::to_owned);
         let generated = generated_host == Some(host_index);
+        if host.get("matcher").is_some() {
+            findings.push(format!(
+                "virtual host {host_name} has matcher, which this check cannot read: write its \
+                 routes inline"
+            ));
+        }
         if generated && array(host, "domains").len() != 1 {
             findings.push(format!(
                 "virtual host {host_name} serves the authority {authority} and other domains: \
@@ -860,12 +866,14 @@ fn verify_host_route(
         if let Some(weighted) = action.get("weighted_clusters") {
             for (index, cluster) in array(weighted, "clusters").iter().enumerate() {
                 clusters.extend(text(cluster, "name"));
-                level_rules(
-                    cluster,
-                    &format!("weighted cluster {index} of {place}"),
-                    false,
-                    findings,
-                );
+                let place = format!("weighted cluster {index} of {place}");
+                if cluster.get("cluster_header").is_some() {
+                    findings.push(format!(
+                        "{place} picks its cluster at request time (cluster_header), so this \
+                         check cannot see whether it reaches a module or page"
+                    ));
+                }
+                level_rules(cluster, &place, false, findings);
             }
         }
         for cluster in clusters {
@@ -2029,6 +2037,26 @@ mod tests {
         let mut document = assembled();
         route(&mut document, "host-api")["route"] = json!({"cluster_header": "x-cluster"});
         refuses(&document, "cluster_header");
+    }
+
+    #[test]
+    fn a_weighted_cluster_header_is_refused() {
+        let mut document = assembled();
+        route(&mut document, "host-api")["route"] = json!({"weighted_clusters": {"clusters": [
+            {"cluster_header": "x-cluster", "weight": 1},
+        ]}});
+        refuses(
+            &document,
+            "weighted cluster 0 of route host-api of virtual host app picks its cluster at \
+             request time (cluster_header)",
+        );
+    }
+
+    #[test]
+    fn a_virtual_host_matcher_is_refused() {
+        let mut document = assembled();
+        virtual_hosts_of(&mut document)[0]["matcher"] = json!({});
+        refuses(&document, "virtual host app has matcher");
     }
 
     #[test]

@@ -44,16 +44,10 @@ pub const RUNTIME_KIND: &str = "PlatformSessionRuntimeConfig";
 /// page prefix may sit at or below it.
 pub const SESSION_PREFIX: &str = "/session/";
 
-/// The session cookie's name in production: `__Host-` pins it to the exact
-/// host over https.
+/// The host-only session cookie shared by both postures.
 pub const SESSION_COOKIE: &str = "__Host-registry-session";
-/// The session cookie's name under `development-loopback`: plain http cannot
-/// carry a `Secure` cookie, and a `__Host-` name requires one.
-pub const DEVELOPMENT_SESSION_COOKIE: &str = "registry-session";
-/// The sign-in flow cookie's name in production.
+/// The host-only cookie for a pending sign-in.
 pub const FLOW_COOKIE: &str = "__Host-registry-signin";
-/// The sign-in flow cookie's name under `development-loopback`.
-pub const DEVELOPMENT_FLOW_COOKIE: &str = "registry-signin";
 
 /// The most audiences one sign-in kind may hold. Each further audience is one
 /// more top-level token request at sign-in.
@@ -927,6 +921,14 @@ pub enum Route<'a> {
     Page(&'a PageConfig),
 }
 
+/// The generated gateway route name, shared by validation and generation.
+pub(crate) fn gateway_route_name(route: Route<'_>) -> String {
+    match route {
+        Route::Module(module) => format!("module-{}", module.id.as_str()),
+        Route::Page(page) => format!("page-{}", page.prefix.trim_matches('/').replace('/', "-")),
+    }
+}
+
 impl RuntimeConfig {
     /// Load and validate the operator document through the shared loader,
     /// with the process environment, as `serve` does at startup.
@@ -967,26 +969,6 @@ impl RuntimeConfig {
     #[must_use]
     pub fn development(&self) -> bool {
         self.listener.tls_termination == TlsTermination::DevelopmentLoopback
-    }
-
-    /// The session cookie's name for the declared transport.
-    #[must_use]
-    pub fn session_cookie(&self) -> &'static str {
-        if self.development() {
-            DEVELOPMENT_SESSION_COOKIE
-        } else {
-            SESSION_COOKIE
-        }
-    }
-
-    /// The sign-in flow cookie's name for the declared transport.
-    #[must_use]
-    pub fn flow_cookie(&self) -> &'static str {
-        if self.development() {
-            DEVELOPMENT_FLOW_COOKIE
-        } else {
-            FLOW_COOKIE
-        }
     }
 
     /// The `:authority` the gateway matches signed-in routes on: the
@@ -1395,8 +1377,7 @@ fn endpoint_findings(
             "platform.session-runtime.development-origin-not-loopback",
             "/publicOrigin",
             "publicOrigin is not http on 127.0.0.1, [::1] or localhost, which \
-             listener.tlsTermination development-loopback requires: the development session \
-             cookie lacks the __Host- prefix and Secure",
+             listener.tlsTermination development-loopback requires",
             "Write the loopback origin the browser uses, or use loopback-plaintext behind a \
              gateway that terminates TLS.",
         ));
@@ -1522,6 +1503,28 @@ fn route_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
                 "Declare personAudience, or write the module's own audience as an absolute URI.",
             ));
         }
+    }
+    // Module names use ids whose uniqueness is checked above. Page names
+    // also need uniqueness after their path separators become hyphens.
+    let mut names: Vec<(String, &str)> = Vec::new();
+    for (index, page) in config.pages.iter().enumerate() {
+        let name = gateway_route_name(Route::Page(page));
+        if let Some((_, earlier)) = names.iter().find(|(seen, _)| *seen == name) {
+            // Equal prefixes, with or without the closing slash, already
+            // carry the duplicate-prefix finding.
+            if earlier.trim_end_matches('/') != page.prefix.trim_end_matches('/') {
+                findings.push(Finding::new(
+                    "platform.session-runtime.route-name-collision",
+                    &format!("/pages/{index}/prefix"),
+                    &format!(
+                        "the prefixes {earlier:?} and {:?} would give two routes the name {name:?}",
+                        page.prefix
+                    ),
+                    "Change one prefix so the generated gateway route names differ.",
+                ));
+            }
+        }
+        names.push((name, &page.prefix));
     }
 }
 
@@ -2530,6 +2533,24 @@ audit:
     }
 
     #[test]
+    fn two_page_prefixes_with_the_same_gateway_name_are_refused_at_load() {
+        let text = document()
+            .replace("prefix: /apply/", "prefix: /a/b/")
+            .replace("prefix: /staff/", "prefix: /a-b/");
+        refused(&text, &code("route-name-collision"), "/pages/1/prefix");
+        let error = load(&text).expect_err("colliding page route names are refused");
+        assert_eq!(error.diagnostics.len(), 1);
+        let finding = &error.diagnostics[0];
+        assert_eq!(finding.code, code("route-name-collision"));
+        assert_eq!(finding.path, "/pages/1/prefix");
+        assert!(
+            finding.message.contains("/a/b/") && finding.message.contains("/a-b/"),
+            "{}",
+            finding.message
+        );
+    }
+
+    #[test]
     fn a_prefix_and_its_rewrite_that_disagree_on_the_closing_slash_are_refused() {
         let fixture = include_str!("../tests/gateway/runtime.yaml");
         // A bare prefix with a rewrite that ends in `/` turns /a/b/x into //x.
@@ -2916,16 +2937,6 @@ audit:
             "config.invalid-value",
             "/signIns/Citizen",
         );
-    }
-
-    #[test]
-    fn cookie_names_follow_the_declared_transport() {
-        let production = load(&document()).expect("production");
-        assert_eq!(production.session_cookie(), "__Host-registry-session");
-        assert_eq!(production.flow_cookie(), "__Host-registry-signin");
-        let development = load(&development()).expect("development");
-        assert_eq!(development.session_cookie(), "registry-session");
-        assert_eq!(development.flow_cookie(), "registry-signin");
     }
 
     #[test]
