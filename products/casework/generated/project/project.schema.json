@@ -816,6 +816,10 @@
           "actsAs": {
             "$ref": "#/$defs/CaseworkActsAs"
           },
+          "default": {
+            "description": "When true, this profile wins when several profiles admit a request on a\nroute without an explicit `accessProfile` query parameter. At most one\naccess profile in a project may set `default: true`.",
+            "type": "boolean"
+          },
           "description": {
             "$ref": "#/$defs/DisplayText",
             "description": "What the profile is for, accepted for authoring and tooling; never matched against a caller. Part of the review policy description, which any caller who may read that description can see."

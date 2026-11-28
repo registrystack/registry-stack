@@ -215,6 +215,7 @@ contextProviders: {{}}
             principal_claim: "sub".to_owned(),
             required_scopes: vec![self.scope.clone()],
             acts_as,
+            default: false,
         };
         CaseworkProject {
             task_templates: Vec::new(),

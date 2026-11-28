@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{HoldingSummary, IssuerPrincipal, Page, TeamRecord};
 
 pub const CASEWORK_PROFILE_HEADER: &str = "registry-casework-profile";
+pub const ACCESS_PROFILE_QUERY_PARAM: &str = "accessProfile";
 pub const SOURCE_PROFILE_HEADER: &str = "registry-source-profile";
 /// A separate, invocation-local human credential for the pinned source provider.
 pub const SOURCE_AUTHORIZATION_HEADER: &str = "registry-source-authorization";
@@ -16,6 +17,7 @@ pub const ABSENCE_COVER_CYCLE_PROBLEM: &str = "absence.cover-cycle";
 pub const ABSENCE_INVALID_PERIOD_PROBLEM: &str = "absence.invalid-period";
 pub const ABSENCE_OVERLAP_PROBLEM: &str = "absence.overlap";
 pub const ABSENCE_SELF_COVER_PROBLEM: &str = "absence.self-cover";
+pub const ACCESS_PROFILE_AMBIGUOUS_PROBLEM: &str = "access-profile.ambiguous";
 pub const AUTHENTICATION_REFUSED_PROBLEM: &str = "authentication.refused";
 pub const CLOCK_RECOMPUTE_PREVIEW_EXPIRED_PROBLEM: &str = "clock.recompute-preview-expired";
 pub const CURSOR_EXPIRED_PROBLEM: &str = "cursor.expired";

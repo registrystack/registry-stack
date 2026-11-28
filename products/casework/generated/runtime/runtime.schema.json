@@ -196,6 +196,16 @@
       "additionalProperties": false,
       "description": "One entry of `authentication.oidc.issuers`.",
       "properties": {
+        "accessProfiles": {
+          "description": "The project access profiles this issuer entry may reach. Omitted, it\nreaches every access profile in `casework.yaml`; written, it lists at\nleast one distinct profile identifier.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
         "accessTokenType": {
           "$ref": "#/$defs/AccessTokenType",
           "default": "at+jwt",

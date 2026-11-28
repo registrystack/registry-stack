@@ -361,6 +361,7 @@ pub(super) fn test_app(
             verifier,
             keys: Arc::new(JwksFetcher::new_static(jwks, JwksFetcherConfig::defaults())),
             declared: registry_platform_oidc::DeclaredKinds::None,
+            access_profiles: None,
         }],
     )
     .expect("one issuer entry")
@@ -404,11 +405,11 @@ async fn start_blocked_get(
     let token = token.to_owned();
     let profile_id = f.profile_id.to_owned();
     let request = tokio::spawn(async move {
+        let sep = if path.contains('?') { '&' } else { '?' };
         let request = Request::builder()
             .method("GET")
-            .uri(path)
+            .uri(format!("{path}{sep}accessProfile={profile_id}"))
             .header("authorization", format!("Bearer {token}"))
-            .header(CASEWORK_PROFILE_HEADER, profile_id)
             .header(SOURCE_PROFILE_HEADER, "source-reader")
             .header(
                 SOURCE_AUTHORIZATION_HEADER,
@@ -438,13 +439,16 @@ async fn request_with_profiles(
     body: Option<Value>,
     key: Option<&str>,
 ) -> (StatusCode, Value) {
+    let uri = if casework_profile {
+        let sep = if path.contains('?') { '&' } else { '?' };
+        format!("{path}{sep}accessProfile={}", f.profile_id)
+    } else {
+        path.to_owned()
+    };
     let mut req = Request::builder()
         .method(method)
-        .uri(path)
+        .uri(uri)
         .header("authorization", format!("Bearer {token}"));
-    if casework_profile {
-        req = req.header(CASEWORK_PROFILE_HEADER, f.profile_id);
-    }
     if source_profile {
         req = req.header(SOURCE_PROFILE_HEADER, "source-reader");
         if !path.ends_with("/revoke") && !path.ends_with("/assertion") && !path.ends_with("/status")
@@ -683,11 +687,10 @@ async fn development_runtime_marks_probes_audit_and_task_assertions() {
 
         let approval = client
             .post(format!(
-                "{api}/v1/review-tasks/{}/task-grants",
+                "{api}/v1/review-tasks/{}/task-grants?accessProfile=staff",
                 f.review_task
             ))
             .bearer_auth(bearer("human", "human-client", "human", "casework:staff"))
-            .header(CASEWORK_PROFILE_HEADER, "staff")
             .header(IF_MATCH_HEADER, "\"1\"")
             .header(IDEMPOTENCY_KEY_HEADER, "development-grant")
             .json(&json!({"templateId":"summary","templateVersion":"1"}))

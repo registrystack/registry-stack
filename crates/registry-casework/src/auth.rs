@@ -48,6 +48,16 @@ struct IssuerFacts {
     source_config: TokenVerifierConfig,
     keys: Arc<JwksFetcher>,
     declared: DeclaredKinds,
+    /// Access profiles this issuer entry may reach, or `None` for all.
+    access_profiles: Option<BTreeSet<String>>,
+}
+
+impl IssuerFacts {
+    fn reaches_profile(&self, profile_id: &str) -> bool {
+        self.access_profiles
+            .as_ref()
+            .is_none_or(|allowed| allowed.contains(profile_id))
+    }
 }
 
 tokio::task_local! {
@@ -78,6 +88,10 @@ fn declare_scope_refusal(
     }
     // Outside an HTTP request there is no line to carry it.
     let _ = DECLARED_SCOPE.try_with(|slot| *slot.borrow_mut() = Some(declared));
+}
+
+fn clear_declared_scope() {
+    let _ = DECLARED_SCOPE.try_with(|slot| *slot.borrow_mut() = None);
 }
 
 /// Record, for the operator's refusal line, the setting the issuer set named
@@ -121,6 +135,7 @@ impl CaseworkAuthenticator {
                 source_config: issuer.verifier.clone(),
                 keys: Arc::clone(&issuer.keys),
                 declared: issuer.declared.clone(),
+                access_profiles: issuer.access_profiles,
             };
             // A repeated id would let two entries answer to one name, which
             // is refused like two entries naming one issuer.
@@ -370,17 +385,57 @@ impl CaseworkAuthenticator {
         token: &str,
         selected_profile: &str,
     ) -> Result<ActorContext, AuthenticationError> {
-        let (caller, facts) = self.verify_caller(token).await?;
-        let verified = caller.token;
-        let matched_client = verified
-            .matched_client_id()
-            .map_err(|_| AuthenticationError::Refused(FailedCheck::TokenClient))?;
+        const ALL_ROLES: &[CaseworkActsAs] = &[
+            CaseworkActsAs::Staff,
+            CaseworkActsAs::Supervisor,
+            CaseworkActsAs::Administrator,
+            CaseworkActsAs::Requester,
+        ];
+        match self
+            .authenticate_for_roles(token, Some(selected_profile), ALL_ROLES)
+            .await
+        {
+            Ok(actor) => Ok(actor),
+            Err(RouteAuthError::Auth(error)) => Err(error),
+            Err(RouteAuthError::Ambiguous(_)) => {
+                unreachable!("explicit profile selection cannot be ambiguous")
+            }
+        }
+    }
+
+    /// Authenticate a request for a route that admits `admitted_roles`.
+    ///
+    /// When `selected_profile` is `Some`, only that declared profile is
+    /// evaluated (provided the verifying issuer entry may reach it). When
+    /// `selected_profile` is `None`, every declared profile that the issuer
+    /// entry reaches and whose `actsAs` is in `admitted_roles` is evaluated
+    /// against the verified token claims alone: one admitting profile is
+    /// selected; several admitting profiles pick the `default: true` profile
+    /// if it is among them or answer [`RouteAuthError::Ambiguous`] with their
+    /// sorted ids; zero admitting profiles answer with the refusal of the
+    /// default candidate (if any) or the first candidate.
+    pub async fn authenticate_for_roles(
+        &self,
+        token: &str,
+        selected_profile: Option<&str>,
+        admitted_roles: &[CaseworkActsAs],
+    ) -> Result<ActorContext, RouteAuthError> {
+        let (caller, facts) = self
+            .verify_caller(token)
+            .await
+            .map_err(RouteAuthError::Auth)?;
+        let verified = &caller.token;
+        let matched_client = verified.matched_client_id().map_err(|_| {
+            RouteAuthError::Auth(AuthenticationError::Refused(FailedCheck::TokenClient))
+        })?;
         for reader in self.delegated_staff_readers.values() {
             if matched_client != Some(reader.client.as_str()) {
                 continue;
             }
             if verified.claims.extra.contains_key("act") {
-                return Err(AuthenticationError::Refused(FailedCheck::Delegation));
+                return Err(RouteAuthError::Auth(AuthenticationError::Refused(
+                    FailedCheck::Delegation,
+                )));
             }
             if verified
                 .scopes
@@ -390,18 +445,76 @@ impl CaseworkAuthenticator {
                 // The delegated read scope is refused here because it belongs to the
                 // delegated path, so the line names no scope as required.
                 declare_scope_refusal(&facts.scope_claim, None, None);
-                return Err(AuthenticationError::Refused(FailedCheck::Scope));
+                return Err(RouteAuthError::Auth(AuthenticationError::Refused(
+                    FailedCheck::Scope,
+                )));
             }
         }
-        let profile = self
-            .profiles
-            .get(selected_profile)
-            .ok_or(AuthenticationError::Profile(FailedCheck::AccessProfile))?;
+        let actual_scopes: BTreeSet<&str> = verified.scopes.iter().map(String::as_str).collect();
+        if let Some(selected) = selected_profile {
+            let profile = self
+                .profiles
+                .get(selected)
+                .filter(|profile| facts.reaches_profile(&profile.id))
+                .ok_or(RouteAuthError::Auth(AuthenticationError::Profile(
+                    FailedCheck::AccessProfile,
+                )))?;
+            return match self.evaluate_profile(verified, caller.kind, &actual_scopes, profile) {
+                Ok(actor) => {
+                    clear_declared_scope();
+                    Ok(actor)
+                }
+                Err((error, missing_scope)) => {
+                    if error == AuthenticationError::Profile(FailedCheck::Scope) {
+                        declare_scope_refusal(&facts.scope_claim, missing_scope, Some(&profile.id));
+                    } else {
+                        clear_declared_scope();
+                    }
+                    Err(RouteAuthError::Auth(error))
+                }
+            };
+        }
+
+        let mut admitted: Vec<(&AccessProfile, ActorContext)> = Vec::new();
+        for profile in self.profiles.values().filter(|profile| {
+            facts.reaches_profile(&profile.id) && admitted_roles.contains(&profile.acts_as)
+        }) {
+            if let Ok(actor) = self.evaluate_profile(verified, caller.kind, &actual_scopes, profile)
+            {
+                admitted.push((profile, actor));
+            }
+        }
+        clear_declared_scope();
+        if admitted.is_empty() {
+            return Err(RouteAuthError::Auth(AuthenticationError::Profile(
+                FailedCheck::AccessProfile,
+            )));
+        }
+        if admitted.len() == 1 {
+            return Ok(admitted.remove(0).1);
+        }
+        if let Some(position) = admitted.iter().position(|(profile, _)| profile.default) {
+            return Ok(admitted.remove(position).1);
+        }
+        let ids = admitted
+            .into_iter()
+            .map(|(profile, _)| profile.id.clone())
+            .collect();
+        Err(RouteAuthError::Ambiguous(ids))
+    }
+
+    fn evaluate_profile<'a>(
+        &self,
+        verified: &VerifiedToken,
+        kind: CallerKind,
+        actual_scopes: &BTreeSet<&str>,
+        profile: &'a AccessProfile,
+    ) -> Result<ActorContext, (AuthenticationError, Option<&'a str>)> {
         let requires_person = profile.acts_as != CaseworkActsAs::Requester
             || self.initiator_profiles.contains(&profile.id);
         if requires_person {
             if verified.claims.extra.contains_key("act") {
-                return Err(AuthenticationError::Refused(FailedCheck::Delegation));
+                return Err((AuthenticationError::Refused(FailedCheck::Delegation), None));
             }
             if verified
                 .claims
@@ -409,28 +522,26 @@ impl CaseworkAuthenticator {
                 .keys()
                 .any(|key| key.starts_with("registry_grant_"))
             {
-                return Err(AuthenticationError::Refused(FailedCheck::TaskGrantClaims));
+                return Err((
+                    AuthenticationError::Refused(FailedCheck::TaskGrantClaims),
+                    None,
+                ));
             }
         }
-        let actual_scopes: BTreeSet<_> = verified.scopes.iter().map(String::as_str).collect();
         if !profile
             .required_scopes
             .iter()
             .all(|scope| actual_scopes.contains(scope.as_str()))
         {
-            declare_scope_refusal(
-                &facts.scope_claim,
-                profile
-                    .required_scopes
-                    .iter()
-                    .map(String::as_str)
-                    .find(|scope| !actual_scopes.contains(scope)),
-                Some(&profile.id),
-            );
-            return Err(AuthenticationError::Profile(FailedCheck::Scope));
+            let missing = profile
+                .required_scopes
+                .iter()
+                .map(String::as_str)
+                .find(|scope| !actual_scopes.contains(scope));
+            return Err((AuthenticationError::Profile(FailedCheck::Scope), missing));
         }
-        if requires_person && !is_person(caller.kind) {
-            return Err(AuthenticationError::NotHuman(FailedCheck::ActorKind));
+        if requires_person && !is_person(kind) {
+            return Err((AuthenticationError::NotHuman(FailedCheck::ActorKind), None));
         }
         let principal = if profile.principal_claim == "sub" {
             verified.claims.sub.as_deref()
@@ -442,15 +553,16 @@ impl CaseworkAuthenticator {
                 .and_then(Value::as_str)
         }
         .filter(|value| !value.is_empty())
-        .ok_or(AuthenticationError::Claims(FailedCheck::TokenClaims))?;
+        .ok_or((AuthenticationError::Claims(FailedCheck::TokenClaims), None))?;
         let issuer = verified
             .claims
             .iss
+            .as_deref()
             .filter(|issuer| !issuer.is_empty())
-            .ok_or(AuthenticationError::Claims(FailedCheck::TokenClaims))?;
+            .ok_or((AuthenticationError::Claims(FailedCheck::TokenClaims), None))?;
         Ok(ActorContext {
             principal: IssuerPrincipal {
-                issuer,
+                issuer: issuer.to_owned(),
                 subject: principal.to_owned(),
             },
             profile_id: profile.id.clone(),
@@ -471,6 +583,13 @@ impl std::fmt::Debug for CaseworkAuthenticator {
             )
             .finish()
     }
+}
+
+/// Outcome of authenticating and selecting an access profile on one route.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RouteAuthError {
+    Auth(AuthenticationError),
+    Ambiguous(Vec<String>),
 }
 
 /// Why authentication refused a request. Each variant names the check that
@@ -550,6 +669,7 @@ mod tests {
             principal_claim: "sub".into(),
             required_scopes: vec!["canary-private-scope".into()],
             acts_as: CaseworkActsAs::Staff,
+            default: false,
         });
         let verifier = TokenVerifierConfig::access_token_profile(
             ISSUER,
@@ -644,6 +764,7 @@ mod tests {
                 verifier,
                 keys,
                 declared: DeclaredKinds::None,
+                access_profiles: None,
             }],
         )
         .expect("one issuer entry")
@@ -704,6 +825,7 @@ mod tests {
                     CLIENT.to_owned(),
                     ActorKind::Human,
                 )])),
+                access_profiles: None,
             }],
         )
         .expect("one issuer entry")
@@ -774,6 +896,7 @@ mod tests {
                 .with_denied_kids(revoked.iter().map(|kid| (*kid).to_owned()).collect()),
                 keys: Arc::clone(&keys),
                 declared: DeclaredKinds::None,
+                access_profiles: None,
             };
         let auth = CaseworkAuthenticator::new(
             &project(),
@@ -824,6 +947,7 @@ mod tests {
             principal_claim: "casework_principal".into(),
             required_scopes: vec!["casework-review".into()],
             acts_as: CaseworkActsAs::Staff,
+            default: false,
         });
         let verifier = TokenVerifierConfig::access_token_profile(
             ISSUER,
@@ -961,6 +1085,7 @@ mod tests {
             principal_claim: "casework_principal".into(),
             required_scopes: vec!["casework-review".into()],
             acts_as: CaseworkActsAs::Staff,
+            default: false,
         });
         let verifier = TokenVerifierConfig::access_token_profile(
             ISSUER,
@@ -1200,6 +1325,7 @@ mod tests {
             principal_claim: "sub".into(),
             required_scopes: vec!["casework:staff".into()],
             acts_as: CaseworkActsAs::Staff,
+            default: false,
         });
         project.access_profiles.push(AccessProfile {
             id: "requester-overlap".into(),
@@ -1208,6 +1334,7 @@ mod tests {
             principal_claim: "sub".into(),
             required_scopes: vec!["casework:staff".into()],
             acts_as: CaseworkActsAs::Requester,
+            default: false,
         });
         let verifier = TokenVerifierConfig::access_token_profile(
             ISSUER,
@@ -1732,6 +1859,7 @@ mod tests {
                 principal_claim: "sub".into(),
                 required_scopes: vec!["casework:staff".into()],
                 acts_as: CaseworkActsAs::Staff,
+                default: false,
             });
             let auth = build(&p, verifier, source);
             let now = Utc::now().timestamp();

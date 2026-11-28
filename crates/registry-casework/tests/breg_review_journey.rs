@@ -586,7 +586,7 @@ async fn post_review(url: &Url, token: &str, body: &Value, key: &str) -> (Status
     let response = reqwest::Client::new()
         .post(url.join("v1/review-requests").unwrap())
         .bearer_auth(token)
-        .header("registry-review-profile", "requester")
+        .query(&[("accessProfile", "requester")])
         .header("idempotency-key", key)
         .json(body)
         .send()
@@ -608,7 +608,7 @@ async fn pattern_tasks(
                 .unwrap(),
         )
         .bearer_auth(&tokens.0)
-        .header("registry-casework-profile", profile)
+        .query(&[("accessProfile", profile)])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", tokens.1),
@@ -638,7 +638,7 @@ async fn pattern_decide(
                 .unwrap(),
         )
         .bearer_auth(&tokens.0)
-        .header("registry-casework-profile", profile)
+        .query(&[("accessProfile", profile)])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", tokens.1),
@@ -661,7 +661,7 @@ async fn pattern_decide(
                 .unwrap(),
         )
         .bearer_auth(&tokens.0)
-        .header("registry-casework-profile", profile)
+        .query(&[("accessProfile", profile)])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", tokens.1),
@@ -694,7 +694,7 @@ async fn pattern_claim_refused(
                 .unwrap(),
         )
         .bearer_auth(&tokens.0)
-        .header("registry-casework-profile", profile)
+        .query(&[("accessProfile", profile)])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", tokens.1),
@@ -839,6 +839,7 @@ async fn native_current_source_approval_pattern(pattern: ApprovalPattern, index:
                 registry_platform_httputil::FetchUrlPolicy::https_or_loopback(),
             )),
             declared: DeclaredKinds::None,
+            access_profiles: None,
         }],
     )
     .expect("one issuer entry")
@@ -1337,6 +1338,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 registry_platform_httputil::FetchUrlPolicy::https_or_loopback(),
             )),
             declared: DeclaredKinds::None,
+            access_profiles: None,
         }],
     )
     .expect("one issuer entry")
@@ -1565,7 +1567,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .unwrap(),
         )
         .bearer_auth(&human.0)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", human.1),
@@ -1707,7 +1709,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .unwrap(),
         )
         .bearer_auth(&producer)
-        .header("registry-review-profile", "requester")
+        .query(&[("accessProfile", "requester")])
         .header("idempotency-key", "batch-canary-cancel")
         .json(&json!({"subject":{
             "source":new_round["subject"]["source"],
@@ -1734,7 +1736,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let response = reqwest::Client::new()
         .get(casework_url.join(&format!("v1/review-tasks/{id}")).unwrap())
         .bearer_auth(&human.0)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", human.1),
@@ -1754,7 +1756,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .unwrap(),
         )
         .bearer_auth(&human.0)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", human.1),
@@ -1781,12 +1783,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     // Run the adopter example against the same live BReg and Casework routers.
     use std::io::Write;
     let mut auth_header = tempfile::NamedTempFile::new_in(scratch.path()).unwrap();
-    writeln!(
-        auth_header,
-        "Authorization: Bearer {}\nRegistry-Casework-Profile: staff\nRegistry-Review-Profile: staff",
-        human.0
-    )
-    .unwrap();
+    writeln!(auth_header, "Authorization: Bearer {}", human.0).unwrap();
     let mut source_header = tempfile::NamedTempFile::new_in(scratch.path()).unwrap();
     writeln!(
         source_header,
@@ -1837,7 +1834,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .unwrap(),
         )
         .bearer_auth(&supervisor.0)
-        .header("registry-casework-profile", "supervisor")
+        .query(&[("accessProfile", "supervisor")])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", supervisor.1),
@@ -1862,7 +1859,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .unwrap(),
         )
         .bearer_auth(&supervisor.0)
-        .header("registry-casework-profile", "supervisor")
+        .query(&[("accessProfile", "supervisor")])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", supervisor.1),
@@ -1890,7 +1887,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .unwrap(),
         )
         .bearer_auth(&supervisor.0)
-        .header("registry-casework-profile", "supervisor")
+        .query(&[("accessProfile", "supervisor")])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", supervisor.1),
@@ -1953,7 +1950,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let decided_task = reqwest::Client::new()
         .get(casework_url.join(&format!("v1/review-tasks/{id}")).unwrap())
         .bearer_auth(&human.0)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", human.1),
@@ -1984,7 +1981,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .unwrap(),
         )
         .bearer_auth(&human.0)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", human.1),
@@ -2105,7 +2102,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
             let response = reqwest::Client::new()
                 .get(url)
                 .bearer_auth(&tokens.0)
-                .header("registry-casework-profile", "staff")
+                .query(&[("accessProfile", "staff")])
                 .header(
                     "registry-source-authorization",
                     format!("Bearer {}", tokens.1),
@@ -2121,7 +2118,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let other_task = reqwest::Client::new()
         .get(casework_url.join(&format!("v1/review-tasks/{id}")).unwrap())
         .bearer_auth(&other_reviewer.0)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", other_reviewer.1),
@@ -2173,7 +2170,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let retained_task = reqwest::Client::new()
         .get(casework_url.join(&format!("v1/review-tasks/{id}")).unwrap())
         .bearer_auth(&casework_only_human)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .header("registry-source-profile", "proposal-reviewer")
         .send()
         .await
@@ -2190,7 +2187,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .unwrap(),
         )
         .bearer_auth(&casework_only_human)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .header("registry-source-profile", "proposal-reviewer")
         .send()
         .await
@@ -2217,7 +2214,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .unwrap(),
         )
         .bearer_auth(&casework_only_human)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .header(
             "registry-source-authorization",
             format!("Bearer {unscoped_breg_source}"),
@@ -2234,7 +2231,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .unwrap(),
         )
         .bearer_auth(&human.0)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", human.1),
@@ -2258,7 +2255,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .unwrap(),
         )
         .bearer_auth(&casework_only_human)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .header("registry-source-profile", "proposal-reviewer")
         .send()
         .await
@@ -2290,7 +2287,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let unauthorized_terminal_task = reqwest::Client::new()
         .get(casework_url.join(&format!("v1/review-tasks/{id}")).unwrap())
         .bearer_auth(&former_reviewer)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .send()
         .await
         .unwrap();
@@ -2303,7 +2300,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
             let response = reqwest::Client::new()
                 .get(url)
                 .bearer_auth(&tokens.0)
-                .header("registry-casework-profile", profile)
+                .query(&[("accessProfile", profile)])
                 .header(
                     "registry-source-authorization",
                     format!("Bearer {}", tokens.1),
@@ -2359,7 +2356,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let expired_task = reqwest::Client::new()
         .get(casework_url.join(&format!("v1/review-tasks/{id}")).unwrap())
         .bearer_auth(&casework_only_human)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .send()
         .await
         .unwrap();
@@ -2401,7 +2398,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .unwrap(),
         )
         .bearer_auth(&human.0)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", human.1),
@@ -2460,7 +2457,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .unwrap(),
         )
         .bearer_auth(&human.0)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", human.1),
@@ -2499,7 +2496,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .unwrap(),
         )
         .bearer_auth(&human.0)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", human.1),
@@ -2547,7 +2544,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .unwrap(),
         )
         .bearer_auth(&human.0)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", human.1),
@@ -2572,7 +2569,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .unwrap(),
         )
         .bearer_auth(&human.0)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", human.1),
@@ -2596,7 +2593,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .unwrap(),
         )
         .bearer_auth(&human.0)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", human.1),
@@ -2653,7 +2650,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .unwrap(),
         )
         .bearer_auth(&human.0)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", human.1),
@@ -2677,7 +2674,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .unwrap(),
         )
         .bearer_auth(&human.0)
-        .header("registry-casework-profile", "staff")
+        .query(&[("accessProfile", "staff")])
         .header(
             "registry-source-authorization",
             format!("Bearer {}", human.1),

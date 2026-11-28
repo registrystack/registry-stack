@@ -40,7 +40,6 @@ use tracing::instrument::WithSubscriber as _;
 
 const AUDIENCE: &str = "urn:test:casework";
 const PRINCIPAL: &str = "urn:test:person:refusal-golden";
-const PROFILE_HEADER: &str = "registry-casework-profile";
 const SOURCE_AUTHORIZATION_HEADER: &str = "registry-source-authorization";
 const SOURCE_PROFILE_HEADER: &str = "registry-source-profile";
 const DELEGATED_READER_HEADER: &str = "registry-casework-delegated-reader";
@@ -136,116 +135,106 @@ fn cases(idp: &MockIdp) -> Vec<Case> {
     let mut bad_signature = staff.clone();
     bad_signature.replace_range(start..=start, if first == 'A' { "B" } else { "A" });
 
-    let list = "/v1/review-tasks";
-    let as_staff = |token: &str| {
-        vec![
-            ("authorization", bearer(token)),
-            (PROFILE_HEADER, "staff".to_owned()),
-        ]
-    };
+    let list = "/v1/review-tasks?accessProfile=staff";
+    let as_bearer = |token: &str| vec![("authorization", bearer(token))];
     let assertion = format!("/v1/task-grants/{GRANT_ID}/assertion");
-    let history = format!("/v1/review-requests/{TASK_ID}/history");
+    let assertion_with_profile =
+        format!("/v1/task-grants/{GRANT_ID}/assertion?accessProfile=staff");
+    let history = format!("/v1/review-requests/{TASK_ID}/history?accessProfile=staff");
+    let history_requester =
+        format!("/v1/review-requests/{TASK_ID}/history?accessProfile=requester");
     vec![
         case(
             "no-authorization",
             "credential-missing",
             "GET",
             list,
-            vec![(PROFILE_HEADER, "staff".to_owned())],
+            vec![],
         ),
         case(
             "basic-scheme",
             "credential-missing",
             "GET",
             list,
-            vec![
-                ("authorization", "Basic abc".to_owned()),
-                (PROFILE_HEADER, "staff".to_owned()),
-            ],
+            vec![("authorization", "Basic abc".to_owned())],
         ),
         case(
             "bearer-with-two-tokens",
             "credential-malformed",
             "GET",
             list,
-            vec![
-                ("authorization", "Bearer one two".to_owned()),
-                (PROFILE_HEADER, "staff".to_owned()),
-            ],
+            vec![("authorization", "Bearer one two".to_owned())],
         ),
         case(
             "bearer-not-a-compact-token",
             "credential-malformed",
             "GET",
             list,
-            as_staff("not-a-token"),
+            as_bearer("not-a-token"),
         ),
         case(
             "bad-signature",
             "token-signature",
             "GET",
             list,
-            as_staff(&bad_signature),
+            as_bearer(&bad_signature),
         ),
         case(
             "wrong-audience",
             "token-audience",
             "GET",
             list,
-            as_staff(&wrong_audience),
+            as_bearer(&wrong_audience),
         ),
-        case("expired", "token-time", "GET", list, as_staff(&expired)),
+        case("expired", "token-time", "GET", list, as_bearer(&expired)),
         case(
             "missing-principal",
             "token-claims",
             "GET",
             list,
-            as_staff(&no_principal),
+            as_bearer(&no_principal),
         ),
         case(
             "act-on-officer-profile",
             "delegation",
             "GET",
             list,
-            as_staff(&delegated),
+            as_bearer(&delegated),
         ),
         case(
             "grant-claims-on-officer-profile",
             "task-grant-claims",
             "GET",
             list,
-            as_staff(&grant_bearing),
+            as_bearer(&grant_bearing),
         ),
         case(
             "unknown-profile",
             "access-profile",
             "GET",
-            list,
-            vec![
-                ("authorization", bearer(&staff)),
-                (PROFILE_HEADER, "nobody".to_owned()),
-            ],
+            "/v1/review-tasks?accessProfile=nobody",
+            as_bearer(&staff),
         ),
         case(
             "scope-missing",
             "scope",
             "GET",
             list,
-            as_staff(&other_scope),
+            as_bearer(&other_scope),
         ),
         case(
             "service-on-human-profile",
             "actor-kind",
             "GET",
             list,
-            as_staff(&service_on_staff),
+            as_bearer(&service_on_staff),
         ),
         case(
-            "task-assertion-with-a-profile-header",
+            "task-assertion-with-an-access-profile",
             "access-profile",
             "POST",
-            &assertion,
-            as_staff(&staff),
+            &assertion_with_profile,
+            as_bearer(&staff),
         ),
         case(
             "task-assertion-no-authorization",
@@ -269,11 +258,11 @@ fn cases(idp: &MockIdp) -> Vec<Case> {
             vec![("authorization", bearer(&staff))],
         ),
         case(
-            "delegated-read-with-a-profile-header",
+            "delegated-read-with-an-access-profile",
             "access-profile",
             "GET",
-            "/v1/delegated-staff/review-tasks",
-            as_staff(&staff),
+            "/v1/delegated-staff/review-tasks?accessProfile=staff",
+            as_bearer(&staff),
         ),
         case(
             "delegated-read-no-authorization",
@@ -296,18 +285,15 @@ fn cases(idp: &MockIdp) -> Vec<Case> {
             "supervision-list-on-a-staff-profile",
             "operation",
             "GET",
-            "/v1/review-tasks/supervision",
-            as_staff(&staff),
+            "/v1/review-tasks/supervision?accessProfile=staff",
+            as_bearer(&staff),
         ),
         case(
             "reviewer-list-on-a-requester-profile",
             "operation",
             "GET",
-            list,
-            vec![
-                ("authorization", bearer(&requester)),
-                (PROFILE_HEADER, "requester".to_owned()),
-            ],
+            "/v1/review-tasks?accessProfile=requester",
+            as_bearer(&requester),
         ),
         case(
             "source-bearer-with-two-tokens",
@@ -316,7 +302,6 @@ fn cases(idp: &MockIdp) -> Vec<Case> {
             &history,
             vec![
                 ("authorization", bearer(&staff)),
-                (PROFILE_HEADER, "staff".to_owned()),
                 (SOURCE_AUTHORIZATION_HEADER, "Bearer one two".to_owned()),
                 (SOURCE_PROFILE_HEADER, "review-agent".to_owned()),
             ],
@@ -328,7 +313,6 @@ fn cases(idp: &MockIdp) -> Vec<Case> {
             &history,
             vec![
                 ("authorization", bearer(&staff)),
-                (PROFILE_HEADER, "staff".to_owned()),
                 (SOURCE_AUTHORIZATION_HEADER, bearer("not-a-token")),
                 (SOURCE_PROFILE_HEADER, "review-agent".to_owned()),
             ],
@@ -337,10 +321,9 @@ fn cases(idp: &MockIdp) -> Vec<Case> {
             "source-pair-on-a-requester-profile",
             "access-profile",
             "GET",
-            &history,
+            &history_requester,
             vec![
                 ("authorization", bearer(&requester)),
-                (PROFILE_HEADER, "requester".to_owned()),
                 (SOURCE_AUTHORIZATION_HEADER, bearer(&staff)),
                 (SOURCE_PROFILE_HEADER, "review-agent".to_owned()),
             ],
@@ -352,7 +335,6 @@ fn cases(idp: &MockIdp) -> Vec<Case> {
             &history,
             vec![
                 ("authorization", bearer(&other_scope)),
-                (PROFILE_HEADER, "staff".to_owned()),
                 (SOURCE_AUTHORIZATION_HEADER, bearer(&staff)),
                 (SOURCE_PROFILE_HEADER, "review-agent".to_owned()),
             ],
@@ -368,6 +350,7 @@ fn profile(id: &str, scope: &str, role: CaseworkActsAs) -> AccessProfile {
         principal_claim: "registry_principal".to_owned(),
         required_scopes: vec![scope.to_owned()],
         acts_as: role,
+        default: false,
     }
 }
 
@@ -465,6 +448,7 @@ fn app_in_posture(
                 verifier: oidc_verifier_config(idp.issuer(), vec![AUDIENCE.to_owned()]),
                 keys,
                 declared: DeclaredKinds::None,
+                access_profiles: None,
             }],
         )
         .expect("one issuer entry")
@@ -693,11 +677,8 @@ async fn production_refuses_a_development_marked_token_and_development_admits_it
         "development-marked-token",
         "task-grant-claims",
         "GET",
-        "/v1/review-tasks",
-        vec![
-            ("authorization", bearer(&token)),
-            (PROFILE_HEADER, "staff".to_owned()),
-        ],
+        "/v1/review-tasks?accessProfile=staff",
+        vec![("authorization", bearer(&token))],
     );
     let logs = CapturedDiagnosticLogs::default();
     let observed = observe(&prod_app, &dev_case)
@@ -819,6 +800,7 @@ async fn production_collection_route_refuses_a_development_marked_source_token()
                 verifier: oidc_verifier_config(idp.issuer(), vec![AUDIENCE.to_owned()]),
                 keys,
                 declared: DeclaredKinds::None,
+                access_profiles: None,
             }],
         )
         .expect("one issuer entry")
@@ -849,10 +831,9 @@ async fn production_collection_route_refuses_a_development_marked_source_token()
         "development-marked-source-token-on-collection",
         "task-grant-claims",
         "GET",
-        "/v1/review-tasks",
+        "/v1/review-tasks?accessProfile=staff",
         vec![
             ("authorization", bearer(&primary)),
-            (PROFILE_HEADER, "staff".to_owned()),
             (SOURCE_AUTHORIZATION_HEADER, bearer(&marked_source)),
             (SOURCE_PROFILE_HEADER, "review-agent".to_owned()),
         ],

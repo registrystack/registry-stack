@@ -25,7 +25,7 @@ use registry_casework_core::{
     ReviewCreateRequest, ReviewNegativeDecisionMode, ReviewPolicy, ReviewProducerPolicy,
     ReviewPurpose, ReviewRequestAccepted, ReviewResubmissionPolicy, ReviewResult,
     ReviewResultFeedPage, ReviewResultStatus, ReviewRetentionPolicy, ReviewStagePolicy,
-    ReviewTaskPage, SubjectBinding, CASEWORK_PROFILE_HEADER, REVIEW_PROFILE_HEADER,
+    ReviewTaskPage, SubjectBinding,
 };
 use registry_platform_config::{SecretProvider, SecretResolver};
 use registry_platform_crypto::delivery_signature::{
@@ -357,6 +357,7 @@ fn profile(id: &str, role: CaseworkActsAs) -> AccessProfile {
         principal_claim: "sub".to_owned(),
         required_scopes: vec![format!("casework:{id}")],
         acts_as: role,
+        default: false,
     }
 }
 
@@ -640,6 +641,7 @@ async fn payment_http_push_and_feed_recovery_preserve_receiver_and_release_bound
                 FetchUrlPolicy::https_or_loopback(),
             )),
             declared: DeclaredKinds::None,
+            access_profiles: None,
         }],
     )
     .expect("one issuer entry");
@@ -678,9 +680,11 @@ async fn payment_http_push_and_feed_recovery_preserve_receiver_and_release_bound
         .submit_for_review(expected_policy)
         .expect("freeze payment batch");
     let created = client
-        .post(format!("{}/v1/review-requests", casework.base_url))
+        .post(format!(
+            "{}/v1/review-requests?accessProfile=payments",
+            casework.base_url
+        ))
         .bearer_auth(&producer_token)
-        .header(REVIEW_PROFILE_HEADER, "payments")
         .header("idempotency-key", "submit-payment-over-http")
         .json(&request)
         .send()
@@ -704,9 +708,11 @@ async fn payment_http_push_and_feed_recovery_preserve_receiver_and_release_bound
         }),
     };
     let withdrawn = client
-        .post(format!("{}/v1/review-requests", casework.base_url))
+        .post(format!(
+            "{}/v1/review-requests?accessProfile=payments",
+            casework.base_url
+        ))
         .bearer_auth(&producer_token)
-        .header(REVIEW_PROFILE_HEADER, "payments")
         .header("idempotency-key", "submit-withdrawn-payment")
         .json(&withdrawn_request)
         .send()
@@ -719,11 +725,10 @@ async fn payment_http_push_and_feed_recovery_preserve_receiver_and_release_bound
         .expect("withdrawn payment accepted response");
     let cancelled = client
         .post(format!(
-            "{}/v1/review-requests/{}/cancel",
+            "{}/v1/review-requests/{}/cancel?accessProfile=payments",
             casework.base_url, withdrawn.request_id
         ))
         .bearer_auth(&producer_token)
-        .header(REVIEW_PROFILE_HEADER, "payments")
         .header("idempotency-key", "withdraw-payment-before-review")
         .json(&registry_casework_core::ReviewCancelRequest {
             subject: withdrawn_request.subject,
@@ -735,11 +740,10 @@ async fn payment_http_push_and_feed_recovery_preserve_receiver_and_release_bound
     assert_eq!(cancelled.status(), StatusCode::OK);
     let cancelled_result = client
         .get(format!(
-            "{}/v1/review-requests/{}/result",
+            "{}/v1/review-requests/{}/result?accessProfile=payments",
             casework.base_url, withdrawn.request_id
         ))
         .bearer_auth(&producer_token)
-        .header(REVIEW_PROFILE_HEADER, "payments")
         .send()
         .await
         .expect("read withdrawn payment result");
@@ -755,9 +759,11 @@ async fn payment_http_push_and_feed_recovery_preserve_receiver_and_release_bound
     );
 
     let tasks = client
-        .get(format!("{}/v1/review-tasks", casework.base_url))
+        .get(format!(
+            "{}/v1/review-tasks?accessProfile=reviewer",
+            casework.base_url
+        ))
         .bearer_auth(&reviewer_token)
-        .header(CASEWORK_PROFILE_HEADER, "reviewer")
         .send()
         .await
         .expect("list payment review tasks");
@@ -767,11 +773,10 @@ async fn payment_http_push_and_feed_recovery_preserve_receiver_and_release_bound
     let task_id = tasks.items[0].task_id;
     let claimed = client
         .post(format!(
-            "{}/v1/review-tasks/{task_id}/claim",
+            "{}/v1/review-tasks/{task_id}/claim?accessProfile=reviewer",
             casework.base_url
         ))
         .bearer_auth(&reviewer_token)
-        .header(CASEWORK_PROFILE_HEADER, "reviewer")
         .header("if-match", "\"1\"")
         .header("idempotency-key", "claim-payment-over-http")
         .send()
@@ -780,11 +785,10 @@ async fn payment_http_push_and_feed_recovery_preserve_receiver_and_release_bound
     assert_eq!(claimed.status(), StatusCode::OK);
     let decided = client
         .post(format!(
-            "{}/v1/review-tasks/{task_id}/decisions",
+            "{}/v1/review-tasks/{task_id}/decisions?accessProfile=reviewer",
             casework.base_url
         ))
         .bearer_auth(&reviewer_token)
-        .header(CASEWORK_PROFILE_HEADER, "reviewer")
         .header("if-match", "\"2\"")
         .header("idempotency-key", "approve-payment-over-http")
         .json(&ReviewTaskDecisionRequest {
@@ -799,11 +803,10 @@ async fn payment_http_push_and_feed_recovery_preserve_receiver_and_release_bound
     assert_eq!(decided.status(), StatusCode::NO_CONTENT);
     let result = client
         .get(format!(
-            "{}/v1/review-requests/{}/result",
+            "{}/v1/review-requests/{}/result?accessProfile=payments",
             casework.base_url, created.request_id
         ))
         .bearer_auth(&producer_token)
-        .header(REVIEW_PROFILE_HEADER, "payments")
         .send()
         .await
         .expect("poll approved payment result");
@@ -938,9 +941,11 @@ async fn payment_http_push_and_feed_recovery_preserve_receiver_and_release_bound
     let first_request_id: Uuid = events[0].get(1);
     let second_request_id: Uuid = events[1].get(1);
     let first_feed = client
-        .get(format!("{}/v1/review-results?limit=1", casework.base_url))
+        .get(format!(
+            "{}/v1/review-results?accessProfile=payments&limit=1",
+            casework.base_url
+        ))
         .bearer_auth(&producer_token)
-        .header(REVIEW_PROFILE_HEADER, "payments")
         .send()
         .await
         .expect("read first payment result feed page");
@@ -974,11 +979,10 @@ async fn payment_http_push_and_feed_recovery_preserve_receiver_and_release_bound
         .expect("expire payment feed cursor event");
     let expired_cursor = client
         .get(format!(
-            "{}/v1/review-results?limit=1&cursor={cursor}",
+            "{}/v1/review-results?accessProfile=payments&limit=1&cursor={cursor}",
             casework.base_url
         ))
         .bearer_auth(&producer_token)
-        .header(REVIEW_PROFILE_HEADER, "payments")
         .send()
         .await
         .expect("read expired payment feed cursor");
@@ -988,9 +992,11 @@ async fn payment_http_push_and_feed_recovery_preserve_receiver_and_release_bound
         .await
         .expect("expired payment cursor body");
     let restarted_feed = client
-        .get(format!("{}/v1/review-results?limit=1", casework.base_url))
+        .get(format!(
+            "{}/v1/review-results?accessProfile=payments&limit=1",
+            casework.base_url
+        ))
         .bearer_auth(&producer_token)
-        .header(REVIEW_PROFILE_HEADER, "payments")
         .send()
         .await
         .expect("restart payment result feed");

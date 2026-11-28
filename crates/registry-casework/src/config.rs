@@ -1469,6 +1469,31 @@ impl RuntimeConfig {
         }
     }
 
+    fn check_issuer_access_profiles(
+        &self,
+        project: &CaseworkProject,
+        findings: &mut Vec<RuntimeConfigError>,
+    ) {
+        let declared: BTreeSet<&str> = project
+            .access_profiles
+            .iter()
+            .map(|profile| profile.id.as_str())
+            .collect();
+        for (issuer_id, entry) in self.authentication.oidc.issuers.iter() {
+            let Some(profiles) = &entry.access_profiles else {
+                continue;
+            };
+            for (index, profile_id) in profiles.iter().enumerate() {
+                if !declared.contains(profile_id.as_str()) {
+                    findings.push(RuntimeConfigError::UnknownIssuerAccessProfile {
+                        issuer: issuer_id.as_str().to_owned(),
+                        index,
+                    });
+                }
+            }
+        }
+    }
+
     fn check_delegated_staff_readers(
         &self,
         project: &CaseworkProject,
@@ -1762,6 +1787,7 @@ impl RuntimeConfig {
                 keys: std::sync::Arc::new(keys),
                 declared: DeclaredKinds::from_core(&entry.core)
                     .map_err(|_| RuntimeConfigError::Invalid)?,
+                access_profiles: entry.access_profile_ids(),
             });
         }
         Ok(verifiers)
@@ -1835,6 +1861,9 @@ pub struct CaseworkIssuerVerifier {
     pub keys: std::sync::Arc<JwksFetcher>,
     /// The actor kinds the entry declares for its issuer or its clients.
     pub declared: DeclaredKinds,
+    /// The access profiles this issuer entry may reach, or `None` when it
+    /// reaches every profile in the project.
+    pub access_profiles: Option<BTreeSet<String>>,
 }
 
 /// An entry that admits every client selects the development-only
@@ -1939,6 +1968,7 @@ const FILE_RULES: &[FileRule] = &[
 /// The rules a runtime file satisfies against the project it binds.
 const PROJECT_RULES: &[ProjectRule] = &[
     RuntimeConfig::check_principal_claims,
+    RuntimeConfig::check_issuer_access_profiles,
     RuntimeConfig::check_delegated_staff_readers,
     RuntimeConfig::check_task_authority,
     RuntimeConfig::check_context_provider_set,
@@ -3020,6 +3050,7 @@ mod tests {
                 verifier: profile,
                 keys,
                 declared: DeclaredKinds::None,
+                access_profiles: None,
             }],
         )
         .expect("one issuer entry");
@@ -4223,6 +4254,10 @@ pub enum RuntimeConfigError {
         "authentication.oidc.issuers.{issuer}.allowedClients must name every client the deployment admits under operator-controlled-upstream; unrestricted admits every client the issuer verifies"
     )]
     AllowedClientsRequired { issuer: String },
+    #[error(
+        "authentication.oidc.issuers.{issuer}.accessProfiles.{index} names an access profile that casework.yaml does not declare"
+    )]
+    UnknownIssuerAccessProfile { issuer: String, index: usize },
     #[error("{path} {reason}")]
     InvalidTaskAuthority {
         path: String,
@@ -4311,6 +4346,7 @@ impl RuntimeConfigError {
             | Self::IssuerSet(_)
             | Self::PrincipalClaimConflict
             | Self::AllowedClientsRequired { .. }
+            | Self::UnknownIssuerAccessProfile { .. }
             | Self::OidcJwksSecret { .. }
             | Self::BindingSecret { .. }
             | Self::InvalidReviewCompletionDestination { .. }
@@ -4354,6 +4390,17 @@ impl RuntimeConfigError {
                 issuer,
                 "allowedClients",
             ]),
+            Self::UnknownIssuerAccessProfile { issuer, index } => {
+                let index = index.to_string();
+                pointer_to(&[
+                    "authentication",
+                    "oidc",
+                    "issuers",
+                    issuer,
+                    "accessProfiles",
+                    &index,
+                ])
+            }
             Self::OidcJwksSecret { issuer, .. } => pointer_to(&[
                 "authentication",
                 "oidc",
@@ -4407,6 +4454,7 @@ impl RuntimeConfigError {
             }
             Self::PrincipalClaimConflict => "casework.runtime.principal-claim-conflict",
             Self::AllowedClientsRequired { .. } => "casework.runtime.allowed-clients-required",
+            Self::UnknownIssuerAccessProfile { .. } => "casework.runtime.unknown-access-profile",
             Self::InvalidTaskAuthority { .. } => "casework.runtime.invalid-task-authority",
             Self::InvalidDelegatedStaffReader { .. } => {
                 "casework.runtime.invalid-delegated-staff-reader"
@@ -4480,6 +4528,9 @@ impl RuntimeConfigError {
             }
             Self::AllowedClientsRequired { .. } => {
                 "List every client identifier this issuer entry admits in its allowedClients, then retry."
+            }
+            Self::UnknownIssuerAccessProfile { .. } => {
+                "List only access profiles declared in casework.yaml, or omit accessProfiles to reach every profile."
             }
             Self::InvalidTaskAuthority { action, .. }
             | Self::InvalidDelegatedStaffReader { action, .. } => action,

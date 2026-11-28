@@ -231,7 +231,7 @@
       "www-authenticate": "Bearer",
       "x-content-type-options": "nosniff"
     },
-    "name": "task-assertion-with-a-profile-header",
+    "name": "task-assertion-with-an-access-profile",
     "status": 401
   },
   {
@@ -298,7 +298,7 @@
       "content-type": "application/problem+json",
       "x-content-type-options": "nosniff"
     },
-    "name": "delegated-read-with-a-profile-header",
+    "name": "delegated-read-with-an-access-profile",
     "status": 403
   },
   {

@@ -222,6 +222,12 @@ fn context_contract() -> ReviewContextContract {
     }
 }
 
+fn with_profile(path: impl AsRef<str>, profile: &str) -> String {
+    let path = path.as_ref();
+    let sep = if path.contains('?') { '&' } else { '?' };
+    format!("{path}{sep}{ACCESS_PROFILE_QUERY_PARAM}={profile}")
+}
+
 fn profile(id: &str, role: CaseworkActsAs) -> AccessProfile {
     AccessProfile {
         id: id.to_owned(),
@@ -230,6 +236,7 @@ fn profile(id: &str, role: CaseworkActsAs) -> AccessProfile {
         principal_claim: "registry_principal".to_owned(),
         required_scopes: vec![format!("casework:{id}")],
         acts_as: role,
+        default: false,
     }
 }
 
@@ -512,6 +519,7 @@ fn issuer_verifier(
             FetchUrlPolicy::https_or_loopback(),
         )),
         declared: DeclaredKinds::None,
+        access_profiles: None,
     }
 }
 
@@ -855,9 +863,8 @@ async fn create_task(
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/v1/review-policies")
+                .uri(with_profile("/v1/review-policies", "producer"))
                 .header("authorization", format!("Bearer {}", token(idp)))
-                .header(CASEWORK_PROFILE_HEADER, "producer")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -910,9 +917,11 @@ async fn claim_task_over_http(
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-tasks/{task_id}/claim"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task_id}/claim"),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header("if-match", "\"1\"")
                 .header("idempotency-key", idempotency_key)
                 .body(Body::empty())
@@ -934,9 +943,11 @@ async fn decide_task_over_http(
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-tasks/{task_id}/decisions"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task_id}/decisions"),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(CONTENT_TYPE, "application/json")
                 .header("if-match", "\"2\"")
                 .header("idempotency-key", idempotency_key)
@@ -958,9 +969,11 @@ async fn review_result_over_http(
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-requests/{request_id}/result"))
+                .uri(with_profile(
+                    format!("/v1/review-requests/{request_id}/result"),
+                    "producer",
+                ))
                 .header("authorization", format!("Bearer {}", token(idp)))
-                .header(REVIEW_PROFILE_HEADER, "producer")
                 .body(Body::empty())
                 .expect("read review result"),
         )
@@ -1005,9 +1018,8 @@ fn initiator_token(idp: &MockIdp, principal: &str) -> String {
 fn create_http_request(body: &ReviewCreateRequest, token: Option<&str>) -> Request<Body> {
     let mut request = Request::builder()
         .method("POST")
-        .uri("/v1/review-requests")
+        .uri(with_profile("/v1/review-requests", "producer"))
         .header(CONTENT_TYPE, "application/json")
-        .header(REVIEW_PROFILE_HEADER, "producer")
         .header("idempotency-key", "create-record-1");
     if let Some(token) = token {
         request = request.header("authorization", format!("Bearer {token}"));
@@ -1156,9 +1168,11 @@ async fn delegated_reader_credential_cannot_enter_producer_create_or_cancel_rout
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-requests/{}/cancel", Uuid::new_v4()))
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/cancel", Uuid::new_v4()),
+                    "producer",
+                ))
                 .header(CONTENT_TYPE, "application/json")
-                .header(REVIEW_PROFILE_HEADER, "producer")
                 .header("authorization", format!("Bearer {delegated}"))
                 .header("idempotency-key", "delegated-cancel-bypass")
                 .body(Body::from(
@@ -1570,9 +1584,11 @@ fn review_note_http_request(
 ) -> Request<Body> {
     let mut request = Request::builder()
         .method("POST")
-        .uri(format!("/v1/review-requests/{request_id}/notes"))
+        .uri(with_profile(
+            format!("/v1/review-requests/{request_id}/notes"),
+            "staff",
+        ))
         .header("authorization", format!("Bearer {token}"))
-        .header(CASEWORK_PROFILE_HEADER, "staff")
         .header(CONTENT_TYPE, "application/json")
         .header("idempotency-key", idempotency_key);
     if let Some(source_profile) = source_profile {
@@ -1625,9 +1641,8 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/v1/review-policies")
+                .uri(with_profile("/v1/review-policies", "producer"))
                 .header("authorization", format!("Bearer {token}"))
-                .header(CASEWORK_PROFILE_HEADER, "producer")
                 .body(Body::empty())
                 .expect("review policy request"),
         )
@@ -1652,9 +1667,8 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/v1/review-requests")
+                .uri(with_profile("/v1/review-requests", "producer"))
                 .header(CONTENT_TYPE, "application/json")
-                .header(REVIEW_PROFILE_HEADER, "producer")
                 .header("idempotency-key", "duplicate-policy-member")
                 .header("authorization", format!("Bearer {token}"))
                 .body(Body::from(duplicate_key_body))
@@ -1677,9 +1691,8 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/v1/review-tasks")
+                .uri(with_profile("/v1/review-tasks", "staff"))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .body(Body::empty())
                 .expect("task list without source profile"),
         )
@@ -1713,9 +1726,8 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/v1/review-tasks")
+                .uri(with_profile("/v1/review-tasks", "staff"))
                 .header("authorization", outsider_token.authorization_header_value())
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .body(Body::empty())
                 .expect("outsider task list without source headers"),
         )
@@ -1732,9 +1744,8 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/v1/review-tasks")
+                .uri(with_profile("/v1/review-tasks", "staff"))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -1757,9 +1768,8 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/v1/review-tasks")
+                .uri(with_profile("/v1/review-tasks", "staff"))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -1773,9 +1783,8 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/v1/review-tasks")
+                .uri(with_profile("/v1/review-tasks", "staff"))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -1790,9 +1799,11 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-tasks/{task_id}/context"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task_id}/context"),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .body(Body::empty())
                 .expect("task context without source authorization"),
         )
@@ -1806,9 +1817,11 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-tasks/{task_id}/context"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task_id}/context"),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("task context without source profile"),
@@ -1823,9 +1836,11 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-tasks/{task_id}/context"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task_id}/context"),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -1852,9 +1867,11 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-tasks/{task_id}/context"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task_id}/context"),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -1877,9 +1894,8 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-tasks/{task_id}"))
+                .uri(with_profile(format!("/v1/review-tasks/{task_id}"), "staff"))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -1893,9 +1909,11 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-tasks/{task_id}/claim"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task_id}/claim"),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .header("if-match", "\"1\"")
@@ -1912,9 +1930,8 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-tasks/{task_id}"))
+                .uri(with_profile(format!("/v1/review-tasks/{task_id}"), "staff"))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -1928,9 +1945,11 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-tasks/{task_id}/context"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task_id}/context"),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -1945,9 +1964,11 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-tasks/{task_id}/context"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task_id}/context"),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -1960,9 +1981,8 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/v1/review-tasks")
+                .uri(with_profile("/v1/review-tasks", "staff"))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -1982,9 +2002,8 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-tasks/{task_id}"))
+                .uri(with_profile(format!("/v1/review-tasks/{task_id}"), "staff"))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -2028,9 +2047,11 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-requests/{}/result", created.request_id))
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/result", created.request_id),
+                    "producer",
+                ))
                 .header("authorization", format!("Bearer {token}"))
-                .header(REVIEW_PROFILE_HEADER, "producer")
                 .body(Body::empty())
                 .expect("pending result request"),
         )
@@ -2042,9 +2063,11 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-requests/{}", created.request_id))
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}", created.request_id),
+                    "producer",
+                ))
                 .header("authorization", format!("Bearer {token}"))
-                .header(REVIEW_PROFILE_HEADER, "producer")
                 .body(Body::empty())
                 .expect("plain request view"),
         )
@@ -2063,12 +2086,14 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!(
-                    "/v1/review-requests/{}?include=progress",
-                    created.request_id
+                .uri(with_profile(
+                    format!(
+                        "/v1/review-requests/{}?include=progress",
+                        created.request_id
+                    ),
+                    "producer",
                 ))
                 .header("authorization", format!("Bearer {token}"))
-                .header(REVIEW_PROFILE_HEADER, "producer")
                 .body(Body::empty())
                 .expect("progress request view"),
         )
@@ -2087,12 +2112,11 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!(
-                    "/v1/review-requests/{}?include=stage",
-                    created.request_id
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}?include=stage", created.request_id),
+                    "producer",
                 ))
                 .header("authorization", format!("Bearer {token}"))
-                .header(REVIEW_PROFILE_HEADER, "producer")
                 .body(Body::empty())
                 .expect("invalid progress option"),
         )
@@ -2103,9 +2127,11 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
     let source_scoped = app
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-requests/{}", created.request_id))
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}", created.request_id),
+                    "producer",
+                ))
                 .header("authorization", format!("Bearer {token}"))
-                .header(REVIEW_PROFILE_HEADER, "producer")
                 .header(SOURCE_PROFILE_HEADER, "source-reader")
                 .body(Body::empty())
                 .expect("source-scoped request"),
@@ -2127,12 +2153,14 @@ async fn producer_progress_omits_an_unmapped_active_stage() {
     let response = app
         .oneshot(
             Request::builder()
-                .uri(format!(
-                    "/v1/review-requests/{}?include=progress",
-                    accepted.request_id
+                .uri(with_profile(
+                    format!(
+                        "/v1/review-requests/{}?include=progress",
+                        accepted.request_id
+                    ),
+                    "producer",
                 ))
                 .header("authorization", format!("Bearer {producer_token}"))
-                .header(REVIEW_PROFILE_HEADER, "producer")
                 .body(Body::empty())
                 .expect("unmapped progress request"),
         )
@@ -2179,12 +2207,11 @@ async fn requester_history_and_notes_require_the_admitted_producer_id_over_http(
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!(
-                    "/v1/review-requests/{}/history",
-                    created.request_id
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/history", created.request_id),
+                    "producer-alternate",
                 ))
                 .header("authorization", format!("Bearer {alternate_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "producer-alternate")
                 .body(Body::empty())
                 .expect("cross-producer history request"),
         )
@@ -2197,9 +2224,11 @@ async fn requester_history_and_notes_require_the_admitted_producer_id_over_http(
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-requests/{}/notes", created.request_id))
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/notes", created.request_id),
+                    "producer-alternate",
+                ))
                 .header("authorization", format!("Bearer {alternate_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "producer-alternate")
                 .header(CONTENT_TYPE, "application/json")
                 .header("idempotency-key", "cross-producer-note")
                 .body(Body::from(
@@ -2218,12 +2247,11 @@ async fn requester_history_and_notes_require_the_admitted_producer_id_over_http(
     let owner_history = app
         .oneshot(
             Request::builder()
-                .uri(format!(
-                    "/v1/review-requests/{}/history",
-                    created.request_id
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/history", created.request_id),
+                    "producer",
                 ))
                 .header("authorization", format!("Bearer {producer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "producer")
                 .body(Body::empty())
                 .expect("owning producer history request"),
         )
@@ -2268,9 +2296,11 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-requests/{}/clocks", created.request_id))
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/clocks", created.request_id),
+                    "producer",
+                ))
                 .header("authorization", format!("Bearer {producer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "producer")
                 .body(Body::empty())
                 .expect("requester source-context clocks"),
         )
@@ -2281,9 +2311,11 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-requests/{}/clocks", created.request_id))
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/clocks", created.request_id),
+                    "producer",
+                ))
                 .header("authorization", format!("Bearer {producer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "producer")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .body(Body::empty())
                 .expect("requester clocks with source profile"),
@@ -2301,9 +2333,11 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-requests/{}/clocks", created.request_id))
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/clocks", created.request_id),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .body(Body::empty())
                 .expect("source clocks without source authorization"),
         )
@@ -2314,9 +2348,11 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-requests/{}/clocks", created.request_id))
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/clocks", created.request_id),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("source clocks without source profile"),
@@ -2331,9 +2367,11 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-requests/{}/clocks", created.request_id))
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/clocks", created.request_id),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -2391,12 +2429,11 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!(
-                    "/v1/review-requests/{}/history",
-                    created.request_id
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/history", created.request_id),
+                    "staff",
                 ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .body(Body::empty())
                 .expect("source history without source authorization"),
         )
@@ -2407,12 +2444,11 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!(
-                    "/v1/review-requests/{}/history",
-                    created.request_id
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/history", created.request_id),
+                    "staff",
                 ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("source history without source profile"),
@@ -2425,12 +2461,11 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!(
-                    "/v1/review-requests/{}/history",
-                    created.request_id
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/history", created.request_id),
+                    "staff",
                 ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -2453,9 +2488,11 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-requests/{}/clocks", created.request_id))
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/clocks", created.request_id),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -2483,12 +2520,11 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!(
-                    "/v1/review-requests/{}/history",
-                    created.request_id
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/history", created.request_id),
+                    "staff",
                 ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -2510,12 +2546,11 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
     let restored = app
         .oneshot(
             Request::builder()
-                .uri(format!(
-                    "/v1/review-requests/{}/history",
-                    created.request_id
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/history", created.request_id),
+                    "staff",
                 ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -2588,9 +2623,11 @@ async fn review_task_cursor_refusals_are_concealed_result_expired_problems_over_
         let source_auth = source_token_for_value(&idp, principal);
         let list = |cursor: Uuid, source_profile: Option<&str>, queue: &str| {
             let mut request = Request::builder()
-                .uri(format!("{path}?queue={queue}&cursor={cursor}&limit=1"))
-                .header("authorization", format!("Bearer {bearer}"))
-                .header(CASEWORK_PROFILE_HEADER, profile);
+                .uri(with_profile(
+                    format!("{path}?queue={queue}&cursor={cursor}&limit=1"),
+                    profile,
+                ))
+                .header("authorization", format!("Bearer {bearer}"));
             if let Some(source_profile) = source_profile {
                 request = request
                     .header(SOURCE_PROFILE_HEADER, source_profile)
@@ -2606,9 +2643,11 @@ async fn review_task_cursor_refusals_are_concealed_result_expired_problems_over_
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri(format!("{path}?queue=review&limit=1"))
+                    .uri(with_profile(
+                        format!("{path}?queue=review&limit=1"),
+                        profile,
+                    ))
                     .header("authorization", format!("Bearer {bearer}"))
-                    .header(CASEWORK_PROFILE_HEADER, profile)
                     .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                     .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                     .body(Body::empty())
@@ -2694,12 +2733,14 @@ async fn review_task_cursor_refusals_are_concealed_result_expired_problems_over_
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri(format!(
-                        "{path}?queue=review&limit=1&cursor={}",
-                        issued_cursors[path]
+                    .uri(with_profile(
+                        format!(
+                            "{path}?queue=review&limit=1&cursor={}",
+                            issued_cursors[path]
+                        ),
+                        profile,
                     ))
                     .header("authorization", format!("Bearer {bearer}"))
-                    .header(CASEWORK_PROFILE_HEADER, profile)
                     .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                     .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                     .body(Body::empty())
@@ -2757,9 +2798,8 @@ async fn review_task_inbox_refuses_a_broad_live_query_and_accepts_exact_subject_
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/v1/review-tasks?limit=1")
+                .uri(with_profile("/v1/review-tasks?limit=1", "staff"))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -2781,9 +2821,11 @@ async fn review_task_inbox_refuses_a_broad_live_query_and_accepts_exact_subject_
     let second = app
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-tasks?limit=1&{query}"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks?limit=1&{query}"),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -2839,9 +2881,8 @@ async fn mixed_context_inbox_lists_submitted_and_source_tasks_together() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/v1/review-requests")
+                .uri(with_profile("/v1/review-requests", "producer"))
                 .header(CONTENT_TYPE, "application/json")
-                .header(REVIEW_PROFILE_HEADER, "producer")
                 .header("idempotency-key", "create-mixed-answer")
                 .header("authorization", format!("Bearer {producer_token}"))
                 .body(Body::from(
@@ -2868,9 +2909,8 @@ async fn mixed_context_inbox_lists_submitted_and_source_tasks_together() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/v1/review-tasks")
+                .uri(with_profile("/v1/review-tasks", "staff"))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -2900,9 +2940,8 @@ async fn mixed_context_inbox_lists_submitted_and_source_tasks_together() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/v1/review-tasks")
+                .uri(with_profile("/v1/review-tasks", "staff"))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .body(Body::empty())
                 .expect("profile-less inbox task page request"),
         )
@@ -2952,9 +2991,8 @@ async fn standalone_structured_answer_can_be_claimed_decided_and_polled_over_htt
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/v1/review-requests")
+                .uri(with_profile("/v1/review-requests", "producer"))
                 .header("authorization", format!("Bearer {producer_token}"))
-                .header(REVIEW_PROFILE_HEADER, "producer")
                 .header(CONTENT_TYPE, "application/json")
                 .header("idempotency-key", "create-null-constraints")
                 .body(Body::from(
@@ -2999,9 +3037,8 @@ async fn standalone_structured_answer_can_be_claimed_decided_and_polled_over_htt
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/v1/review-tasks")
+                .uri(with_profile("/v1/review-tasks", "staff"))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .body(Body::empty())
                 .expect("standalone answer task list request"),
         )
@@ -3021,12 +3058,11 @@ async fn standalone_structured_answer_can_be_claimed_decided_and_polled_over_htt
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!(
-                    "/v1/review-requests/{}/history",
-                    created.request_id
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/history", created.request_id),
+                    "staff",
                 ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .body(Body::empty())
                 .expect("submitted-context history request"),
         )
@@ -3038,12 +3074,11 @@ async fn standalone_structured_answer_can_be_claimed_decided_and_polled_over_htt
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!(
-                    "/v1/review-requests/{}/history",
-                    created.request_id
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/history", created.request_id),
+                    "staff",
                 ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .body(Body::empty())
                 .expect("submitted-context history with source profile"),
@@ -3059,9 +3094,11 @@ async fn standalone_structured_answer_can_be_claimed_decided_and_polled_over_htt
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-requests/{}/clocks", created.request_id))
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/clocks", created.request_id),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .body(Body::empty())
                 .expect("submitted-context clocks request"),
         )
@@ -3073,9 +3110,11 @@ async fn standalone_structured_answer_can_be_claimed_decided_and_polled_over_htt
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-requests/{}/clocks", created.request_id))
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/clocks", created.request_id),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .body(Body::empty())
                 .expect("submitted-context clocks with source profile"),
@@ -3158,9 +3197,11 @@ async fn standalone_structured_answer_can_be_claimed_decided_and_polled_over_htt
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-tasks/{task_id}/claim"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task_id}/claim"),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header("if-match", "\"1\"")
                 .header("idempotency-key", "claim-answer-record-1")
                 .body(Body::empty())
@@ -3175,9 +3216,11 @@ async fn standalone_structured_answer_can_be_claimed_decided_and_polled_over_htt
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-tasks/{task_id}/decisions"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task_id}/decisions"),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(CONTENT_TYPE, "application/json")
                 .header("if-match", "\"2\"")
                 .header("idempotency-key", "decision-previous-spelling")
@@ -3226,9 +3269,11 @@ async fn standalone_structured_answer_can_be_claimed_decided_and_polled_over_htt
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-tasks/{task_id}/decisions"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task_id}/decisions"),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(CONTENT_TYPE, "application/json")
                 .header("if-match", "\"2\"")
                 .header("idempotency-key", "answer-null-result")
@@ -3274,9 +3319,11 @@ async fn standalone_structured_answer_can_be_claimed_decided_and_polled_over_htt
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-tasks/{task_id}/decisions"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task_id}/decisions"),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(CONTENT_TYPE, "application/json")
                 .header("if-match", "\"2\"")
                 .header("idempotency-key", "answer-oversized-public-reason")
@@ -3325,9 +3372,11 @@ async fn standalone_structured_answer_can_be_claimed_decided_and_polled_over_htt
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-tasks/{task_id}/decisions"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task_id}/decisions"),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(CONTENT_TYPE, "application/json")
                 .header("if-match", "\"2\"")
                 .header("idempotency-key", "answer-answer-record-1")
@@ -3368,9 +3417,8 @@ async fn standalone_structured_answer_can_be_claimed_decided_and_polled_over_htt
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-tasks/{task_id}"))
+                .uri(with_profile(format!("/v1/review-tasks/{task_id}"), "staff"))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .body(Body::empty())
                 .expect("terminal submitted task with source profile"),
@@ -3385,12 +3433,11 @@ async fn standalone_structured_answer_can_be_claimed_decided_and_polled_over_htt
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!(
-                    "/v1/review-requests/{}/history",
-                    created.request_id
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/history", created.request_id),
+                    "staff",
                 ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .body(Body::empty())
                 .expect("terminal submitted history with source profile"),
@@ -3406,9 +3453,11 @@ async fn standalone_structured_answer_can_be_claimed_decided_and_polled_over_htt
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-requests/{}/result", created.request_id))
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/result", created.request_id),
+                    "producer",
+                ))
                 .header("authorization", format!("Bearer {producer_token}"))
-                .header(REVIEW_PROFILE_HEADER, "producer")
                 .body(Body::empty())
                 .expect("poll standalone answer request"),
         )
@@ -3430,9 +3479,11 @@ async fn standalone_structured_answer_can_be_claimed_decided_and_polled_over_htt
     let unknown = app
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-requests/{}/result", Uuid::new_v4()))
+                .uri(with_profile(
+                    format!("/v1/review-requests/{}/result", Uuid::new_v4()),
+                    "producer",
+                ))
                 .header("authorization", format!("Bearer {producer_token}"))
-                .header(REVIEW_PROFILE_HEADER, "producer")
                 .body(Body::empty())
                 .expect("unknown review result request"),
         )
@@ -3636,9 +3687,11 @@ async fn an_initiator_reads_only_the_requester_visible_history_of_their_own_requ
     };
     let read = |request_id: Uuid, token: &str, profile: &str| {
         Request::builder()
-            .uri(format!("/v1/review-requests/{request_id}/history"))
+            .uri(with_profile(
+                format!("/v1/review-requests/{request_id}/history"),
+                profile,
+            ))
             .header("authorization", format!("Bearer {token}"))
-            .header(CASEWORK_PROFILE_HEADER, profile)
             .body(Body::empty())
             .expect("history request")
     };
@@ -3646,9 +3699,11 @@ async fn an_initiator_reads_only_the_requester_visible_history_of_their_own_requ
     let note = |request_id: Uuid, token: &str, profile: &str, audience: &str, text: &str| {
         let mut request = Request::builder()
             .method("POST")
-            .uri(format!("/v1/review-requests/{request_id}/notes"))
+            .uri(with_profile(
+                format!("/v1/review-requests/{request_id}/notes"),
+                profile,
+            ))
             .header("authorization", format!("Bearer {token}"))
-            .header(CASEWORK_PROFILE_HEADER, profile)
             .header(CONTENT_TYPE, "application/json")
             .header("idempotency-key", format!("note-{profile}-{audience}"));
         if profile == "staff" {
@@ -3699,9 +3754,8 @@ async fn an_initiator_reads_only_the_requester_visible_history_of_their_own_requ
     let (status, body) = send(
         Request::builder()
             .method("POST")
-            .uri("/v1/review-requests")
+            .uri(with_profile("/v1/review-requests", "producer-alternate"))
             .header(CONTENT_TYPE, "application/json")
-            .header(REVIEW_PROFILE_HEADER, "producer-alternate")
             .header("idempotency-key", "create-alternate-initiator")
             .header(
                 "authorization",
@@ -3792,16 +3846,11 @@ async fn an_initiator_reads_only_the_requester_visible_history_of_their_own_requ
     for path in ["result", "clocks"] {
         let (status, _) = send(
             Request::builder()
-                .uri(format!("/v1/review-requests/{request_id}/{path}"))
-                .header("authorization", format!("Bearer {own_token}"))
-                .header(
-                    if path == "result" {
-                        REVIEW_PROFILE_HEADER
-                    } else {
-                        CASEWORK_PROFILE_HEADER
-                    },
+                .uri(with_profile(
+                    format!("/v1/review-requests/{request_id}/{path}"),
                     "initiator",
-                )
+                ))
+                .header("authorization", format!("Bearer {own_token}"))
                 .body(Body::empty())
                 .expect("initiator read request"),
         )
@@ -3819,9 +3868,8 @@ async fn read_task_json(app: &axum::Router, task_id: Uuid, token: &str) -> Value
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-tasks/{task_id}"))
+                .uri(with_profile(format!("/v1/review-tasks/{task_id}"), "staff"))
                 .header("authorization", format!("Bearer {token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .body(Body::empty())
                 .expect("review task read request"),
         )
@@ -3864,9 +3912,8 @@ async fn a_reviewer_confirms_from_the_task_read_whether_they_decided_it_over_htt
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/v1/review-tasks")
+                .uri(with_profile("/v1/review-tasks", "staff"))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .body(Body::empty())
                 .expect("task list request"),
         )
@@ -3891,9 +3938,11 @@ async fn a_reviewer_confirms_from_the_task_read_whether_they_decided_it_over_htt
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-tasks/{task_id}/claim"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task_id}/claim"),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header("if-match", "\"1\"")
                 .header("idempotency-key", "claim-decided-by-caller")
                 .body(Body::empty())
@@ -3907,9 +3956,11 @@ async fn a_reviewer_confirms_from_the_task_read_whether_they_decided_it_over_htt
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-tasks/{task_id}/decisions"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task_id}/decisions"),
+                    "staff",
+                ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(CONTENT_TYPE, "application/json")
                 .header("if-match", "\"2\"")
                 .header("idempotency-key", "decide-decided-by-caller")
@@ -4276,9 +4327,11 @@ async fn supervisory_request_lookup_precedes_pagination_and_conceals_inaccessibl
         let source_auth = source_token_for_value(&idp, principal);
         app.clone().oneshot(
             Request::builder()
-                .uri(format!("/v1/review-tasks/supervision?{query}"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/supervision?{query}"),
+                    "supervisor",
+                ))
                 .header("authorization", format!("Bearer {bearer}"))
-                .header(CASEWORK_PROFILE_HEADER, "supervisor")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -4337,9 +4390,12 @@ async fn supervisory_request_lookup_precedes_pagination_and_conceals_inaccessibl
         app.clone()
             .oneshot(
                 Request::builder()
-                    .uri(format!(
-                        "/v1/review-tasks/supervision?requestId={}",
-                        earlier.request_id
+                    .uri(with_profile(
+                        format!(
+                            "/v1/review-tasks/supervision?requestId={}",
+                            earlier.request_id
+                        ),
+                        "supervisor",
                     ))
                     .header(
                         "authorization",
@@ -4351,7 +4407,6 @@ async fn supervisory_request_lookup_precedes_pagination_and_conceals_inaccessibl
                             }))
                         ),
                     )
-                    .header(CASEWORK_PROFILE_HEADER, "supervisor")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -5040,9 +5095,8 @@ async fn an_excluded_initiator_and_a_missing_initiator_get_their_own_problem_cod
     let reviewer = reviewer_token(&idp);
     let (status, tasks) = send(
         Request::builder()
-            .uri("/v1/review-tasks")
+            .uri(with_profile("/v1/review-tasks", "staff"))
             .header("authorization", format!("Bearer {reviewer}"))
-            .header(CASEWORK_PROFILE_HEADER, "staff")
             .body(Body::empty())
             .expect("initiator task list request"),
     )
@@ -5055,9 +5109,11 @@ async fn an_excluded_initiator_and_a_missing_initiator_get_their_own_problem_cod
     let claim = |token: String, key: &'static str| {
         Request::builder()
             .method("POST")
-            .uri(format!("/v1/review-tasks/{task_id}/claim"))
+            .uri(with_profile(
+                format!("/v1/review-tasks/{task_id}/claim"),
+                "staff",
+            ))
             .header("authorization", format!("Bearer {token}"))
-            .header(CASEWORK_PROFILE_HEADER, "staff")
             .header("if-match", "\"1\"")
             .header("idempotency-key", key)
             .body(Body::empty())
@@ -5339,16 +5395,8 @@ async fn send_strict_json(
     };
     let mut request = Request::builder()
         .method(route.method)
-        .uri(&route.path)
+        .uri(with_profile(&route.path, profile))
         .header("authorization", format!("Bearer {token}"))
-        .header(
-            if route.producer {
-                REVIEW_PROFILE_HEADER
-            } else {
-                CASEWORK_PROFILE_HEADER
-            },
-            profile,
-        )
         .header(CONTENT_TYPE, "application/json")
         .header("if-match", "\"1\"")
         .header("idempotency-key", "strict-json");
@@ -5615,9 +5663,8 @@ async fn a_review_request_with_a_duplicate_member_creates_nothing_and_its_twin_d
     let producer = |body: String| {
         Request::builder()
             .method("POST")
-            .uri("/v1/review-requests")
+            .uri(with_profile("/v1/review-requests", "producer"))
             .header(CONTENT_TYPE, "application/json")
-            .header(REVIEW_PROFILE_HEADER, "producer")
             .header("idempotency-key", "strict-json-twin")
             .header("authorization", format!("Bearer {}", token(&idp)))
             .body(Body::from(body))
@@ -5713,16 +5760,8 @@ async fn every_paged_route_names_its_limit_range_when_refusing_it() {
             };
             let mut request = Request::builder()
                 .method(method)
-                .uri(format!("{prefix}limit={limit}"))
-                .header("authorization", format!("Bearer {token}"))
-                .header(
-                    if producer {
-                        REVIEW_PROFILE_HEADER
-                    } else {
-                        CASEWORK_PROFILE_HEADER
-                    },
-                    profile,
-                );
+                .uri(with_profile(format!("{prefix}limit={limit}"), profile))
+                .header("authorization", format!("Bearer {token}"));
             if source_profile {
                 request = request
                     .header(SOURCE_PROFILE_HEADER, "reviewer-source")
@@ -5798,9 +5837,8 @@ async fn a_statically_source_only_inbox_requires_a_source_profile() {
     let source_auth = source_token_value(&idp);
     let list = |source_profile: Option<&str>, send_source_auth: bool| {
         let mut request = Request::builder()
-            .uri("/v1/review-tasks")
-            .header("authorization", format!("Bearer {reviewer_token}"))
-            .header(CASEWORK_PROFILE_HEADER, "staff");
+            .uri(with_profile("/v1/review-tasks", "staff"))
+            .header("authorization", format!("Bearer {reviewer_token}"));
         if let Some(source_profile) = source_profile {
             request = request.header(SOURCE_PROFILE_HEADER, source_profile);
         }
@@ -5890,9 +5928,8 @@ async fn a_statically_source_only_inbox_requires_a_source_profile() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/v1/review-tasks/next")
+                .uri(with_profile("/v1/review-tasks/next", "staff"))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "other-source-profile")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
@@ -5980,9 +6017,8 @@ async fn submitted_tasks_remain_discoverable_without_spending_human_source_read_
         };
         app.clone().oneshot(
             Request::builder()
-                .uri(uri)
+                .uri(with_profile(uri, "staff"))
                 .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .body(Body::empty())
                 .expect("profile-less inbox request"),
         )
@@ -6186,10 +6222,9 @@ async fn separate_human_source_credentials_bind_before_empty_inbox_and_guard_mut
     ) -> (StatusCode, String) {
         let mut request = Request::builder()
             .method(method)
-            .uri(path)
+            .uri(with_profile(path, "staff"))
             .header("traceparent", TRACE)
-            .header("authorization", primary.authorization_header_value())
-            .header(CASEWORK_PROFILE_HEADER, "staff");
+            .header("authorization", primary.authorization_header_value());
         if let Some(source) = source {
             request = request
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
@@ -6246,6 +6281,7 @@ async fn separate_human_source_credentials_bind_before_empty_inbox_and_guard_mut
                 .with_allowed_clients(vec!["casework-client".into()]),
             keys: keys.clone(),
             declared: DeclaredKinds::None,
+            access_profiles: None,
         }],
     )
     .expect("one issuer entry")
@@ -6269,10 +6305,9 @@ async fn separate_human_source_credentials_bind_before_empty_inbox_and_guard_mut
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/v1/review-tasks")
+                .uri(with_profile("/v1/review-tasks", "staff"))
                 .header("traceparent", TRACE)
                 .header("authorization", primary.authorization_header_value())
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(
                     SOURCE_AUTHORIZATION_HEADER,
                     source.authorization_header_value(),
@@ -6292,14 +6327,12 @@ async fn separate_human_source_credentials_bind_before_empty_inbox_and_guard_mut
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     for selector in [
         SOURCE_PROFILE_HEADER,
-        CASEWORK_PROFILE_HEADER,
         SOURCE_AUTHORIZATION_HEADER,
         "authorization",
     ] {
         let mut request = Request::builder()
-            .uri("/v1/review-tasks")
+            .uri("/v1/review-tasks?accessProfile=staff")
             .header("authorization", primary.authorization_header_value())
-            .header(CASEWORK_PROFILE_HEADER, "staff")
             .header(SOURCE_PROFILE_HEADER, "reviewer-source")
             .header(
                 SOURCE_AUTHORIZATION_HEADER,
@@ -6317,6 +6350,25 @@ async fn separate_human_source_credentials_bind_before_empty_inbox_and_guard_mut
         protected(&refused);
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
+    let duplicate_query = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/review-tasks?accessProfile=staff&accessProfile=staff")
+                .header("authorization", primary.authorization_header_value())
+                .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(
+                    SOURCE_AUTHORIZATION_HEADER,
+                    source.authorization_header_value(),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(duplicate_query.status(), StatusCode::BAD_REQUEST);
+    protected(&duplicate_query);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -6357,10 +6409,9 @@ async fn separate_human_source_credentials_bind_before_empty_inbox_and_guard_mut
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/v1/review-tasks")
+                    .uri(with_profile("/v1/review-tasks", "staff"))
                     .header("traceparent", TRACE)
                     .header("authorization", primary.authorization_header_value())
-                    .header(CASEWORK_PROFILE_HEADER, "staff")
                     .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                     .header(
                         SOURCE_AUTHORIZATION_HEADER,
@@ -6422,9 +6473,8 @@ async fn separate_human_source_credentials_bind_before_empty_inbox_and_guard_mut
     let response = router(multiple_state)
         .oneshot(
             Request::builder()
-                .uri("/v1/review-tasks")
+                .uri(with_profile("/v1/review-tasks", "staff"))
                 .header("authorization", primary.authorization_header_value())
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(
                     SOURCE_AUTHORIZATION_HEADER,
@@ -6455,9 +6505,8 @@ async fn separate_human_source_credentials_bind_before_empty_inbox_and_guard_mut
     let response = router(submitted_state)
         .oneshot(
             Request::builder()
-                .uri("/v1/review-tasks")
+                .uri(with_profile("/v1/review-tasks", "staff"))
                 .header("authorization", primary.authorization_header_value())
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(
                     SOURCE_AUTHORIZATION_HEADER,
@@ -6740,9 +6789,11 @@ async fn separate_human_source_credentials_bind_before_empty_inbox_and_guard_mut
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-tasks/{task}/decisions"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task}/decisions"),
+                    "staff",
+                ))
                 .header("authorization", primary.authorization_header_value())
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(
                     SOURCE_AUTHORIZATION_HEADER,
@@ -6887,10 +6938,16 @@ async fn pair_call(
     headers: &[(&str, String)],
     body: Option<&Value>,
 ) -> (StatusCode, Value) {
-    let mut request = Request::builder().method(method).uri(path);
+    let mut uri = path.to_owned();
+    let mut request = Request::builder().method(method);
     for (name, value) in headers {
-        request = request.header(*name, value.as_str());
+        if *name == ACCESS_PROFILE_QUERY_PARAM {
+            uri = with_profile(&uri, value);
+        } else {
+            request = request.header(*name, value.as_str());
+        }
     }
+    request = request.uri(uri);
     let body = match body {
         Some(body) => {
             request = request.header(CONTENT_TYPE, "application/json");
@@ -6926,7 +6983,7 @@ fn pair_headers(idp: &MockIdp, profile: &str, with_pair: bool) -> Vec<(&'static 
                 .unwrap()
                 .to_owned(),
         ),
-        (CASEWORK_PROFILE_HEADER, profile.to_owned()),
+        (ACCESS_PROFILE_QUERY_PARAM, profile.to_owned()),
         (
             "traceparent",
             "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01".to_owned(),
@@ -7013,7 +7070,7 @@ async fn source_pair_refusals_before_policy_lookup_apply_to_submitted_context_ta
             |h| {
                 let again = h
                     .iter()
-                    .find(|(n, _)| *n == CASEWORK_PROFILE_HEADER)
+                    .find(|(n, _)| *n == ACCESS_PROFILE_QUERY_PARAM)
                     .cloned()
                     .unwrap();
                 h.push(again);
@@ -7161,9 +7218,8 @@ async fn a_subject_from_one_issuer_does_not_reach_records_of_the_same_subject_fr
             let response = app
                 .oneshot(
                     Request::builder()
-                        .uri("/v1/review-tasks")
+                        .uri(with_profile("/v1/review-tasks", "staff"))
                         .header("authorization", format!("Bearer {token}"))
-                        .header(CASEWORK_PROFILE_HEADER, "staff")
                         .body(Body::empty())
                         .expect("task list request"),
                 )
@@ -7187,9 +7243,11 @@ async fn a_subject_from_one_issuer_does_not_reach_records_of_the_same_subject_fr
                 .oneshot(
                     Request::builder()
                         .method("POST")
-                        .uri(format!("/v1/review-tasks/{task_id}/claim"))
+                        .uri(with_profile(
+                            format!("/v1/review-tasks/{task_id}/claim"),
+                            "staff",
+                        ))
                         .header("authorization", format!("Bearer {token}"))
-                        .header(CASEWORK_PROFILE_HEADER, "staff")
                         .header("if-match", "\"1\"")
                         .header("idempotency-key", idempotency_key)
                         .body(Body::empty())
@@ -7310,10 +7368,7 @@ async fn c2_due_pause_expiry_and_delivery_lag_follow_the_http_contract() {
     let (created, task) = create_task(&app, &database, &idp, &input).await;
     let reviewer = reviewer_token(&idp);
     claim_task_over_http(&app, task, &reviewer, "claim").await;
-    let staff = vec![
-        ("authorization", format!("Bearer {reviewer}")),
-        (CASEWORK_PROFILE_HEADER, "staff".into()),
-    ];
+    let staff = vec![("authorization", format!("Bearer {reviewer}"))];
     let mut mutation = staff.clone();
     mutation.extend([
         ("if-match", "\"2\"".into()),
@@ -7322,7 +7377,7 @@ async fn c2_due_pause_expiry_and_delivery_lag_follow_the_http_contract() {
     let (status, _, body) = http_json(
         &app,
         "POST",
-        format!("/v1/review-tasks/{task}/asks"),
+        with_profile(format!("/v1/review-tasks/{task}/asks"), "staff"),
         &mutation,
         Some(json!({"text":"Why?","wants":[{"kind":"answer"}]})),
     )
@@ -7333,7 +7388,10 @@ async fn c2_due_pause_expiry_and_delivery_lag_follow_the_http_contract() {
         asked.ask.due_at,
         Some(asked.ask.asked_at + chrono::TimeDelta::hours(1))
     );
-    let clock_uri = format!("/v1/review-requests/{}/clocks", created.request_id);
+    let clock_uri = with_profile(
+        format!("/v1/review-requests/{}/clocks", created.request_id),
+        "staff",
+    );
     let (status, _, body) = http_json(&app, "GET", clock_uri.clone(), &staff, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
@@ -7361,7 +7419,7 @@ async fn c2_due_pause_expiry_and_delivery_lag_follow_the_http_contract() {
     let (status, _, body) = http_json(
         &app,
         "GET",
-        "/v1/review-tasks?marker=expired".into(),
+        "/v1/review-tasks?accessProfile=staff&marker=expired".into(),
         &staff,
         None,
     )
@@ -7372,12 +7430,14 @@ async fn c2_due_pause_expiry_and_delivery_lag_follow_the_http_contract() {
     assert_eq!(page["items"][0]["marker"], "expired");
     let producer = vec![
         ("authorization", format!("Bearer {}", token(&idp))),
-        (REVIEW_PROFILE_HEADER, "producer".into()),
         ("idempotency-key", "answer-late".into()),
     ];
-    let answer_uri = format!(
-        "/v1/review-requests/{}/asks/{}/answer",
-        created.request_id, asked.ask.ask_id
+    let answer_uri = with_profile(
+        format!(
+            "/v1/review-requests/{}/asks/{}/answer",
+            created.request_id, asked.ask.ask_id
+        ),
+        "producer",
     );
     let (status, _, body) = http_json(
         &app,
@@ -7393,7 +7453,7 @@ async fn c2_due_pause_expiry_and_delivery_lag_follow_the_http_contract() {
         "review.ask-not-open"
     );
     let mut producer = producer;
-    producer[2].1 = "answer-on-time".into();
+    producer[1].1 = "answer-on-time".into();
     let (status, _, body) = http_json(
         &app,
         "POST",
@@ -7430,13 +7490,12 @@ async fn the_ask_command_and_the_producer_ask_routes_follow_the_contract_over_ht
     let staff_headers = |key: &str, revision: &str| {
         vec![
             ("authorization", format!("Bearer {reviewer}")),
-            (CASEWORK_PROFILE_HEADER, "staff".to_owned()),
             ("if-match", format!("\"{revision}\"")),
             ("idempotency-key", key.to_owned()),
         ]
     };
     let ask_body = json!({"text": "Send the signed form.", "wants": [{"kind": "answer"}]});
-    let uri = format!("/v1/review-tasks/{task}/asks");
+    let uri = with_profile(format!("/v1/review-tasks/{task}/asks"), "staff");
 
     // A stale revision is refused before anything changes.
     let (status, _, _) = http_json(
@@ -7479,21 +7538,15 @@ async fn the_ask_command_and_the_producer_ask_routes_follow_the_contract_over_ht
         "review.ask-already-open"
     );
 
-    let producer = vec![
-        ("authorization", format!("Bearer {}", token(&idp))),
-        (REVIEW_PROFILE_HEADER, "producer".to_owned()),
-    ];
-    let other = vec![
-        (
-            "authorization",
-            format!("Bearer {}", alternate_producer_token(&idp)),
-        ),
-        (REVIEW_PROFILE_HEADER, "producer-alternate".to_owned()),
-    ];
+    let producer = vec![("authorization", format!("Bearer {}", token(&idp)))];
+    let other = vec![(
+        "authorization",
+        format!("Bearer {}", alternate_producer_token(&idp)),
+    )];
     let (status, _, body) = http_json(
         &app,
         "GET",
-        "/v1/review-asks?limit=10".to_owned(),
+        "/v1/review-asks?accessProfile=producer&limit=10".to_owned(),
         &producer,
         None,
     )
@@ -7502,21 +7555,42 @@ async fn the_ask_command_and_the_producer_ask_routes_follow_the_contract_over_ht
     let feed: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(feed["items"].as_array().unwrap().len(), 1);
     assert_eq!(feed["items"][0]["askId"], ask_id.as_str());
-    let (_, _, body) = http_json(&app, "GET", "/v1/review-asks".to_owned(), &other, None).await;
+    let (_, _, body) = http_json(
+        &app,
+        "GET",
+        "/v1/review-asks?accessProfile=producer-alternate".to_owned(),
+        &other,
+        None,
+    )
+    .await;
     assert!(serde_json::from_slice::<Value>(&body).unwrap()["items"]
         .as_array()
         .unwrap()
         .is_empty());
 
     let ask_uri = format!("/v1/review-requests/{request_id}/asks/{ask_id}");
-    let (status, _, body) = http_json(&app, "GET", ask_uri.clone(), &producer, None).await;
+    let (status, _, body) = http_json(
+        &app,
+        "GET",
+        with_profile(&ask_uri, "producer"),
+        &producer,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         serde_json::from_slice::<Value>(&body).unwrap()["text"],
         "Send the signed form."
     );
     // Another producer's read is a bare empty 404 with no content type.
-    let (status, headers, body) = http_json(&app, "GET", ask_uri.clone(), &other, None).await;
+    let (status, headers, body) = http_json(
+        &app,
+        "GET",
+        with_profile(&ask_uri, "producer-alternate"),
+        &other,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body.is_empty());
     assert!(headers.get(CONTENT_TYPE).is_none());
@@ -7536,7 +7610,7 @@ async fn the_ask_command_and_the_producer_ask_routes_follow_the_contract_over_ht
     let (status, _, _) = http_json(
         &app,
         "POST",
-        answer_uri.clone(),
+        with_profile(&answer_uri, "producer"),
         &answer_headers("answer-text", producer.clone()),
         Some(with_text),
     )
@@ -7546,7 +7620,7 @@ async fn the_ask_command_and_the_producer_ask_routes_follow_the_contract_over_ht
     let (status, headers, body) = http_json(
         &app,
         "POST",
-        answer_uri.clone(),
+        with_profile(&answer_uri, "producer-alternate"),
         &answer_headers("answer-other", other.clone()),
         Some(answer.clone()),
     )
@@ -7557,7 +7631,7 @@ async fn the_ask_command_and_the_producer_ask_routes_follow_the_contract_over_ht
     let (status, _, body) = http_json(
         &app,
         "POST",
-        answer_uri.clone(),
+        with_profile(&answer_uri, "producer"),
         &answer_headers("answer-1", producer.clone()),
         Some(answer.clone()),
     )
@@ -7574,7 +7648,7 @@ async fn the_ask_command_and_the_producer_ask_routes_follow_the_contract_over_ht
     let (status, _, body) = http_json(
         &app,
         "POST",
-        answer_uri,
+        with_profile(&answer_uri, "producer"),
         &answer_headers("answer-2", producer),
         Some(answer),
     )
@@ -7701,7 +7775,6 @@ async fn ask_creation_conceals_tasks_outside_reviewer_access_across_context_mode
     let headers = |key: &str, source_profile: Option<&str>| {
         let mut h = vec![
             ("authorization", format!("Bearer {outsider}")),
-            (CASEWORK_PROFILE_HEADER, "staff".to_owned()),
             ("if-match", "\"1\"".to_owned()),
             ("idempotency-key", key.to_owned()),
         ];
@@ -7738,7 +7811,7 @@ async fn ask_creation_conceals_tasks_outside_reviewer_access_across_context_mode
         let (status, _, body) = http_json(
             &submitted_app,
             "POST",
-            format!("/v1/review-tasks/{target_id}/asks"),
+            with_profile(format!("/v1/review-tasks/{target_id}/asks"), "staff"),
             &headers(case, source_profile),
             Some(ask_body.clone()),
         )
@@ -7777,7 +7850,7 @@ async fn ask_creation_conceals_tasks_outside_reviewer_access_across_context_mode
         let (status, _, body) = http_json(
             &current_app,
             "POST",
-            format!("/v1/review-tasks/{target_id}/asks"),
+            with_profile(format!("/v1/review-tasks/{target_id}/asks"), "staff"),
             &headers(case, source_profile),
             Some(ask_body.clone()),
         )
@@ -7913,6 +7986,7 @@ async fn current_source_targets_without_source_token_refuse_before_io_in_both_po
                     .with_allowed_clients(vec!["casework-client".into()]),
                 keys,
                 declared: DeclaredKinds::None,
+                access_profiles: None,
             }],
         )
         .unwrap()
@@ -7987,10 +8061,9 @@ async fn current_source_targets_without_source_token_refuse_before_io_in_both_po
                 .oneshot(
                     Request::builder()
                         .method(method)
-                        .uri(path)
+                        .uri(with_profile(path, profile))
                         .header("traceparent", TRACE)
                         .header("authorization", token.authorization_header_value())
-                        .header(CASEWORK_PROFILE_HEADER, profile)
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -8177,10 +8250,9 @@ async fn current_source_targets_without_source_token_refuse_before_io_in_both_po
         for (method, path, token, profile, extra_headers, body) in &single_targets {
             let mut builder = Request::builder()
                 .method(*method)
-                .uri(path.as_str())
+                .uri(with_profile(path.as_str(), *profile))
                 .header("traceparent", TRACE)
-                .header("authorization", token.authorization_header_value())
-                .header(CASEWORK_PROFILE_HEADER, *profile);
+                .header("authorization", token.authorization_header_value());
             for (name, val) in extra_headers {
                 builder = builder.header(*name, *val);
             }
@@ -8231,9 +8303,11 @@ async fn current_source_targets_without_source_token_refuse_before_io_in_both_po
             .oneshot(
                 Request::builder()
                     .method("GET")
-                    .uri(format!("/v1/review-tasks/{task}/context"))
+                    .uri(with_profile(
+                        format!("/v1/review-tasks/{task}/context"),
+                        "staff",
+                    ))
                     .header("authorization", staff_primary.authorization_header_value())
-                    .header(CASEWORK_PROFILE_HEADER, "staff")
                     .header(
                         SOURCE_AUTHORIZATION_HEADER,
                         staff_source.authorization_header_value(),
@@ -8255,9 +8329,11 @@ async fn current_source_targets_without_source_token_refuse_before_io_in_both_po
             .oneshot(
                 Request::builder()
                     .method("GET")
-                    .uri(format!("/v1/review-tasks/{submitted_task}/context"))
+                    .uri(with_profile(
+                        format!("/v1/review-tasks/{submitted_task}/context"),
+                        "staff",
+                    ))
                     .header("authorization", staff_primary.authorization_header_value())
-                    .header(CASEWORK_PROFILE_HEADER, "staff")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -8393,6 +8469,7 @@ async fn missing_source_token_conceals_unknown_and_invisible_targets_byte_identi
                 .with_allowed_clients(vec!["casework-client".into()]),
             keys,
             declared: DeclaredKinds::None,
+            access_profiles: None,
         }],
     )
     .unwrap()
@@ -8422,9 +8499,11 @@ async fn missing_source_token_conceals_unknown_and_invisible_targets_byte_identi
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-tasks/{settled_task}/claim"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{settled_task}/claim"),
+                    "staff",
+                ))
                 .header("authorization", staff_primary.authorization_header_value())
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(
                     SOURCE_AUTHORIZATION_HEADER,
@@ -8443,9 +8522,11 @@ async fn missing_source_token_conceals_unknown_and_invisible_targets_byte_identi
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-tasks/{settled_task}/decisions"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{settled_task}/decisions"),
+                    "staff",
+                ))
                 .header("authorization", staff_primary.authorization_header_value())
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(
                     SOURCE_AUTHORIZATION_HEADER,
@@ -8489,10 +8570,9 @@ async fn missing_source_token_conceals_unknown_and_invisible_targets_byte_identi
         async move {
             let mut builder = Request::builder()
                 .method(method.as_str())
-                .uri(path.as_str())
+                .uri(with_profile(path.as_str(), &profile))
                 .header("traceparent", TRACE)
-                .header("authorization", primary)
-                .header(CASEWORK_PROFILE_HEADER, profile);
+                .header("authorization", primary);
             if let Some(source) = source {
                 builder = builder
                     .header(SOURCE_PROFILE_HEADER, "reviewer-source")
@@ -8924,6 +9004,7 @@ async fn mixed_project_staffing_pages_and_clocks_preview_enforce_visibility_befo
                 .with_allowed_clients(vec!["casework-client".into()]),
             keys,
             declared: DeclaredKinds::None,
+            access_profiles: None,
         }],
     )
     .unwrap()
@@ -8971,9 +9052,8 @@ async fn mixed_project_staffing_pages_and_clocks_preview_enforce_visibility_befo
     ] {
         let mut req = Request::builder()
             .method("POST")
-            .uri(path.as_str())
+            .uri(with_profile(path.as_str(), "staff"))
             .header("authorization", staff_primary.authorization_header_value())
-            .header(CASEWORK_PROFILE_HEADER, "staff")
             .header(SOURCE_PROFILE_HEADER, "reviewer-source")
             .header(
                 SOURCE_AUTHORIZATION_HEADER,
@@ -9009,10 +9089,9 @@ async fn mixed_project_staffing_pages_and_clocks_preview_enforce_visibility_befo
             .oneshot(
                 Request::builder()
                     .method("GET")
-                    .uri(path)
+                    .uri(with_profile(path, "staff"))
                     .header("traceparent", TRACE)
                     .header("authorization", staff_primary.authorization_header_value())
-                    .header(CASEWORK_PROFILE_HEADER, "staff")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -9041,10 +9120,12 @@ async fn mixed_project_staffing_pages_and_clocks_preview_enforce_visibility_befo
         .oneshot(
             Request::builder()
                 .method("GET")
-                .uri(format!("/v1/review-tasks/{active_task}/task-templates"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{active_task}/task-templates"),
+                    "staff",
+                ))
                 .header("traceparent", TRACE)
                 .header("authorization", staff_primary.authorization_header_value())
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -9063,10 +9144,12 @@ async fn mixed_project_staffing_pages_and_clocks_preview_enforce_visibility_befo
             .oneshot(
                 Request::builder()
                     .method("GET")
-                    .uri(format!("/v1/review-tasks/{id}/task-grants"))
+                    .uri(with_profile(
+                        format!("/v1/review-tasks/{id}/task-grants"),
+                        "staff",
+                    ))
                     .header("traceparent", TRACE)
                     .header("authorization", staff_primary.authorization_header_value())
-                    .header(CASEWORK_PROFILE_HEADER, "staff")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -9088,10 +9171,12 @@ async fn mixed_project_staffing_pages_and_clocks_preview_enforce_visibility_befo
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri("/v1/directory/clocks/recompute/preview")
+                    .uri(with_profile(
+                        "/v1/directory/clocks/recompute/preview",
+                        "administrator",
+                    ))
                     .header("traceparent", TRACE)
                     .header("authorization", admin_primary.authorization_header_value())
-                    .header(CASEWORK_PROFILE_HEADER, "administrator")
                     .header(CONTENT_TYPE, "application/json")
                     .body(Body::from(
                         serde_json::to_vec(&json!({"taskIds": [id]})).unwrap(),
@@ -9164,6 +9249,7 @@ async fn decided_task_and_terminal_history_read_retained_state_without_source_to
                 .with_allowed_clients(vec!["casework-client".into()]),
             keys,
             declared: DeclaredKinds::None,
+            access_profiles: None,
         }],
     )
     .unwrap()
@@ -9193,9 +9279,11 @@ async fn decided_task_and_terminal_history_read_retained_state_without_source_to
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-tasks/{task}/claim"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task}/claim"),
+                    "staff",
+                ))
                 .header("authorization", primary.authorization_header_value())
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(
                     SOURCE_AUTHORIZATION_HEADER,
@@ -9214,9 +9302,11 @@ async fn decided_task_and_terminal_history_read_retained_state_without_source_to
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-tasks/{task}/decisions"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task}/decisions"),
+                    "staff",
+                ))
                 .header("authorization", primary.authorization_header_value())
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(
                     SOURCE_AUTHORIZATION_HEADER,
@@ -9248,9 +9338,8 @@ async fn decided_task_and_terminal_history_read_retained_state_without_source_to
             .oneshot(
                 Request::builder()
                     .method("GET")
-                    .uri(path.as_str())
+                    .uri(with_profile(path.as_str(), "staff"))
                     .header("authorization", primary.authorization_header_value())
-                    .header(CASEWORK_PROFILE_HEADER, "staff")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -9283,9 +9372,8 @@ async fn decided_task_and_terminal_history_read_retained_state_without_source_to
     ] {
         let mut builder = Request::builder()
             .method(method)
-            .uri(path.as_str())
-            .header("authorization", primary.authorization_header_value())
-            .header(CASEWORK_PROFILE_HEADER, "staff");
+            .uri(with_profile(path.as_str(), "staff"))
+            .header("authorization", primary.authorization_header_value());
         for (name, val) in extra_headers {
             builder = builder.header(name, val);
         }
@@ -9383,6 +9471,7 @@ async fn human_source_disclosure_matches_breg_release_refuses_other_subject_and_
                 .with_allowed_clients(vec!["casework-client".into()]),
             keys,
             declared: DeclaredKinds::None,
+            access_profiles: None,
         }],
     )
     .unwrap()
@@ -9412,9 +9501,11 @@ async fn human_source_disclosure_matches_breg_release_refuses_other_subject_and_
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-tasks/{task}/claim"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task}/claim"),
+                    "staff",
+                ))
                 .header("authorization", primary.authorization_header_value())
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(
                     SOURCE_AUTHORIZATION_HEADER,
@@ -9433,9 +9524,11 @@ async fn human_source_disclosure_matches_breg_release_refuses_other_subject_and_
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-tasks/{task}/asks"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task}/asks"),
+                    "staff",
+                ))
                 .header("authorization", primary.authorization_header_value())
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(
                     SOURCE_AUTHORIZATION_HEADER,
@@ -9479,9 +9572,11 @@ async fn human_source_disclosure_matches_breg_release_refuses_other_subject_and_
         .oneshot(
             Request::builder()
                 .method("GET")
-                .uri(format!("/v1/review-tasks/{task}/context"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task}/context"),
+                    "staff",
+                ))
                 .header("authorization", primary.authorization_header_value())
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(
                     SOURCE_AUTHORIZATION_HEADER,
@@ -9501,9 +9596,11 @@ async fn human_source_disclosure_matches_breg_release_refuses_other_subject_and_
         .oneshot(
             Request::builder()
                 .method("GET")
-                .uri(format!("/v1/review-tasks/{task}/context"))
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task}/context"),
+                    "staff",
+                ))
                 .header("authorization", primary.authorization_header_value())
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(
                     SOURCE_AUTHORIZATION_HEADER,
@@ -9569,5 +9666,53 @@ async fn human_source_disclosure_matches_breg_release_refuses_other_subject_and_
             "table {table} must never store source fields or live answers"
         );
     }
+    idp.stop().await;
+}
+
+#[tokio::test]
+async fn the_ambiguity_answer_is_the_same_for_a_persisted_existing_and_a_missing_task() {
+    let idp = MockIdp::start().await;
+    let (app, _, _, _, _, _, database) = app_with_database(&idp).await;
+    let (_, existing_task) = create_answer_task(&app, &database, &idp, "ambiguity-task").await;
+    let missing_task = Uuid::new_v4();
+    let multi_token = idp.mint_token(json!({
+        "aud": AUDIENCE,
+        "registry_principal": "reviewer",
+        "scope": "casework:staff casework:supervisor",
+        "registry_actor_kind": "human",
+    }));
+
+    let mut responses = Vec::new();
+    for task_id in [existing_task, missing_task] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/review-tasks/{task_id}"))
+                    .header("authorization", format!("Bearer {multi_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let bytes = to_bytes(response.into_body(), 32768).await.unwrap();
+        let mut body: Value = serde_json::from_slice(&bytes).unwrap();
+        body.as_object_mut().unwrap().remove("traceId");
+        responses.push(body);
+    }
+    assert_eq!(responses[0], responses[1]);
+    assert_eq!(responses[0]["code"], "access-profile.ambiguous");
+    assert_eq!(
+        responses[0]["accessProfiles"],
+        json!(["staff", "supervisor"])
+    );
     idp.stop().await;
 }

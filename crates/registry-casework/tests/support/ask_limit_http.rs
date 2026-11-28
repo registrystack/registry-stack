@@ -17,11 +17,8 @@ async fn the_ask_limit_is_a_conflict_problem_without_changing_the_task() {
     let ids = (0..50).map(|_| Uuid::new_v4()).collect::<Vec<_>>();
     database.execute("INSERT INTO casework_review_asks(ask_id,request_id,task_id,stage_index,text,wants,state,asked_at,asked_by_ref,closed_at) SELECT x,$1,$2,0,'Earlier ask','[]','closed',transaction_timestamp()-interval '1 hour','synthetic-reviewer',transaction_timestamp() FROM unnest($3::uuid[]) x",&[&created.request_id,&task,&ids]).await.unwrap();
     database.execute("UPDATE casework_review_asks SET state='expired',due_at=transaction_timestamp()-interval '1 minute' WHERE ask_id=$1",&[&ids[0]]).await.unwrap();
-    let staff = vec![
-        ("authorization", format!("Bearer {reviewer}")),
-        (CASEWORK_PROFILE_HEADER, "staff".into()),
-    ];
-    let uri = format!("/v1/review-tasks/{task}");
+    let staff = vec![("authorization", format!("Bearer {reviewer}"))];
+    let uri = format!("/v1/review-tasks/{task}?accessProfile=staff");
     let before = http_json(&app, "GET", uri.clone(), &staff, None).await;
     assert_eq!(before.0, StatusCode::OK);
     let mut headers = staff.clone();
@@ -32,7 +29,7 @@ async fn the_ask_limit_is_a_conflict_problem_without_changing_the_task() {
     let response = http_json(
         &app,
         "POST",
-        format!("{uri}/asks"),
+        format!("/v1/review-tasks/{task}/asks?accessProfile=staff"),
         &headers,
         Some(json!({"text":"Why?","wants":[]})),
     )

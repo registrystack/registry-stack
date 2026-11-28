@@ -53,9 +53,10 @@ async fn second_approval_claim_names_distinct_approver_rule_without_membership_d
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/v1/review-tasks/{second}/claim"))
+                .uri(format!(
+                    "/v1/review-tasks/{second}/claim?accessProfile=staff"
+                ))
                 .header("authorization", format!("Bearer {}", reviewer_token(&idp)))
-                .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(
                     SOURCE_AUTHORIZATION_HEADER,

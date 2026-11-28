@@ -129,6 +129,23 @@ fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, Http
     value.to_str().map_err(|_| HttpError::Invalid)
 }
 
+fn route_roles(target: Target) -> &'static [CaseworkActsAs] {
+    match target {
+        Target::Collection(CollectionTarget::Reviewer)
+        | Target::Task {
+            kind: TaskTargetKind::Read | TaskTargetKind::Other,
+            ..
+        } => REVIEWER_ROLES,
+        Target::Request { .. } => REVIEWER_OR_REQUESTER_ROLES,
+        Target::Collection(CollectionTarget::Supervisor)
+        | Target::Task {
+            kind: TaskTargetKind::Assign,
+            ..
+        } => SUPERVISOR_ROLES,
+        Target::Collection(CollectionTarget::Administrator) => ADMINISTRATOR_ROLES,
+    }
+}
+
 pub(super) async fn boundary(
     State(state): State<HttpState>,
     mut request: Request,
@@ -139,6 +156,7 @@ pub(super) async fn boundary(
             &state,
             request.method(),
             request.uri().path(),
+            request.uri().query(),
             request.headers(),
         )
         .await
@@ -151,6 +169,7 @@ pub(super) async fn boundary(
         &state,
         request.method(),
         request.uri().path(),
+        request.uri().query(),
         request.headers(),
     )
     .await;
@@ -201,12 +220,23 @@ async fn require_source_authorization(
     state: &HttpState,
     method: &Method,
     path: &str,
+    query: Option<&str>,
     headers: &HeaderMap,
 ) -> Result<(), HttpError> {
     let Some(target @ Target::Collection(_)) = target(method, path) else {
         return Ok(());
     };
-    let Ok((actor, _)) = authenticate(state, headers).await else {
+    let Ok((access_profile, _)) = split_access_profile_query(query) else {
+        return Ok(());
+    };
+    let Ok((actor, _)) = authenticate(
+        state,
+        headers,
+        access_profile.as_deref(),
+        route_roles(target),
+    )
+    .await
+    else {
         return Ok(());
     };
     if !role_matches(target, actor.role) || !state.service.has_any_current_source_policy() {
@@ -235,15 +265,17 @@ async fn admit(
     state: &HttpState,
     method: &Method,
     path: &str,
+    query: Option<&str>,
     headers: &HeaderMap,
 ) -> Result<Option<HttpState>, HttpError> {
+    reject_retired_profile_headers(headers)?;
     let target = target(method, path).ok_or(HttpError::Invalid)?;
     let source = parse_bearer_token(single_header(headers, SOURCE_AUTHORIZATION_HEADER)?)
         .map_err(bearer_refusal)?;
     registry_platform_authcommon::validate_compact_access_token(source)
         .map_err(|_| HttpError::AuthenticationRefused(FailedCheck::CredentialMalformed))?;
     single_header(headers, AUTHORIZATION.as_str())?;
-    single_header(headers, CASEWORK_PROFILE_HEADER)?;
+    let (access_profile, _) = split_access_profile_query(query)?;
     if !headers.contains_key(SOURCE_PROFILE_HEADER) {
         return Err(HttpError::SourceProfileRequired);
     }
@@ -251,7 +283,13 @@ async fn admit(
     if !registry_casework_core::valid_profile_identifier(profile) {
         return Err(HttpError::Invalid);
     }
-    let (actor, primary) = authenticate(state, headers).await?;
+    let (actor, primary) = authenticate(
+        state,
+        headers,
+        access_profile.as_deref(),
+        route_roles(target),
+    )
+    .await?;
     if actor.role == CaseworkActsAs::Requester {
         return Err(HttpError::ProfileNotAuthorized(FailedCheck::AccessProfile));
     }
@@ -477,7 +515,6 @@ mod tests {
         for name in [
             SOURCE_AUTHORIZATION_HEADER,
             SOURCE_PROFILE_HEADER,
-            CASEWORK_PROFILE_HEADER,
             "authorization",
         ] {
             let mut headers = HeaderMap::new();
@@ -651,6 +688,7 @@ mod tests {
                         verifier,
                         keys: Arc::clone(&keys),
                         declared: DeclaredKinds::None,
+                        access_profiles: None,
                     }],
                 )
                 .expect("one issuer entry")

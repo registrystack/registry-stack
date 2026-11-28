@@ -22,7 +22,7 @@ async fn ordinary_http_inbox_pages_a_queue_larger_than_its_scan_budget() {
         let mut cursor = None;
         let mut seen = Vec::new();
         for _ in 0..10 {
-            let mut uri = format!("/v1/review-tasks?sort={sort}&limit=2");
+            let mut uri = format!("/v1/review-tasks?accessProfile=staff&sort={sort}&limit=2");
             if let Some(cursor) = cursor {
                 uri.push_str(&format!("&cursor={cursor}"));
             }
@@ -32,7 +32,6 @@ async fn ordinary_http_inbox_pages_a_queue_larger_than_its_scan_budget() {
                     Request::builder()
                         .uri(uri)
                         .header("authorization", format!("Bearer {}", reviewer_token(&idp)))
-                        .header(CASEWORK_PROFILE_HEADER, "staff")
                         .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                         .header(
                             SOURCE_AUTHORIZATION_HEADER,
@@ -84,9 +83,10 @@ async fn live_reference_http_queries_keep_the_complete_scan_refusal() {
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri(format!("/v1/review-tasks?limit=1&{query}"))
+                    .uri(format!(
+                        "/v1/review-tasks?accessProfile=staff&limit=1&{query}"
+                    ))
                     .header("authorization", format!("Bearer {}", reviewer_token(&idp)))
-                    .header(CASEWORK_PROFILE_HEADER, "staff")
                     .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                     .header(
                         SOURCE_AUTHORIZATION_HEADER,
