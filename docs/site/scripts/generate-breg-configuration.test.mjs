@@ -63,7 +63,7 @@ test('BReg covers every committed tool schema, in the order an adopter meets the
     ...await committed('products/breg/generated/tools'),
     ...await committed('products/platform/generated/dev'),
   ].sort(), TOOL_CONTRACTS.map((entry) => entry.file).sort());
-  assert.deepEqual(TOOL_CONTRACTS.map((entry) => entry.id), ['rstack-dev', 'rstack-scenarios', 'dev-clients', 'example-scenarios',
+  assert.deepEqual(TOOL_CONTRACTS.map((entry) => entry.id), ['rstack-dev', 'rstack-scenarios', 'example-scenarios',
     'journeys', 'schema-test-credentials', 'migration-descriptor', 'backup-binding', 'model-selection']);
 });
 
@@ -109,7 +109,6 @@ test('BReg tool and service references read the committed schemas they name', as
   const journeys = fields('tools', 'journeys');
   assert.deepEqual(journeys.get('kind').values, ['BRegJourneys']);
   assert.ok(journeys.has('journeys[].steps[].expect.outcome'));
-  assert.ok(fields('tools', 'dev-clients').has('clients[].accessProfiles'));
 
   const credentials = fields('tools', 'schema-test-credentials');
   assert.deepEqual(credentials.get('kind').values, ['BRegSchemaTestCredentials']);

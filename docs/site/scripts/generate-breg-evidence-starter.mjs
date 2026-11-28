@@ -1,4 +1,4 @@
-// Package reviewed teaching inputs. Service setup remains in bregctl/evidencectl.
+// Package reviewed teaching inputs. Development setup uses rstack dev.
 import { mkdir, lstat } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -7,7 +7,8 @@ import * as tar from 'tar';
 export const starterFiles = [
   'organization-selection.yaml',
   'registry/registry.yaml',
-  'registry/clients.yaml',
+  'registry/dev.yaml',
+  'registry/dev/scenarios.yaml',
   'registry/tests/journeys.yaml',
   'offline-starter/README.md',
   'offline-starter/evidence.yaml',

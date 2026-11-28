@@ -44,7 +44,6 @@ Initialized a registry project. 12 artifacts written.
   revision  sha256:<digest>
 
   README.md
-  dev-clients.yaml
   dev.yaml
   dev/scenarios.yaml
   examples/inputs/correction.json
@@ -57,7 +56,7 @@ Initialized a registry project. 12 artifacts written.
   tests/journeys.yaml
 ```
 
-`registry.yaml` is the registry itself. `dev-clients.yaml` names the local test callers and the
+`registry.yaml` is the registry itself. `dev.yaml` declares the local test callers and the
 access profile each one requests. `tests/journeys.yaml` holds the permitted and refused requests
 the project must keep passing. `examples/` holds ready-made requests for a local run, and
 `plans/correct-address.rhai` is the plan code one Action calls.
@@ -70,8 +69,8 @@ bregctl check facility
 Authoring check passed; registry revision sha256:<digest>.
 ```
 
-Check compiles all three YAML files together. It also prints one warning about a related-records
-read, which [Control access and reads](../breg-access/) explains.
+The check compiles the registry and validates the journey steps against it. It also prints one
+warning about a related-records read, which [Control access and reads](../breg-access/) explains.
 
 {/* Evidence: crates/registry-bregctl/src/starters.rs;
     products/breg/examples/facility/registry.yaml. */}
@@ -142,7 +141,7 @@ send the parts as a MultiPolygon. BReg preserves ring order and winding and deri
 An [access profile](../../reference/glossary/#access-profile) binds required scopes, purposes, and
 row boundaries to four separate kinds of grant: `permissions.records`, `permissions.actions`,
 `permissions.proposals`, and `permissions.datasets` for statistical datasets. A local client in
-`dev-clients.yaml` only requests a profile; declaring it grants nothing.
+`dev.yaml` requests a profile whose permissions are declared in `registry.yaml`.
 
 ## Declare Actions and plan code
 
