@@ -145,7 +145,7 @@ impl Docker {
         match self.run(&["version", "--format", "{{.Server.Version}}"], None, PROBE_DEADLINE) {
             Ok(_) => Ok(self),
             Err(error) => Err(operational(anyhow!(
-                "Docker is not available to run the development PostgreSQL server ({error:#}); install Docker, or pass --database-url (or set RSTACK_DEV_DATABASE_URL) to use a TLS PostgreSQL server you run"
+                "Docker is not available to run the development PostgreSQL server ({error:#}); install Docker, or pass --database-url (or set RSTACK_DEV_DATABASE_URL) to use a PostgreSQL server you run"
             ))),
         }
     }

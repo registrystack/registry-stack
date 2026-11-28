@@ -8,7 +8,9 @@
 //! printed script never holds a password or a password verifier.
 //!
 //! [`execute`] runs the same plan against a server as an administrator over
-//! verified TLS ([`admin_config`]). It checks the server version first, creates
+//! verified TLS ([`admin_config`]) by default, or over loopback plaintext when
+//! configured with `DatabaseTransport::LoopbackPlaintext`
+//! ([`admin_config_with_transport`]). It checks the server version first, creates
 //! only what is absent, refuses what exists in another shape, and names the one
 //! statement an administrator role lacks the privilege for. Role passwords
 //! reach the server as SCRAM-SHA-256 verifiers and never reach an error or a

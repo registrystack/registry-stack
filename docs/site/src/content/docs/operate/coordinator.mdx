@@ -266,8 +266,8 @@ Without a `deployment` block, `provision` creates the role the runtime URL names
 Run it as a PostgreSQL administrator that can create roles and databases (`CREATEROLE` and `CREATEDB`).
 It needs no superuser.
 Put the administrator URL in a file or an environment variable, never on the command line.
-The connection always uses verified TLS: it trusts the certificate authority behind `database.caBundleRef` when the runtime file names one, and the system roots otherwise.
-The URL's `sslmode` must be `require`, `verify-ca`, or `verify-full`.
+By default the connection uses verified TLS: it trusts the certificate authority behind `database.caBundleRef` when the runtime file names one, and the system roots otherwise, with `sslmode` omitted or set to `require`, `verify-ca`, or `verify-full`.
+When the runtime file sets `database.transport: loopback-plaintext`, `provision` connects in plaintext to a loopback host (`127.0.0.1`, `::1`, or `localhost` resolving only to loopback) with `sslmode` omitted or set to `disable`.
 The administrator URL must name the same host and port as the two product URLs, or `provision` refuses it as `platform.provision.target-mismatch`.
 It must also name a database other than the product database, such as `postgres`, or `provision` refuses it as `platform.provision.target-invalid`.
 Where the administrator may connect only to the product database, `provision` cannot run: add `--print-sql` and give the script to the person who administers the server.

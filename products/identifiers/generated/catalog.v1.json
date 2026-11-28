@@ -6156,7 +6156,7 @@
       "description": "Report of the shared `provision` command that creates a product's PostgreSQL roles, database, schemas and extensions.",
       "source": {
         "path": "crates/registry-platform-provision/src/cli.rs",
-        "sha256": "c7f54ab887de9988fb007a44e1f7ebe6fd7655a83bdb85587f2cbd0dc026e5f0"
+        "sha256": "2391073dbd2c50edb940a532d5e8cf364a97b3564a4195a52a5d78bee182df83"
       },
       "artifact": {
         "path": "crates/registry-platform-provision/schema/provision-report.schema.json",
