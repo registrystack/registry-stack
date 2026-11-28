@@ -3669,4 +3669,65 @@ mod tests {
             }
         }
     }
+
+    #[tokio::test]
+    async fn production_refuses_a_development_marked_token_and_development_admits_it() {
+        use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+        use registry_platform_oidc::{PeerPolicy, POSTURE_CLAIM};
+
+        let mut marked_claims = sender_claims();
+        marked_claims[POSTURE_CLAIM] = json!("development");
+        let marked = token(marked_claims);
+
+        let mut prod_state = state_with(
+            authenticator().with_peer_policy(PeerPolicy::RefuseDevelopmentPeer),
+            true,
+        );
+        prod_state.posture = PostureReport::new(DeclaredPosture {
+            posture: Posture::Production,
+            source: PostureSource::Flag,
+        });
+        let prod_metrics = Arc::clone(&prod_state.metrics);
+        let prod_response = post_json(
+            router(prod_state),
+            PREVIEW,
+            Some(&marked),
+            &sample_request(),
+        )
+        .await;
+        assert_eq!(prod_response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            prod_response
+                .headers()
+                .get(axum::http::header::WWW_AUTHENTICATE)
+                .and_then(|value| value.to_str().ok()),
+            Some("Bearer")
+        );
+        let bytes = axum::body::to_bytes(prod_response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json body");
+        assert_eq!(body["code"], "authentication.refused");
+        assert!(
+            body.get("failedCheck").is_none(),
+            "production body must not gain failedCheck: {body}"
+        );
+        let rendered = prod_metrics.render(None);
+        assert!(
+            rendered.contains("messaging_request_refusals_total{check=\"task-grant-claims\"} 1\n"),
+            "{rendered}"
+        );
+
+        let mut dev_state = state_with(
+            authenticator().with_peer_policy(PeerPolicy::AcceptDevelopmentPeer),
+            true,
+        );
+        dev_state.posture = PostureReport::new(DeclaredPosture {
+            posture: Posture::Development,
+            source: PostureSource::Flag,
+        });
+        let dev_response =
+            post_json(router(dev_state), PREVIEW, Some(&marked), &sample_request()).await;
+        assert_eq!(dev_response.status(), StatusCode::OK);
+    }
 }
