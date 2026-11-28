@@ -97,7 +97,7 @@ async fn observe(authenticator: &Authenticator, token: &str) -> Outcome {
             );
             Outcome::refused_by(&error.error)
         }
-        (Err(CallerRefusal::Unauthenticated(_)), Ok(_)) => {
+        (Err(CallerRefusal::Unauthenticated(_) | CallerRefusal::DevelopmentAssertion), Ok(_)) => {
             "refused/claims".parse().expect("result value")
         }
         (Err(CallerRefusal::Unavailable), Ok(_)) => {

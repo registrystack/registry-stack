@@ -3652,15 +3652,30 @@ fn admitted(
     })
 }
 
+/// Map any failed check to its facade HTTP refusal class and status through the
+/// shared [`RefusalClass`], so a new check cannot get a status without a class.
+#[deny(clippy::wildcard_enum_match_arm)]
+const fn facade_refusal_status(check: FailedCheck) -> (ErrorClass, StatusCode) {
+    use registry_platform_authcommon::RefusalClass;
+    match check.class() {
+        RefusalClass::Credential => (ErrorClass::FacadeUnauthenticated, StatusCode::UNAUTHORIZED),
+        RefusalClass::Admission => (ErrorClass::FacadeForbidden, StatusCode::FORBIDDEN),
+        RefusalClass::Unavailable => (ErrorClass::Facade, StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
 fn refusal_response(profile: Problems<'_>, refusal: CallerRefusal, request_id: &str) -> Response {
     let (class, status) = match refusal {
-        CallerRefusal::Unauthenticated(_) => {
+        CallerRefusal::DevelopmentAssertion => {
+            (ErrorClass::FacadeUnauthenticated, StatusCode::UNAUTHORIZED)
+        }
+        CallerRefusal::Unauthenticated(note) if note.check == FailedCheck::KeySourceUnavailable => {
             (ErrorClass::FacadeUnauthenticated, StatusCode::UNAUTHORIZED)
         }
         CallerRefusal::Unavailable if profile.profile.is_govstack_consultation() => {
             return noted(consultation_unavailable(request_id), refusal.failed_check());
         }
-        CallerRefusal::Unavailable => (ErrorClass::Facade, StatusCode::SERVICE_UNAVAILABLE),
+        other => facade_refusal_status(other.failed_check()),
     };
     let mut response = facade_problem(profile, class, status, "", request_id);
     if status == StatusCode::UNAUTHORIZED {
@@ -6014,6 +6029,84 @@ mod tests {
             body["type"],
             crate::govstack::consultation::SERVICE_UNAVAILABLE_PROBLEM_CODE
         );
+    }
+
+    #[tokio::test]
+    async fn admission_refusals_answer_403_while_anonymous_keeps_401() {
+        let profile = crate::govstack::consultation::built_in_profile();
+        let envelope = CompiledEnvelope::compile(profile.problem_envelope.text(), &BTreeMap::new())
+            .expect("problem envelope compiles");
+        let problems = Problems {
+            profile: &profile,
+            envelope: &envelope,
+        };
+        let (auth, staff, _) = crate::serve::tests::issuer_fixture(json!({}), false).await;
+
+        // Identity-only token -> 403 forbidden without Bearer challenge.
+        let identity_only = crate::serve::tests::issuer_token(
+            &staff,
+            "at+jwt",
+            crate::serve::tests::STAFF_ISSUER,
+            json!({"scope": "openid profile"}),
+        );
+        let refusal = auth.authenticate(&identity_only).await.err().unwrap();
+        let response = refusal_response(problems, refusal, "0123456789abcdef0123456789abcdef");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get(header::WWW_AUTHENTICATE).is_none());
+
+        // Unlisted client -> 403 forbidden without Bearer challenge.
+        let unlisted = crate::serve::tests::issuer_token(
+            &staff,
+            "at+jwt",
+            crate::serve::tests::STAFF_ISSUER,
+            json!({"client_id": "unlisted-client"}),
+        );
+        let refusal = auth.authenticate(&unlisted).await.err().unwrap();
+        let response = refusal_response(problems, refusal, "0123456789abcdef0123456789abcdef");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get(header::WWW_AUTHENTICATE).is_none());
+
+        // Kind conflict -> 403 forbidden without Bearer challenge.
+        let (declared_auth, staff2, _) =
+            crate::serve::tests::issuer_fixture(json!({"actorKind": "service"}), false).await;
+        let conflict = crate::serve::tests::issuer_token(
+            &staff2,
+            "at+jwt",
+            crate::serve::tests::STAFF_ISSUER,
+            json!({"registry_actor_kind": "human"}),
+        );
+        let refusal = declared_auth.authenticate(&conflict).await.err().unwrap();
+        let response = refusal_response(problems, refusal, "0123456789abcdef0123456789abcdef");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get(header::WWW_AUTHENTICATE).is_none());
+
+        // Anonymous request still answers 401 with Bearer challenge.
+        let response = refusal_response(
+            problems,
+            CallerRefusal::unauthenticated(FailedCheck::CredentialMissing),
+            "0123456789abcdef0123456789abcdef",
+        );
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response.headers().get(header::WWW_AUTHENTICATE),
+            Some(&registry_platform_httpsec::bearer_challenge())
+        );
+    }
+
+    #[test]
+    fn every_failed_check_maps_through_refusal_class() {
+        use registry_platform_authcommon::RefusalClass;
+        for check in FailedCheck::ALL {
+            let (class, status) = facade_refusal_status(check);
+            let expected = match check.class() {
+                RefusalClass::Credential => {
+                    (ErrorClass::FacadeUnauthenticated, StatusCode::UNAUTHORIZED)
+                }
+                RefusalClass::Admission => (ErrorClass::FacadeForbidden, StatusCode::FORBIDDEN),
+                RefusalClass::Unavailable => (ErrorClass::Facade, StatusCode::SERVICE_UNAVAILABLE),
+            };
+            assert_eq!((class, status), expected, "{check:?}");
+        }
     }
 
     #[test]

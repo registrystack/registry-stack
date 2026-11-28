@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `adapterctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
+- BREAKING: A valid token whose caller is not admitted (its actor kind or its client) answers HTTP 403 (`https://govstack.global/problems/digital-registries/forbidden` on the facade and `adapter.payment.forbidden` on payment routes) instead of HTTP 401. Migration: Treat HTTP 403 on valid tokens as caller admission failure rather than retrying token acquisition.
 - BREAKING: Production runtimes refuse bearer tokens carrying `registry_posture: development` on every facade and payment route with HTTP 401. Development runtimes accept them. Migration: Point production Adapter deployments at production token issuers.
 - Clean up managed project data through `rstack dev` after fixture runs.
 
