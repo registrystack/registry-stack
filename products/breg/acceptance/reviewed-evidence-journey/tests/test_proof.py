@@ -74,6 +74,16 @@ class AskLoopTests(unittest.TestCase):
         )
         self.assertEqual(runtime["destinations"]["hooks"]["ask-observer"]["dnsFamily"], "dual-stack-strict")
 
+    def test_apply_refusal_checks_reach_breg_authorization_without_widening_to_401(self):
+        from run_live import UNAUTHORIZED_APPLY_CHECKS
+
+        by_role = {role: (label, statuses) for role, label, statuses in UNAUTHORIZED_APPLY_CHECKS}
+        self.assertEqual(by_role["staff-source"], ("staff", (403, 404)))
+        self.assertEqual(by_role["source"], ("source", (403, 404)))
+        self.assertEqual(by_role["context-status"], ("context-status", (403, 404)))
+        self.assertEqual(by_role["producer"], ("producer", (401,)))
+
+
     def observations(self):
         submitted = {"id": "p1", "submissionVersion": 1, "effectDigest": "sha256:effects"}
         ask = {

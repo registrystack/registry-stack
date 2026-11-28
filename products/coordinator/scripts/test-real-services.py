@@ -28,8 +28,8 @@ import urllib.request
 import uuid
 
 from real_service_fixtures import (write_breg, write_casework, write_messaging, write_review_casework,
-                                   write_scheduling, CASEWORK_PRINCIPALS, SCHEDULING_RESOURCE,
-                                   COORDINATOR_RESOURCE)
+                                   write_scheduling, BREG_RESOURCE, CASEWORK_PRINCIPALS,
+                                   CASEWORK_RESOURCE, SCHEDULING_RESOURCE, COORDINATOR_RESOURCE)
 
 REPO = Path(__file__).resolve().parents[3]
 SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
@@ -482,8 +482,8 @@ class Journey:
         self.dev_issuer_clients = {}
         self.issuer_root = root / "thunderid"
         self.issuer_clients = None
-        self.issuer_resource = "urn:example:coordinator:breg"
-        self.casework_resource = "urn:example:casework" if use_dev_issuer else self.issuer_resource
+        self.issuer_resource = BREG_RESOURCE
+        self.casework_resource = CASEWORK_RESOURCE
         self.issuer_fixture = None
         if not use_dev_issuer:
             self.issuer_fixture = binaries / "journey-issuer"
@@ -681,10 +681,13 @@ class Journey:
                 },
                 "staff": {
                     "subject": CASEWORK_PRINCIPALS["staff"], "client": "staff",
-                    "grants": {"casework": {
-                        "profile": "staff", "scopes": ["casework:staff"],
-                        "claims": {"registry_actor_kind": "human"},
-                    }},
+                    "grants": {
+                        "casework": {"profile": "staff", "scopes": ["casework:staff"],
+                                     "claims": {"registry_actor_kind": "human"}},
+                        "breg": {"profile": "reviewer", "scopes": ["records:get"],
+                                 "claims": {"registry_actor_kind": "human",
+                                            "tenant_claim": "tenant-a", "registry_purpose": "review"}},
+                    },
                 },
                 "administrator": {
                     "subject": CASEWORK_PRINCIPALS["administrator"], "client": "administrator",
@@ -722,17 +725,30 @@ class Journey:
         self.dev_issuer_clients = report["clients"]
         return report
 
-    def token_file(self, client):
+    def token_file(self, client, resource=None):
         if self.use_dev_issuer:
             report = self.ctl("rstack", "dev", "token", self.dev_issuer_run, "--as", client)
-            return {"headerFile": report["credentials"][0]["header_file"]}
+            products_by_resource = {
+                self.issuer_resource: "breg", self.casework_resource: "casework",
+                COORDINATOR_RESOURCE: "coordinator",
+            }
+            product = products_by_resource.get(resource)
+            if resource is None and client == "staff":
+                product = "casework"
+            credentials = [item for item in report["credentials"]
+                           if product is None or item["product"] == product]
+            assert len(credentials) == 1, f"expected one credential for {client} and {resource}"
+            return {"headerFile": credentials[0]["header_file"]}
         header = self.root / "headers" / f"{client}-{uuid.uuid4().hex}"
         header.parent.mkdir(exist_ok=True, mode=0o700)
-        self.issuer_command("token", self.issuer_root, self.issuer_clients, client, header)
+        args = ("token", self.issuer_root, self.issuer_clients, client, header)
+        if resource is not None:
+            args += (resource,)
+        self.issuer_command(*args)
         return {"headerFile": str(header)}
 
-    def token(self, client):
-        lines = Path(self.token_file(client)["headerFile"]).read_text().splitlines()
+    def token(self, client, resource=None):
+        lines = Path(self.token_file(client, resource)["headerFile"]).read_text().splitlines()
         return next(line.removeprefix("Authorization: Bearer ") for line in lines if line.startswith("Authorization: Bearer "))
 
     def _start_breg_with_dev_issuer(self, project, resource):
@@ -954,14 +970,14 @@ class Journey:
                 "producerId": authority["producerId"], "recoveryDays": authority["recoveryDays"],
                 "clientId": client, "tokenEndpoint": issuer + "/oauth2/token",
                 "assertionKeyRef": fixture_key(client, "review.key"),
-                "resource": self.issuer_resource, "scopes": client_spec["scopes"],
+                "resource": CASEWORK_RESOURCE, "scopes": client_spec["scopes"],
             }
         for status in authored.get("taskGrantStatus", {}).values():
             external["taskGrant"] = {
                 "sourceIssuer": status["sourceIssuer"], "assertionClient": "task-agent",
                 "statusUrl": status["baseUrl"], "tokenEndpoint": issuer + "/oauth2/token",
                 "statusClient": status["client"], "statusKeyRef": fixture_key(status["client"], "status.key"),
-                "statusResource": self.issuer_resource,
+                "statusResource": CASEWORK_RESOURCE,
             }
         for name, hook in authored.get("destinations", {}).get("hooks", {}).items():
             key_root = Path(authored["secretProviders"]["file"]["root"])
@@ -1015,7 +1031,7 @@ class Journey:
             "secretProviders": {"file": {"root": str(keys)}},
             "database": {"runtimeUrlRef": "secret:file/database", "migrationUrlRef": "secret:file/database",
                          "caBundleRef": "secret:file/database-root.pem"},
-            "authentication": {"oidc": {"issuers": {"main": {"issuer": self.urls["issuer"], "audience": resource,
+            "authentication": {"oidc": {"issuers": {"main": {"issuer": self.urls["issuer"], "audience": CASEWORK_RESOURCE,
                 "allowedClients": ["staff", "supervisor", "administrator", "producer", "task-agent",
                                    "status-client", "scheduling-status"],
                 "jwksSource": {"type": "static", "documentRef": "secret:file/jwks"}}}}},
@@ -1025,7 +1041,8 @@ class Journey:
                 "tokenEndpoint": reader["tokenEndpoint"], "clientAssertionAudience": reader["clientAssertionAudience"],
                 "resource": resource, "scopes": ["records:get"],
                 "clientIdRef": "secret:file/" + Path(reader["clientIdFile"]).name,
-                "clientAssertionKeyRef": "secret:file/" + Path(reader["assertionKeyFile"]).name}},
+                "clientAssertionKeyRef": "secret:file/" + Path(reader["assertionKeyFile"]).name,
+                "humanSourceAuthentication": {"audience": resource}}},
             "taskAuthority": {"issuer": AUTHORITY, "exchangeAudience": self.urls["issuer"],
                 "signingKeyRef": "secret:file/task-authority-signing-key",
                 "statusClients": {"status-client": resource, "scheduling-status": SCHEDULING_RESOURCE}},
@@ -1288,7 +1305,12 @@ class Journey:
         # BReg owns review submission. Casework only observes the exact source
         # binding through its paired, read-only context provider.
         human = self.token("staff")
-        human_headers = {"Registry-Casework-Profile":"staff","Registry-Source-Profile":"reviewer"}
+        human_source = self.token("staff", resource)
+        human_headers = {
+            "Registry-Casework-Profile": "staff",
+            "Registry-Source-Profile": "reviewer",
+            "Registry-Source-Authorization": "Bearer " + human_source,
+        }
         deadline = time.monotonic() + 90
         while True:
             page = http("GET", self.urls["casework"] + "/v1/review-tasks?queue=review&limit=25", human, headers=human_headers)
@@ -1365,7 +1387,7 @@ class Journey:
             "taskGrantStatus": [{"sourceIssuer": AUTHORITY, "baseUrl": self.urls["casework"],
                 "tokenEndpoint": status["tokenEndpoint"], "clientAssertionAudience": status["clientAssertionAudience"],
                 "clientId": Path(status["clientIdFile"]).read_text().strip(),
-                "privateKeyRef": "secret:file/" + Path(status["assertionKeyFile"]).name, "statusResource": resource}],
+                "privateKeyRef": "secret:file/" + Path(status["assertionKeyFile"]).name, "statusResource": CASEWORK_RESOURCE}],
             "audit": {"destination": "file", "path": str(self.root / "audit/scheduling.ndjson"), "hashKeyRef": "secret:file/audit-key"},
             "retention": {"receiptRetentionDays": 7},
         })
@@ -1383,7 +1405,7 @@ class Journey:
         booking = self.export(owner, "task-agent", keys)
         sender = self.export(owner, "case-system", keys)
         task = {"baseUrl": self.urls["casework"], "issuer": AUTHORITY, "subject": agent,
-            "exchangeAudience": self.urls["issuer"], "bootstrapResource": resource}
+            "exchangeAudience": self.urls["issuer"], "bootstrapResource": CASEWORK_RESOURCE}
         return self.coordinator_service(owner, "deferred-appointment", keys, {
             "applications": {"type": "breg", "baseUrl": self.urls["breg"], "profile": "follow-up-reader",
                 "authorization": self.authorization(reader, resource, ["records:get"])},
@@ -1780,9 +1802,9 @@ class Journey:
         completion_key = secrets.token_hex(32).encode("ascii")
         private(keys / "reviewed-notice-completion-key", completion_key)
         receiver = f"http://127.0.0.1:{coordinator_port}/v1/review-completions"
-        casework_url = self.review_casework(owner, resource, casework_port, receiver, keys)
+        casework_url = self.review_casework(owner, CASEWORK_RESOURCE, casework_port, receiver, keys)
         reviewer = self.export(owner, "review-producer", keys)
-        assert reviewer["resource"] == resource, "the review producer must request the Casework audience"
+        assert reviewer["resource"] == CASEWORK_RESOURCE, "the review producer must request the Casework audience"
         reader = self.export(owner, "application-reader", keys)
         sender = self.export(owner, "case-system", keys)
         production_project = REPO / "products/coordinator/examples/reviewed-notice"
@@ -1805,7 +1827,7 @@ class Journey:
                 "profile": "follow-up-reader",
                 "authorization": self.authorization(reader, resource, ["records:get"])},
             "review": {"type": "casework-review-producer", "baseUrl": casework_url, "profile": "coordinator-producer",
-                "producer": "coordinator", "authorization": self.authorization(reviewer, resource, ["casework:review"]),
+                "producer": "coordinator", "authorization": self.authorization(reviewer, CASEWORK_RESOURCE, ["casework:review"]),
                 "completion": {"recipientBinding": "coordinator-v1", "hmacSha256KeyRef": "secret:file/reviewed-notice-completion-key"},
                 "resultCheckSeconds": 900},
             "notices": {"type": "messaging", "baseUrl": messaging_url,

@@ -535,6 +535,9 @@ fn render(
             let grant = &plan.people[&binding.identity].grants[&Product::Breg];
             let (client_id_ref, client_assertion_key_ref) = client_refs(CASEWORK_CONTEXT_CLIENT);
             config["contextProviders"][binding.id.as_str()] = json!({
+                "humanSourceAuthentication": {
+                    "audience": plan.product(Product::Breg).audience,
+                },
                 "baseUrl": origins[&Product::Breg],
                 "statusProfile": grant.profile,
                 "tokenEndpoint": token_endpoint,
@@ -544,15 +547,6 @@ fn render(
                 "clientIdRef": client_id_ref,
                 "clientAssertionKeyRef": client_assertion_key_ref,
             });
-            if plan
-                .application
-                .as_ref()
-                .is_some_and(|application| application.casework_source_credential_roles.is_some())
-            {
-                config["contextProviders"][binding.id.as_str()]["humanSourceAuthentication"] = json!({
-                    "audience": plan.product(Product::Breg).audience,
-                });
-            }
         }
         // Evidence has no bindings: a caller reaches it with a test token.
         // Messaging has no bindings: a caller reaches it with a test token.
@@ -611,6 +605,7 @@ pub(super) fn casework_binding_field(
 ) -> String {
     let grant = grant_field(&binding.identity, Product::Breg);
     match member.split('/').nth(1).unwrap_or_default() {
+        "humanSourceAuthentication" => audience_field(plan, Product::Breg),
         "statusProfile" => format!("{grant}/profile"),
         "clientAssertionAudience" => "/issuer".to_owned(),
         "resource" => audience_field(plan, Product::Breg),
@@ -1495,7 +1490,6 @@ mod tests {
                             Product::Casework,
                             grant("producer", "casework:review:produce"),
                         )]),
-                        casework_context: false,
                     },
                 ),
                 (
@@ -1508,7 +1502,6 @@ mod tests {
                             Product::Breg,
                             grant("casework-review-status", "registry:proposal:review-status"),
                         )]),
-                        casework_context: false,
                     },
                 ),
             ]),
@@ -1686,6 +1679,10 @@ mod tests {
             (
                 "/statusProfile",
                 "/people/context-reader/grants/breg/profile",
+            ),
+            (
+                "/humanSourceAuthentication/audience",
+                "/products/0/audience",
             ),
             ("/clientAssertionAudience", "/issuer"),
             ("/resource", "/products/0/audience"),
@@ -2013,7 +2010,7 @@ mod tests {
     }
 
     #[test]
-    fn human_source_runtime_audience_requires_explicit_browser_role_selection() {
+    fn human_source_runtime_audience_is_always_configured_for_context_provider() {
         let mut value = serde_json::to_value(plan()).unwrap();
         value["issuer"] = json!("run");
         value["application"] = json!({
@@ -2027,9 +2024,10 @@ mod tests {
             Product::Casework,
             &mut output,
         );
-        assert!(output["contextProviders"]["registry"]
-            .get("humanSourceAuthentication")
-            .is_none());
+        assert_eq!(
+            output["contextProviders"]["registry"]["humanSourceAuthentication"]["audience"],
+            "urn:dev:breg"
+        );
         value["application"]["caseworkSourceCredentialRoles"] = json!(["reviewer"]);
         let mut output = json!({});
         render_for_check(

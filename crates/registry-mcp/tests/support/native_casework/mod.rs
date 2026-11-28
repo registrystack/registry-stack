@@ -62,7 +62,9 @@ pub struct NativeCaseworkStack {
     concealed_task: Uuid,
     admin_token: BearerToken,
     alice_setup_token: BearerToken,
+    alice_setup_source_token: BearerToken,
     supervisor_token: BearerToken,
+    supervisor_source_token: BearerToken,
     gateway: tokio::task::JoinHandle<()>,
     casework: Option<Casework>,
     breg: Option<Breg>,
@@ -218,30 +220,50 @@ impl NativeCaseworkStack {
             "casework:admin",
             "zone-a",
         );
-        let alice_human = staff_bearer(&authorization, ALICE, "zone-a");
-        let alice_zone_b_human = staff_bearer(&authorization, ALICE, "zone-b");
-        let supervisor_human =
-            human_source_bearer(&authorization, SUPERVISOR, "casework:supervisor", "zone-a");
+        let (alice_human, alice_human_source) = staff_bearers(&authorization, ALICE, "zone-a");
+        let (alice_zone_b_human, alice_zone_b_source) =
+            staff_bearers(&authorization, ALICE, "zone-b");
+        let (supervisor_human, supervisor_human_source) =
+            human_token_pair(&authorization, SUPERVISOR, "casework:supervisor", "zone-a");
         casework
             .bootstrap_staff(&authorization, &admin_token, ALICE, BOB, SUPERVISOR)
             .await;
         let proposal_a = breg.create_proposal(&authorization, 1, "zone-a").await;
         let proposal_b = breg.create_proposal(&authorization, 2, "zone-a").await;
         let proposal_concealed = breg.create_proposal(&authorization, 3, "zone-b").await;
-        let alice_task = casework.task_for_proposal(&alice_human, &proposal_a).await;
-        let bob_task = casework.task_for_proposal(&alice_human, &proposal_b).await;
+        let alice_task = casework
+            .task_for_proposal(&alice_human, &alice_human_source, &proposal_a)
+            .await;
+        let bob_task = casework
+            .task_for_proposal(&alice_human, &alice_human_source, &proposal_b)
+            .await;
         let concealed_task = casework
-            .task_for_proposal(&alice_zone_b_human, &proposal_concealed)
+            .task_for_proposal(
+                &alice_zone_b_human,
+                &alice_zone_b_source,
+                &proposal_concealed,
+            )
             .await;
         casework
-            .claim(&alice_human, alice_task, "native-staff-claim-a")
+            .claim(
+                &alice_human,
+                &alice_human_source,
+                alice_task,
+                "native-staff-claim-a",
+            )
             .await;
         casework
-            .claim(&alice_human, bob_task, "native-staff-claim-transfer")
+            .claim(
+                &alice_human,
+                &alice_human_source,
+                bob_task,
+                "native-staff-claim-transfer",
+            )
             .await;
         casework
             .claim(
                 &alice_zone_b_human,
+                &alice_zone_b_source,
                 concealed_task,
                 "native-staff-claim-concealed",
             )
@@ -304,7 +326,9 @@ impl NativeCaseworkStack {
             concealed_task,
             admin_token,
             alice_setup_token: alice_human,
+            alice_setup_source_token: alice_human_source,
             supervisor_token: supervisor_human,
+            supervisor_source_token: supervisor_human_source,
             gateway,
             casework: Some(casework),
             breg: Some(breg),
@@ -419,7 +443,9 @@ impl NativeCaseworkStack {
             .transfer(
                 &self.authorization,
                 &self.supervisor_token,
+                &self.supervisor_source_token,
                 &self.alice_setup_token,
+                &self.alice_setup_source_token,
                 self.bob_task,
                 BOB,
             )
@@ -603,36 +629,38 @@ fn bearer(
     ))
     .expect("synthetic bearer token")
 }
-fn staff_bearer(
+fn staff_bearers(
     server: &TestAuthorizationServer,
     subject: &str,
     jurisdiction: &str,
-) -> BearerToken {
-    human_source_bearer(server, subject, "casework:staff", jurisdiction)
+) -> (BearerToken, BearerToken) {
+    human_token_pair(server, subject, "casework:staff", jurisdiction)
 }
-/// Existing human Casework setup forwards one credential to its paired source.
-/// The delegated path under test does not: both exchanges above require one
-/// exact scalar upstream resource and issue one exact downstream audience.
-fn human_source_bearer(
+/// Ordinary human Casework calls carry two single-audience tokens for the same
+/// human: one for Casework and a separate source-audience token for BReg.
+fn human_token_pair(
     server: &TestAuthorizationServer,
     subject: &str,
     casework_scope: &str,
     jurisdiction: &str,
-) -> BearerToken {
-    BearerToken::new(server.issue_access_token_for_audiences_with_claims(
+) -> (BearerToken, BearerToken) {
+    let casework = bearer(
+        server,
         HUMAN_CLIENT,
         subject,
-        vec![CASEWORK_AUDIENCE.to_owned(), BREG_AUDIENCE.to_owned()],
-        &format!("{casework_scope} registry:proposal:review"),
-        now() + 300,
-        BTreeMap::from([
-            ("registry_principal".to_owned(), json!(subject)),
-            ("registry_purpose".to_owned(), json!("facility-review")),
-            ("jurisdiction".to_owned(), json!(jurisdiction)),
-            (HUMAN_IDENTITY_CLAIM.to_owned(), json!(HUMAN_IDENTITY_VALUE)),
-        ]),
-    ))
-    .expect("synthetic setup-only human bearer token")
+        CASEWORK_AUDIENCE,
+        casework_scope,
+        jurisdiction,
+    );
+    let source = bearer(
+        server,
+        HUMAN_CLIENT,
+        subject,
+        BREG_AUDIENCE,
+        "registry:proposal:review",
+        jurisdiction,
+    );
+    (casework, source)
 }
 fn write_key(path: &Path, key: &PrivateJwk) {
     process::private_file(

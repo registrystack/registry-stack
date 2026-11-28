@@ -77,7 +77,7 @@ ENDPOINTS = [
     Endpoint("POST","/v1/review-tasks/{task_id}/task-grants/{grant_id}/revoke","revokeReviewTaskGrant","TaskGrantRevocation"),
     Endpoint("POST","/v1/task-grants/{grant_id}/assertion","getTaskAssertion","TaskAssertionResponse",service=True),
     Endpoint("GET","/v1/task-grants/{grant_id}/status","getTaskGrantStatus","TaskGrantStatus",service=True),
-    Endpoint("GET","/v1/review-accountability/{event_id}","getReviewAccountability","ReviewAccountabilityRecord",source=True),
+    Endpoint("GET","/v1/review-accountability/{event_id}","getReviewAccountability","ReviewAccountabilityRecord"),
     Endpoint("GET","/v1/directory","getDirectory","DirectoryResponse"),
     Endpoint("GET","/v1/directory/targets","listDirectoryTargets","DirectoryTargetPage",query="DirectoryTargetsQuery"),
     Endpoint("PUT","/v1/directory/teams/{team_id}","updateDirectoryTeam","DirectoryResponse","DirectoryTeamUpdateRequest",revision="nonnegative",idempotency=True),

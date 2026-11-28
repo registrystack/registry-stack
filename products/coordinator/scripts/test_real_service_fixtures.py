@@ -117,6 +117,44 @@ class NativeFixtureContracts(unittest.TestCase):
                 for grant in profile["permissions"].get("proposals", []):
                     self.assertFalse({"apply", "retry"}.intersection(grant["operations"]))
 
+    def test_casework_and_breg_fixtures_separate_audiences_and_require_human_source_auth(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            urls = {
+                "issuer": "http://127.0.0.1:1",
+                "jwks": "http://127.0.0.1:1/.well-known/jwks.json",
+                "breg": "http://127.0.0.1:2",
+                "casework": "http://127.0.0.1:3",
+                "authority": "http://127.0.0.1:4",
+            }
+            breg_root = native.write_breg(base / "breg", urls)
+            breg_facts = yaml.safe_load((breg_root / "dev-clients.yaml").read_text())
+            self.assertNotEqual(native.CASEWORK_RESOURCE, native.BREG_RESOURCE)
+            self.assertEqual(breg_facts["issuer"]["clientResources"]["staff"], native.CASEWORK_RESOURCE)
+            staff = next(client for client in breg_facts["clients"] if client["id"] == "staff")
+            self.assertEqual(staff["scopes"], ["casework:staff"])
+            self.assertIn(
+                {"audience": native.BREG_RESOURCE, "scopes": ["records:get"]},
+                staff.get("grants", []),
+            )
+
+            schema_bytes = b'{"type":"object","additionalProperties":false,"properties":{}}'
+            context_schema = {
+                "bytes": schema_bytes,
+                "contract": {
+                    "id": "application-context",
+                    "revision": "sha256:" + "a" * 64,
+                    "schemaDigest": "sha256:" + "b" * 64,
+                },
+            }
+            cw_root = native.write_casework(base / "casework", urls, native.BREG_RESOURCE, "agent", context_schema)
+            cw_clients = yaml.safe_load((cw_root / "dev-clients.yaml").read_text())
+            self.assertEqual(cw_clients["integrations"]["resource"], native.CASEWORK_RESOURCE)
+            self.assertEqual(
+                cw_clients["integrations"]["contextProviders"]["applications"]["humanSourceAuthentication"],
+                {"audience": native.BREG_RESOURCE},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -590,14 +590,15 @@ Those scopes must be OAuth scope-tokens (no quotes or backslashes) that fit in 4
 `check` reports a violation at the audience or the grant's `scopes`.
 The run pairs the provider on a private copy before packaging.
 
-A reviewer whose Casework context call forwards the bearer to BReg declares both grants, one shared client, and `caseworkContext: true`.
-Both grants declare the same scopes and additional claims.
-Casework reads the token subject or the BReg principal claim.
-The token carries both audiences and the authority explicitly shared by both grants.
-The native review example at `products/breg/acceptance/reviewed-evidence-journey/dev.yaml` declares one.
+A reviewer who reads current-source work through Casework declares separate `breg` and `casework` grants with each product's own scopes.
+`rstack dev` writes `humanSourceAuthentication.audience` on the Casework context provider binding from the BReg product's audience and signs one single-audience token per granted product.
+Authored scenario steps that call Casework with `Registry-Source-Profile` automatically send the person's BReg token in `Registry-Source-Authorization`, and `rstack dev token RUN --as PERSON` writes a companion `casework-source` header file containing `Registry-Source-Authorization` and `Registry-Source-Profile` alongside the `breg` and `casework` header files.
+The retired `caseworkContext` key on a person is refused with migration guidance.
+The native review example at `products/breg/acceptance/reviewed-evidence-journey/dev.yaml` shows this layout.
 
 {/* Evidence: crates/registry-rstack-dev/src/products.rs service-status;
-    crates/registry-rstack-dev/src/bindings.rs bregReviewAuthority, caseworkContextProvider, caseworkContext;
+    crates/registry-rstack-dev/src/bindings.rs bregReviewAuthority, caseworkContextProvider, humanSourceAuthentication;
+    crates/registry-rstack-dev/src/plan.rs caseworkContext;
     products/breg/acceptance/reviewed-evidence-journey/dev.yaml. */}
 
 ### Evidence on its own
@@ -852,10 +853,9 @@ The application's maintained configuration command must verify that each role is
 Missing roles, mismatches, and unsupported native client capability refuse configuration.
 Omission preserves the previous run-input bytes and grant mode.
 
-The paired application's selected Casework provider receives `humanSourceAuthentication.audience` from the already declared BReg resource.
+Every paired Casework context provider binding receives `humanSourceAuthentication.audience` from the already declared BReg resource.
 This enables independent verification of the separate source bearer; it does not change packages, issuer and key trust, principal, scope, or source authorisation.
-Browser tokens keep one audience and only that product's narrowed grant.
-The shared-audience CLI `caseworkContext` compatibility path is unchanged.
+Both browser tokens and CLI tokens keep one audience and only that product's own grant.
 Review and save the authored source and declaration through normal tooling before using a new generated host configuration; post-generation JSON injection is unsupported.
 
 {/* Evidence: crates/registry-rstack-dev/src/plan.rs caseworkSourceCredentialRoles;

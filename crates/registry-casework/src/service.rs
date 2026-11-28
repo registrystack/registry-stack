@@ -1,8 +1,62 @@
-use crate::{PostgresStore, StoreError};
+use crate::{CaseworkAuthenticator, PostgresStore, ReviewRuntimeError, StoreError};
 use registry_casework_core::{CaseworkProject, InboxPolicy, ReviewContextProvider};
 use registry_platform_authcommon::FailedCheck;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use zeroize::Zeroizing;
+
+/// Deferred per-request human source credentials for single-target routes.
+/// Verification runs only after route preconditions and Casework visibility
+/// succeed, so unknown and invisible targets answer alike without leaking
+/// target existence through credential checks.
+#[derive(Clone)]
+pub(crate) struct PendingHumanSource {
+    authenticator: Arc<CaseworkAuthenticator>,
+    primary: Arc<Zeroizing<String>>,
+    source: Arc<Zeroizing<String>>,
+    profile: String,
+}
+
+impl std::fmt::Debug for PendingHumanSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PendingHumanSource(<redacted>)")
+    }
+}
+
+impl PendingHumanSource {
+    pub(crate) fn new(
+        authenticator: Arc<CaseworkAuthenticator>,
+        primary: String,
+        source: String,
+        profile: String,
+    ) -> Self {
+        Self {
+            authenticator,
+            primary: Arc::new(Zeroizing::new(primary)),
+            source: Arc::new(Zeroizing::new(source)),
+            profile,
+        }
+    }
+
+    pub(crate) async fn verify_and_wrap(
+        &self,
+        provider_id: &str,
+        inner: Arc<dyn ReviewContextProvider>,
+    ) -> Result<Arc<dyn ReviewContextProvider>, ReviewRuntimeError> {
+        self.authenticator
+            .verify_human_source_pair(&self.primary, &self.source, provider_id)
+            .await
+            .map_err(|_| ReviewRuntimeError::NotFound)?;
+        Ok(Arc::new(
+            crate::http::source_credentials::VerifiedSourceProvider::new(
+                inner,
+                Arc::clone(&self.source),
+                self.profile.clone(),
+            ),
+        ))
+    }
+}
+
 #[derive(Clone)]
 pub struct CaseworkService {
     pub(crate) store: PostgresStore,
@@ -10,6 +64,7 @@ pub struct CaseworkService {
     pub(crate) project: Arc<CaseworkProject>,
     pub(crate) task_authority: Option<Arc<crate::task_grants::TaskAuthority>>,
     pub(crate) source_admitted: bool,
+    pub(crate) pending_source: Option<PendingHumanSource>,
 }
 impl std::fmt::Debug for CaseworkService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -58,6 +113,7 @@ impl CaseworkService {
             project: Arc::new(project),
             task_authority: None,
             source_admitted: false,
+            pending_source: None,
         })
     }
     pub fn store(&self) -> &PostgresStore {

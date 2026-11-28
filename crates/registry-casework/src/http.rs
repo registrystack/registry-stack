@@ -69,7 +69,7 @@ impl HttpContract {
     }
 }
 
-mod source_credentials;
+pub(crate) mod source_credentials;
 use source_credentials::RequestState;
 
 const MAXIMUM_PAGE_SIZE: usize = 100;

@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 
 SOURCE = "coordinator-source"
 AUTHORITY = "https://casework.local.example"
+BREG_RESOURCE = "urn:example:coordinator:breg"
+CASEWORK_RESOURCE = "urn:example:casework"
 MESSAGING_RESOURCE = "urn:example:messaging"
 SCHEDULING_RESOURCE = "urn:example:scheduling"
 COORDINATOR_RESOURCE = "urn:example:coordinator"
@@ -217,7 +219,7 @@ def write_breg(root, urls, review_policy=None, *, borrower=False):
                       claims={"casework_principal": CASEWORK_PRINCIPALS["producer"]}),
         _owner_client("review-producer", ["casework:review"],
                       claims={"casework_principal": CASEWORK_PRINCIPALS["review-producer"]}),
-        _owner_client("staff", ["casework:staff", "records:get"], ["reviewer"],
+        _owner_client("staff", ["casework:staff"], ["reviewer"],
                       {"registry_actor_kind": "human", **TENANT_CLAIMS,
                        "casework_principal": CASEWORK_PRINCIPALS["staff"]}, human=True),
         _owner_client("supervisor", ["casework:supervisor"],
@@ -230,6 +232,10 @@ def write_breg(root, urls, review_policy=None, *, borrower=False):
         _owner_client("scheduling-reader", ["scheduling:read"]),
         _owner_client("coordinator-producer", ["coordinator:start", "coordinator:operate"]),
     ]
+    # Human staff gets separate single-audience tokens for Casework and BReg.
+    next(client for client in clients if client["id"] == "staff")["grants"] = [
+        {"audience": BREG_RESOURCE, "scopes": ["records:get"]}
+    ]
     # Ordinary observation remains owned by the booking agent, independently
     # of its single Casework bootstrap scope and deferred commitment grant.
     next(client for client in clients if client["id"] == "task-agent")["grants"] = [
@@ -239,11 +245,23 @@ def write_breg(root, urls, review_policy=None, *, borrower=False):
         "clients": clients,
         "issuer": {
             "resources": [
+                {"audience": CASEWORK_RESOURCE, "scopes": [
+                    "casework:staff", "casework:supervisor", "casework:admin",
+                    "casework:reviews:request", "casework:review",
+                    "casework:grants:assert", "casework:grants:status"]},
                 {"audience": MESSAGING_RESOURCE, "scopes": ["messaging:send"]},
                 {"audience": SCHEDULING_RESOURCE, "scopes": ["scheduling:read", "scheduling:commit"]},
                 {"audience": COORDINATOR_RESOURCE, "scopes": ["coordinator:start", "coordinator:operate"]},
             ],
-            "clientResources": {"case-system": MESSAGING_RESOURCE,
+            "clientResources": {"staff": CASEWORK_RESOURCE,
+                                "supervisor": CASEWORK_RESOURCE,
+                                "administrator": CASEWORK_RESOURCE,
+                                "producer": CASEWORK_RESOURCE,
+                                "review-producer": CASEWORK_RESOURCE,
+                                "task-agent": CASEWORK_RESOURCE,
+                                "status-client": CASEWORK_RESOURCE,
+                                "scheduling-status": CASEWORK_RESOURCE,
+                                "case-system": MESSAGING_RESOURCE,
                                 "scheduling-reader": SCHEDULING_RESOURCE,
                                 "coordinator-producer": COORDINATOR_RESOURCE},
             "exchangeClients": ["task-agent"],
@@ -260,8 +278,10 @@ def write_breg(root, urls, review_policy=None, *, borrower=False):
         }},
     }
     if borrower:
-        other_resources = set(registration.pop("issuer")["clientResources"])
-        registration["clients"] = [client for client in clients if client["id"] not in other_resources]
+        registration.pop("issuer")
+        breg_clients = {"seed-client", "application-reader", "source-reader",
+                        "task-agent", "status-client", "producer", "staff"}
+        registration["clients"] = [client for client in clients if client["id"] in breg_clients]
         for client in registration["clients"]:
             client.pop("grants", None)
     _write(root / "fixture/issuer-registration.json", registration)
@@ -376,13 +396,14 @@ def write_casework(root, urls, resource, agent_subject, context_schema):
         ],
         "directory": [{"team": "team", "queue": "review", "staff": ["staff"], "supervisors": ["supervisor"]}],
         "integrations": {
-            "resource": resource,
+            "resource": CASEWORK_RESOURCE,
             "contextProviders": {"applications": {
                 "baseUrl": urls["breg"], "statusProfile": "reader",
                 "tokenEndpoint": urls["issuer"].rstrip("/") + "/oauth2/token",
                 "clientAssertionAudience": urls["issuer"], "resource": resource, "scopes": ["records:get"],
                 "clientIdRef": "secret:file/service-source-reader-id",
                 "clientAssertionKeyRef": "secret:file/service-source-reader-key",
+                "humanSourceAuthentication": {"audience": resource},
             }},
             "secretFiles": {},
             "serviceClients": [

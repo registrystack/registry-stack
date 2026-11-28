@@ -73,9 +73,10 @@ Registry Casework decides who may review a task. It does not decide what a revie
 BReg. When Casework shows a reviewer the current record, BReg answers under the reviewer's own
 identity and its own access profile. Casework adds no disclosure authority.
 
-Today, by default, Casework forwards the reviewer's bearer token to BReg for that read. A provider
-that declares `humanSourceAuthentication` can use a separate source credential for the same
-reviewer instead. On either path BReg applies its own profile to the identity it receives.
+For every human read of a current source, the caller sends a Casework-audience token in
+`Authorization` and a separate BReg-audience token for the same reviewer in
+`Registry-Source-Authorization`. Casework verifies both and forwards only the source token to BReg,
+where BReg applies its own profile to the reviewer's identity.
 
 {/* Evidence: crates/registry-casework/src/review.rs; crates/registry-casework-breg/src/lib.rs human_display();
     crates/registry-casework/src/http/source_credentials.rs. */}

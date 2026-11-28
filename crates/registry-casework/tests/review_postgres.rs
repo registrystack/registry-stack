@@ -4650,7 +4650,14 @@ async fn own_decisions_filter_authors_scope_and_continue_past_hidden_source_cand
             .unwrap();
     }
     let tied_first = source
-        .own_review_decisions(&fresh, Some("staff"), "", Some("review"), None, 1)
+        .own_review_decisions(
+            &fresh,
+            Some("staff"),
+            "human-bearer",
+            Some("review"),
+            None,
+            1,
+        )
         .await
         .unwrap();
     assert_eq!(tied_first.items.len(), 1);
@@ -4660,7 +4667,7 @@ async fn own_decisions_filter_authors_scope_and_continue_past_hidden_source_cand
         .own_review_decisions(
             &fresh,
             Some("staff"),
-            "",
+            "human-bearer",
             Some("review"),
             tied_first.next_cursor,
             1,
@@ -4793,12 +4800,19 @@ async fn own_decisions_filter_authors_scope_and_continue_past_hidden_source_cand
     fixture.source_revoked.store(true, Ordering::SeqCst);
     assert!(matches!(
         source
-            .review_task_context(&fresh, own[3], Some("staff"), "")
+            .review_task_context(&fresh, own[3], Some("staff"), "human-bearer")
             .await,
         Err(ReviewRuntimeError::NotFound)
     ));
     let hidden = source
-        .own_review_decisions(&fresh, Some("staff"), "", Some("review"), None, 1)
+        .own_review_decisions(
+            &fresh,
+            Some("staff"),
+            "human-bearer",
+            Some("review"),
+            None,
+            1,
+        )
         .await
         .unwrap();
     assert!(hidden.items.is_empty());
@@ -4859,7 +4873,14 @@ async fn own_decisions_filter_authors_scope_and_continue_past_hidden_source_cand
     let mut found = Vec::new();
     for _ in 0..5 {
         let page = source
-            .own_review_decisions(&fresh, Some("staff"), "", Some("review"), cursor, 1)
+            .own_review_decisions(
+                &fresh,
+                Some("staff"),
+                "human-bearer",
+                Some("review"),
+                cursor,
+                1,
+            )
             .await
             .unwrap();
         found.extend(page.items.iter().map(|row| row.task_id));

@@ -1070,16 +1070,22 @@ at most. Configuration retains no bearer token or selected profile.
 For producer, human-review, and Directory calls, pass the request's bearer token and Casework
 profile. Rust uses `CaseworkAuth::new(&token, profile)`; Node and Python take these as the first
 two arguments.
-Current-source context operations also take a source profile as an optional final argument, or
-through Rust's `with_source_profile`. Submitted-context reviews need no provider or source profile.
-The selected source profile travels in `Registry-Source-Profile`, never in a decision body.
+Human operations on current-source work require a separate source-audience bearer token paired with
+the selected source profile for each call: Rust passes
+`with_source_credential(HumanSourceCredential::new(&source_token, source_profile))`, Node takes an
+optional `sourceCredential` object (`{ sourceProfile, token }`), and Python takes an optional
+`source_credential` mapping (`{"source_profile": ..., "token": ...}`).
+Submitted-context reviews need no provider, source bearer, or source profile. The source bearer
+travels in `Registry-Source-Authorization` and the selected source profile travels in
+`Registry-Source-Profile`, never in a decision body or retained client state.
 
 Producer authority is separate from human review authority. Agent assertion and grant-status
 calls take only a bearer token and grant ID. The local digest helper takes no credential and
 performs no I/O.
 
-{/* Evidence: crates/registry-casework-client/src/model.rs, CaseworkAuth;
-    crates/registry-casework-client-node/client.d.ts, taskAssertion, taskGrantStatus;
+{/* Evidence: crates/registry-casework-client/src/model.rs, CaseworkAuth, HumanSourceCredential;
+    crates/registry-casework-client-node/client.d.ts, HumanSourceCredential, taskAssertion, taskGrantStatus;
+    crates/registry-casework-client-py/python/registry_casework_client/__init__.pyi, HumanSourceCredential;
     crates/registry-casework-client-py/src/lib.rs, submission_digest */}
 
 ### Submit and recover a review

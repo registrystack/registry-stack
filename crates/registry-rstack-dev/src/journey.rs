@@ -241,6 +241,22 @@ fn execute_step(
                 request = request
                     .header("Registry-Casework-Profile", profile)
                     .header("Registry-Review-Profile", profile);
+                let sends_source_profile = headers
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case("Registry-Source-Profile"));
+                let sends_source_auth = headers
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case("Registry-Source-Authorization"));
+                if sends_source_profile
+                    && !sends_source_auth
+                    && person.grants.contains_key(&Product::Breg)
+                {
+                    let source_token = issuer.startup_token(input, person, Product::Breg)?;
+                    request = request.header(
+                        "Registry-Source-Authorization",
+                        format!("Bearer {}", &*source_token),
+                    );
+                }
             }
         }
         for (name, value) in &headers {
@@ -1362,5 +1378,92 @@ mod tests {
             add_attempt(&mut attempts).unwrap();
         }
         assert!(add_attempt(&mut attempts).is_err());
+    }
+
+    #[test]
+    fn casework_step_with_source_profile_sends_two_one_audience_tokens() {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).unwrap();
+            let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .unwrap();
+            raw
+        });
+
+        let root = tempfile::tempdir().unwrap();
+        let issuer = Issuer::create(root.path()).unwrap();
+        let mut input = polling_input(1000, 50);
+        input.plan.products.push(plan::ProductPlan {
+            product: Product::Casework,
+            project: "casework".into(),
+            audience: "urn:dev:casework".to_owned(),
+        });
+        input.plan.people.get_mut("reader").unwrap().grants.insert(
+            Product::Casework,
+            plan::Grant {
+                profile: "staff".to_owned(),
+                scopes: vec!["casework:staff".to_owned()],
+                claims: serde_json::Map::new(),
+            },
+        );
+        input
+            .casework_principals
+            .insert("staff".to_owned(), "sub".to_owned());
+        let journey: Journey = serde_json::from_value(json!({
+            "id": "two-token-step",
+            "steps": [{
+                "id": "list",
+                "product": "casework",
+                "as": "reader",
+                "method": "GET",
+                "path": "/v1/review-tasks",
+                "headers": {"Registry-Source-Profile": "reviewer"},
+                "expect": {"status": 200}
+            }]
+        }))
+        .unwrap();
+        let urls = BTreeMap::from([(Product::Casework, format!("http://{addr}/"))]);
+        let report = run(&input, &issuer, &urls, &journey, || Ok(())).unwrap();
+        assert_eq!(report.result, "passed", "{:?}", report.steps[0].reason);
+
+        let raw = captured.join().unwrap();
+        let mut headers = BTreeMap::new();
+        for line in raw.lines().skip(1) {
+            if let Some((name, value)) = line.split_once(':') {
+                headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
+            }
+        }
+        let decode_aud = |header_name: &str| {
+            let value = headers
+                .get(header_name)
+                .unwrap_or_else(|| panic!("missing header {header_name} in:\n{raw}"));
+            let token = value.strip_prefix("Bearer ").unwrap();
+            let payload_b64 = token.split('.').nth(1).unwrap();
+            let payload: Value =
+                serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload_b64).unwrap()).unwrap();
+            payload["aud"].clone()
+        };
+        assert_eq!(decode_aud("authorization"), json!("urn:dev:casework"));
+        assert_eq!(
+            decode_aud("registry-source-authorization"),
+            json!(input.plan.product(Product::Breg).audience)
+        );
+        assert_eq!(
+            headers.get("registry-source-profile").map(String::as_str),
+            Some("reviewer")
+        );
+        assert_ne!(
+            headers["authorization"],
+            headers["registry-source-authorization"]
+        );
     }
 }

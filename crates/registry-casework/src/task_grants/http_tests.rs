@@ -2909,3 +2909,90 @@ async fn deferred_database_window_uses_elapsed_seconds_across_daylight_saving_ch
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn task_templates_and_grants_require_source_authorization_only_after_eligibility() {
+    let f = fixture(60).await;
+    let holder = token("human", "human-client", "human", "casework:staff");
+    let non_holder = token("colleague", "human-client", "human", "casework:staff");
+
+    // 1) Eligible holder on a claimed current-source task: omitting Registry-Source-Authorization
+    //    must refuse with 401 source-authorization.required on all three routes.
+    for (method, path, body, key) in [
+        (
+            "GET",
+            format!("/v1/review-tasks/{}/task-templates", f.review_task),
+            None,
+            None,
+        ),
+        (
+            "GET",
+            format!("/v1/review-tasks/{}/task-grants", f.review_task),
+            None,
+            None,
+        ),
+        (
+            "POST",
+            format!("/v1/review-tasks/{}/task-grants", f.review_task),
+            Some(json!({"templateId":"review-summary","templateVersion":"1"})),
+            Some("missing-source-approve"),
+        ),
+    ] {
+        let (status, resp) =
+            request_with_profiles(&f, method, &path, &holder, true, false, body, key).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}: {resp}");
+        assert_eq!(resp["code"], "source-authorization.required");
+    }
+
+    // 2) Non-holder colleague on the same task: answers identically to an unknown task
+    //    (200 empty templates, 404 visibility on list, 403 on approve), never 401.
+    let unknown = Uuid::new_v4();
+    for (method, existing, missing, body, key, expected) in [
+        (
+            "GET",
+            format!("/v1/review-tasks/{}/task-templates", f.review_task),
+            format!("/v1/review-tasks/{unknown}/task-templates"),
+            None,
+            None,
+            StatusCode::OK,
+        ),
+        (
+            "GET",
+            format!("/v1/review-tasks/{}/task-grants", f.review_task),
+            format!("/v1/review-tasks/{unknown}/task-grants"),
+            None,
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "POST",
+            format!("/v1/review-tasks/{}/task-grants", f.review_task),
+            format!("/v1/review-tasks/{unknown}/task-grants"),
+            Some(json!({"templateId":"review-summary","templateVersion":"1"})),
+            Some("colleague-approve"),
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let (s1, b1) = request_with_profiles(
+            &f,
+            method,
+            &existing,
+            &non_holder,
+            true,
+            false,
+            body.clone(),
+            key,
+        )
+        .await;
+        let (s2, b2) =
+            request_with_profiles(&f, method, &missing, &non_holder, true, false, body, key).await;
+        assert_eq!(s1, expected, "{method} {existing}: {b1}");
+        assert_eq!(s1, s2, "{method} {existing} vs {missing}");
+        assert_eq!(b1["code"], b2["code"]);
+    }
+
+    f.admin
+        .batch_execute(&format!("DROP SCHEMA {} CASCADE", f.schema))
+        .await
+        .unwrap();
+}

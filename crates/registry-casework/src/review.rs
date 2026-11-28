@@ -297,28 +297,9 @@ impl SourceDisclosure {
 }
 
 impl CaseworkService {
-    /// The provider a separate human source bearer is verified against. A
-    /// task or request target names its stored policy's provider, or `None`
-    /// when that policy is submitted-context and reads no source. A collection
-    /// names the project's only current-source provider.
-    pub(crate) async fn human_source_provider(
-        &self,
-        task: Option<Uuid>,
-        request: Option<Uuid>,
-    ) -> Result<Option<String>, ReviewRuntimeError> {
-        let record = if let Some(task) = task {
-            Some(self.store.review_request_for_task(task).await?)
-        } else if let Some(request) = request {
-            Some(self.store.review_request_record(request).await?)
-        } else {
-            None
-        };
-        if let Some(record) = record {
-            return Ok(match record.policy.context {
-                ReviewContextPolicy::CurrentSource { provider, .. } => Some(provider),
-                ReviewContextPolicy::Submitted => None,
-            });
-        }
+    /// The single current-source provider configured by the project for
+    /// collection routes. Refuses projects with zero or multiple providers.
+    pub(crate) fn collection_human_source_provider(&self) -> Result<String, ReviewRuntimeError> {
         let providers: std::collections::BTreeSet<_> = self
             .project
             .review_policies
@@ -331,7 +312,7 @@ impl CaseworkService {
         if providers.len() != 1 {
             return Err(ReviewRuntimeError::SourceProfileNotApplicable);
         }
-        Ok(Some(providers.into_iter().next().expect("one provider")))
+        Ok(providers.into_iter().next().expect("one provider"))
     }
 
     pub(crate) fn has_any_current_source_policy(&self) -> bool {
@@ -350,50 +331,33 @@ impl CaseworkService {
                 .all(|policy| matches!(policy.context, ReviewContextPolicy::CurrentSource { .. }))
     }
 
-    /// Decides Casework visibility before checking whether a task target needs
-    /// a separate human source credential. Invisible and unknown tasks both
-    /// fail with `NotFound`, concealing existence.
-    pub(crate) async fn requires_human_source_for_task(
+    /// Resolves the invocation-local human source provider after Casework
+    /// visibility has already succeeded. When a separate source bearer was
+    /// supplied on a single-target route, cryptographic same-human
+    /// verification runs here and any refusal is concealed as `NotFound`
+    /// (`visibility`) so development `failedCheck` and metrics never disclose
+    /// target existence.
+    pub(crate) async fn resolve_human_source_provider(
         &self,
-        actor: &ActorContext,
-        task_id: Uuid,
-        read_retained_if_decided: bool,
-        supervisory_assign: bool,
-    ) -> Result<bool, ReviewRuntimeError> {
-        let task = self
-            .store
-            .review_task_by_activity(actor, task_id, false, supervisory_assign)
-            .await?;
-        let record = self.store.review_request_for_task(task_id).await?;
-        if record.policy.context == ReviewContextPolicy::Submitted {
-            return Ok(false);
+        provider_id: &str,
+        token: &str,
+    ) -> Result<std::sync::Arc<dyn ReviewContextProvider>, ReviewRuntimeError> {
+        if let Some(pending) = &self.pending_source {
+            let original = self
+                .providers
+                .get(provider_id)
+                .ok_or(ReviewRuntimeError::NotFound)?;
+            return pending
+                .verify_and_wrap(provider_id, std::sync::Arc::clone(original))
+                .await;
         }
-        if read_retained_if_decided && task.state == ReviewTaskState::Decided {
-            return Ok(false);
+        if !self.source_admitted && token.trim().is_empty() {
+            return Err(ReviewRuntimeError::SourceAuthorizationRequired);
         }
-        Ok(true)
-    }
-
-    /// Decides Casework visibility before checking whether a request target
-    /// needs a separate human source credential. Invisible and unknown
-    /// requests both fail with `NotFound`, concealing existence.
-    pub(crate) async fn requires_human_source_for_request(
-        &self,
-        actor: &ActorContext,
-        request_id: Uuid,
-        read_retained_if_terminal: bool,
-    ) -> Result<bool, ReviewRuntimeError> {
-        let record = self
-            .store
-            .review_request_for_reviewer_if_visible(actor, request_id)
-            .await?;
-        if record.policy.context == ReviewContextPolicy::Submitted {
-            return Ok(false);
-        }
-        if read_retained_if_terminal && record.lifecycle != ReviewRequestLifecycle::Reviewing {
-            return Ok(false);
-        }
-        Ok(true)
+        self.providers
+            .get(provider_id)
+            .cloned()
+            .ok_or(ReviewRuntimeError::SourceUnavailable)
     }
     pub async fn erase_expired_reviews(&self) -> Result<u64, ReviewRuntimeError> {
         self.store.erase_expired_reviews_at(Utc::now()).await
@@ -1113,14 +1077,15 @@ impl CaseworkService {
                 else {
                     return Err(ReviewRuntimeError::Corrupt);
                 };
-                if delegated.is_none() && !self.source_admitted && token.trim().is_empty() {
-                    return Err(ReviewRuntimeError::SourceAuthorizationRequired);
-                }
+                let provider = if delegated.is_some() {
+                    self.providers
+                        .get(provider)
+                        .cloned()
+                        .ok_or(ReviewRuntimeError::SourceUnavailable)?
+                } else {
+                    self.resolve_human_source_provider(provider, token).await?
+                };
                 let profile = source_profile_id.ok_or(ReviewRuntimeError::SourceProfileRequired)?;
-                let provider = self
-                    .providers
-                    .get(provider)
-                    .ok_or(ReviewRuntimeError::SourceUnavailable)?;
                 let identity = ReviewContextIdentity {
                     subject: record.subject.clone(),
                     contract: contract.clone(),
@@ -1306,7 +1271,9 @@ impl CaseworkService {
         request: AssignmentRequest,
         idempotency_key: &str,
     ) -> Result<ReviewTask, ReviewRuntimeError> {
-        require_human_reviewer(actor)?;
+        if actor.role != CaseworkActsAs::Supervisor {
+            return Err(ReviewRuntimeError::Forbidden(FailedCheck::Operation));
+        }
         self.preflight_review_source(actor, task_id, true, source_profile_id, token)
             .await?;
         let membership_kinds = self.review_task_membership_kinds(task_id).await?;
@@ -1582,13 +1549,10 @@ impl CaseworkService {
         if matches!(
             record.policy.context,
             ReviewContextPolicy::CurrentSource { .. }
-        ) && !self.source_admitted
-            && token.trim().is_empty()
-        {
+        ) {
             self.store
-                .review_task_by_activity(actor, task_id, false, supervisory_assign)
+                .review_task_by_activity(actor, task_id, supervisory_assign, supervisory_assign)
                 .await?;
-            return Err(ReviewRuntimeError::SourceAuthorizationRequired);
         }
         ensure_review_result_retained(&record)?;
         self.preflight_review_record_source(&record, source_profile_id, token)
@@ -1604,23 +1568,19 @@ impl CaseworkService {
         source_profile_id: Option<&str>,
         token: &str,
     ) -> Result<(), ReviewRuntimeError> {
+        let task = self.store.review_task(actor, task_id).await?;
         let record = self.store.review_request_for_task(task_id).await?;
         ensure_review_result_retained(&record)?;
         if record.policy.context == ReviewContextPolicy::Submitted {
-            return if source_profile_id.is_some() {
+            return if source_profile_id.is_some() && self.pending_source.is_none() {
                 Err(ReviewRuntimeError::SourceProfileNotApplicable)
             } else {
                 Ok(())
             };
         }
-        let decided = self.store.review_task_decided(task_id).await?;
-        if decided {
+        if task.state == ReviewTaskState::Decided {
             Ok(())
         } else {
-            if !self.source_admitted && token.trim().is_empty() {
-                self.store.review_task(actor, task_id).await?;
-                return Err(ReviewRuntimeError::SourceAuthorizationRequired);
-            }
             self.preflight_review_disclosure(
                 &record,
                 SourceDisclosure::Reviewable,
@@ -1653,7 +1613,7 @@ impl CaseworkService {
         let record = self.store.review_request_record(request_id).await?;
         ensure_review_result_retained(&record)?;
         if record.policy.context == ReviewContextPolicy::Submitted {
-            return if source_profile_id.is_some() {
+            return if source_profile_id.is_some() && self.pending_source.is_none() {
                 Err(ReviewRuntimeError::SourceProfileNotApplicable)
             } else {
                 Ok(())
@@ -1679,19 +1639,10 @@ impl CaseworkService {
         source_profile_id: Option<&str>,
         token: &str,
     ) -> Result<(), ReviewRuntimeError> {
-        let record = self.store.review_request_record(request_id).await?;
-        if matches!(
-            record.policy.context,
-            ReviewContextPolicy::CurrentSource { .. }
-        ) && !self.source_admitted
-            && token.trim().is_empty()
-        {
-            self.store
-                .review_request_for_reviewer_if_visible(actor, request_id)
-                .await?;
-            return Err(ReviewRuntimeError::SourceAuthorizationRequired);
-        }
-        ensure_review_result_retained(&record)?;
+        let record = self
+            .store
+            .review_request_for_reviewer_if_visible(actor, request_id)
+            .await?;
         self.preflight_review_disclosure(
             &record,
             SourceDisclosure::for_request(&record),
@@ -1729,21 +1680,15 @@ impl CaseworkService {
         let require_reviewable = disclosure == SourceDisclosure::Reviewable;
         match &record.policy.context {
             ReviewContextPolicy::Submitted => {
-                if source_profile_id.is_some() {
+                if source_profile_id.is_some() && self.pending_source.is_none() {
                     Err(ReviewRuntimeError::SourceProfileNotApplicable)
                 } else {
                     Ok(())
                 }
             }
             ReviewContextPolicy::CurrentSource { provider, contract } => {
-                if !self.source_admitted && token.trim().is_empty() {
-                    return Err(ReviewRuntimeError::SourceAuthorizationRequired);
-                }
+                let provider = self.resolve_human_source_provider(provider, token).await?;
                 let profile = source_profile_id.ok_or(ReviewRuntimeError::SourceProfileRequired)?;
-                let provider = self
-                    .providers
-                    .get(provider)
-                    .ok_or(ReviewRuntimeError::SourceUnavailable)?;
                 let identity = ReviewContextIdentity {
                     subject: record.subject.clone(),
                     contract: contract.clone(),
@@ -2601,6 +2546,26 @@ impl PostgresStore {
         let record = request_from_row(&row)?;
         ensure_review_reviewer_access(&client, &record, actor, Some(task_id), false).await?;
         Ok(record)
+    }
+
+    async fn active_review_request_for_task(
+        &self,
+        task_id: Uuid,
+    ) -> Result<ReviewRequestRecord, ReviewRuntimeError> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                &request_query(
+                    "request_id=(SELECT t.request_id FROM casework_review_tasks t \
+                     JOIN casework_review_requests r ON r.request_id=t.request_id \
+                     WHERE t.task_id=$1 AND t.state IN('open','claimed') \
+                     AND r.lifecycle='reviewing' AND t.stage_index=r.active_stage_index)",
+                ),
+                &[&task_id],
+            )
+            .await?
+            .ok_or(ReviewRuntimeError::NotFound)?;
+        request_from_row(&row)
     }
 
     /// Whether a task is decided or closed. Both states are final, so a read

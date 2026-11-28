@@ -171,124 +171,66 @@ pub(super) async fn boundary(
     }
 }
 
-/// Refuses a human request to a current-source target when
-/// `Registry-Source-Authorization` is omitted, before any call to the source.
-/// Single-target visibility runs first so invisible and unknown targets keep
-/// their concealed 404 answer.
+fn role_matches(target: Target, role: CaseworkActsAs) -> bool {
+    match target {
+        Target::Collection(CollectionTarget::Reviewer)
+        | Target::Task {
+            kind: TaskTargetKind::Read | TaskTargetKind::Other,
+            ..
+        }
+        | Target::Request { .. } => {
+            matches!(role, CaseworkActsAs::Staff | CaseworkActsAs::Supervisor)
+        }
+        Target::Collection(CollectionTarget::Supervisor)
+        | Target::Task {
+            kind: TaskTargetKind::Assign,
+            ..
+        } => role == CaseworkActsAs::Supervisor,
+        Target::Collection(CollectionTarget::Administrator) => {
+            role == CaseworkActsAs::Administrator
+        }
+    }
+}
+
+/// Refuses a human collection request when `Registry-Source-Authorization` is
+/// omitted and every policy in the project is current-source (or a source
+/// profile was explicitly selected), before any store or source I/O.
+/// Single-target routes resolve preconditions, role, visibility and eligibility
+/// in their own handlers before issuing a source challenge.
 async fn require_source_authorization(
     state: &HttpState,
     method: &Method,
     path: &str,
     headers: &HeaderMap,
 ) -> Result<(), HttpError> {
-    let Some(target) = target(method, path) else {
+    let Some(target @ Target::Collection(_)) = target(method, path) else {
         return Ok(());
     };
     let Ok((actor, _)) = authenticate(state, headers).await else {
         return Ok(());
     };
-    match target {
-        Target::Collection(kind) => {
-            let role_matches = match kind {
-                CollectionTarget::Reviewer => {
-                    matches!(
-                        actor.role,
-                        CaseworkActsAs::Staff | CaseworkActsAs::Supervisor
-                    )
-                }
-                CollectionTarget::Supervisor => actor.role == CaseworkActsAs::Supervisor,
-                CollectionTarget::Administrator => actor.role == CaseworkActsAs::Administrator,
-            };
-            if !role_matches || !state.service.has_any_current_source_policy() {
-                return Ok(());
-            }
-            if state.service.has_only_current_source_policies()
-                || headers.contains_key(SOURCE_PROFILE_HEADER)
-            {
-                return Err(HttpError::SourceAuthorizationRequired);
-            }
-            Ok(())
-        }
-        Target::Task { id, kind } => {
-            let role_matches = match kind {
-                TaskTargetKind::Assign => actor.role == CaseworkActsAs::Supervisor,
-                TaskTargetKind::Read | TaskTargetKind::Other => {
-                    matches!(
-                        actor.role,
-                        CaseworkActsAs::Staff | CaseworkActsAs::Supervisor
-                    )
-                }
-            };
-            if !role_matches {
-                return Ok(());
-            }
-            match state
-                .service
-                .requires_human_source_for_task(
-                    &actor,
-                    id,
-                    kind == TaskTargetKind::Read,
-                    kind == TaskTargetKind::Assign,
-                )
-                .await
-            {
-                Ok(true) => Err(HttpError::SourceAuthorizationRequired),
-                Ok(false)
-                | Err(
-                    ReviewRuntimeError::NotFound
-                    | ReviewRuntimeError::Forbidden(_)
-                    | ReviewRuntimeError::ResultExpired,
-                ) => Ok(()),
-                Err(error) => Err(error.into()),
-            }
-        }
-        Target::Request { id, kind } => {
-            if !matches!(
-                actor.role,
-                CaseworkActsAs::Staff | CaseworkActsAs::Supervisor
-            ) {
-                return Ok(());
-            }
-            match state
-                .service
-                .requires_human_source_for_request(&actor, id, kind == RequestTargetKind::History)
-                .await
-            {
-                Ok(true) => Err(HttpError::SourceAuthorizationRequired),
-                Ok(false)
-                | Err(
-                    ReviewRuntimeError::NotFound
-                    | ReviewRuntimeError::Forbidden(_)
-                    | ReviewRuntimeError::ResultExpired,
-                ) => Ok(()),
-                Err(error) => Err(error.into()),
-            }
-        }
+    if !role_matches(target, actor.role) || !state.service.has_any_current_source_policy() {
+        return Ok(());
     }
+    if state.service.has_only_current_source_policies()
+        || headers.contains_key(SOURCE_PROFILE_HEADER)
+    {
+        return Err(HttpError::SourceAuthorizationRequired);
+    }
+    Ok(())
 }
 
-/// Target-dependent refusals keep the ordinary concealed-row shape: a refused
-/// source credential on a current-source target, or an unknown target id,
-/// answers as not found.
-fn conceal_target_error(target: Target, error: HttpError) -> HttpError {
-    match (target, error) {
-        (Target::Task { .. } | Target::Request { .. }, HttpError::NotFound(check)) => {
-            HttpError::NotFound(check)
-        }
-        (Target::Task { .. } | Target::Request { .. }, HttpError::AuthenticationRefused(check)) => {
-            HttpError::NotFound(check)
-        }
-        (Target::Task { .. } | Target::Request { .. }, HttpError::SourceProfileNotApplicable) => {
-            HttpError::NotFound(FailedCheck::Visibility)
-        }
-        (_, error) => error,
-    }
-}
-
-/// Admits one request that carries a separate human source bearer. `None`
-/// means the target is under a submitted-context policy, which reads no
-/// source: the pair is neither verified nor forwarded, and the primary
-/// credential and the handler decide the request alone.
+/// Admits one request that carries a separate human source bearer.
+///
+/// For collection routes, cryptographic same-human verification runs here
+/// against the project's single current-source provider before any inbox read
+/// (even empty pages). For single-target task/request routes, only
+/// target-independent syntax and primary authentication run here; provider
+/// selection and same-human verification are deferred inside `CaseworkService`
+/// until route extractors, preconditions, role checks and Casework visibility
+/// have succeeded. `None` strips the source headers when the caller's role
+/// cannot use the route so the handler returns its normal role refusal without
+/// touching the database or any source provider.
 async fn admit(
     state: &HttpState,
     method: &Method,
@@ -313,54 +255,66 @@ async fn admit(
     if actor.role == CaseworkActsAs::Requester {
         return Err(HttpError::ProfileNotAuthorized(FailedCheck::AccessProfile));
     }
-    let Some(provider) = state
-        .service
-        .human_source_provider(
-            match target {
-                Target::Task { id, .. } => Some(id),
-                _ => None,
-            },
-            match target {
-                Target::Request { id, .. } => Some(id),
-                _ => None,
-            },
-        )
-        .await
-        .map_err(|error| conceal_target_error(target, error.into()))?
-    else {
+    if !role_matches(target, actor.role) {
         return Ok(None);
-    };
-    // This fatal verification precedes any inbox observation, even empty pages.
-    state
-        .authenticator
-        .verify_human_source_pair(primary, source, &provider)
-        .await
-        .map_err(|error| conceal_target_error(target, error.into()))?;
-    let original = state.service.providers.get(&provider).ok_or_else(|| {
-        conceal_target_error(
-            target,
-            HttpError::AuthenticationRefused(FailedCheck::AccessProfile),
-        )
-    })?;
-    let scoped = VerifiedSourceProvider {
-        inner: Arc::clone(original),
-        token: Zeroizing::new(source.to_owned()),
-        profile: profile.to_owned(),
-    };
-    let mut providers = (*state.service.providers).clone();
-    providers.insert(provider, Arc::new(scoped));
-    let mut state = state.clone();
-    state.service.providers = Arc::new(providers);
-    state.service.source_admitted = true;
-    Ok(Some(state))
+    }
+    match target {
+        Target::Collection(_) => {
+            let provider = state.service.collection_human_source_provider()?;
+            // This fatal verification precedes any inbox observation, even empty pages.
+            state
+                .authenticator
+                .verify_human_source_pair(primary, source, &provider)
+                .await?;
+            let original = state
+                .service
+                .providers
+                .get(&provider)
+                .ok_or(HttpError::AuthenticationRefused(FailedCheck::AccessProfile))?;
+            let scoped = VerifiedSourceProvider::new(
+                Arc::clone(original),
+                Arc::new(Zeroizing::new(source.to_owned())),
+                profile.to_owned(),
+            );
+            let mut providers = (*state.service.providers).clone();
+            providers.insert(provider, Arc::new(scoped));
+            let mut state = state.clone();
+            state.service.providers = Arc::new(providers);
+            state.service.source_admitted = true;
+            Ok(Some(state))
+        }
+        Target::Task { .. } | Target::Request { .. } => {
+            let mut state = state.clone();
+            state.service.pending_source = Some(crate::service::PendingHumanSource::new(
+                Arc::clone(&state.authenticator),
+                primary.to_owned(),
+                source.to_owned(),
+                profile.to_owned(),
+            ));
+            Ok(Some(state))
+        }
+    }
 }
 
 /// Only constructed after cryptographic same-human and exact provider admission.
 /// The request owns this handle; no store or process-wide cache receives it.
-struct VerifiedSourceProvider {
+pub(crate) struct VerifiedSourceProvider {
     inner: Arc<dyn ReviewContextProvider>,
-    token: Zeroizing<String>,
+    token: Arc<Zeroizing<String>>,
     profile: String,
+}
+impl VerifiedSourceProvider {
+    pub(crate) fn new(
+        inner: Arc<dyn ReviewContextProvider>,
+        token: Arc<Zeroizing<String>>,
+        profile: String,
+    ) -> Self {
+        Self {
+            inner,
+            token,
+            profile,
+        }
+    }
 }
 impl std::fmt::Debug for VerifiedSourceProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -584,16 +538,16 @@ mod tests {
     async fn verified_provider_handles_do_not_forward_casework_or_mix_invocations() {
         let captured = Arc::new(Mutex::new(Vec::new()));
         let inner: Arc<dyn ReviewContextProvider> = Arc::new(Capture(captured.clone()));
-        let first = VerifiedSourceProvider {
-            inner: inner.clone(),
-            token: Zeroizing::new("source-first-canary".into()),
-            profile: "source-profile".into(),
-        };
-        let second = VerifiedSourceProvider {
+        let first = VerifiedSourceProvider::new(
+            inner.clone(),
+            Arc::new(Zeroizing::new("source-first-canary".into())),
+            "source-profile".into(),
+        );
+        let second = VerifiedSourceProvider::new(
             inner,
-            token: Zeroizing::new("source-second-canary".into()),
-            profile: "source-profile".into(),
-        };
+            Arc::new(Zeroizing::new("source-second-canary".into())),
+            "source-profile".into(),
+        );
         assert!(!format!("{first:?}").contains("canary"));
         let digest = ContentDigest::parse(&format!("sha256:{}", "a".repeat(64))).unwrap();
         let identity = ReviewContextIdentity {

@@ -852,15 +852,13 @@ formats:
         whenOmitted: refused
       - pointer: /people/*/grants/casework/claims
         whenOmitted: closed
-      - pointer: /people/*/caseworkContext
-        whenOmitted: closed
       - pointer: /bindings/bregReviewAuthority/runIssuerBinding
         whenOmitted: closed
       - pointer: /bindings/bregReviewAuthority/runIssuerBinding/producer
         whenOmitted: refused
       - pointer: /bindings/bregReviewAuthority/runIssuerBinding/initiator
         whenOmitted: closed
-    restrictingMembers: [/issuer, /application/client, /application/callbackPath, /products/*/audience, /people/*/grants/breg/profile, /people/*/grants/casework/profile, /people/*/caseworkContext]
+    restrictingMembers: [/issuer, /application/client, /application/callbackPath, /products/*/audience, /people/*/grants/breg/profile, /people/*/grants/casework/profile]
   - id: rstack/scenarios
     product: rstack
     title: Registry Stack authored development scenarios
@@ -1574,9 +1572,11 @@ formats:
         whenOmitted: closed
       - pointer: /authentication/oidc/delegatedStaffReaders/*/representedHuman
         whenOmitted: refused
+      - pointer: /contextProviders/*/humanSourceAuthentication
+        whenOmitted: refused
       - pointer: /package/expectedDigest
         whenOmitted: open
-    restrictingMembers: [/authentication/oidc/issuers/*/allowedClients, /authentication/oidc/issuers/*/assertionIssuers, /authentication/oidc/delegatedStaffReaders/*/representedHuman]
+    restrictingMembers: [/authentication/oidc/issuers/*/allowedClients, /authentication/oidc/issuers/*/assertionIssuers, /authentication/oidc/delegatedStaffReaders/*/representedHuman, /contextProviders/*/humanSourceAuthentication]
   - id: casework/fixture
     product: casework
     title: Casework fixture
