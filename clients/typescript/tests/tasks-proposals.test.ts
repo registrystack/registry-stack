@@ -1069,10 +1069,10 @@ test('a list that learns a newer revision does not change the condition a comman
 // The register marks Submit unavailable while a required slot is empty. The helper follows the link.
 test('submit follows the register: unavailable with attachment-required refuses before sending', async () => {
   const doc = fixture('proposal-draft')
-  doc.links['submit']!.availability = { available: false, observedRevision: 3, reason: 'attachment-required', recovery: 'refresh' }
+  doc.links['submit']!.availability = { available: false, observedRevision: 3, reason: 'attachment-required', recovery: 'correct-input' }
   const { seen, commands } = register({ [`GET ${P}`]: () => ok(doc) })
   const p = await commands.get('prop-1')
-  assert.deepEqual([p.can.submit.available, p.can.submit.reason], [false, 'attachment-required'])
+  assert.deepEqual([p.can.submit.available, p.can.submit.reason, p.can.submit.recovery], [false, 'attachment-required', 'correct-input'])
   assert.equal(p.can.submit.message, 'A required document is missing. Add it before sending.')
   seen.length = 0
   await refusal(commands.submit(p), 'client.command-unavailable', 'attachment-required')
