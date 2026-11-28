@@ -13,7 +13,7 @@ use registry_breg::api::{VerifiedClaimValue, VerifiedRequestClaims};
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::parse_project_json;
 use registry_breg_client::{
-    BRegActionInvocationRequest, BRegIdempotencyKey, BRegProblemCode, BRegProposalState,
+    BRegActionInvocationRequest, BRegIdempotencyKey, BRegProposal, BRegProposalState,
     BRegRecordOptions,
 };
 use serde_json::{json, Map, Value};
@@ -231,6 +231,30 @@ async fn frozen_effect_fields(
         .collect()
 }
 
+async fn send_submit(
+    fixture: &client_http::ClientFixture,
+    draft: &BRegProposal,
+    key: &str,
+) -> (reqwest::StatusCode, Value) {
+    let document = serde_json::to_value(draft).unwrap();
+    let response = reqwest::Client::new()
+        .post(format!(
+            "{}/v1/proposals/{}/submit?accessProfile=clerk",
+            fixture.http.base_url,
+            draft.id()
+        ))
+        .header(
+            "if-match",
+            document["links"]["submit"]["ifMatch"].as_str().unwrap(),
+        )
+        .header("idempotency-key", key)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    (response.status(), response.json().await.unwrap())
+}
+
 #[test]
 fn generated_identifier_proposal_fixture_compiles() {
     let registry = registry();
@@ -260,8 +284,8 @@ async fn proposal_submit_freezes_generated_identifiers_and_recovery_never_alloca
         .value
         .select_action("register-target-with-document", "clerk")
         .unwrap();
-    // Sequence increments survive transaction rollback, so this disposable
-    // trigger proves the missing-attachment refusal happens after allocation.
+    // Sequence increments survive rollback, so the probe can distinguish a
+    // refusal before allocation from a failure that rolls back allocations.
     fixture
         .database
         .admin
@@ -298,22 +322,52 @@ async fn proposal_submit_freezes_generated_identifiers_and_recovery_never_alloca
         .await
         .unwrap()
         .value;
-    let missing_document_submit = client
-        .prepare_proposal(
-            &missing_document_draft,
-            "submit",
-            json!({}),
-            &key("generated-missing-document-submit"),
+    let (status, problem) = send_submit(
+        &fixture,
+        &missing_document_draft,
+        "generated-missing-document-submit",
+    )
+    .await;
+    assert_eq!(status, 422, "{problem}");
+    assert_eq!(problem["code"], "attachment.required");
+    assert!(!fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT is_called FROM registry_internal.generated_identifier_submit_probe",
+            &[],
         )
+        .await
+        .unwrap()
+        .get::<_, bool>(0));
+    assert_eq!(allocation_state(&fixture).await, (0, 0, 0));
+
+    let input = BRegActionInvocationRequest::new(
+        &action,
+        map(json!({"name":"First target","jurisdiction":"zone-a"})),
+        None,
+    )
+    .unwrap();
+    let draft = client
+        .start_proposal(&action, &input, &key("generated-start"))
+        .await
+        .unwrap()
+        .value;
+    fixture
+        .database
+        .admin
+        .batch_execute(
+            "CREATE FUNCTION registry_internal.fail_generated_identifier_submit()
+             RETURNS trigger LANGUAGE plpgsql AS $body$
+             BEGIN RAISE EXCEPTION 'forced generated identifier Submit failure'; END $body$;
+             CREATE TRIGGER fail_generated_identifier_submit
+             BEFORE INSERT ON registry_internal.registry_proposal_submissions
+             FOR EACH ROW EXECUTE FUNCTION registry_internal.fail_generated_identifier_submit()",
+        )
+        .await
         .unwrap();
-    assert_eq!(
-        client
-            .execute_proposal(&missing_document_submit)
-            .await
-            .unwrap_err()
-            .problem_code(),
-        Some(BRegProblemCode::PreconditionFailed)
-    );
+    let (status, problem) = send_submit(&fixture, &draft, "generated-submit-one").await;
+    assert!(status.is_server_error(), "{status}: {problem}");
     assert_eq!(
         fixture
             .database
@@ -338,25 +392,16 @@ async fn proposal_submit_freezes_generated_identifiers_and_recovery_never_alloca
         .database
         .admin
         .batch_execute(
-            "DROP TRIGGER observe_generated_identifier_reservation ON
+            "DROP TRIGGER fail_generated_identifier_submit ON
+               registry_internal.registry_proposal_submissions;
+             DROP FUNCTION registry_internal.fail_generated_identifier_submit();
+             DROP TRIGGER observe_generated_identifier_reservation ON
                registry_internal.registry_generated_identifier_reservations;
              DROP FUNCTION registry_internal.observe_generated_identifier_reservation();
              DROP SEQUENCE registry_internal.generated_identifier_submit_probe",
         )
         .await
         .unwrap();
-
-    let input = BRegActionInvocationRequest::new(
-        &action,
-        map(json!({"name":"First target","jurisdiction":"zone-a"})),
-        None,
-    )
-    .unwrap();
-    let draft = client
-        .start_proposal(&action, &input, &key("generated-start"))
-        .await
-        .unwrap()
-        .value;
 
     let submit = client
         .prepare_proposal(&draft, "submit", json!({}), &key("generated-submit-one"))
@@ -388,6 +433,24 @@ async fn proposal_submit_freezes_generated_identifiers_and_recovery_never_alloca
     );
     assert_eq!(allocation_state(&fixture).await, (2, 1, 2));
 
+    // A permanent application refusal returns the frozen submission to the party.
+    let first_proposal_id = uuid::Uuid::parse_str(submitted.id()).unwrap();
+    let first_submission_version = i64::from(submitted.submission_version());
+    assert_eq!(
+        fixture
+            .database
+            .admin
+            .execute(
+                "UPDATE registry_internal.registry_proposal_application_jobs
+                 SET state='blocked', attempt_count=1, last_error_code='application-refused'
+                 WHERE action_id='register-target' AND proposal_id=$1 AND submission_version=$2",
+                &[&first_proposal_id, &first_submission_version],
+            )
+            .await
+            .unwrap(),
+        1
+    );
+    let submitted = client.read_proposal(&submitted).await.unwrap().value;
     let revise = client
         .prepare_proposal(&submitted, "revise", json!({}), &key("generated-revise"))
         .unwrap();
