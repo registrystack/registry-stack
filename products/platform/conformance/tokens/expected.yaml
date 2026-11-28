@@ -364,17 +364,17 @@ rows:
     against: plain-read
     configuration: default
     products:
-      breg: { main: refused/claims, basis: observed, target: admitted/unspecified, changedBy: caller-contract, landed: true }
+      breg: { main: refused/claims, basis: observed, target: refused/claims, changedBy: dev-posture, landed: true, targetReason: "rstack dev tokens carry registry_posture: development, which production refuses while development admits" }
       casework: { main: refused/scope, basis: observed, target: admitted, changedBy: caller-contract, landed: true }
       messaging: { main: admitted/unspecified, basis: observed, target: admitted/unspecified, changedBy: none }
-      scheduling: { main: refused/claims, basis: observed, target: admitted/unspecified, changedBy: caller-contract, landed: true }
+      scheduling: { main: refused/claims, basis: observed, target: refused/claims, changedBy: dev-posture, landed: true, targetReason: "rstack dev tokens carry registry_posture: development, which production refuses while development admits" }
       documents: { main: refused/profile, basis: observed, target: refused/profile, changedBy: caller-contract, landed: true, targetReason: "every Documents profile names a kind, service or human, and this token names none" }
       coordinator: { main: refused/scope, basis: observed, target: admitted, changedBy: caller-contract, landed: true }
       adapter: { main: admitted, basis: observed, target: admitted, changedBy: none }
-      evidence: { main: refused/claims, basis: observed, target: admitted/unspecified, changedBy: caller-contract, landed: false }
+      evidence: { main: refused/claims, basis: observed, target: refused/claims, changedBy: dev-posture, landed: true, targetReason: "rstack dev tokens carry registry_posture: development, which production refuses while development admits" }
       render: { main: refused/scope, basis: observed, target: admitted, changedBy: caller-contract, landed: true, reason: "Render requires the fixed scope render:render and has no scope setting; the fixture carries records:get" }
       mcp-edge: { main: admitted, basis: observed, target: admitted, changedBy: none }
-      evidence-oid4vci: { main: admitted, basis: observed, target: admitted, changedBy: none }
+      evidence-oid4vci: { main: refused/claims, basis: observed, target: refused/claims, changedBy: dev-posture, landed: true, targetReason: "rstack dev tokens carry registry_posture: development, which production refuses while development admits" }
   - fixture: keycloak-client-credentials
     against: human-only-profile
     configuration: recipe

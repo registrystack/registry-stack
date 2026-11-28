@@ -3761,6 +3761,7 @@ mod tests {
             let mut expected_names: BTreeSet<_> = raw.keys().map(String::as_str).collect();
             expected_names.extend([
                 "registry_actor_kind",
+                "registry_posture",
                 "iss",
                 "aud",
                 "sub",
@@ -3770,6 +3771,7 @@ mod tests {
                 "exp",
                 "jti",
             ]);
+            assert_eq!(minted["registry_posture"], "development");
             assert!(
                 minted
                     .as_object()
