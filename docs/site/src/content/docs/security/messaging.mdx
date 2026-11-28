@@ -129,16 +129,20 @@ Plain `http` and `loopback-plaintext` SMTP are limited to loopback.
 Loopback means an address in `127.0.0.0/8`, `::1` or an IPv4-mapped form of a `127.0.0.0/8` address, or the name `localhost` in any letter case, which Messaging connects to only through the loopback addresses it resolved. `a.localhost` and `localhost.` are ordinary named hosts.
 SMTP refuses `localhost.` and `gateway.localhost`, and connects only to the loopback address it
 checked.
-A production listener posture refuses plaintext SMTP at `messagingctl check` and at startup.
+SMTP `tls: loopback-plaintext` is accepted in either deployment posture when the host is a loopback
+literal or `localhost`, the port is explicit and neither `587` nor `465`, and every resolved address
+is loopback.
 (MESSAGING-SEC-03)
 
 {/* Evidence: products/messaging/contracts/security-invariant-matrix.yaml MESSAGING-SEC-03;
+    products/messaging/contracts/recorded-decisions.yaml MESSAGING-DEC-26;
     crates/registry-messaging/src/providers/tests.rs
     an_activated_provider_resolving_to_loopback_is_refused_before_connecting;
     crates/registry-messaging/src/http_provider/mod.rs allowed_private_cidrs;
     crates/registry-messaging/src/smtp/settings.rs
     plaintext_is_refused_for_a_host_that_is_not_loopback,
     the_well_known_ports_require_their_tls_mode;
+    crates/registry-messagingctl/src/lib.rs a_plaintext_loopback_relay_is_admitted_behind_a_tls_edge;
     crates/registry-messaging/src/config.rs plaintext_postgres_is_refused_outside_the_test_build. */}
 
 ### Templates

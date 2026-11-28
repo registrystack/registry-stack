@@ -93,8 +93,10 @@ invariants:
       final request bytes; keys remain outside provider scripts. Runtime-owned
       authorization and signing headers cannot be supplied by a script.
       A private, shared, or unique-local address needs an exact
-      allowedPrivateCidrs entry; loopback is reachable only in a development
-      mode, and metadata never.
+      allowedPrivateCidrs entry; loopback is reachable only through an
+      explicit loopback destination (plain http to a loopback host, or SMTP
+      tls: loopback-plaintext with an explicit non-submission port, accepted
+      in either deployment posture), and metadata never.
     refusal: >-
       Refuse the send before any byte leaves and record the attempt as not
       sent.
