@@ -672,10 +672,10 @@ async fn exercise_breg_client(
         .get_record("protected-units", protected_identifier, &protected_options)
         .await
         .expect_err("public reader access to the protected route stays concealed");
-    assert_eq!(concealed.status(), Some(StatusCode::NOT_FOUND.as_u16()));
+    assert_eq!(concealed.status(), Some(StatusCode::FORBIDDEN.as_u16()));
     assert_eq!(
         concealed.problem_code(),
-        Some(BRegProblemCode::ResourceNotFound)
+        Some(BRegProblemCode::ProfileNotAuthorized)
     );
 }
 
@@ -776,22 +776,14 @@ async fn assert_concealed_equivalence(
     unknown: Response<Body>,
     protected: &Value,
 ) {
-    assert_eq!(unauthorized.status(), StatusCode::NOT_FOUND);
+    assert_eq!(unauthorized.status(), StatusCode::FORBIDDEN);
     assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     assert!(unauthorized.headers().get("link").is_none());
     assert!(unknown.headers().get("link").is_none());
-    let mut unauthorized = json_from_response(unauthorized).await;
-    let mut unknown = json_from_response(unknown).await;
-    unauthorized
-        .as_object_mut()
-        .expect("problem object")
-        .remove("traceId");
-    unknown
-        .as_object_mut()
-        .expect("problem object")
-        .remove("traceId");
-    assert_eq!(unauthorized, unknown);
-    assert_eq!(unauthorized["code"], "resource.not_found");
+    let unauthorized = json_from_response(unauthorized).await;
+    let unknown = json_from_response(unknown).await;
+    assert_eq!(unauthorized["code"], "profile.not-authorized");
+    assert_eq!(unknown["code"], "resource.not_found");
     let rendered = unauthorized.to_string();
     assert!(!rendered.contains("protected-units"));
     assert!(!rendered.contains(

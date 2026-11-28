@@ -623,7 +623,7 @@ async fn review_context_requires_record_grant_and_current_membership() {
         .await;
         assert_eq!(
             code,
-            StatusCode::NOT_FOUND,
+            StatusCode::FORBIDDEN,
             "ordinary reader gained {suffix}: {public}"
         );
     }
@@ -720,20 +720,48 @@ async fn review_context_requires_record_grant_and_current_membership() {
         b"frozen-review-document"
     );
     let wrong_digest = format!("sha256%3A{}", "f".repeat(64));
-    for refused in [
-        format!("/v1/proposals/{id}?accessProfile=task-reviewer"),
-        format!("/v1/proposals/{id}/attachments/support?submissionVersion=1&accessProfile=task-reviewer"),
-        saved_download.replace("attachments/support", "attachments/private"),
-        saved_download.replace("reviewContextField=document", "reviewContextField=optionalDocument"),
-        saved_download.replace("submissionVersion=1", "submissionVersion=2"),
-        saved_download.replace(value["effectDigest"].as_str().unwrap().replace(':', "%3A").as_str(), &wrong_digest),
-        saved_download.replace(value["context"]["contract"]["schemaDigest"].as_str().unwrap().replace(':', "%3A").as_str(), &wrong_digest),
-        saved_download.replace("accessProfile=task-reviewer", "accessProfile=clerk"),
+    for (refused, expected) in [
+        (
+            format!("/v1/proposals/{id}?accessProfile=task-reviewer"),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            format!("/v1/proposals/{id}/attachments/support?submissionVersion=1&accessProfile=task-reviewer"),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            saved_download.replace("attachments/support", "attachments/private"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            saved_download.replace("reviewContextField=document", "reviewContextField=optionalDocument"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            saved_download.replace("submissionVersion=1", "submissionVersion=2"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            saved_download.replace(value["effectDigest"].as_str().unwrap().replace(':', "%3A").as_str(), &wrong_digest),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            saved_download.replace(value["context"]["contract"]["schemaDigest"].as_str().unwrap().replace(':', "%3A").as_str(), &wrong_digest),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            saved_download.replace("accessProfile=task-reviewer", "accessProfile=clerk"),
+            StatusCode::FORBIDDEN,
+        ),
     ] {
         let response = reqwest::Client::new().get(format!("{}{}", reader.base_url, refused)).send().await.unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{refused}");
+        assert_eq!(response.status(), expected, "{refused}");
     }
-    for method in [Method::PATCH, Method::DELETE, Method::POST] {
+    for (method, expected) in [
+        (Method::PATCH, StatusCode::NOT_FOUND),
+        (Method::DELETE, StatusCode::NOT_FOUND),
+        (Method::POST, StatusCode::FORBIDDEN),
+    ] {
         let denied_path = if method == Method::POST {
             format!("/v1/proposals/{id}/submit?accessProfile=task-reviewer")
         } else {
@@ -744,7 +772,7 @@ async fn review_context_requires_record_grant_and_current_membership() {
             .send()
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.status(), expected);
     }
     let (code, concealed, _) = send(
         &reader,
@@ -757,7 +785,7 @@ async fn review_context_requires_record_grant_and_current_membership() {
     .await;
     assert_eq!(
         code,
-        StatusCode::NOT_FOUND,
+        StatusCode::FORBIDDEN,
         "context authority gained status: {concealed}"
     );
     for permissions in [
@@ -787,14 +815,16 @@ async fn review_context_requires_record_grant_and_current_membership() {
             StatusCode::NOT_FOUND
         );
     }
-    for (claim, value) in [
+    for (claim, value, expected) in [
         (
             "registry_grant_source_issuer",
             json!("https://other.example"),
+            StatusCode::FORBIDDEN,
         ),
         (
             "identity",
             json!({"jurisdiction":"zone-a","recordJurisdiction":"zone-b"}),
+            StatusCode::NOT_FOUND,
         ),
     ] {
         let mut wrong = composed.clone();
@@ -804,8 +834,7 @@ async fn review_context_requires_record_grant_and_current_membership() {
             .await;
         let (code, value, _) = send(&caller, Method::GET, &path, Value::Null, None, None).await;
         assert_eq!(
-            code,
-            StatusCode::NOT_FOUND,
+            code, expected,
             "mismatched source or row bound disclosed context: {value}"
         );
     }
@@ -1168,11 +1197,20 @@ async fn explicit_service_assessment_preserves_scope_actor_target_and_record_dis
         json!({"currentName":"current-name-canary","proposedName":"Frozen requested name"})
     );
     assert_review_contract(&fixture.registry, &context);
-    for suffix in [
-        "review-context?accessProfile=human-review",
-        "review-context?accessProfile=narrow-assessment",
-        "review-context?accessProfile=clerk",
-        "review-status?accessProfile=assessment",
+    for (suffix, expected) in [
+        (
+            "review-context?accessProfile=human-review",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "review-context?accessProfile=narrow-assessment",
+            StatusCode::NOT_FOUND,
+        ),
+        ("review-context?accessProfile=clerk", StatusCode::FORBIDDEN),
+        (
+            "review-status?accessProfile=assessment",
+            StatusCode::FORBIDDEN,
+        ),
     ] {
         let (code, concealed, _) = send(
             &caller,
@@ -1184,36 +1222,47 @@ async fn explicit_service_assessment_preserves_scope_actor_target_and_record_dis
         )
         .await;
         assert_eq!(
-            code,
-            StatusCode::NOT_FOUND,
+            code, expected,
             "wrong purpose/profile disclosed context: {concealed}"
         );
         assert!(!concealed.to_string().contains("current-name-canary"));
     }
-    for authority in [
-        claims(
-            "proposal:manage",
-            "automatic-assessment",
-            "zone-a",
-            "zone-a",
+    for (authority, expected) in [
+        (
+            claims(
+                "proposal:manage",
+                "automatic-assessment",
+                "zone-a",
+                "zone-a",
+            ),
+            StatusCode::FORBIDDEN,
         ),
-        claims(
-            "proposal:assess",
-            "registry-administration",
-            "zone-a",
-            "zone-a",
+        (
+            claims(
+                "proposal:assess",
+                "registry-administration",
+                "zone-a",
+                "zone-a",
+            ),
+            StatusCode::FORBIDDEN,
         ),
-        claims(
-            "proposal:assess",
-            "automatic-assessment",
-            "zone-b",
-            "zone-a",
+        (
+            claims(
+                "proposal:assess",
+                "automatic-assessment",
+                "zone-b",
+                "zone-a",
+            ),
+            StatusCode::NOT_FOUND,
         ),
-        claims(
-            "proposal:assess",
-            "automatic-assessment",
-            "zone-a",
-            "zone-b",
+        (
+            claims(
+                "proposal:assess",
+                "automatic-assessment",
+                "zone-a",
+                "zone-b",
+            ),
+            StatusCode::NOT_FOUND,
         ),
     ] {
         let refused = fixture
@@ -1222,8 +1271,7 @@ async fn explicit_service_assessment_preserves_scope_actor_target_and_record_dis
         let (code, concealed, _) =
             send(&refused, Method::GET, &path, Value::Null, None, None).await;
         assert_eq!(
-            code,
-            StatusCode::NOT_FOUND,
+            code, expected,
             "assessment widened current authority: {concealed}"
         );
         assert!(!concealed.to_string().contains("current-name-canary"));
@@ -1951,7 +1999,7 @@ async fn review_status_service_reads_only_its_exact_frozen_review_binding() {
         .await;
         assert_eq!(
             code,
-            StatusCode::NOT_FOUND,
+            StatusCode::FORBIDDEN,
             "status service gained another surface: {value}"
         );
     }
@@ -1964,7 +2012,7 @@ async fn review_status_service_reads_only_its_exact_frozen_review_binding() {
         send(&human, Method::GET, &path, Value::Null, None, None)
             .await
             .0,
-        StatusCode::NOT_FOUND
+        StatusCode::FORBIDDEN
     );
     let row=fixture.database.admin.query_one("SELECT create_request,expected_policy,expected_submission_digest FROM registry_internal.registry_proposal_review_submissions",&[]).await.unwrap();
     let stored: Value = row.get(0);
@@ -2224,7 +2272,7 @@ async fn review_status_service_reads_only_its_exact_frozen_review_binding() {
         "context does not expose status correlation"
     );
     let (code, denied, _) = send(&human, Method::GET, &path, Value::Null, None, None).await;
-    assert_eq!(code, StatusCode::NOT_FOUND);
+    assert_eq!(code, StatusCode::FORBIDDEN);
     assert!(!denied
         .to_string()
         .contains(&accepted.request_id.to_string()));
@@ -2971,7 +3019,7 @@ async fn record_history_never_names_the_proposal_to_a_standing_agent() {
     .await;
     assert_eq!(
         code,
-        StatusCode::NOT_FOUND,
+        StatusCode::FORBIDDEN,
         "a standing agent cannot read the Proposal itself: {proposal}"
     );
     let list = history(&agent, "targets", &target, "clerk").await;
@@ -3130,5 +3178,359 @@ async fn record_history_keeps_the_proposal_after_operator_erasure() {
     .await;
     assert_eq!(code, StatusCode::OK, "{proposal}");
     assert_eq!(proposal["state"], "applied", "{proposal}");
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn proposal_admission_failure_is_byte_identical_for_existing_and_unknown_ids() {
+    use axum::body::{to_bytes, Body};
+    use axum::http::{Method as AxumMethod, Request as AxumRequest, StatusCode as AxumStatus};
+    use tower::ServiceExt as _;
+
+    let fixture = client_http::ClientFixture::start(registry(false), clerk()).await;
+    let (_, target) = seed(&fixture).await;
+    let (status, proposal, _) = send(
+        &fixture.http,
+        Method::POST,
+        "/v1/actions/correct-name/proposals?accessProfile=clerk",
+        json!({"input": {"target": target, "value": "Beta"}}),
+        Some("proposal-1"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{proposal}");
+    let existing_id = proposal["id"].as_str().unwrap().to_owned();
+    let unknown_id = "00000000-0000-4000-8000-00000000dead";
+
+    let app = registry_breg::api::router(fixture.service());
+    let unpermitted = VerifiedRequestClaims::authenticated(
+        "registry_principal",
+        "other-caller",
+        BTreeSet::from(["unrelated:scope".to_owned()]),
+        Some("registry-administration".to_owned()),
+        BTreeMap::from([(
+            "jurisdiction".to_owned(),
+            VerifiedClaimValue::direct_string("zone-a").unwrap(),
+        )]),
+    )
+    .unwrap();
+
+    for (method, path_existing, path_unknown, body_bytes) in [
+        (
+            AxumMethod::GET,
+            format!("/v1/proposals/{existing_id}"),
+            format!("/v1/proposals/{unknown_id}"),
+            Vec::new(),
+        ),
+        (
+            AxumMethod::POST,
+            format!("/v1/proposals/{existing_id}/submit"),
+            format!("/v1/proposals/{unknown_id}/submit"),
+            b"{}".to_vec(),
+        ),
+    ] {
+        let mut req_existing = AxumRequest::builder()
+            .method(method.clone())
+            .uri(&path_existing)
+            .header("content-type", "application/json")
+            .header("idempotency-key", "prop-admit-existing")
+            .body(Body::from(body_bytes.clone()))
+            .unwrap();
+        req_existing.extensions_mut().insert(unpermitted.clone());
+        let resp_existing = app.clone().oneshot(req_existing).await.unwrap();
+        assert_eq!(resp_existing.status(), AxumStatus::FORBIDDEN);
+        let bytes_existing = to_bytes(resp_existing.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+
+        let mut req_unknown = AxumRequest::builder()
+            .method(method)
+            .uri(&path_unknown)
+            .header("content-type", "application/json")
+            .header("idempotency-key", "prop-admit-unknown")
+            .body(Body::from(body_bytes))
+            .unwrap();
+        req_unknown.extensions_mut().insert(unpermitted.clone());
+        let resp_unknown = app.clone().oneshot(req_unknown).await.unwrap();
+        assert_eq!(resp_unknown.status(), AxumStatus::FORBIDDEN);
+        let bytes_unknown = to_bytes(resp_unknown.into_body(), 64 * 1024).await.unwrap();
+
+        let mut existing_problem: Value = serde_json::from_slice(&bytes_existing).unwrap();
+        let mut unknown_problem: Value = serde_json::from_slice(&bytes_unknown).unwrap();
+        assert!(existing_problem["traceId"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()));
+        assert!(unknown_problem["traceId"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()));
+        existing_problem.as_object_mut().unwrap().remove("traceId");
+        unknown_problem.as_object_mut().unwrap().remove("traceId");
+        assert_eq!(
+            serde_json::to_vec(&existing_problem).unwrap(),
+            serde_json::to_vec(&unknown_problem).unwrap(),
+            "Proposal admission refusal must not distinguish existing ({path_existing}) and unknown ({path_unknown}) ids"
+        );
+        assert_eq!(existing_problem["code"], "profile.not-authorized");
+    }
+
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_identity_only_token_reaches_only_its_own_rows_when_anyone_can_sign_up() {
+    use axum::body::{to_bytes, Body};
+    use axum::http::{Method as AxumMethod, Request as AxumRequest, StatusCode as AxumStatus};
+    use registry_breg::auth::AuthenticatorIssuer;
+    use registry_platform_oidc::{ActorKind, DeclaredKinds};
+    use tower::ServiceExt as _;
+
+    let project = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "kind": "BRegProject",
+        "project": {
+            "id": "self-service-notes",
+            "version": "1",
+            "defaultLanguage": "en",
+            "canonicalBaseIri": "https://notes.example.test"
+        },
+        "datasets": {"notes": {}},
+        "recordTypes": {
+            "note": {
+                "primaryDataset": "notes",
+                "route": "notes",
+                "mutationMode": "mutable",
+                "fields": [
+                    {"id": "owner", "type": "string", "required": true, "maximumLength": 64, "classification": "internal"},
+                    {"id": "body", "type": "string", "required": true, "maximumLength": 128, "classification": "internal"}
+                ]
+            }
+        },
+        "accessProfiles": {
+            "self-service": {
+                "default": true,
+                "principalClaim": "sub",
+                "actorKind": "human",
+                "requiredScopes": "unrestricted",
+                "permissions": {
+                    "records": [{
+                        "recordType": "note",
+                        "operations": ["create", "get", "list", "patch"],
+                        "readableFields": ["owner", "body"],
+                        "writableFields": ["owner", "body"],
+                        "rowBoundaries": [{"field": "owner", "operator": "equals", "claim": "sub"}]
+                    }]
+                }
+            }
+        }
+    });
+
+    let compiled = compile(project);
+    let placeholder_claims = VerifiedRequestClaims::authenticated(
+        "sub",
+        "bootstrap",
+        BTreeSet::new(),
+        None,
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let fixture = client_http::ClientFixture::start(compiled, placeholder_claims).await;
+
+    let idp = MockIdp::start().await;
+    let verifier = oidc_verifier_config(idp.issuer(), vec!["urn:example:breg".into()]);
+    assert!(
+        verifier.allowed_clients.is_empty(),
+        "allowedClients is unrestricted"
+    );
+    let key_source = Arc::new(JwksFetcher::new_with_fetch_url_policy(
+        idp.jwks_uri(),
+        JwksFetcherConfig::defaults(),
+        FetchUrlPolicy::https_or_loopback(),
+    ));
+    let auth = Arc::new(
+        RegistryAuthenticator::with_issuers(
+            &fixture.registry,
+            vec![
+                AuthenticatorIssuer::new("citizen-idp", verifier, key_source)
+                    .with_declared_kinds(DeclaredKinds::Issuer(ActorKind::Human)),
+            ],
+            AuthorityClaimConfig::new("sub", None),
+        )
+        .unwrap(),
+    );
+    let app = registry_breg::api::authenticated_router(fixture.service(), auth);
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mint = |sub: &str, client: &str| {
+        idp.mint_token(json!({
+            "iss": idp.issuer(),
+            "aud": "urn:example:breg",
+            "sub": sub,
+            "client_id": client,
+            "iat": now.saturating_sub(5),
+            "exp": now + 600
+        }))
+    };
+    let alice_token = mint("alice", "mobile-client-1");
+    let bob_token = mint("bob", "web-client-2");
+
+    let send_bearer = |method: AxumMethod,
+                       uri: &str,
+                       token: &str,
+                       key: Option<&str>,
+                       etag: Option<&str>,
+                       content_type: Option<&str>,
+                       body: Option<Value>| {
+        let mut builder = AxumRequest::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {token}"));
+        if let Some(key) = key {
+            builder = builder.header("idempotency-key", key);
+        }
+        if let Some(etag) = etag {
+            builder = builder.header("if-match", etag);
+        }
+        let body = match body {
+            Some(payload) => {
+                builder =
+                    builder.header("content-type", content_type.unwrap_or("application/json"));
+                Body::from(serde_json::to_vec(&payload).unwrap())
+            }
+            None => Body::empty(),
+        };
+        builder.body(body).unwrap()
+    };
+
+    // Alice and Bob each create one note inside their own subject boundary.
+    let resp = app
+        .clone()
+        .oneshot(send_bearer(
+            AxumMethod::POST,
+            "/v1/records/notes",
+            &alice_token,
+            Some("alice-create-1"),
+            None,
+            None,
+            Some(json!({"data": {"owner": "alice", "body": "alice-note"}})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), AxumStatus::CREATED);
+    let alice_etag = resp
+        .headers()
+        .get("etag")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let alice_note: Value =
+        serde_json::from_slice(&to_bytes(resp.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    let alice_id = alice_note["data"]["recordIdentifier"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let resp = app
+        .clone()
+        .oneshot(send_bearer(
+            AxumMethod::POST,
+            "/v1/records/notes",
+            &bob_token,
+            Some("bob-create-1"),
+            None,
+            None,
+            Some(json!({"data": {"owner": "bob", "body": "bob-note"}})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), AxumStatus::CREATED);
+    let bob_note: Value =
+        serde_json::from_slice(&to_bytes(resp.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    let bob_id = bob_note["data"]["recordIdentifier"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // List returns only Alice's row.
+    let resp = app
+        .clone()
+        .oneshot(send_bearer(
+            AxumMethod::GET,
+            "/v1/records/notes",
+            &alice_token,
+            None,
+            None,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), AxumStatus::OK);
+    let list: Value =
+        serde_json::from_slice(&to_bytes(resp.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{list}");
+    assert_eq!(items[0]["recordIdentifier"], alice_id, "{list}");
+
+    // Bob's record id is concealed as 404.
+    let resp = app
+        .clone()
+        .oneshot(send_bearer(
+            AxumMethod::GET,
+            &format!("/v1/records/notes/{bob_id}"),
+            &alice_token,
+            None,
+            None,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), AxumStatus::NOT_FOUND);
+    let problem: Value =
+        serde_json::from_slice(&to_bytes(resp.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    assert_eq!(problem["code"], "resource.not_found");
+
+    // Creating a row outside Alice's subject boundary is refused 403 write.outside-boundary.
+    let resp = app
+        .clone()
+        .oneshot(send_bearer(
+            AxumMethod::POST,
+            "/v1/records/notes",
+            &alice_token,
+            Some("alice-create-bob"),
+            None,
+            None,
+            Some(json!({"data": {"owner": "bob", "body": "forged"}})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), AxumStatus::FORBIDDEN);
+    let problem: Value =
+        serde_json::from_slice(&to_bytes(resp.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    assert_eq!(problem["code"], "write.outside-boundary");
+
+    // Patching Alice's own row to move it outside her boundary is refused 403 write.outside-boundary.
+    let resp = app
+        .clone()
+        .oneshot(send_bearer(
+            AxumMethod::PATCH,
+            &format!("/v1/records/notes/{alice_id}"),
+            &alice_token,
+            Some("alice-patch-bob"),
+            Some(&alice_etag),
+            Some("application/json-patch+json"),
+            Some(json!([{"op": "replace", "path": "/data/owner", "value": "bob"}])),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), AxumStatus::FORBIDDEN);
+    let problem: Value =
+        serde_json::from_slice(&to_bytes(resp.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    assert_eq!(problem["code"], "write.outside-boundary");
+
     fixture.finish().await;
 }

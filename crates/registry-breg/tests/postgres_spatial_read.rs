@@ -701,7 +701,7 @@ async fn real_postgres_spatial_bbox_reads_preserve_authority_and_geojson_audit()
         assert!(
             matches!(
                 response.status(),
-                StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND
+                StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
             ),
             "{uri} refuses without releasing a row"
         );
@@ -724,8 +724,8 @@ async fn real_postgres_spatial_bbox_reads_preserve_authority_and_geojson_audit()
         ),
     ] {
         let response = send(&app, uri, Some(claims), None).await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        assert_eq!(body_json(response).await["code"], "resource.not_found");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(body_json(response).await["code"], "profile.not-authorized");
     }
 
     for uri in [
@@ -2845,8 +2845,8 @@ async fn gis_profile_admission_refusals_are_audited_without_changing_discovery()
     ] {
         let before = harness.database.audit_records().len();
         let response = send(&app, items, Some(caller), None).await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        assert_eq!(body_json(response).await["code"], "resource.not_found");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(body_json(response).await["code"], "profile.not-authorized");
         let records = harness.database.audit_records();
         assert_eq!(
             records.len(),
@@ -2859,16 +2859,29 @@ async fn gis_profile_admission_refusals_are_audited_without_changing_discovery()
         assert_eq!(refusal["selectedAccessProfile"], "map-reader");
     }
 
-    // Discovery keeps its existing concealment and does not become a data read.
-    for uri in [
-        "/v1/gis/collections/service-site.map-reader",
-        "/v1/gis/collections/canary-unknown-collection/items",
-        "/v1/gis/collections/service-site.no-bbox/items",
+    // Discovery does not become a data read: admission failure answers 403
+    // and unknown or non-GIS collections stay 404.
+    for (uri, expected_status, expected_code) in [
+        (
+            "/v1/gis/collections/service-site.map-reader",
+            StatusCode::FORBIDDEN,
+            "profile.not-authorized",
+        ),
+        (
+            "/v1/gis/collections/canary-unknown-collection/items",
+            StatusCode::NOT_FOUND,
+            "resource.not_found",
+        ),
+        (
+            "/v1/gis/collections/service-site.no-bbox/items",
+            StatusCode::NOT_FOUND,
+            "resource.not_found",
+        ),
     ] {
         let before = harness.database.audit_records().len();
         let response = send(&app, uri, Some(claims_without_scope()), None).await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        assert_eq!(body_json(response).await["code"], "resource.not_found");
+        assert_eq!(response.status(), expected_status);
+        assert_eq!(body_json(response).await["code"], expected_code);
         assert_eq!(harness.database.audit_records().len(), before);
     }
     assert!(

@@ -1034,7 +1034,7 @@ fn ambiguous_action_can_require_explicit_profile_but_cannot_have_two_defaults() 
             .iter()
             .find(|parameter| parameter["name"] == "accessProfile")
             .unwrap();
-        assert_eq!(selector["required"], true);
+        assert_eq!(selector["required"], false);
     }
     project
         .access_profiles

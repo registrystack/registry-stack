@@ -1234,7 +1234,7 @@ pub(crate) fn openapi_action_operation(
             traceparent_schema(),
             "Optional W3C trace context. Responses carry Registry trace context for the request.",
         ),
-        access_profile_parameter(route.default_access_profile.is_none()),
+        access_profile_parameter(),
     ];
     if route.kind == ActionRouteKind::Invoke {
         parameters.push(header_parameter(
@@ -2588,7 +2588,7 @@ pub(crate) fn openapi_access_log_operation(
                 traceparent_schema(),
                 "Optional W3C trace context. Responses carry Registry trace context for the request."
             ),
-            access_profile_parameter(route.default_access_profile.is_none()),
+            access_profile_parameter(),
             query_parameter(
                 "limit",
                 false,
@@ -2700,7 +2700,7 @@ pub(crate) fn openapi_record_attachment_operation(
                 traceparent_schema(),
                 "Optional W3C trace context. Responses carry Registry trace context for the request."
             ),
-            access_profile_parameter(route.default_access_profile.is_none())
+            access_profile_parameter()
         ]),
     );
     let content = slot
@@ -3125,9 +3125,7 @@ fn operation_parameters(
         traceparent_schema(),
         "Optional W3C trace context. Responses carry Registry trace context for the request.",
     ));
-    parameters.push(access_profile_parameter(
-        route.default_access_profile.is_none(),
-    ));
+    parameters.push(access_profile_parameter());
     match route.operation {
         Operation::Get => {
             parameters.push(query_parameter(
@@ -3313,13 +3311,13 @@ fn query_parameter(
     })
 }
 
-fn access_profile_parameter(required: bool) -> Value {
+fn access_profile_parameter() -> Value {
     query_parameter(
         "accessProfile",
-        required,
+        false,
         false,
         json!({"type": "string", "maxLength": crate::query::MAX_IDENTIFIER_BYTES}),
-        "Select one compiled access profile. Required when the route has no default; otherwise omission uses its default.",
+        "Select one compiled access profile. When omitted, the sole admitting profile or the route default is used; if several admit with no default, the route answers 400 access-profile.ambiguous.",
     )
 }
 
@@ -4610,6 +4608,12 @@ fn problem_schema() -> Value {
                     "items": {"type": "string", "minLength": 1, "maxLength": 64}
                 }
             },
+            "accessProfiles": {
+                "type": "array",
+                "minItems": 2,
+                "uniqueItems": true,
+                "items": {"type": "string", "minLength": 1, "maxLength": 128}
+            },
             "code": {
                 "type": "string",
                 "enum": crate::problem::ProblemCode::DOCUMENTED
@@ -4687,6 +4691,17 @@ fn problem_schema() -> Value {
             {
                 "if": {"properties": {"code": {"not": {"const": "statistical_dataset.version_withdrawn"}}}},
                 "then": {"not": {"required": ["reasonCode"]}}
+            },
+            {
+                "if": {"properties": {"code": {"const": "access-profile.ambiguous"}}},
+                "then": {
+                    "required": ["accessProfiles"],
+                    "properties": {"status": {"const": 400}}
+                }
+            },
+            {
+                "if": {"properties": {"code": {"not": {"const": "access-profile.ambiguous"}}}},
+                "then": {"not": {"required": ["accessProfiles"]}}
             },
             {
                 "if": {"properties": {"code": {"const": "action.evidence_failed"}}},

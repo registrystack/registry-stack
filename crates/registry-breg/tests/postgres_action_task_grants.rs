@@ -255,7 +255,7 @@ async fn task_action_scope_subjects_replay_and_fresh_revocation_are_enforced() {
         .unwrap();
     assert_eq!(
         refused.status(),
-        reqwest::StatusCode::NOT_FOUND,
+        reqwest::StatusCode::FORBIDDEN,
         "the router refuses standing actor Invoke before body parsing"
     );
     let entries = fixture.audit_capture.entries();

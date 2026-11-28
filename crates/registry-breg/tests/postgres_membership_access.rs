@@ -312,7 +312,7 @@ async fn real_postgres_membership_reads_recheck_live_membership_and_hide_process
             &member,
         )
         .await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(status, StatusCode::FORBIDDEN);
 
         let (status, _, body) = send(
             &app,

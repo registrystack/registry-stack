@@ -547,7 +547,7 @@ async fn real_postgres_batch_is_bounded_authorized_atomic_and_exactly_replayable
         }}]}),
     )
     .await;
-    assert_eq!(wrong_purpose.status(), StatusCode::NOT_FOUND);
+    assert_eq!(wrong_purpose.status(), StatusCode::FORBIDDEN);
     let wrong_boundary = send_json(
         &app,
         "/v1/records/widgets:batch",

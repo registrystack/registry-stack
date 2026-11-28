@@ -17,10 +17,11 @@ use registry_platform_audit::{AuditDestination, AuditDestinationKind, AuditProfi
 use registry_platform_config::{
     check_metrics_bind_address, check_metrics_bind_apart, Admitted, AllowedClients, AuditKeyConfig,
     CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ClientRule, DatabaseTransport,
-    DatabaseTransportError, DeclaredPosture, DevelopmentWitness, FoundExplicitSetting, JwksSource,
-    LoadedRuntimeConfig, MetricsBindError, PackageConfig as SharedPackageConfig, Posture,
-    PostureReport, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, SecretError, SecretFileCheck,
-    SecretReference, SecretResolver, TaskGrantStatusConfig, REMOVED_OIDC_JWKS_SOURCE_KIND,
+    DatabaseTransportError, DeclaredPosture, DevelopmentWitness, ExplicitProductionSetting,
+    FoundExplicitSetting, JwksSource, LoadedRuntimeConfig, MetricsBindError,
+    PackageConfig as SharedPackageConfig, Posture, PostureReport, RemovedKey, RuntimeConfigLoader,
+    RuntimeEnvelope, SecretError, SecretFileCheck, SecretReference, SecretResolver, SettingOrigin,
+    TaskGrantStatusConfig, REMOVED_OIDC_JWKS_SOURCE_KIND,
 };
 use registry_platform_crypto::{delivery_signature::DeliveryKeys, PublicJwk, SigningAlgorithm};
 #[cfg(feature = "schema")]
@@ -33,7 +34,8 @@ use registry_platform_oidc::{
     StaticJwksError, TokenVerifierConfig,
 };
 use registry_platform_yaml::{
-    lookalike_local_id_pairs, Diagnostic, Report, RetiredApiVersion, Severity, Source, Url,
+    lookalike_local_id_pairs, Diagnostic, LocalId, Related, Report, RetiredApiVersion, Severity,
+    Source, Url,
 };
 #[cfg(feature = "schema")]
 use registry_platform_yaml::{BoundedU32, BoundedU64};
@@ -983,6 +985,21 @@ pub(crate) fn load_verified_startup_config(
     decide_startup_posture(&mut report, &verified, path, package_root)
         .map_err(StartupError::RuntimeConfig)?;
     let mut config = config.map_err(StartupError::RuntimeConfig)?;
+    let profile_problems =
+        config
+            .authentication
+            .access_profile_diagnostics(verified.registry(), Some(path), None);
+    if !profile_problems.is_empty() {
+        return Err(StartupError::RuntimeConfig(RuntimeConfigError::Reader(
+            ReaderRefusal(ReaderRefusalKind::Diagnostics(profile_problems)),
+        )));
+    }
+    for setting in config
+        .authentication
+        .combination_posture_settings(verified.registry())
+    {
+        report.record_explicit(setting);
+    }
     config.posture = report;
     config.source_path = Some(path.to_path_buf());
     config
@@ -1207,6 +1224,11 @@ pub fn check_runtime_config(
                 }
                 if let Some(registry) = registry {
                     if !check.defers_within("/authentication") {
+                        diagnostics.extend(config.authentication().access_profile_diagnostics(
+                            registry,
+                            Some(path),
+                            Some(&check),
+                        ));
                         if let Err(error) = config.authentication().check_against(registry) {
                             let (pointer, code) = authentication_refusal_site(error);
                             diagnostics.push(check.error_at(
@@ -1217,6 +1239,11 @@ pub fn check_runtime_config(
                                 "Correct the authentication block so it agrees with the project's access profiles.",
                             ));
                         }
+                        explicit_settings.extend(
+                            config
+                                .authentication()
+                                .combination_posture_settings(registry),
+                        );
                     }
                     diagnostics.extend(external_source_diagnostics(&check, &config, registry));
                     for problem in config.external_refresh_diagnostics(registry) {
@@ -1357,6 +1384,12 @@ fn authentication_refusal_site(error: AuthenticationConfigError) -> (&'static st
             "/authentication/authorityClaims/principal",
             "breg.runtime.principal-claim-mismatch",
         ),
+        AuthenticationConfigError::UnknownAccessProfile => {
+            (ISSUERS_POINTER, "breg.runtime.unknown-access-profile")
+        }
+        AuthenticationConfigError::PrincipalAcrossIssuers => {
+            (ISSUERS_POINTER, "breg.runtime.principal-across-issuers")
+        }
         _ => (
             "/authentication/authorityClaims",
             "breg.runtime.invalid-authority-claims",
@@ -2220,7 +2253,14 @@ impl RuntimeConfig {
             .source_path
             .as_deref()
             .unwrap_or_else(|| Path::new("<runtime>"));
-        decide_startup_posture(&mut self.posture, package, path, self.package.root())
+        decide_startup_posture(&mut self.posture, package, path, self.package.root())?;
+        for setting in self
+            .authentication
+            .combination_posture_settings(package.registry())
+        {
+            self.posture.record_explicit(setting);
+        }
+        Ok(())
     }
 
     pub(crate) fn peer_policy(&self) -> registry_platform_httputil::PeerPolicy {
@@ -2749,7 +2789,146 @@ impl AuthenticationConfig {
             &self.authority_claim_config(),
         )
     }
+
+    /// Check `accessProfiles` on every issuer entry against the compiled
+    /// registry: unknown profile references and principal-reading or
+    /// client-restricted profiles reachable from two or more issuer entries.
+    fn access_profile_diagnostics(
+        &self,
+        registry: &CompiledRegistry,
+        runtime_path: Option<&Path>,
+        check: Option<&registry_platform_config::RuntimeFileCheck<RawRuntimeConfig>>,
+    ) -> Vec<Diagnostic> {
+        let profile_facts = crate::auth::compiled_profile_facts(registry);
+        let mut diagnostics = Vec::new();
+        for entry in self.oidc.issuers() {
+            if let Some(listed) = entry.access_profiles() {
+                for (index, profile_id) in listed.iter().enumerate() {
+                    if !profile_facts.contains_key(profile_id) {
+                        let pointer = format!("{}/accessProfiles/{index}", entry.pointer());
+                        let code = "breg.runtime.unknown-access-profile";
+                        let message = "This issuer entry names an access profile that the compiled registry does not declare.";
+                        let action = "List only access profiles declared in the registry project, or omit accessProfiles to reach every profile.";
+                        let diag = if let Some(check) = check {
+                            check.error_at(RUNTIME_CONFIG_KIND, code, &pointer, message, action)
+                        } else {
+                            let mut diag = Diagnostic::error(code, &pointer, message, action);
+                            diag.source = runtime_path.map(|path| Source {
+                                file: path.display().to_string(),
+                                line: None,
+                                column: None,
+                            });
+                            diag
+                        };
+                        diagnostics.push(diag);
+                    }
+                }
+            }
+        }
+        if self.oidc.issuers().count() > 1 {
+            let mut reported_pairs = BTreeSet::<(String, String)>::new();
+            for (profile_id, facts) in &profile_facts {
+                if !facts.reads_principal && !facts.has_requester_clients {
+                    continue;
+                }
+                let reaching = self
+                    .oidc
+                    .issuers()
+                    .filter(|entry| entry.reaches_profile(profile_id))
+                    .collect::<Vec<_>>();
+                if reaching.len() < 2 {
+                    continue;
+                }
+                let first = reaching[0];
+                for second in &reaching[1..] {
+                    if !reported_pairs.insert((first.id().to_owned(), second.id().to_owned())) {
+                        continue;
+                    }
+                    let second_pointer = second.pointer();
+                    let first_pointer = first.pointer();
+                    let code = "breg.runtime.principal-across-issuers";
+                    let message = "An access profile that reads the principal or names requester clients is reachable from more than one issuer entry.";
+                    let action = "Set accessProfiles on each issuer entry so every profile that reads the principal or names requester clients is reached by at most one issuer entry.";
+                    let related_note = "the other issuer entry that reaches this access profile";
+                    let diag = if let Some(check) = check {
+                        let mut diag = check.error_at_key(
+                            RUNTIME_CONFIG_KIND,
+                            code,
+                            &second_pointer,
+                            message,
+                            action,
+                        );
+                        check.add_related_key(&mut diag, &first_pointer, related_note);
+                        diag
+                    } else {
+                        let mut diag = Diagnostic::error(code, &second_pointer, message, action);
+                        let file = runtime_path
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_default();
+                        diag.source = runtime_path.map(|_| Source {
+                            file: file.clone(),
+                            line: None,
+                            column: None,
+                        });
+                        diag.related.push(Related {
+                            file,
+                            line: None,
+                            column: None,
+                            path: first_pointer,
+                            message: related_note.to_owned(),
+                        });
+                        diag
+                    };
+                    diagnostics.push(diag);
+                }
+            }
+        }
+        diagnostics
+    }
+
+    /// Explicit production settings that arise from the combination of this
+    /// authentication block and the compiled registry's access profiles.
+    pub(crate) fn combination_posture_settings(
+        &self,
+        registry: &CompiledRegistry,
+    ) -> Vec<FoundExplicitSetting> {
+        let profile_facts = crate::auth::compiled_profile_facts(registry);
+        let mut settings = Vec::new();
+        for (profile_id, facts) in &profile_facts {
+            if facts.has_subject_row_rule {
+                continue;
+            }
+            let admitted = self.oidc.issuers().any(|entry| {
+                if !entry.reaches_profile(profile_id) {
+                    return false;
+                }
+                match entry.declared_kinds() {
+                    DeclaredKinds::None => false,
+                    DeclaredKinds::Issuer(kind) => facts.admits_scopeless_declared_kind(*kind),
+                    DeclaredKinds::Clients(clients) => clients
+                        .values()
+                        .any(|kind| facts.admits_scopeless_declared_kind(*kind)),
+                }
+            });
+            if admitted {
+                settings.push(FoundExplicitSetting {
+                    setting: &SCOPELESS_WITHOUT_SUBJECT_RULE,
+                    pointer: Some(format!("/accessProfiles/{profile_id}")),
+                    position: None,
+                    origin: SettingOrigin::Combination,
+                });
+            }
+        }
+        settings
+    }
 }
+
+static SCOPELESS_WITHOUT_SUBJECT_RULE: ExplicitProductionSetting = ExplicitProductionSetting {
+    code: "breg.posture.scopeless-without-subject-rule",
+    key: "accessProfiles",
+    summary:
+        "a profile admits declared-kind tokens with no scope and no row rule keyed on the subject",
+};
 
 impl fmt::Debug for AuthenticationConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -2893,6 +3072,7 @@ pub struct OidcVerifierConfig {
     allow_insecure_http: bool,
     verifier: TokenVerifierConfig,
     declared: DeclaredKinds,
+    access_profiles: Option<Vec<String>>,
 }
 
 impl OidcVerifierConfig {
@@ -2985,6 +3165,24 @@ impl OidcVerifierConfig {
         .with_leeway(leeway);
         let declared =
             DeclaredKinds::from_core(core).map_err(|_| RuntimeConfigError::InvalidOidc)?;
+        let access_profiles = match &raw.access_profiles {
+            None => None,
+            Some(profiles) => {
+                let ids = profiles
+                    .iter()
+                    .map(|id| id.as_str().to_owned())
+                    .collect::<Vec<_>>();
+                if ids.is_empty() {
+                    return Err(RuntimeConfigError::InvalidOidc);
+                }
+                validate_bounded_list(&ids)?;
+                let unique = ids.iter().collect::<HashSet<_>>();
+                if unique.len() != ids.len() {
+                    return Err(RuntimeConfigError::InvalidOidc);
+                }
+                Some(ids)
+            }
+        };
         Ok(Self {
             id: id.to_owned(),
             issuer: core.provider.issuer.as_str().to_owned(),
@@ -2999,15 +3197,40 @@ impl OidcVerifierConfig {
             allow_insecure_http: core.provider.allow_insecure_http,
             verifier,
             declared,
+            access_profiles,
         })
+    }
+
+    /// The compiled access profiles this issuer entry may reach, or `None` when
+    /// it reaches every profile in the package.
+    #[must_use]
+    pub fn access_profiles(&self) -> Option<&[String]> {
+        self.access_profiles.as_deref()
+    }
+
+    /// True when this issuer entry reaches `profile_id`.
+    #[must_use]
+    pub fn reaches_profile(&self, profile_id: &str) -> bool {
+        self.access_profiles
+            .as_ref()
+            .is_none_or(|listed| listed.iter().any(|id| id == profile_id))
+    }
+
+    pub(crate) fn declared_kinds(&self) -> &DeclaredKinds {
+        &self.declared
     }
 
     /// This entry as the authenticator verifies it, with `key_source` as
     /// where its signing keys come from.
     #[must_use]
     pub fn authenticator_issuer(&self, key_source: Arc<JwksFetcher>) -> AuthenticatorIssuer {
-        AuthenticatorIssuer::new(self.id.clone(), self.token_verifier_config(), key_source)
-            .with_declared_kinds(self.declared.clone())
+        let issuer =
+            AuthenticatorIssuer::new(self.id.clone(), self.token_verifier_config(), key_source)
+                .with_declared_kinds(self.declared.clone());
+        match &self.access_profiles {
+            Some(profiles) => issuer.with_access_profiles(profiles.iter().cloned()),
+            None => issuer,
+        }
     }
 
     pub fn discovery_config(&self) -> OidcDiscoveryConfig {
@@ -4156,11 +4379,11 @@ struct RawOidcVerifierConfig {
     #[serde(
         default,
         skip_serializing_if = "BTreeMap::is_empty",
-        deserialize_with = "non_empty_assertion_issuers"
+        deserialize_with = "registry_platform_config::non_empty_assertion_issuers"
     )]
     #[cfg_attr(
         feature = "schema",
-        schemars(schema_with = "external_id_map_schema::<Vec<String>>")
+        schemars(schema_with = "registry_platform_config::assertion_issuers_schema")
     )]
     assertion_issuers: BTreeMap<String, Vec<String>>,
     #[serde(deserialize_with = "crate::contract::bounded_u64::<_, 1, 7_200>")]
@@ -4177,6 +4400,16 @@ struct RawOidcVerifierConfig {
     /// Optional JWKS fetch and cache tuning. Defaults to bounded cache behavior.
     #[serde(default)]
     jwks_cache: RawJwksCacheConfig,
+    /// The compiled access profiles this issuer entry may reach. Omitted, it
+    /// reaches every profile in the package; written, it lists at least one
+    /// profile identifier.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_non_empty_access_profiles"
+    )]
+    #[cfg_attr(feature = "schema", schemars(schema_with = "access_profiles_schema"))]
+    access_profiles: Option<Vec<LocalId>>,
 }
 
 impl CallerIssuerEntry for RawOidcVerifierConfig {
@@ -4203,43 +4436,32 @@ fn non_empty_revoked_key_ids<'de, D: serde::Deserializer<'de>>(
     Ok(kids)
 }
 
-/// An empty mapping is not how the file says "no assertion-issuer rule"
-/// (CFG-EMPTY-2): omitting the member says it.
-fn non_empty_assertion_issuers<'de, D: serde::Deserializer<'de>>(
+/// An empty list is not how the file says "reach every profile" (CFG-EMPTY-2):
+/// omitting `accessProfiles` says it.
+fn optional_non_empty_access_profiles<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<BTreeMap<String, Vec<String>>, D::Error> {
-    let issuers = external_id_map::<_, ListedIssuers>(deserializer)?;
-    if issuers.is_empty() {
+) -> std::result::Result<Option<Vec<LocalId>>, D::Error> {
+    let profiles = Option::<Vec<LocalId>>::deserialize(deserializer)?;
+    if profiles.as_ref().is_some_and(Vec::is_empty) {
         return Err(registry_platform_yaml::Invalid::expected(
-            "at least one client",
-            "List at least one client with its assertion issuers, or omit assertionIssuers to apply no assertion-issuer rule.",
-        ).into_error());
+            "at least one access profile",
+            "List at least one access profile this issuer entry reaches, or omit accessProfiles to reach every profile.",
+        )
+        .into_error());
     }
-    Ok(issuers
-        .into_iter()
-        .map(|(client, issuers)| (client, issuers.0))
-        .collect())
+    Ok(profiles)
 }
 
-/// The authorities one listed client may exchange from. An empty list is not
-/// how the file says "this client may exchange from no authority"
-/// (CFG-EMPTY-2): leaving the client out says it.
-struct ListedIssuers(Vec<String>);
-
-impl<'de> Deserialize<'de> for ListedIssuers {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Self, D::Error> {
-        let issuers = Vec::<String>::deserialize(deserializer)?;
-        if issuers.is_empty() {
-            return Err(registry_platform_yaml::Invalid::expected(
-                "at least one assertion issuer",
-                "List at least one assertion issuer for this client, or remove the client: a client that is not listed may exchange from no authority.",
-            )
-            .into_error());
-        }
-        Ok(Self(issuers))
-    }
+#[cfg(feature = "schema")]
+fn access_profiles_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let item = generator.subschema_for::<LocalId>();
+    schemars::json_schema!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": MAX_LIST_ITEMS,
+        "uniqueItems": true,
+        "items": item
+    })
 }
 
 #[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]
@@ -4902,7 +5124,8 @@ fn install_schema_constraints(schema: &mut Value) {
         }
     }
     // `non_empty_revoked_key_ids` refuses a list that names no key, and
-    // `ListedIssuers` a client listed with no assertion issuer.
+    // `registry_platform_config::non_empty_assertion_issuers` refuses a client
+    // listed with no assertion issuer.
     for pointer in [
         "/$defs/RawOidcVerifierConfig/properties/revokedKeyIds",
         "/$defs/RawOidcVerifierConfig/properties/assertionIssuers/additionalProperties",

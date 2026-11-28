@@ -194,8 +194,16 @@ async fn holder_identity_is_a_draft_value_but_submit_authority_remains_server_ow
     let metadata = client.registry_contract(Some("clerk")).await.unwrap().value;
     assert!(metadata.select_action("correct-name", "on-behalf").is_err());
     let action = metadata.select_action("correct-name", "clerk").unwrap();
+    // Omitting accessProfile selects the one profile that admits this caller (clerk).
+    let selected_by_fit = reqwest::Client::new()
+        .post(format!("{}{}", fixture.http.base_url, action.invoke_path()))
+        .header("Idempotency-Key", "selected-by-fit-profile")
+        .json(&json!({"input":{"applicant":"holder","value":"Application"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(selected_by_fit.status(), reqwest::StatusCode::CREATED);
     for suffix in [
-        "",
         "?accessProfile=on-behalf",
         "?accessProfile=unknown-profile-canary",
     ] {
@@ -210,9 +218,9 @@ async fn holder_identity_is_a_draft_value_but_submit_authority_remains_server_ow
             .send()
             .await
             .unwrap();
-        assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+        assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
         let problem: Value = response.json().await.unwrap();
-        assert_eq!(problem["code"], "resource.not_found");
+        assert_eq!(problem["code"], "profile.not-authorized");
         for hidden in ["on-behalf", "unknown-profile-canary", "clerk"] {
             assert!(!problem.to_string().contains(hidden));
         }
@@ -1286,51 +1294,65 @@ async fn known_proposal_http_authorization_refusals_are_value_free_and_audit_gat
             "GET",
             "review-context?accessProfile=clerk",
             "get-review-context",
+            reqwest::StatusCode::FORBIDDEN,
         ),
         (
             "GET",
             "review-status?accessProfile=clerk",
             "get-review-status",
+            reqwest::StatusCode::FORBIDDEN,
         ),
         (
             "GET",
             "review-context?accessProfile=missing-record-claim",
             "get-review-context",
+            reqwest::StatusCode::NOT_FOUND,
         ),
-        ("POST", "rebase?accessProfile=rebase-only", "rebase"),
+        (
+            "POST",
+            "rebase?accessProfile=rebase-only",
+            "rebase",
+            reqwest::StatusCode::FORBIDDEN,
+        ),
         (
             "GET",
             "attachments/support?accessProfile=no-lifecycle&submissionVersion=1",
             "get",
+            reqwest::StatusCode::FORBIDDEN,
         ),
         (
             "PATCH",
             "attachments/support?accessProfile=no-lifecycle",
             "edit",
+            reqwest::StatusCode::FORBIDDEN,
         ),
         (
             "DELETE",
             "attachments/support?accessProfile=no-lifecycle",
             "edit",
+            reqwest::StatusCode::FORBIDDEN,
         ),
         (
             "GET",
             "attachments/support?accessProfile=no-bytes&submissionVersion=1",
             "get",
+            reqwest::StatusCode::NOT_FOUND,
         ),
         (
             "PATCH",
             "attachments/support?accessProfile=no-bytes",
             "edit",
+            reqwest::StatusCode::NOT_FOUND,
         ),
         (
             "DELETE",
             "attachments/support?accessProfile=no-bytes",
             "edit",
+            reqwest::StatusCode::NOT_FOUND,
         ),
     ];
     let mut unaudited = Vec::new();
-    for (method, suffix, operation) in cases {
+    for (method, suffix, operation, expected_status) in cases {
         let before = fixture.audit_capture.entries().len();
         let response = reqwest::Client::new()
             .request(
@@ -1340,11 +1362,7 @@ async fn known_proposal_http_authorization_refusals_are_value_free_and_audit_gat
             .send()
             .await
             .unwrap();
-        assert_eq!(
-            response.status(),
-            reqwest::StatusCode::NOT_FOUND,
-            "{method} {suffix}"
-        );
+        assert_eq!(response.status(), expected_status, "{method} {suffix}");
         assert!(response.headers().get("etag").is_none());
         let public = response.text().await.unwrap();
         let entries = fixture.audit_capture.entries();
@@ -1358,11 +1376,22 @@ async fn known_proposal_http_authorization_refusals_are_value_free_and_audit_gat
         }
         assert_eq!(refusals.len(), 1, "{method} {suffix}");
         let refusal = refusals[0];
-        assert_eq!(refusal["record"]["actionId"], "correct-name");
-        assert_eq!(
-            refusal["record"]["operationId"],
-            format!("proposals.correct-name.{operation}")
-        );
+        if expected_status == reqwest::StatusCode::FORBIDDEN && !suffix.starts_with("rebase?") {
+            assert!(
+                refusal["record"].get("actionId").is_none(),
+                "pre-database admission refusal discloses no actionId: {refusal}"
+            );
+            assert_eq!(
+                refusal["record"]["operationId"],
+                format!("proposals.{operation}")
+            );
+        } else {
+            assert_eq!(refusal["record"]["actionId"], "correct-name");
+            assert_eq!(
+                refusal["record"]["operationId"],
+                format!("proposals.correct-name.{operation}")
+            );
+        }
         assert_eq!(refusal["record"]["method"], method);
         for canary in [
             "audit-private-principal-canary",
@@ -1405,9 +1434,17 @@ async fn known_proposal_http_authorization_refusals_are_value_free_and_audit_gat
             entries[before + 1]["correlation"]
         );
     }
-    for suffix in [
-        "review-context?accessProfile=clerk",
-        "attachments/support?accessProfile=no-bytes&submissionVersion=1",
+    for (suffix, expected_status, audited_pre_db) in [
+        (
+            "review-context?accessProfile=clerk",
+            reqwest::StatusCode::FORBIDDEN,
+            true,
+        ),
+        (
+            "attachments/support?accessProfile=no-bytes&submissionVersion=1",
+            reqwest::StatusCode::NOT_FOUND,
+            false,
+        ),
     ] {
         let before = fixture.audit_capture.entries().len();
         let response = reqwest::get(format!(
@@ -1417,15 +1454,23 @@ async fn known_proposal_http_authorization_refusals_are_value_free_and_audit_gat
         ))
         .await
         .unwrap();
-        assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
-        assert_eq!(
-            fixture.audit_capture.entries().len(),
-            before,
-            "unknown Proposal has no known Action attribution"
-        );
+        assert_eq!(response.status(), expected_status, "{suffix}");
+        if audited_pre_db {
+            assert_eq!(
+                fixture.audit_capture.entries().len(),
+                before + 1,
+                "pre-database admission refusal is audited identically for unknown Proposal"
+            );
+        } else {
+            assert_eq!(
+                fixture.audit_capture.entries().len(),
+                before,
+                "unknown Proposal has no known Action attribution"
+            );
+        }
     }
     fixture.audit_capture.fail_after(0);
-    for (method, suffix, _) in cases {
+    for (method, suffix, _, _) in cases {
         let response = reqwest::Client::new()
             .request(
                 method.parse().unwrap(),
@@ -2191,9 +2236,12 @@ async fn proposal_list_query_refusals_follow_authority_and_audit_concealment() {
         let response = reqwest::get(format!("{}/v1/proposals?{query}", fixture.http.base_url))
             .await
             .unwrap();
-        assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND, "{query}");
+        assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN, "{query}");
         let problem: Value = response.json().await.unwrap();
-        assert_eq!(problem["code"], "resource.not_found", "{query}: {problem}");
+        assert_eq!(
+            problem["code"], "profile.not-authorized",
+            "{query}: {problem}"
+        );
         let entries = fixture.audit_capture.entries();
         let refusals = entries[before..]
             .iter()
@@ -5170,20 +5218,16 @@ async fn submission_read_reports_each_version_separately_and_is_gone_after_its_w
         .iter()
         .all(|entry| entry["record"].get("fieldSetReference").is_none()));
 
-    // A version never submitted, a malformed version and a profile without
-    // Get authority are all concealed alike.
-    for (version, profile) in [
-        ("3", "clerk"),
-        ("0", "clerk"),
-        ("01", "clerk"),
-        ("1", "missing"),
+    // A version never submitted and a malformed version are concealed (404);
+    // an ungranted profile is refused on admission (403).
+    for (version, profile, expected) in [
+        ("3", "clerk", reqwest::StatusCode::NOT_FOUND),
+        ("0", "clerk", reqwest::StatusCode::NOT_FOUND),
+        ("01", "clerk", reqwest::StatusCode::NOT_FOUND),
+        ("1", "missing", reqwest::StatusCode::FORBIDDEN),
     ] {
         let (status, _) = read(version, profile).await;
-        assert_eq!(
-            status,
-            reqwest::StatusCode::NOT_FOUND,
-            "{version} {profile}"
-        );
+        assert_eq!(status, expected, "{version} {profile}");
     }
 
     // Once the superseded version's result window lapses it retains nothing
@@ -7256,10 +7300,10 @@ async fn review_context_projects_an_omitted_optional_input_as_null() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
     assert_eq!(
-        response.json::<Value>().await.unwrap(),
-        json!({"items":[{"id":submitted.id(),"status":"concealed"}]})
+        response.json::<Value>().await.unwrap()["code"],
+        "profile.not-authorized"
     );
 
     let second_draft = start(&fixture, "second-visible-canary", "second-start").await;
@@ -8958,7 +9002,7 @@ async fn exact_application_status_exposes_bounded_block_and_human_recovery() {
             .unwrap();
         assert_eq!(
             refused.status(),
-            reqwest::StatusCode::NOT_FOUND,
+            reqwest::StatusCode::FORBIDDEN,
             "a service cannot reuse the explicit human recovery grant"
         );
     }

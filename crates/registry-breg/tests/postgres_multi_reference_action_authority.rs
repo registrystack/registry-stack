@@ -208,12 +208,12 @@ async fn every_same_type_reference_target_must_match_the_array_claim() {
     .await;
     assert_eq!(
         missing_refused.0,
-        StatusCode::NOT_FOUND,
+        StatusCode::FORBIDDEN,
         "{}",
         missing_refused.1
     );
     assert_eq!(
-        missing_refused.1["code"], "resource.not_found",
+        missing_refused.1["code"], "profile.not-authorized",
         "{}",
         missing_refused.1
     );

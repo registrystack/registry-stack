@@ -149,6 +149,10 @@ pub enum AuthenticationConfigError {
     PurposeClaimMismatch,
     #[error("two compiled authority mappings expect different value shapes for one claim")]
     ConflictingClaimExpectation,
+    #[error("an issuer entry names an access profile that the compiled registry does not declare")]
+    UnknownAccessProfile,
+    #[error("an access profile that reads the principal or names requester clients is reachable from more than one issuer entry")]
+    PrincipalAcrossIssuers,
 }
 
 /// A closed request failure. Platform verifier details and the bearer value
@@ -214,6 +218,7 @@ pub struct AuthenticatorIssuer {
     verifier: TokenVerifierConfig,
     key_source: Arc<JwksFetcher>,
     declared: DeclaredKinds,
+    access_profiles: Option<BTreeSet<String>>,
 }
 
 impl AuthenticatorIssuer {
@@ -228,6 +233,7 @@ impl AuthenticatorIssuer {
             verifier,
             key_source,
             declared: DeclaredKinds::None,
+            access_profiles: None,
         }
     }
 
@@ -235,6 +241,15 @@ impl AuthenticatorIssuer {
     #[must_use]
     pub fn with_declared_kinds(self, declared: DeclaredKinds) -> Self {
         Self { declared, ..self }
+    }
+
+    /// Restrict the compiled access profiles this issuer entry reaches.
+    #[must_use]
+    pub fn with_access_profiles(self, profiles: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            access_profiles: Some(profiles.into_iter().collect()),
+            ..self
+        }
     }
 
     /// The issuer id the operator gave the entry.
@@ -275,6 +290,126 @@ struct IssuerRules {
     /// The clock leeway the verifier applies to `exp` and `nbf`, reused as
     /// the allowance for a task-grant token's `iat` ahead of this clock.
     leeway: Duration,
+    /// The compiled access profiles this issuer entry may reach, or `None` for
+    /// every profile in the package.
+    access_profiles: Option<BTreeSet<String>>,
+}
+
+/// Summary of how one compiled access profile uses the principal, requester
+/// clients, subject row rules, and scopeless declared-kind admission.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CompiledProfileFacts {
+    pub(crate) reads_principal: bool,
+    pub(crate) has_requester_clients: bool,
+    pub(crate) has_subject_row_rule: bool,
+    pub(crate) scopeless_actor_kinds: BTreeSet<Option<crate::contract::ActorKindSource>>,
+}
+
+impl CompiledProfileFacts {
+    pub(crate) fn admits_scopeless_declared_kind(
+        &self,
+        declared: registry_platform_oidc::ActorKind,
+    ) -> bool {
+        use crate::contract::ActorKindSource;
+        use registry_platform_oidc::ActorKind;
+        match declared {
+            ActorKind::Human => {
+                self.scopeless_actor_kinds.contains(&None)
+                    || self
+                        .scopeless_actor_kinds
+                        .contains(&Some(ActorKindSource::Human))
+            }
+            ActorKind::Service => {
+                self.scopeless_actor_kinds.contains(&None)
+                    || self
+                        .scopeless_actor_kinds
+                        .contains(&Some(ActorKindSource::Service))
+            }
+            ActorKind::Agent => self.scopeless_actor_kinds.contains(&None),
+        }
+    }
+}
+
+fn claim_is_principal(claim: &str, principal_claim: Option<&str>) -> bool {
+    claim == "sub" || principal_claim.is_some_and(|principal| claim == principal)
+}
+
+/// Inspect every compiled access profile across records, datasets, immediate
+/// actions, and proposals.
+pub(crate) fn compiled_profile_facts(
+    registry: &CompiledRegistry,
+) -> BTreeMap<String, CompiledProfileFacts> {
+    let mut facts = BTreeMap::<String, CompiledProfileFacts>::new();
+    let mut visit_profile = |profile: &crate::contract::AccessProfileSource| {
+        let entry = facts.entry(profile.id.clone()).or_default();
+        let principal = Some(profile.principal_claim.as_str());
+        let subject_row = profile
+            .row_boundaries
+            .iter()
+            .any(|boundary| claim_is_principal(&boundary.claim, principal))
+            || !profile.membership_boundaries.is_empty();
+        let principal_lookup = profile.lookups.iter().any(|lookup| {
+            lookup.value_origin == crate::contract::LookupValueOrigin::VerifiedClaim
+                && lookup
+                    .claim_mapping
+                    .values()
+                    .any(|claim| claim_is_principal(claim, principal))
+        });
+        entry.has_subject_row_rule |= subject_row;
+        entry.reads_principal |= subject_row || principal_lookup;
+        entry.has_requester_clients |= !profile.requester_clients.is_empty();
+        if profile.required_scopes.is_empty() && profile.task_grant.is_none() {
+            entry.scopeless_actor_kinds.insert(profile.actor_kind);
+        }
+    };
+    for entity in registry.entities().values() {
+        for profile in entity.access_profiles.values() {
+            visit_profile(profile);
+        }
+    }
+    for dataset in registry.statistical_datasets().values() {
+        for profile in dataset.access_profiles.values() {
+            visit_profile(profile);
+        }
+    }
+    for action in &registry.actions().actions {
+        for grant in &action.permissions {
+            let entry = facts.entry(grant.profile_id.clone()).or_default();
+            let principal = grant.principal_claim.as_deref();
+            let subject_row = grant.targets.iter().any(|target| {
+                target
+                    .row_boundaries
+                    .iter()
+                    .any(|boundary| claim_is_principal(&boundary.claim, principal))
+            });
+            entry.has_subject_row_rule |= subject_row;
+            entry.reads_principal |= subject_row;
+            entry.has_requester_clients |= !grant.requester_clients.is_empty();
+            if grant.required_scopes.is_empty() && grant.task_grant.is_none() {
+                entry.scopeless_actor_kinds.insert(grant.actor_kind);
+            }
+        }
+        if let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution {
+            for grant in &proposal.permissions {
+                let entry = facts.entry(grant.profile_id.clone()).or_default();
+                let principal = grant.principal_claim.as_deref();
+                let subject_row = grant.ownership == Some(crate::model::ProposalOwnership::Caller)
+                    || grant.targets.iter().any(|target| {
+                        target
+                            .row_boundaries
+                            .iter()
+                            .any(|boundary| claim_is_principal(&boundary.claim, principal))
+                    });
+                entry.has_subject_row_rule |= subject_row;
+                entry.reads_principal |= subject_row;
+                entry.has_requester_clients |= !grant.requester_clients.is_empty();
+                if grant.required_scopes.is_empty() && grant.task_grant.is_none() {
+                    entry.scopeless_actor_kinds.insert(grant.actor_kind);
+                }
+            }
+        }
+    }
+    facts
 }
 
 /// Production OIDC verifiers plus the only claim mapping allowed to construct
@@ -335,6 +470,33 @@ impl RegistryAuthenticator {
             .map(|issuer| &issuer.verifier)
             .collect::<Vec<_>>();
         let direct_claims = validate_claim_mapping(registry, &profiles, &claims)?;
+        let profile_facts = compiled_profile_facts(registry);
+        for issuer in &issuers {
+            if let Some(listed) = &issuer.access_profiles {
+                if listed.is_empty() || listed.iter().any(|id| !profile_facts.contains_key(id)) {
+                    return Err(AuthenticationConfigError::UnknownAccessProfile);
+                }
+            }
+        }
+        if issuers.len() > 1 {
+            for (profile_id, facts) in &profile_facts {
+                if !facts.reads_principal && !facts.has_requester_clients {
+                    continue;
+                }
+                let reaching = issuers
+                    .iter()
+                    .filter(|issuer| {
+                        issuer
+                            .access_profiles
+                            .as_ref()
+                            .is_none_or(|listed| listed.contains(profile_id))
+                    })
+                    .count();
+                if reaching > 1 {
+                    return Err(AuthenticationConfigError::PrincipalAcrossIssuers);
+                }
+            }
+        }
         let mut rules = BTreeMap::new();
         let mut entries = Vec::with_capacity(issuers.len());
         // Decided by the number of entries, never by an entry's id or place,
@@ -346,6 +508,7 @@ impl RegistryAuthenticator {
                 verifier,
                 key_source,
                 declared,
+                access_profiles,
             } = issuer;
             let namespace = several.then(|| verifier.issuer.clone());
             let repeated = rules
@@ -357,6 +520,7 @@ impl RegistryAuthenticator {
                         audience: verifier.audiences[0].clone(),
                         scope_claim: verifier.scope_claim.clone(),
                         leeway: verifier.leeway,
+                        access_profiles,
                     },
                 )
                 .is_some();
@@ -644,7 +808,12 @@ impl RegistryAuthenticator {
             Some(issuer) => claims.with_caller_issuer(issuer.clone()),
             None => Ok(claims),
         })
-        .map(|claims| (claims, rules.scope_claim.as_str()))
+        .map(|claims| {
+            (
+                claims.with_reachable_profiles(rules.access_profiles.clone()),
+                rules.scope_claim.as_str(),
+            )
+        })
         .map_err(|_| invalid_claims(FailedCheck::TokenClaims))
     }
 }

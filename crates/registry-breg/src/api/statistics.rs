@@ -139,7 +139,7 @@ pub(super) fn routes(service: &HttpService) -> Router<Arc<HttpService>> {
     app
 }
 
-/// Authorize one explicit profile, preserving ordinary list context for source reads.
+/// Authorize one explicit profile or select by fit, preserving ordinary list context for source reads.
 fn authorize(
     service: &HttpService,
     dataset: &CompiledStatisticalDataset,
@@ -147,7 +147,7 @@ fn authorize(
     claims: &VerifiedRequestClaims,
     selected: Option<&str>,
 ) -> Option<AuthorizedRequestContext> {
-    authorize_with_reason(service, dataset, kind, claims, selected).ok()
+    authorize_with_mode(service, dataset, kind, claims, selected, true).ok()
 }
 
 pub(super) fn authorize_with_reason(
@@ -156,72 +156,151 @@ pub(super) fn authorize_with_reason(
     kind: Kind,
     claims: &VerifiedRequestClaims,
     selected: Option<&str>,
-) -> Result<AuthorizedRequestContext, RouteRefusal> {
-    let eligible = |id: &str| match kind {
-        Kind::Live => dataset.live_profiles.contains(id),
-        Kind::Exact => dataset
-            .exact_reads
-            .as_ref()
-            .is_some_and(|exact| exact.readers.contains(id)),
-        Kind::Publish | Kind::DryRun | Kind::Withdraw => {
-            dataset.releases.as_ref().is_some_and(|r| r.publisher == id)
-        }
-        _ => dataset.releases.as_ref().is_some_and(|r| {
-            r.publisher == id || r.readers.contains(id) || dataset.live_profiles.contains(id)
-        }),
+) -> Result<AuthorizedRequestContext, RouteAdmissionError> {
+    authorize_with_mode(service, dataset, kind, claims, selected, false)
+}
+
+fn authorize_with_mode(
+    service: &HttpService,
+    dataset: &CompiledStatisticalDataset,
+    kind: Kind,
+    claims: &VerifiedRequestClaims,
+    selected: Option<&str>,
+    discovery: bool,
+) -> Result<AuthorizedRequestContext, RouteAdmissionError> {
+    let eligible = |id: &str| {
+        claims.reaches_profile(id)
+            && match kind {
+                Kind::Live => dataset.live_profiles.contains(id),
+                Kind::Exact => dataset
+                    .exact_reads
+                    .as_ref()
+                    .is_some_and(|exact| exact.readers.contains(id)),
+                Kind::Publish | Kind::DryRun | Kind::Withdraw => {
+                    dataset.releases.as_ref().is_some_and(|r| r.publisher == id)
+                }
+                _ => dataset.releases.as_ref().is_some_and(|r| {
+                    r.publisher == id
+                        || r.readers.contains(id)
+                        || dataset.live_profiles.contains(id)
+                }),
+            }
     };
     let configured_default = dataset
         .access_profiles
         .iter()
         .find(|(id, profile)| eligible(id) && profile.default)
         .map(|(id, _)| id.as_str());
-    let mut profiles = dataset.access_profiles.keys().filter(|id| eligible(id));
-    let only = profiles.next();
-    let default = only.filter(|_| profiles.next().is_none());
-    let selected = selected
-        .or(configured_default)
-        .or_else(|| default.map(String::as_str))
-        .ok_or(RouteRefusal::surface(FailedCheck::AccessProfile))?;
-    if !eligible(selected) {
-        return Err(RouteRefusal::surface(FailedCheck::AccessProfile));
-    }
-    claims
-        .principal()
-        .ok_or(RouteRefusal::admission_check(FailedCheck::TokenClaims))?;
-    if matches!(
-        kind,
-        Kind::Live | Kind::Publish | Kind::DryRun | Kind::Withdraw
-    ) {
-        let route = service
-            .registry
-            .routes()
-            .routes
-            .iter()
-            .find(|route| {
-                route.entity_id == dataset.unit_entity_id
-                    && route.operation == Operation::List
-                    && read_path_for_route(service, route).is_none()
-            })
-            .ok_or(RouteRefusal::surface(FailedCheck::AccessProfile))?;
-        let mut options = QueryOptions::default();
-        options.parsed.access_profile = Some(selected.to_owned());
-        return authorize_route_with_reason(service, route, claims, &options)
-            .map(|surface| surface.context);
-    }
-    let profile = dataset
+    let candidates = dataset
         .access_profiles
-        .get(selected)
-        .ok_or(RouteRefusal::surface(FailedCheck::AccessProfile))?;
-    let boundaries = authorize_profile_claims(profile, claims).map_err(RouteRefusal::admission)?;
-    Ok(AuthorizedRequestContext::new(
-        claims.principal().map(str::to_owned),
-        claims.purpose().map(str::to_owned),
-        selected.to_owned(),
-        boundaries,
-    )
-    .with_task_grant(task_grant_binding(profile, claims).map_err(RouteRefusal::admission)?)
-    .with_audit_context(claims)
-    .with_recipients(claims))
+        .keys()
+        .filter(|id| eligible(id))
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let default_id = configured_default.or_else(|| (candidates.len() == 1).then(|| candidates[0]));
+
+    let authorize_one = |selected_id: &str| -> Result<AuthorizedRequestContext, RouteRefusal> {
+        if !eligible(selected_id) {
+            return Err(RouteRefusal::surface(FailedCheck::AccessProfile));
+        }
+        claims
+            .principal()
+            .ok_or(RouteRefusal::admission_check(FailedCheck::TokenClaims))?;
+        if matches!(
+            kind,
+            Kind::Live | Kind::Publish | Kind::DryRun | Kind::Withdraw
+        ) {
+            let route = service
+                .registry
+                .routes()
+                .routes
+                .iter()
+                .find(|route| {
+                    route.entity_id == dataset.unit_entity_id
+                        && route.operation == Operation::List
+                        && read_path_for_route(service, route).is_none()
+                })
+                .ok_or(RouteRefusal::surface(FailedCheck::AccessProfile))?;
+            let mut options = QueryOptions::default();
+            options.parsed.access_profile = Some(selected_id.to_owned());
+            return match authorize_route_with_reason(service, route, claims, &options) {
+                Ok(surface) => Ok(surface.context),
+                Err(RouteAdmissionError::Refused(refusal)) => Err(refusal),
+                Err(RouteAdmissionError::Ambiguous(_)) => {
+                    Err(RouteRefusal::surface(FailedCheck::AccessProfile))
+                }
+            };
+        }
+        let profile = dataset
+            .access_profiles
+            .get(selected_id)
+            .ok_or(RouteRefusal::surface(FailedCheck::AccessProfile))?;
+        let boundaries =
+            authorize_profile_claims(profile, claims).map_err(RouteRefusal::admission)?;
+        Ok(AuthorizedRequestContext::new(
+            claims.principal().map(str::to_owned),
+            claims.purpose().map(str::to_owned),
+            selected_id.to_owned(),
+            boundaries,
+        )
+        .with_task_grant(task_grant_binding(profile, claims).map_err(RouteRefusal::admission)?)
+        .with_audit_context(claims)
+        .with_recipients(claims))
+    };
+
+    if let Some(selected_id) = selected {
+        return authorize_one(selected_id).map_err(RouteAdmissionError::Refused);
+    }
+    let mut admitted = Vec::new();
+    let mut default_refusal = None;
+    let mut first_refusal = None;
+    for &candidate in &candidates {
+        match authorize_one(candidate) {
+            Ok(context) => admitted.push(context),
+            Err(refusal) => {
+                if default_id == Some(candidate) {
+                    default_refusal = Some((candidate, refusal));
+                }
+                if first_refusal.is_none() {
+                    first_refusal = Some((candidate, refusal));
+                }
+            }
+        }
+    }
+    if admitted.is_empty() {
+        let (chosen_id, refusal) = default_refusal
+            .or(first_refusal)
+            .map(|(id, r)| (Some(id), r))
+            .unwrap_or((None, RouteRefusal::surface(FailedCheck::AccessProfile)));
+        if refusal.check == FailedCheck::Scope {
+            if let Some(profile) = chosen_id.and_then(|id| dataset.access_profiles.get(id)) {
+                claims.declare_scope_refusal(&profile.required_scopes, Some(&profile.id));
+            }
+        } else {
+            claims.clear_declared_scope();
+        }
+        return Err(RouteAdmissionError::Refused(refusal));
+    }
+    claims.clear_declared_scope();
+    if admitted.len() == 1 {
+        return Ok(admitted.remove(0));
+    }
+    if let Some(default_id) = default_id {
+        if let Some(position) = admitted
+            .iter()
+            .position(|context| context.selected_profile() == default_id)
+        {
+            return Ok(admitted.remove(position));
+        }
+    }
+    if discovery {
+        return Ok(admitted.remove(0));
+    }
+    let ids = admitted
+        .into_iter()
+        .map(|context| context.selected_profile().to_owned())
+        .collect();
+    Err(RouteAdmissionError::Ambiguous(ids))
 }
 
 #[derive(Default)]
@@ -403,7 +482,10 @@ async fn dispatch(
     let context =
         match authorize_with_reason(&service, dataset, route.kind, &claims, selected.as_deref()) {
             Ok(context) => context,
-            Err(refusal) => {
+            Err(RouteAdmissionError::Ambiguous(profiles)) => {
+                return crate::correlation::ambiguous_access_profile_response(profiles);
+            }
+            Err(RouteAdmissionError::Refused(refusal)) => {
                 let reason = (route.kind.method() == HttpMethod::Get
                     && refusal.reason == ReadRefusalReason::ProfileAdmission)
                     .then_some(refusal.reason);

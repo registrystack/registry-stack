@@ -119,7 +119,10 @@ async fn create_run(
     };
     let surface = match authorize_route_with_reason(&service, &binding.base, &claims, &options) {
         Ok(surface) => surface,
-        Err(refusal) => {
+        Err(RouteAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(RouteAdmissionError::Refused(refusal)) => {
             return audited_mutation_admission_refusal(
                 mutations,
                 &binding.base,
@@ -212,21 +215,24 @@ async fn list_runs(
     let admission = match ingestion_list_admission_options(raw_query.as_deref()) {
         Ok(options) => options,
         Err(()) => {
-            return audited_mutation_concealment(
+            return audited_mutation_admission_refusal(
                 mutations,
                 &binding.base,
                 &QueryOptions::default(),
                 &claims,
                 None,
                 &correlation,
-                FailedCheck::Visibility,
+                FailedCheck::AccessProfile,
             )
             .await;
         }
     };
     let surface = match authorize_route_with_reason(&service, &binding.base, &claims, &admission) {
         Ok(surface) => surface,
-        Err(refusal) => {
+        Err(RouteAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(RouteAdmissionError::Refused(refusal)) => {
             return audited_mutation_admission_refusal(
                 mutations,
                 &binding.base,
@@ -293,7 +299,10 @@ async fn read_run(
     };
     let surface = match authorize_route_with_reason(&service, &binding.base, &claims, &options) {
         Ok(surface) => surface,
-        Err(refusal) => {
+        Err(RouteAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(RouteAdmissionError::Refused(refusal)) => {
             return audited_mutation_admission_refusal(
                 mutations,
                 &binding.base,
@@ -354,7 +363,10 @@ async fn cancel_run(
     };
     let surface = match authorize_route_with_reason(&service, &binding.base, &claims, &options) {
         Ok(surface) => surface,
-        Err(refusal) => {
+        Err(RouteAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(RouteAdmissionError::Refused(refusal)) => {
             return audited_mutation_admission_refusal(
                 mutations,
                 &binding.base,
@@ -467,7 +479,10 @@ async fn submit_chunk(
     };
     let surface = match authorize_route_with_reason(&service, &binding.base, &claims, &options) {
         Ok(surface) => surface,
-        Err(refusal) => {
+        Err(RouteAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(RouteAdmissionError::Refused(refusal)) => {
             return audited_mutation_admission_refusal(
                 mutations,
                 &binding.base,
@@ -620,7 +635,10 @@ async fn chunk_receipt(
     };
     let surface = match authorize_route_with_reason(&service, &binding.base, &claims, &options) {
         Ok(surface) => surface,
-        Err(refusal) => {
+        Err(RouteAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(RouteAdmissionError::Refused(refusal)) => {
             return audited_mutation_admission_refusal(
                 mutations,
                 &binding.base,
@@ -1085,7 +1103,7 @@ pub(super) fn import_surfaces<'a>(
                 .get(&route.entity_id)
                 .is_some_and(|entity| entity.batch.is_some())
         })
-        .filter_map(|route| authorize_route(service, route, claims, options))
+        .filter_map(|route| authorize_route_for_discovery(service, route, claims, options))
         .collect()
 }
 

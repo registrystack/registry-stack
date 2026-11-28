@@ -366,6 +366,9 @@ pub(crate) fn facts(
     let mut profiles: BTreeMap<String, FactsProfile> = BTreeMap::new();
     let mut omitted_agent_profiles = BTreeSet::new();
     for grant in compiled_grants(compiled) {
+        if !entry.reaches_profile(grant.id) {
+            continue;
+        }
         if grant.actor_kind == Some(ActorKindSource::Agent) {
             omitted_agent_profiles.insert(grant.id.to_owned());
             continue;

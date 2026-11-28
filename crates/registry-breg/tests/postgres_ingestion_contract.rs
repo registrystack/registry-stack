@@ -195,21 +195,21 @@ async fn unauthorized_callers_are_concealed_on_run_creation_and_listing() {
             json!({"announce": "never-read"}),
         )
         .await;
-    assert_eq!(created.status(), StatusCode::NOT_FOUND);
+    assert_eq!(created.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         body_json(created).await["code"],
-        "resource.not_found",
-        "run creation conceals a caller the batch route does not authorize"
+        "profile.not-authorized",
+        "run creation refuses a caller the batch route does not authorize"
     );
 
     let listed = harness
         .get_json("/v1/records/widgets/ingestion-runs", &unbounded)
         .await;
-    assert_eq!(listed.status(), StatusCode::NOT_FOUND);
+    assert_eq!(listed.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         body_json(listed).await["code"],
-        "resource.not_found",
-        "run listing conceals a caller the batch route does not authorize"
+        "profile.not-authorized",
+        "run listing refuses a caller the batch route does not authorize"
     );
 }
 

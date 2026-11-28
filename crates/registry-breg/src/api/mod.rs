@@ -654,7 +654,7 @@ async fn registry_metadata(
     };
     let surfaces = visible_surfaces(&service, &claims, &options);
     let operations = metadata::operations(&service, &surfaces);
-    let visible = visible_metadata_entries(&service, &claims, &options);
+    let visible = visible_metadata_entries_from_surfaces(&service, &surfaces);
     let visible_actions = actions::visible_actions(&service, &claims, &options);
     let visible_statistics = statistics::metadata(&service, &claims, &options);
     let visible_proposals = visible_proposal_operations(&service, &claims, &options);
@@ -668,13 +668,13 @@ async fn registry_metadata(
 
     let mut entities: BTreeMap<String, MetadataEntity> = BTreeMap::new();
     let mut readable_by_entity: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (_, entry) in &visible {
+    for (_, entry, _) in &visible {
         readable_by_entity
             .entry(entry.response_entity_id.clone())
             .or_default()
             .extend(entry.readable_fields.iter().cloned());
     }
-    for (_, entry) in visible {
+    for (_, entry, admitted_profiles) in visible {
         let Some(response_entity) = service.registry.entities().get(&entry.response_entity_id)
         else {
             return concealed(FailedCheck::Visibility);
@@ -682,12 +682,18 @@ async fn registry_metadata(
         let Some(dataset_identifier) = response_entity.primary_dataset.as_ref() else {
             return concealed(FailedCheck::Visibility);
         };
+        let profile_set: BTreeSet<String> = admitted_profiles.iter().cloned().collect();
         entities
             .entry(response_entity.id.clone())
             .and_modify(|metadata| {
                 metadata
                     .operations
-                    .insert(entry.operation, entry.access_profile.clone());
+                    .entry(entry.operation)
+                    .and_modify(|(selected, all)| {
+                        *selected = entry.access_profile.clone();
+                        all.extend(profile_set.iter().cloned());
+                    })
+                    .or_insert_with(|| (entry.access_profile.clone(), profile_set.clone()));
                 metadata
                     .readable_fields
                     .extend(entry.readable_fields.iter().cloned());
@@ -696,7 +702,10 @@ async fn registry_metadata(
                 id: response_entity.id.clone(),
                 dataset_identifier: dataset_identifier.clone(),
                 route: response_entity.route.clone(),
-                operations: BTreeMap::from([(entry.operation, entry.access_profile.clone())]),
+                operations: BTreeMap::from([(
+                    entry.operation,
+                    (entry.access_profile.clone(), profile_set),
+                )]),
                 readable_fields: entry.readable_fields.clone(),
                 schema_path: format!("/v1/schemas/{}", response_entity.id),
                 mutation_policy: response_entity.change_control.as_ref().map(|control| {
@@ -723,9 +732,10 @@ async fn registry_metadata(
                 "id": entity.id,
                 "datasetIdentifier": entity.dataset_identifier,
                 "route": entity.route,
-                "operations": entity.operations.into_iter().map(|(operation, access_profile)| json!({
+                "operations": entity.operations.into_iter().map(|(operation, (access_profile, access_profiles))| json!({
                     "operation": operation_name(operation),
                     "accessProfile": access_profile,
+                    "accessProfiles": access_profiles,
                 })).collect::<Vec<_>>(),
                 "readableFields": entity.readable_fields,
                 "schema": entity.schema_path,
@@ -944,7 +954,10 @@ async fn read_dispatch(
     };
     let mut surface = match authorize_route_with_reason(&service, &route, &claims, &options) {
         Ok(surface) => surface,
-        Err(refusal) => {
+        Err(RouteAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(RouteAdmissionError::Refused(refusal)) => {
             let response = audited_read_concealment(
                 &service,
                 &route,
@@ -1230,7 +1243,10 @@ async fn lookup_dispatch(
     };
     let mut surface = match authorize_route_with_reason(&service, &route, &claims, &options) {
         Ok(surface) => surface,
-        Err(refusal) => {
+        Err(RouteAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(RouteAdmissionError::Refused(refusal)) => {
             return audited_read_concealment(
                 &service,
                 &route,
@@ -1496,7 +1512,10 @@ async fn revision_dispatch(
     };
     let mut surface = match authorize_route_with_reason(&service, &route, &claims, &options) {
         Ok(surface) => surface,
-        Err(refusal) => {
+        Err(RouteAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(RouteAdmissionError::Refused(refusal)) => {
             return audited_revision_concealment(
                 revisions.as_ref(),
                 &route,
@@ -1656,7 +1675,10 @@ async fn snapshot_dispatch(
     };
     let mut surface = match authorize_route_with_reason(&service, &route, &claims, &options) {
         Ok(surface) => surface,
-        Err(refusal) => {
+        Err(RouteAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(RouteAdmissionError::Refused(refusal)) => {
             return audited_read_concealment(
                 &service,
                 &route,
@@ -1981,7 +2003,10 @@ async fn create_dispatch(
     };
     let mut surface = match authorize_route_with_reason(&service, &route, &claims, &options) {
         Ok(surface) => surface,
-        Err(refusal) => {
+        Err(RouteAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(RouteAdmissionError::Refused(refusal)) => {
             return audited_mutation_admission_refusal(
                 mutations,
                 &route,
@@ -2120,7 +2145,10 @@ async fn patch_dispatch(
     };
     let mut surface = match authorize_route_with_reason(&service, &route, &claims, &options) {
         Ok(surface) => surface,
-        Err(refusal) => {
+        Err(RouteAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(RouteAdmissionError::Refused(refusal)) => {
             return audited_mutation_admission_refusal(
                 mutations,
                 &route,
@@ -2291,7 +2319,10 @@ async fn batch_dispatch(
     };
     let mut surface = match authorize_route_with_reason(&service, &route, &claims, &options) {
         Ok(surface) => surface,
-        Err(refusal) => {
+        Err(RouteAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(RouteAdmissionError::Refused(refusal)) => {
             return audited_mutation_admission_refusal(
                 mutations,
                 &route,
@@ -2446,7 +2477,10 @@ async fn tombstone_dispatch(
     };
     let mut surface = match authorize_route_with_reason(&service, &route, &claims, &options) {
         Ok(surface) => surface,
-        Err(refusal) => {
+        Err(RouteAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(RouteAdmissionError::Refused(refusal)) => {
             return audited_mutation_admission_refusal(
                 mutations,
                 &route,
@@ -2700,6 +2734,7 @@ struct AuthorizedSurface<'a> {
     context: AuthorizedRequestContext,
     readable_fields: BTreeSet<String>,
     read_path: Option<&'a CompiledReadPath>,
+    admitted_profiles: Vec<String>,
 }
 
 fn visible_surfaces<'a>(
@@ -2713,18 +2748,24 @@ fn visible_surfaces<'a>(
         .routes
         .iter()
         .filter(|route| served_operation(service, route))
-        .filter_map(|route| authorize_route(service, route, claims, options))
+        .filter_map(|route| authorize_route_for_discovery(service, route, claims, options))
         .collect()
 }
 
-fn visible_metadata_entries<'a>(
+fn visible_metadata_entries_from_surfaces<'a>(
     service: &'a HttpService,
-    claims: &VerifiedRequestClaims,
-    options: &QueryOptions,
-) -> Vec<(&'a CompiledMetadataEntity, &'a CompiledMetadataEntry)> {
-    visible_surfaces(service, claims, options)
-        .into_iter()
-        .filter_map(|surface| metadata_entry_for_surface(service, &surface))
+    surfaces: &'a [AuthorizedSurface<'a>],
+) -> Vec<(
+    &'a CompiledMetadataEntity,
+    &'a CompiledMetadataEntry,
+    &'a [String],
+)> {
+    surfaces
+        .iter()
+        .filter_map(|surface| {
+            let (entity, entry) = metadata_entry_for_surface(service, surface)?;
+            Some((entity, entry, surface.admitted_profiles.as_slice()))
+        })
         .collect()
 }
 
@@ -2787,6 +2828,14 @@ impl RouteRefusal {
     }
 }
 
+/// Outcome of selecting and checking an access profile on a route.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum RouteAdmissionError {
+    Refused(RouteRefusal),
+    Ambiguous(Vec<String>),
+}
+
+#[cfg(test)]
 fn authorize_route<'a>(
     service: &'a HttpService,
     route: &'a CompiledRoute,
@@ -2796,23 +2845,45 @@ fn authorize_route<'a>(
     authorize_route_with_reason(service, route, claims, options).ok()
 }
 
-fn authorize_route_with_reason<'a>(
+fn authorize_route_for_discovery<'a>(
     service: &'a HttpService,
     route: &'a CompiledRoute,
     claims: &VerifiedRequestClaims,
     options: &QueryOptions,
-) -> Result<AuthorizedSurface<'a>, RouteRefusal> {
+) -> Option<AuthorizedSurface<'a>> {
     if let Some((read_path, response_entity)) = read_path_for_route(service, route) {
-        return authorize_read_path_route(
+        return authorize_read_path_route_mode(
             service,
             route,
             read_path,
             response_entity,
             claims,
             options,
+            true,
+        )
+        .ok();
+    }
+    authorize_direct_route_mode(service, route, claims, options, true).ok()
+}
+
+fn authorize_route_with_reason<'a>(
+    service: &'a HttpService,
+    route: &'a CompiledRoute,
+    claims: &VerifiedRequestClaims,
+    options: &QueryOptions,
+) -> Result<AuthorizedSurface<'a>, RouteAdmissionError> {
+    if let Some((read_path, response_entity)) = read_path_for_route(service, route) {
+        return authorize_read_path_route_mode(
+            service,
+            route,
+            read_path,
+            response_entity,
+            claims,
+            options,
+            false,
         );
     }
-    authorize_direct_route(service, route, claims, options)
+    authorize_direct_route_mode(service, route, claims, options, false)
 }
 
 fn visible_proposal_operations(
@@ -2829,9 +2900,10 @@ fn visible_proposal_operations(
             continue;
         };
         for grant in &proposal.permissions {
-            if options
-                .access_profile()
-                .map_or(!grant.default, |selected| selected != &grant.profile_id)
+            if !claims.reaches_profile(&grant.profile_id)
+                || options
+                    .access_profile()
+                    .is_some_and(|selected| selected != &grant.profile_id)
             {
                 continue;
             }
@@ -2854,12 +2926,103 @@ fn visible_proposal_operations(
     visible
 }
 
-fn authorize_direct_route<'a>(
+fn route_candidate_profiles<'a>(
+    access: &'a crate::model::CompiledAccessEntry,
+    route: &'a CompiledRoute,
+) -> Vec<&'a str> {
+    let mut candidates = route
+        .access_profiles
+        .iter()
+        .filter(|id| access.profile_ids.contains(id.as_str()))
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    candidates.sort_unstable();
+    candidates.dedup();
+    candidates
+}
+
+fn select_surface_by_fit<'a>(
+    candidates: &[&str],
+    default_profile_id: Option<&str>,
+    explicit: Option<&str>,
+    claims: &VerifiedRequestClaims,
+    discovery: bool,
+    entity: &'a CompiledEntity,
+    mut try_profile: impl FnMut(&str) -> Result<AuthorizedSurface<'a>, RouteRefusal>,
+) -> Result<AuthorizedSurface<'a>, RouteAdmissionError> {
+    if let Some(selected) = explicit {
+        if !claims.reaches_profile(selected) || !candidates.contains(&selected) {
+            return Err(RouteAdmissionError::Refused(RouteRefusal::surface(
+                FailedCheck::AccessProfile,
+            )));
+        }
+        return try_profile(selected).map_err(RouteAdmissionError::Refused);
+    }
+    let mut admitted: Vec<AuthorizedSurface<'a>> = Vec::new();
+    let mut default_refusal: Option<(&str, RouteRefusal)> = None;
+    let mut first_refusal: Option<(&str, RouteRefusal)> = None;
+    for &candidate in candidates.iter().filter(|id| claims.reaches_profile(id)) {
+        match try_profile(candidate) {
+            Ok(surface) => admitted.push(surface),
+            Err(refusal) => {
+                if default_profile_id == Some(candidate) {
+                    default_refusal = Some((candidate, refusal));
+                }
+                if first_refusal.is_none() {
+                    first_refusal = Some((candidate, refusal));
+                }
+            }
+        }
+    }
+    if admitted.is_empty() {
+        let (chosen_id, refusal) = default_refusal
+            .or(first_refusal)
+            .map(|(id, r)| (Some(id), r))
+            .unwrap_or((None, RouteRefusal::surface(FailedCheck::AccessProfile)));
+        if refusal.check == FailedCheck::Scope {
+            if let Some(profile) = chosen_id.and_then(|id| entity.access_profiles.get(id)) {
+                claims.declare_scope_refusal(&profile.required_scopes, Some(&profile.id));
+            }
+        } else {
+            claims.clear_declared_scope();
+        }
+        return Err(RouteAdmissionError::Refused(refusal));
+    }
+    claims.clear_declared_scope();
+    let admitted_ids = admitted
+        .iter()
+        .map(|surface| surface.context.selected_profile().to_owned())
+        .collect::<Vec<_>>();
+    if admitted.len() == 1 {
+        let mut surface = admitted.remove(0);
+        surface.admitted_profiles = admitted_ids;
+        return Ok(surface);
+    }
+    if let Some(default_id) = default_profile_id {
+        if let Some(position) = admitted
+            .iter()
+            .position(|surface| surface.context.selected_profile() == default_id)
+        {
+            let mut surface = admitted.remove(position);
+            surface.admitted_profiles = admitted_ids;
+            return Ok(surface);
+        }
+    }
+    if discovery {
+        let mut surface = admitted.remove(0);
+        surface.admitted_profiles = admitted_ids;
+        return Ok(surface);
+    }
+    Err(RouteAdmissionError::Ambiguous(admitted_ids))
+}
+
+fn authorize_direct_route_mode<'a>(
     service: &'a HttpService,
     route: &'a CompiledRoute,
     claims: &VerifiedRequestClaims,
     options: &QueryOptions,
-) -> Result<AuthorizedSurface<'a>, RouteRefusal> {
+    discovery: bool,
+) -> Result<AuthorizedSurface<'a>, RouteAdmissionError> {
     if claims.grant().is_none()
         && (claims.actor_subject().is_some()
             || claims.actor_kind() == Some(registry_platform_oidc::ActorKind::Agent))
@@ -2872,132 +3035,145 @@ fn authorize_direct_route<'a>(
                 | Operation::Import
         )
     {
-        return Err(RouteRefusal::surface(FailedCheck::TaskGrantMissing));
+        return Err(RouteAdmissionError::Refused(RouteRefusal::surface(
+            FailedCheck::TaskGrantMissing,
+        )));
     }
-    let access = access_entry_for_route(service, route)
-        .ok_or(RouteRefusal::surface(FailedCheck::AccessProfile))?;
-    let selected_profile = options
-        .access_profile()
-        .map(String::as_str)
-        .or(access.default_profile_id.as_deref())
-        .ok_or(RouteRefusal::surface(FailedCheck::AccessProfile))?;
-    if !access.profile_ids.contains(selected_profile)
-        || !route
-            .access_profiles
-            .iter()
-            .any(|id| id == selected_profile)
-    {
-        return Err(RouteRefusal::surface(FailedCheck::AccessProfile));
-    }
-    let entity = service
-        .registry
-        .entities()
-        .get(&route.entity_id)
-        .ok_or(RouteRefusal::surface(FailedCheck::AccessProfile))?;
-    let profile = entity
-        .access_profiles
-        .get(selected_profile)
-        .ok_or(RouteRefusal::surface(FailedCheck::AccessProfile))?;
-    if !profile.operations.contains(&route.operation) {
-        return Err(RouteRefusal::surface(FailedCheck::Operation));
-    }
-    if route.operation == Operation::Revisions && !profile.revision_access {
-        return Err(RouteRefusal::surface(FailedCheck::Operation));
-    }
-    let row_boundaries =
-        authorize_profile_claims(profile, claims).map_err(RouteRefusal::admission)?;
-    let readable_fields = profile
-        .readable_fields
-        .iter()
-        .filter(|field| {
-            route.operation != Operation::Snapshot
-                || entity
-                    .stored_fields
-                    .iter()
-                    .any(|stored| stored.logical.id == **field)
-        })
-        .cloned()
-        .collect();
-    let context = AuthorizedRequestContext::new(
-        claims.principal().map(str::to_owned),
-        claims.purpose().map(str::to_owned),
-        selected_profile.to_owned(),
-        row_boundaries,
-    )
-    .with_task_grant(task_grant_binding(profile, claims).map_err(RouteRefusal::admission)?)
-    .with_audit_context(claims)
-    .with_recipients(claims)
-    .with_access_reason_requirement(profile.require_access_reason);
-    Ok(AuthorizedSurface {
-        route,
+    let access = access_entry_for_route(service, route).ok_or(RouteAdmissionError::Refused(
+        RouteRefusal::surface(FailedCheck::AccessProfile),
+    ))?;
+    let entity =
+        service
+            .registry
+            .entities()
+            .get(&route.entity_id)
+            .ok_or(RouteAdmissionError::Refused(RouteRefusal::surface(
+                FailedCheck::AccessProfile,
+            )))?;
+    let candidates = route_candidate_profiles(access, route);
+    select_surface_by_fit(
+        &candidates,
+        access.default_profile_id.as_deref(),
+        options.access_profile().map(String::as_str),
+        claims,
+        discovery,
         entity,
-        response_entity: entity,
-        context,
-        readable_fields,
-        read_path: None,
-    })
+        |selected_profile| {
+            let profile = entity
+                .access_profiles
+                .get(selected_profile)
+                .ok_or(RouteRefusal::surface(FailedCheck::AccessProfile))?;
+            if !profile.operations.contains(&route.operation) {
+                return Err(RouteRefusal::surface(FailedCheck::Operation));
+            }
+            if route.operation == Operation::Revisions && !profile.revision_access {
+                return Err(RouteRefusal::surface(FailedCheck::Operation));
+            }
+            let row_boundaries =
+                authorize_profile_claims(profile, claims).map_err(RouteRefusal::admission)?;
+            let readable_fields = profile
+                .readable_fields
+                .iter()
+                .filter(|field| {
+                    route.operation != Operation::Snapshot
+                        || entity
+                            .stored_fields
+                            .iter()
+                            .any(|stored| stored.logical.id == **field)
+                })
+                .cloned()
+                .collect();
+            let context = AuthorizedRequestContext::new(
+                claims.principal().map(str::to_owned),
+                claims.purpose().map(str::to_owned),
+                selected_profile.to_owned(),
+                row_boundaries,
+            )
+            .with_task_grant(task_grant_binding(profile, claims).map_err(RouteRefusal::admission)?)
+            .with_audit_context(claims)
+            .with_recipients(claims)
+            .with_access_reason_requirement(profile.require_access_reason);
+            Ok(AuthorizedSurface {
+                route,
+                entity,
+                response_entity: entity,
+                context,
+                readable_fields,
+                read_path: None,
+                admitted_profiles: vec![selected_profile.to_owned()],
+            })
+        },
+    )
 }
 
-fn authorize_read_path_route<'a>(
+fn authorize_read_path_route_mode<'a>(
     service: &'a HttpService,
     route: &'a CompiledRoute,
     read_path: &'a CompiledReadPath,
     response_entity: &'a CompiledEntity,
     claims: &VerifiedRequestClaims,
     options: &QueryOptions,
-) -> Result<AuthorizedSurface<'a>, RouteRefusal> {
-    let access = access_entry_for_route(service, route)
-        .ok_or(RouteRefusal::surface(FailedCheck::AccessProfile))?;
-    let selected_profile = options
-        .access_profile()
-        .map(String::as_str)
-        .or(access.default_profile_id.as_deref())
-        .ok_or(RouteRefusal::surface(FailedCheck::AccessProfile))?;
-    if !access.profile_ids.contains(selected_profile)
-        || !route
-            .access_profiles
-            .iter()
-            .any(|id| id == selected_profile)
-    {
-        return Err(RouteRefusal::surface(FailedCheck::AccessProfile));
-    }
-    let entity = service
-        .registry
-        .entities()
-        .get(&route.entity_id)
-        .ok_or(RouteRefusal::surface(FailedCheck::AccessProfile))?;
-    let profile = entity
-        .access_profiles
-        .get(selected_profile)
-        .ok_or(RouteRefusal::surface(FailedCheck::AccessProfile))?;
-    let grant = profile
-        .read_paths
-        .iter()
-        .find(|grant| grant.path == read_path.id)
-        .ok_or(RouteRefusal::surface(FailedCheck::Operation))?;
-    if route.operation != Operation::List || route.query_kind != Some(CompiledQueryKind::List) {
-        return Err(RouteRefusal::surface(FailedCheck::Operation));
-    }
-    let row_boundaries =
-        authorize_profile_claims(profile, claims).map_err(RouteRefusal::admission)?;
-    let readable_fields = grant.readable_fields.iter().cloned().collect();
-    Ok(AuthorizedSurface {
-        route,
+    discovery: bool,
+) -> Result<AuthorizedSurface<'a>, RouteAdmissionError> {
+    let access = access_entry_for_route(service, route).ok_or(RouteAdmissionError::Refused(
+        RouteRefusal::surface(FailedCheck::AccessProfile),
+    ))?;
+    let entity =
+        service
+            .registry
+            .entities()
+            .get(&route.entity_id)
+            .ok_or(RouteAdmissionError::Refused(RouteRefusal::surface(
+                FailedCheck::AccessProfile,
+            )))?;
+    let candidates = route_candidate_profiles(access, route);
+    select_surface_by_fit(
+        &candidates,
+        access.default_profile_id.as_deref(),
+        options.access_profile().map(String::as_str),
+        claims,
+        discovery,
         entity,
-        response_entity,
-        context: AuthorizedRequestContext::new(
-            claims.principal().map(str::to_owned),
-            claims.purpose().map(str::to_owned),
-            selected_profile.to_owned(),
-            row_boundaries,
-        )
-        .with_task_grant(task_grant_binding(profile, claims).map_err(RouteRefusal::admission)?)
-        .with_audit_context(claims)
-        .with_recipients(claims)
-        .with_access_reason_requirement(profile.require_access_reason),
-        readable_fields,
-        read_path: Some(read_path),
-    })
+        |selected_profile| {
+            let profile = entity
+                .access_profiles
+                .get(selected_profile)
+                .ok_or(RouteRefusal::surface(FailedCheck::AccessProfile))?;
+            let grant = profile
+                .read_paths
+                .iter()
+                .find(|grant| grant.path == read_path.id)
+                .ok_or(RouteRefusal::surface(FailedCheck::Operation))?;
+            if route.operation != Operation::List
+                || route.query_kind != Some(CompiledQueryKind::List)
+            {
+                return Err(RouteRefusal::surface(FailedCheck::Operation));
+            }
+            let row_boundaries =
+                authorize_profile_claims(profile, claims).map_err(RouteRefusal::admission)?;
+            let readable_fields = grant.readable_fields.iter().cloned().collect();
+            Ok(AuthorizedSurface {
+                route,
+                entity,
+                response_entity,
+                context: AuthorizedRequestContext::new(
+                    claims.principal().map(str::to_owned),
+                    claims.purpose().map(str::to_owned),
+                    selected_profile.to_owned(),
+                    row_boundaries,
+                )
+                .with_task_grant(
+                    task_grant_binding(profile, claims).map_err(RouteRefusal::admission)?,
+                )
+                .with_audit_context(claims)
+                .with_recipients(claims)
+                .with_access_reason_requirement(profile.require_access_reason),
+                readable_fields,
+                read_path: Some(read_path),
+                admitted_profiles: vec![selected_profile.to_owned()],
+            })
+        },
+    )
 }
 
 fn access_entry_for_route<'a>(
@@ -4910,7 +5086,7 @@ struct MetadataEntity {
     id: String,
     dataset_identifier: String,
     route: String,
-    operations: BTreeMap<Operation, String>,
+    operations: BTreeMap<Operation, (String, BTreeSet<String>)>,
     readable_fields: BTreeSet<String>,
     schema_path: String,
     mutation_policy: Option<Value>,

@@ -712,7 +712,7 @@ async fn canonical_rhai_correction_freezes_reviews_applies_and_recovers_locally(
             .await
             .unwrap()
             .status(),
-        reqwest::StatusCode::NOT_FOUND
+        reqwest::StatusCode::FORBIDDEN
     );
     approve(&fixture, &submitted, &review).await;
     assert!(fixture

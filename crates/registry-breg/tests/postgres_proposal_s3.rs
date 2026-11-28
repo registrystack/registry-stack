@@ -967,26 +967,44 @@ async fn review_document_binding_refusals_precede_s3_and_revise_never_follows_su
         b"frozen-review-bytes"
     );
     let requests = s3.state.requests.load(Ordering::SeqCst);
-    for denied in [
-        path.replace("submissionVersion=1", "submissionVersion=2"),
-        path.replace("reviewContextField=document", "reviewContextField=changes"),
-        path.replace("attachments/support", "attachments/hidden"),
-        path.replace("accessProfile=reviewer", "accessProfile=clerk"),
-        path.replace(
-            context["effectDigest"]
-                .as_str()
-                .unwrap()
-                .replace(':', "%3A")
-                .as_str(),
-            &format!("sha256%3A{}", "f".repeat(64)),
+    for (denied, expected) in [
+        (
+            path.replace("submissionVersion=1", "submissionVersion=2"),
+            StatusCode::NOT_FOUND,
         ),
-        path.replace(
-            context["context"]["contract"]["schemaDigest"]
-                .as_str()
-                .unwrap()
-                .replace(':', "%3A")
-                .as_str(),
-            &format!("sha256%3A{}", "e".repeat(64)),
+        (
+            path.replace("reviewContextField=document", "reviewContextField=changes"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            path.replace("attachments/support", "attachments/hidden"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            path.replace("accessProfile=reviewer", "accessProfile=clerk"),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            path.replace(
+                context["effectDigest"]
+                    .as_str()
+                    .unwrap()
+                    .replace(':', "%3A")
+                    .as_str(),
+                &format!("sha256%3A{}", "f".repeat(64)),
+            ),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            path.replace(
+                context["context"]["contract"]["schemaDigest"]
+                    .as_str()
+                    .unwrap()
+                    .replace(':', "%3A")
+                    .as_str(),
+                &format!("sha256%3A{}", "e".repeat(64)),
+            ),
+            StatusCode::NOT_FOUND,
         ),
     ] {
         assert_eq!(
@@ -994,7 +1012,7 @@ async fn review_document_binding_refusals_precede_s3_and_revise_never_follows_su
                 .await
                 .unwrap()
                 .status(),
-            StatusCode::NOT_FOUND,
+            expected,
             "{denied}"
         );
     }

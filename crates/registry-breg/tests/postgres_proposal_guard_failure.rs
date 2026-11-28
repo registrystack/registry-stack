@@ -575,7 +575,7 @@ async fn concealed_guard_in_development_posture_matches_an_unknown_target() {
         .unwrap();
     let control_status = control.status().as_u16();
     let control_body: Value = control.json().await.unwrap();
-    assert_eq!(control_status, 404, "{control_body}");
+    assert_eq!(control_status, 403, "{control_body}");
     assert!(
         control_body.get("failedCheck").is_some(),
         "development router must attach failedCheck to non-concealed refusals: {control_body}"

@@ -50,7 +50,10 @@ async fn read(
     let mut surface = match super::authorize_route_with_reason(&service, &route, &claims, &options)
     {
         Ok(surface) => surface,
-        Err(refusal) => {
+        Err(super::RouteAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(super::RouteAdmissionError::Refused(refusal)) => {
             return audited_read_concealment(
                 &service,
                 &route,

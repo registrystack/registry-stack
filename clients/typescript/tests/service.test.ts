@@ -6,6 +6,7 @@ import { join, relative } from 'node:path'
 import { registryClientHeader } from '../core.ts'
 import { Client as Facility } from '../generated/breg-facility.ts'
 import { Client as Minimal } from '../generated/breg-minimal.ts'
+import { Client as ListFixture } from './fixtures/breg-list.ts'
 import { make } from './helpers.ts'
 import { Client as Casework } from '../generated/casework.ts'
 import { Client as Documents } from '../generated/documents.ts'
@@ -408,20 +409,27 @@ test('both service entries supply the default profile only on routes that declar
 })
 
 test('a route that requires an access profile refuses locally when neither the call nor the client names one', async () => {
+  const refusal = { name: 'TypeError', message: 'This call needs an access profile' }
+  const { seen: requiredSeen, fetch: requiredFetch } = recording()
+  const requiredClient = make(ListFixture, { baseUrl, fetch: requiredFetch, token: () => 'fixture' })
+  await assert.rejects(requiredClient.call('records.permit.list'), refusal)
+  await assert.rejects(requiredClient.call('records.permit.list', { query: {} }), refusal)
+  assert.equal(requiredSeen.length, 0)
+  await requiredClient.call('records.permit.list', { query: { accessProfile: 'permit-clerk' } }).catch(ignore)
+  assert.deepEqual(requiredSeen.map(({ url }) => new URL(url).searchParams.get('accessProfile')), ['permit-clerk'])
+
+  // BReg routes declare accessProfile optional so the server can select by fit when omitted.
   for (const create of [createThree, options => createThreeServer({ ...options, token: () => 'fixture' })] satisfies
     Array<(options: Parameters<typeof createThree>[0]) => { facility: Pick<Facility, 'call'> }>) {
     const { seen, fetch } = recording()
     const registry = create({ baseUrl, fetch })
-    const refusal = { name: 'TypeError', message: 'This call needs an access profile' }
-    await assert.rejects(registry.facility.call('proposals.list'), refusal)
-    await assert.rejects(registry.facility.call('proposals.get', { path: { proposal_id: 'p' } }), refusal)
-    await assert.rejects(registry.facility.call('proposals.list', { query: {} }), refusal)
-    assert.equal(seen.length, 0)
-    // A route whose parameter is optional still sends none.
+    await registry.facility.call('proposals.list').catch(ignore)
+    await registry.facility.call('proposals.get', { path: { proposal_id: 'p' } }).catch(ignore)
+    await registry.facility.call('proposals.list', { query: {} }).catch(ignore)
     await registry.facility.call('records.facility.list').catch(ignore)
     await registry.facility.call('proposals.list', { query: { accessProfile: 'facility-correction-applier' } }).catch(ignore)
     assert.deepEqual(seen.map(({ url }) => new URL(url).searchParams.get('accessProfile')),
-      [null, 'facility-correction-applier'])
+      [null, null, null, null, 'facility-correction-applier'])
   }
 })
 

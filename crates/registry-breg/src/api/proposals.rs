@@ -280,8 +280,15 @@ pub(crate) fn authorize(
     authorize_checked(registry, action, claims, selected, operation, proposal_id).ok()
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum ProposalAdmissionError {
+    Refused(FailedCheck),
+    Ambiguous(Vec<String>),
+}
+
 /// The admission of a Proposal operation. The refusal names the first check
-/// that failed, for the operator only.
+/// that failed, for the operator only; multiple admitting profiles without a
+/// default return [`ProposalAdmissionError::Ambiguous`].
 pub(crate) fn authorize_checked(
     registry: &CompiledRegistry,
     action: &CompiledAction,
@@ -289,7 +296,141 @@ pub(crate) fn authorize_checked(
     selected: Option<&str>,
     operation: ProposalAuthorityOperation,
     proposal_id: Option<Uuid>,
+) -> Result<ProposalAuthority, ProposalAdmissionError> {
+    let CompiledActionExecution::Proposal { proposal } = &action.execution else {
+        return Err(ProposalAdmissionError::Refused(FailedCheck::Operation));
+    };
+    if let Some(profile) = selected {
+        return authorize_checked_profile(
+            registry,
+            action,
+            claims,
+            profile,
+            operation,
+            proposal_id,
+        )
+        .map_err(ProposalAdmissionError::Refused);
+    }
+    let (mut candidates, default_profile_id): (Vec<&str>, Option<&str>) = match operation {
+        ProposalAuthorityOperation::Start => {
+            let candidates = action
+                .permissions
+                .iter()
+                .filter(|grant| {
+                    grant.operations.contains(&Operation::Start)
+                        && claims.reaches_profile(&grant.profile_id)
+                })
+                .map(|grant| grant.profile_id.as_str())
+                .collect();
+            let default = action
+                .permissions
+                .iter()
+                .find(|grant| {
+                    grant.default
+                        && grant.operations.contains(&Operation::Start)
+                        && claims.reaches_profile(&grant.profile_id)
+                })
+                .map(|grant| grant.profile_id.as_str());
+            (candidates, default)
+        }
+        ProposalAuthorityOperation::Lifecycle(op) => {
+            let candidates = proposal
+                .permissions
+                .iter()
+                .filter(|grant| {
+                    grant.operations.contains(&op) && claims.reaches_profile(&grant.profile_id)
+                })
+                .map(|grant| grant.profile_id.as_str())
+                .collect();
+            let default = proposal
+                .permissions
+                .iter()
+                .find(|grant| {
+                    grant.default
+                        && grant.operations.contains(&op)
+                        && claims.reaches_profile(&grant.profile_id)
+                })
+                .map(|grant| grant.profile_id.as_str());
+            (candidates, default)
+        }
+    };
+    candidates.sort_unstable();
+    candidates.dedup();
+    let mut admitted = Vec::new();
+    let mut default_refusal = None;
+    let mut first_refusal = None;
+    for &candidate in &candidates {
+        match authorize_checked_profile(registry, action, claims, candidate, operation, proposal_id)
+        {
+            Ok(authority) => admitted.push(authority),
+            Err(check) => {
+                if default_profile_id == Some(candidate) {
+                    default_refusal = Some((candidate, check));
+                }
+                if first_refusal.is_none() {
+                    first_refusal = Some((candidate, check));
+                }
+            }
+        }
+    }
+    if admitted.is_empty() {
+        let (chosen_id, check) = default_refusal
+            .or(first_refusal)
+            .map(|(id, c)| (Some(id), c))
+            .unwrap_or((None, FailedCheck::AccessProfile));
+        if check == FailedCheck::Scope {
+            if let Some(id) = chosen_id {
+                match operation {
+                    ProposalAuthorityOperation::Start => {
+                        if let Some(grant) = action.permissions.iter().find(|g| g.profile_id == id)
+                        {
+                            claims.declare_scope_refusal(&grant.required_scopes, None);
+                        }
+                    }
+                    ProposalAuthorityOperation::Lifecycle(_) => {
+                        if let Some(grant) =
+                            proposal.permissions.iter().find(|g| g.profile_id == id)
+                        {
+                            claims.declare_scope_refusal(&grant.required_scopes, None);
+                        }
+                    }
+                }
+            }
+        } else {
+            claims.clear_declared_scope();
+        }
+        return Err(ProposalAdmissionError::Refused(check));
+    }
+    claims.clear_declared_scope();
+    if admitted.len() == 1 {
+        return Ok(admitted.remove(0));
+    }
+    if let Some(default_id) = default_profile_id {
+        if let Some(position) = admitted
+            .iter()
+            .position(|authority| authority.common.access_profile() == default_id)
+        {
+            return Ok(admitted.remove(position));
+        }
+    }
+    let ids = admitted
+        .into_iter()
+        .map(|authority| authority.common.access_profile().to_owned())
+        .collect();
+    Err(ProposalAdmissionError::Ambiguous(ids))
+}
+
+fn authorize_checked_profile(
+    registry: &CompiledRegistry,
+    action: &CompiledAction,
+    claims: &VerifiedRequestClaims,
+    selected: &str,
+    operation: ProposalAuthorityOperation,
+    proposal_id: Option<Uuid>,
 ) -> Result<ProposalAuthority, FailedCheck> {
+    if !claims.reaches_profile(selected) {
+        return Err(FailedCheck::AccessProfile);
+    }
     let CompiledActionExecution::Proposal { proposal } = &action.execution else {
         return Err(FailedCheck::Operation);
     };
@@ -319,8 +460,7 @@ pub(crate) fn authorize_checked(
                 .permissions
                 .iter()
                 .find(|grant| {
-                    selected.map_or(grant.default, |profile| profile == grant.profile_id)
-                        && grant.operations.contains(&Operation::Start)
+                    selected == grant.profile_id && grant.operations.contains(&Operation::Start)
                 })
                 .ok_or(FailedCheck::AccessProfile)?;
             request_matches(
@@ -354,10 +494,7 @@ pub(crate) fn authorize_checked(
             let grant = proposal
                 .permissions
                 .iter()
-                .find(|grant| {
-                    selected.map_or(grant.default, |profile| profile == grant.profile_id)
-                        && grant.operations.contains(&operation)
-                })
+                .find(|grant| selected == grant.profile_id && grant.operations.contains(&operation))
                 .ok_or(FailedCheck::AccessProfile)?;
             if standing_agent
                 && operation == ProposalOperation::Edit
@@ -679,6 +816,7 @@ pub(super) async fn ensure_proposal_route_admitted(
     correlation: &RequestCorrelation,
 ) -> Result<(), Response> {
     let mut first_refusal = None;
+    let mut ambiguous_profiles = BTreeSet::new();
     for action in &service.registry.actions().actions {
         if !matches!(action.execution, CompiledActionExecution::Proposal { .. }) {
             continue;
@@ -692,10 +830,18 @@ pub(super) async fn ensure_proposal_route_admitted(
             None,
         ) {
             Ok(_) => return Ok(()),
-            Err(check) => {
+            Err(ProposalAdmissionError::Ambiguous(ids)) => {
+                ambiguous_profiles.extend(ids);
+            }
+            Err(ProposalAdmissionError::Refused(check)) => {
                 first_refusal.get_or_insert(check);
             }
         }
+    }
+    if !ambiguous_profiles.is_empty() {
+        return Err(crate::correlation::ambiguous_access_profile_response(
+            ambiguous_profiles.into_iter().collect(),
+        ));
     }
     let check = first_refusal.unwrap_or(FailedCheck::AccessProfile);
     let selected_access_profile = selected.filter(|selected| {
@@ -769,7 +915,10 @@ pub(super) async fn start(
         None,
     ) {
         Ok(authority) => authority,
-        Err(check) => {
+        Err(ProposalAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(ProposalAdmissionError::Refused(check)) => {
             return known_action_refusal(
                 mutations,
                 action,
@@ -939,7 +1088,10 @@ pub(super) async fn get(
         Some(id),
     ) {
         Ok(authority) => authority,
-        Err(check) => {
+        Err(ProposalAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(ProposalAdmissionError::Refused(check)) => {
             return known_action_refusal(
                 mutations,
                 action,
@@ -1025,7 +1177,10 @@ pub(super) async fn submission(
         Some(id),
     ) {
         Ok(authority) => authority,
-        Err(check) => {
+        Err(ProposalAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(ProposalAdmissionError::Refused(check)) => {
             return known_action_refusal(
                 mutations,
                 action,
@@ -1115,7 +1270,10 @@ pub(super) async fn transition(
         Some(id),
     ) {
         Ok(authority) => authority,
-        Err(check) => {
+        Err(ProposalAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(ProposalAdmissionError::Refused(check)) => {
             return known_action_refusal(
                 mutations,
                 action,
@@ -1139,7 +1297,10 @@ pub(super) async fn transition(
             None,
         ) {
             Ok(authority) => Some(authority),
-            Err(check) => {
+            Err(ProposalAdmissionError::Ambiguous(profiles)) => {
+                return crate::correlation::ambiguous_access_profile_response(profiles);
+            }
+            Err(ProposalAdmissionError::Refused(check)) => {
                 return admitted_http_refusal(
                     mutations,
                     &authority,
@@ -1592,7 +1753,10 @@ pub(super) async fn task_grant_context(
         Some(id),
     ) {
         Ok(authority) => authority,
-        Err(check) => {
+        Err(ProposalAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(ProposalAdmissionError::Refused(check)) => {
             return known_action_refusal(
                 mutations,
                 action,
@@ -1792,7 +1956,10 @@ async fn review_read(
         Some(id),
     ) {
         Ok(authority) => authority,
-        Err(check) => {
+        Err(ProposalAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(ProposalAdmissionError::Refused(check)) => {
             return known_action_refusal(
                 mutations,
                 action,
@@ -1951,6 +2118,7 @@ pub(super) async fn list(
     // When no Proposal action admits the caller, the first Proposal action's
     // refusal names the check. A registry with none refuses on the profile.
     let mut first_refusal = None;
+    let mut ambiguous_profiles = BTreeSet::new();
     let mut authorities = Vec::new();
     for action in &service.registry.actions().actions {
         match authorize_checked(
@@ -1962,11 +2130,21 @@ pub(super) async fn list(
             None,
         ) {
             Ok(authority) => authorities.push(authority),
-            Err(check) if matches!(action.execution, CompiledActionExecution::Proposal { .. }) => {
+            Err(ProposalAdmissionError::Ambiguous(ids)) => {
+                ambiguous_profiles.extend(ids);
+            }
+            Err(ProposalAdmissionError::Refused(check))
+                if matches!(action.execution, CompiledActionExecution::Proposal { .. }) =>
+            {
                 first_refusal.get_or_insert(check);
             }
-            Err(_) => {}
+            Err(ProposalAdmissionError::Refused(_)) => {}
         }
+    }
+    if !ambiguous_profiles.is_empty() {
+        return crate::correlation::ambiguous_access_profile_response(
+            ambiguous_profiles.into_iter().collect(),
+        );
     }
     if authorities.is_empty() {
         return audited_list_concealment(

@@ -552,11 +552,18 @@ fn authorize_gis_collection_with_reason<'a>(
     let options = profile_query_options(&operation.profile_id);
     let surface = match authorize_route_with_reason(service, route, claims, &options) {
         Ok(surface) => surface,
-        Err(refusal) => {
+        Err(super::RouteAdmissionError::Refused(refusal)) => {
             return Some(Err(GisAdmissionRefusal {
                 route,
                 profile_id: &operation.profile_id,
                 refusal,
+            }))
+        }
+        Err(super::RouteAdmissionError::Ambiguous(_)) => {
+            return Some(Err(GisAdmissionRefusal {
+                route,
+                profile_id: &operation.profile_id,
+                refusal: super::RouteRefusal::surface(FailedCheck::AccessProfile),
             }))
         }
     };
@@ -1494,6 +1501,7 @@ mod tests {
                 .clone()
                 .into(),
             read_path: None,
+            admitted_profiles: vec![operation.profile_id.clone()],
         }
     }
 

@@ -792,7 +792,7 @@ fn operation_document(
     additions: bool,
 ) -> Value {
     let mut parameters = vec![
-        json!({"name":"accessProfile","in":"query","required":true,"schema":{"type":"string","enum":profiles}}),
+        json!({"name":"accessProfile","in":"query","required":false,"schema":{"type":"string","enum":profiles}}),
     ];
     if !collection {
         parameters.push(json!({"name":"proposal_id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}));

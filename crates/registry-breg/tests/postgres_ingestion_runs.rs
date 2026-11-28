@@ -4619,9 +4619,12 @@ async fn ingestion_list_query_refusals_follow_authority() {
                 &claims,
             )
             .await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{query}");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{query}");
         let problem = body_json(response).await;
-        assert_eq!(problem["code"], "resource.not_found", "{query}: {problem}");
+        assert_eq!(
+            problem["code"], "profile.not-authorized",
+            "{query}: {problem}"
+        );
     }
 }
 

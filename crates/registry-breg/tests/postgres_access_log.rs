@@ -428,7 +428,7 @@ async fn direct_client_is_distinguished_in_allowed_and_refused_request_audit() {
         )
         .await
         .0,
-        StatusCode::NOT_FOUND
+        StatusCode::FORBIDDEN
     );
 
     let records = db.audit_records();

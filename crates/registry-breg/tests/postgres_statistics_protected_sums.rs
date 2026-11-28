@@ -371,7 +371,7 @@ async fn the_dry_run_is_unavailable_to_a_release_reader_and_a_live_reader() {
         fixture(protected(compiled(), field_contributor()), &parcels()).await;
     for profile in ["reader", "analyst"] {
         let response = dry_run(&app, profile, "2025-03").await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{profile}");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{profile}");
     }
     assert_eq!(release_row_count(&database).await, 0);
     task.abort();

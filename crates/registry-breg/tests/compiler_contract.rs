@@ -6347,6 +6347,7 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
     assert_eq!(
         value["components"]["schemas"]["Problem"]["properties"]["code"]["enum"],
         json!([
+            "access-profile.ambiguous",
             "action.evidence_failed",
             "action.guard_failed",
             "action.handler_failed",
@@ -6371,6 +6372,7 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
             "mutation.conflict",
             "precondition.failed",
             "precondition.required",
+            "profile.not-authorized",
             "proposal.rejected",
             "proposal.review_result_mismatch",
             "proposal.submission_expired",

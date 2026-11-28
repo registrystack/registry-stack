@@ -250,7 +250,7 @@ async fn facility_registration_transfer_and_events_use_governed_actions() {
         json!({"input":{"facilityId":facility_id}}),
     )
     .await;
-    assert_eq!(missing_claim.0, StatusCode::NOT_FOUND);
+    assert_eq!(missing_claim.0, StatusCode::FORBIDDEN);
     let restricted_broker = token(
         &idp,
         "broker",

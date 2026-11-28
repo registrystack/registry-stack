@@ -1360,7 +1360,7 @@ async fn standing_citizen_agent_requires_the_registered_client_actor_pair() {
             None,
         )
         .await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
         refusal_note(&refused).check,
         registry_platform_authcommon::FailedCheck::Delegation
@@ -1423,7 +1423,7 @@ async fn standing_agent_actor_may_name_only_the_verified_token_issuer() {
         let refused = harness
             .send(&path, &[bearer(&harness.signed_token(claims, "JWT"))], None)
             .await;
-        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{case}");
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED, "{case}");
         assert_eq!(
             refusal_note(&refused).check,
             registry_platform_authcommon::FailedCheck::Delegation,
@@ -3181,7 +3181,7 @@ async fn set_valued_principal_reuse_is_refused_at_startup() {
 }
 
 #[tokio::test]
-async fn ambiguous_route_without_default_requires_explicit_selection_without_guessing_authority() {
+async fn an_ambiguous_route_answers_400_with_the_admitted_profile_ids() {
     let source = PROJECT.replace("    default: true\n", "");
     let project = parse_project_yaml(source.as_bytes()).unwrap();
     let registry = Arc::new(compile_project(&project, &[], CompileProfile::Authoring).unwrap());
@@ -3194,8 +3194,37 @@ async fn ambiguous_route_without_default_requires_explicit_selection_without_gue
     let token = harness.valid_token();
     let path = "/v1/records/cases/00000000-0000-4000-8000-000000000001";
     let response = harness.send(path, &[bearer(&token)], None).await;
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert!(
+        response
+            .extensions()
+            .get::<registry_platform_authcommon::RefusalNote>()
+            .is_none(),
+        "ambiguity is not counted as an authority refusal"
+    );
+    let body = body_json(response).await;
+    assert_eq!(body["code"], "access-profile.ambiguous");
+    assert_eq!(
+        body["type"],
+        "https://id.registrystack.org/problems/registry-breg/access-profile/ambiguous"
+    );
+    assert_eq!(body["status"], 400);
+    assert_eq!(body["accessProfiles"], json!(["caseworker", "public"]));
     assert_eq!(harness.records.calls.load(Ordering::SeqCst), 0);
+
+    // The same ambiguity answer is returned for a missing record ID.
+    let missing_path = "/v1/records/cases/00000000-0000-4000-8000-0000000000ff";
+    let missing = harness.send(missing_path, &[bearer(&token)], None).await;
+    assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+    let mut missing_body = body_json(missing).await;
+    let mut existing_body = body;
+    missing_body.as_object_mut().unwrap().remove("traceId");
+    existing_body.as_object_mut().unwrap().remove("traceId");
+    assert_eq!(missing_body, existing_body);
+    assert_eq!(harness.records.calls.load(Ordering::SeqCst), 0);
+
+    // Explicit selection still resolves each profile.
     let response = harness
         .send(
             &format!("{path}?accessProfile=caseworker"),
@@ -3212,6 +3241,136 @@ async fn ambiguous_route_without_default_requires_explicit_selection_without_gue
         )
         .await;
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_route_where_one_profile_admits_is_served_without_a_selector() {
+    let source = PROJECT.replace("    default: true\n", "");
+    let project = parse_project_yaml(source.as_bytes()).unwrap();
+    let registry = Arc::new(compile_project(&project, &[], CompileProfile::Authoring).unwrap());
+    let harness = Harness::with_registry(registry).await;
+    // Token satisfies `public` only (wrong purpose for `caseworker`).
+    let mut claims = valid_claims();
+    claims["purpose"] = json!("other-purpose");
+    let token = harness.idp.mint_token(claims);
+    let path = format!("/v1/records/cases/{RECORD_ID}");
+
+    let response = harness.send(&path, &[bearer(&token)], None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(harness.records.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        harness
+            .records
+            .requests
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .context
+            .selected_profile(),
+        "public"
+    );
+
+    // `/v1/registry` reports both `accessProfile` and `accessProfiles`.
+    let meta = harness.send("/v1/registry", &[bearer(&token)], None).await;
+    assert_eq!(meta.status(), StatusCode::OK);
+    let meta = body_json(meta).await;
+    let get_op = meta["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == "records.case.get")
+        .expect("records.case.get operation");
+    assert_eq!(get_op["accessProfile"], "public");
+    assert_eq!(get_op["accessProfiles"], json!(["public"]));
+}
+
+#[tokio::test]
+async fn the_default_profile_wins_when_it_is_among_several_that_admit() {
+    let harness = Harness::new().await;
+    let token = harness.valid_token();
+    let path = format!("/v1/records/cases/{RECORD_ID}");
+
+    // Both `public` (default: true) and `caseworker` admit this token.
+    let response = harness.send(&path, &[bearer(&token)], None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        harness
+            .records
+            .requests
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .context
+            .selected_profile(),
+        "public"
+    );
+
+    // `/v1/registry` keeps `accessProfile: "public"` and lists all admitting IDs.
+    let meta = harness.send("/v1/registry", &[bearer(&token)], None).await;
+    assert_eq!(meta.status(), StatusCode::OK);
+    let meta = body_json(meta).await;
+    let get_op = meta["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == "records.case.get")
+        .expect("records.case.get operation");
+    assert_eq!(get_op["accessProfile"], "public");
+    assert_eq!(get_op["accessProfiles"], json!(["caseworker", "public"]));
+}
+
+#[tokio::test]
+async fn the_ambiguity_answer_names_only_profiles_the_token_admits() {
+    let source = format!(
+        "{}\n  auditor:\n    principalClaim: registry_principal\n    requiredScopes: [audit.read]\n    permissions:\n      records:\n        - recordType: case\n          operations: [get]\n          rowBoundaries: unrestricted\n          readableFields: [label]\n",
+        PROJECT.replace("    default: true\n", "")
+    );
+    let project = parse_project_yaml(source.as_bytes()).unwrap();
+    let registry = Arc::new(compile_project(&project, &[], CompileProfile::Authoring).unwrap());
+    let harness = Harness::with_registry(registry).await;
+    // Token satisfies `caseworker` and `public`, not `auditor`.
+    let token = harness.valid_token();
+    let path = format!("/v1/records/cases/{RECORD_ID}");
+    let response = harness.send(&path, &[bearer(&token)], None).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body_json(response).await;
+    assert_eq!(body["code"], "access-profile.ambiguous");
+    assert_eq!(body["accessProfiles"], json!(["caseworker", "public"]));
+    assert!(!body.to_string().contains("auditor"));
+}
+
+#[tokio::test]
+async fn record_admission_failure_is_byte_identical_for_existing_and_unknown_ids() {
+    let harness = Harness::new().await;
+    let mut claims = valid_claims();
+    claims["scope"] = json!("wrong.scope");
+    let token = harness.idp.mint_token(claims);
+
+    let existing = harness
+        .send(
+            &format!("/v1/records/cases/{RECORD_ID}?accessProfile=caseworker"),
+            &[bearer(&token)],
+            None,
+        )
+        .await;
+    let unknown = harness
+        .send(
+            "/v1/records/cases/00000000-0000-4000-8000-0000000000ff?accessProfile=caseworker",
+            &[bearer(&token)],
+            None,
+        )
+        .await;
+    assert_eq!(existing.status(), StatusCode::FORBIDDEN);
+    assert_eq!(unknown.status(), StatusCode::FORBIDDEN);
+    let mut existing_body = body_json(existing).await;
+    let mut unknown_body = body_json(unknown).await;
+    existing_body.as_object_mut().unwrap().remove("traceId");
+    unknown_body.as_object_mut().unwrap().remove("traceId");
+    assert_eq!(existing_body, unknown_body);
+    assert_eq!(existing_body["code"], "profile.not-authorized");
+    assert_eq!(harness.records.calls.load(Ordering::SeqCst), 0);
 }
 
 fn dataset_only_claim_source() -> Value {
@@ -4055,4 +4214,567 @@ fn issued_token_with(
         members.insert(name.clone(), value.clone());
     }
     sign_ed25519_compact_jwt(private_jwk, typ, kid, claims)
+}
+
+fn two_issuer_runtime_yaml(first_extra: &str, second_extra: &str) -> String {
+    format!(
+        r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+kind: BRegRuntimeConfig
+logLevel: info
+listener:
+  bind: 127.0.0.1:8080
+identity:
+  environment: local
+  instanceId: test-registry-1
+  databaseId: test-registry-db-1
+secretProviders:
+  file:
+    root: /replace/me/secrets
+database:
+  runtimeUrlRef: secret:file/runtime-database-url
+  migrationUrlRef: secret:file/migration-database-url
+  pool:
+    maximumConnections: 8
+  roles:
+    migration: registry_migration
+    runtime: registry_runtime
+package:
+  root: /replace/me/packages/build-1/package
+authentication:
+  authorityClaims:
+    principal: registry_principal
+    purpose: purpose
+  oidc:
+    issuers:
+      first:
+        issuer: https://first.example.invalid
+        audience: urn:example:breg
+        jwksSource:
+          type: discovery
+        allowedAlgorithm: EdDSA
+        scopeClaim: scope
+        scopeSeparator: " "
+        allowedClients: [client-a]
+        maximumTokenLifetimeSeconds: 300
+        leewayMilliseconds: 1000
+{first_extra}
+      second:
+        issuer: https://second.example.invalid
+        audience: urn:example:breg
+        jwksSource:
+          type: discovery
+        allowedAlgorithm: EdDSA
+        scopeClaim: scope
+        scopeSeparator: " "
+        allowedClients: [client-b]
+        maximumTokenLifetimeSeconds: 300
+        leewayMilliseconds: 1000
+{second_extra}
+audit:
+  hashKeyRef: secret:file/audit-key
+  destination: file
+  path: /var/lib/breg/audit/audit.jsonl
+cursor:
+  secretRef: secret:file/cursor-key
+destinations:
+  hooks: {{}}
+"#
+    )
+}
+
+#[test]
+fn a_profile_reading_the_principal_reachable_from_two_issuers_refuses_at_startup() {
+    let source = r#"
+apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+kind: BRegProject
+project:
+  id: principal-two-issuers
+  version: "1"
+  defaultLanguage: en
+  canonicalBaseIri: https://registry.example.test
+  timezone: UTC
+datasets:
+  cases: {}
+recordTypes:
+  case:
+    primaryDataset: cases
+    route: cases
+    mutationMode: mutable
+    fields:
+      - {id: owner, type: string, required: true, maximumLength: 128, classification: internal}
+      - {id: label, type: string, required: true, maximumLength: 128, classification: public}
+accessProfiles:
+  self-service:
+    principalClaim: registry_principal
+    requiredScopes: [registry.read]
+    requiredPurposes: [case-management]
+    permissions:
+      records:
+        - recordType: case
+          operations: [get, list]
+          rowBoundaries:
+            - {field: owner, operator: equals, claim: sub}
+          readableFields: [owner, label]
+"#;
+    let project = parse_project_yaml(source.as_bytes()).expect("project parses");
+    let registry =
+        compile_project(&project, &[], CompileProfile::Authoring).expect("project compiles");
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let path = scratch.path().join("runtime.yaml");
+    std::fs::write(&path, two_issuer_runtime_yaml("", "")).expect("write runtime");
+
+    let check = registry_breg::runtime_config::check_runtime_config(
+        &path,
+        false,
+        Some(&registry),
+        registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Production,
+            source: registry_platform_config::PostureSource::Default,
+        },
+    );
+    let diag = check
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "breg.runtime.principal-across-issuers")
+        .unwrap_or_else(|| panic!("expected principal-across-issuers: {:?}", check.diagnostics));
+    assert_eq!(diag.path, "/authentication/oidc/issuers/second");
+    assert_eq!(diag.related.len(), 1, "{diag:?}");
+    assert_eq!(diag.related[0].path, "/authentication/oidc/issuers/first");
+    assert!(
+        !diag.message.contains("self-service")
+            && !diag.message.contains("first")
+            && !diag.message.contains("second"),
+        "diagnostic message must be value-free: {}",
+        diag.message
+    );
+}
+
+#[test]
+fn a_profile_naming_requester_clients_reachable_from_two_issuers_refuses_at_startup() {
+    let source = r#"
+apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+kind: BRegProject
+project:
+  id: client-two-issuers
+  version: "1"
+  defaultLanguage: en
+  canonicalBaseIri: https://registry.example.test
+  timezone: UTC
+datasets:
+  cases: {}
+recordTypes:
+  case:
+    primaryDataset: cases
+    route: cases
+    mutationMode: mutable
+    fields:
+      - {id: label, type: string, required: true, maximumLength: 128, classification: public}
+accessProfiles:
+  partner-api:
+    principalClaim: registry_principal
+    requiredScopes: [registry.read]
+    requiredPurposes: [case-management]
+    requesterClients: [client-a]
+    permissions:
+      records:
+        - recordType: case
+          operations: [get]
+          rowBoundaries: unrestricted
+          readableFields: [label]
+"#;
+    let project = parse_project_yaml(source.as_bytes()).expect("project parses");
+    let registry =
+        compile_project(&project, &[], CompileProfile::Authoring).expect("project compiles");
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let path = scratch.path().join("runtime.yaml");
+    std::fs::write(&path, two_issuer_runtime_yaml("", "")).expect("write runtime");
+
+    let check = registry_breg::runtime_config::check_runtime_config(
+        &path,
+        false,
+        Some(&registry),
+        registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Production,
+            source: registry_platform_config::PostureSource::Default,
+        },
+    );
+    let diag = check
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "breg.runtime.principal-across-issuers")
+        .unwrap_or_else(|| panic!("expected principal-across-issuers: {:?}", check.diagnostics));
+    assert_eq!(diag.path, "/authentication/oidc/issuers/second");
+    assert_eq!(diag.related.len(), 1, "{diag:?}");
+    assert_eq!(diag.related[0].path, "/authentication/oidc/issuers/first");
+    assert!(
+        !diag.message.contains("partner-api")
+            && !diag.message.contains("client-a")
+            && !diag.message.contains("first")
+            && !diag.message.contains("second"),
+        "diagnostic message must be value-free: {}",
+        diag.message
+    );
+}
+
+#[test]
+fn a_profile_without_principal_or_client_rules_may_be_reached_from_two_issuers() {
+    let project = parse_project_yaml(PROJECT.as_bytes()).expect("project parses");
+    let registry =
+        compile_project(&project, &[], CompileProfile::Authoring).expect("project compiles");
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let path = scratch.path().join("runtime.yaml");
+    std::fs::write(&path, two_issuer_runtime_yaml("", "")).expect("write runtime");
+
+    let check = registry_breg::runtime_config::check_runtime_config(
+        &path,
+        false,
+        Some(&registry),
+        registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Production,
+            source: registry_platform_config::PostureSource::Default,
+        },
+    );
+    assert!(
+        check
+            .diagnostics
+            .iter()
+            .all(|d| d.code != "breg.runtime.principal-across-issuers"),
+        "profiles without principal or client rules may be reached from two issuers: {:?}",
+        check.diagnostics
+    );
+}
+
+#[test]
+fn an_unknown_access_profile_on_an_issuer_entry_is_refused() {
+    let project = parse_project_yaml(PROJECT.as_bytes()).expect("project parses");
+    let registry =
+        compile_project(&project, &[], CompileProfile::Authoring).expect("project compiles");
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let path = scratch.path().join("runtime.yaml");
+    std::fs::write(
+        &path,
+        two_issuer_runtime_yaml("        accessProfiles: [does-not-exist]", ""),
+    )
+    .expect("write runtime");
+
+    let check = registry_breg::runtime_config::check_runtime_config(
+        &path,
+        false,
+        Some(&registry),
+        registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Production,
+            source: registry_platform_config::PostureSource::Default,
+        },
+    );
+    let diag = check
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "breg.runtime.unknown-access-profile")
+        .unwrap_or_else(|| panic!("expected unknown-access-profile: {:?}", check.diagnostics));
+    assert_eq!(
+        diag.path,
+        "/authentication/oidc/issuers/first/accessProfiles/0"
+    );
+}
+
+#[tokio::test]
+async fn an_issuer_reaches_only_the_profiles_it_names() {
+    let source = PROJECT.replace("    default: true\n", "");
+    let project = parse_project_yaml(source.as_bytes()).expect("project parses");
+    let registry = Arc::new(
+        compile_project(&project, &[], CompileProfile::Authoring).expect("project compiles"),
+    );
+    let first = MockIdp::start().await;
+    let partner = MockIdp::start().await;
+    partner.rotate_key();
+    let mut partner_verifier =
+        oidc_verifier_config(partner.issuer(), vec![PARTNER_AUDIENCE.to_owned()]);
+    partner_verifier.allowed_typ = access_token_typ_set("at+jwt");
+    let authenticator = RegistryAuthenticator::with_issuers(
+        &registry,
+        vec![
+            AuthenticatorIssuer::new("first", verifier_config(&first), key_source(&first))
+                .with_access_profiles(["public".to_owned()]),
+            AuthenticatorIssuer::new("partner", partner_verifier, key_source(&partner))
+                .with_access_profiles(["caseworker".to_owned()]),
+        ],
+        authority_claims(),
+    )
+    .expect("disjoint issuer reach builds");
+    let records = Arc::new(RecordingReadService::default());
+    let service = Arc::new(HttpService::new(
+        Arc::clone(&registry),
+        read_identity(),
+        records.clone(),
+        Arc::new(Ready),
+        cursor_codec(),
+    ));
+    let app = authenticated_router(service, Arc::new(authenticator));
+
+    let first_tok = issued_token(
+        &first.issuer(),
+        AUDIENCE,
+        "JWT",
+        fixtures::ED25519_PRIVATE_JWK,
+        FIRST_KID,
+    );
+    let partner_tok = issued_token(
+        &partner.issuer(),
+        PARTNER_AUDIENCE,
+        "at+jwt",
+        fixtures::ED25519_ROTATED_PRIVATE_JWK,
+        PARTNER_KID,
+    );
+
+    let bare_read = format!("/v1/records/cases/{RECORD_ID}");
+    // Without selector on a no-default route, each issuer selects its sole
+    // reachable profile instead of answering 400 ambiguous.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&bare_read)
+                .header(AUTHORIZATION, bearer(&first_tok))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        records
+            .requests
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .context
+            .selected_profile(),
+        "public"
+    );
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&bare_read)
+                .header(AUTHORIZATION, bearer(&partner_tok))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        records
+            .requests
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .context
+            .selected_profile(),
+        "caseworker"
+    );
+
+    // Explicit `accessProfile` outside the issuer entry's reach answers 403.
+    let denied = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("{bare_read}?accessProfile=caseworker"))
+                .header(AUTHORIZATION, bearer(&first_tok))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body_json(denied).await["code"], "profile.not-authorized");
+
+    let denied = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("{bare_read}?accessProfile=public"))
+                .header(AUTHORIZATION, bearer(&partner_tok))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body_json(denied).await["code"], "profile.not-authorized");
+}
+
+#[test]
+fn a_profile_without_a_subject_rule_admitting_scopeless_tokens_is_listed_as_explicit() {
+    let source = r#"
+apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+kind: BRegProject
+project:
+  id: scopeless-posture
+  version: "1"
+  defaultLanguage: en
+  canonicalBaseIri: https://registry.example.test
+  timezone: UTC
+datasets:
+  cases: {}
+recordTypes:
+  case:
+    primaryDataset: cases
+    route: cases
+    mutationMode: mutable
+    fields:
+      - {id: owner, type: string, required: true, maximumLength: 128, classification: internal}
+      - {id: label, type: string, required: true, maximumLength: 128, classification: public}
+accessProfiles:
+  open-human:
+    principalClaim: sub
+    actorKind: human
+    requiredScopes: unrestricted
+    permissions:
+      records:
+        - recordType: case
+          operations: [get, list]
+          rowBoundaries: unrestricted
+          readableFields: [label]
+  self-human:
+    principalClaim: sub
+    actorKind: human
+    requiredScopes: unrestricted
+    permissions:
+      records:
+        - recordType: case
+          operations: [get, list]
+          rowBoundaries:
+            - {field: owner, operator: equals, claim: sub}
+          readableFields: [owner, label]
+"#;
+    let project = parse_project_yaml(source.as_bytes()).expect("project parses");
+    let registry =
+        compile_project(&project, &[], CompileProfile::Authoring).expect("project compiles");
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let path = scratch.path().join("runtime.yaml");
+    let runtime_yaml = r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+kind: BRegRuntimeConfig
+logLevel: info
+listener:
+  bind: 127.0.0.1:8080
+identity:
+  environment: local
+  instanceId: test-registry-1
+  databaseId: test-registry-db-1
+secretProviders:
+  file:
+    root: /replace/me/secrets
+database:
+  runtimeUrlRef: secret:file/runtime-database-url
+  migrationUrlRef: secret:file/migration-database-url
+  pool:
+    maximumConnections: 8
+  roles:
+    migration: registry_migration
+    runtime: registry_runtime
+package:
+  root: /replace/me/packages/build-1/package
+authentication:
+  authorityClaims:
+    principal: sub
+  oidc:
+    issuers:
+      citizens:
+        issuer: https://citizens.example.invalid
+        audience: urn:example:breg
+        jwksSource:
+          type: discovery
+        allowedAlgorithm: EdDSA
+        scopeClaim: scope
+        scopeSeparator: " "
+        allowedClients: unrestricted
+        actorKind: human
+        maximumTokenLifetimeSeconds: 300
+        leewayMilliseconds: 1000
+audit:
+  hashKeyRef: secret:file/audit-key
+  destination: file
+  path: /var/lib/breg/audit/audit.jsonl
+cursor:
+  secretRef: secret:file/cursor-key
+destinations:
+  hooks: {}
+"#;
+    std::fs::write(&path, runtime_yaml).expect("write runtime");
+
+    let check = registry_breg::runtime_config::check_runtime_config(
+        &path,
+        false,
+        Some(&registry),
+        registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Production,
+            source: registry_platform_config::PostureSource::Default,
+        },
+    );
+    assert!(
+        check.diagnostics.is_empty(),
+        "combination posture setting is never refused: {:?}",
+        check.diagnostics
+    );
+    let found = check
+        .explicit_settings
+        .iter()
+        .filter(|entry| entry.setting.code == "breg.posture.scopeless-without-subject-rule")
+        .collect::<Vec<_>>();
+    assert_eq!(found.len(), 1, "{:?}", check.explicit_settings);
+    assert_eq!(
+        found[0].setting.summary,
+        "a profile admits declared-kind tokens with no scope and no row rule keyed on the subject"
+    );
+    assert_eq!(
+        found[0].origin,
+        registry_platform_config::SettingOrigin::Combination
+    );
+    assert_eq!(
+        found[0].pointer.as_deref(),
+        Some("/accessProfiles/open-human")
+    );
+}
+
+#[tokio::test]
+async fn a_row_boundary_reads_only_the_claim_it_names() {
+    let source = PROJECT.replace("claim: jurisdictions", "claim: regionCode");
+    let project = parse_project_yaml(source.as_bytes()).expect("project parses");
+    let registry = Arc::new(
+        compile_project(&project, &[], CompileProfile::Authoring).expect("project compiles"),
+    );
+    let harness = Harness::with_registry(registry).await;
+    let mut claims = valid_claims();
+    claims.as_object_mut().unwrap().remove("jurisdictions");
+    claims["regionCode"] = json!(["north"]);
+    claims["jurisdiction"] = json!("south");
+    let token = harness.idp.mint_token(claims);
+
+    let response = harness
+        .send(
+            &format!("/v1/records/cases/{RECORD_ID}?accessProfile=caseworker"),
+            &[bearer(&token)],
+            None,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let request = harness
+        .records
+        .requests
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    let jurisdiction = request
+        .context
+        .row_boundaries()
+        .iter()
+        .find(|boundary| boundary.field() == "jurisdiction")
+        .expect("jurisdiction row boundary");
+    assert_eq!(jurisdiction.values(), &BTreeSet::from(["north".to_owned()]));
 }

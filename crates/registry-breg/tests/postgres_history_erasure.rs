@@ -2,6 +2,15 @@
 
 #![cfg(feature = "postgres-test")]
 
+mod audit {
+    pub use registry_breg::audit::principal_pseudonym;
+}
+mod compiler {
+    pub use registry_breg::compiler::*;
+}
+mod contract {
+    pub use registry_breg::contract::*;
+}
 #[path = "../src/history_context.rs"]
 mod history_context;
 #[path = "../src/history_reference.rs"]
@@ -24,14 +33,40 @@ mod postgres {
         ClaimContext, RowBoundaryContext, RuntimeRevoke, SqlIdentifier,
     };
 
+    #[derive(Clone)]
     pub(crate) struct ActionClaimContext {
         action_id: String,
         principal: String,
         access_profile: String,
         purpose: Option<String>,
+        caller_issuer: Option<String>,
     }
 
     impl ActionClaimContext {
+        pub(crate) fn new(
+            action_id: String,
+            principal: String,
+            access_profile: String,
+            purpose: Option<String>,
+            _scopes: std::collections::BTreeSet<String>,
+        ) -> Result<Self, &'static str> {
+            Ok(Self {
+                action_id,
+                principal,
+                access_profile,
+                purpose,
+                caller_issuer: None,
+            })
+        }
+
+        pub(crate) fn with_caller_issuer(
+            mut self,
+            issuer: impl Into<String>,
+        ) -> Result<Self, &'static str> {
+            self.caller_issuer = Some(issuer.into());
+            Ok(self)
+        }
+
         pub(crate) fn task_grant(&self) -> Option<&registry_breg::task_grant::TaskGrantBinding> {
             None
         }
@@ -52,7 +87,7 @@ mod postgres {
         }
 
         pub(crate) fn caller_issuer(&self) -> Option<&str> {
-            None
+            self.caller_issuer.as_deref()
         }
     }
 }

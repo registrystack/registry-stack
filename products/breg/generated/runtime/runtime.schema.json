@@ -1577,6 +1577,16 @@
       "additionalProperties": false,
       "description": "One issuer a token may come from: the members every caller issuer entry\nshares, and the verification rules this registry adds.",
       "properties": {
+        "accessProfiles": {
+          "description": "The compiled access profiles this issuer entry may reach. Omitted, it\nreaches every profile in the package; written, it lists at least one\nprofile identifier.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
         "accessTokenType": {
           "$ref": "#/$defs/AccessTokenType",
           "default": "at+jwt",

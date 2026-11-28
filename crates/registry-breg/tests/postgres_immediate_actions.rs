@@ -2204,7 +2204,7 @@ async fn action_refusal_audit_records_only_compiled_access_profiles() {
         .await,
     )
     .await;
-    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown.status, StatusCode::FORBIDDEN);
 
     // A compiled profile the action route grants is the profile the refusal was
     // evaluated under, so the audit keeps it.
@@ -2223,15 +2223,15 @@ async fn action_refusal_audit_records_only_compiled_access_profiles() {
         .await,
     )
     .await;
-    assert_eq!(compiled_profile.status, StatusCode::NOT_FOUND);
+    assert_eq!(compiled_profile.status, StatusCode::FORBIDDEN);
 
-    // Without a caller-supplied profile the route default is recorded.
+    // Without a caller-supplied profile and no admitting profile, the route default is recorded.
     let defaulted = response_parts(
         send(
             &app,
             Method::POST,
             "/v1/actions/register-household-contact",
-            Some(shadow_claims()),
+            Some(action_claims_for("registry:contact:unpermitted", "zone-a")),
             &[
                 ("content-type", "application/json"),
                 ("idempotency-key", "action-refusal-default-profile"),
@@ -2241,7 +2241,7 @@ async fn action_refusal_audit_records_only_compiled_access_profiles() {
         .await,
     )
     .await;
-    assert_eq!(defaulted.status, StatusCode::NOT_FOUND);
+    assert_eq!(defaulted.status, StatusCode::FORBIDDEN);
 
     let refusals = refusal_audit_records(&database).await;
     assert_eq!(refusals.len(), 3);

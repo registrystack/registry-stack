@@ -471,7 +471,7 @@ async fn signed_evidence_actions_release_postgres_and_commit_atomic_transcripts(
     );
     let before = counts(&database, &registry).await;
     let denied = send(app.clone(), ACTION, "denied", input("denied", true), false).await;
-    assert_eq!(denied.0, StatusCode::NOT_FOUND);
+    assert_eq!(denied.0, StatusCode::FORBIDDEN);
     let mut blank = input("blank", false);
     blank["input"]["farmerNumber"] = json!(" ");
     let refused = send(app.clone(), ACTION, "blank", blank, true).await;
