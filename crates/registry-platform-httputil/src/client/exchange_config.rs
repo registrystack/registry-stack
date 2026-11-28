@@ -181,6 +181,7 @@ struct Config {
 /// This second size and closed-field check also protects direct Rust callers.
 pub fn exchange_authorization_from_json(
     value: &Value,
+    peer_policy: crate::PeerPolicy,
 ) -> Result<ExchangeAuthorization, TokenError> {
     if serde_json::to_vec(value).map_or(true, |bytes| bytes.len() > MAX_CONFIG_BYTES) {
         return Err(malformed());
@@ -234,6 +235,7 @@ pub fn exchange_authorization_from_json(
                     user_agent: remote.user_agent.as_deref(),
                     trusted_root_certificates: roots,
                 },
+                peer_policy,
             )?;
             ExchangeAuthorization::from_authority(client, context, Arc::new(source))
         }

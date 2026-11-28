@@ -905,6 +905,7 @@ fn private_key_jwt_provider_from_json(value: &Value) -> Result<PrivateKeyJwt, Co
 
 fn token_provider_from_json(
     object: &Map<String, Value>,
+    peer_policy: registry_evidence_client::PeerPolicy,
 ) -> Result<Arc<dyn TokenProvider>, ConfigError> {
     if let Some(authorization) = object.get("authorization") {
         if object.contains_key("token") {
@@ -912,7 +913,10 @@ fn token_provider_from_json(
                 "configure exactly one of `token` or `authorization`",
             )));
         }
-        return Ok(Arc::new(exchange_from_authorization_json(authorization)?));
+        return Ok(Arc::new(exchange_from_authorization_json(
+            authorization,
+            peer_policy,
+        )?));
     }
     let token = object
         .get("token")
@@ -948,6 +952,7 @@ fn token_provider_from_json(
 
 pub fn exchange_from_authorization_json(
     authorization: &Value,
+    peer_policy: registry_evidence_client::PeerPolicy,
 ) -> Result<ExchangeAuthorization, ConfigError> {
     let object = as_object(authorization, "`authorization`").map_err(ConfigError::Shape)?;
     if object.len() != 1 {
@@ -961,7 +966,7 @@ pub fn exchange_from_authorization_json(
         ))
     })?;
     validate_exchange_config(exchange).map_err(ConfigError::Shape)?;
-    exchange_authorization_from_json(exchange).map_err(ConfigError::from)
+    exchange_authorization_from_json(exchange, peer_policy).map_err(ConfigError::from)
 }
 
 /// Build the configuration [`registry_evidence_client::EvidenceClient::new`]
@@ -1034,14 +1039,15 @@ pub fn config_from_json(value: &Value) -> Result<EvidenceClientConfig, ConfigErr
     let revoked_key_ids =
         required_string_array(object, "revokedKeyIds").map_err(ConfigError::Shape)?;
 
-    let token_provider = token_provider_from_json(object)?;
+    let peer_policy = crate::peer_policy(refuse_development_peer);
+    let token_provider = token_provider_from_json(object, peer_policy)?;
 
     let mut config = EvidenceClientConfig::new(
         base_url,
         token_provider,
         trusted_jwks,
         revoked_key_ids,
-        crate::peer_policy(refuse_development_peer),
+        peer_policy,
     );
 
     if let Some(millis) =

@@ -1076,14 +1076,11 @@ impl EvidenceClient {
         })?;
         let authorization = python_to_json(authorization)
             .map_err(|error| to_py_err(py, &map_conversion_error(&error)))?;
-        let exchange = exchange_from_authorization_json(&authorization)
+        let policy = peer_policy(refuse_development_peer);
+        let exchange = exchange_from_authorization_json(&authorization, policy)
             .map_err(|error| to_py_err(py, &map_config_error(&error)))?;
-        let inner = RealEvidenceClient::from_profile_with_authorization(
-            profile,
-            exchange,
-            peer_policy(refuse_development_peer),
-        )
-        .map_err(|error| to_py_err(py, &map_client_error(&error)))?;
+        let inner = RealEvidenceClient::from_profile_with_authorization(profile, exchange, policy)
+            .map_err(|error| to_py_err(py, &map_client_error(&error)))?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

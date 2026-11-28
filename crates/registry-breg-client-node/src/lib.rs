@@ -1035,7 +1035,10 @@ fn validate_exchange_config(value: &Value) -> Result<()> {
     Ok(())
 }
 
-fn authorization_provider(value: &Value) -> Result<Option<Arc<dyn TokenProvider>>> {
+fn authorization_provider(
+    value: &Value,
+    peer_policy: registry_breg_client::PeerPolicy,
+) -> Result<Option<Arc<dyn TokenProvider>>> {
     if value.is_null() {
         return Ok(None);
     }
@@ -1060,7 +1063,7 @@ fn authorization_provider(value: &Value) -> Result<Option<Arc<dyn TokenProvider>
     }
     if let Some(value) = object.get("exchange") {
         validate_exchange_config(value)?;
-        return exchange_authorization_from_json(value)
+        return exchange_authorization_from_json(value, peer_policy)
             .map(|provider| Some(Arc::new(provider) as Arc<dyn TokenProvider>))
             .map_err(|error| mapped_error(token_error_value(error)));
     }
@@ -1127,7 +1130,7 @@ fn client_from_config(value: Value) -> Result<CoreClient> {
     };
     let mut config = BaseRegistryClientConfig::new(base_url, peer_policy);
     if let Some(value) = object.get("authorization") {
-        if let Some(provider) = authorization_provider(value)? {
+        if let Some(provider) = authorization_provider(value, peer_policy)? {
             config = config.with_token_provider(provider);
         }
     }

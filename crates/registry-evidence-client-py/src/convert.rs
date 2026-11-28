@@ -984,7 +984,10 @@ pub fn config_from_parts_with_authorization_durations(
                 "configure exactly one of `token` or `authorization`",
             )));
         }
-        Arc::new(exchange_from_authorization_json(authorization)?)
+        Arc::new(exchange_from_authorization_json(
+            authorization,
+            peer_policy,
+        )?)
     } else {
         token_provider_from_json(token)?
     };
@@ -1021,6 +1024,7 @@ pub fn config_from_parts_with_authorization_durations(
 
 pub fn exchange_from_authorization_json(
     authorization: &Value,
+    peer_policy: evidence_client_sdk::PeerPolicy,
 ) -> Result<ExchangeAuthorization, ConfigError> {
     let object = as_object(authorization, "`authorization`").map_err(ConfigError::Shape)?;
     if object.len() != 1 {
@@ -1056,7 +1060,7 @@ pub fn exchange_from_authorization_json(
             }
         }
     }
-    exchange_authorization_from_json(exchange).map_err(ConfigError::from)
+    exchange_authorization_from_json(exchange, peer_policy).map_err(ConfigError::from)
 }
 
 /// The verified payload crosses to Python through this, never through
@@ -2016,7 +2020,11 @@ mod tests {
                 "bootstrap_scope": "casework:grants:assert"
             }
         }});
-        exchange_from_authorization_json(&remote).expect("the remote exchange converts offline");
+        exchange_from_authorization_json(
+            &remote,
+            evidence_client_sdk::PeerPolicy::AcceptDevelopmentPeer,
+        )
+        .expect("the remote exchange converts offline");
 
         for (holder, member) in [
             (
@@ -2037,8 +2045,11 @@ mod tests {
                 .as_object_mut()
                 .expect("a client mapping")
                 .remove("audience");
-            let error = exchange_from_authorization_json(&unstated)
-                .expect_err("a client without an assertion audience is refused");
+            let error = exchange_from_authorization_json(
+                &unstated,
+                evidence_client_sdk::PeerPolicy::AcceptDevelopmentPeer,
+            )
+            .expect_err("a client without an assertion audience is refused");
             let ConfigError::Shape(shape) = error else {
                 panic!("expected a shape error, got {error:?}");
             };
