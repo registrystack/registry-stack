@@ -293,11 +293,12 @@ OPERATION_PROBLEMS = {
     ("GET", "/v1/availability"): EDGE + AUTHENTICATION + QUERY + CURSOR + STORAGE + OFFERING,
     ("POST", "/v1/availability/preview"): EDGE + AUTHENTICATION + JSON_BODY + STORAGE + OFFERING,
     ("POST", "/v1/source-busy/preview"): EDGE + AUTHENTICATION + QUERY + JSON_BODY + STORAGE
-    + ["revision.mismatch", "precondition.failed", "resource.unavailable"],
+    + ["access-profile.ambiguous", "revision.mismatch", "precondition.failed", "resource.unavailable"],
     ("POST", "/v1/source-busy/apply"): EDGE + AUTHENTICATION + QUERY + JSON_BODY + STORAGE
-    + ["revision.mismatch", "precondition.failed", "resource.unavailable"],
+    + ["access-profile.ambiguous", "revision.mismatch", "precondition.failed", "resource.unavailable"],
     ("GET", "/v1/availability/explain"): EDGE + AUTHENTICATION + QUERY + STORAGE + OFFERING,
-    ("GET", "/v1/operational/appointments"): EDGE + AUTHENTICATION + QUERY + CURSOR + STORAGE,
+    ("GET", "/v1/operational/appointments"): EDGE + AUTHENTICATION + QUERY + CURSOR + STORAGE
+    + ["access-profile.ambiguous"],
     ("POST", "/v1/holds"): EDGE + AUTHENTICATION + JSON_BODY + ADMISSION + IDEMPOTENCY + AUTHORITY + GRANT_LIFETIME
     + OFFERING + ["service.unavailable"],
     # A release carries no caller-chosen key, so `idempotency.key-reused` is
@@ -461,6 +462,24 @@ def problem_component_name(code: str) -> str:
 
 def problem_variant_schema(entry: dict) -> dict:
     status = entry["httpStatuses"][0]
+    if entry["code"] == "access-profile.ambiguous":
+        return obj(
+            {
+                "type": {"type": "string", "format": "uri", "const": entry["uri"]},
+                "title": {"type": "string", "const": entry["title"]},
+                "status": {"type": "integer", "const": status},
+                "detail": {"type": "string", "const": entry["description"]},
+                "code": {"type": "string", "const": entry["code"]},
+                "traceId": {"type": "string"},
+                "accessProfiles": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 2,
+                    "uniqueItems": True,
+                },
+            },
+            ["type", "title", "status", "detail", "code", "traceId", "accessProfiles"],
+        )
     return {
         "allOf": [
             ref("Problem"),
@@ -1045,13 +1064,13 @@ def document(contract: dict) -> dict:
         "/v1/source-busy/preview": {"post": operation(
             "Preview a bounded source-owned busy snapshot",
             "BusyReconciliationPreview", body="BusyReconciliationRequest", authority="busy-import-profile",
-            parameters=[parameter("profile", "query", "One explicit configured import profile; profiles are never combined.")],
+            parameters=[parameter("accessProfile", "query", "Optional configured import profile selector; profiles are never combined. When omitted, one admitting profile or an admitting default profile is selected, else 400 access-profile.ambiguous.", required=False)],
             description="Reports replacement effects within the selected source, resources and coverage. Coverage is bounded to 62 days, 256 resources and 4096 records; each interval must lie inside coverage. Identifiers are bounded in UTF-8 bytes (512 for externalUid, 256 for externalRevision) and cannot contain control characters. Fresh snapshots require freshUntil after observedAt within the configured freshness bound; unavailable snapshots have no records or freshUntil and preserve known busy intervals. Existing commitments remain unchanged. Impact detail is absent by default; an explicitly enabled profile can expose only kind, resource and occupied interval. This read reserves no capacity.",
         )},
         "/v1/source-busy/apply": {"post": operation(
             "Reconcile a bounded source-owned busy snapshot",
             "BusyApplyOutcome", body="BusyReconciliationRequest", authority="busy-import-profile",
-            parameters=[parameter("profile", "query", "One explicit configured import profile; profiles are never combined.")],
+            parameters=[parameter("accessProfile", "query", "Optional configured import profile selector; profiles are never combined. When omitted, one admitting profile or an admitting default profile is selected, else 400 access-profile.ambiguous.", required=False)],
             description="Atomically applies a bounded snapshot under expectedRevision and a canonical request digest, preserving facts outside the source authority and coverage. After an uncertain reply, replay the exact body and expectedRevision: retained exact replay returns already-applied. A different stale request returns HTTP 412 revision.mismatch. A later conflict does not establish that an earlier attempt failed. There is no Idempotency-Key header and clients do not retry automatically. Unavailable or expired required-source coverage prevents new allocations without cancelling existing commitments. Input bounds and minimized impact projection match preview.",
         )},
         "/v1/availability/explain": {"get": operation(
@@ -1093,7 +1112,7 @@ def document(contract: dict) -> dict:
                 parameter("externalReferenceProduct", "query", "External reference product; all three external-reference parameters must be supplied together.", required=False),
                 parameter("externalReferenceRecordType", "query", "External reference record type; all three external-reference parameters must be supplied together.", required=False),
                 parameter("externalReferenceIdentifier", "query", "External reference identifier; all three external-reference parameters must be supplied together.", required=False),
-                parameter("profile", "query", "Optional operational profile selector; the profile is not grant material.", required=False),
+                parameter("accessProfile", "query", "Optional operational profile selector; the profile is not grant material. When omitted, one admitting profile or an admitting default profile is selected, else 400 access-profile.ambiguous.", required=False),
                 CURSOR_QUERY,
                 LIMIT_QUERY,
             ],
@@ -1477,7 +1496,8 @@ def schema_problem_codes(openapi: dict, schema: dict) -> set[str]:
             raise ValueError(f"problem response does not use a closed problem component: {schema}")
         name = reference.rsplit("/", 1)[1]
         component = openapi["components"]["schemas"][name]
-        codes.add(component["allOf"][1]["properties"]["code"]["const"])
+        properties = component["allOf"][1]["properties"] if "allOf" in component else component["properties"]
+        codes.add(properties["code"]["const"])
     return codes
 
 

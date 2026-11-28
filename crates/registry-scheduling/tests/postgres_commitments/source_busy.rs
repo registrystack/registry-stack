@@ -14,6 +14,7 @@ pub(super) fn profiles() -> BTreeMap<String, BusyImportProfileConfig> {
         maximum_span_days: 7,
         maximum_freshness_minutes: 120,
         impact_projection: BusyImpactProjection::CountOnly,
+        default: false,
     };
     BTreeMap::from([
         ("calendar-a".to_owned(), profile("calendar-a")),
@@ -81,7 +82,7 @@ async fn apply(http: &Router, token: &str, profile: &str, body: Value) -> (Statu
     send(
         http.clone(),
         "POST".to_owned(),
-        format!("/v1/source-busy/apply?profile={profile}"),
+        format!("/v1/source-busy/apply?accessProfile={profile}"),
         token.to_owned(),
         None,
         Some(body),
@@ -132,7 +133,7 @@ async fn source_owned_reconciliation_is_cas_bounded_private_and_capacity_effecti
     let (status, preview) = send(
         http.clone(),
         "POST".to_owned(),
-        "/v1/source-busy/preview?profile=calendar-a".to_owned(),
+        "/v1/source-busy/preview?accessProfile=calendar-a".to_owned(),
         source_token.clone(),
         None,
         Some(request_a.clone()),
@@ -459,7 +460,7 @@ async fn source_busy_impacts_include_window_room_reservations() {
     let (status, preview) = send(
         http,
         "POST".into(),
-        "/v1/source-busy/preview?profile=calendar-a".into(),
+        "/v1/source-busy/preview?accessProfile=calendar-a".into(),
         credential,
         None,
         Some(request),
@@ -496,4 +497,517 @@ async fn zero_stock_member_with_missing_source_coverage_does_not_block_a_positiv
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{result}");
+}
+
+async fn send_raw(
+    http: Router,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, axum::http::HeaderMap, Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json");
+    if let Some(token) = token {
+        builder = builder.header("authorization", format!("Bearer {token}"));
+    }
+    let body = match body {
+        Some(value) => Body::from(value.to_string()),
+        None => Body::empty(),
+    };
+    let response = http
+        .oneshot(builder.body(body).expect("a well-formed test request"))
+        .await
+        .expect("an in-process request always answers");
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("a bounded test body");
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).expect("a JSON test body")
+    };
+    (status, headers, value)
+}
+
+fn refusal_total(authenticator: &SchedulingAuthenticator) -> u64 {
+    let mut out = registry_platform_metrics::Exposition::new();
+    authenticator
+        .refusals()
+        .counter()
+        .write(&mut out)
+        .expect("refusal counter writes");
+    out.finish()
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        .filter_map(|line| line.split_whitespace().last()?.parse::<u64>().ok())
+        .sum()
+}
+
+fn source_router_with_auth(
+    fx: &Fixture,
+    busy_profiles: &BTreeMap<String, BusyImportProfileConfig>,
+    operational_profiles: BTreeMap<String, OperationalReadProfileConfig>,
+) -> (Router, Arc<SchedulingAuthenticator>) {
+    let policy = read_policy(POLICY).expect("the source-busy test policy");
+    let digest = policy.policy_digest();
+    let store = fx.store.clone().with_busy_source_profiles(busy_profiles);
+    let keying = AuditHashSecret::new(vec![0x42; 32]).expect("the test audit hash secret");
+    let profiles = AuthorizationProfiles {
+        reads_scope: "scheduling-read".to_owned(),
+        explain_scope: "scheduling-explain".to_owned(),
+        appointment_read_profiles: operational_profiles,
+        busy_import_profiles: busy_profiles.clone(),
+    };
+    let authenticator = Arc::new(
+        SchedulingAuthenticator::new(
+            profiles,
+            vec![IssuerSource::new(
+                "main",
+                TokenVerifierConfig::access_token_profile(
+                    ISSUER,
+                    vec![AUDIENCE.to_owned()],
+                    vec![Algorithm::HS256],
+                    vec!["at+jwt".to_owned()],
+                )
+                .with_scope_claim("registry_scopes")
+                .with_allowed_clients(vec![CLIENT.to_owned()]),
+                Arc::new(JwksFetcher::new_static(
+                    serde_json::from_value(json!({"keys": [{
+                        "kty": "oct",
+                        "kid": "test",
+                        "alg": "HS256",
+                        "use": "sig",
+                        "k": URL_SAFE_NO_PAD.encode(SECRET),
+                    }]}))
+                    .expect("the test signing keys"),
+                    JwksFetcherConfig::defaults(),
+                )),
+                DeclaredKinds::None,
+                AUDIENCE,
+            )],
+        )
+        .expect("authenticator builds"),
+    );
+    let service = Arc::new(
+        SchedulingService::new(
+            store,
+            policy,
+            SCHEDULING_ID.to_owned(),
+            i64::try_from(fx.revision).expect("the revision fits i64"),
+            digest,
+            AuditKeyHasher::Keyed(keying),
+            fx.audit.clone(),
+            7,
+            &authenticator,
+        )
+        .with_hooks(fx.hooks.clone()),
+    );
+    let http = router(HttpState {
+        posture: registry_platform_config::PostureReport::new(
+            registry_scheduling::config::DEFAULT_POSTURE,
+        ),
+        service,
+        authenticator: Arc::clone(&authenticator),
+    });
+    (http, authenticator)
+}
+
+fn operational_query_without_profile(
+    service: &str,
+    location: &str,
+    resource: Option<&str>,
+) -> String {
+    let start = pinned_now();
+    let end = pinned_now() + TimeDelta::days(1);
+    let mut uri = format!(
+        "/v1/operational/appointments?service={service}&location={location}&start={}&end={}&timeBasis=displayed",
+        stamp(start),
+        stamp(end),
+    );
+    if let Some(resource) = resource {
+        uri.push_str(&format!("&resource={resource}"));
+    }
+    uri
+}
+
+#[tokio::test]
+async fn an_ambiguous_route_answers_400_with_the_admitted_profile_ids() {
+    let fx = fixture().await;
+    let first = first_slot(&fx, OFFERING, 300, 700).await;
+    let busy = profiles();
+    let (http, auth) = source_router_with_auth(&fx, &busy, BTreeMap::new());
+    let token = operational_token("calendar-importer", BUSY_SCOPE);
+    let request = reconciliation(0, "fresh", first, json!([]));
+
+    for uri in ["/v1/source-busy/preview", "/v1/source-busy/apply"] {
+        let (status, headers, body) = send_raw(
+            http.clone(),
+            "POST",
+            uri,
+            Some(&token),
+            Some(request.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+        assert_eq!(
+            headers.get("cache-control").and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(body["code"], "access-profile.ambiguous", "{uri}: {body}");
+        assert_eq!(
+            body["type"],
+            "https://id.registrystack.org/problems/registry-scheduling/access-profile/ambiguous"
+        );
+        assert_eq!(body["title"], "Ambiguous access profile");
+        assert_eq!(body["status"], 400);
+        assert_eq!(
+            body["accessProfiles"],
+            json!(["calendar-a", "calendar-b"]),
+            "{uri}: {body}"
+        );
+    }
+    assert_eq!(
+        refusal_total(&auth),
+        0,
+        "ambiguity is not counted as a refusal"
+    );
+
+    // Operational route with two admitting profiles and no default.
+    let op_token = operational_token(
+        "ops-user",
+        "scheduling-appointments-desk scheduling-appointments-supervisor",
+    );
+    let op_uri = operational_query_without_profile("registry-update", "north-counter", None);
+    let (status, headers, body) =
+        send_raw(fx.http.clone(), "GET", &op_uri, Some(&op_token), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        headers.get("cache-control").and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(body["code"], "access-profile.ambiguous", "{body}");
+    assert_eq!(body["accessProfiles"], json!(["desk", "supervisor"]));
+    assert_eq!(
+        refusal_total(&fx.authenticator),
+        0,
+        "operational ambiguity is not counted as a refusal"
+    );
+}
+
+#[tokio::test]
+async fn a_route_where_one_profile_admits_is_served_without_a_selector() {
+    let fx = fixture().await;
+    let first = first_slot(&fx, OFFERING, 300, 700).await;
+    let mut busy = profiles();
+    busy.get_mut("calendar-a").unwrap().scope = "scheduling-busy-a".to_owned();
+    busy.get_mut("calendar-b").unwrap().scope = "scheduling-busy-b".to_owned();
+    let (http, _) = source_router_with_auth(&fx, &busy, BTreeMap::new());
+    let token = operational_token("calendar-importer", "scheduling-busy-a");
+    let request = reconciliation(0, "fresh", first, json!([]));
+
+    let (status, _, preview) = send_raw(
+        http.clone(),
+        "POST",
+        "/v1/source-busy/preview",
+        Some(&token),
+        Some(request.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["sourceId"], "calendar-a");
+
+    let (status, _, applied) = send_raw(
+        http,
+        "POST",
+        "/v1/source-busy/apply",
+        Some(&token),
+        Some(request),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    assert_eq!(applied["sourceId"], "calendar-a");
+
+    let op_token = operational_token("ops-user", "scheduling-appointments-desk");
+    let op_uri = operational_query_without_profile("registry-update", "north-counter", None);
+    let (status, _, page) = send_raw(fx.http.clone(), "GET", &op_uri, Some(&op_token), None).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+}
+
+#[tokio::test]
+async fn the_default_profile_wins_when_it_is_among_several_that_admit() {
+    let fx = fixture().await;
+    let first = first_slot(&fx, OFFERING, 300, 700).await;
+    let make_busy = |source_id: &str, scope: &str, is_default: bool| -> BusyImportProfileConfig {
+        serde_json::from_value(json!({
+            "scope": scope,
+            "sourceId": source_id,
+            "resources": ["station-1"],
+            "maximumPastDays": 2,
+            "maximumFutureDays": 60,
+            "maximumSpanDays": 7,
+            "maximumFreshnessMinutes": 120,
+            "default": is_default,
+        }))
+        .expect("busy profile config parses default flag")
+    };
+    let busy = BTreeMap::from([
+        (
+            "calendar-a".to_owned(),
+            make_busy("calendar-a", "busy-a", false),
+        ),
+        (
+            "calendar-b".to_owned(),
+            make_busy("calendar-b", "busy-b", true),
+        ),
+        (
+            "calendar-c".to_owned(),
+            make_busy("calendar-c", "busy-c", false),
+        ),
+    ]);
+    let (http, _) = source_router_with_auth(&fx, &busy, BTreeMap::new());
+    let request = reconciliation(0, "fresh", first, json!([]));
+
+    // When the default profile is among those that admit, it wins.
+    let token_with_default = operational_token("calendar-importer", "busy-a busy-b");
+    let (status, _, preview) = send_raw(
+        http.clone(),
+        "POST",
+        "/v1/source-busy/preview",
+        Some(&token_with_default),
+        Some(request.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["sourceId"], "calendar-b");
+
+    // When the default profile is NOT among those that admit, ambiguity still answers 400.
+    let token_without_default = operational_token("calendar-importer", "busy-a busy-c");
+    let (status, _, ambiguous) = send_raw(
+        http,
+        "POST",
+        "/v1/source-busy/preview",
+        Some(&token_without_default),
+        Some(request),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{ambiguous}");
+    assert_eq!(ambiguous["code"], "access-profile.ambiguous");
+    assert_eq!(
+        ambiguous["accessProfiles"],
+        json!(["calendar-a", "calendar-c"])
+    );
+
+    // Same on operational appointments.
+    let make_op = |scope: &str, is_default: bool| -> OperationalReadProfileConfig {
+        serde_json::from_value(json!({
+            "scope": scope,
+            "maximumPastDays": 7,
+            "maximumFutureDays": 31,
+            "maximumSpanDays": 7,
+            "permissions": [{
+                "service": "registry-update",
+                "location": "north-counter",
+                "resources": {"type": "unrestricted"}
+            }],
+            "projection": {"fields": ["resource"]},
+            "default": is_default
+        }))
+        .expect("operational profile config parses default flag")
+    };
+    let op_profiles = BTreeMap::from([
+        ("alpha".to_owned(), make_op("op-alpha", false)),
+        ("beta".to_owned(), make_op("op-beta", true)),
+    ]);
+    let (op_http, _) = source_router_with_auth(&fx, &BTreeMap::new(), op_profiles);
+    let op_token = operational_token("ops-user", "op-alpha op-beta");
+    let op_uri = operational_query_without_profile("registry-update", "north-counter", None);
+    let (status, _, page) = send_raw(op_http, "GET", &op_uri, Some(&op_token), None).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+}
+
+#[tokio::test]
+async fn the_ambiguity_answer_names_only_profiles_the_token_admits() {
+    let fx = fixture().await;
+    let first = first_slot(&fx, OFFERING, 300, 700).await;
+    let mut busy = profiles();
+    busy.get_mut("calendar-a").unwrap().scope = "busy-a".to_owned();
+    busy.get_mut("calendar-b").unwrap().scope = "busy-b".to_owned();
+    let mut third = busy["calendar-a"].clone();
+    third.scope = "busy-c".to_owned();
+    third.source_id = "calendar-c".to_owned();
+    busy.insert("calendar-c".to_owned(), third);
+
+    let (http, _) = source_router_with_auth(&fx, &busy, BTreeMap::new());
+    let token = operational_token("calendar-importer", "busy-a busy-c");
+    let request = reconciliation(0, "fresh", first, json!([]));
+    let (status, _, body) = send_raw(
+        http,
+        "POST",
+        "/v1/source-busy/preview",
+        Some(&token),
+        Some(request),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "access-profile.ambiguous");
+    assert_eq!(body["accessProfiles"], json!(["calendar-a", "calendar-c"]));
+}
+
+#[tokio::test]
+async fn the_ambiguity_answer_is_the_same_for_an_existing_and_a_missing_resource() {
+    let fx = fixture().await;
+    let first = first_slot(&fx, OFFERING, 300, 700).await;
+    let busy = profiles();
+    let (http, _) = source_router_with_auth(&fx, &busy, BTreeMap::new());
+    let token = operational_token("calendar-importer", BUSY_SCOPE);
+
+    let existing = reconciliation(0, "fresh", first, json!([]));
+    let mut missing = existing.clone();
+    missing["coverage"]["resources"] = json!(["missing-station"]);
+
+    let (s1, h1, mut b1) = send_raw(
+        http.clone(),
+        "POST",
+        "/v1/source-busy/preview",
+        Some(&token),
+        Some(existing),
+    )
+    .await;
+    let (s2, h2, mut b2) = send_raw(
+        http,
+        "POST",
+        "/v1/source-busy/preview",
+        Some(&token),
+        Some(missing),
+    )
+    .await;
+    assert_eq!(s1, StatusCode::BAD_REQUEST);
+    assert_eq!(s1, s2);
+    assert_eq!(h1.get("cache-control"), h2.get("cache-control"));
+    b1.as_object_mut().unwrap().remove("traceId");
+    b2.as_object_mut().unwrap().remove("traceId");
+    assert_eq!(b1, b2);
+    assert_eq!(b1["code"], "access-profile.ambiguous");
+
+    // Operational route: existing vs missing service/location/resource.
+    let op_token = operational_token(
+        "ops-user",
+        "scheduling-appointments-desk scheduling-appointments-supervisor",
+    );
+    let existing_uri =
+        operational_query_without_profile("registry-update", "north-counter", Some("station-1"));
+    let missing_uri = operational_query_without_profile(
+        "no-such-service",
+        "no-such-location",
+        Some("missing-station"),
+    );
+    let (os1, _, mut ob1) =
+        send_raw(fx.http.clone(), "GET", &existing_uri, Some(&op_token), None).await;
+    let (os2, _, mut ob2) =
+        send_raw(fx.http.clone(), "GET", &missing_uri, Some(&op_token), None).await;
+    assert_eq!(os1, StatusCode::BAD_REQUEST);
+    assert_eq!(os1, os2);
+    ob1.as_object_mut().unwrap().remove("traceId");
+    ob2.as_object_mut().unwrap().remove("traceId");
+    assert_eq!(ob1, ob2);
+    assert_eq!(ob1["code"], "access-profile.ambiguous");
+}
+
+#[tokio::test]
+async fn retired_profile_query_parameter_is_refused_as_invalid_request() {
+    let fx = fixture().await;
+    let first = first_slot(&fx, OFFERING, 300, 700).await;
+    let busy = profiles();
+    let (http, _) = source_router_with_auth(&fx, &busy, BTreeMap::new());
+    let token = operational_token("calendar-importer", BUSY_SCOPE);
+    let request = reconciliation(0, "fresh", first, json!([]));
+
+    for uri in [
+        "/v1/source-busy/preview?profile=calendar-a",
+        "/v1/source-busy/apply?profile=calendar-a",
+    ] {
+        let (status, _, body) = send_raw(
+            http.clone(),
+            "POST",
+            uri,
+            Some(&token),
+            Some(request.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+        assert_eq!(body["code"], "request.invalid", "{uri}: {body}");
+    }
+
+    let op_token = operational_token("ops-user", "scheduling-appointments-desk");
+    let op_uri = format!(
+        "{}&profile=desk",
+        operational_query_without_profile("registry-update", "north-counter", None)
+    );
+    let (status, _, body) = send_raw(fx.http.clone(), "GET", &op_uri, Some(&op_token), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "request.invalid", "{body}");
+}
+
+#[tokio::test]
+async fn a_valid_caller_admitted_by_no_profile_answers_403() {
+    let fx = fixture().await;
+    let first = first_slot(&fx, OFFERING, 300, 700).await;
+    let busy = profiles();
+    let (http, _) = source_router_with_auth(&fx, &busy, BTreeMap::new());
+    let request = reconciliation(0, "fresh", first, json!([]));
+
+    let (status, headers, body) = send_raw(
+        http,
+        "POST",
+        "/v1/source-busy/preview",
+        Some(&fx.reader),
+        Some(request),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(headers.get("www-authenticate").is_none());
+    assert_eq!(body["code"], "profile.not-authorized", "{body}");
+
+    let op_uri = operational_query_without_profile("registry-update", "north-counter", None);
+    let (status, headers, body) =
+        send_raw(fx.http.clone(), "GET", &op_uri, Some(&fx.reader), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(headers.get("www-authenticate").is_none());
+    assert_eq!(body["code"], "profile.not-authorized", "{body}");
+}
+
+#[tokio::test]
+async fn an_anonymous_request_still_answers_401() {
+    let fx = fixture().await;
+    let first = first_slot(&fx, OFFERING, 300, 700).await;
+    let busy = profiles();
+    let (http, _) = source_router_with_auth(&fx, &busy, BTreeMap::new());
+    let request = reconciliation(0, "fresh", first, json!([]));
+
+    let (status, headers, body) =
+        send_raw(http, "POST", "/v1/source-busy/preview", None, Some(request)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(
+        headers
+            .get("www-authenticate")
+            .and_then(|v| v.to_str().ok()),
+        Some("Bearer")
+    );
+    assert_eq!(body["code"], "authentication.refused", "{body}");
+
+    let op_uri = operational_query_without_profile("registry-update", "north-counter", None);
+    let (status, headers, body) = send_raw(fx.http.clone(), "GET", &op_uri, None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(
+        headers
+            .get("www-authenticate")
+            .and_then(|v| v.to_str().ok()),
+        Some("Bearer")
+    );
+    assert_eq!(body["code"], "authentication.refused", "{body}");
 }

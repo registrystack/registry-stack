@@ -217,14 +217,18 @@ impl SchedulingClient {
     pub async fn preview_source_busy(
         &self,
         token: String,
-        profile: String,
         request: Value,
+        access_profile: Option<String>,
     ) -> Result<SchedulingOutcome> {
         let token = bearer(token)?;
         let request: BusyReconciliationRequest = input(request)?;
         outcome(
             self.inner
-                .preview_source_busy(SchedulingAuth::new(&token), &profile, &request)
+                .preview_source_busy(
+                    SchedulingAuth::new(&token),
+                    access_profile.as_deref(),
+                    &request,
+                )
                 .await,
         )
     }
@@ -233,14 +237,18 @@ impl SchedulingClient {
     pub async fn apply_source_busy(
         &self,
         token: String,
-        profile: String,
         request: Value,
+        access_profile: Option<String>,
     ) -> Result<SchedulingOutcome> {
         let token = bearer(token)?;
         let request: BusyReconciliationRequest = input(request)?;
         outcome(
             self.inner
-                .apply_source_busy(SchedulingAuth::new(&token), &profile, &request)
+                .apply_source_busy(
+                    SchedulingAuth::new(&token),
+                    access_profile.as_deref(),
+                    &request,
+                )
                 .await,
         )
     }

@@ -149,6 +149,9 @@
       "additionalProperties": false,
       "description": "One operator-authorized source and its current resource ceiling.",
       "properties": {
+        "default": {
+          "type": "boolean"
+        },
         "impactProjection": {
           "$ref": "#/$defs/BusyImpactProjection",
           "default": "count-only"
@@ -674,6 +677,10 @@
       "additionalProperties": false,
       "description": "One opt-in operational role. No profile is synthesized when the map is\nabsent: an empty map grants no appointment read authority.",
       "properties": {
+        "default": {
+          "description": "When true, selects this profile if omitted `accessProfile` matches more\nthan one profile for the token.",
+          "type": "boolean"
+        },
         "maximumFutureDays": {
           "description": "How far ahead of the observed instant a query may end.",
           "format": "uint32",

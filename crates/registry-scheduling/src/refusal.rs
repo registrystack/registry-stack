@@ -46,7 +46,8 @@ impl RefusalCode {
             ProblemCode::GrantLifetimeTooLong => Some(Self::GrantLifetimeTooLong),
             ProblemCode::OperationNotAuthorized => Some(Self::OperationNotAuthorized),
             ProblemCode::ProfileNotAuthorized => Some(Self::ProfileNotAuthorized),
-            ProblemCode::BookingDuplicateActive
+            ProblemCode::AccessProfileAmbiguous
+            | ProblemCode::BookingDuplicateActive
             | ProblemCode::CancellationCutoffPassed
             | ProblemCode::CapabilityUnmatched
             | ProblemCode::CapacityExhausted

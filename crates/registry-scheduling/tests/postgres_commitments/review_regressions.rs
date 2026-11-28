@@ -245,7 +245,7 @@ async fn header_refusals_on_detail_busy_and_operational_routes_log_one_value_fre
         ("GET", format!("/v1/appointments/{}", Uuid::nil()), None),
         (
             "POST",
-            "/v1/source-busy/preview?profile=calendar-a".to_owned(),
+            "/v1/source-busy/preview?accessProfile=calendar-a".to_owned(),
             Some(super::source_busy::reconciliation(
                 0,
                 "fresh",

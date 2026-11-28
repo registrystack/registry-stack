@@ -13,7 +13,7 @@ QUERY = {
     "start": "2026-03-28T23:00:00Z",
     "end": "2026-03-29T22:00:00Z",
     "timeBasis": "occupied",
-    "profile": "operations-report",
+    "accessProfile": "operations-report",
 }
 
 
@@ -53,7 +53,7 @@ class OperationalExportTest(unittest.TestCase):
         self.assertEqual(export["query"], QUERY)
         self.assertEqual([request.get("cursor") for request in client.requests], [None, "c1"])
         self.assertTrue(all(request["limit"] == 1 for request in client.requests))
-        self.assertTrue(all(request["profile"] == "operations-report" for request in client.requests))
+        self.assertTrue(all(request["accessProfile"] == "operations-report" for request in client.requests))
 
     def test_a_repeated_cursor_is_refused(self):
         client = FakeClient(page([row("a")], "c1"), page([row("b")], "c1"))

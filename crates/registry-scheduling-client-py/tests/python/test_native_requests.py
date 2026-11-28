@@ -241,7 +241,7 @@ class _Handler(BaseHTTPRequestHandler):
         path, query = self.observe(body)
         key = self.headers.get("idempotency-key")
         if path.startswith("/tenant/v1/source-busy/"):
-            if query.get("profile") == "failing":
+            if query.get("accessProfile") == "failing":
                 self.respond_problem("service.unavailable", 503, "Service unavailable", "server-detail-canary")
             else:
                 self.respond(200, BUSY_PREVIEW if path.endswith("/preview") else BUSY_APPLIED)
@@ -572,10 +572,11 @@ class NativeRequestTests(unittest.TestCase):
         )
 
     def test_source_busy_selects_one_profile_and_preserves_cas_and_minimized_impacts(self) -> None:
-        self.assertEqual(self.client.preview_source_busy("synthetic-token", "calendar-main", BUSY_REQUEST), self.complete(BUSY_PREVIEW))
-        self.assertEqual(self.client.apply_source_busy("synthetic-token", "calendar-main", BUSY_REQUEST), self.complete(BUSY_APPLIED))
+        self.assertEqual(self.client.preview_source_busy("synthetic-token", BUSY_REQUEST), self.complete(BUSY_PREVIEW))
+        self.assertEqual(self.client.apply_source_busy("synthetic-token", BUSY_REQUEST, access_profile="calendar-main"), self.complete(BUSY_APPLIED))
+        self.assertEqual(_Handler.observations[0]["query"], {})
+        self.assertEqual(_Handler.observations[1]["query"], {"accessProfile": "calendar-main"})
         for observed in _Handler.observations:
-            self.assertEqual(observed["query"], {"profile": "calendar-main"})
             self.assertEqual(json.loads(observed["body"]), BUSY_REQUEST)
             self.assertEqual(observed["idempotency_key"], "")
         self.assertEqual([row["path"] for row in _Handler.observations], [
@@ -584,17 +585,17 @@ class NativeRequestTests(unittest.TestCase):
 
     def test_source_busy_rejects_private_data_and_invalid_coverage_before_io(self) -> None:
         self.assert_refused_before_io(
-            lambda: self.client.preview_source_busy("synthetic-token", "../other", BUSY_REQUEST),
-            lambda: self.client.apply_source_busy("synthetic-token", "calendar-main", {**BUSY_REQUEST, "sourceId": "other"}),
-            lambda: self.client.apply_source_busy("synthetic-token", "calendar-main", {**BUSY_REQUEST, "records": [{**BUSY_REQUEST["records"][0], "description": "private"}]}),
-            lambda: self.client.apply_source_busy("synthetic-token", "calendar-main", {**BUSY_REQUEST, "coverage": {**BUSY_REQUEST["coverage"], "resources": []}}),
-            lambda: self.client.apply_source_busy("synthetic-token", "calendar-main", {**BUSY_REQUEST, "records": BUSY_REQUEST["records"] * 4097}),
-            lambda: self.client.apply_source_busy("synthetic-token", "calendar-main", {**BUSY_REQUEST, "status": "unavailable"}),
+            lambda: self.client.preview_source_busy("synthetic-token", BUSY_REQUEST, access_profile="../other"),
+            lambda: self.client.apply_source_busy("synthetic-token", {**BUSY_REQUEST, "sourceId": "other"}, access_profile="calendar-main"),
+            lambda: self.client.apply_source_busy("synthetic-token", {**BUSY_REQUEST, "records": [{**BUSY_REQUEST["records"][0], "description": "private"}]}, access_profile="calendar-main"),
+            lambda: self.client.apply_source_busy("synthetic-token", {**BUSY_REQUEST, "coverage": {**BUSY_REQUEST["coverage"], "resources": []}}, access_profile="calendar-main"),
+            lambda: self.client.apply_source_busy("synthetic-token", {**BUSY_REQUEST, "records": BUSY_REQUEST["records"] * 4097}, access_profile="calendar-main"),
+            lambda: self.client.apply_source_busy("synthetic-token", {**BUSY_REQUEST, "status": "unavailable"}, access_profile="calendar-main"),
         )
 
     def test_source_busy_uncertain_apply_is_not_automatically_resent(self) -> None:
         with self.assertRaises(SchedulingClientError) as caught:
-            self.client.apply_source_busy("synthetic-token", "failing", BUSY_REQUEST)
+            self.client.apply_source_busy("synthetic-token", BUSY_REQUEST, access_profile="failing")
         self.assertTrue(caught.exception.outcome_unknown)
         self.assertEqual(len(_Handler.observations), 1)
 
@@ -679,7 +680,7 @@ class NativeRequestTests(unittest.TestCase):
             "state": "confirmed",
             "resource": "clerk-2",
             "externalReference": REFERENCE,
-            "profile": "desk",
+            "accessProfile": "desk",
             "cursor": "next",
             "limit": 25,
         }
@@ -699,10 +700,13 @@ class NativeRequestTests(unittest.TestCase):
             "externalReferenceProduct": "casework",
             "externalReferenceRecordType": "review-task",
             "externalReferenceIdentifier": "case:1234",
-            "profile": "desk",
+            "accessProfile": "desk",
             "cursor": "next",
             "limit": "25",
         })
+        without_selector = {k: v for k, v in query.items() if k != "accessProfile"}
+        self.client.list_operational_appointments("one-call-token", without_selector)
+        self.assertNotIn("accessProfile", _Handler.observations[-1]["query"])
 
     def test_operational_listing_refuses_an_invalid_role_query_before_io(self) -> None:
         query = {

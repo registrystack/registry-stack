@@ -11,7 +11,7 @@ fn bundle_operator(subject: &str) -> String {
 
 fn bundle_operational_uri(start: DateTime<Utc>, end: DateTime<Utc>) -> String {
     format!(
-        "/v1/operational/appointments?service=registry-update&location=north-counter&start={}&end={}&timeBasis=displayed&profile=desk",
+        "/v1/operational/appointments?service=registry-update&location=north-counter&start={}&end={}&timeBasis=displayed&accessProfile=desk",
         stamp(start),
         stamp(end),
     )
@@ -745,7 +745,7 @@ async fn operational_filters_match_a_secondary_resource_and_its_earlier_buffer()
     assert_eq!(status, StatusCode::CREATED, "{appointment}");
 
     let uri = format!(
-        "/v1/operational/appointments?service=registry-update&location=north-counter&start={}&end={}&timeBasis=occupied&profile=desk&resource=station-2",
+        "/v1/operational/appointments?service=registry-update&location=north-counter&start={}&end={}&timeBasis=occupied&accessProfile=desk&resource=station-2",
         stamp(slot - TimeDelta::minutes(20)),
         stamp(slot - TimeDelta::minutes(10)),
     );
@@ -785,7 +785,7 @@ async fn operational_occupied_filter_does_not_match_an_unselected_allocation() {
     assert_eq!(status, StatusCode::CREATED, "{appointment}");
 
     let uri = format!(
-        "/v1/operational/appointments?service=registry-update&location=north-counter&start={}&end={}&timeBasis=occupied&profile=desk&resource=station-1",
+        "/v1/operational/appointments?service=registry-update&location=north-counter&start={}&end={}&timeBasis=occupied&accessProfile=desk&resource=station-1",
         stamp(slot - TimeDelta::minutes(20)),
         stamp(slot - TimeDelta::minutes(10)),
     );
@@ -830,7 +830,7 @@ async fn operational_occupied_pagination_orders_by_the_selected_resource() {
         .await;
     assert_eq!(status, StatusCode::CREATED, "{earlier}");
     let uri = format!(
-        "/v1/operational/appointments?service=registry-update&location=north-counter&start={}&end={}&timeBasis=occupied&profile=desk&resource=station-1&limit=1",
+        "/v1/operational/appointments?service=registry-update&location=north-counter&start={}&end={}&timeBasis=occupied&accessProfile=desk&resource=station-1&limit=1",
         stamp(slot - TimeDelta::minutes(120)),
         stamp(slot + TimeDelta::minutes(120)),
     );

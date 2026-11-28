@@ -1259,6 +1259,7 @@ async fn fresh_source_busy_time_blocks_a_window_room_reservation() {
         maximum_span_days: 7,
         maximum_freshness_minutes: 120,
         impact_projection: BusyImpactProjection::CountOnly,
+        default: false,
     };
     let profiles = BTreeMap::from([("facilitator".to_owned(), profile)]);
     let authority = authorize_busy_source(

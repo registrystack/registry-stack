@@ -42,9 +42,10 @@ const busy: BusyReconciliationRequest = {
   coverage: { start: '2026-10-05T00:00:00Z', end: '2026-10-06T00:00:00Z', resources: ['room-a'] },
   records: [],
 }
-const busyPreview: Promise<SchedulingOutcome<BusyReconciliationPreview>> = client.previewSourceBusy(token, 'calendar-main', busy)
-const busyApplied: Promise<SchedulingOutcome<BusyApplyOutcome>> = client.applySourceBusy(token, 'calendar-main', busy)
-void [busyPreview, busyApplied]
+const busyPreview: Promise<SchedulingOutcome<BusyReconciliationPreview>> = client.previewSourceBusy(token, busy)
+const busyPreviewSelected: Promise<SchedulingOutcome<BusyReconciliationPreview>> = client.previewSourceBusy(token, busy, 'calendar-main')
+const busyApplied: Promise<SchedulingOutcome<BusyApplyOutcome>> = client.applySourceBusy(token, busy, 'calendar-main')
+void [busyPreview, busyPreviewSelected, busyApplied]
 // @ts-expect-error Descriptions and attendees are outside the minimized busy contract.
 const invalidBusy: BusyReconciliationRequest = { ...busy, attendees: [] }
 void invalidBusy
@@ -156,7 +157,7 @@ const operationalQuery: OperationalAppointmentQuery = {
   end: '2026-10-07T09:00:00Z',
   timeBasis: 'occupied',
   externalReference: reference,
-  profile: 'desk',
+  accessProfile: 'desk',
 }
 const operational: Promise<SchedulingOutcome<PageDocument<OperationalAppointmentDocument>>> =
   client.listOperationalAppointments(token, operationalQuery)

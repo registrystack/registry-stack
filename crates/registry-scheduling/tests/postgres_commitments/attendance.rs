@@ -736,7 +736,7 @@ async fn attendance_is_off_by_default_and_explicit_in_operational_projection() {
     );
     let uri = |profile: &str| {
         format!(
-            "/v1/operational/appointments?service=registry-update&location=north-counter&start={}&end={}&timeBasis=displayed&profile={profile}",
+            "/v1/operational/appointments?service=registry-update&location=north-counter&start={}&end={}&timeBasis=displayed&accessProfile={profile}",
             stamp(pinned_now()),
             stamp(pinned_now() + TimeDelta::days(2)),
         )

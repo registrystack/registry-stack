@@ -84,6 +84,8 @@ pub struct BusyImportProfileConfig {
     pub maximum_freshness_minutes: u32,
     #[serde(default)]
     pub impact_projection: BusyImpactProjection,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -206,7 +208,7 @@ impl std::fmt::Debug for AuthorizedBusySource {
     }
 }
 
-#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum BusyAuthorizationError {
     #[error("the busy import profile is invalid or not authorized")]
     Profile,
@@ -214,27 +216,22 @@ pub enum BusyAuthorizationError {
     /// it carries.
     #[error("the caller is not admitted by a busy import profile")]
     NotAdmitted(FailedCheck),
-}
-
-impl BusyAuthorizationError {
-    /// The check an operator sees when this refusal answers a request.
-    #[must_use]
-    pub fn failed_check(self) -> FailedCheck {
-        match self {
-            Self::Profile => FailedCheck::AccessProfile,
-            Self::NotAdmitted(check) => check,
-        }
-    }
+    /// More than one profile admitted the caller and none is marked default.
+    #[error("multiple busy import profiles admit this caller")]
+    Ambiguous(Vec<String>),
 }
 
 /// Validate all source profiles together. Source ids are unique. Profiles may
-/// deliberately share a write scope, but the caller must select exactly one
-/// profile and no write scope may be reused from a read profile.
+/// deliberately share a write scope, at most one profile may be marked
+/// `default: true`, and no write scope may be reused from a read profile.
 pub fn validate_busy_import_profiles(
     profiles: &BTreeMap<String, BusyImportProfileConfig>,
     reserved_scopes: impl IntoIterator<Item = String>,
 ) -> Result<(), BusyAuthorizationError> {
     if profiles.len() > MAX_BUSY_IMPORT_PROFILES {
+        return Err(BusyAuthorizationError::Profile);
+    }
+    if profiles.values().filter(|profile| profile.default).count() > 1 {
         return Err(BusyAuthorizationError::Profile);
     }
     let mut source_ids = BTreeSet::new();
@@ -274,23 +271,43 @@ pub fn authorize_busy_source(
     profile_selector: Option<&str>,
     identity: BusySourceIdentity,
 ) -> Result<AuthorizedBusySource, BusyAuthorizationError> {
-    let (profile_id, profile) = match profile_selector {
-        Some(profile_id) => {
-            profiles
-                .get_key_value(profile_id)
-                .ok_or(BusyAuthorizationError::NotAdmitted(
-                    FailedCheck::AccessProfile,
-                ))?
-        }
-        None => {
-            return Err(BusyAuthorizationError::NotAdmitted(
-                FailedCheck::AccessProfile,
-            ))
-        }
-    };
-    if !scopes.iter().any(|scope| scope == &profile.scope) {
-        return Err(BusyAuthorizationError::NotAdmitted(FailedCheck::Scope));
-    }
+    let (profile_id, profile) =
+        match profile_selector {
+            Some(profile_id) => {
+                let (id, profile) = profiles.get_key_value(profile_id).ok_or(
+                    BusyAuthorizationError::NotAdmitted(FailedCheck::AccessProfile),
+                )?;
+                if !scopes.iter().any(|scope| scope == &profile.scope) {
+                    return Err(BusyAuthorizationError::NotAdmitted(FailedCheck::Scope));
+                }
+                (id, profile)
+            }
+            None => {
+                let admitted: Vec<_> = profiles
+                    .iter()
+                    .filter(|(_, profile)| scopes.iter().any(|scope| scope == &profile.scope))
+                    .collect();
+                match admitted.as_slice() {
+                    [] => {
+                        return Err(BusyAuthorizationError::NotAdmitted(
+                            FailedCheck::AccessProfile,
+                        ))
+                    }
+                    [only] => *only,
+                    many => {
+                        if let Some(&default_profile) =
+                            many.iter().find(|(_, profile)| profile.default)
+                        {
+                            default_profile
+                        } else {
+                            return Err(BusyAuthorizationError::Ambiguous(
+                                many.iter().map(|(id, _)| (*id).clone()).collect(),
+                            ));
+                        }
+                    }
+                }
+            }
+        };
     let profile_value =
         serde_json::to_value((profile_id, profile)).map_err(|_| BusyAuthorizationError::Profile)?;
     let canonical =
@@ -415,6 +432,7 @@ mod tests {
                 maximum_span_days: 31,
                 maximum_freshness_minutes: 240,
                 impact_projection: BusyImpactProjection::CountOnly,
+                default: false,
             },
         )])
     }
@@ -469,6 +487,7 @@ mod tests {
                 maximum_span_days: 31,
                 maximum_freshness_minutes: 240,
                 impact_projection: BusyImpactProjection::CountOnly,
+                default: false,
             },
         );
         validate_busy_import_profiles(
@@ -510,6 +529,7 @@ mod tests {
                 maximum_span_days: 1,
                 maximum_freshness_minutes: 60,
                 impact_projection: BusyImpactProjection::CountOnly,
+                default: false,
             },
         );
         assert_eq!(
@@ -519,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn an_explicit_profile_is_required_and_shared_write_scopes_do_not_union() {
+    fn shared_write_scopes_require_a_selector_or_default_and_never_union() {
         let mut values = profiles();
         values.insert(
             "second".to_owned(),
@@ -532,6 +552,7 @@ mod tests {
                 maximum_span_days: 1,
                 maximum_freshness_minutes: 60,
                 impact_projection: BusyImpactProjection::CountOnly,
+                default: false,
             },
         );
         validate_busy_import_profiles(&values, std::iter::empty()).unwrap();
@@ -544,9 +565,10 @@ mod tests {
                 None,
                 identity(),
             ),
-            Err(BusyAuthorizationError::NotAdmitted(
-                FailedCheck::AccessProfile
-            ))
+            Err(BusyAuthorizationError::Ambiguous(vec![
+                "second".to_owned(),
+                "staff-calendar".to_owned(),
+            ]))
         );
         let authorized = authorize_busy_source(
             &values,
@@ -559,6 +581,23 @@ mod tests {
         assert_eq!(
             authorized.resources(),
             &BTreeSet::from(["staff-b".to_owned()])
+        );
+
+        values.get_mut("second").unwrap().default = true;
+        validate_busy_import_profiles(&values, std::iter::empty()).unwrap();
+        let chosen = authorize_busy_source(
+            &values,
+            &["scheduling:busy:staff".to_owned()],
+            None,
+            identity(),
+        )
+        .unwrap();
+        assert_eq!(chosen.profile_id(), "second");
+
+        values.get_mut("staff-calendar").unwrap().default = true;
+        assert_eq!(
+            validate_busy_import_profiles(&values, std::iter::empty()),
+            Err(BusyAuthorizationError::Profile)
         );
     }
 

@@ -67,9 +67,10 @@ manager identity, duplicate key, external references, or task capabilities. It
 does not reserve capacity or establish booking eligibility. A later admission
 must still pass its own authority, policy and current-capacity checks.
 
-`preview_source_busy` and `apply_source_busy` take one explicit profile and a
-`BusyReconciliationRequest`. The source identity and resource authority come
-from that configured profile. The minimized snapshot carries coverage,
+`preview_source_busy` and `apply_source_busy` take an optional access profile
+selector and a `BusyReconciliationRequest`. The source identity and resource
+authority come from the selected configured profile. The minimized snapshot
+carries coverage,
 freshness, external event identifiers/revisions and busy intervals; it carries
 no event descriptions, attendees or booking identities. Imports do not alter
 existing appointments or another source's rows.

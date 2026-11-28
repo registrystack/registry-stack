@@ -32,10 +32,14 @@ class SchedulingFacadeBusyClient:
         self.client = client
 
     def preview_source_busy(self, token, profile, request):
-        return self.client.preview_source_busy(token, profile, request)["value"]
+        return self.client.preview_source_busy(
+            token, request, access_profile=profile
+        )["value"]
 
     def apply_source_busy(self, token, profile, request):
-        return self.client.apply_source_busy(token, profile, request)["value"]
+        return self.client.apply_source_busy(
+            token, request, access_profile=profile
+        )["value"]
 
 
 class LoseOneApplyResponse:
@@ -81,7 +85,7 @@ class OperationalExportProvenance:
                 "end": coverage.end.astimezone(UTC).isoformat().replace("+00:00", "Z"),
                 "timeBasis": "displayed",
                 "resource": resource,
-                "profile": self.profile,
+                "accessProfile": self.profile,
                 "limit": 50,
             }
             if cursor is not None:

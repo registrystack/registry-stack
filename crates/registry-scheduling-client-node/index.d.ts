@@ -16,8 +16,8 @@ export declare class SchedulingClient {
   listOfferings(token: string, cursor?: string | undefined | null): Promise<SchedulingOutcome>
   availability(token: string, offering: string, query?: any | undefined | null): Promise<SchedulingOutcome>
   previewAvailability(token: string, request: any): Promise<SchedulingOutcome>
-  previewSourceBusy(token: string, profile: string, request: any): Promise<SchedulingOutcome>
-  applySourceBusy(token: string, profile: string, request: any): Promise<SchedulingOutcome>
+  previewSourceBusy(token: string, request: any, accessProfile?: string | undefined | null): Promise<SchedulingOutcome>
+  applySourceBusy(token: string, request: any, accessProfile?: string | undefined | null): Promise<SchedulingOutcome>
   explain(token: string, offering: string, start: string, selection?: any | undefined | null): Promise<SchedulingOutcome>
   createHold(token: string, idempotencyKey: string, request: any): Promise<SchedulingOutcome>
   releaseHold(token: string, holdId: string): Promise<SchedulingOutcome>

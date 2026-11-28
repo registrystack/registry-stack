@@ -87,10 +87,10 @@ async fn every_scheduling_method_names_its_types(
         .preview_availability(auth(), requests.availability_preview)
         .await?;
     let _: SchedulingComplete<BusyReconciliationPreview> = client
-        .preview_source_busy(auth(), identifier, requests.busy_reconciliation)
+        .preview_source_busy(auth(), Some(identifier), requests.busy_reconciliation)
         .await?;
     let _: SchedulingComplete<BusyApplyOutcome> = client
-        .apply_source_busy(auth(), identifier, requests.busy_reconciliation)
+        .apply_source_busy(auth(), Some(identifier), requests.busy_reconciliation)
         .await?;
     let _: SchedulingComplete<HoldDocument> = client
         .create_hold(auth(), idempotency_key, requests.admission)

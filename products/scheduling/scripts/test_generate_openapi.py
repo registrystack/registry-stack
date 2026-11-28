@@ -26,7 +26,8 @@ def problem_codes(openapi: dict, response: dict) -> set[str]:
     for variant in variants:
         name = variant["$ref"].rsplit("/", 1)[1]
         component = openapi["components"]["schemas"][name]
-        result.add(component["allOf"][1]["properties"]["code"]["const"])
+        properties = component["allOf"][1]["properties"] if "allOf" in component else component["properties"]
+        result.add(properties["code"]["const"])
     return result
 
 
@@ -226,13 +227,13 @@ class GeneratedOpenApiTests(unittest.TestCase):
             component = self.openapi["components"]["schemas"][
                 GENERATOR.problem_component_name(entry["code"])
             ]
-            properties = component["allOf"][1]["properties"]
+            properties = component["allOf"][1]["properties"] if "allOf" in component else component["properties"]
             self.assertEqual(entry["uri"], properties["type"]["const"])
             self.assertEqual(entry["title"], properties["title"]["const"])
             self.assertEqual(entry["description"], properties["detail"]["const"])
             self.assertEqual(entry["httpStatuses"][0], properties["status"]["const"])
-        self.assertEqual(35, len(self.contract["entries"]))
-        self.assertEqual(86, len(self.openapi["components"]["schemas"]))
+        self.assertEqual(36, len(self.contract["entries"]))
+        self.assertEqual(87, len(self.openapi["components"]["schemas"]))
 
     def test_every_operation_answers_exactly_the_problems_it_was_mapped(self) -> None:
         for key, expected in GENERATOR.OPERATION_PROBLEMS.items():
@@ -420,7 +421,7 @@ class GeneratedOpenApiTests(unittest.TestCase):
                 "externalReferenceProduct",
                 "externalReferenceRecordType",
                 "externalReferenceIdentifier",
-                "profile",
+                "accessProfile",
                 "cursor",
                 "limit",
             },
@@ -1021,7 +1022,7 @@ class GeneratedOpenApiTests(unittest.TestCase):
                          set(problem["properties"]))
         self.assertEqual(["code", "detail", "status", "title", "traceId", "type"],
                          sorted(problem["required"]))
-        self.assertEqual(35, len(problem["properties"]["code"]["enum"]))
+        self.assertEqual(36, len(problem["properties"]["code"]["enum"]))
         httpsec = GENERATOR.production_source(ROOT, GENERATOR.HTTPSEC_SOURCE)
         http = GENERATOR.production_source(ROOT, GENERATOR.HTTP_SOURCE)
         body = GENERATOR.rust_struct_fields(httpsec, "ProblemBody")

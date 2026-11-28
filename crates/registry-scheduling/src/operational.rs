@@ -68,6 +68,10 @@ pub struct OperationalReadProfileConfig {
     pub maximum_span_days: u32,
     pub permissions: Vec<OperationalReadPermissionConfig>,
     pub projection: OperationalProjectionConfig,
+    /// When true, selects this profile if omitted `accessProfile` matches more
+    /// than one profile for the token.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
 }
 
 /// One exact service/location authority within a profile.
@@ -419,10 +423,16 @@ impl std::fmt::Debug for AuthorizedOperationalRead {
     }
 }
 
-#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum OperationalAuthorizationError {
     #[error("the caller's operational appointment profile is not authorized for this request")]
     Profile,
+    #[error("the caller lacks the scope required by the selected operational profile")]
+    MissingScope,
+    #[error("multiple operational appointment profiles admit this caller")]
+    Ambiguous(Vec<String>),
+    #[error("the selected operational profile does not permit this query")]
+    Operation,
 }
 
 /// A value-free configuration refusal located at one profile member.
@@ -582,6 +592,7 @@ pub fn validate_operational_read_profiles(
     }
     let mut findings = Vec::new();
     let mut scopes = BTreeSet::new();
+    let mut default_count = 0usize;
     for (id, profile) in profiles {
         if let Err(error) = profile.validate(id, reads_scope, explain_scope) {
             findings.push(error);
@@ -591,6 +602,15 @@ pub fn validate_operational_read_profiles(
                 path: format!("authentication.oidc.appointmentReadProfiles.{id}.scope"),
                 reason: "must not repeat another operational profile scope",
             });
+        }
+        if profile.default {
+            default_count += 1;
+            if default_count > 1 {
+                findings.push(OperationalProfileConfigError {
+                    path: format!("authentication.oidc.appointmentReadProfiles.{id}.default"),
+                    reason: "must not mark more than one operational profile as default",
+                });
+            }
         }
     }
     findings
@@ -606,37 +626,54 @@ pub fn authorize_operational_read(
     filter: OperationalReadFilter,
     now: DateTime<Utc>,
 ) -> Result<AuthorizedOperationalRead, OperationalAuthorizationError> {
-    let authorized: Vec<_> = profiles
-        .iter()
-        .filter(|(_, profile)| scopes.iter().any(|scope| scope == &profile.scope))
-        .collect();
     let (profile_id, profile) = match selector {
-        Some(selected) => authorized
-            .into_iter()
-            .find(|(id, _)| id.as_str() == selected)
-            .ok_or(OperationalAuthorizationError::Profile)?,
-        None => match authorized.as_slice() {
-            [only] => *only,
-            _ => return Err(OperationalAuthorizationError::Profile),
-        },
+        Some(selected) => {
+            let (id, profile) = profiles
+                .get_key_value(selected)
+                .ok_or(OperationalAuthorizationError::Profile)?;
+            if !scopes.iter().any(|scope| scope == &profile.scope) {
+                return Err(OperationalAuthorizationError::MissingScope);
+            }
+            (id, profile)
+        }
+        None => {
+            let admitted: Vec<_> = profiles
+                .iter()
+                .filter(|(_, profile)| scopes.iter().any(|scope| scope == &profile.scope))
+                .collect();
+            match admitted.as_slice() {
+                [] => return Err(OperationalAuthorizationError::Profile),
+                [only] => *only,
+                many => {
+                    if let Some(&default_profile) = many.iter().find(|(_, profile)| profile.default)
+                    {
+                        default_profile
+                    } else {
+                        return Err(OperationalAuthorizationError::Ambiguous(
+                            many.iter().map(|(id, _)| (*id).clone()).collect(),
+                        ));
+                    }
+                }
+            }
+        }
     };
 
     let earliest = now
         .checked_sub_signed(TimeDelta::days(i64::from(profile.maximum_past_days)))
-        .ok_or(OperationalAuthorizationError::Profile)?;
+        .ok_or(OperationalAuthorizationError::Operation)?;
     let latest = now
         .checked_add_signed(TimeDelta::days(i64::from(profile.maximum_future_days)))
-        .ok_or(OperationalAuthorizationError::Profile)?;
+        .ok_or(OperationalAuthorizationError::Operation)?;
     let maximum_span = TimeDelta::days(i64::from(profile.maximum_span_days));
     if filter.start < earliest || filter.end > latest || filter.end - filter.start > maximum_span {
-        return Err(OperationalAuthorizationError::Profile);
+        return Err(OperationalAuthorizationError::Operation);
     }
     if filter.external_reference.as_ref().is_some_and(|reference| {
         !profile
             .projection
             .allows_external_reference_product(&reference.product)
     }) {
-        return Err(OperationalAuthorizationError::Profile);
+        return Err(OperationalAuthorizationError::Operation);
     }
 
     let permission = profile
@@ -645,7 +682,7 @@ pub fn authorize_operational_read(
         .find(|permission| {
             permission.service == filter.service && permission.location == filter.location
         })
-        .ok_or(OperationalAuthorizationError::Profile)?;
+        .ok_or(OperationalAuthorizationError::Operation)?;
     let resources = match (&permission.resources, filter.resource.as_deref()) {
         (OperationalResourceScope::Unrestricted {}, None) => AuthorizedResourceScope::Unrestricted,
         (OperationalResourceScope::Unrestricted {}, Some(id)) => AuthorizedResourceScope::Exact {
@@ -662,7 +699,7 @@ pub fn authorize_operational_read(
             }
         }
         (OperationalResourceScope::Exact { .. }, Some(_)) => {
-            return Err(OperationalAuthorizationError::Profile)
+            return Err(OperationalAuthorizationError::Operation)
         }
     };
 
@@ -768,6 +805,7 @@ mod tests {
                 fields: vec![OperationalProjectionField::Resource],
                 external_reference_products: vec!["casework".to_owned()],
             },
+            default: false,
         }
     }
 
@@ -865,7 +903,10 @@ mod tests {
                 filter(Some("station-1")),
                 now,
             ),
-            Err(OperationalAuthorizationError::Profile)
+            Err(OperationalAuthorizationError::Ambiguous(vec![
+                "north-stations".to_owned(),
+                "south-stations".to_owned(),
+            ]))
         );
         assert_eq!(
             authorize_operational_read(
@@ -876,7 +917,7 @@ mod tests {
                 filter(Some("station-2")),
                 now,
             ),
-            Err(OperationalAuthorizationError::Profile)
+            Err(OperationalAuthorizationError::MissingScope)
         );
     }
 
@@ -922,7 +963,7 @@ mod tests {
                 filter(Some("station-2")),
                 now,
             ),
-            Err(OperationalAuthorizationError::Profile)
+            Err(OperationalAuthorizationError::Operation)
         );
 
         let two_days = OperationalReadFilter::new(
@@ -943,7 +984,7 @@ mod tests {
                 two_days,
                 now,
             ),
-            Err(OperationalAuthorizationError::Profile)
+            Err(OperationalAuthorizationError::Operation)
         );
     }
 
@@ -1080,7 +1121,57 @@ mod tests {
                 unapproved_reference,
                 now,
             ),
-            Err(OperationalAuthorizationError::Profile)
+            Err(OperationalAuthorizationError::Operation)
         );
+    }
+
+    #[test]
+    fn default_breaks_operational_ambiguity_and_duplicate_defaults_are_refused() {
+        let mut north = profile(
+            "scheduling:appointments:north",
+            OperationalResourceScope::Unrestricted {},
+        );
+        north.default = true;
+        let south = profile(
+            "scheduling:appointments:south",
+            OperationalResourceScope::Unrestricted {},
+        );
+        let mut profiles = BTreeMap::from([
+            ("north-stations".to_owned(), north),
+            ("south-stations".to_owned(), south),
+        ]);
+        assert!(validate_operational_read_profiles(
+            &profiles,
+            "scheduling:read",
+            "scheduling:explain"
+        )
+        .is_empty());
+        let identity = OperationalIdentity::new(
+            "https://identity.example.test".to_owned(),
+            "staff-1".to_owned(),
+            "operations-client".to_owned(),
+        )
+        .unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 10, 23, 12, 0, 0).unwrap();
+        let chosen = authorize_operational_read(
+            &profiles,
+            &[
+                "scheduling:appointments:north".to_owned(),
+                "scheduling:appointments:south".to_owned(),
+            ],
+            None,
+            identity,
+            filter(Some("station-1")),
+            now,
+        )
+        .unwrap();
+        assert_eq!(chosen.profile_id(), "north-stations");
+
+        profiles.get_mut("south-stations").unwrap().default = true;
+        let findings =
+            validate_operational_read_profiles(&profiles, "scheduling:read", "scheduling:explain");
+        assert!(findings
+            .iter()
+            .any(|error| error.reason().contains("default")));
     }
 }
