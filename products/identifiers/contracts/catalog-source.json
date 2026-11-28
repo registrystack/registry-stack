@@ -121,7 +121,7 @@
       "reason": "This constant constructs the exact front gateway problem types exported by ProblemKind::ALL; the prefix itself is not an emitted type URI. problemSources names the platform parent because each public code already carries the identity namespace."
     },
     {
-      "path": "crates/registry-thunderid-tooling/src/front_gateway_tests.rs",
+      "path": "crates/registry-thunderid-tooling/src/front_gateway/tests.rs",
       "uri": "https://id.registrystack.org/problems/registry-platform/identity/",
       "classification": "fixture",
       "reason": "The front gateway tests append the expected problem suffix to this template prefix. Each complete front gateway problem type is exported by ProblemKind::ALL and registered in the catalog."

@@ -9,6 +9,7 @@
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
+use registry_platform_posture::DeclaredPosture;
 use registry_platform_yaml::{Diagnostic, Report, Source};
 use serde::Serialize;
 
@@ -38,6 +39,7 @@ pub enum OutputFormat {
 pub struct CheckRequest<'a> {
     /// The runtime file, as given on the command line.
     pub runtime: &'a Path,
+    pub posture: DeclaredPosture,
     /// Substitute `${NAME}` expressions from the process environment and
     /// check every value.
     pub environment: bool,
@@ -69,10 +71,14 @@ struct CtlReport {
 /// `--deny-warnings`, and 3 when the file could not be read.
 pub fn run(request: &CheckRequest<'_>, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
     let (mut diagnostics, mut unavailable) =
-        check_runtime_file(request.runtime, request.environment);
+        check_runtime_file(request.runtime, request.environment, request.posture);
     if let (Some(receipt), false) = (request.identity_receipt, diagnostics.iter().any(is_error)) {
-        let (found, unreadable) =
-            receipt_diagnostics(request.runtime, receipt, request.environment);
+        let (found, unreadable) = receipt_diagnostics(
+            request.runtime,
+            receipt,
+            request.environment,
+            request.posture,
+        );
         diagnostics.extend(found);
         unavailable |= unreadable;
     }
@@ -131,7 +137,11 @@ pub fn run(request: &CheckRequest<'_>, stdout: &mut dyn Write, stderr: &mut dyn 
 /// Check the runtime file at `path` as given: the loader needs an absolute,
 /// lexically normal path, and every diagnostic names the file as given.
 /// Returns the findings and whether the file could not be read at all.
-fn check_runtime_file(path: &Path, environment: bool) -> (Vec<Diagnostic>, bool) {
+fn check_runtime_file(
+    path: &Path,
+    environment: bool,
+    posture: DeclaredPosture,
+) -> (Vec<Diagnostic>, bool) {
     let given = path.display().to_string();
     let Some(absolute) = absolute_lexical(path) else {
         let mut diagnostic = Diagnostic::error(
@@ -147,7 +157,7 @@ fn check_runtime_file(path: &Path, environment: bool) -> (Vec<Diagnostic>, bool)
         });
         return (vec![diagnostic], true);
     };
-    let checked = crate::config::check_runtime(&absolute, environment);
+    let checked = crate::config::check_runtime(&absolute, environment, posture);
     let absolute = absolute.display().to_string();
     let diagnostics = checked
         .diagnostics
@@ -205,6 +215,7 @@ fn receipt_diagnostics(
     runtime: &Path,
     receipt: &Path,
     environment: bool,
+    posture: DeclaredPosture,
 ) -> (Vec<Diagnostic>, bool) {
     let unreadable = |reason: &str| {
         (
@@ -234,12 +245,12 @@ fn receipt_diagnostics(
         return unreadable("the runtime file path could not be made absolute");
     };
     let loaded = if environment {
-        crate::config::RuntimeConfig::load(&absolute).map(|config| (config, false))
+        crate::config::RuntimeConfig::load(&absolute, posture).map(|loaded| (loaded, false))
     } else {
-        crate::config::RuntimeConfig::load_without_substitution(&absolute)
+        crate::config::RuntimeConfig::load_without_substitution(&absolute, posture)
     };
     let config = match loaded {
-        Ok((config, false)) => config,
+        Ok((loaded, false)) => loaded.config,
         Ok((_, true)) => {
             return (
                 vec![receipt_diagnostic(
@@ -538,6 +549,7 @@ mod tests {
         let exit = run(
             &CheckRequest {
                 runtime: &runtime_path,
+                posture: crate::config::tests::TEST_PRODUCTION,
                 environment,
                 format: OutputFormat::Json,
                 deny_warnings: false,

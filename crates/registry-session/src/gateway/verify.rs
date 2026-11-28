@@ -193,9 +193,13 @@ impl Expected {
 /// authority. No other route reaches a module, page or service cluster or
 /// configures the service's filters, every other route removes the answer
 /// marker, nothing adds it, and nothing in the file redirects.
-pub fn verify_assembled(runtime_config: &Path, assembled: &Path) -> Result<(), GatewayError> {
-    let config = load_for_gateway(runtime_config)?;
-    let expected = Expected::new(&config)?;
+pub fn verify_assembled(
+    runtime_config: &Path,
+    assembled: &Path,
+    posture: DeclaredPosture,
+) -> Result<PostureReport, GatewayError> {
+    let loaded = load_for_gateway(runtime_config, posture)?;
+    let expected = Expected::new(&loaded.config)?;
     let metadata = fs::metadata(assembled).map_err(|error| io_error(assembled, &error))?;
     if metadata.len() > MAXIMUM_ASSEMBLED_BYTES {
         return Err(GatewayError::Assembled(vec![
@@ -249,7 +253,7 @@ pub fn verify_assembled(runtime_config: &Path, assembled: &Path) -> Result<(), G
     }
     redirects_in(&document, &mut findings);
     if findings.is_empty() {
-        Ok(())
+        Ok(loaded.posture)
     } else {
         Err(GatewayError::Assembled(findings))
     }
@@ -1003,6 +1007,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::config::tests::TEST_PRODUCTION;
     use crate::gateway::tests::{files, fragment_of, sequence, FIXTURE};
 
     const MANAGER: &str = "/static_resources/listeners/0/filter_chains/0/filters/0/typed_config";
@@ -1095,7 +1100,7 @@ mod tests {
         fs::write(&runtime, FIXTURE).expect("runtime file");
         let path = root.join("envoy.yaml");
         fs::write(&path, text).expect("assembled file");
-        verify_assembled(&runtime, &path)
+        verify_assembled(&runtime, &path, TEST_PRODUCTION).map(drop)
     }
 
     /// The passing assembled file as text, with `from` replaced by `to` once.
@@ -1152,7 +1157,7 @@ mod tests {
         fs::write(&runtime, runtime_text).expect("runtime file");
         let path = root.join("envoy.yaml");
         fs::write(&path, serde_json::to_string(document).expect("json")).expect("assembled file");
-        verify_assembled(&runtime, &path)
+        verify_assembled(&runtime, &path, TEST_PRODUCTION).map(drop)
     }
 
     fn findings(document: &Value) -> Vec<String> {
@@ -1649,7 +1654,7 @@ mod tests {
         let path = root.join("envoy.yaml");
         fs::write(&path, serde_json::to_string(&assembled()).expect("json")).expect("file");
         assert!(matches!(
-            verify_assembled(&runtime, &path),
+            verify_assembled(&runtime, &path, TEST_PRODUCTION),
             Err(GatewayError::Refused(_))
         ));
     }

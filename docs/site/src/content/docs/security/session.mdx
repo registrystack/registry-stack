@@ -35,6 +35,9 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
   The service verifies the ID token and requires the same subject across sign-in hops.
   It checks the access token's audience from the declared token endpoint's response.
   Products retain their own token verification and authorisation.
+- In production the service refuses ID and access tokens marked `registry_posture: development` during sign-in and renewal.
+  In development both listeners add `Registry-Posture: development` to their responses.
+  The service records its posture in the audit journal.
 - A same-origin page script can make calls using the person's session.
   `HttpOnly` prevents reading the cookie from script, not using the signed-in browser.
 
@@ -42,7 +45,9 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
     crates/registry-session/src/public.rs cookie;
     crates/registry-session/src/check.rs Checker, Decision, same_origin_page_call;
     crates/registry-session/src/gateway.rs routes;
-    crates/registry-session/src/issuer.rs redeem, audience_check;
+    crates/registry-session/src/issuer.rs redeem, refresh, access_token_check;
+    crates/registry-session/src/runtime.rs build_with_clock;
+    crates/registry-session/tests/issuer_tokens.rs production_refuses_each_development_marked_token_at_sign_in, production_ends_the_session_if_either_renewed_token_is_development_marked;
     crates/registry-session/src/signin.rs complete;
     crates/registry-session/README.md. */}
 
@@ -69,7 +74,8 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
 4. Regenerate the gateway fragments after every runtime change.
    Splice them and verify the assembled static configuration before deploying it.
 5. Terminate TLS in front of the public listener.
-   Reserve `development-loopback` for local HTTP in a browser that supports `Secure` cookies on loopback.
+   The service accepts `development-loopback` only in development posture.
+   Use it for local HTTP in a browser that supports `Secure` cookies on loopback.
 6. Name every host HTTP filter in `gateway.hostFilters`.
    Retain a filter on a module or page only through `upstream.keepHostFilters`.
    A retained filter must preserve the path, route cache and authorization header.
@@ -79,7 +85,7 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
    Treat local session termination and the provider's browser session as separate outcomes.
 
 {/* Evidence: crates/registry-session/src/runtime.rs build_with_clock;
-    crates/registry-session/src/config.rs RuntimeConfig, SESSION_COOKIE;
+    crates/registry-session/src/config.rs RuntimeConfig, SESSION_COOKIE, DEVELOPMENT_LOOPBACK;
     crates/registry-session/src/gateway/verify.rs verify_assembled, verify_chain;
     crates/registry-session/src/public.rs sign_out;
     crates/registry-session/README.md. */}
@@ -148,7 +154,7 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
 - Mitigation: declare only intended issuer endpoints and protect the runtime file and TLS path.
 
 {/* Evidence: crates/registry-session/src/config.rs IssuerConfig;
-    crates/registry-session/src/issuer.rs HttpIssuer, audience_check;
+    crates/registry-session/src/issuer.rs HttpIssuer, access_token_check;
     crates/registry-session/README.md. */}
 
 ### SESSION-RES-07: page scripts can act through the signed-in browser

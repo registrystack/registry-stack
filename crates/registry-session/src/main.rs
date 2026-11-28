@@ -3,6 +3,9 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use registry_platform_config::{has_repeated_posture_flag, LoadedRuntimeConfig};
+use registry_platform_posture::{declared, POSTURE_FLAG};
+use registry_platform_yaml::Report;
 use registry_session::command;
 use registry_session::config::{LogLevel, RuntimeConfig};
 use registry_session::gateway::{self, Mode};
@@ -48,11 +51,29 @@ async fn main() -> ExitCode {
         eprintln!("registry-session: --runtime-config is required");
         return ExitCode::from(2);
     };
+    if has_repeated_posture_flag() {
+        eprintln!("platform.posture.conflict: Declare --posture only once.");
+        return ExitCode::from(2);
+    }
+    let flag = matches.get_one::<String>(POSTURE_FLAG).map(String::as_str);
+    let posture = match declared(flag) {
+        Ok(posture) => posture,
+        Err(error) => {
+            eprintln!(
+                "{}: {}. {}",
+                error.code(),
+                error.message(),
+                error.suggested_action()
+            );
+            return ExitCode::from(2);
+        }
+    };
 
     // The offline check writes its own report and reads no log setting.
     if let Some(("check", arguments)) = matches.subcommand() {
         let request = CheckRequest {
             runtime: path,
+            posture,
             environment: arguments.get_flag("environment"),
             format: *arguments
                 .get_one::<OutputFormat>("format")
@@ -74,7 +95,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         };
         let result = if let Some(assembled) = arguments.get_one::<PathBuf>("verify-assembled") {
-            gateway::verify_assembled(path, assembled)
+            gateway::verify_assembled(path, assembled, posture)
         } else {
             let mode = match (
                 arguments.get_one::<PathBuf>("out"),
@@ -84,10 +105,18 @@ async fn main() -> ExitCode {
                 (None, Some(check)) => Mode::Check(check),
                 (None, None) => return ExitCode::from(2),
             };
-            gateway::run_envoy(path, mode)
+            gateway::run_envoy(path, mode, posture)
         };
         return match result {
-            Ok(()) => ExitCode::SUCCESS,
+            Ok(posture) => {
+                let warnings = posture.diagnostics(path);
+                if !warnings.is_empty() {
+                    let mut report = Report::new(warnings);
+                    report.set_files_checked(1);
+                    eprint!("{}", report.render_human());
+                }
+                ExitCode::SUCCESS
+            }
             Err(error) => {
                 eprintln!("registry-session: {error}");
                 ExitCode::FAILURE
@@ -108,15 +137,15 @@ async fn main() -> ExitCode {
 
     // A refused runtime file is reported in the shared human shape on standard
     // error (CFG-DIAG-2), naming members and never their values.
-    let config = match RuntimeConfig::load(path) {
-        Ok(config) => config,
+    let loaded = match RuntimeConfig::load(path, posture) {
+        Ok(loaded) => loaded,
         Err(error) => {
             eprintln!("registry-session: {error}");
             return ExitCode::FAILURE;
         }
     };
     let level = environment_level.unwrap_or_else(|| {
-        operational_log_level(Err(std::env::VarError::NotPresent), config.log_level)
+        operational_log_level(Err(std::env::VarError::NotPresent), loaded.config.log_level)
             .expect("the runtime log level was validated")
     });
     tracing_subscriber::registry()
@@ -130,11 +159,14 @@ async fn main() -> ExitCode {
         .with(
             Targets::new()
                 .with_target("registry_session", level)
-                .with_target("registry_session_bin", level),
+                .with_target("registry_session_bin", level)
+                .with_target("registry_platform_config::posture", Level::INFO)
+                .with_target("registry_platform_config::secrets", Level::WARN),
         )
         .init();
 
-    match run_serve(config).await {
+    loaded.posture.log_startup_with_files(path, &[]);
+    match run_serve(loaded).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("registry-session: {error}");
@@ -143,10 +175,10 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run_serve(config: RuntimeConfig) -> Result<(), String> {
-    let public_bind = config.listener.bind.socket_addr();
-    let check_bind = config.check_listener.socket_addr();
-    let service = Service::build(config, None)
+async fn run_serve(loaded: LoadedRuntimeConfig<RuntimeConfig>) -> Result<(), String> {
+    let public_bind = loaded.config.listener.bind.socket_addr();
+    let check_bind = loaded.config.check_listener.socket_addr();
+    let service = Service::build(loaded, None)
         .await
         .map_err(|error| error.to_string())?;
     let public = tokio::net::TcpListener::bind(public_bind)

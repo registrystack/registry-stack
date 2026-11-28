@@ -28,6 +28,7 @@ pub mod wire;
 use std::path::PathBuf;
 
 use clap::{value_parser, Arg, ArgAction, ArgGroup, Command};
+use registry_platform_posture::POSTURE_FLAG;
 
 use crate::offline::OutputFormat;
 
@@ -44,6 +45,13 @@ pub fn command() -> Command {
                 .value_name("FILE")
                 .help("Runtime configuration file")
                 .value_parser(value_parser!(PathBuf)),
+        )
+        .arg(
+            Arg::new(POSTURE_FLAG)
+                .long(POSTURE_FLAG)
+                .global(true)
+                .value_name("POSTURE")
+                .help("Declared posture: development or production. Unset means production."),
         )
         .subcommand(
             Command::new("check")

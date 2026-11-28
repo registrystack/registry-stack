@@ -11,6 +11,8 @@
 
 use std::{fmt, fs, io, path::Path};
 
+use registry_platform_config::{LoadedRuntimeConfig, PostureReport};
+use registry_platform_posture::DeclaredPosture;
 use registry_platform_yaml::Reader;
 use serde_json::Value;
 
@@ -165,9 +167,12 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
 /// on the environment they run in, so no `${NAME}` expression is filled in and
 /// a member the fragments are written from may not hold one. No secret is
 /// read: the file's secret references are checked by syntax only.
-fn load_for_gateway(runtime_config: &Path) -> Result<RuntimeConfig, GatewayError> {
-    let (config, _) =
-        RuntimeConfig::load_without_substitution(runtime_config).map_err(GatewayError::Config)?;
+fn load_for_gateway(
+    runtime_config: &Path,
+    posture: DeclaredPosture,
+) -> Result<LoadedRuntimeConfig<RuntimeConfig>, GatewayError> {
+    let (loaded, _) = RuntimeConfig::load_without_substitution(runtime_config, posture)
+        .map_err(GatewayError::Config)?;
     let bytes = fs::read(runtime_config).map_err(|error| io_error(runtime_config, &error))?;
     let document = Reader::new(runtime_config.display().to_string())
         .scan(&bytes)
@@ -178,7 +183,7 @@ fn load_for_gateway(runtime_config: &Path) -> Result<RuntimeConfig, GatewayError
         .to_json_value();
     let unresolved = unresolved_members(&document);
     if unresolved.is_empty() {
-        Ok(config)
+        Ok(loaded)
     } else {
         Err(GatewayError::Refused(unresolved))
     }
@@ -221,9 +226,13 @@ fn unresolved_members(document: &Value) -> Vec<String> {
 }
 
 /// Load the runtime file and write or compare its fragments.
-pub fn run_envoy(runtime_config: &Path, mode: Mode<'_>) -> Result<(), GatewayError> {
-    let config = load_for_gateway(runtime_config)?;
-    let files = generate(&config)?;
+pub fn run_envoy(
+    runtime_config: &Path,
+    mode: Mode<'_>,
+    posture: DeclaredPosture,
+) -> Result<PostureReport, GatewayError> {
+    let loaded = load_for_gateway(runtime_config, posture)?;
+    let files = generate(&loaded.config)?;
     match mode {
         Mode::Write(directory) => {
             fs::create_dir_all(directory).map_err(|error| io_error(directory, &error))?;
@@ -231,7 +240,6 @@ pub fn run_envoy(runtime_config: &Path, mode: Mode<'_>) -> Result<(), GatewayErr
                 let path = directory.join(file.name);
                 fs::write(&path, &file.content).map_err(|error| io_error(&path, &error))?;
             }
-            Ok(())
         }
         Mode::Check(directory) => {
             let mut differing = Vec::new();
@@ -246,13 +254,12 @@ pub fn run_envoy(runtime_config: &Path, mode: Mode<'_>) -> Result<(), GatewayErr
                     Err(error) => return Err(io_error(&path, &error)),
                 }
             }
-            if differing.is_empty() {
-                Ok(())
-            } else {
-                Err(GatewayError::Differs(differing))
+            if !differing.is_empty() {
+                return Err(GatewayError::Differs(differing));
             }
         }
     }
+    Ok(loaded.posture)
 }
 
 fn io_error(path: &Path, error: &io::Error) -> GatewayError {
@@ -773,6 +780,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::config::tests::TEST_PRODUCTION;
 
     pub(super) const FIXTURE: &str = include_str!("../tests/gateway/runtime.yaml");
 
@@ -835,7 +843,8 @@ mod tests {
                 .expect("canonical directory")
                 .join("runtime.yaml");
             fs::write(&path, FIXTURE).expect("fixture copy");
-            run_envoy(&path, Mode::Write(&golden_dir())).expect("golden files are written");
+            run_envoy(&path, Mode::Write(&golden_dir()), TEST_PRODUCTION)
+                .expect("golden files are written");
         }
         let generated = files(&fixture());
         for file in &generated {
@@ -918,14 +927,16 @@ mod tests {
         let runtime = root.join("runtime.yaml");
         fs::write(&runtime, FIXTURE).expect("fixture copy");
         let out = root.join("out");
-        run_envoy(&runtime, Mode::Write(&out)).expect("files are written");
-        run_envoy(&runtime, Mode::Check(&out)).expect("fresh output passes the check");
+        run_envoy(&runtime, Mode::Write(&out), TEST_PRODUCTION).expect("files are written");
+        run_envoy(&runtime, Mode::Check(&out), TEST_PRODUCTION)
+            .expect("fresh output passes the check");
 
         let path = out.join("routes.yaml");
         let mut bytes = fs::read(&path).expect("routes file");
         bytes.push(b'#');
         fs::write(&path, bytes).expect("changed routes file");
-        let error = run_envoy(&runtime, Mode::Check(&out)).expect_err("a changed byte fails");
+        let error = run_envoy(&runtime, Mode::Check(&out), TEST_PRODUCTION)
+            .expect_err("a changed byte fails");
         let GatewayError::Differs(names) = &error else {
             panic!("expected a difference, got {error:?}");
         };
@@ -933,7 +944,8 @@ mod tests {
         assert!(error.to_string().contains("routes.yaml"));
 
         fs::remove_file(out.join("clusters.yaml")).expect("remove one file");
-        let error = run_envoy(&runtime, Mode::Check(&out)).expect_err("a missing file fails");
+        let error = run_envoy(&runtime, Mode::Check(&out), TEST_PRODUCTION)
+            .expect_err("a missing file fails");
         let GatewayError::Differs(names) = &error else {
             panic!("expected a difference, got {error:?}");
         };
@@ -1271,7 +1283,7 @@ mod tests {
             .expect("canonical directory")
             .join("runtime.yaml");
         fs::write(&path, text).expect("runtime file");
-        crate::config::check_runtime(&path, true)
+        crate::config::check_runtime(&path, true, TEST_PRODUCTION)
             .diagnostics
             .into_iter()
             .map(|diagnostic| diagnostic.code)
@@ -1648,7 +1660,7 @@ end
                 .expect("canonical directory");
             let runtime = root.join("runtime.yaml");
             fs::write(&runtime, FIXTURE.replacen(from, to, 1)).expect("runtime file");
-            let error = run_envoy(&runtime, Mode::Write(&root.join("out")))
+            let error = run_envoy(&runtime, Mode::Write(&root.join("out")), TEST_PRODUCTION)
                 .expect_err("an expression in a gateway member is refused");
             let GatewayError::Refused(found) = &error else {
                 panic!("expected a refusal, got {error:?}");
@@ -1678,7 +1690,8 @@ end
             ),
         )
         .expect("runtime file");
-        run_envoy(&runtime, Mode::Write(&root.join("out"))).expect("the fragments are written");
+        run_envoy(&runtime, Mode::Write(&root.join("out")), TEST_PRODUCTION)
+            .expect("the fragments are written");
     }
 
     #[test]
@@ -1714,7 +1727,7 @@ end
             .expect("canonical directory")
             .join("runtime.yaml");
         fs::write(&path, &text).expect("runtime file");
-        let found = crate::config::check_runtime(&path, true).diagnostics;
+        let found = crate::config::check_runtime(&path, true, TEST_PRODUCTION).diagnostics;
         assert!(
             found
                 .iter()

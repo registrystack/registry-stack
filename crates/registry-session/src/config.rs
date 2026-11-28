@@ -23,11 +23,13 @@ use registry_platform_audit::{
 };
 pub use registry_platform_config::describe_secret_failure;
 use registry_platform_config::{
-    AuditKeyConfig, ConfigBlockError, ConfigBlockErrorKind, ListenerBind, ListenerNetworkExposure,
-    LoadedRuntimeConfig, PrivateListenerConfig, RuntimeConfigLoader, RuntimeEnvelope,
-    SecretProvidersConfig, SecretReference, TlsTermination,
+    AuditKeyConfig, ConfigBlockError, ConfigBlockErrorKind, DevelopmentSetting, FoundSetting,
+    ListenerBind, ListenerNetworkExposure, LoadedRuntimeConfig, PrivateListenerConfig,
+    RuntimeConfigLoader, RuntimeEnvelope, SecretProvidersConfig, SecretReference, SettingOrigin,
+    TlsTermination,
 };
 use registry_platform_httputil::{loopback::loopback_host, valid_resource_uri, valid_scope_token};
+use registry_platform_posture::DeclaredPosture;
 use registry_platform_yaml::{
     escape_pointer_segment, BoundedU32, BoundedU64, Diagnostic, ExternalId, Identified, Invalid,
     LocalId, Report, Severity, UniqueList, Url,
@@ -97,6 +99,14 @@ const TOKEN_CLAIMS: [&str; 13] = [
 const RUNTIME_ENVELOPE: RuntimeEnvelope = RuntimeEnvelope {
     api_version: RUNTIME_API_VERSION,
     kind: RUNTIME_KIND,
+};
+
+const TLS_TERMINATION_POINTER: &str = "/listener/tlsTermination";
+const DEVELOPMENT_LOOPBACK: DevelopmentSetting = DevelopmentSetting {
+    code: "platform.posture.session-development-loopback",
+    key: "tlsTermination",
+    summary: "The session listener admits loopback HTTP in the browser and issuer endpoints",
+    production: "Use operator-controlled-upstream TLS termination and HTTPS endpoints.",
 };
 
 /// The operational log level. The vocabulary is closed so configuration cannot
@@ -932,9 +942,12 @@ pub(crate) fn gateway_route_name(route: Route<'_>) -> String {
 impl RuntimeConfig {
     /// Load and validate the operator document through the shared loader,
     /// with the process environment, as `serve` does at startup.
-    pub fn load(path: impl AsRef<Path>) -> Result<Self, RuntimeConfigError> {
-        match read_runtime(path.as_ref(), true) {
-            (Some(loaded), _) => Ok(loaded.config),
+    pub fn load(
+        path: impl AsRef<Path>,
+        posture: DeclaredPosture,
+    ) -> Result<LoadedRuntimeConfig<Self>, RuntimeConfigError> {
+        match read_runtime(path.as_ref(), true, posture) {
+            (Some(loaded), _) => Ok(loaded),
             (None, check) => Err(RuntimeConfigError {
                 diagnostics: check.diagnostics,
                 unavailable: check.unavailable,
@@ -949,9 +962,10 @@ impl RuntimeConfig {
     /// This reads no environment variable and no secret.
     pub fn load_without_substitution(
         path: impl AsRef<Path>,
-    ) -> Result<(Self, bool), RuntimeConfigError> {
-        match read_runtime(path.as_ref(), false) {
-            (Some(loaded), check) => Ok((loaded.config, check.deferred_audiences)),
+        posture: DeclaredPosture,
+    ) -> Result<(LoadedRuntimeConfig<Self>, bool), RuntimeConfigError> {
+        match read_runtime(path.as_ref(), false, posture) {
+            (Some(loaded), check) => Ok((loaded, check.deferred_audiences)),
             (None, check) => Err(RuntimeConfigError {
                 diagnostics: check.diagnostics,
                 unavailable: check.unavailable,
@@ -961,8 +975,8 @@ impl RuntimeConfig {
 
     /// The loader for the session service runtime file.
     #[must_use]
-    pub const fn loader() -> RuntimeConfigLoader {
-        RuntimeConfigLoader::new_without_posture(RUNTIME_ENVELOPE)
+    pub const fn loader(posture: DeclaredPosture) -> RuntimeConfigLoader {
+        RuntimeConfigLoader::new(RUNTIME_ENVELOPE, posture).require_trusted_ownership()
     }
 
     /// Whether the document declares the loopback-only development mode.
@@ -1076,8 +1090,8 @@ impl RuntimeConfig {
 /// checked by syntax and position only: the value checks of a member that holds
 /// one are skipped, because they need the substituted text.
 #[must_use]
-pub fn check_runtime(path: &Path, substitute: bool) -> RuntimeCheck {
-    read_runtime(path, substitute).1
+pub fn check_runtime(path: &Path, substitute: bool, posture: DeclaredPosture) -> RuntimeCheck {
+    read_runtime(path, substitute, posture).1
 }
 
 /// The file read by the shared loader, then the members the loader cannot
@@ -1085,9 +1099,30 @@ pub fn check_runtime(path: &Path, substitute: bool) -> RuntimeCheck {
 fn read_runtime(
     path: &Path,
     substitute: bool,
+    posture: DeclaredPosture,
 ) -> (Option<LoadedRuntimeConfig<RuntimeConfig>>, RuntimeCheck) {
-    let check =
-        RuntimeConfig::loader().check_offline::<RuntimeConfig>(path, substitute, stand_in_for);
+    let mut check = RuntimeConfig::loader(posture).check_offline::<RuntimeConfig>(
+        path,
+        substitute,
+        stand_in_for,
+    );
+    let termination_position = check
+        .authored_scalar(TLS_TERMINATION_POINTER)
+        .map(|(_, position)| position);
+    let termination_deferred = check.defers(TLS_TERMINATION_POINTER);
+    if let Some(loaded) = check
+        .loaded
+        .as_mut()
+        .filter(|loaded| loaded.config.development() && !termination_deferred)
+    {
+        loaded.posture.record(FoundSetting {
+            setting: &DEVELOPMENT_LOOPBACK,
+            pointer: Some(TLS_TERMINATION_POINTER.to_owned()),
+            position: termination_position,
+            origin: SettingOrigin::RuntimeFile,
+        });
+        check.diagnostics = loaded.posture.diagnostics(path);
+    }
     let mut diagnostics = check.diagnostics.clone();
     if let Some(loaded) = &check.loaded {
         let defers = |pointer: &str| check.defers(pointer);
@@ -1346,7 +1381,7 @@ fn endpoint_findings(
     defers: &dyn Fn(&str) -> bool,
     findings: &mut Vec<Finding>,
 ) {
-    let termination_known = !defers("/listener/tlsTermination");
+    let termination_known = !defers(TLS_TERMINATION_POINTER);
     let development = config.development();
     let mut endpoints = vec![("/publicOrigin", &config.public_origin)];
     endpoints.extend(config.issuer.endpoints());
@@ -1734,7 +1769,7 @@ fn stand_in_for(pointer: &str) -> &'static str {
     match pointer {
         "/listener/bind" => "127.0.0.1:8080",
         "/checkListener" => "127.0.0.1:8081",
-        "/listener/tlsTermination" => "operator-controlled-upstream",
+        TLS_TERMINATION_POINTER => "operator-controlled-upstream",
         "/listener/networkExposure" => "private-address",
         "/publicOrigin" => "https://deferred.invalid",
         "/personAudience" => "urn:deferred",
@@ -1852,7 +1887,18 @@ fn audit_finding(error: &AuditDestinationError) -> Finding {
 pub(crate) mod tests {
     use std::fs;
 
+    use registry_platform_posture::{Posture, PostureSource};
+
     use super::*;
+
+    pub(crate) const TEST_PRODUCTION: DeclaredPosture = DeclaredPosture {
+        posture: Posture::Production,
+        source: PostureSource::Default,
+    };
+    const TEST_DEVELOPMENT: DeclaredPosture = DeclaredPosture {
+        posture: Posture::Development,
+        source: PostureSource::Flag,
+    };
 
     pub(crate) fn document() -> String {
         r"apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1
@@ -1932,15 +1978,17 @@ audit:
 
     pub(crate) fn load(text: &str) -> Result<RuntimeConfig, RuntimeConfigError> {
         let (_directory, path) = written(text);
-        RuntimeConfig::load(&path)
+        RuntimeConfig::load(&path, TEST_DEVELOPMENT).map(|loaded| loaded.config)
     }
 
-    /// The codes and paths of every finding, in report order.
+    /// The codes and paths of every finding other than the declaration of
+    /// development loopback, in report order.
     fn findings_of(text: &str) -> Vec<(String, String)> {
         let (_directory, path) = written(text);
-        check_runtime(&path, true)
+        check_runtime(&path, true, TEST_DEVELOPMENT)
             .diagnostics
             .into_iter()
+            .filter(|diagnostic| diagnostic.code != DEVELOPMENT_LOOPBACK.code)
             .map(|diagnostic| (diagnostic.code, diagnostic.path))
             .collect()
     }
@@ -1968,7 +2016,10 @@ audit:
 
     #[test]
     fn a_production_document_loads_with_its_defaults() {
-        let config = load(&document()).expect("valid document");
+        let (_directory, path) = written(&document());
+        let loaded = RuntimeConfig::load(&path, TEST_PRODUCTION).expect("valid document");
+        assert!(loaded.development.is_none());
+        let config = loaded.config;
         assert_eq!(config.log_level.as_str(), "info");
         assert!(!config.development());
         assert_eq!(config.origin(), "https://app.example");
@@ -1997,7 +2048,45 @@ audit:
 
     #[test]
     fn the_development_document_loads() {
-        assert!(load(&development()).expect("development").development());
+        let (_directory, path) = written(&development());
+        let error = RuntimeConfig::load(&path, TEST_PRODUCTION).expect_err("production refuses");
+        assert_eq!(error.diagnostics[0].code, DEVELOPMENT_LOOPBACK.code);
+        let loaded = RuntimeConfig::load(&path, TEST_DEVELOPMENT).expect("development");
+        assert!(loaded.development.is_some());
+        assert!(loaded.config.development());
+    }
+
+    #[test]
+    fn the_loader_reports_every_development_only_setting_in_both_postures() {
+        let text = development().replace(
+            "audit:\n",
+            "audit:\n  hashKeyCustody: development-generated\n",
+        );
+        let (_directory, path) = written(&text);
+        for (posture, severity) in [
+            (TEST_PRODUCTION, Severity::Error),
+            (TEST_DEVELOPMENT, Severity::Warning),
+        ] {
+            let checked = check_runtime(&path, false, posture);
+            assert_eq!(checked.diagnostics.len(), 2, "{:?}", checked.diagnostics);
+            for (code, path) in [
+                (DEVELOPMENT_LOOPBACK.code, TLS_TERMINATION_POINTER),
+                (
+                    "platform.posture.generated-audit-key",
+                    "/audit/hashKeyCustody",
+                ),
+            ] {
+                assert!(
+                    checked.diagnostics.iter().any(|diagnostic| {
+                        diagnostic.code == code
+                            && diagnostic.path == path
+                            && diagnostic.severity == severity
+                    }),
+                    "{:?}",
+                    checked.diagnostics
+                );
+            }
+        }
     }
 
     #[test]
@@ -2025,7 +2114,8 @@ audit:
 
     #[test]
     fn a_relative_configuration_path_is_refused() {
-        let error = RuntimeConfig::load("runtime.yaml").expect_err("a relative path is refused");
+        let error = RuntimeConfig::load("runtime.yaml", TEST_PRODUCTION)
+            .expect_err("a relative path is refused");
         let codes: Vec<&str> = error
             .diagnostics
             .iter()
@@ -2081,6 +2171,20 @@ audit:
     }
 
     #[test]
+    fn runtime_loader_refuses_environment_expressions_in_secret_references() {
+        for (reference, path) in [
+            ("secret:file/staff-secret", "/signIns/staff/clientSecretRef"),
+            ("secret:env/SESSION_AUDIT_KEY", "/audit/hashKeyRef"),
+        ] {
+            refused(
+                &document().replace(reference, "'${SECRET_REF}'"),
+                "config.substitution-not-allowed",
+                path,
+            );
+        }
+    }
+
+    #[test]
     fn an_undeclared_secret_provider_is_refused() {
         refused(
             &document().replace("  environment: {}\n", ""),
@@ -2122,7 +2226,7 @@ audit:
                 "token: ${SESSION_TEST_UNSET_TOKEN}",
             );
         let (_directory, path) = written(&text);
-        let check = check_runtime(&path, false);
+        let check = check_runtime(&path, false, TEST_PRODUCTION);
         assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
     }
 
@@ -2389,7 +2493,9 @@ audit:
             );
             refused(&text, &code("public-origin-not-canonical"), "/publicOrigin");
             let (_directory, path) = written(&text);
-            let message = check_runtime(&path, true).diagnostics[0].message.clone();
+            let message = check_runtime(&path, true, TEST_PRODUCTION).diagnostics[0]
+                .message
+                .clone();
             assert!(message.contains("https://app.example"), "{message}");
         }
         for canonical in ["https://app.example", "https://app.example:8443"] {
@@ -2496,7 +2602,7 @@ audit:
                 "checkListener: 0.0.0.0:8121",
             );
         let (_directory, path) = written(&text);
-        let check = check_runtime(&path, true);
+        let check = check_runtime(&path, true, TEST_PRODUCTION);
         assert_eq!(check.diagnostics.len(), 1, "{:?}", check.diagnostics);
         let warning = &check.diagnostics[0];
         assert_eq!(warning.severity, registry_platform_yaml::Severity::Warning);

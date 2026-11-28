@@ -7,6 +7,7 @@ mod support;
 use std::time::Duration;
 
 use axum::http::StatusCode;
+use registry_platform_posture::{Posture, POSTURE_HEADER};
 use support::{
     audience_of, AuditSink, Harness, Options, CASEWORK_AUDIENCE, CITIZEN_CLIENT,
     DOCUMENTS_AUDIENCE, FLOW_COOKIE, PERSON_AUDIENCE, SESSION_COOKIE, STAFF_CLIENT,
@@ -68,11 +69,7 @@ async fn a_citizen_signs_in_in_one_hop() {
 #[tokio::test]
 async fn session_cookies_are_secure_and_host_only_in_both_postures() {
     let production = Harness::start_with(Options {
-        edit: Box::new(|document| {
-            document
-                .replace("development-loopback", "operator-controlled-upstream")
-                .replace("http://127.0.0.1:", "https://127.0.0.1:")
-        }),
+        posture: Posture::Production,
         ..Options::default()
     })
     .await;
@@ -80,21 +77,36 @@ async fn session_cookies_are_secure_and_host_only_in_both_postures() {
     assert!(development.public.starts_with("http://127.0.0.1:"));
 
     let production_origin = production.public.replacen("http:", "https:", 1);
-    for (harness, origin) in [
-        (&production, production_origin.as_str()),
-        (&development, development.public.as_str()),
+    for (harness, origin, mark) in [
+        (&production, production_origin.as_str(), None),
+        (
+            &development,
+            development.public.as_str(),
+            Some("development"),
+        ),
     ] {
         let start = harness.start_sign_in("/apply/").await;
         assert_eq!(start.status, StatusCode::FOUND);
         assert_host_cookie(&start, "__Host-registry-signin");
+        assert_eq!(start.header(POSTURE_HEADER), mark);
 
         let out = harness.sign_out(None, &[("origin", origin)]).await;
         assert_eq!(out.status, StatusCode::SEE_OTHER);
         assert_host_cookie(&out, "__Host-registry-session");
+        assert_eq!(out.header(POSTURE_HEADER), mark);
+
+        let check = harness.check("GET", "/api/registry/records", None).await;
+        assert_eq!(check.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(check.header(POSTURE_HEADER), mark);
     }
 
     let signed_in = development.sign_in("/apply/", "citizen-a").await;
     assert_host_cookie(&signed_in.page, "__Host-registry-session");
+    let audit = development.audit_text();
+    assert!(audit.lines().any(|line| {
+        let record: serde_json::Value = serde_json::from_str(line).expect("audit record");
+        record["posture"] == "development"
+    }));
 }
 
 fn assert_host_cookie(page: &support::Page, name: &str) {

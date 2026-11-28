@@ -26839,6 +26839,15 @@
           "environment": null
         },
         {
+          "display": "--posture <POSTURE>",
+          "description": "Declared posture: development or production. Unset means production.",
+          "always_required": false,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        },
+        {
           "display": "-h, --help",
           "description": "Print help",
           "always_required": false,
@@ -26909,6 +26918,15 @@
               "environment": null
             },
             {
+              "display": "--posture <POSTURE>",
+              "description": "Declared posture: development or production. Unset means production.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "-h, --help",
               "description": "Print help (see a summary with '-h')",
               "always_required": false,
@@ -26926,9 +26944,18 @@
           "invocation": "registry-session gateway",
           "about": "Generate gateway configuration from the runtime file",
           "long_about": null,
-          "usage": "registry-session gateway <COMMAND>",
+          "usage": "registry-session gateway [OPTIONS] <COMMAND>",
           "arguments": [],
           "options": [
+            {
+              "display": "--posture <POSTURE>",
+              "description": "Declared posture: development or production. Unset means production.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
             {
               "display": "-h, --help",
               "description": "Print help",
@@ -26946,7 +26973,7 @@
               "invocation": "registry-session gateway envoy",
               "about": "Write or compare the Envoy configuration fragments",
               "long_about": null,
-              "usage": "registry-session gateway envoy <--out <DIR>|--check <DIR>|--verify-assembled <FILE>>",
+              "usage": "registry-session gateway envoy [OPTIONS] <--out <DIR>|--check <DIR>|--verify-assembled <FILE>>",
               "arguments": [],
               "options": [
                 {
@@ -26970,6 +26997,15 @@
                 {
                   "display": "--verify-assembled <FILE>",
                   "description": "Verify an assembled Envoy configuration file against the fragments the runtime file generates",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production.",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],

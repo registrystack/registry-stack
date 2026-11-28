@@ -36,6 +36,7 @@ registry-platform-crypto.workspace = true
 registry-platform-httpsec = { workspace = true, features = ["server"] }
 registry-platform-httputil.workspace = true
 registry-platform-oidc.workspace = true
+registry-platform-posture.workspace = true
 registry-platform-ratelimit.workspace = true
 registry-platform-yaml.workspace = true
 schemars = { workspace = true, optional = true }

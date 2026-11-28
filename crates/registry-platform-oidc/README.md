@@ -178,7 +178,8 @@ task assertion carrying the claim `registry_posture: development` is refused as
 Under `AcceptDevelopmentPeer` both are accepted. On task grants, any other value of
 `registry_posture` is rejected as a malformed claim (`ClaimError::Malformed(ClaimMember::Posture)`).
 On bearer tokens, `refuses_development_assertion` acts only on `"development"` and ignores other
-values. The `*_without_peer_policy` forms behave as `RefuseDevelopmentPeer`.
+values. `refuses_development_claim` applies the same policy when a caller reads a claim only
+to refuse a token response. The `*_without_peer_policy` forms behave as `RefuseDevelopmentPeer`.
 
 ## Testing
 

@@ -972,6 +972,7 @@ class CiChangesTest(unittest.TestCase):
             for source in row.loader_sources
         }
         self.assertLessEqual(packages, CONFIG_CONFORMANCE_PACKAGES)
+        self.assertIn("registry-session", packages)
         self.assertIn("registry-platform-config", CONFIG_CONFORMANCE_PACKAGES)
         schemas = {
             entry.path for row in gate.ROWS for entry in row.hand_schemas
@@ -3792,7 +3793,7 @@ on:
             "products/coordinator/generated/scenarios/scenarios.schema.json",
             "products/coordinator/generated/runtime/runtime.schema.json",
             "products/coordinator/generated/operations/catalog.json",
-            "products/render/schemas/bundle.schema.json",
+            "products/render/schemas/project.schema.json",
             "products/render/schemas/labels.schema.json",
             "products/render/schemas/runtime.schema.json",
         ):

@@ -43,13 +43,16 @@ pub const DEVELOPMENT_ASSERTION_CODE: &str = "platform.task-grant.development-as
 /// Whether the peer policy refuses the development mark on a verified token.
 #[must_use]
 pub fn refuses_development_assertion(token: &VerifiedToken, peer: PeerPolicy) -> bool {
+    refuses_development_claim(token.claims.extra.get(POSTURE_CLAIM), peer)
+}
+
+/// Whether the peer policy refuses the value of a [`POSTURE_CLAIM`]. Callers
+/// may use this to refuse tokens from a configured token endpoint without
+/// relying on the token's claims to grant authority.
+#[must_use]
+pub fn refuses_development_claim(claim: Option<&Value>, peer: PeerPolicy) -> bool {
     peer == PeerPolicy::RefuseDevelopmentPeer
-        && token
-            .claims
-            .extra
-            .get(POSTURE_CLAIM)
-            .and_then(Value::as_str)
-            == Some(registry_platform_posture::DEVELOPMENT)
+        && claim.and_then(Value::as_str) == Some(registry_platform_posture::DEVELOPMENT)
 }
 
 const REGISTERED_OR_AUTHENTICATION_CLAIMS: &[&str] = &[

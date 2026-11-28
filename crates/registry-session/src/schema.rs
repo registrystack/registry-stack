@@ -144,7 +144,10 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
-    use crate::config::{check_runtime, tests::document};
+    use crate::config::{
+        check_runtime,
+        tests::{document, TEST_PRODUCTION},
+    };
 
     const PRODUCT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../products/platform");
 
@@ -167,7 +170,9 @@ mod tests {
 
     fn reader_accepts(text: &str) -> bool {
         let (_directory, path) = crate::config::tests::written(text);
-        check_runtime(&path, true).diagnostics.is_empty()
+        check_runtime(&path, true, TEST_PRODUCTION)
+            .diagnostics
+            .is_empty()
     }
 
     #[test]
