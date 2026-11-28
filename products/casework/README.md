@@ -16,6 +16,8 @@ institutional agents. The generated [OpenAPI contract](generated/registry-casewo
 and [CLI report contract](contracts/cli/README.md) own exact wire shapes.
 The [stage outcomes example](examples/stage-outcomes/README.md) keeps one review
 history while offering different decisions at local and final review.
+The [applicant asks example](examples/applicant-asks/README.md) shows how stages
+offer asks with and without an answer deadline.
 
 ## Start a development run
 
