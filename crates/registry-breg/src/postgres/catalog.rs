@@ -133,6 +133,7 @@ const SUBJECT_ACCESS_LOG_EXPIRY: &str = "registry_internal.expire_subject_access
 /// fall out of drift localization.
 const MANAGED_INTERNAL_INDEXES: &[&str] = &[
     "registry_internal.registry_action_evidence_uses_expiry",
+    "registry_internal.registry_addition_live_references",
     "registry_internal.registry_attachment_live_references",
     "registry_internal.registry_attachment_verification_jobs_due_idx",
     "registry_internal.registry_attachment_verification_jobs_lease_idx",
@@ -146,8 +147,13 @@ const MANAGED_INTERNAL_INDEXES: &[&str] = &[
     "registry_internal.registry_proposal_pending_targets",
     "registry_internal.registry_proposal_queue",
     "registry_internal.registry_proposal_results_by_target",
+    "registry_internal.registry_proposal_review_ask_announcements_expiry",
+    "registry_internal.registry_proposal_review_ask_answer_jobs",
+    "registry_internal.registry_proposal_review_ask_feed_events_observed",
+    "registry_internal.registry_proposal_review_asks_version",
     "registry_internal.registry_proposal_review_completion_reconcile",
     "registry_internal.registry_proposal_review_submission_jobs",
+    "registry_internal.registry_proposal_review_submissions_request",
     "registry_internal.registry_record_attachment_live_references",
     super::timer::TIMER_BINDINGS_OPEN_INDEX,
     super::timer::TIMER_DUE_INDEX,
