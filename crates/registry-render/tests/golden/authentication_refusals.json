@@ -192,7 +192,7 @@
   "token-client": {
     "body": {
       "code": "render.forbidden",
-      "detail": "Obtain a Render resource credential with the render:render scope.",
+      "detail": "The verified credential is not admitted for this Render resource.",
       "status": 403,
       "title": "forbidden",
       "type": "https://render.registrystack.org/problems/forbidden"
@@ -206,7 +206,7 @@
   "token-client-canary": {
     "body": {
       "code": "render.forbidden",
-      "detail": "Obtain a Render resource credential with the render:render scope.",
+      "detail": "The verified credential is not admitted for this Render resource.",
       "status": 403,
       "title": "forbidden",
       "type": "https://render.registrystack.org/problems/forbidden"

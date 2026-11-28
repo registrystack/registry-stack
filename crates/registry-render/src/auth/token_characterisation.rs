@@ -115,9 +115,14 @@ async fn observe(callers: &Callers, token: &str) -> Outcome {
             );
             Outcome::refused_by(&refusal.error)
         }
-        (Err(AuthenticationError::Forbidden { .. }), Ok(_)) => {
-            "refused/scope".parse().expect("result value")
+        (Err(AuthenticationError::Forbidden { check, .. }), Ok(_)) => match check {
+            FailedCheck::Scope => "refused/scope",
+            FailedCheck::TokenClient => "refused/client",
+            FailedCheck::ActorKind => "refused/actor-kind",
+            _ => "refused/claims",
         }
+        .parse()
+        .expect("result value"),
         (
             Err(AuthenticationError::Refused { .. } | AuthenticationError::DevelopmentAssertion),
             Ok(_),

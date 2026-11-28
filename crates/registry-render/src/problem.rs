@@ -44,7 +44,7 @@ pub enum ProblemKind {
     RenderPanicked,
     /// The bearer credential is missing or invalid (HTTP 401).
     Unauthorized,
-    /// The verified credential lacks Render operation scope (HTTP 403).
+    /// The verified credential is not admitted for this Render operation (HTTP 403).
     Forbidden,
     /// The credential verifier cannot reach a verdict (HTTP 503).
     AuthenticationUnavailable,
