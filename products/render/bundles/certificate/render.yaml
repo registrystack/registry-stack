@@ -1,7 +1,9 @@
-apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1
-kind: RenderBundle
-bundleVersion: 1
-documents:
+apiVersion: id.registrystack.org/formats/render/project/v1alpha1
+kind: RenderProject
+project:
+  id: render
+  version: '1'
+documentTypes:
 - id: certificate
   version: 1
   entryFile: templates/certificate.typ

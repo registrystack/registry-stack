@@ -59,9 +59,9 @@ formats:
 
   # The maintained bundles are packages, so the staged copy's SHA256SUMS is
   # refreshed after each mutation.
-  render/bundle:
+  render/project:
     digests: SHA256SUMS
-    init: {command: "registry-render init {directory}", file: manifest.yaml}
+    init: {command: "registry-render init {directory}", file: render.yaml}
   render/labels:
     project: products/render/bundles/certificate
     digests: SHA256SUMS

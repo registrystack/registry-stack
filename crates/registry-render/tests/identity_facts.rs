@@ -25,7 +25,7 @@ fn bundle(home: &Path, sealed: bool) -> PathBuf {
         String::from_utf8_lossy(&init.stderr)
     );
     if sealed {
-        let manifest = bundle.join("manifest.yaml");
+        let manifest = bundle.join("render.yaml");
         let text = std::fs::read_to_string(&manifest).unwrap();
         std::fs::write(
             &manifest,

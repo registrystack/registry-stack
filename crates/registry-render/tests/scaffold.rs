@@ -190,7 +190,7 @@ fn cfg_schema_7_init_writes_the_schema_modeline_first() {
         String::from_utf8_lossy(&init.stderr)
     );
     for (file, schema) in [
-        ("manifest.yaml", "render/bundle/bundle"),
+        ("render.yaml", "render/project/project"),
         ("labels/en.yaml", "render/labels/labels"),
         ("labels/fr.yaml", "render/labels/labels"),
     ] {
@@ -223,7 +223,7 @@ fn a_locale_listed_twice_is_refused_before_anything_is_written() {
         String::from_utf8_lossy(&init.stderr)
     );
     assert!(
-        !dir.join("manifest.yaml").exists(),
+        !dir.join("render.yaml").exists(),
         "a refused argument leaves no half-made bundle"
     );
 }
@@ -300,7 +300,7 @@ fn comma_separated_labels_flag_is_accepted() {
     );
     assert!(dir.join("labels/en.yaml").is_file(), "en label file");
     assert!(dir.join("labels/fr.yaml").is_file(), "fr label file");
-    let manifest = std::fs::read_to_string(dir.join("manifest.yaml")).unwrap();
+    let manifest = std::fs::read_to_string(dir.join("render.yaml")).unwrap();
     assert!(manifest.contains("labels: [\"en\", \"fr\"]"), "{manifest}");
 }
 
@@ -1128,8 +1128,8 @@ fn cfg_val_8_check_refuses_a_linked_entry_file_at_the_member_that_names_it() {
         assert_eq!(out.status.code(), Some(1), "{stderr}");
         assert!(
             stderr.contains(&format!(
-                "error[render.bundle.refused-entry] {}:8:16 /documents/0/entryFile\n",
-                root.join("manifest.yaml").display()
+                "error[render.bundle.refused-entry] {}:10:16 /documentTypes/0/entryFile\n",
+                root.join("render.yaml").display()
             )) && stderr.ends_with("1 error, 0 warnings in 1 file\n"),
             "{stderr}"
         );
@@ -1150,7 +1150,12 @@ fn openapi_document_has_no_drift() {
     // Structural, not substring: the served document declares exactly the
     // implemented surface.
     let paths = doc["paths"].as_object().expect("paths object");
-    let expected_paths = ["/health", "/ready", "/v1/documents", "/v1/render/{type}"];
+    let expected_paths = [
+        "/health",
+        "/ready",
+        "/v1/document-types",
+        "/v1/render/{type}",
+    ];
     assert_eq!(paths.len(), expected_paths.len(), "{paths:?}");
     for path in expected_paths {
         assert!(paths.contains_key(path), "missing {path}: {paths:?}");
@@ -1177,7 +1182,7 @@ fn openapi_document_has_no_drift() {
         "the semaphore queues rather than rejecting; 429 is not a real outcome"
     );
     assert!(
-        paths["/v1/documents"]["get"]["security"][0]["bearerAuth"].is_array(),
+        paths["/v1/document-types"]["get"]["security"][0]["bearerAuth"].is_array(),
         "documents is authenticated too"
     );
 }
@@ -1382,7 +1387,7 @@ fn check_reports_a_missing_bundle_as_unavailable() {
     assert!(
         stderr.contains(&format!(
             "error[render.bundle.unreadable] {}\n",
-            empty.join("manifest.yaml").display()
+            empty.join("render.yaml").display()
         )),
         "{stderr}"
     );
@@ -1540,7 +1545,7 @@ fn cfg_diag_1_check_writes_one_report_with_every_diagnostic() {
         report["diagnostics"][0]["code"],
         "render.bundle.unread-file"
     );
-    assert_eq!(report["bundle"]["documents"][0]["id"], "letter");
+    assert_eq!(report["bundle"]["documentTypes"][0]["id"], "letter");
 
     let denied = run(&[
         "check",

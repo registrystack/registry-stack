@@ -23,7 +23,7 @@ fn sealed_bundle(home: &Path) -> PathBuf {
         "{}",
         String::from_utf8_lossy(&init.stderr)
     );
-    let manifest = bundle.join("manifest.yaml");
+    let manifest = bundle.join("render.yaml");
     let text = std::fs::read_to_string(&manifest).unwrap();
     assert!(text.contains("    entryFile:"), "{text}");
     std::fs::write(
@@ -104,7 +104,7 @@ fn check_resolves_bundle_seals_against_the_runtime_bindings() {
     let (exit, report) = check(&bundle, &bound);
     assert_eq!(exit, Some(0), "{report}");
     assert!(codes(&report).is_empty(), "{report}");
-    assert_eq!(report["bundle"]["documents"][0]["seal"], "ministry");
+    assert_eq!(report["bundle"]["documentTypes"][0]["seal"], "ministry");
     // Without --environment the chain files are not read, and the report
     // says so rather than passing them silently.
     assert_eq!(report["sealChains"], "not-read", "{report}");
@@ -413,7 +413,7 @@ fn check_accepts_a_seal_under_every_pdf_standard() {
     let temporary = tempfile::tempdir().unwrap();
     let home = temporary.path().canonicalize().unwrap();
     let bundle = sealed_bundle(&home);
-    let manifest = bundle.join("manifest.yaml");
+    let manifest = bundle.join("render.yaml");
     let sealed = std::fs::read_to_string(&manifest).unwrap();
     for standard in [
         "a-1a", "a-1b", "a-2a", "a-2b", "a-2u", "a-3a", "a-3b", "a-3u", "a-4", "a-4e", "a-4f",
@@ -448,7 +448,7 @@ fn check_with_the_environment_refuses_a_seal_too_large_for_a_document_pdf_standa
     let temporary = tempfile::tempdir().unwrap();
     let home = temporary.path().canonicalize().unwrap();
     let bundle = sealed_bundle(&home);
-    let manifest = bundle.join("manifest.yaml");
+    let manifest = bundle.join("render.yaml");
     let sealed = std::fs::read_to_string(&manifest).unwrap();
     let with_standard = |standard: &str| {
         std::fs::write(
@@ -489,12 +489,12 @@ fn check_with_the_environment_refuses_a_seal_too_large_for_a_document_pdf_standa
         .iter()
         .find(|d| d["code"] != "render.posture.local-assurance")
         .unwrap();
-    assert_eq!(diagnostic["path"], "/documents/0/seal", "{report}");
+    assert_eq!(diagnostic["path"], "/documentTypes/0/seal", "{report}");
     assert!(
         diagnostic["source"]["file"]
             .as_str()
             .unwrap()
-            .ends_with("manifest.yaml"),
+            .ends_with("render.yaml"),
         "{report}"
     );
     assert!(diagnostic["source"]["line"].is_number(), "{report}");

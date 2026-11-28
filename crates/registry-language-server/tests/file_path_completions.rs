@@ -6,10 +6,12 @@ mod support;
 use registry_language_server::{ProductKind, ProjectIndex};
 use support::{file, EvidenceProject as Project};
 
-const RENDER: &str = r#"apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1
-kind: RenderBundle
-bundleVersion: 1
-documents:
+const RENDER: &str = r#"apiVersion: id.registrystack.org/formats/render/project/v1alpha1
+kind: RenderProject
+project:
+  id: render
+  version: '1'
+documentTypes:
   - id: receipt
     version: 1
     entryFile: <|entry|>templates/missing.typ
@@ -24,15 +26,15 @@ fn render_index(project: &Project) -> ProjectIndex {
 #[test]
 fn missing_render_template_offers_existing_unreferenced_sibling_as_authored_path() {
     let project = Project::new(&[
-        file("manifest.yaml", RENDER),
+        file("render.yaml", RENDER),
         file("templates/receipt.typ", "#text(\"Receipt\")"),
         file("templates/schema.json", "{}"),
         file("templates/unrelated.json", "{}"),
         file("templates/nested/deep.typ", "#text(\"Other\")"),
     ]);
     let candidates = render_index(&project).completions_at(
-        &project.path("manifest.yaml"),
-        project.cursor("manifest.yaml", "entry"),
+        &project.path("render.yaml"),
+        project.cursor("render.yaml", "entry"),
     );
     assert_eq!(
         candidates
@@ -47,14 +49,14 @@ fn missing_render_template_offers_existing_unreferenced_sibling_as_authored_path
 #[test]
 fn missing_render_locale_offers_raw_locale_names_without_path_or_suffix() {
     let project = Project::new(&[
-        file("manifest.yaml", RENDER),
+        file("render.yaml", RENDER),
         file("labels/en.yaml", "title: Receipt\n"),
         file("labels/fr.yaml", "title: Reçu\n"),
         file("labels/other.json", "{}"),
     ]);
     let candidates = render_index(&project).completions_at(
-        &project.path("manifest.yaml"),
-        project.cursor("manifest.yaml", "locale"),
+        &project.path("render.yaml"),
+        project.cursor("render.yaml", "locale"),
     );
     assert_eq!(
         candidates
@@ -83,7 +85,7 @@ fn sibling_completions_refuse_symlink_files_and_symlink_parent_directories() {
     )
     .unwrap();
     let project = Project::new(&[
-        file("manifest.yaml", RENDER),
+        file("render.yaml", RENDER),
         file("templates/receipt.typ", "#text(\"Receipt\")"),
     ]);
     symlink(
@@ -92,8 +94,8 @@ fn sibling_completions_refuse_symlink_files_and_symlink_parent_directories() {
     )
     .unwrap();
     let candidates = render_index(&project).completions_at(
-        &project.path("manifest.yaml"),
-        project.cursor("manifest.yaml", "entry"),
+        &project.path("render.yaml"),
+        project.cursor("render.yaml", "entry"),
     );
     assert_eq!(
         candidates
@@ -109,8 +111,8 @@ fn sibling_completions_refuse_symlink_files_and_symlink_parent_directories() {
     symlink(outside.path(), project.path("templates")).unwrap();
     assert!(render_index(&project)
         .completions_at(
-            &project.path("manifest.yaml"),
-            project.cursor("manifest.yaml", "entry"),
+            &project.path("render.yaml"),
+            project.cursor("render.yaml", "entry"),
         )
         .is_empty());
 }
@@ -165,7 +167,7 @@ fn signing_key_reference_does_not_enumerate_unrelated_key_roles() {
 fn oversized_opaque_template_is_offered_without_indexing_its_contents() {
     use std::fs;
     let project = Project::new(&[
-        file("manifest.yaml", RENDER),
+        file("render.yaml", RENDER),
         file("templates/receipt.typ", ""),
     ]);
     fs::OpenOptions::new()
@@ -176,8 +178,8 @@ fn oversized_opaque_template_is_offered_without_indexing_its_contents() {
         .unwrap();
     let index = render_index(&project);
     let candidates = index.completions_at(
-        &project.path("manifest.yaml"),
-        project.cursor("manifest.yaml", "entry"),
+        &project.path("render.yaml"),
+        project.cursor("render.yaml", "entry"),
     );
     assert_eq!(
         candidates
@@ -194,7 +196,7 @@ fn oversized_opaque_template_is_offered_without_indexing_its_contents() {
 #[test]
 fn sibling_completion_directory_exceeding_editor_ceiling_has_no_partial_candidates() {
     use std::fs;
-    let project = Project::new(&[file("manifest.yaml", RENDER)]);
+    let project = Project::new(&[file("render.yaml", RENDER)]);
     fs::create_dir(project.path("templates")).unwrap();
     for number in 0..=1024 {
         fs::write(
@@ -205,8 +207,8 @@ fn sibling_completion_directory_exceeding_editor_ceiling_has_no_partial_candidat
     }
     assert!(render_index(&project)
         .completions_at(
-            &project.path("manifest.yaml"),
-            project.cursor("manifest.yaml", "entry")
+            &project.path("render.yaml"),
+            project.cursor("render.yaml", "entry")
         )
         .is_empty());
 }

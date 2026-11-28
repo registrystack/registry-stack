@@ -41,7 +41,7 @@ pub struct RenderAudit {
 pub struct RenderAuditEvent {
     pub document_id: String,
     pub document_version: u32,
-    pub bundle_version: u32,
+    pub project_version: String,
     pub bundle_hash: String,
     /// "rendered", "sealed", "refused", or "unfinished" for a call that
     /// ended before its outcome; absent on the request entry written before
@@ -98,7 +98,7 @@ impl RenderAuditEvent {
     pub fn started(
         document_id: &str,
         document_version: u32,
-        bundle_version: u32,
+        project_version: &str,
         bundle_hash: &str,
         caller: &str,
         correlation_id: Option<&str>,
@@ -107,7 +107,7 @@ impl RenderAuditEvent {
         Self {
             document_id: document_id.to_owned(),
             document_version,
-            bundle_version,
+            project_version: project_version.to_owned(),
             bundle_hash: bundle_hash.to_owned(),
             outcome: None,
             problem: None,
@@ -159,7 +159,7 @@ impl RenderAuditEvent {
         Self {
             document_id: document_id.to_owned(),
             document_version: 0,
-            bundle_version: 0,
+            project_version: String::new(),
             bundle_hash: String::new(),
             outcome: Some("refused"),
             problem: Some(problem.kind.slug().to_owned()),
@@ -305,7 +305,7 @@ mod tests {
     use super::*;
 
     fn started() -> RenderAuditEvent {
-        RenderAuditEvent::started("notice", 2, 1, "bundle-hash", "caller", None, None)
+        RenderAuditEvent::started("notice", 2, "1", "bundle-hash", "caller", None, None)
     }
 
     #[test]

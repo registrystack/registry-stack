@@ -115,7 +115,7 @@ These rules are not in the tables:
 
 - `package.root` is an absolute path with no `.` or `..` segment; `audit.path` and
   `secretProviders.file.root` are absolute paths.
-- In `manifest.yaml`, each document's `entryFile` and `schemaFile` is relative to the bundle root
+- In `render.yaml`, each document's `entryFile` and `schemaFile` is relative to the bundle root
   and contains no `..`.
 - `package.expectedDigest` is optional; when set, serve refuses any other package.
 - `secret:file/<name>` resolves under `secretProviders.file.root`. `secret:env/<NAME>` works only
@@ -208,7 +208,7 @@ curl -s http://127.0.0.1:8080/ready
 ```
 
 ```text
-{"bundleHash":"<package-digest>","bundleVersion":1,"rendererVersion":"<version> (typst 0.15.1)","status":"ok","typstPin":"0.15.1"}
+{"bundleHash":"<package-digest>","projectVersion":"1","rendererVersion":"<version> (typst 0.15.1)","status":"ok","typstPin":"0.15.1"}
 {"developmentSettings":[],"posture":"production","status":"ready"}
 ```
 
@@ -357,7 +357,7 @@ With the proxy running,
 <socket> --transit-mount <mount> --transit-key-name <key> --transit-key-version <version>` reads
 the key version's public key and has Transit sign the certificate request your certificate
 authority issues the seal certificate from. The key never leaves Transit, and keygen writes only
-the request. Name the seal in the document type's `manifest.yaml` entry with `seal: ministry`,
+the request. Name the seal in the document type's `render.yaml` entry with `seal: ministry`,
 then bind it in the runtime file:
 
 {/* Evidence: crates/registry-render/src/runtime.rs,
@@ -455,8 +455,8 @@ route's. The PDF answer carries `X-Registry-Document-Digest`, `X-Registry-Signed
 `X-Registry-Certificate-Digest`, plus `X-Registry-Timestamped-At` for B-T. It also carries
 `X-Registry-Package-Digest` (`packageDigest` in JSON), the form `package.expectedDigest` takes,
 so a client that holds only `render:seal` can compare the package with what you deployed without
-reading `/v1/documents`. A document type that
-names no seal is refused with `document-not-sealable` (400); `/v1/documents` lists the seal of each
+reading `/v1/document-types`. A document type that
+names no seal is refused with `document-not-sealable` (400); `/v1/document-types` lists the seal of each
 document type the route takes as `seal`, so a client can tell them apart first. The
 [configuration reference](../../reference/render-configuration/#seal-documents) lists the keys,
 problems, and response shapes.
@@ -490,7 +490,7 @@ Use `registry-render test-seal` to give a pack reviewer a signed specimen and th
 certificate needed to verify it. The command takes fictional record data and an authored
 bundle or a verified package. For a scaffold created with
 `registry-render init ./letter`, add `seal: registry-office` to the `letter` document entry in
-`letter/manifest.yaml`. The scaffolded template already prints a test notice when
+`letter/render.yaml`. The scaffolded template already prints a test notice when
 `signing.testOnly` is true.
 
 ```bash
@@ -598,7 +598,7 @@ signing:
 ```
 
 Put `assuranceProfile` and this `signing` block in a runtime file that has the `authentication` block from
-[Enable a seal](#enable-a-seal). Name the seal in the document type's `manifest.yaml` entry with
+[Enable a seal](#enable-a-seal). Name the seal in the document type's `render.yaml` entry with
 `seal: ministry`, and run `registry-render package` again. Then run `check --environment --posture development` and
 `serve --posture development` with the runtime file. Callers need a token from your issuer that carries `render:seal`, issued to a
 client the seal's `allowedClients` names. `test-root.key` can issue certificates: keep it out of
@@ -802,11 +802,11 @@ switch to a new binary, render a stored request with it and compare `pdfDigest` 
 value. A changed hash means documents rendered after the switch differ from earlier ones.
 
 `registry-render check` prints a hash for a source directory too, but for unpackaged source it covers
-`manifest.yaml` only. Compare package digests, not source directories.
+`render.yaml` only. Compare package digests, not source directories.
 
 {/* Evidence: .github/workflows/render-golden.yml;
     crates/registry-render/tests/golden.rs, golden_hashes_match;
-    crates/registry-render/src/bundle.rs, bundle_hash (authored bundle: sha256 of the manifest.yaml
+    crates/registry-render/src/bundle.rs, bundle_hash (authored bundle: sha256 of the render.yaml
     bytes). */}
 
 ## Call Render from a web application

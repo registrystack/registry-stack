@@ -787,7 +787,7 @@ fn run_inner(cli: Cli) -> Result<i32, RenderProblem> {
                     "dataDigest": crate::hash::sha256_label(&rendered.data_sha256),
                     "packageDigest": crate::hash::sha256_label(&rendered.bundle_hash),
                     "documentVersion": format!("{} v{}", rendered.document_id, rendered.document_version),
-                    "bundleVersion": rendered.bundle_version,
+                    "projectVersion": rendered.project_version,
                     "bundleHash": rendered.bundle_hash,
                     "warnings": rendered.warnings,
                     "deps": rendered.deps,

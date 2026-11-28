@@ -1,0 +1,13 @@
+apiVersion: id.registrystack.org/formats/render/project/v1alpha1
+kind: RenderProject
+project:
+  id: render
+  version: '1'
+documentTypes:
+- id: receipt
+  version: 3
+  entryFile: templates/receipt.typ
+  schemaFile: schemas/receipt.schema.json
+  labels:
+  - ar
+  - fr

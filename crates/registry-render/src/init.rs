@@ -7,11 +7,13 @@ use registry_platform_yaml::LocalId;
 
 use crate::problem::{ProblemKind, RenderProblem};
 
-const MANIFEST: &str = r#"# yaml-language-server: $schema=https://id.registrystack.org/schemas/render/bundle/bundle.v1alpha1.schema.json
-apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1
-kind: RenderBundle
-bundleVersion: 1
-documents:
+const MANIFEST: &str = r#"# yaml-language-server: $schema=https://id.registrystack.org/schemas/render/project/project.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/render/project/v1alpha1
+kind: RenderProject
+project:
+  id: render
+  version: '1'
+documentTypes:
   - id: letter
     version: 1
     entryFile: templates/letter.typ
@@ -107,7 +109,7 @@ const FIXTURE_DATA: &str =
 
 const README: &str = r#"# Render bundle
 
-- `manifest.yaml` — document types, versions, labels, and PDF constraints.
+- `render.yaml` — document types, versions, labels, and PDF constraints.
 - `templates/` — Typst entry points. Author them with any upstream Typst
   tooling; `registry-render compile` (and `--watch`) run the authored bundle.
 - `schemas/` — the JSON Schema each request's `data` must satisfy.
@@ -206,7 +208,7 @@ pub fn scaffold(dir: &Path, labels: &[String]) -> Result<i32, RenderProblem> {
         }
     };
     let template = TEMPLATE_HEAD.replace("{LOCALE}", &first_locale);
-    write_new(&dir.join("manifest.yaml"), &manifest)?;
+    write_new(&dir.join("render.yaml"), &manifest)?;
     write_new(&dir.join("templates/letter.typ"), &template)?;
     write_new(&dir.join("schemas/letter.schema.json"), SCHEMA)?;
     for locale in &labels {

@@ -7,19 +7,19 @@ use std::path::PathBuf;
 
 use registry_platform_yaml::{
     local_id_collision_diagnostics, ApiVersion, AuthoredId, BoundedU32, Diagnostic, Document,
-    EnvelopeRule, Expect, FormatSpec, Identified, LocalId, Reader, RemovedKey, Report,
-    RetiredApiVersion, Severity, UniqueIdList, UniqueList,
+    EnvelopeRule, Expect, FormatSpec, Identified, LocalId, ProjectIdentity, Reader, RemovedKey,
+    Report, RetiredApiVersion, Severity, UniqueIdList, UniqueList,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::problem::{ProblemKind, RenderProblem};
 
-pub const MANIFEST_API_VERSION: &str = "id.registrystack.org/formats/render/bundle/v1alpha1";
+pub const MANIFEST_API_VERSION: &str = "id.registrystack.org/formats/render/project/v1alpha1";
 /// The `apiVersion` bundles wrote before the format moved to
 /// id.registrystack.org.
 pub const RETIRED_MANIFEST_API_VERSION: &str = "render.registrystack.org/v1alpha1";
-pub const MANIFEST_KIND: &str = "RenderBundle";
-pub const MANIFEST_FILE: &str = "manifest.yaml";
+pub const MANIFEST_KIND: &str = "RenderProject";
+pub const MANIFEST_FILE: &str = "render.yaml";
 
 /// The bundle manifest as the shared reader accepts it.
 pub(crate) const MANIFEST_FORMAT: FormatSpec<'static> = FormatSpec {
@@ -29,26 +29,16 @@ pub(crate) const MANIFEST_FORMAT: FormatSpec<'static> = FormatSpec {
         retired_api_versions: &[RetiredApiVersion {
             api_version: RETIRED_MANIFEST_API_VERSION,
             replacement:
-                "Change apiVersion to id.registrystack.org/formats/render/bundle/v1alpha1, \
+                "Change apiVersion to id.registrystack.org/formats/render/project/v1alpha1, \
                           rename each document's entry to entryFile and schema to schemaFile, and \
                           give each label file the RenderLabels envelope.",
         }],
     },
-    removed_keys: &[
-        RemovedKey {
-            pointer: "/hashes",
-            replacement: "Remove hashes, and build a deployment package with \
+    removed_keys: &[RemovedKey {
+        pointer: "/hashes",
+        replacement: "Remove hashes, and build a deployment package with \
                           `registry-render package --bundle <source> --output <directory>`.",
-        },
-        RemovedKey {
-            pointer: "/documents/*/entry",
-            replacement: "Rename entry to entryFile; the value is unchanged.",
-        },
-        RemovedKey {
-            pointer: "/documents/*/schema",
-            replacement: "Rename schema to schemaFile; the value is unchanged.",
-        },
-    ],
+    }],
 };
 
 /// The PDF standard a document is rendered under. Mirrors the Typst CLI's
@@ -132,21 +122,21 @@ impl fmt::Display for PdfStandardSpec {
     }
 }
 
-/// `manifest.yaml`: the document types a bundle declares.
+/// `render.yaml`: the document types a bundle declares.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct ManifestFile {
     pub(crate) api_version: String,
     pub(crate) kind: String,
-    /// Author-defined bundle version, monotonic per bundle.
-    pub(crate) bundle_version: BoundedU32<1, { u32::MAX }>,
+    /// The authored project identity.
+    pub(crate) project: ProjectIdentity,
     /// The document types, each with an id unique in the bundle.
     #[serde(default)]
-    pub(crate) documents: UniqueIdList<DocumentFile>,
+    pub(crate) document_types: UniqueIdList<DocumentFile>,
 }
 
-/// One document type as `manifest.yaml` writes it.
+/// One document type as `render.yaml` writes it.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -227,9 +217,9 @@ impl DocumentSpec {
 pub struct Manifest {
     pub api_version: String,
     pub kind: String,
-    /// Author-defined bundle version, monotonic per bundle.
-    pub bundle_version: u32,
-    pub documents: Vec<DocumentSpec>,
+    /// The authored project identity.
+    pub project: ProjectIdentity,
+    pub document_types: Vec<DocumentSpec>,
 }
 
 /// A manifest the reader accepted, with the document its findings are
@@ -240,7 +230,7 @@ pub(crate) struct ReadManifest {
     pub(crate) document: Document,
 }
 
-/// Read `manifest.yaml` through the shared reader, refusing every `${...}`
+/// Read `render.yaml` through the shared reader, refusing every `${...}`
 /// expression (CFG-SEC-2), and check each document's file paths. `file` is
 /// the name every diagnostic carries.
 pub(crate) fn read_manifest(file: &str, bytes: &[u8]) -> Result<ReadManifest, Report> {
@@ -251,13 +241,13 @@ pub(crate) fn read_manifest(file: &str, bytes: &[u8]) -> Result<ReadManifest, Re
     let document = decoded.document;
     let document_ids = decoded
         .value
-        .documents
+        .document_types
         .iter()
         .enumerate()
         .map(|(index, spec)| {
             (
                 spec.id.as_str().to_owned(),
-                format!("/documents/{index}/id"),
+                format!("/documentTypes/{index}/id"),
             )
         })
         .collect::<Vec<_>>();
@@ -270,12 +260,12 @@ pub(crate) fn read_manifest(file: &str, bytes: &[u8]) -> Result<ReadManifest, Re
         "render.bundle.document-id-collision",
         &authored_document_ids,
     );
-    for (index, spec) in decoded.value.documents.iter().enumerate() {
+    for (index, spec) in decoded.value.document_types.iter().enumerate() {
         if !is_bundle_path(&spec.entry_file, ".typ") {
             findings.push(error_at(
                 &document,
                 "render.bundle.invalid-entry-file",
-                &format!("/documents/{index}/entryFile"),
+                &format!("/documentTypes/{index}/entryFile"),
                 "the entry file must be a relative .typ path inside the bundle",
                 "Name a .typ file under the bundle directory, without `..` or a leading `/`.",
             ));
@@ -287,7 +277,7 @@ pub(crate) fn read_manifest(file: &str, bytes: &[u8]) -> Result<ReadManifest, Re
                 findings.push(error_at(
                     &document,
                     "render.bundle.invalid-schema-file",
-                    &format!("/documents/{index}/schemaFile"),
+                    &format!("/documentTypes/{index}/schemaFile"),
                     "the schema file must be a relative .json path inside the bundle",
                     "Name a .json file under the bundle directory, without `..` or a leading `/`.",
                 ));
@@ -302,9 +292,9 @@ pub(crate) fn read_manifest(file: &str, bytes: &[u8]) -> Result<ReadManifest, Re
     let manifest = Manifest {
         api_version: file.api_version,
         kind: file.kind,
-        bundle_version: file.bundle_version.get(),
-        documents: file
-            .documents
+        project: file.project,
+        document_types: file
+            .document_types
             .into_vec()
             .into_iter()
             .map(|spec| DocumentSpec {
@@ -351,7 +341,7 @@ pub(crate) fn refused(kind: ProblemKind, file: &str, report: Report) -> RenderPr
 
 impl Manifest {
     /// Read manifest bytes through the shared reader and check them; the
-    /// diagnostics name the file `manifest.yaml`.
+    /// diagnostics name the file `render.yaml`.
     pub fn parse(bytes: &[u8]) -> Result<Self, RenderProblem> {
         read_manifest(MANIFEST_FILE, bytes)
             .map(|read| read.manifest)
@@ -359,12 +349,15 @@ impl Manifest {
     }
 
     pub fn document(&self, id: &str) -> Result<&DocumentSpec, RenderProblem> {
-        self.documents.iter().find(|d| d.id == id).ok_or_else(|| {
-            RenderProblem::new(
-                ProblemKind::UnknownDocument,
-                format!("bundle has no document type {id:?}"),
-            )
-        })
+        self.document_types
+            .iter()
+            .find(|d| d.id == id)
+            .ok_or_else(|| {
+                RenderProblem::new(
+                    ProblemKind::UnknownDocument,
+                    format!("bundle has no document type {id:?}"),
+                )
+            })
     }
 }
 
@@ -373,7 +366,7 @@ mod tests {
     use super::*;
 
     const HEAD: &str =
-        "apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1\nkind: RenderBundle\n";
+        "apiVersion: id.registrystack.org/formats/render/project/v1alpha1\nkind: RenderProject\n";
 
     fn refused_codes(text: &str) -> Vec<(String, String)> {
         let problem = Manifest::parse(text.as_bytes()).expect_err("refused");
@@ -387,9 +380,9 @@ mod tests {
 
     #[test]
     fn rejects_unknown_fields_and_wrong_kind() {
-        let bad = "apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1\nkind: Other\nbundleVersion: 1\n";
+        let bad = "apiVersion: id.registrystack.org/formats/render/project/v1alpha1\nkind: Other\nproject:\n  id: render\n  version: '1'\n";
         assert!(Manifest::parse(bad.as_bytes()).is_err());
-        let unknown = format!("{HEAD}bundleVersion: 1\nextra: 1\n");
+        let unknown = format!("{HEAD}project:\n  id: render\n  version: '1'\nextra: 1\n");
         assert_eq!(
             refused_codes(&unknown),
             [("config.unknown-key".to_owned(), "/extra".to_owned())]
@@ -399,23 +392,20 @@ mod tests {
     #[test]
     fn cfg_qty_4_versions_count_from_one() {
         let bundle = format!(
-            "{HEAD}bundleVersion: 0\ndocuments:\n  - id: d\n    version: 1\n    entryFile: templates/d.typ\n"
+            "{HEAD}project:\n  id: render\n  version: '0'\ndocumentTypes:\n  - id: d\n    version: 1\n    entryFile: templates/d.typ\n"
         );
         assert_eq!(
-            refused_codes(&bundle),
-            [(
-                "config.out-of-range".to_owned(),
-                "/bundleVersion".to_owned()
-            )]
+            Manifest::parse(bundle.as_bytes()).unwrap().project.version,
+            "0"
         );
         let document = format!(
-            "{HEAD}bundleVersion: 1\ndocuments:\n  - id: d\n    version: 0\n    entryFile: templates/d.typ\n"
+            "{HEAD}project:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: d\n    version: 0\n    entryFile: templates/d.typ\n"
         );
         assert_eq!(
             refused_codes(&document),
             [(
                 "config.out-of-range".to_owned(),
-                "/documents/0/version".to_owned()
+                "/documentTypes/0/version".to_owned()
             )]
         );
     }
@@ -423,18 +413,18 @@ mod tests {
     #[test]
     fn cfg_diag_5_two_unknown_keys_are_both_reported() {
         let text = format!(
-            "{HEAD}bundleVersion: 1\ndocuments:\n  - id: d\n    version: 1\n    entryFile: templates/d.typ\n    colour: red\n    size: 2\n"
+            "{HEAD}project:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: d\n    version: 1\n    entryFile: templates/d.typ\n    colour: red\n    size: 2\n"
         );
         assert_eq!(
             refused_codes(&text),
             [
                 (
                     "config.unknown-key".to_owned(),
-                    "/documents/0/colour".to_owned()
+                    "/documentTypes/0/colour".to_owned()
                 ),
                 (
                     "config.unknown-key".to_owned(),
-                    "/documents/0/size".to_owned()
+                    "/documentTypes/0/size".to_owned()
                 ),
             ]
         );
@@ -445,7 +435,7 @@ mod tests {
         // A schema outside the bundle sits outside the package; the entry rule
         // (no `..`, no absolute, correct suffix) applies to it too.
         let doc = |schema: &str| {
-            format!("{HEAD}bundleVersion: 1\ndocuments:\n  - id: d\n    version: 1\n    entryFile: templates/d.typ\n    schemaFile: {schema}\n")
+            format!("{HEAD}project:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: d\n    version: 1\n    entryFile: templates/d.typ\n    schemaFile: {schema}\n")
         };
         assert!(Manifest::parse(doc("schemas/d.schema.json").as_bytes()).is_ok());
         for bad in [
@@ -457,7 +447,7 @@ mod tests {
                 refused_codes(&doc(bad)),
                 [(
                     "render.bundle.invalid-schema-file".to_owned(),
-                    "/documents/0/schemaFile".to_owned()
+                    "/documentTypes/0/schemaFile".to_owned()
                 )]
             );
         }
@@ -466,7 +456,7 @@ mod tests {
     #[test]
     fn every_path_finding_is_reported_at_its_value() {
         let text = format!(
-            "{HEAD}bundleVersion: 1\ndocuments:\n  - id: a\n    version: 1\n    entryFile: ../a.typ\n  - id: b\n    version: 1\n    entryFile: templates/b.txt\n    schemaFile: /b.json\n"
+            "{HEAD}project:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: a\n    version: 1\n    entryFile: ../a.typ\n  - id: b\n    version: 1\n    entryFile: templates/b.txt\n    schemaFile: /b.json\n"
         );
         let problem = Manifest::parse(text.as_bytes()).expect_err("refused");
         let found: Vec<_> = problem
@@ -488,19 +478,19 @@ mod tests {
                 (
                     "render.bundle.invalid-entry-file",
                     MANIFEST_FILE,
-                    Some(7),
+                    Some(9),
                     Some(16)
                 ),
                 (
                     "render.bundle.invalid-entry-file",
                     MANIFEST_FILE,
-                    Some(10),
+                    Some(12),
                     Some(16)
                 ),
                 (
                     "render.bundle.invalid-schema-file",
                     MANIFEST_FILE,
-                    Some(11),
+                    Some(13),
                     Some(17)
                 ),
             ]
@@ -513,25 +503,28 @@ mod tests {
 
     #[test]
     fn parses_minimal_manifest() {
-        let good = format!("{HEAD}bundleVersion: 3\ndocuments:\n  - id: receipt\n    version: 3\n    entryFile: templates/receipt.typ\n    labels: [ar, fr]\n");
+        let good = format!("{HEAD}project:\n  id: render\n  version: '3'\ndocumentTypes:\n  - id: receipt\n    version: 3\n    entryFile: templates/receipt.typ\n    labels: [ar, fr]\n");
         let m = Manifest::parse(good.as_bytes()).expect("parses");
-        assert_eq!(m.documents.len(), 1);
-        assert_eq!(m.documents[0].labels, vec!["ar", "fr"]);
-        assert_eq!(m.documents[0].pdf_standard.map(|s| s.to_string()), None);
+        assert_eq!(m.document_types.len(), 1);
+        assert_eq!(m.document_types[0].labels, vec!["ar", "fr"]);
+        assert_eq!(
+            m.document_types[0].pdf_standard.map(|s| s.to_string()),
+            None
+        );
     }
 
     #[test]
     fn a_document_type_may_name_the_seal_it_is_issued_under() {
-        let with_seal = format!("{HEAD}bundleVersion: 1\ndocuments:\n  - id: licence\n    version: 1\n    entryFile: templates/licence.typ\n    seal: ministry\n  - id: receipt\n    version: 1\n    entryFile: templates/receipt.typ\n");
+        let with_seal = format!("{HEAD}project:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: licence\n    version: 1\n    entryFile: templates/licence.typ\n    seal: ministry\n  - id: receipt\n    version: 1\n    entryFile: templates/receipt.typ\n");
         let m = Manifest::parse(with_seal.as_bytes()).expect("parses");
-        assert_eq!(m.documents[0].seal.as_deref(), Some("ministry"));
+        assert_eq!(m.document_types[0].seal.as_deref(), Some("ministry"));
         assert_eq!(
-            m.documents[1].seal, None,
+            m.document_types[1].seal, None,
             "absent means it cannot be sealed"
         );
         let json = serde_json::to_value(&m).unwrap();
-        assert_eq!(json["documents"][0]["seal"], "ministry");
-        assert!(json["documents"][1].get("seal").is_none());
+        assert_eq!(json["documentTypes"][0]["seal"], "ministry");
+        assert!(json["documentTypes"][1].get("seal").is_none());
     }
 
     #[test]
@@ -545,10 +538,12 @@ mod tests {
             "true",
             "null",
         ] {
-            let text = format!("{HEAD}bundleVersion: 1\ndocuments:\n  - id: licence\n    version: 1\n    entryFile: templates/licence.typ\n    seal: {bad}\n");
+            let text = format!("{HEAD}project:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: licence\n    version: 1\n    entryFile: templates/licence.typ\n    seal: {bad}\n");
             let codes = refused_codes(&text);
             assert!(
-                codes.iter().any(|(_, path)| path == "/documents/0/seal"),
+                codes
+                    .iter()
+                    .any(|(_, path)| path == "/documentTypes/0/seal"),
                 "{bad}: {codes:?}"
             );
         }
@@ -557,23 +552,23 @@ mod tests {
     #[test]
     fn duplicate_document_ids_and_labels_are_refused_at_the_repeat() {
         let labels = format!(
-            "{HEAD}bundleVersion: 1\ndocuments:\n  - id: d\n    version: 1\n    entryFile: templates/d.typ\n    labels: [en, en]\n"
+            "{HEAD}project:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: d\n    version: 1\n    entryFile: templates/d.typ\n    labels: [en, en]\n"
         );
         assert_eq!(
             refused_codes(&labels),
             [(
                 "config.duplicate-item".to_owned(),
-                "/documents/0/labels/1".to_owned()
+                "/documentTypes/0/labels/1".to_owned()
             )]
         );
         let ids = format!(
-            "{HEAD}bundleVersion: 1\ndocuments:\n  - id: d\n    version: 1\n    entryFile: templates/d.typ\n  - id: d\n    version: 1\n    entryFile: templates/d.typ\n"
+            "{HEAD}project:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: d\n    version: 1\n    entryFile: templates/d.typ\n  - id: d\n    version: 1\n    entryFile: templates/d.typ\n"
         );
         assert_eq!(
             refused_codes(&ids),
             [(
                 "config.duplicate-id".to_owned(),
-                "/documents/1/id".to_owned()
+                "/documentTypes/1/id".to_owned()
             )]
         );
     }
@@ -581,27 +576,27 @@ mod tests {
     #[test]
     fn cfg_id_8_separator_colliding_document_ids_point_to_both_values() {
         let text = format!(
-            "{HEAD}bundleVersion: 1\ndocuments:\n  - id: receipt-copy\n    version: 1\n    entryFile: templates/receipt.typ\n  - id: receipt_copy\n    version: 1\n    entryFile: templates/copy.typ\n"
+            "{HEAD}project:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: receipt-copy\n    version: 1\n    entryFile: templates/receipt.typ\n  - id: receipt_copy\n    version: 1\n    entryFile: templates/copy.typ\n"
         );
         let problem = Manifest::parse(text.as_bytes()).expect_err("refused");
         let diagnostic = &problem.diagnostics[0];
         let source = diagnostic.source.as_ref().expect("primary source position");
         assert_eq!(diagnostic.code, "render.bundle.document-id-collision");
-        assert_eq!(diagnostic.path, "/documents/1/id");
+        assert_eq!(diagnostic.path, "/documentTypes/1/id");
         assert_eq!(source.file, MANIFEST_FILE);
-        assert_eq!((source.line, source.column), (Some(8), Some(9)));
+        assert_eq!((source.line, source.column), (Some(10), Some(9)));
         assert_eq!(diagnostic.related.len(), 1);
-        assert_eq!(diagnostic.related[0].path, "/documents/0/id");
+        assert_eq!(diagnostic.related[0].path, "/documentTypes/0/id");
         assert_eq!(diagnostic.related[0].file, MANIFEST_FILE);
         assert_eq!(
             (diagnostic.related[0].line, diagnostic.related[0].column),
-            (Some(5), Some(9))
+            (Some(7), Some(9))
         );
     }
 
     #[test]
     fn manifest_semantic_reports_are_bounded_per_file() {
-        let mut text = format!("{HEAD}bundleVersion: 1\ndocuments:\n");
+        let mut text = format!("{HEAD}project:\n  id: render\n  version: '1'\ndocumentTypes:\n");
         for index in 0..101 {
             text.push_str(&format!(
                 "  - id: document-{index}\n    version: 1\n    entryFile: ../outside.typ\n"
@@ -610,7 +605,7 @@ mod tests {
         let report = read_manifest(MANIFEST_FILE, text.as_bytes()).unwrap_err();
         assert_eq!(report.files_checked(), Some(1));
         assert_eq!(report.diagnostics().len(), 101);
-        assert_eq!(report.diagnostics()[0].path, "/documents/0/entryFile");
+        assert_eq!(report.diagnostics()[0].path, "/documentTypes/0/entryFile");
         let marker = report.diagnostics().last().unwrap();
         assert_eq!(marker.code, "config.too-many-problems");
         assert_eq!(marker.severity, Severity::Error);
@@ -619,7 +614,7 @@ mod tests {
 
     #[test]
     fn retired_manifest_keys_name_their_replacement() {
-        let manifest = format!("{HEAD}bundleVersion: 1\ndocuments:\n  - id: d\n    version: 1\n    entry: templates/d.typ\n    schema: schemas/d.json\nhashes:\n  templates/a.typ: aaaa\n");
+        let manifest = format!("{HEAD}project:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: d\n    version: 1\n    entry: templates/d.typ\n    schema: schemas/d.json\nhashes:\n  templates/a.typ: aaaa\n");
         let problem = Manifest::parse(manifest.as_bytes()).expect_err("retired keys");
         let found: Vec<_> = problem
             .diagnostics
@@ -636,16 +631,16 @@ mod tests {
         assert_eq!(
             found,
             [
-                ("config.missing-key", "/documents/0", "Add `entryFile`."),
+                ("config.missing-key", "/documentTypes/0", "Add `entryFile`."),
                 (
-                    "config.removed-key",
-                    "/documents/0/entry",
-                    "Rename entry to entryFile; the value is unchanged."
+                    "config.unknown-key",
+                    "/documentTypes/0/entry",
+                    "Remove `entry`; the accepted keys are `id`, `version`, `entryFile`, `schemaFile`, `labels`, `pdfStandard`, `seal`."
                 ),
                 (
-                    "config.removed-key",
-                    "/documents/0/schema",
-                    "Rename schema to schemaFile; the value is unchanged."
+                    "config.unknown-key",
+                    "/documentTypes/0/schema",
+                    "Remove `schema`; the accepted keys are listed at line 9."
                 ),
                 (
                     "config.removed-key",
@@ -659,7 +654,7 @@ mod tests {
     #[test]
     fn cfg_change_2_the_retired_api_version_names_the_new_one() {
         let manifest =
-            "apiVersion: render.registrystack.org/v1alpha1\nkind: RenderBundle\nbundleVersion: 1\n";
+            "apiVersion: render.registrystack.org/v1alpha1\nkind: RenderProject\nproject:\n  id: render\n  version: '1'\n";
         let problem = Manifest::parse(manifest.as_bytes()).expect_err("retired");
         assert_eq!(problem.diagnostics[0].code, "config.retired-api-version");
         assert!(problem.diagnostics[0]
@@ -669,9 +664,9 @@ mod tests {
 
     #[test]
     fn pdf_standard_roundtrip_kebab() {
-        let good = format!("{HEAD}bundleVersion: 1\ndocuments:\n  - id: cert\n    version: 1\n    entryFile: templates/cert.typ\n    pdfStandard: a-4\n");
+        let good = format!("{HEAD}project:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: cert\n    version: 1\n    entryFile: templates/cert.typ\n    pdfStandard: a-4\n");
         let m = Manifest::parse(good.as_bytes()).expect("parses");
-        assert_eq!(m.documents[0].pdf_standard, Some(PdfStandardSpec::A4));
+        assert_eq!(m.document_types[0].pdf_standard, Some(PdfStandardSpec::A4));
         assert_eq!(PdfStandardSpec::A4.to_typst(), typst_pdf::PdfStandard::A_4);
         assert_eq!(
             PdfStandardSpec::V1_7.to_typst(),
@@ -681,12 +676,12 @@ mod tests {
 
     #[test]
     fn cfg_sec_2_an_authored_manifest_carrying_an_environment_expression_is_refused() {
-        let manifest = format!("{HEAD}bundleVersion: 1\ndocuments:\n  - id: receipt\n    version: 1\n    entryFile: templates/${{DOCUMENT}}.typ\n");
+        let manifest = format!("{HEAD}project:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: receipt\n    version: 1\n    entryFile: templates/${{DOCUMENT}}.typ\n");
         assert_eq!(
             refused_codes(&manifest),
             [(
                 "config.substitution-not-allowed".to_owned(),
-                "/documents/0/entryFile".to_owned()
+                "/documentTypes/0/entryFile".to_owned()
             )]
         );
     }

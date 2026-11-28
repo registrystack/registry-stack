@@ -324,32 +324,32 @@ exceptions:
   reason: A256GCM is written as JSON Web Algorithms (RFC 7518) section 5.3 defines it
   resolution: Permanent.
 - rule: CFG-NAME-2
-  format: render/bundle
-  location: products/render/schemas/bundle.schema.json#/$defs/PdfStandardSpec/enum/1.4
+  format: render/project
+  location: products/render/schemas/project.schema.json#/$defs/PdfStandardSpec/enum/1.4
   class: protocol-constant
   reason: 1.4 is written as the PDF specification (ISO 32000) numbers its versions
   resolution: Permanent.
 - rule: CFG-NAME-2
-  format: render/bundle
-  location: products/render/schemas/bundle.schema.json#/$defs/PdfStandardSpec/enum/1.5
+  format: render/project
+  location: products/render/schemas/project.schema.json#/$defs/PdfStandardSpec/enum/1.5
   class: protocol-constant
   reason: 1.5 is written as the PDF specification (ISO 32000) numbers its versions
   resolution: Permanent.
 - rule: CFG-NAME-2
-  format: render/bundle
-  location: products/render/schemas/bundle.schema.json#/$defs/PdfStandardSpec/enum/1.6
+  format: render/project
+  location: products/render/schemas/project.schema.json#/$defs/PdfStandardSpec/enum/1.6
   class: protocol-constant
   reason: 1.6 is written as the PDF specification (ISO 32000) numbers its versions
   resolution: Permanent.
 - rule: CFG-NAME-2
-  format: render/bundle
-  location: products/render/schemas/bundle.schema.json#/$defs/PdfStandardSpec/enum/1.7
+  format: render/project
+  location: products/render/schemas/project.schema.json#/$defs/PdfStandardSpec/enum/1.7
   class: protocol-constant
   reason: 1.7 is written as the PDF specification (ISO 32000) numbers its versions
   resolution: Permanent.
 - rule: CFG-NAME-2
-  format: render/bundle
-  location: products/render/schemas/bundle.schema.json#/$defs/PdfStandardSpec/enum/2.0
+  format: render/project
+  location: products/render/schemas/project.schema.json#/$defs/PdfStandardSpec/enum/2.0
   class: protocol-constant
   reason: 2.0 is written as the PDF specification (ISO 32000) numbers its versions
   resolution: Permanent.
