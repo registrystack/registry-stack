@@ -27,7 +27,8 @@ pub(crate) enum ProjectRefusal {
     DestinationExists,
     OutputExists,
     ScopeClaimUnsupported,
-    IssuerNotSingle,
+    IssuerRequired(usize),
+    UnknownIssuer,
     FixtureInputInvalid,
     ProjectInputPathInvalid,
     ProjectInputOutside,
@@ -40,32 +41,46 @@ pub(crate) enum ProjectRefusal {
 
 impl std::fmt::Display for ProjectRefusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
+        match self {
             Self::DestinationExists => {
-                "destination already exists; init never overwrites a project"
+                formatter.write_str("destination already exists; init never overwrites a project")
             }
-            Self::OutputExists => "output already exists; generate never overwrites a file",
-            Self::ScopeClaimUnsupported => {
-                "the issuer entry's scopeClaim under authentication.oidc.issuers is not `scope`, which hosted generation does not support yet; omit it or set it to `scope`"
+            Self::OutputExists => {
+                formatter.write_str("output already exists; generate never overwrites a file")
             }
-            Self::IssuerNotSingle => {
-                "authentication.oidc.issuers has more than one entry, and hosted generation reads one; keep the hosted issuer's entry only"
+            Self::ScopeClaimUnsupported => formatter.write_str(
+                "the issuer entry's scopeClaim under authentication.oidc.issuers is not `scope`, which hosted generation does not support yet; omit it or set it to `scope`",
+            ),
+            Self::IssuerRequired(count) => write!(
+                formatter,
+                "authentication.oidc.issuers declares {count} issuers, and the facts describe one. Pass --issuer with the id of the issuer to describe"
+            ),
+            Self::UnknownIssuer => formatter.write_str(
+                "authentication.oidc.issuers declares no issuer with the id given to --issuer. Name one of the issuer ids under authentication.oidc.issuers",
+            ),
+            Self::FixtureInputInvalid => {
+                formatter.write_str("fixture input must be a regular file")
             }
-            Self::FixtureInputInvalid => "fixture input must be a regular file",
-            Self::ProjectInputPathInvalid => "input must be a normalized relative project path",
-            Self::ProjectInputOutside => "input leaves the project",
-            Self::PackageInputInvalid => "input must be a regular file of at most one MiB",
-            Self::ContextSchemaTooDeep => "context schema type nesting exceeds 16",
+            Self::ProjectInputPathInvalid => {
+                formatter.write_str("input must be a normalized relative project path")
+            }
+            Self::ProjectInputOutside => formatter.write_str("input leaves the project"),
+            Self::PackageInputInvalid => {
+                formatter.write_str("input must be a regular file of at most one MiB")
+            }
+            Self::ContextSchemaTooDeep => {
+                formatter.write_str("context schema type nesting exceeds 16")
+            }
             Self::ProviderExportInvalid => {
-                "provider export is not a valid native context description"
+                formatter.write_str("provider export is not a valid native context description")
             }
             Self::ProviderNamespaceMismatch => {
-                "provider export namespace differs from its compiled binding"
+                formatter.write_str("provider export namespace differs from its compiled binding")
             }
             Self::ProviderContractMismatch => {
-                "provider export context contract differs from the compiled policy"
+                formatter.write_str("provider export context contract differs from the compiled policy")
             }
-        })
+        }
     }
 }
 

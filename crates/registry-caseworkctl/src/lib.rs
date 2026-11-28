@@ -176,6 +176,9 @@ enum GenerateCommand {
         /// Declared posture: development or production. Unset means production.
         #[arg(long = "posture", value_name = "POSTURE")]
         posture: Option<String>,
+        /// Issuer id under authentication.oidc.issuers to describe; required when several entries are configured.
+        #[arg(long, value_name = "ID")]
+        issuer: Option<String>,
         /// New file for the facts; an existing file is never overwritten.
         #[arg(long, value_name = "FILE")]
         output: PathBuf,
@@ -642,14 +645,36 @@ fn classify_failure(kind: CommandKind, error: &anyhow::Error) -> (u8, Value) {
             json!({"severity":"error","code":runtime.code(),"path":format!("runtime.yaml:{}",runtime.pointer()),"message":if unavailable{"The configured runtime dependency is unavailable."}else{"The runtime configuration was refused."},"suggestedAction":runtime.suggested_action()}),
         );
     }
-    if error
+    if let Some(refusal) = error
         .chain()
-        .any(|cause| cause.is::<project::ProjectRefusal>())
+        .find_map(|cause| cause.downcast_ref::<project::ProjectRefusal>())
     {
-        return (
-            DOMAIN_REFUSAL_EXIT,
-            json!({"severity":"error","code":"caseworkctl.refused","path":"runtime","message":"The authored input was refused.","suggestedAction":"Correct the named input or runtime dependency, then retry."}),
-        );
+        return match refusal {
+            project::ProjectRefusal::IssuerRequired(_) => (
+                DOMAIN_REFUSAL_EXIT,
+                json!({
+                    "severity": "error",
+                    "code": identity::ISSUER_REQUIRED_CODE,
+                    "path": "runtime.yaml:/authentication/oidc/issuers",
+                    "message": refusal.to_string(),
+                    "suggestedAction": "Pass --issuer with the id of the issuer entry under authentication.oidc.issuers to describe.",
+                }),
+            ),
+            project::ProjectRefusal::UnknownIssuer => (
+                DOMAIN_REFUSAL_EXIT,
+                json!({
+                    "severity": "error",
+                    "code": identity::UNKNOWN_ISSUER_CODE,
+                    "path": "runtime.yaml:/authentication/oidc/issuers",
+                    "message": refusal.to_string(),
+                    "suggestedAction": "Pass --issuer with one of the issuer ids declared under authentication.oidc.issuers.",
+                }),
+            ),
+            _ => (
+                DOMAIN_REFUSAL_EXIT,
+                json!({"severity":"error","code":"caseworkctl.refused","path":"runtime","message":"The authored input was refused.","suggestedAction":"Correct the named input or runtime dependency, then retry."}),
+            ),
+        };
     }
     let io_failure = error.chain().any(|cause| cause.is::<std::io::Error>());
     let domain = !io_failure && configuration_report(error).is_some();
@@ -814,10 +839,17 @@ fn run(command: Command, posture: Option<DeclaredPosture>) -> Result<Value> {
                 GenerateCommand::IdentityFacts {
                     project,
                     runtime_config,
+                    issuer,
                     output,
                     ..
                 },
-        } => identity::generate(&project, &runtime_config, &output, posture()),
+        } => identity::generate(
+            &project,
+            &runtime_config,
+            &output,
+            issuer.as_deref(),
+            posture(),
+        ),
         Command::Provider {
             command:
                 ProviderCommand::Add {

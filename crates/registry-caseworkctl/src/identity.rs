@@ -13,7 +13,7 @@ use crate::project::ProjectRefusal;
 use anyhow::{bail, Context, Result};
 use registry_casework::{CaseworkIssuer, RuntimeConfig};
 use registry_casework_core::{AccessProfile as ProjectProfile, CaseworkActsAs, CaseworkProject};
-use registry_platform_config::DeclaredPosture;
+use registry_platform_config::{DeclaredActorKind, DeclaredPosture};
 use registry_thunderid_tooling::identity_facts::{
     self, AccessProfile, ActorKind, Admission, AssertionIssuer, AssertionMapping, ClaimType,
     ExchangeBinding, IdentityFacts,
@@ -28,6 +28,10 @@ use std::{
 
 /// The product name in the facts document.
 pub(crate) const PRODUCT: &str = "casework";
+/// The code of the refusal for two or more issuer entries and no `--issuer`.
+pub(crate) const ISSUER_REQUIRED_CODE: &str = "identity.facts.issuer-required";
+/// The code of the refusal for an `--issuer` that names no entry.
+pub(crate) const UNKNOWN_ISSUER_CODE: &str = "identity.facts.unknown-issuer";
 /// The claim hosted tokens carry their scopes in.
 const HOSTED_SCOPE_CLAIM: &str = "scope";
 /// The claim a hosted issuer writes each caller's actor kind in.
@@ -69,8 +73,12 @@ pub(crate) struct Authority {
     pub issuer: String,
     /// Where the authority's public keys are published.
     pub jwks_url: String,
+    /// Whether this issuer entry admits task-grant status callers.
+    pub include_status: bool,
     /// Clients that may read task grant status.
     pub status_clients: BTreeSet<String>,
+    /// Whether this issuer entry admits task-grant exchange callers.
+    pub include_assert: bool,
     /// Clients that present the authority's assertion to exchange it.
     pub exchange_clients: BTreeSet<String>,
 }
@@ -140,48 +148,54 @@ pub(crate) fn facts(inputs: &Inputs<'_>) -> IdentityFacts {
     }
     if let Some(authority) = &inputs.authority {
         let authority_id = assertion_issuer_id(&authority.issuer);
-        facts.assertion_issuers.push(AssertionIssuer {
-            id: authority_id.clone(),
-            issuer: authority.issuer.clone(),
-            jwks_url: authority.jwks_url.clone(),
-            mapping: AssertionMapping::InstitutionalGrant,
-            projected_claims: BTreeMap::new(),
-        });
         let narrowed = |clients: &BTreeSet<String>| {
             (!clients.is_empty()).then(|| clients.iter().cloned().collect::<Vec<_>>())
         };
-        facts.access_profiles.push(AccessProfile {
-            id: STATUS_PROFILE.to_owned(),
-            scopes: vec![STATUS_SCOPE.to_owned()],
-            purposes: Vec::new(),
-            requester_clients: narrowed(&authority.status_clients),
-            exchange: None,
-            selected_by: BTreeMap::new(),
-            // `task_status` in `registry-casework` `http.rs` admits only a
-            // service's token (`authenticate_task_client`).
-            actor_kind: Some(ActorKind::Service),
-            required_claims: Vec::new(),
-            admitted_actor_kinds: Vec::new(),
-            refused_claims: Vec::new(),
-        });
-        facts.access_profiles.push(AccessProfile {
-            id: ASSERT_PROFILE.to_owned(),
-            scopes: vec![ASSERT_SCOPE.to_owned()],
-            purposes: Vec::new(),
-            requester_clients: narrowed(&authority.exchange_clients),
-            exchange: Some(ExchangeBinding {
-                assertion_issuer_id: authority_id,
-                bootstrap_audience: inputs.audience.to_owned(),
-                bootstrap_scope: ASSERT_SCOPE.to_owned(),
-            }),
-            selected_by: BTreeMap::new(),
-            // `task_assertion` admits only an agent's own token, the one the
-            // client bootstraps with before it exchanges the assertion.
-            actor_kind: Some(ActorKind::Agent),
-            required_claims: Vec::new(),
-            admitted_actor_kinds: Vec::new(),
-            refused_claims: Vec::new(),
-        });
+        if authority.include_assert {
+            facts.assertion_issuers.push(AssertionIssuer {
+                id: authority_id.clone(),
+                issuer: authority.issuer.clone(),
+                jwks_url: authority.jwks_url.clone(),
+                mapping: AssertionMapping::InstitutionalGrant,
+                projected_claims: BTreeMap::new(),
+            });
+        }
+        if authority.include_status {
+            facts.access_profiles.push(AccessProfile {
+                id: STATUS_PROFILE.to_owned(),
+                scopes: vec![STATUS_SCOPE.to_owned()],
+                purposes: Vec::new(),
+                requester_clients: narrowed(&authority.status_clients),
+                exchange: None,
+                selected_by: BTreeMap::new(),
+                // `task_status` in `registry-casework` `http.rs` admits only a
+                // service's token (`authenticate_task_client`).
+                actor_kind: Some(ActorKind::Service),
+                required_claims: Vec::new(),
+                admitted_actor_kinds: Vec::new(),
+                refused_claims: Vec::new(),
+            });
+        }
+        if authority.include_assert {
+            facts.access_profiles.push(AccessProfile {
+                id: ASSERT_PROFILE.to_owned(),
+                scopes: vec![ASSERT_SCOPE.to_owned()],
+                purposes: Vec::new(),
+                requester_clients: narrowed(&authority.exchange_clients),
+                exchange: Some(ExchangeBinding {
+                    assertion_issuer_id: authority_id,
+                    bootstrap_audience: inputs.audience.to_owned(),
+                    bootstrap_scope: ASSERT_SCOPE.to_owned(),
+                }),
+                selected_by: BTreeMap::new(),
+                // `task_assertion` admits only an agent's own token, the one the
+                // client bootstraps with before it exchanges the assertion.
+                actor_kind: Some(ActorKind::Agent),
+                required_claims: Vec::new(),
+                admitted_actor_kinds: Vec::new(),
+                refused_claims: Vec::new(),
+            });
+        }
     }
     facts
 }
@@ -203,9 +217,28 @@ fn unique(admission: Admission) -> Admission {
     }
 }
 
+/// The issuer entry the facts describe: the one `issuer` names, or the only
+/// entry when the runtime has one.
+fn selected<'a>(runtime: &'a RuntimeConfig, issuer: Option<&str>) -> Result<&'a CaseworkIssuer> {
+    let issuers = &runtime.authentication.oidc.issuers;
+    match issuer {
+        Some(wanted) => issuers
+            .iter()
+            .find(|(id, _)| id.as_str() == wanted)
+            .map(|(_, entry)| entry)
+            .ok_or_else(|| ProjectRefusal::UnknownIssuer.into()),
+        None if issuers.len() == 1 => Ok(issuers
+            .iter()
+            .next()
+            .map(|(_, entry)| entry)
+            .expect("single issuer entry exists")),
+        None => bail!(ProjectRefusal::IssuerRequired(issuers.len())),
+    }
+}
+
 /// The inputs a deployment's runtime file and project state. Reads the
-/// hosted issuer's entry of `authentication.oidc.issuers` and
-/// `taskAuthority`, and opens no secret.
+/// selected entry of `authentication.oidc.issuers` and `taskAuthority`, and
+/// opens no secret.
 fn deployed(
     runtime: &RuntimeConfig,
     entry: &CaseworkIssuer,
@@ -215,34 +248,71 @@ fn deployed(
         Some(clients) => Admission::Clients(clients.to_vec()),
         None => Admission::Unrestricted,
     };
-    let authority = runtime.task_authority.as_ref().map(|authority| {
+    // Only an entry-level `actorKind` fixes every client of the entry. Never
+    // flatten `clientActorKinds`, which may apply to only some clients or mix
+    // kinds across clients.
+    let fixed_kind = entry.core.actor_kind.as_ref().map(|stated| stated.get().0);
+    let initiators = initiator_profiles(project);
+    let profiles: Vec<ProjectProfile> = project
+        .access_profiles
+        .iter()
+        .filter(|profile| {
+            if !entry.reaches_profile(&profile.id) {
+                return false;
+            }
+            let requires_person =
+                profile.acts_as != CaseworkActsAs::Requester || initiators.contains(&profile.id);
+            !(requires_person && fixed_kind.is_some_and(|kind| kind != DeclaredActorKind::Human))
+        })
+        .cloned()
+        .collect();
+    let authority = runtime.task_authority.as_ref().and_then(|authority| {
         let issuer = authority.issuer.clone();
-        let mut exchange_clients: BTreeSet<String> = project
+        let mut raw_exchange_clients: BTreeSet<String> = project
             .task_templates
             .iter()
             .map(|template| template.client.clone())
             .collect();
-        exchange_clients.extend(
+        raw_exchange_clients.extend(
             entry
                 .assertion_issuers
                 .iter()
                 .filter(|(_, issuers)| issuers.contains(&issuer))
                 .map(|(client, _)| client.clone()),
         );
-        Authority {
+        let status_clients: BTreeSet<String> = authority
+            .status_clients
+            .keys()
+            .filter(|client| allowed_clients.admits(client))
+            .cloned()
+            .collect();
+        let exchange_clients: BTreeSet<String> = raw_exchange_clients
+            .iter()
+            .filter(|client| allowed_clients.admits(client))
+            .cloned()
+            .collect();
+        let unrestricted = matches!(allowed_clients, Admission::Unrestricted);
+        let include_status = fixed_kind.is_none_or(|kind| kind == DeclaredActorKind::Service)
+            && (!status_clients.is_empty()
+                || (unrestricted && authority.status_clients.is_empty()));
+        let include_assert = fixed_kind.is_none_or(|kind| kind == DeclaredActorKind::Agent)
+            && (!exchange_clients.is_empty() || (unrestricted && raw_exchange_clients.is_empty()));
+        (include_status || include_assert).then(|| Authority {
             jwks_url: format!("{}/.well-known/jwks.json", issuer.trim_end_matches('/')),
             issuer,
-            status_clients: authority.status_clients.keys().cloned().collect(),
+            include_status,
+            status_clients,
+            include_assert,
             exchange_clients,
-        }
+        })
     });
     let inputs = Inputs {
         issuer: entry.core.provider.issuer.as_str(),
         audience: &entry.core.provider.audience,
         allowed_clients,
         human_claim: HOSTED_HUMAN_CLAIM,
-        profiles: &project.access_profiles,
-        initiator_profiles: initiator_profiles(project),
+        profiles: &profiles,
+        initiator_profiles: initiators,
         authority,
     };
     facts(&inputs)
@@ -254,6 +324,7 @@ pub(crate) fn generate(
     project: &Path,
     runtime_config: &Path,
     output: &Path,
+    issuer: Option<&str>,
     declared: DeclaredPosture,
 ) -> Result<Value> {
     let policy = crate::project::load_and_check_policy(project)?;
@@ -263,10 +334,7 @@ pub(crate) fn generate(
     if let Some(finding) = runtime.findings(Some(&policy)).into_iter().next() {
         return Err(finding.into());
     }
-    let mut entries = runtime.authentication.oidc.issuers.iter();
-    let (Some((_, entry)), None) = (entries.next(), entries.next()) else {
-        bail!(ProjectRefusal::IssuerNotSingle);
-    };
+    let entry = selected(&runtime, issuer)?;
     if entry.core.scope_claim.get().as_str() != HOSTED_SCOPE_CLAIM {
         bail!(ProjectRefusal::ScopeClaimUnsupported);
     }
@@ -319,6 +387,7 @@ mod tests {
             &manifest(EXAMPLE),
             &trusted_runtime,
             &output,
+            None,
             DeclaredPosture {
                 posture: registry_platform_config::Posture::Development,
                 source: registry_platform_config::PostureSource::Flag,
@@ -410,6 +479,7 @@ mod tests {
             &manifest(EXAMPLE),
             &runtime,
             &output,
+            None,
             DeclaredPosture {
                 posture: registry_platform_config::Posture::Development,
                 source: registry_platform_config::PostureSource::Flag,
@@ -531,6 +601,7 @@ mod tests {
             &manifest(EXAMPLE),
             &runtime,
             &output,
+            None,
             DeclaredPosture {
                 posture: registry_platform_config::Posture::Production,
                 source: registry_platform_config::PostureSource::Flag,
@@ -545,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn a_runtime_file_with_two_issuer_entries_is_refused_and_writes_nothing() {
+    fn a_runtime_file_with_two_issuer_entries_is_refused_without_issuer_and_writes_nothing() {
         let directory = crate::canonical_tempdir();
         let runtime = directory.path().join("runtime.yaml");
         let source = fs::read_to_string(manifest(
@@ -567,13 +638,14 @@ mod tests {
             &manifest(EXAMPLE),
             &runtime,
             &output,
+            None,
             DeclaredPosture {
                 posture: registry_platform_config::Posture::Development,
                 source: registry_platform_config::PostureSource::Flag,
             },
         )
         .unwrap_err();
-        assert!(error.to_string().contains("more than one entry"), "{error}");
+        assert!(error.to_string().contains("--issuer"), "{error}");
         assert!(!output.exists());
     }
 
@@ -598,6 +670,7 @@ mod tests {
                 &manifest(EXAMPLE),
                 &runtime,
                 &output,
+                None,
                 DeclaredPosture {
                     posture: registry_platform_config::Posture::Development,
                     source: registry_platform_config::PostureSource::Flag,
