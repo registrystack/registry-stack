@@ -89,6 +89,9 @@
 //! Aligning Registry Manifest's projected metadata with the shared envelope and
 //! camelCase member names likewise moves the revisions of the fixtures that
 //! project a Manifest. SQL and Action fingerprints stay fixed.
+//! Proposal attachment, addition, status, refusal, and ask OpenAPI contracts
+//! likewise move artifact revisions only. SQL and Action fingerprints stay
+//! fixed.
 
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -111,7 +114,7 @@ const FIXTURES: &[Fixture] = &[
         ),
         module: None,
         ddl_sha256: "6d6431e3e4fb3eb254ef8f3b2e895aed2c09ed4ee7ca506627e1d063359f4578",
-        revision: "sha256:ece665632e4470d7cbbd867c477b9bd943e9d6ce21ea59ff18134e1d4e6c5c40",
+        revision: "sha256:9d2f7e17e2ec33600a837ae0b66f0031befff12ce6fc5e013dd8143ad02015c6",
     },
     Fixture {
         name: "asset-registration-actions",
@@ -122,7 +125,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "43acdae956eb2f932fb22a2cccc5cee5ed19cf806f2f28bbc677eff219d00b99",
-        revision: "sha256:7c6691d418dcbed417f4ba3f06ef64cdb18f8b88612ba3835646dd34feae6f09",
+        revision: "sha256:152c0bfd503db848f93803397611d3deca07925d834e31e7a1ab520eb3402eb0",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -133,7 +136,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "6439a877ee6508b999a77242542695d8ccddc6d80518699d90eddc32b305780b",
-        revision: "sha256:2bb67ba54fc7b6d0b96cc672871e019d0410f20ec9377371aced63b2c331ff2e",
+        revision: "sha256:cd2ef8e027ab5ba31cfc01111f05f029b58826243272b363f16878d6adeb68d0",
     },
     Fixture {
         name: "household-contact-actions",
@@ -144,7 +147,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "f82f2f8376df97fb184c04d31c8e42c291f7a03dbd909828e1bf61612106de35",
-        revision: "sha256:39af5e55c2af583dc026281a152912cbc77ec1d5bf19709203f7d0ea05e87f44",
+        revision: "sha256:5f2c8d9fe247ca84cb298a7079f2a0bb603273ec1259de4e3c6de50a442ffb6f",
     },
 ];
 
