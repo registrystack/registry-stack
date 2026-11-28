@@ -45,12 +45,6 @@ const DEV_CONTRACTS = [
 // `tool-schema` example under products/breg/generated/tools.
 const BREG_TOOL_CONTRACTS = [
   {
-    id: 'dev-clients',
-    title: 'dev-clients.yaml',
-    file: 'tools/dev-clients.v1alpha1.schema.json',
-    reference: 'tutorials/first-breg.mdx',
-  },
-  {
     id: 'example-scenarios',
     title: 'examples/scenarios.json',
     file: 'tools/example-scenarios.v1alpha1.schema.json',
