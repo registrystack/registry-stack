@@ -6893,6 +6893,7 @@ async fn well_formed_source_pair_is_ignored_on_every_admitted_submitted_context_
         "/assign",
         "/delegate",
         "/decisions",
+        "/asks",
         "/task-grants",
     ] {
         routes.push(("POST", format!("/v1/review-tasks/{task}{suffix}")));
