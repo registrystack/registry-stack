@@ -63,14 +63,17 @@ pub(crate) fn load(
                 ),
             }
         })?;
-    let secrets = config.secret_providers.resolver().map_err(|error| {
-        refuse(
-            "config.refused",
-            "/secretProviders",
-            error.to_string(),
-            "Correct secretProviders in the runtime file, then run provision again.",
-        )
-    })?;
+    let secrets = config
+        .secret_providers
+        .resolver(config.development_witness())
+        .map_err(|error| {
+            refuse(
+                "config.refused",
+                "/secretProviders",
+                error.to_string(),
+                "Correct secretProviders in the runtime file, then run provision again.",
+            )
+        })?;
     let resolve = |member: &str, reference: &str| {
         secrets.resolve(reference).map_err(|error| {
             refuse(

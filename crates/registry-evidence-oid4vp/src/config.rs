@@ -18,9 +18,9 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use registry_platform_audit::{AuditDestination, AuditDestinationError, AuditDestinationKind};
 use registry_platform_config::{
     check_metrics_bind_address, check_metrics_bind_apart, AuditKeyConfig, ConfigBlockErrorKind,
-    DeclaredPosture, JwksSource, ListenerNetworkExposure, MetricsBindError, OidcIssuerConfig,
-    PostureReport, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck,
-    SecretProvidersConfig, SecretReference, DEFAULT_STAND_IN,
+    DeclaredPosture, DevelopmentWitness, JwksSource, ListenerNetworkExposure, MetricsBindError,
+    OidcIssuerConfig, PostureReport, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope,
+    RuntimeFileCheck, SecretProvidersConfig, SecretReference, DEFAULT_STAND_IN,
 };
 use registry_platform_oidc::AccessTokenAlgorithm;
 use registry_platform_yaml::{
@@ -367,6 +367,7 @@ pub struct RateLimitConfig {
 #[derive(Debug)]
 pub struct Oid4vpConfig {
     pub posture: PostureReport,
+    development: Option<DevelopmentWitness>,
     /// The public origin wallets reach, without a trailing slash.
     pub public_base_url: String,
     /// The host of `public_base_url`, lowercase, without a port.
@@ -386,6 +387,11 @@ pub struct Oid4vpConfig {
 }
 
 impl Oid4vpConfig {
+    #[must_use]
+    pub fn development_witness(&self) -> Option<&DevelopmentWitness> {
+        self.development.as_ref()
+    }
+
     /// The first rule the listener bindings break, as a sentence.
     ///
     /// The service checks this again immediately before binding, so a
@@ -440,7 +446,12 @@ impl Oid4vpConfig {
                 unavailable: false,
             });
         }
-        Ok((loaded.config.into_config(loaded.posture), diagnostics))
+        Ok((
+            loaded
+                .config
+                .into_config(loaded.posture, loaded.development),
+            diagnostics,
+        ))
     }
 
     /// The policy with this identifier.
@@ -1449,7 +1460,11 @@ impl VerifierDocument {
         }
     }
 
-    fn into_config(self, posture: PostureReport) -> Oid4vpConfig {
+    fn into_config(
+        self,
+        posture: PostureReport,
+        development: Option<DevelopmentWitness>,
+    ) -> Oid4vpConfig {
         let parsed = self.public_base_url.to_url();
         let public_host = parsed
             .host_str()
@@ -1464,6 +1479,7 @@ impl VerifierDocument {
         let accepted_algorithms = |list: UniqueList<AccessTokenAlgorithm>| list.into_vec();
         Oid4vpConfig {
             posture,
+            development,
             public_base_url,
             public_host,
             listener: ListenerConfig {

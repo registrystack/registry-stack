@@ -126,7 +126,7 @@ pub async fn prepare_local_relying_procedure(
         .runtime()
         .config
         .secret_providers
-        .resolver()
+        .resolver(deployment.runtime().development.as_ref())
         .map_err(|_| LocalProcedureError)?;
     let ValidatedVerificationMaterial {
         subject_binding_secret,

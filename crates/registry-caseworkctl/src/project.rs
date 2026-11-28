@@ -893,7 +893,8 @@ impl ActivationInputs {
         let package = config
             .load_package()
             .context("verifying the configured Casework package")?;
-        let resolver = secret_resolver(&config).context("configuring Casework secret providers")?;
+        let resolver = secret_resolver(&config, loaded.development.as_ref())
+            .context("configuring Casework secret providers")?;
         let providers = registry_casework::build_context_providers(
             &config,
             &package,
@@ -1050,7 +1051,8 @@ pub(super) fn status(runtime_config: &Path, declared: DeclaredPosture) -> Result
     let config = loaded.config;
     let runtime_config =
         fs::canonicalize(runtime_config).context("resolving Casework runtime configuration")?;
-    let resolver = secret_resolver(&config).context("configuring Casework secret providers")?;
+    let resolver = secret_resolver(&config, loaded.development.as_ref())
+        .context("configuring Casework secret providers")?;
     let store =
         PostgresStore::connect_runtime(&config.database, &resolver, loaded.development.as_ref())
             .context("the Casework runtime database configuration is invalid")?;
@@ -1845,16 +1847,16 @@ mod doctor_tests {
     #[test]
     fn serving_preflight_accepts_present_secrets_without_a_migration_credential() {
         let (root, runtime) = setup(None);
-        let config = load_runtime_config(
+        let loaded = load_runtime_config(
             &runtime,
             DeclaredPosture {
                 posture: registry_platform_config::Posture::Development,
                 source: registry_platform_config::PostureSource::Flag,
             },
         )
-        .unwrap()
-        .config;
-        let resolver = secret_resolver(&config).unwrap();
+        .unwrap();
+        let config = loaded.config;
+        let resolver = secret_resolver(&config, loaded.development.as_ref()).unwrap();
         config.check_runtime_secrets(&resolver).unwrap();
         assert!(!root.path().join("secrets/absent-migration-url").exists());
         assert!(!root.path().join("audit.ndjson").exists());
@@ -1866,7 +1868,7 @@ mod doctor_tests {
             let (root, runtime) = setup(None);
             let audit = root.path().join("secrets/audit-key");
             match condition {
-                "mode" => write_secret(&audit, CANARY.as_bytes(), 0o644),
+                "mode" => write_secret(&audit, CANARY.as_bytes(), 0o666),
                 "empty" => write_secret(&audit, b"", 0o600),
                 "nul" => write_secret(&audit, format!("{CANARY}\0").as_bytes(), 0o600),
                 "oversized" => write_secret(
@@ -1883,16 +1885,16 @@ mod doctor_tests {
                 _ => unreachable!(),
             }
             fs::remove_file(root.path().join("secrets/completion-key")).unwrap();
-            let config = load_runtime_config(
+            let loaded = load_runtime_config(
                 &runtime,
                 DeclaredPosture {
                     posture: registry_platform_config::Posture::Development,
                     source: registry_platform_config::PostureSource::Flag,
                 },
             )
-            .unwrap()
-            .config;
-            let resolver = secret_resolver(&config).unwrap();
+            .unwrap();
+            let config = loaded.config;
+            let resolver = secret_resolver(&config, loaded.development.as_ref()).unwrap();
             let report = config.check_runtime_secrets(&resolver).unwrap_err();
             let paths = report
                 .diagnostics()

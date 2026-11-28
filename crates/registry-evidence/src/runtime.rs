@@ -696,7 +696,7 @@ async fn assemble<A>(
     let secrets = Arc::new(
         runtime_config
             .secret_providers
-            .resolver()
+            .resolver(runtime_document.development.as_ref())
             .map_err(|_| RuntimeInitializationError::Secrets)?,
     );
 

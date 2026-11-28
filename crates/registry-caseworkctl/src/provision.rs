@@ -48,8 +48,9 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
             error.suggested_action(),
         )]
     })?;
+    let development = config.development;
     let config = config.config;
-    let secrets = secret_resolver(&config).map_err(|_| {
+    let secrets = secret_resolver(&config, development.as_ref()).map_err(|_| {
         vec![Diagnostic::error(
             "casework.runtime.secret-unavailable",
             "runtime.yaml:/secretProviders",

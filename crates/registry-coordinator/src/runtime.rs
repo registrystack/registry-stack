@@ -1211,7 +1211,7 @@ impl RuntimeConfig {
     pub fn database_url(&self) -> Result<Zeroizing<String>> {
         let value = self
             .secret_providers
-            .resolver()
+            .resolver(self.development.as_ref())
             .map_err(|_| config_error("secretProviders", "correct the secret provider setup"))?
             .resolve(&self.database.runtime_url_ref)
             .map_err(|_| {

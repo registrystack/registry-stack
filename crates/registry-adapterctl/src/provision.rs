@@ -54,7 +54,7 @@ pub(crate) fn load(
             "Pass --runtime-config as a path to the runtime file.",
         )
     })?;
-    let config = RuntimeConfigLoader::new(
+    let loaded = RuntimeConfigLoader::new(
         RuntimeEnvelope {
             api_version: ADAPTER_RUNTIME_API_VERSION,
             kind: ADAPTER_RUNTIME_KIND,
@@ -63,10 +63,10 @@ pub(crate) fn load(
     )
     .removed_keys(ADAPTER_FACADE_REMOVED_KEYS)
     .load::<AdapterRuntimeConfig>(&absolute)
-    .map_err(|error| error.diagnostics().to_vec())?
-    .config;
+    .map_err(|error| error.diagnostics().to_vec())?;
+    let config = loaded.config;
     let secrets = match config.secret_providers.as_ref() {
-        Some(providers) => providers.resolver(),
+        Some(providers) => providers.resolver(loaded.development.as_ref()),
         None => SecretResolver::new([SecretProvider::Environment], ""),
     }
     .map_err(|error| {

@@ -162,7 +162,8 @@ impl Deployment {
 
     async fn authenticator(&self, entries: Value) -> CaseworkAuthenticator {
         let loaded = self.config(entries);
-        let resolver = secret_resolver(&loaded.config).expect("the secret providers resolve");
+        let resolver = secret_resolver(&loaded.config, loaded.development.as_ref())
+            .expect("the secret providers resolve");
         let verifiers = loaded
             .config
             .issuer_verifiers(&resolver, loaded.development.as_ref())

@@ -784,7 +784,7 @@ fn resolve_secret(
         .check_reference("auth", reference.as_str())
         .map_err(|_| ApiError::Credential)?;
     providers
-        .resolver()
+        .resolver(None)
         .and_then(|resolver| resolver.resolve_reference(reference))
         .map_err(|_| ApiError::Credential)
 }

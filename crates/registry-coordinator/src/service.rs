@@ -63,7 +63,7 @@ async fn execute(cli: Cli, declared: registry_platform_config::DeclaredPosture) 
     let event_keys = event_ingress_keys(&runtime, cli.recovery_only)?;
     let authenticator = Arc::new(
         d.authentication
-            .authenticator(&runtime.secret_providers)
+            .authenticator(&runtime.secret_providers, runtime.development.as_ref())
             .await?
             .with_peer_policy(crate::adapters::peer_policy(declared.posture)),
     );

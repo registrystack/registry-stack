@@ -292,7 +292,7 @@ async fn run(superuser_url: String, ca_pem: Vec<u8>, owner_password: String, nam
         deployment::config(&runtime)
             .unwrap()
             .authentication
-            .authenticator(&runtime.secret_providers)
+            .authenticator(&runtime.secret_providers, runtime.development.as_ref())
             .await
             .unwrap(),
     );

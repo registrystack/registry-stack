@@ -1297,7 +1297,7 @@ async fn fixture(
     .unwrap();
     let runtime = loaded.config;
     let project = runtime.load_package().unwrap().project().clone();
-    let secrets = crate::runtime::secret_resolver(&runtime).unwrap();
+    let secrets = crate::runtime::secret_resolver(&runtime, loaded.development.as_ref()).unwrap();
     let authority = TaskAuthority::load(
         runtime.task_authority.as_ref().unwrap(),
         &secrets,

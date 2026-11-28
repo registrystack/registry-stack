@@ -500,6 +500,7 @@ impl Default for RateLimitsConfig {
 #[derive(Debug)]
 pub struct DeliveryConfig {
     pub posture: PostureReport,
+    development: Option<DevelopmentWitness>,
     pub validation_mode: ValidationMode,
     /// The `credential_issuer` identifier this service publishes, and the value
     /// a wallet proof must carry as its `aud`. Held without a trailing slash,
@@ -520,6 +521,11 @@ pub struct DeliveryConfig {
 }
 
 impl DeliveryConfig {
+    #[must_use]
+    pub fn development_witness(&self) -> Option<&DevelopmentWitness> {
+        self.development.as_ref()
+    }
+
     /// Load and validate the runtime file at the absolute `path`.
     pub fn load(path: &Path, declared: DeclaredPosture) -> Result<Self, ConfigError> {
         Self::load_reporting(path, declared).map(|(config, _)| config)
@@ -1427,6 +1433,7 @@ impl DeliveryDocument {
             normalized_credential_issuer(self.credential_issuer.as_str()).to_owned();
         Ok(DeliveryConfig {
             posture,
+            development: witness.copied(),
             validation_mode: *self.validation_mode.get(witness)?,
             credential_issuer,
             listener: ListenerConfig {

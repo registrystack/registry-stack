@@ -80,7 +80,7 @@ impl Runtime {
         cfg.deployment
             .unwrap()
             .authentication
-            .authenticator(&cfg.secret_providers)
+            .authenticator(&cfg.secret_providers, cfg.development.as_ref())
             .await
             .unwrap()
     }
@@ -517,7 +517,7 @@ async fn the_same_token_reaches_the_same_profile_in_both_postures() {
             .deployment
             .unwrap()
             .authentication
-            .authenticator(&config.secret_providers)
+            .authenticator(&config.secret_providers, config.development.as_ref())
             .await
             .unwrap();
         let caller = auth.authenticate(&raw).await.unwrap();
@@ -668,7 +668,7 @@ async fn production_refuses_the_test_issuer_key_source_and_development_loads_it(
         .deployment
         .unwrap()
         .authentication
-        .authenticator(&config.secret_providers)
+        .authenticator(&config.secret_providers, config.development.as_ref())
         .await
         .unwrap();
     auth.authenticate(&signed(&signer, &primary(), MAIN, "urn:main"))

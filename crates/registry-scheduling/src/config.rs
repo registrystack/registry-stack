@@ -5527,7 +5527,10 @@ holdPolicy:
             serde_json::json!({"type": "static", "documentRef": "secret:file/jwks.json"});
         let config =
             RuntimeConfig::load(write_operator(root.path(), document), DEFAULT_POSTURE).unwrap();
-        let secrets = config.secret_providers.resolver().unwrap();
+        let secrets = config
+            .secret_providers
+            .resolver(config.development_witness())
+            .unwrap();
         let jwks = secrets_root.join("jwks.json");
 
         let write_jwks = |bytes: &[u8]| {

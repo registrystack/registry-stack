@@ -101,7 +101,7 @@ async fn authenticator_for(case: &FixtureCase, secrets: &SecretProvidersConfig) 
         .expect("the issuer entry decodes")
         .config;
     access
-        .authenticator(secrets)
+        .authenticator(secrets, None)
         .await
         .expect("the authenticator builds over the static key set")
 }

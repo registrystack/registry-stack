@@ -711,7 +711,7 @@ impl RuntimeConfig {
     /// The resolver for every secret reference this document names.
     pub fn secret_resolver(&self) -> Result<SecretResolver, RuntimeConfigError> {
         self.secret_providers
-            .resolver()
+            .resolver(self.development.as_ref())
             .map_err(|error| RuntimeConfigError::SecretProviders(error.to_string()))
     }
 

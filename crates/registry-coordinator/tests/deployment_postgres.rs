@@ -1168,7 +1168,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     let d = deployment::config(&runtime).unwrap();
     let authenticator = Arc::new(
         d.authentication
-            .authenticator(&runtime.secret_providers)
+            .authenticator(&runtime.secret_providers, runtime.development.as_ref())
             .await
             .unwrap(),
     );
@@ -1702,7 +1702,10 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
             .as_ref()
             .unwrap()
             .authentication
-            .authenticator(&denied_flow_runtime.secret_providers)
+            .authenticator(
+                &denied_flow_runtime.secret_providers,
+                denied_flow_runtime.development.as_ref(),
+            )
             .await
             .unwrap(),
     );
@@ -3202,7 +3205,7 @@ async fn store_http_state(
         deployment::config(runtime)
             .unwrap()
             .authentication
-            .authenticator(&runtime.secret_providers)
+            .authenticator(&runtime.secret_providers, runtime.development.as_ref())
             .await
             .unwrap(),
     );
@@ -3690,7 +3693,7 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
     let d = deployment::config(&runtime).unwrap();
     let authenticator = Arc::new(
         d.authentication
-            .authenticator(&runtime.secret_providers)
+            .authenticator(&runtime.secret_providers, runtime.development.as_ref())
             .await
             .unwrap(),
     );
@@ -4174,7 +4177,7 @@ async fn deployment_operators_act_on_every_flow_without_a_flow_list() {
     let d = deployment::config(&runtime).unwrap();
     let authenticator = Arc::new(
         d.authentication
-            .authenticator(&runtime.secret_providers)
+            .authenticator(&runtime.secret_providers, runtime.development.as_ref())
             .await
             .unwrap(),
     );

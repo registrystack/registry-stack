@@ -205,14 +205,20 @@ impl SecretProvidersConfig {
         providers
     }
 
-    /// A resolver for exactly the providers this block enables.
-    pub fn resolver(&self) -> Result<SecretResolver, SecretError> {
+    /// A resolver for exactly the providers this block enables. When the
+    /// process holds a [`DevelopmentWitness`], the file provider relaxes the
+    /// read and mode-bit checks to a warning.
+    pub fn resolver(
+        &self,
+        witness: Option<&DevelopmentWitness>,
+    ) -> Result<SecretResolver, SecretError> {
         SecretResolver::new(
             self.providers(),
             self.file
                 .as_ref()
                 .map_or_else(|| Path::new(""), |file| file.root.as_path()),
         )
+        .map(|resolver| resolver.in_development(witness))
     }
 }
 

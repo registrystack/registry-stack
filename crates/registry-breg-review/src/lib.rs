@@ -586,14 +586,18 @@ fn offline(
     config: &RuntimeConfig,
     redirect_uri: Url,
     posture: Posture,
+    development: Option<&registry_platform_config::DevelopmentWitness>,
 ) -> Result<Offline, RuntimeError> {
-    let secrets = config.secret_providers.resolver().map_err(|error| {
-        RuntimeError::Secret(describe_secret_failure(
-            "secretProviders",
-            "secret providers",
-            &error,
-        ))
-    })?;
+    let secrets = config
+        .secret_providers
+        .resolver(development)
+        .map_err(|error| {
+            RuntimeError::Secret(describe_secret_failure(
+                "secretProviders",
+                "secret providers",
+                &error,
+            ))
+        })?;
     let client_key = resolve_secret(
         &secrets,
         "signIn.clientKeyRef",
@@ -783,7 +787,7 @@ async fn prepare_app(
         templates,
         per_citizen,
         global_sign_in,
-    } = offline(&config, redirect_uri, posture.posture())?;
+    } = offline(&config, redirect_uri, posture.posture(), development)?;
     let issuer = config.sign_in.issuer.as_str().to_owned();
     // Sign-in sends client credentials to the token endpoint, so the page
     // never opts in to plain HTTP beyond loopback.

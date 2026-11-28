@@ -338,9 +338,14 @@ async fn run(cli: Cli, declared: DeclaredPosture) -> Result<ExitCode, CommandErr
                     })?;
                 match authority::AuthorityDocument::parse(&document.display().to_string(), &bytes) {
                     Ok(document) => {
-                        let secrets = runtime.secret_providers.resolver().map_err(|_| {
-                            CommandError::Cli(CliError("activation audit secrets are unavailable"))
-                        })?;
+                        let secrets = runtime
+                            .secret_providers
+                            .resolver(loaded.development.as_ref())
+                            .map_err(|_| {
+                                CommandError::Cli(CliError(
+                                    "activation audit secrets are unavailable",
+                                ))
+                            })?;
                         let secret = secrets
                             .resolve(bundle.config.audit.key.hash_key_ref.as_str())
                             .map_err(|_| {
@@ -1217,7 +1222,7 @@ async fn prove_runtime_dependencies(
     let secrets = runtime
         .config
         .secret_providers
-        .resolver()
+        .resolver(runtime.development.as_ref())
         .map_err(|_| runtime_initialization_error(RuntimeInitializationError::Secrets))?;
     validate_secret_material(&bundle, &runtime.config, &secrets)
         .await
@@ -1517,7 +1522,7 @@ fn compile_source_plans(
         runtime
             .config
             .secret_providers
-            .resolver()
+            .resolver(runtime.development.as_ref())
             .map_err(|_| CliError("source secret provider is invalid"))?,
     );
     registry_evidence::pack_source::build_sources(bundle, runtime, &secrets)

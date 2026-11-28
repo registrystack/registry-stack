@@ -65,13 +65,16 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
     };
     let path = crate::cli::absolute_runtime_path(path).map_err(diagnostics)?;
     let runtime = RuntimeConfig::load_with_posture(&path, declared).map_err(diagnostics)?;
-    let resolver = runtime.secret_providers.resolver().map_err(|_| {
-        vec![*refusal(
-            "/secretProviders",
-            "the secret providers could not be set up",
-            "Correct the secretProviders block of the runtime file.",
-        )]
-    })?;
+    let resolver = runtime
+        .secret_providers
+        .resolver(runtime.development.as_ref())
+        .map_err(|_| {
+            vec![*refusal(
+                "/secretProviders",
+                "the secret providers could not be set up",
+                "Correct the secretProviders block of the runtime file.",
+            )]
+        })?;
     let database = &runtime.database;
     let migration_url = secret_text(
         &resolver,

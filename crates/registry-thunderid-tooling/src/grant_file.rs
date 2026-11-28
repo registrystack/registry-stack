@@ -148,7 +148,7 @@ fn assertion_key(
     };
     let secret = connection
         .secret_providers
-        .resolver()
+        .resolver(None)
         .map_err(&unresolved)?
         .resolve_reference(&client.assertion_key_ref)
         .map_err(&unresolved)?;

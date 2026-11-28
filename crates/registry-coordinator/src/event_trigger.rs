@@ -288,12 +288,15 @@ pub(crate) fn resolve_keys(config: &crate::runtime::RuntimeConfig) -> Result<Eve
     if config.event_sources.is_empty() {
         return Ok(keys);
     }
-    let resolver = config.secret_providers.resolver().map_err(|_| {
-        configuration(
-            "eventSources",
-            "Make the event source secret providers available.",
-        )
-    })?;
+    let resolver = config
+        .secret_providers
+        .resolver(config.development.as_ref())
+        .map_err(|_| {
+            configuration(
+                "eventSources",
+                "Make the event source secret providers available.",
+            )
+        })?;
     for (alias, source) in &config.event_sources {
         for (workflow, triggers) in &source.triggers {
             for (trigger, key) in &triggers.0 {
