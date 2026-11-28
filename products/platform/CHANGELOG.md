@@ -92,8 +92,8 @@
   dependencies. Their tests run on Node 24 and Deno, and the browser build has
   a manual smoke page. Every
   generated module exports a `Client` typed to that registry's operations. A base URL is HTTPS, or plain HTTP to a
-  loopback host. With `allowInsecureHttp` it may also be plain HTTP to a
-  private or link-local address or to a host name without a dot. Operations
+  loopback host. With `allowInsecureHttp` and no token, it may also be plain HTTP to a
+  private address or to a host name without a dot (link-local addresses are refused). Operations
   that declare `Idempotency-Key` send the caller's key or a generated one.
   The Messaging and Scheduling
   receipt lookups, listed by contract and route, require the original key.
@@ -113,8 +113,10 @@
   `credentials: 'same-origin'`. With a token it sends `'omit'`. The client
   sends `Registry-Client: page` on every call, from the exported
   `registryClientHeader` constant. A client with a token does not send it. Page mode works only on the
-  page's own origin, because no registry answers a cross-origin page call. In page mode
-  any 401 is reason `sign-in-expired` with `outcomeUnknown: false`. A 412 is
+  page's own origin, because no registry answers a cross-origin page call. In page mode,
+  a 401 with the session answer header (`Registry-Session-Answer: 1`) and a matching `session.expired`
+  problem is reason `sign-in-expired` with `outcomeUnknown: false`. Any other page-mode 401 is
+  reason `configuration`. A 412 is
   reason `stale` in
   both modes. Every call, page method, Action and byte transfer takes
   `{ signal }`.
