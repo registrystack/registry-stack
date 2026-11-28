@@ -526,7 +526,6 @@ const coordinatorProduct = productToolset({
   includes: ['breg', 'casework'],
   binaries: [
     ['rstack', 'RSTACK_BIN'],
-    ['journey-issuer', 'JOURNEY_ISSUER_BIN', 'examples/journey-issuer'],
     ['coordinator', 'COORDINATOR_BIN'],
     ['coordinatorctl', 'COORDINATORCTL_BIN'],
     ['breg', 'BREG_BIN'],
@@ -536,8 +535,6 @@ const coordinatorProduct = productToolset({
   ],
   cargoArgs: [
     '-p', 'registry-rstack',
-    '-p', 'registry-thunderid-tooling', '--features', 'registry-thunderid-tooling/session',
-    '--example', 'journey-issuer',
     '-p', 'registry-coordinator',
     '-p', 'registry-breg', '--features', 'registry-breg/runtime', '-p', 'registry-bregctl',
     '-p', 'registry-casework', '-p', 'registry-caseworkctl',
@@ -547,15 +544,17 @@ const coordinatorProduct = productToolset({
   sessions: [
     ['caseworkctl', '.casework/dev/state.json'],
   ],
+  devRuns: true,
 });
 
 const coordinator = {
   ...coordinatorProduct,
 
   async prepare(context) {
-    await coordinatorProduct.prepare(context);
+    const devEnv = await coordinatorProduct.prepare(context);
     const packages = clientPackages(context.repoRoot);
     return {
+      ...devEnv,
       COORDINATOR_TUTORIAL_BIN_DIR: context.binDir,
       ...coordinatorTutorialEnvironment(context.repoRoot, packages),
     };
@@ -566,7 +565,11 @@ const coordinator = {
     const state = join(context.readerDir, 'tutorial-work', 'reviewed-notice', 'session.json');
     if (existsSync(state)) {
       const helper = join(context.readerDir, 'products', 'coordinator', 'examples', 'reviewed-notice', 'session.py');
-      const stop = spawnSync('python3', [helper, 'stop', '--session-dir', dirname(state)], { encoding: 'utf8' });
+      const stateDir = join(dirname(context.readerDir), 'rstack-dev');
+      const stop = spawnSync('python3', [helper, 'stop', '--session-dir', dirname(state)], {
+        encoding: 'utf8',
+        env: { ...process.env, RSTACK_DEV_STATE_DIR: stateDir },
+      });
       if (stop.status !== 0) {
         console.error(`could not stop the reviewed-notice session:\n${stop.stdout}${stop.stderr}`);
         helperStopped = false;

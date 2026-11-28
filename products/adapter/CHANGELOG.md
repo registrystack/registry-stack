@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- BREAKING: Production refuses verified bearer tokens marked with `registry_posture: development`; development posture accepts them. Migration: run local development services under `REGISTRY_STACK_POSTURE=development` when presenting `rstack dev` tokens.
 - Clean up managed project data through `rstack dev` after fixture runs.
 
 - BREAKING: Rust client configurations take a peer policy in `PaymentClientConfig::new`. Migration: pass `PeerPolicy::AcceptDevelopmentPeer` in application code and the runtime's policy in runtimes.

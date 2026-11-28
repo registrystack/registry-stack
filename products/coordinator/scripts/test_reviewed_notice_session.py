@@ -35,7 +35,8 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
             journey.bin = root / "bin"
             journey.containers = []
             journey.rstack_runs = []
-            journey.issuer_fixture = root / "journey-issuer"
+            journey.dev_issuer_run = "0123456789abcdef0123456789abcdef"
+            journey.casework_resource = "urn:test:casework"
             journey.env = {}
             journey.ports = {"breg": 18100, "issuer": 18101, "bregdb": 15432}
             journey.urls = {"breg": "http://127.0.0.1:18100"}
@@ -53,6 +54,8 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
                     unittest.mock.patch.dict(session.os.environ):
                 session.serve(args)
 
+            journey.start_dev_issuer.assert_called_once_with(owner, session.HERE)
+            self.assertTrue(fixture.Journey.call_args.kwargs["use_dev_issuer"])
             journey.coordinator_service.assert_called_once()
             self.assertEqual(journey.coordinator_service.call_args.args[:2], (owner, "reviewed-notice"))
             state = session.read_state(root)

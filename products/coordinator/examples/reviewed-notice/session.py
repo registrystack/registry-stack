@@ -63,7 +63,7 @@ def checkpoint_cleanup(state_path, journey, **updates):
         "ownedBinDir": str(journey.bin),
         "ownedContainers": list(journey.containers),
         "ownedRuns": list(journey.rstack_runs),
-        "ownedIssuer": str(journey.issuer_fixture),
+        "ownedIssuerRun": journey.dev_issuer_run,
     })
     current.update(updates)
     write_private(state_path, current)
@@ -78,27 +78,29 @@ def retry_cleanup(session_dir, state):
         raise SystemExit("the reviewed-notice cleanup journal is invalid")
     owned = session_dir / "owned"
     environment = dict(os.environ, RSTACK_DEV_STATE_DIR=str(owned / "rstack-runs"))
+    issuer_run = state.get("ownedIssuerRun")
     for run in reversed(runs):
         if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run):
             failures.append("invalid run ownership")
             continue
         command = [str(bin_dir / "rstack"), "--format", "json", "dev", "stop", run]
-        for option in ("--clean", "--recover", "--clean"):
-            result = subprocess.run(
-                [*command, option], capture_output=True, timeout=120, env=environment,
-            )
-            if option == "--clean" and result.returncode == 0:
-                break
-            if option == "--recover" and result.returncode != 0:
-                break
+        if run == issuer_run:
+            result = subprocess.run(command, capture_output=True, timeout=120, env=environment)
+            if result.returncode != 0:
+                result = subprocess.run(
+                    [*command, "--recover"], capture_output=True, timeout=120, env=environment,
+                )
+        else:
+            for option in ("--clean", "--recover", "--clean"):
+                result = subprocess.run(
+                    [*command, option], capture_output=True, timeout=120, env=environment,
+                )
+                if option == "--clean" and result.returncode == 0:
+                    break
+                if option == "--recover" and result.returncode != 0:
+                    break
         if result.returncode != 0:
             failures.append("rstack " + run)
-    issuer_root = owned / "thunderid"
-    if (issuer_root / "fixture.json").is_file():
-        result = subprocess.run([state["ownedIssuer"], "stop", str(issuer_root)],
-                                capture_output=True, timeout=120)
-        if result.returncode != 0:
-            failures.append("ThunderID fixture")
     for container in reversed(containers):
         if not isinstance(container, str) or not container or len(container) > 128:
             failures.append("invalid container ownership")
@@ -265,7 +267,8 @@ def serve(args):
         if not args.messaging_image:
             binaries.extend(("messaging", "messagingctl"))
         journey = journey_type(owned, args.bin_dir.resolve(), 2,
-            require_reviewed_notice_starter=not args.released_clients, required_binaries=binaries)
+            require_reviewed_notice_starter=not args.released_clients,
+            required_binaries=binaries, use_dev_issuer=True)
         if args.messaging_image:
             messaging_image_tools(journey, args.messaging_image)
         checkpoint_cleanup(state_path, journey, status="starting")
@@ -279,10 +282,12 @@ def serve(args):
 
         owner = fixture.write_breg(journey.root / "breg", journey.urls)
         journey.ctl("bregctl", "check", owner)
+        journey.start_dev_issuer(owner, HERE)
         checkpoint_cleanup(state_path, journey)
         breg_report = journey.start_breg(owner)
         checkpoint_cleanup(state_path, journey)
         resource = breg_report.get("resource", breg_report.get("audience"))
+        casework_resource = journey.casework_resource
         messaging_url, messaging_runtime = journey.messaging_service(
             owner, test_only_plaintext=False,
             trusted_root_certificate=messaging_database_root,
@@ -293,7 +298,7 @@ def serve(args):
         keys = journey.root / "coordinator-review-secrets"
         fixture.private(keys / "reviewed-notice-completion-key", secrets.token_hex(32).encode("ascii"))
         receiver = f"http://127.0.0.1:{coordinator_port}/v1/review-completions"
-        casework_url = journey.review_casework(owner, resource, casework_port, receiver, keys)
+        casework_url = journey.review_casework(owner, casework_resource, casework_port, receiver, keys)
         checkpoint_cleanup(state_path, journey)
         reviewer = journey.export(owner, "review-producer", keys)
         reader = journey.export(owner, "application-reader", keys)
@@ -304,7 +309,7 @@ def serve(args):
                 "authorization": journey.authorization(reader, resource, ["records:get"])},
             "review": {"type": "casework-review-producer", "baseUrl": casework_url,
                 "profile": "coordinator-producer", "producer": "coordinator",
-                "authorization": journey.authorization(reviewer, resource, ["casework:review"]),
+                "authorization": journey.authorization(reviewer, casework_resource, ["casework:review"]),
                 "completion": {"recipientBinding": "coordinator-v1",
                     "hmacSha256KeyRef": "secret:file/reviewed-notice-completion-key"},
                 "resultCheckSeconds": 900},

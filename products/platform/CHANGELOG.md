@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- BREAKING: Every token minted by `rstack dev` carries `registry_posture: development`, and production runtimes refuse development-marked bearer tokens across all bearer-accepting products (including `registry-mcp-edge`). Migration: use `REGISTRY_STACK_POSTURE=development` (or `--posture development`) for local runs that accept `rstack dev` tokens; never present `rstack dev` tokens to production deployments.
+- `rstack dev issuer <PROJECT>` serves a loopback-only ES256 development issuer from `dev.yaml` with `GET /oauth2/jwks` and `POST /oauth2/token` supporting `private_key_jwt` `client_credentials` and RFC 8693 `token-exchange`, marking every issued token with `registry_posture: development`.
 - The ThunderID journey example acquires task grants only through its own numeric loopback issuer and a numeric loopback Casework service.
 - Managed runs create and report new project keys on restart. If a recorded key is missing, the runner names the file and recommends a clean start. BReg reports also recommend a clean start for retention-related refusals.
 - Managed stop with `--clean` holds the project lock through cleanup and can use the ID of a stopped or expired run. Clean retries succeed when there is nothing left for the run ID. An early stop names when to retry, and a stalled supervisor names the recovery and clean commands.

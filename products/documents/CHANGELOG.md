@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- BREAKING: Production refuses verified bearer tokens marked with `registry_posture: development`; development posture accepts them. Migration: run local development services under `REGISTRY_STACK_POSTURE=development` when presenting `rstack dev` tokens.
 - The `documents` runtime accepts `--posture` before or after `serve` and refuses repeated declarations.
 
 - BREAKING: Rust client configurations take a peer policy in `DocumentsClientConfig::new`. Migration: pass `PeerPolicy::AcceptDevelopmentPeer` in application code and the runtime's policy in runtimes.
