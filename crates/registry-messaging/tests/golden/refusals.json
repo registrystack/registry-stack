@@ -86,20 +86,20 @@
   },
   {
     "body": {
-      "code": "authentication.refused",
-      "detail": "The bearer credential is missing, invalid, or expired. Sign in again.",
-      "status": 401,
-      "title": "Authentication refused",
-      "type": "https://id.registrystack.org/problems/registry-messaging/authentication/refused"
+      "code": "profile.not-authorized",
+      "detail": "No Messaging access profile authorizes this caller for this request.",
+      "status": 403,
+      "title": "Profile not authorized",
+      "type": "https://id.registrystack.org/problems/registry-messaging/profile/not-authorized"
     },
     "headers": {
       "cache-control": "no-store",
       "content-type": "application/problem+json",
       "retry-after": null,
-      "www-authenticate": "Bearer"
+      "www-authenticate": null
     },
     "name": "client the verifier does not admit",
-    "status": 401
+    "status": 403
   },
   {
     "body": {
@@ -154,20 +154,20 @@
   },
   {
     "body": {
-      "code": "authentication.refused",
-      "detail": "The bearer credential is missing, invalid, or expired. Sign in again.",
-      "status": 401,
-      "title": "Authentication refused",
-      "type": "https://id.registrystack.org/problems/registry-messaging/authentication/refused"
+      "code": "profile.not-authorized",
+      "detail": "No Messaging access profile authorizes this caller for this request.",
+      "status": 403,
+      "title": "Profile not authorized",
+      "type": "https://id.registrystack.org/problems/registry-messaging/profile/not-authorized"
     },
     "headers": {
       "cache-control": "no-store",
       "content-type": "application/problem+json",
       "retry-after": null,
-      "www-authenticate": "Bearer"
+      "www-authenticate": null
     },
     "name": "malformed actor kind",
-    "status": 401
+    "status": 403
   },
   {
     "body": {
@@ -188,20 +188,20 @@
   },
   {
     "body": {
-      "code": "profile.not-authorized",
-      "detail": "No Messaging access profile authorizes this caller for this request.",
-      "status": 403,
-      "title": "Profile not authorized",
-      "type": "https://id.registrystack.org/problems/registry-messaging/profile/not-authorized"
+      "code": "authentication.refused",
+      "detail": "The bearer credential is missing, invalid, or expired. Sign in again.",
+      "status": 401,
+      "title": "Authentication refused",
+      "type": "https://id.registrystack.org/problems/registry-messaging/authentication/refused"
     },
     "headers": {
       "cache-control": "no-store",
       "content-type": "application/problem+json",
       "retry-after": null,
-      "www-authenticate": null
+      "www-authenticate": "Bearer"
     },
     "name": "exchanged token with no declared authority",
-    "status": 403
+    "status": 401
   },
   {
     "body": {
