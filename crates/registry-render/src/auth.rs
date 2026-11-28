@@ -313,6 +313,8 @@ pub(crate) enum AuthenticationError {
         scope_claim: String,
     },
     Unavailable,
+    /// A production runtime refused a token marked for development.
+    DevelopmentAssertion,
 }
 
 impl AuthenticationError {
@@ -336,6 +338,7 @@ impl AuthenticationError {
         match self {
             Self::Refused { check, .. } | Self::Forbidden { check, .. } => *check,
             Self::Unavailable => FailedCheck::KeySourceUnavailable,
+            Self::DevelopmentAssertion => FailedCheck::TaskGrantClaims,
         }
     }
 }
@@ -343,6 +346,8 @@ impl AuthenticationError {
 fn verifier_failure(refusal: CallerRefusal) -> AuthenticationError {
     if refusal.error.is_key_source_unavailable() {
         AuthenticationError::Unavailable
+    } else if matches!(refusal.error, OidcError::DevelopmentAssertion) {
+        AuthenticationError::DevelopmentAssertion
     } else {
         AuthenticationError::Refused {
             check: refusal.failed_check(),
@@ -453,6 +458,17 @@ pub(crate) mod tests {
             &["portal"],
             keys,
         )])
+    }
+
+    pub(crate) fn test_callers_with_declared(declared: DeclaredKinds) -> Callers {
+        let keys = Arc::new(JwksFetcher::new_static(
+            serde_json::from_value(test_jwks()).unwrap(),
+            JwksFetcherConfig::defaults(),
+        ));
+        let base = hs256_entry("test", "https://issuer.example.test", &["portal"], keys);
+        let verifier = base.verifier().clone();
+        let entry = IssuerEntry::new(base.id, verifier, declared);
+        callers_of(vec![entry])
     }
 
     /// The callers of the HS256 entries given, with the default scopes.

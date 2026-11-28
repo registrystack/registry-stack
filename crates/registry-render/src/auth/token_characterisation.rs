@@ -118,9 +118,10 @@ async fn observe(callers: &Callers, token: &str) -> Outcome {
         (Err(AuthenticationError::Forbidden { .. }), Ok(_)) => {
             "refused/scope".parse().expect("result value")
         }
-        (Err(AuthenticationError::Refused { .. }), Ok(_)) => {
-            "refused/claims".parse().expect("result value")
-        }
+        (
+            Err(AuthenticationError::Refused { .. } | AuthenticationError::DevelopmentAssertion),
+            Ok(_),
+        ) => "refused/claims".parse().expect("result value"),
         (Err(AuthenticationError::Unavailable), Ok(_)) => {
             "refused/unavailable".parse().expect("result value")
         }

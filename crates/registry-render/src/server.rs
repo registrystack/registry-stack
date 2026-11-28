@@ -29,7 +29,7 @@ use subtle::ConstantTimeEq;
 
 use registry_platform_authcommon::{
     parse_bearer_token, validate_api_key_entropy, BearerParseError, DeclaredScope, FailedCheck,
-    RefusalNote, RefusalRecorder, MIN_API_KEY_ENTROPY_BYTES,
+    RefusalClass, RefusalNote, RefusalRecorder, MIN_API_KEY_ENTROPY_BYTES,
 };
 use registry_platform_canonical_json::parse_json_preserving_integers;
 use registry_platform_config::{DeclaredPosture, PostureReport};
@@ -517,6 +517,23 @@ async fn require_seal_bearer(
     require_bearer(service, request, next, Route::Seal).await
 }
 
+/// Map any failed check to its HTTP refusal problem through the shared
+/// [`RefusalClass`], so a new check cannot get a status without a class.
+#[deny(clippy::wildcard_enum_match_arm)]
+const fn refusal_problem_kind(check: FailedCheck) -> ProblemKind {
+    match check.class() {
+        RefusalClass::Credential => ProblemKind::Unauthorized,
+        RefusalClass::Admission => ProblemKind::Forbidden,
+        RefusalClass::Unavailable => {
+            if matches!(check, FailedCheck::RateLimit) {
+                ProblemKind::RateLimited
+            } else {
+                ProblemKind::AuthenticationUnavailable
+            }
+        }
+    }
+}
+
 /// Authentication as a layer: it runs before the handler (and so before
 /// the body extractor buffers anything), and every refusal is audited as
 /// one response entry, with caller-controlled fields bounded and
@@ -536,11 +553,14 @@ async fn require_bearer(
             let mut note = RefusalNote::new(check);
             let mut declared_claim = None;
             let (kind, caller) = match error {
+                AuthenticationError::DevelopmentAssertion => {
+                    (ProblemKind::Unauthorized, "unknown".to_owned())
+                }
                 AuthenticationError::Refused { remedy, .. } => {
                     if let Some(remedy) = remedy {
                         note = note.with_remedy(remedy);
                     }
-                    (ProblemKind::Unauthorized, "unknown".to_owned())
+                    (refusal_problem_kind(check), "unknown".to_owned())
                 }
                 AuthenticationError::Forbidden {
                     caller_fingerprint,
@@ -548,10 +568,10 @@ async fn require_bearer(
                     ..
                 } => {
                     declared_claim = Some(scope_claim);
-                    (ProblemKind::Forbidden, caller_fingerprint)
+                    (refusal_problem_kind(check), caller_fingerprint)
                 }
                 AuthenticationError::Unavailable => {
-                    (ProblemKind::AuthenticationUnavailable, "unknown".to_owned())
+                    (refusal_problem_kind(check), "unknown".to_owned())
                 }
             };
             let mut problem = RenderProblem::new(kind, "Render access could not be authorized");
@@ -3276,6 +3296,109 @@ mod tests {
             .await
             .expect("router");
         assert_eq!(dev_response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn admission_refusals_answer_403_while_anonymous_keeps_401() {
+        let service = refusal_service(Mode::Oidc).await;
+        let metrics = Arc::new(Metrics::default());
+
+        // Identity-only token -> 403 render.forbidden without Bearer challenge.
+        let identity_only = token_header(serde_json::json!({"scope": "openid profile"}))
+            .unwrap()
+            .into_bytes();
+        let response = refusal_stack(Arc::clone(&service), &metrics)
+            .oneshot(bearer_request(
+                Method::GET,
+                "/v1/documents",
+                &[identity_only],
+            ))
+            .await
+            .expect("router");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get(header::WWW_AUTHENTICATE).is_none());
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], "render.forbidden");
+
+        // Unlisted client -> 403 render.forbidden without Bearer challenge.
+        let unlisted = token_header(serde_json::json!({"client_id": "other"}))
+            .unwrap()
+            .into_bytes();
+        let response = refusal_stack(Arc::clone(&service), &metrics)
+            .oneshot(bearer_request(Method::GET, "/v1/documents", &[unlisted]))
+            .await
+            .expect("router");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get(header::WWW_AUTHENTICATE).is_none());
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], "render.forbidden");
+
+        // Kind conflict against declared issuer kind -> 403 render.forbidden.
+        let mut declared_service = refusal_service(Mode::Oidc).await;
+        Arc::get_mut(&mut declared_service).unwrap().oidc =
+            Some(crate::auth::tests::test_callers_with_declared(
+                registry_platform_oidc::DeclaredKinds::Issuer(
+                    registry_platform_oidc::ActorKind::Service,
+                ),
+            ));
+        let conflict = token_header(serde_json::json!({"registry_actor_kind": "human"}))
+            .unwrap()
+            .into_bytes();
+        let response = refusal_stack(declared_service, &metrics)
+            .oneshot(bearer_request(Method::GET, "/v1/documents", &[conflict]))
+            .await
+            .expect("router");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get(header::WWW_AUTHENTICATE).is_none());
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], "render.forbidden");
+
+        // Anonymous request still answers 401 render.unauthorized with Bearer challenge.
+        let response = refusal_stack(service, &metrics)
+            .oneshot(bearer_request(Method::GET, "/v1/documents", &[]))
+            .await
+            .expect("router");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::WWW_AUTHENTICATE)
+                .and_then(|value| value.to_str().ok()),
+            Some("Bearer")
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], "render.unauthorized");
+    }
+
+    #[test]
+    fn every_failed_check_maps_through_refusal_class() {
+        for check in FailedCheck::ALL {
+            let kind = refusal_problem_kind(check);
+            let expected = match check.class() {
+                RefusalClass::Credential => ProblemKind::Unauthorized,
+                RefusalClass::Admission => ProblemKind::Forbidden,
+                RefusalClass::Unavailable => {
+                    if check == FailedCheck::RateLimit {
+                        ProblemKind::RateLimited
+                    } else {
+                        ProblemKind::AuthenticationUnavailable
+                    }
+                }
+            };
+            assert_eq!(kind, expected, "{check:?}");
+        }
     }
 
     #[tokio::test]
