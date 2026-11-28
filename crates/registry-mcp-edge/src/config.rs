@@ -2,23 +2,38 @@
 
 //! Product-neutral authored configuration shared by MCP gateway runtimes.
 
-use std::{hash::Hash, path::PathBuf, time::Duration};
+use std::{hash::Hash, path::PathBuf, sync::Arc, time::Duration};
 
 use registry_platform_audit::{
     AuditDestination, AuditDestinationError, AuditDestinationKind, MAX_AUDIT_RETAIN_DAYS,
     MIN_AUDIT_ROTATE_BYTES,
 };
 use registry_platform_config::{
-    AuditKeyConfig, ConfigBlockError, DevelopmentClass, DevelopmentOnlyRefused, DevelopmentSetting,
-    DevelopmentWitness, FoundSetting, Gated, InsecureHttp, JwksSource, PostureReport,
-    SecretProvidersConfig, SecretReference, SettingOrigin,
+    default_access_token_type, default_scope_claim, deserialize_insecure_http,
+    deserialize_jwks_source, deserialize_published_issuer, published_http_issuer_setting,
+    AccessTokenType, Admitted, AuditKeyConfig, CallerIssuerCore, CallerIssuerEntry, CallerIssuers,
+    ClientActorKinds, ClientRule, ConfigBlockError, DevelopmentClass, DevelopmentOnlyRefused,
+    DevelopmentSetting, DevelopmentWitness, FoundSetting, Gated, InsecureHttp, IssuerActorKind,
+    JwksSource, OidcIssuerConfig, PostureReport, ScopeClaimName, SecretError,
+    SecretProvidersConfig, SecretReference, SecretResolver, SettingOrigin, Stated,
+    MAX_OIDC_AUDIENCE_CHARACTERS,
 };
 use registry_platform_httputil::{loopback::loopback_host, valid_resource_uri, valid_scope_token};
-use registry_platform_yaml::{BoundedU32, BoundedU64, ExternalId, Invalid, UniqueList, Url};
+use registry_platform_oidc::{
+    fetch_discovery_for_issuer, parse_static_jwks, DeclaredKinds, IssuerEntry, IssuerNetworkPolicy,
+    JwksFetcher, JwksFetcherConfig, OidcDiscoveryConfig, OidcError, TokenVerifier,
+    TokenVerifierConfig,
+};
+use registry_platform_yaml::{
+    escape_pointer_segment, BoundedU32, BoundedU64, ExternalId, Invalid, LocalId, UniqueList, Url,
+};
 use serde::{de, Deserialize, Deserializer};
 
 pub use crate::AccessTokenAlgorithm;
-use crate::{ResourceServerOptions, MCP_PATH};
+use crate::{ResourceServerIssuerOptions, ResourceServerOptions, MCP_PATH};
+
+/// The JSON pointer of the resource-server issuer map in MCP runtime files.
+pub const RESOURCE_SERVER_ISSUERS_POINTER: &str = "/resourceServer/issuers";
 
 /// The most items a restrictive client, scope, or algorithm list may hold.
 const MAXIMUM_LIST_ITEMS: usize = 128;
@@ -56,38 +71,98 @@ impl LogLevel {
     }
 }
 
-/// The inbound half: how a chat host's access token is verified.
+/// One to 128 distinct external client identifiers for an MCP issuer entry.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BoundedClientList(Vec<String>);
+
+impl<'de> Deserialize<'de> for BoundedClientList {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let clients: UniqueList<ExternalId> = bounded_restricting_list(deserializer)?;
+        Ok(Self(
+            clients
+                .into_iter()
+                .map(|client| client.as_str().to_owned())
+                .collect(),
+        ))
+    }
+}
+
+impl ClientRule for BoundedClientList {
+    fn admitted(&self) -> Admitted<'_> {
+        Admitted::Listed(&self.0)
+    }
+}
+
+/// One issuer this gateway accepts access tokens from: the shared
+/// caller-issuer core with list-only clients, plus the entry's asymmetric
+/// algorithms and token lifetime ceiling.
 #[derive(Clone, Debug, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ResourceServerConfig {
-    /// This gateway's resource identifier: the exact URL of its MCP endpoint,
-    /// which every accepted token must name as its audience. An https URL
-    /// whose path is `/mcp`, with no query or fragment; plain http is
-    /// accepted when the process declares development.
-    #[cfg_attr(feature = "schema", schemars(extend("x-registry-development-only" = ["platform.posture.mcp-http-resource"])))]
-    #[cfg_attr(feature = "schema", schemars(with = "Url"))]
-    resource: Gated<PublishedResource>,
+#[cfg_attr(feature = "schema", schemars(rename = "ResourceServerIssuerConfig"))]
+struct RawResourceServerIssuerConfig {
     /// The exact issuer accepted in access-token `iss` claims. An https URL
     /// with no query or fragment. Plain HTTP requires development. Beyond
     /// loopback it also requires `allowInsecureHttp`.
-    #[cfg_attr(feature = "schema", schemars(extend("x-registry-development-only" = ["platform.posture.mcp-http-published-issuer"])))]
-    #[cfg_attr(feature = "schema", schemars(with = "Url"))]
-    issuer: Gated<PublishedIssuer>,
-    /// Where the issuer's signing keys come from. Omitted, they are read
-    /// through the issuer's OpenID Connect discovery document.
-    #[serde(default = "default_jwks_source")]
-    #[cfg_attr(feature = "schema", schemars(default = "default_jwks_source"))]
-    pub jwks_source: Gated<JwksSource>,
-    /// Permit plain HTTP beyond loopback to the declared issuer and to a JWKS
-    /// URI declared in `jwksSource`. Requires declared development posture.
+    #[serde(deserialize_with = "deserialize_published_issuer")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("x-registry-development-only" = ["platform.posture.mcp-http-published-issuer"]))
+    )]
+    issuer: Url,
+    /// The audience every accepted access token must carry in `aud`.
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 512)))]
+    audience: String,
+    /// Where the issuer's signing keys come from. Absent reads the issuer's
+    /// OpenID Connect discovery document.
+    #[serde(default, deserialize_with = "deserialize_jwks_source")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("x-registry-development-only" = ["platform.posture.test-issuer"]))
+    )]
+    jwks_source: JwksSource,
+    /// Permit plain HTTP beyond loopback to the configured issuer and to a
+    /// JWKS URI declared in configuration. Loopback needs no setting. The
+    /// value `true` is a development-only setting: the loader records it, and
+    /// production refuses it.
     #[serde(default, deserialize_with = "deserialize_insecure_http")]
     #[cfg_attr(
         feature = "schema",
         schemars(extend("x-registry-development-only" = ["platform.posture.insecure-issuer-http"]))
     )]
-    pub allow_insecure_http: bool,
-    /// The asymmetric signature algorithms an accepted token may use.
+    allow_insecure_http: bool,
+    /// The access-token type the entry admits. Absent reads `at+jwt`.
+    #[serde(default = "default_access_token_type")]
+    access_token_type: Stated<AccessTokenType>,
+    /// The claim that carries scopes. Absent reads `scope`.
+    #[serde(default = "default_scope_claim")]
+    scope_claim: Stated<ScopeClaimName>,
+    /// The clients whose tokens the entry admits.
+    allowed_clients: BoundedClientList,
+    /// The kind every token from this issuer is treated as. Absent declares
+    /// none.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            with = "Stated<IssuerActorKind>",
+            skip_serializing_if = "Option::is_none"
+        )
+    )]
+    actor_kind: Option<Stated<IssuerActorKind>>,
+    /// The kind tokens from each named client are treated as. Absent declares
+    /// none. Not combined with `actorKind`.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            with = "Stated<ClientActorKinds>",
+            skip_serializing_if = "Option::is_none"
+        )
+    )]
+    client_actor_kinds: Option<Stated<ClientActorKinds>>,
+    /// The asymmetric signature algorithms an accepted token from this issuer
+    /// may use.
     #[serde(deserialize_with = "bounded_restricting_list")]
     #[cfg_attr(
         feature = "schema",
@@ -96,24 +171,95 @@ pub struct ResourceServerConfig {
             length(min = 1, max = 128)
         )
     )]
+    algorithms: UniqueList<AccessTokenAlgorithm>,
+    /// The longest lifetime an accepted access token from this issuer may
+    /// declare, from its `iat` to its `exp`, in seconds.
+    #[serde(default = "default_maximum_token_lifetime")]
+    maximum_token_lifetime_seconds: BoundedU64<1, MAXIMUM_TOKEN_LIFETIME_SECONDS>,
+}
+
+/// One issuer this gateway accepts access tokens from: the shared
+/// caller-issuer core with list-only clients, plus the entry's asymmetric
+/// algorithms and token lifetime ceiling.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(from = "RawResourceServerIssuerConfig")]
+pub struct ResourceServerIssuerConfig {
+    pub core: CallerIssuerCore<BoundedClientList>,
     pub algorithms: UniqueList<AccessTokenAlgorithm>,
-    /// The chat-host clients whose tokens the gateway accepts.
-    #[serde(deserialize_with = "bounded_restricting_list")]
-    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 128)))]
-    pub allowed_clients: UniqueList<ExternalId>,
+    pub maximum_token_lifetime_seconds: BoundedU64<1, MAXIMUM_TOKEN_LIFETIME_SECONDS>,
+}
+
+impl From<RawResourceServerIssuerConfig> for ResourceServerIssuerConfig {
+    fn from(raw: RawResourceServerIssuerConfig) -> Self {
+        Self {
+            core: CallerIssuerCore {
+                provider: OidcIssuerConfig {
+                    issuer: raw.issuer,
+                    audience: raw.audience,
+                    jwks_source: raw.jwks_source,
+                    allow_insecure_http: raw.allow_insecure_http,
+                },
+                access_token_type: raw.access_token_type,
+                scope_claim: raw.scope_claim,
+                allowed_clients: raw.allowed_clients,
+                actor_kind: raw.actor_kind,
+                client_actor_kinds: raw.client_actor_kinds,
+            },
+            algorithms: raw.algorithms,
+            maximum_token_lifetime_seconds: raw.maximum_token_lifetime_seconds,
+        }
+    }
+}
+
+impl CallerIssuerEntry for ResourceServerIssuerConfig {
+    type Clients = BoundedClientList;
+
+    fn core(&self) -> &CallerIssuerCore<BoundedClientList> {
+        &self.core
+    }
+}
+
+impl ResourceServerIssuerConfig {
+    /// The verifier profile for this issuer entry: its issuer, audience,
+    /// token type set, scope claim, listed clients, algorithms, and lifetime.
+    #[must_use]
+    pub fn verifier_config(&self) -> TokenVerifierConfig {
+        let algorithms = self
+            .algorithms
+            .iter()
+            .map(|algorithm| algorithm.to_jsonwebtoken())
+            .collect();
+        TokenVerifierConfig::for_caller_issuer(&self.core, algorithms, None)
+            .expect("a list-only issuer entry resolves without external clients")
+            .with_max_token_lifetime(Some(Duration::from_secs(
+                self.maximum_token_lifetime_seconds.get(),
+            )))
+    }
+}
+
+/// The inbound half: how a chat host's access token is verified.
+#[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResourceServerConfig {
+    /// This gateway's resource identifier: the exact URL of its MCP endpoint.
+    /// An https URL whose path is `/mcp`, with no query or fragment; plain
+    /// http is accepted when the process declares development.
+    #[cfg_attr(feature = "schema", schemars(extend("x-registry-development-only" = ["platform.posture.mcp-http-resource"])))]
+    #[cfg_attr(feature = "schema", schemars(with = "Url"))]
+    resource: Gated<PublishedResource>,
+    /// The issuers this gateway accepts access tokens from, keyed by an issuer
+    /// id the operator chooses. A token is verified only by the entry whose
+    /// issuer it names.
+    #[serde(rename(deserialize = "registry-platform-yaml/shared-block/oidc-issuers"))]
+    #[cfg_attr(feature = "schema", schemars(flatten))]
+    pub issuers: CallerIssuers<ResourceServerIssuerConfig>,
     /// Scopes every accepted token must carry. There is no sentinel for
     /// "any scope": a gateway that acts for a citizen always names the
     /// scope that consent was given for.
     #[serde(deserialize_with = "bounded_restricting_list")]
     #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 128)))]
     pub required_scopes: UniqueList<ScopeToken>,
-    /// The access-token claim that carries the granted scopes.
-    #[serde(default = "default_scope_claim")]
-    pub scope_claim: ExternalId,
-    /// The longest lifetime an accepted access token may declare, from its
-    /// `iat` to its `exp`, in seconds.
-    #[serde(default = "default_maximum_token_lifetime")]
-    pub maximum_token_lifetime_seconds: BoundedU64<1, MAXIMUM_TOKEN_LIFETIME_SECONDS>,
 }
 
 static HTTP_RESOURCE: DevelopmentSetting = DevelopmentSetting {
@@ -132,27 +278,6 @@ impl DevelopmentClass for PublishedResource {
 
     fn development_setting(&self) -> Option<&'static DevelopmentSetting> {
         (self.0.to_url().scheme() == "http").then_some(&HTTP_RESOURCE)
-    }
-}
-
-static HTTP_ISSUER: DevelopmentSetting = DevelopmentSetting {
-    code: "platform.posture.mcp-http-published-issuer",
-    key: "issuer",
-    summary: "The published resource server issuer is plain http",
-    production: "Use an https issuer.",
-};
-
-/// The issuer the gateway publishes in its protected-resource metadata and
-/// accepts in `iss`. Plain http is development-only on every host.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(transparent)]
-struct PublishedIssuer(Url);
-
-impl DevelopmentClass for PublishedIssuer {
-    const SETTINGS: &'static [&'static DevelopmentSetting] = &[&HTTP_ISSUER];
-
-    fn development_setting(&self) -> Option<&'static DevelopmentSetting> {
-        (self.0.to_url().scheme() == "http").then_some(&HTTP_ISSUER)
     }
 }
 
@@ -193,6 +318,44 @@ pub(crate) fn found_at(pointer: String, setting: &'static DevelopmentSetting) ->
     }
 }
 
+/// Why [`ResourceServerConfig::options`] could not be derived.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ResourceServerOptionsError {
+    #[error(transparent)]
+    DevelopmentOnly(#[from] DevelopmentOnlyRefused),
+    #[error("{field} cannot be combined with actorKind on the same issuer entry")]
+    ActorKindTwice { field: String },
+}
+
+/// Why an issuer entry's verifier could not be built at startup. No variant
+/// carries resolved secret material.
+#[derive(Debug)]
+pub enum IssuerBuildError {
+    DevelopmentOnly {
+        field: String,
+        error: DevelopmentOnlyRefused,
+    },
+    NetworkPolicy {
+        field: String,
+        error: OidcError,
+    },
+    Discovery {
+        field: String,
+    },
+    Secret {
+        field: String,
+        reference: String,
+        error: SecretError,
+    },
+    StaticKeySet {
+        field: String,
+        error: OidcError,
+    },
+    ActorKindTwice {
+        field: String,
+    },
+}
+
 impl ResourceServerConfig {
     pub fn resource_url(
         &self,
@@ -201,13 +364,19 @@ impl ResourceServerConfig {
         self.resource.get(development).map(|value| &value.0)
     }
 
-    /// The issuer, which only a development process may read when it is
-    /// plain http.
-    pub fn issuer_url(
-        &self,
-        development: Option<&DevelopmentWitness>,
-    ) -> Result<&Url, DevelopmentOnlyRefused> {
-        self.issuer.get(development).map(|value| &value.0)
+    /// Every `(issuer_id, client_index, client_id)` admitted across all
+    /// configured issuer entries.
+    pub fn admitted_clients(&self) -> impl Iterator<Item = (&LocalId, usize, &str)> {
+        self.issuers.iter().flat_map(|(id, entry)| {
+            let clients: &[String] = match entry.core.allowed_clients.admitted() {
+                Admitted::Listed(listed) => listed,
+                Admitted::Unrestricted | Admitted::FromPackage | Admitted::FromPolicies => &[],
+            };
+            clients
+                .iter()
+                .enumerate()
+                .map(move |(index, client)| (id, index, client.as_str()))
+        })
     }
 
     /// Every development-only setting this block holds, each with its
@@ -216,20 +385,31 @@ impl ResourceServerConfig {
     /// to build a production gateway while the list is not empty.
     #[must_use]
     pub fn development_settings(&self) -> Vec<FoundSetting> {
-        [
-            ("resource", self.resource.development_setting()),
-            ("issuer", self.issuer.development_setting()),
-            ("jwksSource", self.jwks_source.development_setting()),
-            (
-                "allowInsecureHttp",
-                InsecureHttp(self.allow_insecure_http).development_setting(),
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(member, setting)| {
-            setting.map(|setting| found_at(format!("/resourceServer/{member}"), setting))
-        })
-        .collect()
+        let mut settings = Vec::new();
+        if let Some(setting) = self.resource.development_setting() {
+            settings.push(found_at("/resourceServer/resource".to_owned(), setting));
+        }
+        for (id, entry) in self.issuers.iter() {
+            let base = format!(
+                "{RESOURCE_SERVER_ISSUERS_POINTER}/{}",
+                escape_pointer_segment(id.as_str())
+            );
+            let provider = &entry.core.provider;
+            if provider.issuer.to_url().scheme() == "http" {
+                settings.push(found_at(
+                    format!("{base}/issuer"),
+                    published_http_issuer_setting(),
+                ));
+            }
+            if let Some(setting) = provider.jwks_source.development_setting() {
+                settings.push(found_at(format!("{base}/jwksSource"), setting));
+            }
+            if let Some(setting) = InsecureHttp(provider.allow_insecure_http).development_setting()
+            {
+                settings.push(found_at(format!("{base}/allowInsecureHttp"), setting));
+            }
+        }
+        settings
     }
 
     /// The runtime options passed to the product-neutral authenticated edge.
@@ -239,28 +419,166 @@ impl ResourceServerConfig {
         resource_name: impl Into<String>,
         principal_audit_namespace: impl Into<String>,
         client_audit_namespace: impl Into<String>,
-    ) -> Result<ResourceServerOptions, DevelopmentOnlyRefused> {
+    ) -> Result<ResourceServerOptions, ResourceServerOptionsError> {
+        let resource = self.resource_url(development)?.as_str().to_owned();
+        let mut issuers = Vec::with_capacity(self.issuers.len());
+        for (id, entry) in self.issuers.iter() {
+            let provider = &entry.core.provider;
+            if development.is_none() && provider.issuer.to_url().scheme() == "http" {
+                return Err(ResourceServerOptionsError::DevelopmentOnly(
+                    DevelopmentOnlyRefused {
+                        setting: published_http_issuer_setting(),
+                    },
+                ));
+            }
+            if development.is_none() {
+                if let Some(setting) = provider.jwks_source.development_setting() {
+                    return Err(ResourceServerOptionsError::DevelopmentOnly(
+                        DevelopmentOnlyRefused { setting },
+                    ));
+                }
+                if let Some(setting) =
+                    InsecureHttp(provider.allow_insecure_http).development_setting()
+                {
+                    return Err(ResourceServerOptionsError::DevelopmentOnly(
+                        DevelopmentOnlyRefused { setting },
+                    ));
+                }
+            }
+            let allowed_clients = match entry.core.allowed_clients.admitted() {
+                Admitted::Listed(listed) => listed.to_vec(),
+                Admitted::Unrestricted | Admitted::FromPackage | Admitted::FromPolicies => {
+                    Vec::new()
+                }
+            };
+            let declared_kinds = DeclaredKinds::from_core(&entry.core).map_err(|_| {
+                ResourceServerOptionsError::ActorKindTwice {
+                    field: format!("resourceServer.issuers.{}.clientActorKinds", id.as_str()),
+                }
+            })?;
+            issuers.push(ResourceServerIssuerOptions {
+                id: id.as_str().to_owned(),
+                issuer: provider.issuer.as_str().to_owned(),
+                audience: provider.audience.clone(),
+                allow_insecure_http: provider.allow_insecure_http,
+                access_token_type: *entry.core.access_token_type.get(),
+                algorithms: entry.algorithms.iter().copied().collect(),
+                allowed_clients,
+                scope_claim: entry.core.scope_claim.get().as_str().to_owned(),
+                maximum_token_lifetime: Duration::from_secs(
+                    entry.maximum_token_lifetime_seconds.get(),
+                ),
+                declared_kinds,
+            });
+        }
         Ok(ResourceServerOptions {
-            resource: self.resource_url(development)?.as_str().to_owned(),
-            issuer: self.issuer_url(development)?.as_str().to_owned(),
-            allow_insecure_http: self.allow_insecure_http,
-            algorithms: self.algorithms.iter().copied().collect(),
-            allowed_clients: self
-                .allowed_clients
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
+            resource,
+            issuers,
             required_scopes: self
                 .required_scopes
                 .iter()
                 .map(|scope| scope.as_str().to_owned())
                 .collect(),
-            scope_claim: self.scope_claim.to_string(),
-            maximum_token_lifetime: Duration::from_secs(self.maximum_token_lifetime_seconds.get()),
             resource_name: resource_name.into(),
             principal_audit_namespace: principal_audit_namespace.into(),
             client_audit_namespace: client_audit_namespace.into(),
         })
+    }
+
+    /// Build the [`IssuerEntry`] list for every configured issuer, loading
+    /// each entry's key set from discovery, a JWKS URI, or a secret reference.
+    pub async fn build_issuer_entries(
+        &self,
+        secrets: &SecretResolver,
+        development: Option<&DevelopmentWitness>,
+    ) -> Result<Vec<IssuerEntry>, IssuerBuildError> {
+        let mut entries = Vec::with_capacity(self.issuers.len());
+        for (id, entry) in self.issuers.iter() {
+            let base = format!("resourceServer.issuers.{}", id.as_str());
+            let provider = &entry.core.provider;
+            if development.is_none() && provider.issuer.to_url().scheme() == "http" {
+                return Err(IssuerBuildError::DevelopmentOnly {
+                    field: format!("{base}.issuer"),
+                    error: DevelopmentOnlyRefused {
+                        setting: published_http_issuer_setting(),
+                    },
+                });
+            }
+            if development.is_none() {
+                if let Some(setting) = provider.jwks_source.development_setting() {
+                    return Err(IssuerBuildError::DevelopmentOnly {
+                        field: format!("{base}.jwksSource"),
+                        error: DevelopmentOnlyRefused { setting },
+                    });
+                }
+                if let Some(setting) =
+                    InsecureHttp(provider.allow_insecure_http).development_setting()
+                {
+                    return Err(IssuerBuildError::DevelopmentOnly {
+                        field: format!("{base}.allowInsecureHttp"),
+                        error: DevelopmentOnlyRefused { setting },
+                    });
+                }
+            }
+            let declared = DeclaredKinds::from_core(&entry.core).map_err(|_| {
+                IssuerBuildError::ActorKindTwice {
+                    field: format!("{base}.clientActorKinds"),
+                }
+            })?;
+            let network =
+                IssuerNetworkPolicy::new(provider.issuer.as_str(), provider.allow_insecure_http)
+                    .map_err(|error| IssuerBuildError::NetworkPolicy {
+                        field: format!("{base}.issuer"),
+                        error,
+                    })?;
+            let fetcher = match &provider.jwks_source {
+                JwksSource::Uri { uri } => JwksFetcher::new_with_fetch_url_policy(
+                    uri.to_string(),
+                    JwksFetcherConfig::defaults(),
+                    network.declared_jwks_fetch_policy(),
+                ),
+                JwksSource::Discovery {} => {
+                    let (discovery, policy) = fetch_discovery_for_issuer(
+                        &OidcDiscoveryConfig {
+                            issuer: provider.issuer.to_string(),
+                            jwks_uri_override: None,
+                            discovery_timeout: Duration::from_secs(5),
+                            max_doc_bytes: 1024 * 1024,
+                        },
+                        provider.allow_insecure_http,
+                    )
+                    .await
+                    .map_err(|_| IssuerBuildError::Discovery {
+                        field: format!("{base}.discovery"),
+                    })?;
+                    JwksFetcher::new_with_fetch_url_policy(
+                        discovery.jwks_uri,
+                        JwksFetcherConfig::defaults(),
+                        policy,
+                    )
+                }
+                JwksSource::Static { document_ref } | JwksSource::TestIssuer { document_ref } => {
+                    let field = format!("{base}.jwksSource.documentRef");
+                    let secret = secrets.resolve(document_ref).map_err(|error| {
+                        IssuerBuildError::Secret {
+                            field: field.clone(),
+                            reference: document_ref.clone(),
+                            error,
+                        }
+                    })?;
+                    let keys = parse_static_jwks(secret.expose_secret()).map_err(|error| {
+                        IssuerBuildError::StaticKeySet {
+                            field: field.clone(),
+                            error,
+                        }
+                    })?;
+                    JwksFetcher::new_static(keys, JwksFetcherConfig::defaults())
+                }
+            };
+            let verifier = TokenVerifier::new(entry.verifier_config(), Arc::new(fetcher));
+            entries.push(IssuerEntry::new(id.as_str(), verifier, declared));
+        }
+        Ok(entries)
     }
 
     /// Validate the authored resource-server boundary shared by every MCP
@@ -287,30 +605,47 @@ impl ResourceServerConfig {
             errors.push(ResourceServerConfigError::InsecureResource);
         }
 
-        // A plain http issuer read without the witness is the posture
-        // report's finding, not this check's.
-        if let Ok(issuer) = self.issuer_url(development) {
-            let issuer = issuer.to_url();
-            if !issuer_endpoint(&issuer, self.allow_insecure_http) {
-                errors.push(ResourceServerConfigError::InsecureIssuer);
-            } else if issuer.query().is_some() || issuer.fragment().is_some() {
-                errors.push(ResourceServerConfigError::InvalidIssuer);
+        for (id, entry) in self.issuers.iter() {
+            let issuer_id = id.as_str().to_owned();
+            let base = format!("resourceServer.issuers.{issuer_id}");
+            let provider = &entry.core.provider;
+            let issuer = provider.issuer.to_url();
+            // A plain http issuer without the development witness is the
+            // posture report's finding; beyond loopback without allowInsecureHttp
+            // is also refused here when in development.
+            if development.is_some() || issuer.scheme() != "http" {
+                if !issuer_endpoint(&issuer, provider.allow_insecure_http) {
+                    errors.push(ResourceServerConfigError::InsecureIssuer {
+                        issuer_id: issuer_id.clone(),
+                    });
+                } else if issuer.query().is_some() || issuer.fragment().is_some() {
+                    errors.push(ResourceServerConfigError::InvalidIssuer {
+                        issuer_id: issuer_id.clone(),
+                    });
+                }
             }
-        }
-
-        if let Ok(source) = self.jwks_source.get(development) {
-            if let Err(error) = source.check_with_insecure_http(
-                "resourceServer.jwksSource",
-                true,
-                self.allow_insecure_http,
-            ) {
-                errors.push(ResourceServerConfigError::JwksSource(error));
+            if provider.audience.is_empty()
+                || provider.audience.chars().count() > MAX_OIDC_AUDIENCE_CHARACTERS
+                || provider.audience.chars().any(char::is_control)
+            {
+                errors.push(ResourceServerConfigError::InvalidAudience {
+                    issuer_id: issuer_id.clone(),
+                });
             }
-            if let Some(document_ref) = source.document_ref() {
-                if let Err(error) = secret_providers
-                    .check_reference("resourceServer.jwksSource.documentRef", document_ref)
-                {
-                    errors.push(ResourceServerConfigError::JwksDocumentReference(error));
+            if development.is_some() || provider.jwks_source.development_setting().is_none() {
+                if let Err(error) = provider.jwks_source.check_with_insecure_http(
+                    &format!("{base}.jwksSource"),
+                    true,
+                    provider.allow_insecure_http,
+                ) {
+                    errors.push(ResourceServerConfigError::JwksSource(error));
+                }
+                if let Some(document_ref) = provider.jwks_source.document_ref() {
+                    if let Err(error) = secret_providers
+                        .check_reference(&format!("{base}.jwksSource.documentRef"), document_ref)
+                    {
+                        errors.push(ResourceServerConfigError::JwksDocumentReference(error));
+                    }
                 }
             }
         }
@@ -325,21 +660,11 @@ pub enum ResourceServerConfigError {
     InvalidResource,
     ResourceNotMcpEndpoint,
     InsecureResource,
-    InvalidIssuer,
-    InsecureIssuer,
+    InvalidIssuer { issuer_id: String },
+    InsecureIssuer { issuer_id: String },
+    InvalidAudience { issuer_id: String },
     JwksSource(ConfigBlockError),
     JwksDocumentReference(ConfigBlockError),
-}
-
-fn default_jwks_source() -> Gated<JwksSource> {
-    Gated::everywhere(JwksSource::default()).expect("discovery is valid in every posture")
-}
-
-fn deserialize_insecure_http<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    Gated::<InsecureHttp>::deserialize(deserializer)
-        .map(|value| value.development_setting().is_some())
 }
 
 fn protected_endpoint(url: &url::Url, allow_http_resource: bool) -> bool {
@@ -358,10 +683,6 @@ fn is_loopback(url: &url::Url) -> bool {
         .is_some_and(|host| loopback_host(host).is_some())
 }
 
-fn default_scope_claim() -> ExternalId {
-    ExternalId::new("scope").expect("the default scope claim is an external identifier")
-}
-
 fn default_maximum_token_lifetime() -> BoundedU64<1, MAXIMUM_TOKEN_LIFETIME_SECONDS> {
     BoundedU64::new(3600).expect("the default token lifetime is within its bounds")
 }
@@ -376,7 +697,7 @@ pub struct ExchangeConfig {
     /// or fragment; plain HTTP is accepted on loopback in both postures.
     pub token_endpoint: Url,
     /// The gateway's client identifier at the authorization server. It may
-    /// not also be one of `resourceServer.allowedClients`.
+    /// not also be one of any issuer entry's `allowedClients`.
     pub client_id: ExternalId,
     /// Secret reference to the private JWK the gateway signs its client
     /// assertions with, under a declared provider.
@@ -565,9 +886,40 @@ where
 mod schema_impls {
     use std::borrow::Cow;
 
+    use registry_platform_yaml::{ExternalId, UniqueList};
     use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 
-    use super::{AccessTokenAlgorithm, ResourceUri, ScopeToken};
+    use super::{
+        AccessTokenAlgorithm, BoundedClientList, RawResourceServerIssuerConfig,
+        ResourceServerIssuerConfig, ResourceUri, ScopeToken, MAXIMUM_LIST_ITEMS,
+    };
+
+    impl JsonSchema for BoundedClientList {
+        fn inline_schema() -> bool {
+            true
+        }
+
+        fn schema_name() -> Cow<'static, str> {
+            Cow::Borrowed("BoundedClientList")
+        }
+
+        fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+            let mut schema = generator.subschema_for::<UniqueList<ExternalId>>();
+            schema.insert("minItems".to_owned(), 1.into());
+            schema.insert("maxItems".to_owned(), MAXIMUM_LIST_ITEMS.into());
+            schema
+        }
+    }
+
+    impl JsonSchema for ResourceServerIssuerConfig {
+        fn schema_name() -> Cow<'static, str> {
+            RawResourceServerIssuerConfig::schema_name()
+        }
+
+        fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+            RawResourceServerIssuerConfig::json_schema(generator)
+        }
+    }
 
     /// The published schema of an accepted-token algorithm. The generated
     /// schema keeps its established member order and description.
@@ -626,56 +978,68 @@ mod schema_impls {
 #[cfg(test)]
 mod tests {
     use registry_platform_config::{
-        EnvironmentSecretProviderConfig, JwksSource, SecretProvidersConfig,
+        DeclaredPosture, EnvironmentSecretProviderConfig, Posture, PostureSource,
+        RuntimeConfigLoader, RuntimeEnvelope, SecretProvidersConfig,
     };
-    use registry_platform_yaml::{ExternalId, UniqueList};
 
     use super::*;
 
+    const TEST_API_VERSION: &str = "id.registrystack.org/formats/platform/edge-test/v1alpha1";
+    const TEST_ENVELOPE: RuntimeEnvelope = RuntimeEnvelope {
+        api_version: TEST_API_VERSION,
+        kind: "EdgeTest",
+    };
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Wrapper {
+        resource_server: ResourceServerConfig,
+    }
+
+    fn load_block(yaml_body: &str, posture: Posture) -> (ResourceServerConfig, Vec<FoundSetting>) {
+        let text =
+            format!("apiVersion: {TEST_API_VERSION}\nkind: EdgeTest\nresourceServer:\n{yaml_body}");
+        let loaded = RuntimeConfigLoader::new(
+            TEST_ENVELOPE,
+            DeclaredPosture {
+                posture,
+                source: PostureSource::Flag,
+            },
+        )
+        .parse_str::<Wrapper>(&text, |_| None)
+        .unwrap_or_else(|error| panic!("loads: {:?}", error.diagnostics()));
+        (
+            loaded.config.resource_server,
+            loaded.posture.settings().to_vec(),
+        )
+    }
+
+    fn resource_server_with(resource: &str, issuer: &str, extra: &str) -> ResourceServerConfig {
+        let yaml = format!(
+            "  resource: {resource}\n  requiredScopes: [address-correction:self]\n  issuers:\n    main:\n      issuer: {issuer}\n      audience: {resource}\n      algorithms: [EdDSA]\n      allowedClients: [chat-host]\n{extra}"
+        );
+        load_block(&yaml, Posture::Development).0
+    }
+
     fn resource_server() -> ResourceServerConfig {
-        ResourceServerConfig {
-            resource: test_resource("https://gateway.example.test/mcp"),
-            issuer: test_issuer("https://login.example.test"),
-            jwks_source: default_jwks_source(),
-            allow_insecure_http: false,
-            algorithms: UniqueList::new(vec![AccessTokenAlgorithm::EdDSA]).expect("algorithms"),
-            allowed_clients: UniqueList::new(vec![ExternalId::new("chat-host").expect("client")])
-                .expect("clients"),
-            required_scopes: UniqueList::new(vec![
-                ScopeToken::new("address-correction:self").expect("scope")
-            ])
-            .expect("scopes"),
-            scope_claim: ExternalId::new("scope").expect("claim"),
-            maximum_token_lifetime_seconds: BoundedU64::new(3600).expect("lifetime"),
-        }
-    }
-
-    fn test_resource(url: impl AsRef<str>) -> Gated<PublishedResource> {
-        serde_json::from_value(serde_json::json!(url.as_ref())).expect("resource URL")
-    }
-
-    fn test_issuer(url: impl AsRef<str>) -> Gated<PublishedIssuer> {
-        serde_json::from_value(serde_json::json!(url.as_ref())).expect("issuer URL")
+        resource_server_with(
+            "https://gateway.example.test/mcp",
+            "https://login.example.test",
+            "",
+        )
     }
 
     /// The witness a development process holds, from the loader that issues it.
     fn development_witness() -> DevelopmentWitness {
-        use registry_platform_config::{
-            DeclaredPosture, Posture, PostureSource, RuntimeConfigLoader, RuntimeEnvelope,
-        };
-        const API_VERSION: &str = "id.registrystack.org/formats/platform/edge-test/v1alpha1";
         RuntimeConfigLoader::new(
-            RuntimeEnvelope {
-                api_version: API_VERSION,
-                kind: "EdgeTest",
-            },
+            TEST_ENVELOPE,
             DeclaredPosture {
                 posture: Posture::Development,
                 source: PostureSource::Flag,
             },
         )
         .parse_str::<serde_json::Value>(
-            &format!("apiVersion: {API_VERSION}\nkind: EdgeTest\n"),
+            &format!("apiVersion: {TEST_API_VERSION}\nkind: EdgeTest\n"),
             |_| None,
         )
         .expect("a development loader reads the envelope")
@@ -697,22 +1061,61 @@ mod tests {
             .options(None, "Address correction", "mcp.principal", "mcp.client")
             .unwrap();
         assert_eq!(options.resource, "https://gateway.example.test/mcp");
-        assert_eq!(options.issuer, "https://login.example.test");
-        assert_eq!(options.algorithms, vec![AccessTokenAlgorithm::EdDSA]);
+        assert_eq!(options.issuers.len(), 1);
+        assert_eq!(options.issuers[0].id, "main");
+        assert_eq!(options.issuers[0].issuer, "https://login.example.test");
+        assert_eq!(
+            options.issuers[0].audience,
+            "https://gateway.example.test/mcp"
+        );
+        assert_eq!(
+            options.issuers[0].algorithms,
+            vec![AccessTokenAlgorithm::EdDSA]
+        );
         assert_eq!(options.required_scopes, vec!["address-correction:self"]);
         assert_eq!(options.resource_name, "Address correction");
         options.validate().expect("neutral options validate");
     }
 
     #[test]
+    fn resource_options_refuse_both_actor_kind_and_client_actor_kinds() {
+        let config = resource_server_with(
+            "https://gateway.example.test/mcp",
+            "https://login.example.test",
+            "      actorKind: human\n      clientActorKinds:\n        chat-host: human\n",
+        );
+        let error = config
+            .options(None, "Address correction", "mcp.principal", "mcp.client")
+            .expect_err("combining actorKind and clientActorKinds must be refused");
+        assert!(
+            error.to_string().contains("clientActorKinds"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn unrestricted_clients_are_refused_in_the_edge_issuer_entry() {
+        let text = format!(
+            "apiVersion: {TEST_API_VERSION}\nkind: EdgeTest\nresourceServer:\n  resource: https://gateway.example.test/mcp\n  requiredScopes: [address-correction:self]\n  issuers:\n    main:\n      issuer: https://login.example.test\n      audience: https://gateway.example.test/mcp\n      algorithms: [EdDSA]\n      allowedClients: unrestricted\n"
+        );
+        assert!(RuntimeConfigLoader::new(
+            TEST_ENVELOPE,
+            DeclaredPosture {
+                posture: Posture::Development,
+                source: PostureSource::Flag,
+            },
+        )
+        .parse_str::<Wrapper>(&text, |_| None)
+        .is_err());
+    }
+
+    #[test]
     fn authored_resource_validation_is_shared_and_development_is_explicit() {
-        let mut config = resource_server();
-        config.resource = test_resource("http://127.0.0.1:8110/mcp");
-        config.issuer = test_issuer("http://localhost:8111");
+        let config = resource_server_with("http://127.0.0.1:8110/mcp", "http://localhost:8111", "");
         assert!(config
             .validate(false, &secret_providers(), None)
             .iter()
-            .any(|error| { matches!(error, ResourceServerConfigError::InsecureResource) }));
+            .any(|error| matches!(error, ResourceServerConfigError::InsecureResource)));
 
         assert!(config
             .validate(true, &secret_providers(), Some(&development_witness()))
@@ -722,9 +1125,11 @@ mod tests {
     #[test]
     fn unsecured_issuer_transport_admits_only_the_loopback_forms() {
         for host in ["127.0.0.2", "[::1]", "LOCALHOST", "[::ffff:127.0.0.1]"] {
-            let mut config = resource_server();
-            config.resource = test_resource(format!("http://{host}:8110/mcp"));
-            config.issuer = test_issuer(format!("http://{host}:8111"));
+            let config = resource_server_with(
+                &format!("http://{host}:8110/mcp"),
+                &format!("http://{host}:8111"),
+                "",
+            );
             assert!(
                 config
                     .validate(true, &secret_providers(), Some(&development_witness()))
@@ -733,15 +1138,18 @@ mod tests {
             );
         }
         for host in ["localhost.", "app.localhost", "10.0.0.1"] {
-            let mut config = resource_server();
-            config.resource = test_resource(format!("http://{host}:8110/mcp"));
-            config.issuer = test_issuer(format!("http://{host}:8111"));
+            let config = resource_server_with(
+                &format!("http://{host}:8110/mcp"),
+                &format!("http://{host}:8111"),
+                "",
+            );
             let errors = config.validate(true, &secret_providers(), Some(&development_witness()));
 
             assert!(
-                errors
-                    .iter()
-                    .any(|error| matches!(error, ResourceServerConfigError::InsecureIssuer)),
+                errors.iter().any(|error| matches!(
+                    error,
+                    ResourceServerConfigError::InsecureIssuer { issuer_id } if issuer_id == "main"
+                )),
                 "{host}"
             );
         }
@@ -749,49 +1157,37 @@ mod tests {
 
     #[test]
     fn authored_resource_validation_reports_the_mcp_path_and_static_secret() {
-        let mut config = resource_server();
-        config.resource = test_resource("https://gateway.example.test/other");
-        config.jwks_source = Gated::everywhere(JwksSource::Static {
-            document_ref: "secret:file/jwks".to_owned(),
-        })
-        .unwrap();
+        let config = resource_server_with(
+            "https://gateway.example.test/other",
+            "https://login.example.test",
+            "      jwksSource:\n        type: static\n        documentRef: secret:file/jwks\n",
+        );
         let errors = config.validate(false, &secret_providers(), None);
         assert!(errors
             .iter()
-            .any(|error| { matches!(error, ResourceServerConfigError::ResourceNotMcpEndpoint) }));
+            .any(|error| matches!(error, ResourceServerConfigError::ResourceNotMcpEndpoint)));
         assert!(errors
             .iter()
-            .any(|error| { matches!(error, ResourceServerConfigError::JwksDocumentReference(_)) }));
+            .any(|error| matches!(error, ResourceServerConfigError::JwksDocumentReference(_))));
     }
 
     /// A resource-server block with every development-only value, decoded
     /// while the posture collector runs.
     fn development_block() -> (ResourceServerConfig, Vec<FoundSetting>) {
-        let (decoded, found) = registry_platform_config::collect_development_settings(|| {
-            serde_json::from_value::<ResourceServerConfig>(serde_json::json!({
-                "resource": "http://127.0.0.1:8110/mcp",
-                "issuer": "http://login.example.test",
-                "jwksSource": {"type": "test-issuer", "documentRef": "secret:env/JWKS"},
-                "allowInsecureHttp": true,
-                "algorithms": ["EdDSA"],
-                "allowedClients": ["chat-host"],
-                "requiredScopes": ["citizen:self"]
-            }))
-        });
-        (decoded.expect("the development block decodes"), found)
+        load_block(
+            "  resource: http://127.0.0.1:8110/mcp\n  requiredScopes: [citizen:self]\n  issuers:\n    main:\n      issuer: http://login.example.test\n      audience: http://127.0.0.1:8110/mcp\n      jwksSource:\n        type: test-issuer\n        documentRef: secret:env/JWKS\n      allowInsecureHttp: true\n      algorithms: [EdDSA]\n      allowedClients: [chat-host]\n",
+            Posture::Development,
+        )
     }
 
     #[test]
-    fn an_http_issuer_is_recorded_while_decoding_and_unreadable_without_the_witness() {
+    fn an_http_issuer_is_unreadable_without_the_witness() {
         let (config, found) = development_block();
-        assert!(found
-            .iter()
-            .any(|found| found.setting.code == "platform.posture.mcp-http-published-issuer"));
-        assert_eq!(
-            config.issuer_url(None).unwrap_err().setting.code,
-            "platform.posture.mcp-http-published-issuer"
-        );
         assert!(config.options(None, "Name", "p", "c").is_err());
+        assert!(found.iter().any(|found| {
+            found.setting.code == "platform.posture.mcp-http-published-issuer"
+                && found.pointer.as_deref() == Some("/resourceServer/issuers/main/issuer")
+        }));
     }
 
     #[test]
@@ -811,23 +1207,26 @@ mod tests {
                 ),
                 (
                     "platform.posture.mcp-http-published-issuer",
-                    Some("/resourceServer/issuer".to_owned())
+                    Some("/resourceServer/issuers/main/issuer".to_owned())
                 ),
                 (
                     "platform.posture.test-issuer",
-                    Some("/resourceServer/jwksSource".to_owned())
+                    Some("/resourceServer/issuers/main/jwksSource".to_owned())
                 ),
                 (
                     "platform.posture.insecure-issuer-http",
-                    Some("/resourceServer/allowInsecureHttp".to_owned())
+                    Some("/resourceServer/issuers/main/allowInsecureHttp".to_owned())
                 ),
             ]
         );
-        let mut decoded: Vec<&str> = found.iter().map(|found| found.setting.code).collect();
-        let mut codes: Vec<&str> = listed.iter().map(|(code, _)| *code).collect();
-        decoded.sort_unstable();
-        codes.sort_unstable();
-        assert_eq!(codes, decoded);
+        let mut decoded: Vec<(&str, Option<String>)> = found
+            .iter()
+            .map(|found| (found.setting.code, found.pointer.clone()))
+            .collect();
+        let mut expected = listed;
+        decoded.sort();
+        expected.sort();
+        assert_eq!(expected, decoded);
         assert!(resource_server().development_settings().is_empty());
 
         let (audit, found) = registry_platform_config::collect_development_settings(|| {
@@ -853,6 +1252,82 @@ mod tests {
                 Some("/audit/hashKeyCustody".to_owned())
             )]
         );
+    }
+
+    #[test]
+    fn loopback_http_issuer_is_only_a_development_setting_not_explicit_production() {
+        let text = format!(
+            "apiVersion: {TEST_API_VERSION}\nkind: EdgeTest\nresourceServer:\n  resource: http://127.0.0.1:8110/mcp\n  requiredScopes: [citizen:self]\n  issuers:\n    main:\n      issuer: http://127.0.0.1:8111\n      audience: http://127.0.0.1:8110/mcp\n      algorithms: [EdDSA]\n      allowedClients: [chat-host]\n"
+        );
+        let loaded = RuntimeConfigLoader::new(
+            TEST_ENVELOPE,
+            DeclaredPosture {
+                posture: Posture::Development,
+                source: PostureSource::Flag,
+            },
+        )
+        .parse_str::<Wrapper>(&text, |_| None)
+        .expect("development decodes loopback http issuer");
+        assert!(loaded.posture.settings().iter().any(|found| {
+            found.setting.code == "platform.posture.mcp-http-published-issuer"
+                && found.pointer.as_deref() == Some("/resourceServer/issuers/main/issuer")
+        }));
+        assert!(
+            !loaded
+                .posture
+                .explicit_settings()
+                .iter()
+                .any(|found| found.setting.code == "platform.posture.issuer-loopback-plaintext"),
+            "unexpected explicit production settings: {:?}",
+            loaded.posture.explicit_settings()
+        );
+    }
+
+    #[test]
+    fn env_substituted_http_issuer_records_posture_on_malformed_file() {
+        let text = format!(
+            "apiVersion: {TEST_API_VERSION}\nkind: EdgeTest\nresourceServer:\n  resource: https://gateway.example.test/mcp\n  requiredScopes: [citizen:self]\n  issuers:\n    main:\n      issuer: ${{ISSUER_URL}}\n      audience: https://gateway.example.test/mcp\n      algorithms: []\n      allowedClients: [chat-host]\n"
+        );
+        let error = RuntimeConfigLoader::new(
+            TEST_ENVELOPE,
+            DeclaredPosture {
+                posture: Posture::Production,
+                source: PostureSource::Flag,
+            },
+        )
+        .parse_str::<Wrapper>(&text, |name| {
+            (name == "ISSUER_URL").then(|| "http://127.0.0.1:8111".to_owned())
+        })
+        .expect_err("malformed file with substituted http issuer is refused");
+        assert!(
+            error.diagnostics().iter().any(|diagnostic| {
+                diagnostic.code == "platform.posture.mcp-http-published-issuer"
+                    && diagnostic.path == "/resourceServer/issuers/main/issuer"
+            }),
+            "missing http issuer diagnostic: {:?}",
+            error.diagnostics()
+        );
+    }
+
+    #[test]
+    fn empty_or_control_character_allowed_clients_are_refused() {
+        for client in ["\"\"", "\"bad\\tclient\"", "\"bad\\nclient\""] {
+            let text = format!(
+                "apiVersion: {TEST_API_VERSION}\nkind: EdgeTest\nresourceServer:\n  resource: https://gateway.example.test/mcp\n  requiredScopes: [address-correction:self]\n  issuers:\n    main:\n      issuer: https://login.example.test\n      audience: https://gateway.example.test/mcp\n      algorithms: [EdDSA]\n      allowedClients: [{client}]\n"
+            );
+            assert!(
+                RuntimeConfigLoader::new(
+                    TEST_ENVELOPE,
+                    DeclaredPosture {
+                        posture: Posture::Production,
+                        source: PostureSource::Flag,
+                    },
+                )
+                .parse_str::<Wrapper>(&text, |_| None)
+                .is_err(),
+                "accepted invalid client {client}"
+            );
+        }
     }
 
     #[test]

@@ -85,7 +85,7 @@ async fn serve_reaches_readiness_and_stops_gracefully_on_sigterm() {
     let settings = body["developmentSettings"].as_array().unwrap();
     for pointer in [
         "/resourceServer/resource",
-        "/resourceServer/allowInsecureHttp",
+        "/resourceServer/issuers/main/allowInsecureHttp",
     ] {
         assert!(settings.iter().any(|setting| setting["pointer"] == pointer));
     }
@@ -279,14 +279,18 @@ async fn assembled_bindings_accept_development_responses_only_in_development() {
         std::fs::set_permissions(&jwks, std::fs::Permissions::from_mode(0o600)).unwrap();
         let mut runtime: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         runtime["resourceServer"]["resource"] = json!(RESOURCE);
-        runtime["resourceServer"]
+        let main = runtime["resourceServer"]["issuers"]["main"]
             .as_object_mut()
-            .unwrap()
-            .remove("allowInsecureHttp");
-        runtime["resourceServer"]["jwksSource"] = json!({
-            "type": if posture == Posture::Production { "static" } else { "test-issuer" },
-            "documentRef":"secret:file/jwks"
-        });
+            .unwrap();
+        main.insert("audience".to_owned(), json!(RESOURCE));
+        main.remove("allowInsecureHttp");
+        main.insert(
+            "jwksSource".to_owned(),
+            json!({
+                "type": if posture == Posture::Production { "static" } else { "test-issuer" },
+                "documentRef":"secret:file/jwks"
+            }),
+        );
         runtime["bindings"][0]["provider"]["service"]["reviewBaseUrl"] =
             json!("https://review.example.test/");
         let casework_binding = json!({

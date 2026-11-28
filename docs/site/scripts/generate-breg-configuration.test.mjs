@@ -41,8 +41,8 @@ test('BReg reference includes module extensions, hook conditions, and runtime de
   assert.deepEqual(module.get('recordTypes.*.hooks[].phase').values, ['after', 'before']);
   assert.ok(project.has('accessProfiles.*.permissions.proposals[].targets[].recordType'));
   assert.deepEqual(project.get('actions.*.execution.proposal.hooks[].transitions[]').values,
-    ['applied', 'cancelled', 'edited', 'rebased', 'rejected', 'retried', 'review-returned', 'revised', 'started',
-      'submitted']);
+    ['added', 'answered', 'applied', 'asked', 'cancelled', 'edited', 'rebased', 'rejected', 'retried',
+      'review-returned', 'revised', 'started', 'submitted']);
   for (const path of ['changed[]', 'beforeEquals.*', 'afterEquals.*']) {
     assert.ok(module.has(`recordTypes.*.hooks[].when.${path}`), path);
   }
@@ -131,9 +131,12 @@ test('BReg tool and service references read the committed schemas they name', as
   assert.deepEqual(selection.get('vocabularies[].mode').values, ['code', 'inline']);
 
   const gateway = fields('services', 'mcp-runtime');
-  assert.deepEqual(gateway.get('resourceServer.algorithms[]').values, ['ES256', 'ES384', 'EdDSA', 'RS256', 'RS384']);
-  assert.deepEqual(gateway.get('resourceServer.maximumTokenLifetimeSeconds').defaults, ['3600']);
-  for (const key of ['registry.audience', 'exchange.privateKeyRef', 'service.reviewBaseUrl']) {
+  assert.deepEqual(gateway.get('resourceServer.issuers.*.algorithms[]').values,
+    ['ES256', 'ES384', 'EdDSA', 'RS256', 'RS384']);
+  assert.deepEqual(gateway.get('resourceServer.issuers.*.accessTokenType').values, ['JWT', 'at+jwt']);
+  assert.deepEqual(gateway.get('resourceServer.issuers.*.maximumTokenLifetimeSeconds').defaults, ['3600']);
+  for (const key of ['resourceServer.issuers.*.audience', 'registry.audience', 'exchange.privateKeyRef',
+    'service.reviewBaseUrl']) {
     assert.ok(gateway.get(key).description, key);
   }
   const review = fields('services', 'review-runtime');

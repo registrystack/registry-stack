@@ -29,18 +29,20 @@ pub use blocks::non_empty_assertion_issuers;
 #[cfg(feature = "schema")]
 pub use blocks::{assertion_issuers_schema, url_hook_destinations_schema};
 pub use blocks::{
-    check_database_hosts, describe_secret_failure, deserialize_issuer_endpoint, is_sha256_label,
-    plaintext_host_addresses, resolve_database_host, url_hook_destinations, AdmittedClients,
-    AttachmentVerifierConfig, AttemptTimeoutMilliseconds, AuditKeyConfig, AuditKeyCustody,
-    CheckedHost, ConfigBlockError, ConfigBlockErrorKind, DatabaseConfig, DatabaseHost,
-    DatabaseTransport, DatabaseTransportError, EnvironmentSecretProviderConfig,
-    FileSecretProviderConfig, HostResolver, InsecureHttp, JwksSource, ListenerBind, ListenerConfig,
-    ListenerNetworkExposure, MetricsListenerConfig, ObjectStorageConfig, OidcClientsConfig,
-    OidcIssuerConfig, OidcPackageClientsConfig, PackageClients, PackageClientsError, PackageConfig,
-    PackageDigestMismatch, PermittedTransport, PrivateListenerConfig, SecretProvidersConfig,
-    TaskGrantStatusConfig, TlsTermination, UrlHookDestinationConfig,
-    DEFAULT_ATTEMPT_TIMEOUT_MILLISECONDS, DEFAULT_HOOK_ATTEMPT_TIMEOUT_MILLISECONDS,
-    DEFAULT_HOOK_MAXIMUM_ATTEMPTS, DEFAULT_TASK_GRANT_STATUS_PATH, DEFAULT_TASK_GRANT_STATUS_SCOPE,
+    check_database_hosts, describe_secret_failure, deserialize_insecure_http,
+    deserialize_issuer_endpoint, deserialize_jwks_source, deserialize_published_issuer,
+    is_sha256_label, plaintext_host_addresses, published_http_issuer_setting,
+    resolve_database_host, url_hook_destinations, AdmittedClients, AttachmentVerifierConfig,
+    AttemptTimeoutMilliseconds, AuditKeyConfig, AuditKeyCustody, CheckedHost, ConfigBlockError,
+    ConfigBlockErrorKind, DatabaseConfig, DatabaseHost, DatabaseTransport, DatabaseTransportError,
+    EnvironmentSecretProviderConfig, FileSecretProviderConfig, HostResolver, InsecureHttp,
+    JwksSource, ListenerBind, ListenerConfig, ListenerNetworkExposure, MetricsListenerConfig,
+    ObjectStorageConfig, OidcClientsConfig, OidcIssuerConfig, OidcPackageClientsConfig,
+    PackageClients, PackageClientsError, PackageConfig, PackageDigestMismatch, PermittedTransport,
+    PrivateListenerConfig, SecretProvidersConfig, TaskGrantStatusConfig, TlsTermination,
+    UrlHookDestinationConfig, DEFAULT_ATTEMPT_TIMEOUT_MILLISECONDS,
+    DEFAULT_HOOK_ATTEMPT_TIMEOUT_MILLISECONDS, DEFAULT_HOOK_MAXIMUM_ATTEMPTS,
+    DEFAULT_TASK_GRANT_STATUS_PATH, DEFAULT_TASK_GRANT_STATUS_SCOPE,
     MAX_ASSERTION_ISSUERS_PER_CLIENT, MAX_ASSERTION_ISSUER_BYTES, MAX_ASSERTION_ISSUER_CLIENTS,
     MAX_ASSERTION_ISSUER_CLIENT_BYTES, MAX_ATTEMPT_TIMEOUT_MILLISECONDS, MAX_HOOK_ATTEMPTS,
     MAX_HOOK_ATTEMPT_TIMEOUT_MILLISECONDS, MAX_HOOK_DESTINATIONS, MAX_LISTENER_BIND_CHARACTERS,
@@ -48,9 +50,9 @@ pub use blocks::{
     MIN_HOOK_ATTEMPT_TIMEOUT_MILLISECONDS,
 };
 pub use caller_issuers::{
-    AccessTokenType, Admitted, AllowedClients, CallerIssuerCore, CallerIssuerEntry, CallerIssuers,
-    ClientActorKinds, ClientList, ClientRule, DeclaredActorKind, IssuerActorKind, PolicyClients,
-    ScopeClaimName,
+    default_access_token_type, default_scope_claim, AccessTokenType, Admitted, AllowedClients,
+    CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ClientActorKinds, ClientList, ClientRule,
+    DeclaredActorKind, IssuerActorKind, PolicyClients, ScopeClaimName, RESERVED_SCOPE_CLAIMS,
 };
 pub use check_acceptances::{apply_check_acceptances, read_project_check_acceptances};
 pub use destination::{

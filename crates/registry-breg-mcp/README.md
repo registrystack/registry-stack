@@ -21,9 +21,9 @@ through `registry-breg-client`. The gateway has no runtime dependency on the eng
 ## Two halves that share nothing
 
 The inbound half is an OAuth 2.0 protected resource. It verifies the chat
-host's access token with `registry-platform-oidc` (strict `at+jwt`, exact
-audience equal to the gateway's resource identifier, allowed clients, required
-scopes, bounded lifetime) and publishes RFC 9728 metadata at
+host's access token with `registry-platform-oidc` (`IssuerSet`, defaulting to
+`at+jwt` with explicit `JWT` opt-in per issuer, exact audience, allowed
+clients, required scopes, bounded lifetime) and publishes RFC 9728 metadata at
 `/.well-known/oauth-protected-resource`. A request without a valid token gets
 `401` with `WWW-Authenticate: Bearer resource_metadata="..."`. The gateway is
 not an authorization server and serves no authorization, token, or
@@ -45,7 +45,7 @@ is a standing registry credential the gateway holds without a citizen behind
 it. A server that ignores `resource` on this grant must not fall back to the
 registry's audience for this client either. The inbound half refuses the actor
 token even so, because the configuration keeps the gateway's own client out of
-`resourceServer.allowedClients`.
+`resourceServer.issuers.<id>.allowedClients`.
 
 The halves share no code path and no configuration section:
 `resourceServer` configures the first, `registry` and `exchange` the second.
@@ -183,14 +183,17 @@ secretProviders:
     root: /run/secrets/breg-mcp
 resourceServer:
   resource: https://gateway.example.test/mcp
-  issuer: https://login.example.test
-  jwksSource:
-    type: uri
-    uri: https://login.example.test/jwks.json
-  algorithms: [EdDSA, ES256]
-  allowedClients: [chat-host]
   requiredScopes: [address-correction:self]
-  maximumTokenLifetimeSeconds: 3600
+  issuers:
+    main:
+      issuer: https://login.example.test
+      audience: https://gateway.example.test/mcp
+      jwksSource:
+        type: uri
+        uri: https://login.example.test/jwks.json
+      algorithms: [EdDSA, ES256]
+      allowedClients: [chat-host]
+      maximumTokenLifetimeSeconds: 3600
 registry:
   baseUrl: https://registry.example.test/
   accessProfile: citizen-agent
@@ -228,16 +231,17 @@ limits:
 
 Secrets are references (`secret:file/<name>` or `secret:env/<name>`), never
 inline values; `serve` refuses a secret file others can read. The gateway's
-private key is a private JWK. Every list (`algorithms`, `allowedClients`,
-`requiredScopes`, `registry.scopes`) holds 1 to 128 distinct items, and every
+private key is a private JWK. Each list of `algorithms`, `requiredScopes`, and
+`registry.scopes` holds 1 to 128 distinct items, `allowedClients` holds at least
+one distinct item, and every
 number has the bound its schema states: `maximumTokenLifetimeSeconds` 1 to
 86400 (default 3600), `attemptTimeoutMilliseconds` 100 to 120000 (default
 10000), `requestsPerMinute` and `burst` 1 to 1000000, and `limits.maximumRequestBytes` 1 to 1048576
 (default 65536). The gateway defaults to production. For laptop runs, use
 `rstack dev`, set `REGISTRY_STACK_POSTURE=development`, or pass `--posture development`.
 Plain HTTP transport to a loopback endpoint works in either posture. Publishing an HTTP
-`resourceServer.resource`, `resourceServer.issuer` or `service.reviewBaseUrl`, setting
-`resourceServer.allowInsecureHttp: true`, a `test-issuer` key source, and
+`resourceServer.resource`, `resourceServer.issuers.<id>.issuer` or `service.reviewBaseUrl`, setting
+`resourceServer.issuers.<id>.allowInsecureHttp: true`, a `test-issuer` key source, and
 `audit.hashKeyCustody: development-generated` each require development.
 `tlsTermination: loopback-plaintext` binds on loopback behind a TLS proxy on the same host.
 Production sends HSTS on every listener, including that one. Only development on a loopback
@@ -257,11 +261,16 @@ audit log is writable.
 
 A request refused outside MCP gets an RFC 9457 problem document
 (`application/problem+json`, type `about:blank`) with fixed text and a stable
-`code`: `unauthorized` or `invalid-token` with `401`, `insufficient-scope` or
+`code`: `unauthorized`, `invalid-token`, or `platform.task-grant.development-assertion`
+(when production refuses a development-marked token) with `401`, `insufficient-scope` or
 `forbidden` with `403`, `not-found` with `404`, `rate-limited` with `429`, and
 `temporarily-unavailable` with `503`. A `401` and an `insufficient-scope`
 refusal keep their RFC 6750 `WWW-Authenticate` challenge, whose `error`
-values are the RFC's own `invalid_token` and `insufficient_scope`.
+values are the RFC's own `invalid_token` and `insufficient_scope`. In
+development posture (`--posture development` or
+`REGISTRY_STACK_POSTURE=development`), pre-tool refusal bodies also include a
+`failedCheck` member naming the check that refused the request; production
+omits `failedCheck`.
 
 Each tool call is audited twice, before any token exchange or registry call
 and before its result is released. The shared writer emits `request` and

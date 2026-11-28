@@ -12,7 +12,9 @@ use axum::{
     Json, Router,
 };
 use registry_platform_authcommon::{record_refusal, FailedCheck, RefusalNote, RefusalRecorder};
-use registry_platform_httpsec::{request_body_limit, security_headers, CspBuilder, Problem};
+use registry_platform_httpsec::{
+    refusal_detail::name_failed_check, request_body_limit, security_headers, CspBuilder, Problem,
+};
 use rmcp::transport::streamable_http_server::{
     session::never::NeverSessionManager, StreamableHttpServerConfig, StreamableHttpService,
 };
@@ -97,8 +99,11 @@ async fn require_resource_host(
         .as_ref()
         .is_some_and(|authority| authority.admits(request.uri(), request.headers()));
     if !admitted || request.headers().contains_key(header::ORIGIN) {
-        record_refusal!(gate.refusals, RefusalNote::new(FailedCheck::HostOrigin));
-        return forbidden();
+        let note = RefusalNote::new(FailedCheck::HostOrigin);
+        record_refusal!(gate.refusals, note);
+        let mut response = forbidden();
+        response.extensions_mut().insert(note);
+        return response;
     }
     next.run(request).await
 }
@@ -152,6 +157,7 @@ pub fn router(
     public
         .merge(protected)
         .fallback(not_found)
+        .layer(name_failed_check(options.posture.posture()))
         .layer(request_body_limit(options.maximum_request_bytes))
         .layer(headers)
 }

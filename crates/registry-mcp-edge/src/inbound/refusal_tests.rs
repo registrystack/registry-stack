@@ -12,11 +12,15 @@ use axum::{
     http::{header, HeaderName, HeaderValue, Request, StatusCode},
     Router,
 };
+use base64::Engine as _;
 use registry_platform_audit::{AuditProfile, AuditWriter};
 use registry_platform_authcommon::FailedCheck;
+use registry_platform_config::{
+    AccessTokenType, DeclaredPosture, Posture, PostureReport, PostureSource,
+};
+use registry_platform_crypto::{generate_private_jwk, sign, GeneratedKeyAlgorithm, PrivateJwk};
 use registry_platform_httputil::{client::StaticToken, FetchUrlPolicy};
-use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig};
-use registry_platform_testing::{TestAuthorizationServer, TestClient};
+use registry_platform_oidc::{parse_static_jwks, DeclaredKinds, JwksFetcher, JwksFetcherConfig};
 use rmcp::model::Tool;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -24,15 +28,16 @@ use url::Url;
 use zeroize::Zeroizing;
 
 use crate::{
-    router, token_verifier, AccessTokenAlgorithm, AuditOptions, EffectCertainty,
+    issuer_entry, router, AccessTokenAlgorithm, AuditOptions, EffectCertainty,
     FixedAuthorizationFactory, GatewayCore, GatewayInfo, Invocation, Provider,
     ProviderAuthorization, ProviderBinding, ProviderFailure, ProviderOutcome, RateLimitOptions,
-    ResolvedTool, ResourceServer, ResourceServerOptions, ServerOptions, TokenBucketOptions,
-    ToolAuditLog, VerifiedCaller,
+    ResolvedTool, ResourceServer, ResourceServerIssuerOptions, ResourceServerOptions,
+    ServerOptions, TokenBucketOptions, ToolAuditLog, VerifiedCaller,
 };
 
 const RESOURCE: &str = "https://gateway.example.test/mcp";
 const HOST: &str = "gateway.example.test";
+const ISSUER: &str = "https://issuer.example.test";
 const CLIENT: &str = "chat-host";
 const SCOPE: &str = "test:read";
 const GOLDEN: &str = include_str!("../../tests/golden/refusals.json");
@@ -103,38 +108,97 @@ fn now() -> i64 {
     .expect("time fits")
 }
 
-async fn authorization() -> TestAuthorizationServer {
-    TestAuthorizationServer::builder()
-        .client(TestClient::new(CLIENT))
-        .client(TestClient::new("another-host"))
-        .start()
-        .await
+struct TestIssuer {
+    key: PrivateJwk,
+    fetcher: Arc<JwksFetcher>,
 }
 
-/// The real edge router over a verifier that reads `jwks_uri`.
-pub(super) fn application(
-    authorization: &TestAuthorizationServer,
-    jwks_uri: String,
+impl TestIssuer {
+    fn new() -> Self {
+        let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("ES256 key");
+        let jwks_json = json!({"keys": [key.public()]}).to_string();
+        let keys = parse_static_jwks(jwks_json.as_bytes()).expect("static key set");
+        let fetcher = Arc::new(JwksFetcher::new_static(keys, JwksFetcherConfig::defaults()));
+        Self { key, fetcher }
+    }
+
+    fn issue(&self, extra_claims: Value) -> String {
+        let now = now();
+        let mut payload = json!({
+            "iss": ISSUER,
+            "sub": "citizen-a",
+            "aud": RESOURCE,
+            "client_id": CLIENT,
+            "scope": SCOPE,
+            "iat": now,
+            "exp": now + 300,
+        });
+        payload
+            .as_object_mut()
+            .expect("payload object")
+            .extend(extra_claims.as_object().expect("claims object").clone());
+        let header = json!({
+            "alg": "ES256",
+            "typ": "at+jwt",
+            "kid": self.key.kid,
+        });
+        let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let signing_input = format!(
+            "{}.{}",
+            engine.encode(serde_json::to_vec(&header).expect("header")),
+            engine.encode(serde_json::to_vec(&payload).expect("payload")),
+        );
+        let signature = sign(signing_input.as_bytes(), &self.key).expect("sign");
+        format!("{signing_input}.{}", engine.encode(signature))
+    }
+
+    fn issue_access_token(
+        &self,
+        client: &str,
+        subject: &str,
+        audience: &str,
+        scope: &str,
+        exp: i64,
+    ) -> String {
+        let iat = exp.min(now());
+        self.issue(json!({
+            "client_id": client,
+            "sub": subject,
+            "aud": audience,
+            "scope": scope,
+            "iat": iat,
+            "exp": exp,
+        }))
+    }
+}
+
+/// The real edge router over a verifier using `fetcher`, with matching
+/// resource-server and HTTP-layer posture.
+fn application(
+    fetcher: Arc<JwksFetcher>,
     burst: u32,
+    posture: Posture,
 ) -> (Router, Arc<ResourceServer>) {
-    let options = ResourceServerOptions {
-        resource: RESOURCE.to_owned(),
-        issuer: authorization.issuer(),
+    let issuer_options = ResourceServerIssuerOptions {
+        id: "main".to_owned(),
+        issuer: ISSUER.to_owned(),
+        audience: RESOURCE.to_owned(),
         allow_insecure_http: false,
-        algorithms: vec![AccessTokenAlgorithm::EdDSA],
+        access_token_type: AccessTokenType::AtJwt,
+        algorithms: vec![AccessTokenAlgorithm::ES256],
         allowed_clients: vec![CLIENT.to_owned()],
-        required_scopes: vec![SCOPE.to_owned()],
         scope_claim: "scope".to_owned(),
         maximum_token_lifetime: Duration::from_secs(300),
+        declared_kinds: DeclaredKinds::None,
+    };
+    let options = ResourceServerOptions {
+        resource: RESOURCE.to_owned(),
+        issuers: vec![issuer_options.clone()],
+        required_scopes: vec![SCOPE.to_owned()],
         resource_name: "Test".to_owned(),
         principal_audit_namespace: "test-principal-v1".to_owned(),
         client_audit_namespace: "test-client-v1".to_owned(),
     };
-    let fetcher = Arc::new(JwksFetcher::new_with_fetch_url_policy(
-        jwks_uri,
-        JwksFetcherConfig::defaults(),
-        FetchUrlPolicy::https_or_loopback(),
-    ));
     let profile =
         AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![8; 32])).expect("profile");
     let bucket = TokenBucketOptions {
@@ -144,16 +208,20 @@ pub(super) fn application(
     let resource_server = Arc::new(
         ResourceServer::new_with_posture(
             &options,
-            token_verifier(&options, fetcher),
+            vec![issuer_entry(&issuer_options, fetcher)],
             profile.key_hasher(),
             RateLimitOptions {
                 per_principal: bucket,
                 per_client: bucket,
             },
-            registry_platform_config::Posture::Development,
+            posture,
         )
         .expect("resource server"),
     );
+    let source = match posture {
+        Posture::Production => PostureSource::Default,
+        Posture::Development => PostureSource::Flag,
+    };
     let app = router(
         gateway_core(),
         Arc::clone(&resource_server),
@@ -161,12 +229,7 @@ pub(super) fn application(
             resource: Url::parse(RESOURCE).expect("resource URL"),
             maximum_request_bytes: 4096,
             hsts: false,
-            posture: registry_platform_config::PostureReport::new(
-                registry_platform_config::DeclaredPosture {
-                    posture: registry_platform_config::Posture::Production,
-                    source: registry_platform_config::PostureSource::Default,
-                },
-            ),
+            posture: PostureReport::new(DeclaredPosture { posture, source }),
         },
     );
     (app, resource_server)
@@ -256,9 +319,9 @@ fn settle_retry_after(answer: &mut Value) {
 }
 
 /// One name per refusal the edge can answer, with the answer it gives.
-async fn drive() -> Run {
-    let auth = authorization().await;
-    let fresh = || application(&auth, auth.jwks_uri(), 100);
+async fn drive(posture: Posture) -> Run {
+    let auth = TestIssuer::new();
+    let fresh = || application(Arc::clone(&auth.fetcher), 100, posture);
     let issue = |client: &str, audience: &str, scope: &str, exp: i64| {
         auth.issue_access_token(client, "citizen-a", audience, scope, exp)
     };
@@ -331,7 +394,7 @@ async fn drive() -> Run {
     run.observe(
         "scope-missing",
         &fresh(),
-        bearer(&issue(CLIENT, RESOURCE, "openid", now() + 300)),
+        bearer(&issue(CLIENT, RESOURCE, "other:read", now() + 300)),
     )
     .await;
 
@@ -358,7 +421,7 @@ async fn drive() -> Run {
     .await;
 
     let token = issue(CLIENT, RESOURCE, SCOPE, now() + 300);
-    let limited = application(&auth, auth.jwks_uri(), 1);
+    let limited = application(Arc::clone(&auth.fetcher), 1, posture);
     let first = limited
         .0
         .clone()
@@ -376,9 +439,14 @@ async fn drive() -> Run {
         listener.local_addr().expect("address")
     );
     drop(listener);
+    let unreachable_fetcher = Arc::new(JwksFetcher::new_with_fetch_url_policy(
+        closed,
+        JwksFetcherConfig::defaults(),
+        FetchUrlPolicy::https_or_loopback(),
+    ));
     run.observe(
         "key-set-unreachable",
-        &application(&auth, closed, 100),
+        &application(unreachable_fetcher, 100, posture),
         bearer(&token),
     )
     .await;
@@ -410,7 +478,8 @@ async fn summarise(response: axum::response::Response) -> Value {
 
 #[tokio::test(flavor = "current_thread")]
 async fn every_refusal_answers_exactly_as_the_golden_file_records() {
-    let answers = serde_json::to_value(drive().await.answers).expect("answers serialize");
+    let answers =
+        serde_json::to_value(drive(Posture::Production).await.answers).expect("answers serialize");
     if std::env::var_os("REGISTRY_MCP_EDGE_WRITE_GOLDEN").is_some() {
         let mut text = serde_json::to_string_pretty(&answers).expect("golden text");
         text.push('\n');
@@ -418,6 +487,51 @@ async fn every_refusal_answers_exactly_as_the_golden_file_records() {
     }
     let golden: Value = serde_json::from_str(GOLDEN).expect("the golden file is JSON");
     assert_eq!(answers, golden);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn every_development_refusal_names_its_failed_check() {
+    let golden: Value = serde_json::from_str(GOLDEN).expect("the golden file is JSON");
+    let run = drive(Posture::Development).await;
+    assert_eq!(run.answers.len(), COUNTED.len());
+    for (name, check) in COUNTED {
+        let mut answer = run.answers[name].clone();
+        let failed_check = answer["body"]
+            .as_object_mut()
+            .expect("problem object")
+            .remove("failedCheck");
+        assert_eq!(
+            failed_check,
+            Some(Value::from(check)),
+            "development refusal {name} must carry failedCheck={check}"
+        );
+        assert_eq!(
+            answer, golden[name],
+            "development refusal {name} differs outside failedCheck"
+        );
+    }
+
+    // Delegation refusal also carries failedCheck="delegation" in development.
+    let auth = TestIssuer::new();
+    let delegated = auth.issue(json!({ "act": { "sub": "delegate" } }));
+    let (app, server) = application(Arc::clone(&auth.fetcher), 100, Posture::Development);
+    let answer = summarise(
+        app.oneshot(request(bearer(&delegated)))
+            .await
+            .expect("response"),
+    )
+    .await;
+    assert_eq!(answer["status"], 401);
+    assert_eq!(answer["body"]["code"], "invalid-token");
+    assert_eq!(answer["body"]["failedCheck"], "delegation");
+    assert_eq!(
+        server
+            .refusal_recorder()
+            .counter()
+            .get(&["delegation"])
+            .expect("delegation series"),
+        1
+    );
 }
 
 /// The check each refusal counts, one request each.
@@ -442,7 +556,7 @@ const COUNTED: [(&str, &str); 16] = [
 
 #[tokio::test(flavor = "current_thread")]
 async fn each_refusal_counts_once_under_its_check() {
-    let run = drive().await;
+    let run = drive(Posture::Production).await;
     assert_eq!(run.counted.len(), COUNTED.len());
     for (name, check) in COUNTED {
         assert_eq!(run.counted[name], BTreeMap::from([(check, 1)]), "{name}");
@@ -455,8 +569,8 @@ async fn a_refused_host_writes_one_line_with_its_check() {
     use tracing::instrument::WithSubscriber;
 
     let logs = CapturedDiagnosticLogs::default();
-    let auth = authorization().await;
-    let (app, _) = application(&auth, auth.jwks_uri(), 100);
+    let auth = TestIssuer::new();
+    let (app, _) = application(Arc::clone(&auth.fetcher), 100, Posture::Production);
     let response = app
         .oneshot(
             Request::post("/mcp")
@@ -486,9 +600,15 @@ async fn a_refusal_writes_one_line_with_its_check_and_no_caller_value() {
     use tracing::instrument::WithSubscriber;
 
     let logs = CapturedDiagnosticLogs::default();
-    let auth = authorization().await;
-    let token = auth.issue_access_token(CLIENT, "citizen-canary", RESOURCE, "openid", now() + 300);
-    let (app, _) = application(&auth, auth.jwks_uri(), 100);
+    let auth = TestIssuer::new();
+    let token = auth.issue_access_token(
+        CLIENT,
+        "citizen-canary",
+        RESOURCE,
+        "other:read",
+        now() + 300,
+    );
+    let (app, _) = application(Arc::clone(&auth.fetcher), 100, Posture::Production);
     let response = app
         .oneshot(request(bearer(&token)))
         .with_subscriber(logs.subscriber())
@@ -508,15 +628,15 @@ async fn a_refusal_writes_one_line_with_its_check_and_no_caller_value() {
         lines[0].contains(&format!("\"required_scope\":\"{SCOPE}\"")),
         "{text}"
     );
-    for canary in [token.as_str(), "citizen-canary", CLIENT, "openid"] {
+    for canary in [token.as_str(), "citizen-canary", CLIENT, "other:read"] {
         assert!(!text.contains(canary), "{canary} reached the log: {text}");
     }
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_admit_fault_line_is_due_once_per_window() {
-    let auth = authorization().await;
-    let (_, server) = application(&auth, auth.jwks_uri(), 100);
+    let auth = TestIssuer::new();
+    let (_, server) = application(Arc::clone(&auth.fetcher), 100, Posture::Production);
     let start = std::time::Instant::now();
     assert_eq!(server.admit_fault_due(start), Some(0));
     assert_eq!(
@@ -559,15 +679,22 @@ fn a_retry_after_beyond_the_refill_period_is_refused() {
 fn production_constructor_refuses_development_resource_server_options() {
     use crate::ResourceServerError;
     use registry_platform_config::Posture;
-    let production = ResourceServerOptions {
-        resource: RESOURCE.to_owned(),
+    let production_issuer = ResourceServerIssuerOptions {
+        id: "main".to_owned(),
         issuer: "https://issuer.example.test".to_owned(),
+        audience: RESOURCE.to_owned(),
         allow_insecure_http: false,
+        access_token_type: AccessTokenType::AtJwt,
         algorithms: vec![AccessTokenAlgorithm::EdDSA],
         allowed_clients: vec![CLIENT.to_owned()],
-        required_scopes: vec![SCOPE.to_owned()],
         scope_claim: "scope".to_owned(),
         maximum_token_lifetime: Duration::from_secs(300),
+        declared_kinds: DeclaredKinds::None,
+    };
+    let production = ResourceServerOptions {
+        resource: RESOURCE.to_owned(),
+        issuers: vec![production_issuer.clone()],
+        required_scopes: vec![SCOPE.to_owned()],
         resource_name: "Test".to_owned(),
         principal_audit_namespace: "test-principal-v1".to_owned(),
         client_audit_namespace: "test-client-v1".to_owned(),
@@ -577,11 +704,17 @@ fn production_constructor_refuses_development_resource_server_options() {
         ..production.clone()
     };
     let http_issuer = ResourceServerOptions {
-        issuer: "http://localhost".to_owned(),
+        issuers: vec![ResourceServerIssuerOptions {
+            issuer: "http://localhost".to_owned(),
+            ..production_issuer.clone()
+        }],
         ..production.clone()
     };
     let insecure_opt_in = ResourceServerOptions {
-        allow_insecure_http: true,
+        issuers: vec![ResourceServerIssuerOptions {
+            allow_insecure_http: true,
+            ..production_issuer
+        }],
         ..production
     };
     let bucket = TokenBucketOptions {
@@ -603,7 +736,7 @@ fn production_constructor_refuses_development_resource_server_options() {
                 AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![8; 32])).unwrap();
             let result = ResourceServer::new_with_posture(
                 &options,
-                token_verifier(&options, fetcher),
+                vec![issuer_entry(&options.issuers[0], fetcher)],
                 profile.key_hasher(),
                 RateLimitOptions {
                     per_principal: bucket,
@@ -628,7 +761,7 @@ fn production_constructor_refuses_development_resource_server_options() {
             AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![8; 32])).unwrap();
         let result = ResourceServer::new(
             &options,
-            token_verifier(&options, fetcher),
+            vec![issuer_entry(&options.issuers[0], fetcher)],
             profile.key_hasher(),
             RateLimitOptions {
                 per_principal: bucket,
@@ -637,6 +770,181 @@ fn production_constructor_refuses_development_resource_server_options() {
         );
         assert_eq!(result.err(), Some(expected));
     }
+}
+
+#[test]
+fn resource_server_refuses_mismatched_or_missing_issuer_entries() {
+    use crate::ResourceServerError;
+    use registry_platform_oidc::{IssuerEntry, TokenVerifier, TokenVerifierConfig};
+
+    let main_issuer = ResourceServerIssuerOptions {
+        id: "main".to_owned(),
+        issuer: "https://issuer.example.test".to_owned(),
+        audience: RESOURCE.to_owned(),
+        allow_insecure_http: false,
+        access_token_type: AccessTokenType::AtJwt,
+        algorithms: vec![AccessTokenAlgorithm::EdDSA],
+        allowed_clients: vec![CLIENT.to_owned()],
+        scope_claim: "scope".to_owned(),
+        maximum_token_lifetime: Duration::from_secs(300),
+        declared_kinds: DeclaredKinds::None,
+    };
+    let options = ResourceServerOptions {
+        resource: RESOURCE.to_owned(),
+        issuers: vec![main_issuer.clone()],
+        required_scopes: vec![SCOPE.to_owned()],
+        resource_name: "Test".to_owned(),
+        principal_audit_namespace: "test-principal-v1".to_owned(),
+        client_audit_namespace: "test-client-v1".to_owned(),
+    };
+    let fetcher = Arc::new(JwksFetcher::new_with_fetch_url_policy(
+        "https://issuer.example.test/jwks".to_owned(),
+        JwksFetcherConfig::defaults(),
+        FetchUrlPolicy::https_or_loopback(),
+    ));
+    let profile = AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![8; 32])).unwrap();
+    let limits = RateLimitOptions {
+        per_principal: TokenBucketOptions {
+            requests_per_minute: 1,
+            burst: 1,
+        },
+        per_client: TokenBucketOptions {
+            requests_per_minute: 1,
+            burst: 1,
+        },
+    };
+
+    // An IssuerEntry configured for a development HTTP issuer and unrestricted clients is refused.
+    let mismatched_verifier = TokenVerifier::new(
+        TokenVerifierConfig::access_token_profile(
+            "http://127.0.0.1:8080",
+            vec![RESOURCE.to_owned()],
+            vec![AccessTokenAlgorithm::EdDSA.to_jsonwebtoken()],
+            registry_platform_oidc::access_token_types(AccessTokenType::AtJwt),
+        )
+        .with_max_token_lifetime(Some(Duration::from_secs(300))),
+        Arc::clone(&fetcher),
+    );
+    let result = ResourceServer::new(
+        &options,
+        vec![IssuerEntry::new(
+            "main",
+            mismatched_verifier,
+            DeclaredKinds::None,
+        )],
+        profile.key_hasher(),
+        limits,
+    );
+    assert_eq!(result.err(), Some(ResourceServerError::Options));
+
+    // A wider allowed_clients list on the verifier than in options is refused.
+    let unrestricted_verifier = TokenVerifier::new(
+        TokenVerifierConfig::access_token_profile(
+            "https://issuer.example.test",
+            vec![RESOURCE.to_owned()],
+            vec![AccessTokenAlgorithm::EdDSA.to_jsonwebtoken()],
+            registry_platform_oidc::access_token_types(AccessTokenType::AtJwt),
+        )
+        .with_max_token_lifetime(Some(Duration::from_secs(300))),
+        Arc::clone(&fetcher),
+    );
+    let result = ResourceServer::new(
+        &options,
+        vec![IssuerEntry::new(
+            "main",
+            unrestricted_verifier,
+            DeclaredKinds::None,
+        )],
+        profile.key_hasher(),
+        limits,
+    );
+    assert_eq!(result.err(), Some(ResourceServerError::Options));
+
+    // Dropping a declared issuer entry is refused.
+    let partner_issuer = ResourceServerIssuerOptions {
+        id: "partner".to_owned(),
+        issuer: "https://partner.example.test".to_owned(),
+        ..main_issuer.clone()
+    };
+    let two_issuers = ResourceServerOptions {
+        issuers: vec![main_issuer.clone(), partner_issuer],
+        ..options
+    };
+    let result = ResourceServer::new(
+        &two_issuers,
+        vec![issuer_entry(&main_issuer, fetcher)],
+        profile.key_hasher(),
+        limits,
+    );
+    assert_eq!(result.err(), Some(ResourceServerError::Options));
+}
+
+#[test]
+fn validate_options_refuses_duplicate_ids_reserved_scope_claims_and_jwt_client_audience() {
+    use crate::ResourceServerError;
+
+    let base_issuer = ResourceServerIssuerOptions {
+        id: "main".to_owned(),
+        issuer: "https://issuer-a.example.test".to_owned(),
+        audience: RESOURCE.to_owned(),
+        allow_insecure_http: false,
+        access_token_type: AccessTokenType::AtJwt,
+        algorithms: vec![AccessTokenAlgorithm::EdDSA],
+        allowed_clients: vec![CLIENT.to_owned()],
+        scope_claim: "scope".to_owned(),
+        maximum_token_lifetime: Duration::from_secs(300),
+        declared_kinds: DeclaredKinds::None,
+    };
+    let base = ResourceServerOptions {
+        resource: RESOURCE.to_owned(),
+        issuers: vec![base_issuer.clone()],
+        required_scopes: vec![SCOPE.to_owned()],
+        resource_name: "Test".to_owned(),
+        principal_audit_namespace: "test-principal-v1".to_owned(),
+        client_audit_namespace: "test-client-v1".to_owned(),
+    };
+    assert_eq!(base.validate(), Ok(()));
+
+    let duplicate_id = ResourceServerOptions {
+        issuers: vec![
+            base_issuer.clone(),
+            ResourceServerIssuerOptions {
+                issuer: "https://issuer-b.example.test".to_owned(),
+                scope_claim: "scp".to_owned(),
+                ..base_issuer.clone()
+            },
+        ],
+        ..base.clone()
+    };
+    assert_eq!(duplicate_id.validate(), Err(ResourceServerError::Options));
+
+    for reserved in ["sub", "client_id", "azp", "aud"] {
+        let with_reserved = ResourceServerOptions {
+            issuers: vec![ResourceServerIssuerOptions {
+                scope_claim: reserved.to_owned(),
+                ..base_issuer.clone()
+            }],
+            ..base.clone()
+        };
+        assert_eq!(
+            with_reserved.validate(),
+            Err(ResourceServerError::Options),
+            "{reserved}"
+        );
+    }
+
+    let jwt_client_as_audience = ResourceServerOptions {
+        issuers: vec![ResourceServerIssuerOptions {
+            access_token_type: AccessTokenType::Jwt,
+            allowed_clients: vec![RESOURCE.to_owned()],
+            ..base_issuer
+        }],
+        ..base
+    };
+    assert_eq!(
+        jwt_client_as_audience.validate(),
+        Err(ResourceServerError::Options)
+    );
 }
 
 #[tokio::test]
@@ -654,13 +962,17 @@ async fn production_refuses_development_marked_tokens() {
     let https_issuer = "https://issuer.example.test";
     let https_options = ResourceServerOptions {
         resource: RESOURCE.to_owned(),
-        issuer: https_issuer.to_owned(),
-        allow_insecure_http: false,
-        algorithms: vec![AccessTokenAlgorithm::ES256],
-        allowed_clients: vec![CLIENT.to_owned()],
+        issuers: vec![IssuerOptions {
+            id: "main".to_owned(),
+            issuer: https_issuer.to_owned(),
+            allow_insecure_http: false,
+            algorithms: vec![AccessTokenAlgorithm::ES256],
+            allowed_clients: vec![CLIENT.to_owned()],
+            scope_claim: "scope".to_owned(),
+            maximum_token_lifetime: Duration::from_secs(300),
+            access_token_type: AccessTokenType::AtJwt,
+        }],
         required_scopes: vec![SCOPE.to_owned()],
-        scope_claim: "scope".to_owned(),
-        maximum_token_lifetime: Duration::from_secs(300),
         resource_name: "Test".to_owned(),
         principal_audit_namespace: "test-principal-v1".to_owned(),
         client_audit_namespace: "test-client-v1".to_owned(),
@@ -698,7 +1010,7 @@ async fn production_refuses_development_marked_tokens() {
         let server = Arc::new(
             ResourceServer::new_with_posture(
                 &https_options,
-                token_verifier(&https_options, fetcher),
+                vec![issuer_entry(&https_options.issuers[0], fetcher)],
                 profile.key_hasher(),
                 RateLimitOptions {
                     per_principal: bucket,

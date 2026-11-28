@@ -247,6 +247,7 @@ mod tests {
                 "allowedClients: [chat-host, chat-host]",
                 false,
             ),
+            ("allowedClients: [chat-host]", "allowedClients: ['']", false),
             (
                 "requiredScopes: [address-correction:self]",
                 "requiredScopes: ['address correction']",
@@ -287,5 +288,21 @@ mod tests {
                 "schema: {to}"
             );
         }
+    }
+
+    #[test]
+    fn published_issuer_carries_development_only_annotation_and_plain_http_rule() {
+        let document: Value =
+            serde_json::from_str(&schema_documents().unwrap()[RUNTIME_SCHEMA_FILE]).unwrap();
+        let issuer = &document["$defs"]["ResourceServerIssuerConfig"]["properties"]["issuer"];
+        assert_eq!(
+            issuer["x-registry-development-only"],
+            json!(["platform.posture.mcp-http-published-issuer"])
+        );
+        let description = issuer["description"].as_str().expect("issuer description");
+        assert!(
+            description.contains("Plain HTTP requires development"),
+            "{description}"
+        );
     }
 }

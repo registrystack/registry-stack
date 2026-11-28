@@ -9,8 +9,9 @@ use axum::{
     Router,
 };
 use registry_platform_audit::{AuditProfile, AuditWriter};
+use registry_platform_config::AccessTokenType;
 use registry_platform_httputil::{client::StaticToken, FetchUrlPolicy};
-use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig};
+use registry_platform_oidc::{DeclaredKinds, JwksFetcher, JwksFetcherConfig};
 use registry_platform_testing::{TestAuthorizationServer, TestClient};
 use rmcp::{
     model::{ProtocolVersion, Tool},
@@ -21,11 +22,11 @@ use url::Url;
 use zeroize::Zeroizing;
 
 use crate::{
-    handler::GatewayHandler, router, token_verifier, AccessTokenAlgorithm, AuditOptions,
+    handler::GatewayHandler, issuer_entry, router, AccessTokenAlgorithm, AuditOptions,
     EffectCertainty, FixedAuthorizationFactory, GatewayCore, GatewayInfo, Invocation, Provider,
     ProviderAuthorization, ProviderBinding, ProviderFailure, ProviderOutcome, RateLimitOptions,
-    ResolvedTool, ResourceServer, ResourceServerOptions, ServerOptions, TokenBucketOptions,
-    ToolAuditLog, VerifiedCaller,
+    ResolvedTool, ResourceServer, ResourceServerIssuerOptions, ResourceServerOptions,
+    ServerOptions, TokenBucketOptions, ToolAuditLog, VerifiedCaller,
 };
 
 struct UnusedProvider;
@@ -90,13 +91,19 @@ async fn application(resource: &str) -> Router {
         .await;
     let options = ResourceServerOptions {
         resource: resource.to_owned(),
-        issuer: authorization.issuer(),
-        allow_insecure_http: false,
-        algorithms: vec![AccessTokenAlgorithm::EdDSA],
-        allowed_clients: vec!["chat-host".to_owned()],
+        issuers: vec![ResourceServerIssuerOptions {
+            id: "main".to_owned(),
+            issuer: authorization.issuer(),
+            audience: resource.to_owned(),
+            allow_insecure_http: false,
+            access_token_type: AccessTokenType::AtJwt,
+            algorithms: vec![AccessTokenAlgorithm::EdDSA],
+            allowed_clients: vec!["chat-host".to_owned()],
+            scope_claim: "scope".to_owned(),
+            maximum_token_lifetime: Duration::from_secs(300),
+            declared_kinds: DeclaredKinds::None,
+        }],
         required_scopes: vec!["test:read".to_owned()],
-        scope_claim: "scope".to_owned(),
-        maximum_token_lifetime: Duration::from_secs(300),
         resource_name: "Test".to_owned(),
         principal_audit_namespace: "test-principal-v1".to_owned(),
         client_audit_namespace: "test-client-v1".to_owned(),
@@ -110,7 +117,7 @@ async fn application(resource: &str) -> Router {
         AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![8; 32])).expect("profile");
     let resource_server = ResourceServer::new_with_posture(
         &options,
-        token_verifier(&options, fetcher),
+        vec![issuer_entry(&options.issuers[0], fetcher)],
         profile.key_hasher(),
         RateLimitOptions {
             per_principal: TokenBucketOptions {
@@ -134,8 +141,8 @@ async fn application(resource: &str) -> Router {
             hsts: false,
             posture: registry_platform_config::PostureReport::new(
                 registry_platform_config::DeclaredPosture {
-                    posture: registry_platform_config::Posture::Production,
-                    source: registry_platform_config::PostureSource::Default,
+                    posture: registry_platform_config::Posture::Development,
+                    source: registry_platform_config::PostureSource::Flag,
                 },
             ),
         },

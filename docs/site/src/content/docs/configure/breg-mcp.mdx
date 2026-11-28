@@ -163,10 +163,13 @@ task authority:
 ```yaml
 authentication:
   oidc:
-    audience: https://registry.example.com/citizen-address-correction
-    allowedClients:
-      - <gateway-exchange-client-id>
-      - <review-page-client-id>
+    issuers:
+      main:
+        issuer: https://login.example.com
+        audience: https://registry.example.com/citizen-address-correction
+        allowedClients:
+          - <gateway-exchange-client-id>
+          - <review-page-client-id>
   authorityClaims:
     principal: sub
     purpose: registry_purpose
@@ -199,8 +202,9 @@ contract.
 Neither service serves an authorization endpoint. Register each chat host, the gateway's exchange
 client, and the review page's client with your issuer ahead of time, each with its own key.
 
-The chat host's token is an RFC 9068 `at+jwt` whose audience is exactly the gateway's
-`resourceServer.resource`.
+The chat host's token is an RFC 9068 `at+jwt` by default, or `JWT` when its issuer entry sets
+`accessTokenType: JWT`. Its `aud` claim must match that entry's `audience`. ID tokens are refused
+either way.
 
 For the gateway, the issuer must support:
 
@@ -239,6 +243,7 @@ tokens are signed with EdDSA, ES256, ES384, RS256, or PS256. The registry token 
 `registry_actor_kind` set to `human`.
 
 {/* Evidence: crates/registry-mcp-edge/src/inbound.rs, verifier_config;
+    crates/registry-mcp-edge/src/config.rs, ResourceServerIssuerConfig;
     crates/registry-breg-mcp/src/config.rs, AccessTokenAlgorithm;
     crates/registry-mcp-edge/src/authorization.rs, Delegation;
     crates/registry-mcp-edge/src/compatibility_tests/authorization.rs,
@@ -271,16 +276,19 @@ secretProviders:
     root: /run/secrets/breg-mcp
 resourceServer:
   resource: https://assistant.example.com/mcp
-  issuer: https://login.example.com
-  jwksSource:
-    type: uri
-    uri: https://login.example.com/jwks.json
-  algorithms:
-    - ES256
-  allowedClients:
-    - <chat-host-client-id>
   requiredScopes:
     - address-correction:self
+  issuers:
+    main:
+      issuer: https://login.example.com
+      audience: https://assistant.example.com/mcp
+      jwksSource:
+        type: uri
+        uri: https://login.example.com/jwks.json
+      algorithms:
+        - ES256
+      allowedClients:
+        - <chat-host-client-id>
 registry:
   baseUrl: https://registry.example.com/
   accessProfile: citizen-agent
@@ -320,8 +328,10 @@ The table below gives each key. Rules that span keys or services:
 - `registry.audience` is BReg's audience and must differ from `resourceServer.resource`, or
   `check` reports `breg.mcp-runtime.audience-reused`.
 - `exchange.clientId` is the client BReg's `trustedActors` names. Listing it in
-  `resourceServer.allowedClients` is refused with
+  `resourceServer.issuers.<id>.allowedClients` is refused with
   `breg.mcp-runtime.exchange-client-admitted-inbound`.
+- Each `resourceServer.issuers.<id>` entry names a distinct `issuer`. A token is verified only by
+  the entry whose `issuer` matches its `iss` claim.
 - `registry.accessProfile` names the task-grant agent profile. `service.application.targetInput`
   takes the input's identifier, not its API name.
 - `service.reviewBaseUrl` is the review page's `publicOrigin`. Review links take the form
@@ -333,29 +343,32 @@ The table below gives each key. Rules that span keys or services:
 - Use `tlsTermination: loopback-plaintext` behind a TLS proxy on the same host.
   Production keeps HSTS and the review page uses secure cookies with `__Host-` names.
   Only development on a loopback listener omits HSTS.
-  Use HTTPS for `resourceServer.resource`, `resourceServer.issuer`, `service.reviewBaseUrl`,
-  the review page's `publicOrigin`, and the issuer's discovered `authorization_endpoint`.
+  Use HTTPS for `resourceServer.resource`, `resourceServer.issuers.<id>.issuer`,
+  `service.reviewBaseUrl`, the review page's `publicOrigin`, and the issuer's discovered
+  `authorization_endpoint`.
   The review page can fetch discovery from a loopback HTTP `signIn.issuer`. In production this
   works only when the discovery document publishes an HTTPS `authorization_endpoint`. A typical
   local issuer publishes an HTTP one, which production refuses.
-- `resourceServer.allowInsecureHttp: true` requires development and permits plain HTTP
-  to a non-loopback issuer and to a configured JWKS URI.
+- `resourceServer.issuers.<id>.allowInsecureHttp: true` requires development and permits plain HTTP
+  to a non-loopback issuer and to a configured JWKS URI for that entry.
 - For an explicitly configured JWKS URI, HTTPS can reach loopback and private addresses.
-  Plain HTTP works on loopback, and beyond loopback requires `resourceServer.allowInsecureHttp: true`.
+  Plain HTTP works on loopback, and beyond loopback requires
+  `resourceServer.issuers.<id>.allowInsecureHttp: true`.
   The fetch policy blocks cloud-metadata addresses.
 
 {/* Evidence: crates/registry-breg-mcp/src/config.rs, RuntimeConfig, REMOVED_KEYS, findings,
     cross_member_findings, audience-reused, exchange-client-admitted-inbound;
-    crates/registry-platform-oidc/src/lib.rs, declared_jwks_fetch_policy;
+    crates/registry-platform-oidc/src/lib.rs, IssuerSet, declared_jwks_fetch_policy;
     crates/registry-mcp-edge/src/server.rs, METADATA_PREFIX;
-    crates/registry-mcp-edge/src/config.rs, development_settings, deserialize_insecure_http;
+    crates/registry-mcp-edge/src/config.rs, ResourceServerConfig, development_settings;
+    crates/registry-platform-config/src/caller_issuers.rs, CallerIssuers;
     crates/registry-platform-config/src/posture.rs, diagnostics;
     crates/registry-mcp/src/adapter.rs, response_bytes;
     crates/registry-mcp/src/runtime.rs, build_with_posture;
     crates/registry-breg-review/src/lib.rs, build;
     crates/registry-breg-mcp/src/runtime.rs, build_with_posture;
     crates/registry-breg-mcp/src/gateway.rs, prepare_review;
-    crates/registry-platform-config/src/blocks.rs, PrivateListenerConfig. */}
+    crates/registry-platform-config/src/blocks.rs, PrivateListenerConfig, deserialize_insecure_http. */}
 
 {/* Generated from products/breg/generated/mcp-runtime/mcp-runtime.schema.json,
     through src/data/generated/breg-configuration.json, by
@@ -607,11 +620,15 @@ A request refused before any tool runs gets an RFC 9457 problem:
 
 | Status | `code` |
 |---|---|
-| 401 | `unauthorized` or `invalid-token`, with a `WWW-Authenticate` challenge |
+| 401 | `unauthorized`, `invalid-token`, or `platform.task-grant.development-assertion` (for a development-marked token in production), with a `WWW-Authenticate` challenge |
 | 403 | `insufficient-scope`, or `forbidden` for a wrong `Host` or any `Origin` header |
 | 404 | `not-found` |
 | 429 | `rate-limited`, with `Retry-After` |
 | 503 | `temporarily-unavailable` |
+
+In development posture (`--posture development` or `REGISTRY_STACK_POSTURE=development`), pre-tool
+refusal bodies also include a `failedCheck` member naming the check that refused the request.
+Production omits `failedCheck`.
 
 {/* Evidence: crates/registry-breg-mcp/src/problems.rs, ToolErrorCode, ToolError, problem_code,
     token_code; crates/registry-breg/src/mutation.rs, check_task_authority;

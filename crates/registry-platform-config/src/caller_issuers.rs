@@ -52,7 +52,7 @@ static CLIENT_ACTOR_KINDS: ExplicitProductionSetting = ExplicitProductionSetting
 
 /// The claim names a scope claim may not take: they identify the caller, so
 /// reading scopes from one would grant by identity.
-const RESERVED_SCOPE_CLAIMS: [&str; 4] = ["sub", "client_id", "azp", "aud"];
+pub const RESERVED_SCOPE_CLAIMS: [&str; 4] = ["sub", "client_id", "azp", "aud"];
 
 /// The default scope claim.
 const DEFAULT_SCOPE_CLAIM: &str = "scope";
@@ -400,11 +400,15 @@ impl ClientRule for PackageClients {
     }
 }
 
-fn default_access_token_type() -> Stated<AccessTokenType> {
+/// The default `accessTokenType` (`at+jwt`) wrapped in [`Stated`].
+#[must_use]
+pub fn default_access_token_type() -> Stated<AccessTokenType> {
     Stated::wrap(AccessTokenType::AtJwt)
 }
 
-fn default_scope_claim() -> Stated<ScopeClaimName> {
+/// The default `scopeClaim` (`scope`) wrapped in [`Stated`].
+#[must_use]
+pub fn default_scope_claim() -> Stated<ScopeClaimName> {
     Stated::wrap(ScopeClaimName(
         ExternalId::new(DEFAULT_SCOPE_CLAIM).expect("scope is an external identifier"),
     ))

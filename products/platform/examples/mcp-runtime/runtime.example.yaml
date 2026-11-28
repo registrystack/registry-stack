@@ -13,16 +13,19 @@ secretProviders:
 resourceServer:
   # A TLS proxy on the same host publishes this name and forwards to the listener.
   resource: https://citizen-assistant.example.invalid/mcp
-  issuer: https://login.example.invalid
-  jwksSource:
-    type: static
-    documentRef: secret:env/MCP_JWKS
-  # Enable only for an explicitly isolated local fixture, never to bypass TLS.
-  allowInsecureHttp: false
-  algorithms: [EdDSA]
-  allowedClients: [chat-host]
   requiredScopes: [citizen:self]
-  scopeClaim: scope
+  issuers:
+    main:
+      issuer: https://login.example.invalid
+      audience: https://citizen-assistant.example.invalid/mcp
+      jwksSource:
+        type: static
+        documentRef: secret:env/MCP_JWKS
+      # Enable only for an explicitly isolated local fixture, never to bypass TLS.
+      allowInsecureHttp: false
+      algorithms: [EdDSA]
+      allowedClients: [chat-host]
+      scopeClaim: scope
 audit:
   hashKeyRef: secret:env/MCP_AUDIT_KEY
   destination: stdout

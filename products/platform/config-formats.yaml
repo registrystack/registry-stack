@@ -131,9 +131,9 @@ formats:
     example: products/platform/examples/mcp-runtime/runtime.example.yaml
     conformance:
       requiredText: /name
-      optionalText: /resourceServer/scopeClaim
+      optionalText: /resourceServer/issuers/main/scopeClaim
       integer: /rateLimits/perPrincipal/requestsPerMinute
-      boolean: /resourceServer/allowInsecureHttp
+      boolean: /resourceServer/issuers/main/allowInsecureHttp
       idList: none
       set: /bindings/0/tools
       reference: none
@@ -141,17 +141,17 @@ formats:
     securityMembers:
       - pointer: /listener/bind
         whenOmitted: refused
-      - pointer: /resourceServer/algorithms
+      - pointer: /resourceServer/issuers/*/algorithms
         whenOmitted: refused
       - pointer: /resourceServer/resource
         whenOmitted: refused
-      - pointer: /resourceServer/issuer
+      - pointer: /resourceServer/issuers/*/issuer
         whenOmitted: refused
-      - pointer: /resourceServer/jwksSource
+      - pointer: /resourceServer/issuers/*/jwksSource
         whenOmitted: refused
-      - pointer: /resourceServer/allowedClients
+      - pointer: /resourceServer/issuers/*/allowedClients
         whenOmitted: refused
-      - pointer: /resourceServer/allowInsecureHttp
+      - pointer: /resourceServer/issuers/*/allowInsecureHttp
         whenOmitted: closed
       - pointer: /resourceServer/requiredScopes
         whenOmitted: refused
@@ -183,7 +183,7 @@ formats:
         whenOmitted: refused
       - pointer: /rateLimits
         whenOmitted: refused
-    restrictingMembers: [/resourceServer/resource, /resourceServer/issuer, /resourceServer/jwksSource, /resourceServer/algorithms, /resourceServer/allowedClients, /resourceServer/requiredScopes, /bindings/*/tools, /bindings/*/provider/registry/scopes, /bindings/*/provider/authorization/scopes, /bindings/*/provider/baseUrl, /bindings/*/provider/contractDigest, /bindings/*/provider/audience, /bindings/*/provider/operations, /bindings/*/provider/dataClass]
+    restrictingMembers: [/resourceServer/resource, /resourceServer/issuers/*/issuer, /resourceServer/issuers/*/jwksSource, /resourceServer/issuers/*/algorithms, /resourceServer/issuers/*/allowedClients, /resourceServer/requiredScopes, /bindings/*/tools, /bindings/*/provider/registry/scopes, /bindings/*/provider/authorization/scopes, /bindings/*/provider/baseUrl, /bindings/*/provider/contractDigest, /bindings/*/provider/audience, /bindings/*/provider/operations, /bindings/*/provider/dataClass]
 
   - id: platform/session-runtime
     product: platform
@@ -444,18 +444,18 @@ formats:
     check: breg-mcp --runtime-config {file} check
     example: products/breg/examples/mcp-runtime/runtime.yaml
     conformance:
-      requiredText: /resourceServer/issuer
+      requiredText: /resourceServer/issuers/main/issuer
       optionalText: /audit/path
       integer: /rateLimits/perCitizen/requestsPerMinute
       boolean: none
     securityMembers:
       - pointer: /listener/bind
         whenOmitted: refused
-      - pointer: /resourceServer/algorithms
+      - pointer: /resourceServer/issuers/*/algorithms
         whenOmitted: refused
-      - pointer: /resourceServer/allowedClients
+      - pointer: /resourceServer/issuers/*/allowedClients
         whenOmitted: refused
-      - pointer: /resourceServer/allowInsecureHttp
+      - pointer: /resourceServer/issuers/*/allowInsecureHttp
         whenOmitted: closed
       - pointer: /resourceServer/requiredScopes
         whenOmitted: refused
@@ -465,7 +465,7 @@ formats:
         whenOmitted: refused
       - pointer: /rateLimits
         whenOmitted: refused
-    restrictingMembers: [/resourceServer/algorithms, /resourceServer/allowedClients, /resourceServer/requiredScopes]
+    restrictingMembers: [/resourceServer/issuers/*/algorithms, /resourceServer/issuers/*/allowedClients, /resourceServer/requiredScopes]
   - id: breg/review-runtime
     product: breg
     title: Citizen review page runtime configuration

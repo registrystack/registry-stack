@@ -11,6 +11,21 @@
       ],
       "type": "string"
     },
+    "AccessTokenType": {
+      "description": "The access-token type an issuer entry admits.",
+      "oneOf": [
+        {
+          "const": "at+jwt",
+          "description": "RFC 9068 access tokens, typed `at+jwt` or `application/at+jwt`.",
+          "type": "string"
+        },
+        {
+          "const": "JWT",
+          "description": "Access tokens typed `JWT`, from a provider that does not type them\n`at+jwt`. An ID token stays refused.",
+          "type": "string"
+        }
+      ]
+    },
     "ApplicationConfig": {
       "additionalProperties": false,
       "description": "The proposal-mode Action and its target input, resolved by the gateway.",
@@ -140,6 +155,15 @@
         }
       ]
     },
+    "DeclaredActorKind": {
+      "description": "An actor kind an operator declares for a caller.",
+      "enum": [
+        "human",
+        "agent",
+        "service"
+      ],
+      "type": "string"
+    },
     "DetailsConfig": {
       "additionalProperties": false,
       "description": "The Record type holding the citizen's own record, found through the agent\nprofile's linked lookup.",
@@ -168,7 +192,7 @@
         },
         "clientId": {
           "$ref": "#/$defs/ExternalId",
-          "description": "The gateway's client identifier at the authorization server. It may\nnot also be one of `resourceServer.allowedClients`."
+          "description": "The gateway's client identifier at the authorization server. It may\nnot also be one of any issuer entry's `allowedClients`."
         },
         "privateKeyRef": {
           "$ref": "#/$defs/SecretReference",
@@ -208,6 +232,10 @@
         "root"
       ],
       "type": "object"
+    },
+    "IssuerActorKind": {
+      "$ref": "#/$defs/DeclaredActorKind",
+      "description": "The kind every token from one issuer is treated as."
     },
     "JwksSource": {
       "description": "Where a runtime obtains the OIDC issuer's signing keys.",
@@ -434,58 +462,16 @@
       "additionalProperties": false,
       "description": "The inbound half: how a chat host's access token is verified.",
       "properties": {
-        "algorithms": {
-          "description": "The asymmetric signature algorithms an accepted token may use.",
-          "items": {
-            "$ref": "#/$defs/AccessTokenAlgorithm"
+        "issuers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ResourceServerIssuerConfig"
           },
-          "maxItems": 128,
-          "minItems": 1,
-          "type": "array",
-          "uniqueItems": true
-        },
-        "allowInsecureHttp": {
-          "default": false,
-          "description": "Permit plain HTTP beyond loopback to the declared issuer and to a JWKS\nURI declared in `jwksSource`. Requires declared development posture.",
-          "type": "boolean",
-          "x-registry-development-only": [
-            "platform.posture.insecure-issuer-http"
-          ]
-        },
-        "allowedClients": {
-          "description": "The chat-host clients whose tokens the gateway accepts.",
-          "items": {
-            "$ref": "#/$defs/ExternalId"
+          "description": "The issuers a token may come from, by issuer id.",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
           },
-          "maxItems": 128,
-          "minItems": 1,
-          "type": "array",
-          "uniqueItems": true
-        },
-        "issuer": {
-          "$ref": "#/$defs/Url",
-          "description": "The exact issuer accepted in access-token `iss` claims. An https URL\nwith no query or fragment. Plain HTTP requires development. Beyond\nloopback it also requires `allowInsecureHttp`.",
-          "x-registry-development-only": [
-            "platform.posture.mcp-http-published-issuer"
-          ]
-        },
-        "jwksSource": {
-          "$ref": "#/$defs/JwksSource",
-          "default": {
-            "type": "discovery"
-          },
-          "description": "Where the issuer's signing keys come from. Omitted, they are read\nthrough the issuer's OpenID Connect discovery document.",
-          "x-registry-development-only": [
-            "platform.posture.test-issuer"
-          ]
-        },
-        "maximumTokenLifetimeSeconds": {
-          "default": 3600,
-          "description": "The longest lifetime an accepted access token may declare, from its\n`iat` to its `exp`, in seconds.",
-          "format": "uint64",
-          "maximum": 86400,
-          "minimum": 1,
-          "type": "integer"
+          "type": "object"
         },
         "requiredScopes": {
           "description": "Scopes every accepted token must carry. There is no sentinel for\n\"any scope\": a gateway that acts for a citizen always names the\nscope that consent was given for.",
@@ -499,23 +485,125 @@
         },
         "resource": {
           "$ref": "#/$defs/Url",
-          "description": "This gateway's resource identifier: the exact URL of its MCP endpoint,\nwhich every accepted token must name as its audience. An https URL\nwhose path is `/mcp`, with no query or fragment; plain http is\naccepted when the process declares development.",
+          "description": "This gateway's resource identifier: the exact URL of its MCP endpoint.\nAn https URL whose path is `/mcp`, with no query or fragment; plain\nhttp is accepted when the process declares development.",
           "x-registry-development-only": [
             "platform.posture.mcp-http-resource"
           ]
-        },
-        "scopeClaim": {
-          "$ref": "#/$defs/ExternalId",
-          "default": "scope",
-          "description": "The access-token claim that carries the granted scopes."
         }
       },
       "required": [
         "resource",
-        "issuer",
-        "algorithms",
-        "allowedClients",
+        "issuers",
         "requiredScopes"
+      ],
+      "type": "object"
+    },
+    "ResourceServerIssuerConfig": {
+      "additionalProperties": false,
+      "description": "One issuer this gateway accepts access tokens from: the shared\ncaller-issuer core with list-only clients, plus the entry's asymmetric\nalgorithms and token lifetime ceiling.",
+      "properties": {
+        "accessTokenType": {
+          "$ref": "#/$defs/AccessTokenType",
+          "default": "at+jwt",
+          "description": "The access-token type the entry admits. Absent reads `at+jwt`.",
+          "x-registry-explicit-production": [
+            "platform.posture.jwt-access-token"
+          ]
+        },
+        "actorKind": {
+          "$ref": "#/$defs/IssuerActorKind",
+          "description": "The kind every token from this issuer is treated as. Absent declares\nnone.",
+          "x-registry-explicit-production": [
+            "platform.posture.issuer-actor-kind"
+          ]
+        },
+        "algorithms": {
+          "description": "The asymmetric signature algorithms an accepted token from this issuer\nmay use.",
+          "items": {
+            "$ref": "#/$defs/AccessTokenAlgorithm"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "allowInsecureHttp": {
+          "default": false,
+          "description": "Permit plain HTTP beyond loopback to the configured issuer and to a\nJWKS URI declared in configuration. Loopback needs no setting. The\nvalue `true` is a development-only setting: the loader records it, and\nproduction refuses it.",
+          "type": "boolean",
+          "x-registry-development-only": [
+            "platform.posture.insecure-issuer-http"
+          ]
+        },
+        "allowedClients": {
+          "description": "The clients whose tokens the entry admits.",
+          "items": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "audience": {
+          "description": "The audience every accepted access token must carry in `aud`.",
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "clientActorKinds": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DeclaredActorKind"
+          },
+          "description": "The kind tokens from each named client are treated as. Absent declares\nnone. Not combined with `actorKind`.",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object",
+          "x-registry-explicit-production": [
+            "platform.posture.client-actor-kinds"
+          ]
+        },
+        "issuer": {
+          "$ref": "#/$defs/Url",
+          "description": "The exact issuer accepted in access-token `iss` claims. An https URL\nwith no query or fragment. Plain HTTP requires development. Beyond\nloopback it also requires `allowInsecureHttp`.",
+          "x-registry-development-only": [
+            "platform.posture.mcp-http-published-issuer"
+          ]
+        },
+        "jwksSource": {
+          "$ref": "#/$defs/JwksSource",
+          "default": {
+            "type": "discovery"
+          },
+          "description": "Where the issuer's signing keys come from. Absent reads the issuer's\nOpenID Connect discovery document.",
+          "x-registry-development-only": [
+            "platform.posture.test-issuer"
+          ]
+        },
+        "maximumTokenLifetimeSeconds": {
+          "default": 3600,
+          "description": "The longest lifetime an accepted access token from this issuer may\ndeclare, from its `iat` to its `exp`, in seconds.",
+          "format": "uint64",
+          "maximum": 86400,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "scopeClaim": {
+          "$ref": "#/$defs/ScopeClaimName",
+          "default": "scope",
+          "description": "The claim that carries scopes. Absent reads `scope`.",
+          "x-registry-explicit-production": [
+            "platform.posture.scope-claim"
+          ]
+        }
+      },
+      "required": [
+        "issuer",
+        "audience",
+        "allowedClients",
+        "algorithms"
       ],
       "type": "object"
     },
@@ -525,6 +613,10 @@
       "minLength": 1,
       "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:(?:[A-Za-z0-9._~:/?\\[\\]@!$&'()*+,;=-]|%[0-9A-Fa-f]{2})*$",
       "type": "string"
+    },
+    "ScopeClaimName": {
+      "$ref": "#/$defs/ExternalId",
+      "description": "The name of the claim that carries scopes."
     },
     "ScopeToken": {
       "description": "An RFC 6749 scope token: printable ASCII other than space, `\"`, and `\\`.",

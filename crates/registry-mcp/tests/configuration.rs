@@ -8,7 +8,19 @@ fn citizen() -> Value {
         "apiVersion":"id.registrystack.org/formats/platform/mcp-runtime/v1alpha1","kind":"PlatformMcpRuntimeConfig","name":"Synthetic citizen service",
         "listener":{"bind":"127.0.0.1:8110","tlsTermination":"loopback-plaintext","networkExposure":"private-address"},
         "secretProviders":{"environment":{}},
-        "resourceServer":{"resource":"https://citizen-assistant.example.invalid/mcp","issuer":"https://login.example.invalid/","jwksSource":{"type":"static","documentRef":"secret:env/MCP_TEST_JWKS"},"algorithms":["EdDSA"],"allowedClients":["chat-host"],"requiredScopes":["citizen:self"]},
+        "resourceServer":{
+            "resource":"https://citizen-assistant.example.invalid/mcp",
+            "requiredScopes":["citizen:self"],
+            "issuers":{
+                "main":{
+                    "issuer":"https://login.example.invalid/",
+                    "audience":"https://citizen-assistant.example.invalid/mcp",
+                    "jwksSource":{"type":"static","documentRef":"secret:env/MCP_TEST_JWKS"},
+                    "algorithms":["EdDSA"],
+                    "allowedClients":["chat-host"]
+                }
+            }
+        },
         "audit":{"hashKeyRef":"secret:env/MCP_TEST_AUDIT_KEY","destination":"stdout"},
         "rateLimits":{"perPrincipal":{"requestsPerMinute":30,"burst":10},"perClient":{"requestsPerMinute":600,"burst":100}},
         "bindings":[{"name":"citizen","tools":["get_my_details"],"provider":{"type":"breg","registry":{"baseUrl":"http://127.0.0.1:8112/","accessProfile":"citizen-agent","audience":"urn:fixture:breg","scopes":["citizen:self"]},"exchange":{"tokenEndpoint":"https://login.example.invalid/token","clientId":"citizen-gateway","privateKeyRef":"secret:env/MCP_TEST_PRIVATE_KEY","assertionAudience":"https://login.example.invalid/"},"service":{"name":"Synthetic address correction","description":"Correct a synthetic record.","disclosure":"The assistant sees the values you authorize.","details":{"recordType":"person-address"},"application":{"action":"correct-address","targetInput":"address"},"reviewBaseUrl":"https://review.example.invalid/"}}}]
@@ -337,7 +349,7 @@ fn old_citizen_rate_bucket_names_the_replacement() {
 fn production_refuses_http_published_endpoints() {
     let mut config = citizen();
     config["bindings"][0]["provider"]["service"]["reviewBaseUrl"] = json!("http://127.0.0.1:8113/");
-    config["resourceServer"]["issuer"] = json!("http://127.0.0.1:8111/");
+    config["resourceServer"]["issuers"]["main"]["issuer"] = json!("http://127.0.0.1:8111/");
     assert_code_and_path(
         &config,
         "breg.posture.review-http-public-origin",
@@ -346,7 +358,7 @@ fn production_refuses_http_published_endpoints() {
     assert_code_and_path(
         &config,
         "platform.posture.mcp-http-published-issuer",
-        "/resourceServer/issuer",
+        "/resourceServer/issuers/main/issuer",
     );
 }
 
@@ -367,7 +379,7 @@ fn development_lists_http_published_endpoints() {
     let mut config = citizen();
     config["bindings"][0]["provider"]["service"]["reviewBaseUrl"] =
         json!("http://review.example.test/");
-    config["resourceServer"]["issuer"] = json!("http://127.0.0.1:8111/");
+    config["resourceServer"]["issuers"]["main"]["issuer"] = json!("http://127.0.0.1:8111/");
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().canonicalize().unwrap().join("runtime.json");
     std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
@@ -388,7 +400,7 @@ fn development_lists_http_published_endpoints() {
         ),
         (
             "platform.posture.mcp-http-published-issuer",
-            "/resourceServer/issuer",
+            "/resourceServer/issuers/main/issuer",
         ),
     ] {
         assert!(settings
@@ -427,7 +439,7 @@ async fn production_report_cannot_be_paired_with_a_development_witness() {
 fn published_endpoint_refusals_name_both_migrations() {
     let mut config = citizen();
     config["resourceServer"]["resource"] = json!("http://127.0.0.1:8110/mcp");
-    config["resourceServer"]["issuer"] = json!("http://issuer.example.test");
+    config["resourceServer"]["issuers"]["main"]["issuer"] = json!("http://issuer.example.test");
     config["bindings"][0]["provider"]["service"]["reviewBaseUrl"] =
         json!("http://review.example.test/");
     let report = check(&config).to_json_value();
@@ -471,7 +483,7 @@ fn published_endpoint_refusals_name_both_migrations() {
 #[test]
 fn production_accepts_loopback_http_jwks_for_an_https_issuer() {
     let mut config = citizen();
-    config["resourceServer"]["jwksSource"] =
+    config["resourceServer"]["issuers"]["main"]["jwksSource"] =
         json!({"type": "uri", "uri": "http://127.0.0.1:8082/keys"});
     let report = check_with_posture(&config, Posture::Production);
     assert!(!report.has_errors(), "{}", report.render_human());
@@ -480,7 +492,7 @@ fn production_accepts_loopback_http_jwks_for_an_https_issuer() {
 #[test]
 fn an_http_issuer_beyond_loopback_names_its_one_remedy() {
     let mut config = citizen();
-    config["resourceServer"]["issuer"] = json!("http://issuer.example.test");
+    config["resourceServer"]["issuers"]["main"]["issuer"] = json!("http://issuer.example.test");
     let report = check_with_posture(&config, Posture::Development).to_json_value();
     let diagnostic = report
         .as_array()
@@ -488,12 +500,15 @@ fn an_http_issuer_beyond_loopback_names_its_one_remedy() {
         .iter()
         .find(|diagnostic| diagnostic["code"] == "platform.mcp-runtime.insecure-resource-server")
         .unwrap_or_else(|| panic!("{report}"));
-    assert_eq!(diagnostic["path"], "/resourceServer/issuer");
+    assert_eq!(diagnostic["path"], "/resourceServer/issuers/main/issuer");
     assert_eq!(
         diagnostic["message"],
         "The issuer uses plain http beyond loopback without allowInsecureHttp."
     );
-    assert_eq!(diagnostic["suggestedAction"], "Write an https issuer URL. For plain http, start with `rstack dev` or declare development with REGISTRY_STACK_POSTURE=development or --posture development; beyond loopback, also set resourceServer.allowInsecureHttp: true.");
+    assert_eq!(
+        diagnostic["suggestedAction"],
+        registry_breg_mcp::config::ISSUER_REMEDY
+    );
 }
 
 #[test]
@@ -510,12 +525,12 @@ fn production_reports_http_review_url_posture_and_structure_together() {
 fn malformed_configuration_still_reports_http_issuer_and_review_origin() {
     let mut config = citizen();
     config["unknown"] = json!(true);
-    config["resourceServer"]["issuer"] = json!("http://127.0.0.1:8111/");
+    config["resourceServer"]["issuers"]["main"]["issuer"] = json!("http://127.0.0.1:8111/");
     config["bindings"][0]["provider"]["service"]["reviewBaseUrl"] = json!("http://127.0.0.1:8113/");
     assert_code_and_path(
         &config,
         "platform.posture.mcp-http-published-issuer",
-        "/resourceServer/issuer",
+        "/resourceServer/issuers/main/issuer",
     );
     assert_code_and_path(
         &config,
@@ -553,8 +568,9 @@ fn citizen_with_file_secrets(root: &std::path::Path) -> Value {
     }
     let mut config = citizen();
     config["secretProviders"] = json!({"file":{"root":secrets}});
-    config["resourceServer"]["jwksSource"]["documentRef"] = json!("secret:file/jwks");
-    config["resourceServer"]["algorithms"] = json!(["ES256"]);
+    config["resourceServer"]["issuers"]["main"]["jwksSource"]["documentRef"] =
+        json!("secret:file/jwks");
+    config["resourceServer"]["issuers"]["main"]["algorithms"] = json!(["ES256"]);
     config["audit"]["hashKeyRef"] = json!("secret:file/audit-key");
     config["bindings"][0]["provider"]["exchange"]["privateKeyRef"] =
         json!("secret:file/private-key");
@@ -568,16 +584,16 @@ fn declared(posture: Posture) -> registry_platform_config::DeclaredPosture {
     }
 }
 
-/// Every gated member is recorded while the file decodes, at the pointer
+/// Every gated member is recorded when the file loads, at the pointer
 /// `development_settings` names, so the runtime's own list and the loader's
 /// report cannot drift apart.
 #[test]
 fn development_settings_list_what_the_decoder_records() {
     let mut config = citizen();
     config["resourceServer"]["resource"] = json!("http://127.0.0.1:8110/mcp");
-    config["resourceServer"]["issuer"] = json!("http://login.example.invalid/");
-    config["resourceServer"]["allowInsecureHttp"] = json!(true);
-    config["resourceServer"]["jwksSource"] =
+    config["resourceServer"]["issuers"]["main"]["issuer"] = json!("http://login.example.invalid/");
+    config["resourceServer"]["issuers"]["main"]["allowInsecureHttp"] = json!(true);
+    config["resourceServer"]["issuers"]["main"]["jwksSource"] =
         json!({"type":"test-issuer","documentRef":"secret:env/MCP_TEST_JWKS"});
     config["audit"]["hashKeyCustody"] = json!("development-generated");
     config["bindings"][0]["provider"]["service"]["reviewBaseUrl"] =
@@ -620,4 +636,169 @@ async fn production_refuses_a_development_loaded_audit_key_custody() {
             && text.contains("rstack dev"),
         "{text}"
     );
+}
+
+#[test]
+fn moved_resource_server_keys_are_refused_with_their_issuer_replacements() {
+    for (key, value) in [
+        ("issuer", json!("https://login.example.invalid")),
+        ("jwksSource", json!({"type": "discovery"})),
+        ("allowInsecureHttp", json!(false)),
+        ("algorithms", json!(["EdDSA"])),
+        ("allowedClients", json!(["chat-host"])),
+        ("scopeClaim", json!("scope")),
+        ("maximumTokenLifetimeSeconds", json!(3600)),
+    ] {
+        let mut config = citizen();
+        config["resourceServer"]
+            .as_object_mut()
+            .unwrap()
+            .insert(key.to_owned(), value);
+        let report = check(&config).to_json_value();
+        let path = format!("/resourceServer/{key}");
+        let diagnostic = report
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|finding| finding["code"] == "config.removed-key" && finding["path"] == path)
+            .unwrap_or_else(|| panic!("expected config.removed-key at {path}: {report}"));
+        assert!(
+            diagnostic["suggestedAction"]
+                .as_str()
+                .unwrap_or("")
+                .contains("resourceServer.issuers.ISSUER_ID"),
+            "{path}: {diagnostic}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn gateway_loads_a_two_entry_issuer_set_and_verifies_a_token_from_each_entry() {
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+    use registry_platform_testing::{jwks_from_private_jwk, sign_compact_jwt_with_key};
+    use std::os::unix::fs::PermissionsExt as _;
+    use tower::ServiceExt as _;
+
+    const RESOURCE: &str = "https://citizen-assistant.example.invalid/mcp";
+    const ISSUER_A: &str = "https://issuer-a.example.invalid";
+    const ISSUER_B: &str = "https://issuer-b.example.invalid";
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let secrets = root.join("secrets");
+    std::fs::create_dir(&secrets).unwrap();
+    std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let key_a = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
+    let key_b = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
+    let exchange_key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
+    let exchange_json = json!({
+        "kty": exchange_key.kty, "kid": exchange_key.kid, "alg": exchange_key.alg,
+        "crv": exchange_key.crv, "x": exchange_key.x, "y": exchange_key.y, "d": exchange_key.d,
+    });
+    for (name, bytes) in [
+        (
+            "jwks-a",
+            serde_json::to_vec(&jwks_from_private_jwk(&key_a)).unwrap(),
+        ),
+        (
+            "jwks-b",
+            serde_json::to_vec(&jwks_from_private_jwk(&key_b)).unwrap(),
+        ),
+        ("audit-key", vec![7; 32]),
+        ("private-key", serde_json::to_vec(&exchange_json).unwrap()),
+    ] {
+        let file = secrets.join(name);
+        std::fs::write(&file, bytes).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let config = json!({
+        "apiVersion": "id.registrystack.org/formats/platform/mcp-runtime/v1alpha1",
+        "kind": "PlatformMcpRuntimeConfig",
+        "name": "Two-issuer citizen service",
+        "listener": {"bind": "127.0.0.1:8110", "tlsTermination": "loopback-plaintext", "networkExposure": "private-address"},
+        "secretProviders": {"file": {"root": secrets}},
+        "resourceServer": {
+            "resource": RESOURCE,
+            "requiredScopes": ["citizen:self"],
+            "issuers": {
+                "primary": {
+                    "issuer": ISSUER_A,
+                    "audience": RESOURCE,
+                    "jwksSource": {"type": "static", "documentRef": "secret:file/jwks-a"},
+                    "algorithms": ["ES256"],
+                    "allowedClients": ["chat-a"]
+                },
+                "partner": {
+                    "issuer": ISSUER_B,
+                    "audience": "api://partner-mcp",
+                    "jwksSource": {"type": "static", "documentRef": "secret:file/jwks-b"},
+                    "accessTokenType": "JWT",
+                    "scopeClaim": "scp",
+                    "algorithms": ["ES256"],
+                    "allowedClients": ["chat-b"]
+                }
+            }
+        },
+        "audit": {"hashKeyRef": "secret:file/audit-key", "destination": "stdout"},
+        "rateLimits": {"perPrincipal": {"requestsPerMinute": 30, "burst": 10}, "perClient": {"requestsPerMinute": 600, "burst": 100}},
+        "bindings": [{
+            "name": "citizen",
+            "tools": ["describe_service"],
+            "provider": {
+                "type": "breg",
+                "registry": {"baseUrl": "http://127.0.0.1:8112/", "accessProfile": "citizen-agent", "audience": "urn:fixture:breg", "scopes": ["citizen:self"]},
+                "exchange": {"tokenEndpoint": "https://login.example.invalid/token", "clientId": "citizen-gateway", "privateKeyRef": "secret:file/private-key", "assertionAudience": ISSUER_A},
+                "service": {"name": "Synthetic address correction", "description": "Correct a synthetic record.", "disclosure": "The assistant sees the values you authorize.", "details": {"recordType": "person-address"}, "application": {"action": "correct-address", "targetInput": "address"}, "reviewBaseUrl": "https://review.example.invalid/"}
+            }
+        }]
+    });
+    let path = root.join("runtime.json");
+    std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+    let loaded = RuntimeConfig::load_with_posture(&path, declared(Posture::Production))
+        .expect("two-entry registry-mcp runtime loads");
+    let app = registry_mcp::runtime::build_with_posture(&loaded)
+        .await
+        .expect("two-entry registry-mcp builds");
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let token_a = sign_compact_jwt_with_key(
+        &key_a,
+        "at+jwt",
+        key_a.kid.as_deref().unwrap(),
+        json!({"iss": ISSUER_A, "sub": "citizen-a", "aud": RESOURCE, "client_id": "chat-a", "scope": "citizen:self", "iat": now, "exp": now + 300}),
+    );
+    let token_b = sign_compact_jwt_with_key(
+        &key_b,
+        "JWT",
+        key_b.kid.as_deref().unwrap(),
+        json!({"iss": ISSUER_B, "sub": "citizen-b", "aud": "api://partner-mcp", "azp": "chat-b", "scp": "citizen:self", "iat": now, "exp": now + 300}),
+    );
+    for token in [&token_a, &token_b] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("host", "citizen-assistant.example.invalid")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("accept", "application/json, text/event-stream")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "describe_service", "arguments": {}}})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
 }
