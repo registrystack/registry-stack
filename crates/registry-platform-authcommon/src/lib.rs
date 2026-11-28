@@ -11,7 +11,7 @@ pub use refusal::{
     DeclaredScope, RefusalLine, RefusalNote, RefusalRecorder, DECLARED_VALUE_MAX_BYTES,
     REFUSAL_LOG_LINES_PER_WINDOW, REFUSAL_LOG_WINDOW,
 };
-pub use refusal::{FailedCheck, RefusalTraceId};
+pub use refusal::{FailedCheck, RefusalClass, RefusalTraceId};
 #[cfg(feature = "refusal-recorder")]
 pub use tracing as __tracing;
 

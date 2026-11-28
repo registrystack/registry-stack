@@ -329,7 +329,7 @@ pub(super) async fn dispatch(
     }
     let surface = match authorize_action_checked(&service, &route, &claims, &options) {
         Ok(surface) => surface,
-        Err(check) => return refusal(concealed(check)).await,
+        Err(check) => return refusal(profile_not_authorized(check)).await,
     };
     if !single_content_type(&headers, "application/json") {
         return refusal(unsupported_media_type()).await;

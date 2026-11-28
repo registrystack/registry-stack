@@ -831,13 +831,12 @@ async fn a_human_only_profile_refuses_an_unspecified_kind() {
         .send(&standing_human_path(), &[bearer(&token)], None)
         .await;
 
-    // The concealed answer: the caller learns nothing about the profile.
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         refusal_note(&response).check,
         registry_platform_authcommon::FailedCheck::ActorKind
     );
-    assert_eq!(body_json(response).await["code"], "resource.not_found");
+    assert_eq!(body_json(response).await["code"], "profile.not-authorized");
     assert_eq!(harness.records.calls.load(Ordering::SeqCst), 0);
 }
 
@@ -883,12 +882,12 @@ async fn a_token_kind_that_contradicts_the_declared_kind_is_refused() {
         .send(&standing_human_path(), &[bearer(&token)], None)
         .await;
 
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         refusal_note(&response).check,
         registry_platform_authcommon::FailedCheck::ActorKind
     );
-    assert_eq!(body_json(response).await["code"], "authentication.refused");
+    assert_eq!(body_json(response).await["code"], "profile.not-authorized");
     assert_eq!(harness.records.calls.load(Ordering::SeqCst), 0);
 }
 
@@ -904,7 +903,7 @@ async fn an_unlisted_client_is_refused() {
         .send(&standing_human_path(), &[bearer(&token)], None)
         .await;
 
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         refusal_note(&response).check,
         registry_platform_authcommon::FailedCheck::TokenClient
@@ -928,7 +927,7 @@ async fn an_identity_only_token_is_refused_without_a_declared_kind() {
         let response = harness
             .send(&standing_human_path(), &[bearer(&token)], None)
             .await;
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{claims}");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{claims}");
         let note = refusal_note(&response);
         assert_eq!(
             note.check,
@@ -959,7 +958,7 @@ async fn a_scopeless_token_that_claims_a_kind_is_identity_only_without_a_declare
         let response = harness
             .send(&standing_human_path(), &[bearer(&token)], None)
             .await;
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{kind}");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{kind}");
         assert_eq!(
             refusal_note(&response).check,
             registry_platform_authcommon::FailedCheck::ActorKind,
@@ -1037,7 +1036,7 @@ async fn task_grant_is_exactly_bound_and_cannot_fall_back_to_standing_authority(
             None,
         )
         .await;
-    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     assert_eq!(harness.records.calls.load(Ordering::SeqCst), 1);
 
     let mut wider = claims;
@@ -1140,8 +1139,8 @@ async fn task_grant_must_name_the_request_principal_and_purpose() {
         let token = harness.signed_token(mismatched, "JWT");
         assert_eq!(
             delegated_read_status(&harness, &token).await,
-            StatusCode::NOT_FOUND,
-            "a grant that does not name the request's {claim} value is concealed"
+            StatusCode::FORBIDDEN,
+            "a grant that does not name the request's {claim} value is refused"
         );
         assert_eq!(harness.records.calls.load(Ordering::SeqCst), 1);
     }
@@ -1243,11 +1242,11 @@ async fn task_grant_tokens_are_issued_for_at_most_fifteen_minutes() {
             .await;
         assert_eq!(
             response.status(),
-            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
             "a task grant in a token issued for {} s is refused",
             expires_at - issued_at
         );
-        assert_eq!(body_json(response).await["code"], "authentication.refused");
+        assert_eq!(body_json(response).await["code"], "profile.not-authorized");
     }
     // A task-grant token's `iat` may not be later than now plus the
     // verifier's clock leeway.
@@ -1261,10 +1260,10 @@ async fn task_grant_tokens_are_issued_for_at_most_fifteen_minutes() {
         .await;
     assert_eq!(
         response.status(),
-        StatusCode::UNAUTHORIZED,
+        StatusCode::FORBIDDEN,
         "a task grant in a token issued a day ahead is refused"
     );
-    assert_eq!(body_json(response).await["code"], "authentication.refused");
+    assert_eq!(body_json(response).await["code"], "profile.not-authorized");
     assert_eq!(capped.records.calls.load(Ordering::SeqCst), 1);
 
     // Tokens without a task grant keep the deployment's ordinary ceiling.
@@ -1296,7 +1295,7 @@ async fn task_grant_tokens_are_issued_for_at_most_fifteen_minutes() {
     let week = uncapped.signed_token(grant(now - 604_200, now + 600), "JWT");
     assert_eq!(
         delegated_read_status(&uncapped, &week).await,
-        StatusCode::UNAUTHORIZED,
+        StatusCode::FORBIDDEN,
         "a week-long token with ten minutes left is refused"
     );
     let mut without_issued_at = grant(now, now + 600);
@@ -1311,7 +1310,7 @@ async fn task_grant_tokens_are_issued_for_at_most_fifteen_minutes() {
     );
     assert_eq!(
         delegated_read_status(&uncapped, &token).await,
-        StatusCode::UNAUTHORIZED,
+        StatusCode::FORBIDDEN,
         "a task grant in a token without an issue time is refused"
     );
     assert_eq!(uncapped.records.calls.load(Ordering::SeqCst), 0);
@@ -1361,7 +1360,7 @@ async fn standing_citizen_agent_requires_the_registered_client_actor_pair() {
             None,
         )
         .await;
-    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         refusal_note(&refused).check,
         registry_platform_authcommon::FailedCheck::Delegation
@@ -1424,7 +1423,7 @@ async fn standing_agent_actor_may_name_only_the_verified_token_issuer() {
         let refused = harness
             .send(&path, &[bearer(&harness.signed_token(claims, "JWT"))], None)
             .await;
-        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED, "{case}");
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{case}");
         assert_eq!(
             refusal_note(&refused).check,
             registry_platform_authcommon::FailedCheck::Delegation,
@@ -1881,7 +1880,7 @@ async fn empty_or_missing_row_boundary_claim_refuses_list_current_and_as_of_read
     let missing = harness.signed_token(missing, "JWT");
     for (token, status, code) in [
         (&empty, StatusCode::UNAUTHORIZED, "authentication.refused"),
-        (&missing, StatusCode::NOT_FOUND, "resource.not_found"),
+        (&missing, StatusCode::FORBIDDEN, "profile.not-authorized"),
     ] {
         for uri in uris {
             let before = harness.records.calls.load(Ordering::SeqCst);
@@ -3195,7 +3194,7 @@ async fn ambiguous_route_without_default_requires_explicit_selection_without_gue
     let token = harness.valid_token();
     let path = "/v1/records/cases/00000000-0000-4000-8000-000000000001";
     let response = harness.send(path, &[bearer(&token)], None).await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(harness.records.calls.load(Ordering::SeqCst), 0);
     let response = harness
         .send(
@@ -3813,7 +3812,7 @@ async fn the_development_body_names_the_failed_check_and_production_does_not() {
         (
             "/v1/records/cases/{RECORD_ID}?accessProfile=caseworker",
             Some(wrong_purpose.as_str()),
-            404,
+            403,
             "purpose",
         ),
     ];
@@ -3965,7 +3964,7 @@ async fn the_same_token_reaches_the_same_profile_in_both_postures() {
     assert!(
         production
             .iter()
-            .any(|(_, status, profile)| { *status == StatusCode::NOT_FOUND && profile.is_empty() }),
+            .any(|(_, status, profile)| { *status == StatusCode::FORBIDDEN && profile.is_empty() }),
         "a profile the token does not fit was refused: {production:?}"
     );
 }

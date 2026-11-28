@@ -413,7 +413,7 @@ async fn dispatch(
                     &claims,
                     selected.as_deref(),
                     &correlation,
-                    concealed(refusal.check),
+                    profile_not_authorized(refusal.check),
                     reason,
                 )
                 .await;

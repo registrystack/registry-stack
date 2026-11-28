@@ -25,6 +25,19 @@ pub(in crate::api) async fn answer(
     let Ok(selected) = selected_profile(raw_query.as_deref()) else {
         return concealed(FailedCheck::Visibility);
     };
+    if let Err(response) = ensure_proposal_route_admitted(
+        &service,
+        mutations,
+        &claims,
+        selected.as_deref(),
+        ProposalOperation::Answer,
+        HttpMethod::Post,
+        &correlation,
+    )
+    .await
+    {
+        return response;
+    }
     let action_id = match mutations.proposal_action_id(id).await {
         Ok(Some(action)) => action,
         Ok(None) => return concealed(FailedCheck::Visibility),

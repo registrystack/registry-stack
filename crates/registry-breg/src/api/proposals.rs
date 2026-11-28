@@ -619,7 +619,7 @@ pub(super) async fn known_action_refusal(
         )
         .await
     {
-        Ok(()) => concealed(check),
+        Ok(()) => profile_not_authorized(check),
         Err(_) => unavailable(),
     }
 }
@@ -660,8 +660,75 @@ async fn audited_list_concealment(
         })
         .await
     {
-        Ok(()) => concealed(check),
+        Ok(()) => profile_not_authorized(check),
         Err(_) => unavailable(),
+    }
+}
+
+/// Verify that at least one compiled Proposal action admits the caller for
+/// `operation` before any Proposal row lookup, so an unknown Proposal ID and an
+/// existing Proposal ID give byte-identical 403 `profile.not-authorized`
+/// answers on an admission failure without reading the database.
+pub(super) async fn ensure_proposal_route_admitted(
+    service: &HttpService,
+    mutations: &crate::postgres::PostgresRecordMutationService,
+    claims: &VerifiedRequestClaims,
+    selected: Option<&str>,
+    operation: ProposalOperation,
+    method: HttpMethod,
+    correlation: &RequestCorrelation,
+) -> Result<(), Response> {
+    let mut first_refusal = None;
+    for action in &service.registry.actions().actions {
+        if !matches!(action.execution, CompiledActionExecution::Proposal { .. }) {
+            continue;
+        }
+        match authorize_checked(
+            &service.registry,
+            action,
+            claims,
+            selected,
+            ProposalAuthorityOperation::Lifecycle(operation),
+            None,
+        ) {
+            Ok(_) => return Ok(()),
+            Err(check) => {
+                first_refusal.get_or_insert(check);
+            }
+        }
+    }
+    let check = first_refusal.unwrap_or(FailedCheck::AccessProfile);
+    let selected_access_profile = selected.filter(|selected| {
+        service.registry.actions().actions.iter().any(|action| {
+            matches!(
+                &action.execution,
+                CompiledActionExecution::Proposal { proposal }
+                    if proposal.permissions.iter().any(|permission| {
+                        permission.profile_id == *selected
+                            && permission.operations.contains(&operation)
+                    })
+            )
+        })
+    });
+    let operation_id = format!("proposals.{}", operation.as_str());
+    match mutations
+        .record_refusal(crate::audit::HttpRefusalAudit {
+            refusal_reason: None,
+            context: crate::audit::RequestAuditContext::from_claims(claims),
+            method: method.into(),
+            operation_id: &operation_id,
+            target_record: None,
+            action_id: None,
+            principal: claims.principal(),
+            caller_issuer: claims.caller_issuer(),
+            selected_access_profile,
+            purpose_present: claims.purpose().is_some(),
+            correlation,
+        })
+        .await
+    {
+        Ok(()) => Err(profile_not_authorized(check)),
+        Err(_) => Err(unavailable()),
     }
 }
 
@@ -836,6 +903,19 @@ pub(super) async fn get(
     let Ok(selected) = selected_profile(raw_query.as_deref()) else {
         return concealed(FailedCheck::Visibility);
     };
+    if let Err(response) = ensure_proposal_route_admitted(
+        &service,
+        mutations,
+        &claims,
+        selected.as_deref(),
+        ProposalOperation::Get,
+        HttpMethod::Get,
+        &correlation,
+    )
+    .await
+    {
+        return response;
+    }
     let action_id = match mutations.proposal_action_id(id).await {
         Ok(Some(id)) => id,
         Ok(None) => return concealed(FailedCheck::Visibility),
@@ -909,6 +989,19 @@ pub(super) async fn submission(
     let Ok(selected) = selected_profile(raw_query.as_deref()) else {
         return concealed(FailedCheck::Visibility);
     };
+    if let Err(response) = ensure_proposal_route_admitted(
+        &service,
+        mutations,
+        &claims,
+        selected.as_deref(),
+        ProposalOperation::Get,
+        HttpMethod::Get,
+        &correlation,
+    )
+    .await
+    {
+        return response;
+    }
     let action_id = match mutations.proposal_action_id(id).await {
         Ok(Some(id)) => id,
         Ok(None) => return concealed(FailedCheck::Visibility),
@@ -986,6 +1079,19 @@ pub(super) async fn transition(
     let Ok(selected) = selected_profile(raw_query.as_deref()) else {
         return concealed(FailedCheck::Visibility);
     };
+    if let Err(response) = ensure_proposal_route_admitted(
+        &service,
+        mutations,
+        &claims,
+        selected.as_deref(),
+        operation,
+        HttpMethod::Post,
+        &correlation,
+    )
+    .await
+    {
+        return response;
+    }
     let action_id = match mutations.proposal_action_id(id).await {
         Ok(Some(id)) => id,
         Ok(None) => return concealed(FailedCheck::Visibility),
@@ -1039,7 +1145,7 @@ pub(super) async fn transition(
                     &authority,
                     HttpMethod::Post,
                     &correlation,
-                    concealed(check),
+                    profile_not_authorized(check),
                 )
                 .await;
             }
@@ -1449,6 +1555,19 @@ pub(super) async fn task_grant_context(
     let Ok(selected) = selected_profile(raw.as_deref()) else {
         return concealed(FailedCheck::Visibility);
     };
+    if let Err(response) = ensure_proposal_route_admitted(
+        &service,
+        mutations,
+        &claims,
+        selected.as_deref(),
+        ProposalOperation::GetTaskGrantContext,
+        HttpMethod::Post,
+        &correlation,
+    )
+    .await
+    {
+        return response;
+    }
     let action_id = match mutations.proposal_action_id(id).await {
         Ok(Some(id)) => id,
         Ok(None) => return concealed(FailedCheck::Visibility),
@@ -1637,6 +1756,19 @@ async fn review_read(
     }) else {
         return concealed(FailedCheck::Visibility);
     };
+    if let Err(response) = ensure_proposal_route_admitted(
+        &service,
+        mutations,
+        &claims,
+        selected.as_deref(),
+        operation,
+        HttpMethod::Get,
+        &correlation,
+    )
+    .await
+    {
+        return response;
+    }
     let action_id = match mutations.proposal_action_id(id).await {
         Ok(Some(id)) => id,
         Ok(None) => return concealed(FailedCheck::Visibility),

@@ -725,7 +725,7 @@ async fn snapshot_route_requires_its_own_current_authority_and_never_calls_live_
             claims,
         )
         .await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert!(!String::from_utf8(body_bytes(response).await)
             .unwrap()
             .contains("canary"));
@@ -798,8 +798,8 @@ async fn discovery_conceals_the_registry_from_callers_without_a_visible_surface(
         );
     }
 
-    // A caller no profile admits is refused discovery exactly as it is refused
-    // a record route.
+    // A caller no profile admits is refused a record route with 403 and
+    // receives the concealed 404 on discovery surfaces.
     let (app, records, snapshots) = snapshot_harness(SNAPSHOT_PROJECT, &[]);
     let record_route = send_to(
         &app,
@@ -808,12 +808,22 @@ async fn discovery_conceals_the_registry_from_callers_without_a_visible_surface(
         Some(public_claims()),
     )
     .await;
-    assert_eq!(record_route.status(), StatusCode::NOT_FOUND);
-    let expected = problem_shape(record_route).await;
+    assert_eq!(record_route.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        problem_shape(record_route).await["code"],
+        "profile.not-authorized"
+    );
+    let mut concealed_shape = None;
     for uri in ["/openapi.json", "/v1/registry", "/v1/schemas/assignment"] {
         let response = send_to(&app, Method::GET, uri, Some(public_claims())).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
-        assert_eq!(problem_shape(response).await, expected, "{uri}");
+        let shape = problem_shape(response).await;
+        assert_eq!(shape["code"], "resource.not_found", "{uri}");
+        if let Some(expected) = &concealed_shape {
+            assert_eq!(&shape, expected, "{uri}");
+        } else {
+            concealed_shape = Some(shape);
+        }
     }
 
     // A caller with a visible surface still receives both discovery documents.
@@ -1232,10 +1242,10 @@ async fn geojson_requires_readable_primary_point_but_select_can_omit_geometry() 
             Some("application/geo+json"),
         )
         .await;
-    assert_eq!(unreadable_geometry.status(), StatusCode::NOT_FOUND);
+    assert_eq!(unreadable_geometry.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         body_json(unreadable_geometry).await["code"],
-        "resource.not_found"
+        "profile.not-authorized"
     );
     assert_eq!(harness.records.calls(), before);
 }
@@ -1644,6 +1654,7 @@ async fn lookup_route_conceals_a_substituted_access_profile_selection() {
     assert_eq!(concealed["code"], "resource.not_found");
 
     let before = harness.records.calls();
+    let mut refused_shape = None;
     for profile in ["viewer", "reader", "not-a-profile"] {
         let refused = harness
             .send_json(
@@ -1653,8 +1664,14 @@ async fn lookup_route_conceals_a_substituted_access_profile_selection() {
                 body.clone(),
             )
             .await;
-        assert_eq!(refused.status(), StatusCode::NOT_FOUND, "{profile}");
-        assert_eq!(problem_shape(refused).await, concealed, "{profile}");
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{profile}");
+        let shape = problem_shape(refused).await;
+        assert_eq!(shape["code"], "profile.not-authorized", "{profile}");
+        if let Some(expected) = &refused_shape {
+            assert_eq!(&shape, expected, "{profile}");
+        } else {
+            refused_shape = Some(shape);
+        }
     }
     assert_eq!(harness.records.calls(), before);
 
@@ -1766,8 +1783,12 @@ async fn relationship_route_uses_path_grant_not_direct_target_rights() {
             )),
         )
         .await;
-    assert_eq!(ungranted.status(), StatusCode::NOT_FOUND);
-    assert_eq!(problem_shape(ungranted).await, unknown_path_body);
+    assert_eq!(ungranted.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        problem_shape(ungranted).await["code"],
+        "profile.not-authorized"
+    );
+    assert_eq!(unknown_path_body["code"], "resource.not_found");
     assert_eq!(harness.records.calls(), before);
 }
 
@@ -1823,8 +1844,8 @@ async fn relationship_route_conceals_geojson_before_record_service_access() {
             Some("application/geo+json"),
         )
         .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert_eq!(body_json(response).await["code"], "resource.not_found");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body_json(response).await["code"], "profile.not-authorized");
     assert_eq!(harness.records.calls(), calls_before);
     assert_eq!(harness.records.refusal_calls(), refusals_before + 1);
     assert_eq!(
@@ -2506,7 +2527,7 @@ async fn select_refuses_envelope_names_and_filter_grouping_reaches_the_plan() {
             Some(public_claims()),
         )
         .await;
-    assert_eq!(direct.status(), StatusCode::NOT_FOUND);
+    assert_eq!(direct.status(), StatusCode::FORBIDDEN);
     assert_eq!(harness.records.calls(), 0);
 
     let selected_label = harness
@@ -3176,10 +3197,10 @@ async fn profile_and_resource_concealment_complete_before_record_io() {
         )
         .await;
 
-    assert_eq!(unauthorized.status(), StatusCode::NOT_FOUND);
-    assert_eq!(unknown_profile.status(), StatusCode::NOT_FOUND);
+    assert_eq!(unauthorized.status(), StatusCode::FORBIDDEN);
+    assert_eq!(unknown_profile.status(), StatusCode::FORBIDDEN);
     assert_eq!(unknown_resource.status(), StatusCode::NOT_FOUND);
-    assert_eq!(public_protected.status(), StatusCode::NOT_FOUND);
+    assert_eq!(public_protected.status(), StatusCode::FORBIDDEN);
     for response in [
         &public_protected,
         &unauthorized,
@@ -3201,8 +3222,11 @@ async fn profile_and_resource_concealment_complete_before_record_io() {
     let unauthorized = problem_shape(unauthorized).await;
     assert_eq!(public_protected, unauthorized);
     assert_eq!(unauthorized, problem_shape(unknown_profile).await);
-    assert_eq!(unauthorized, problem_shape(unknown_resource).await);
-    assert_eq!(unauthorized["code"], "resource.not_found");
+    assert_eq!(unauthorized["code"], "profile.not-authorized");
+    assert_eq!(
+        problem_shape(unknown_resource).await["code"],
+        "resource.not_found"
+    );
     assert!(!unauthorized.to_string().contains("caseworker"));
     assert!(!unauthorized.to_string().contains("another-purpose"));
     assert_eq!(harness.records.calls(), 0);
@@ -3222,7 +3246,7 @@ async fn profile_and_resource_concealment_complete_before_record_io() {
             Some(fallback_claim),
         )
         .await;
-    assert_eq!(fallback.status(), StatusCode::NOT_FOUND);
+    assert_eq!(fallback.status(), StatusCode::FORBIDDEN);
     assert_eq!(harness.records.calls(), 0);
 }
 
@@ -3280,7 +3304,7 @@ async fn projection_can_only_reduce_the_authorized_profile() {
             Some(public_claims()),
         )
         .await;
-    assert_eq!(widening.status(), StatusCode::NOT_FOUND);
+    assert_eq!(widening.status(), StatusCode::FORBIDDEN);
     assert_eq!(harness.records.calls(), before);
 
     let protected = harness
@@ -3511,9 +3535,9 @@ async fn lower_camel_select_resolves_only_compiled_authorized_api_names() {
         "/v1/records/logical-records/00000000-0000-4000-8000-000000000001?$select=household-code",
     ] {
         let refused = harness.send(Method::GET, uri, Some(public_claims())).await;
-        assert_eq!(refused.status(), StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{uri}");
         let problem = body_json(refused).await;
-        assert_eq!(problem["code"], "resource.not_found");
+        assert_eq!(problem["code"], "profile.not-authorized");
         let rendered = problem.to_string();
         assert!(!rendered.contains("unknownCanary"));
         assert!(!rendered.contains("privateCanary"));
@@ -3852,7 +3876,7 @@ async fn real_router_serves_only_authorized_explicit_revision_routes() {
     assert_eq!(revisions.refusals.load(Ordering::SeqCst), 0);
 
     let public = send_to(&app, Method::GET, &list_path, Some(public_claims())).await;
-    assert_eq!(public.status(), StatusCode::NOT_FOUND);
+    assert_eq!(public.status(), StatusCode::FORBIDDEN);
     assert_eq!(revisions.calls.load(Ordering::SeqCst), 0);
     assert_eq!(
         revisions.refusals.load(Ordering::SeqCst),
@@ -3867,7 +3891,7 @@ async fn real_router_serves_only_authorized_explicit_revision_routes() {
         Some(caseworker_claims("wrong-purpose")),
     )
     .await;
-    assert_eq!(wrong_purpose.status(), StatusCode::NOT_FOUND);
+    assert_eq!(wrong_purpose.status(), StatusCode::FORBIDDEN);
     assert_eq!(revisions.calls.load(Ordering::SeqCst), 0);
 
     let extra_query = send_to(
@@ -4807,9 +4831,9 @@ async fn missing_row_boundary_claim_refuses_list_current_and_as_of_reads() {
         let response = harness
             .send(Method::GET, uri, Some(claims_without_jurisdictions()))
             .await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{uri}");
         let problem = body_json(response).await;
-        assert_eq!(problem["code"], "resource.not_found", "{uri}");
+        assert_eq!(problem["code"], "profile.not-authorized", "{uri}");
         assert!(problem.get("items").is_none(), "{uri}");
         assert_eq!(harness.records.calls(), before, "{uri} reached the store");
     }

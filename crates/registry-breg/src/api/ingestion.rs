@@ -120,7 +120,7 @@ async fn create_run(
     let surface = match authorize_route_with_reason(&service, &binding.base, &claims, &options) {
         Ok(surface) => surface,
         Err(refusal) => {
-            return audited_mutation_concealment(
+            return audited_mutation_admission_refusal(
                 mutations,
                 &binding.base,
                 &options,
@@ -227,7 +227,7 @@ async fn list_runs(
     let surface = match authorize_route_with_reason(&service, &binding.base, &claims, &admission) {
         Ok(surface) => surface,
         Err(refusal) => {
-            return audited_mutation_concealment(
+            return audited_mutation_admission_refusal(
                 mutations,
                 &binding.base,
                 &admission,
@@ -294,7 +294,7 @@ async fn read_run(
     let surface = match authorize_route_with_reason(&service, &binding.base, &claims, &options) {
         Ok(surface) => surface,
         Err(refusal) => {
-            return audited_mutation_concealment(
+            return audited_mutation_admission_refusal(
                 mutations,
                 &binding.base,
                 &options,
@@ -355,7 +355,7 @@ async fn cancel_run(
     let surface = match authorize_route_with_reason(&service, &binding.base, &claims, &options) {
         Ok(surface) => surface,
         Err(refusal) => {
-            return audited_mutation_concealment(
+            return audited_mutation_admission_refusal(
                 mutations,
                 &binding.base,
                 &options,
@@ -468,7 +468,7 @@ async fn submit_chunk(
     let surface = match authorize_route_with_reason(&service, &binding.base, &claims, &options) {
         Ok(surface) => surface,
         Err(refusal) => {
-            return audited_mutation_concealment(
+            return audited_mutation_admission_refusal(
                 mutations,
                 &binding.base,
                 &options,
@@ -621,7 +621,7 @@ async fn chunk_receipt(
     let surface = match authorize_route_with_reason(&service, &binding.base, &claims, &options) {
         Ok(surface) => surface,
         Err(refusal) => {
-            return audited_mutation_concealment(
+            return audited_mutation_admission_refusal(
                 mutations,
                 &binding.base,
                 &options,
