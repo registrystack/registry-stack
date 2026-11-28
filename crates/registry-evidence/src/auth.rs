@@ -705,9 +705,9 @@ impl Authenticator {
     /// be had.
     ///
     /// A misspelled or unreachable `jwksSource.uri` is otherwise discovered one
-    /// rejected request at a time, and the rejection an operator sees is the
-    /// same closed `401` a bad token gets. Startup is where an operator is
-    /// looking, so startup is where it should be said.
+    /// rejected request at a time, and the rejection an operator sees on the
+    /// wire is a closed `503 service.unavailable` with no URI detail. Startup
+    /// is where an operator is looking, so startup is where it should be said.
     ///
     /// It reports rather than refuses, for the same reason readiness does:
     /// refusing would tie this deployment's start to the issuer's, so a restart
@@ -732,10 +732,10 @@ impl Authenticator {
 
     /// Name an unreachable issuer key set, at most once per interval.
     ///
-    /// The caller learns nothing from this. Their rejection is the same closed
-    /// `401` whether the token was bad or this deployment could not check it,
-    /// which is the right answer to give a caller and the reason the operator
-    /// has nothing else to go on. The distinction exists only here.
+    /// The caller learns nothing of the key source URI or cause from this.
+    /// Both live key-source outages and configuration-refused key sources
+    /// answer the same closed `503 service.unavailable` via
+    /// `FailedCheck::KeySourceUnavailable`; the operator log carries the cause.
     fn report_key_source_failure(&self, verifier: &TokenVerifier, error: &OidcError) {
         if !self.claim_report_interval(verifier.issuer(), Instant::now()) {
             return;

@@ -1,7 +1,7 @@
 # Registry Evidence changelog
 
 ## Unreleased
-- BREAKING: A valid token whose caller is not admitted (its actor kind, its client, or a missing required scope) answers HTTP 403 `evidence.denied` instead of HTTP 401 `auth.invalid-credential`, and a key-source outage answers HTTP 503 `service.unavailable`. Migration: Treat HTTP 403 on valid tokens as caller admission failure and HTTP 503 as temporary verifier unavailability.
+- BREAKING: A valid token whose caller is not admitted (its actor kind, its client, or a missing required scope) answers HTTP 403 `evidence.denied` instead of HTTP 401 `auth.invalid-credential`, and both live key-source outages and configuration-refused issuer key sources (`KeySourceUnavailable`) answer HTTP 503 `service.unavailable`. Migration: Treat HTTP 403 on valid tokens as caller admission failure, and inspect issuer key-source configuration alongside network availability when diagnosing HTTP 503 key-source refusals.
 - OID4VCI reports loopback HTTP offer token issuer and JWKS endpoints as explicit production settings.
 
 - The Node and Python clients accept development peers by default and offer a configuration option to reject them.
