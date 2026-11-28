@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { RegistryError, Transport, allPages, type Operation } from '../core.ts'
+import { RegistryError, Transport, allPages, listQuery, type ListRules, type Operation } from '../core.ts'
 
 const read: Operation = { method: 'GET', path: '/v1/items', responses: {
   200: [{ mediaType: 'application/json', mode: 'json', validate: value =>
@@ -270,4 +270,26 @@ test('pagination bounds distinct cursors and rejects a repeated cursor', async (
   await assert.rejects(allPages(async () => ({ items: [++calls], nextCursor: String(calls) }), 2), RangeError)
   assert.equal(calls, 2)
   await assert.rejects(allPages(async () => ({ items: [], nextCursor: 'repeat' })), /repeated/iu)
+})
+
+test('listQuery accepts an empty requiredFilters list without throwing', () => {
+  const baseProfile = {
+    maximumPageSize: 50,
+    allowCount: true,
+    selectable: ['id', 'status'],
+    filterable: { status: ['equals' as const] },
+    sortable: {},
+  }
+  const emptyRequired: ListRules = {
+    accessProfileParameter: false,
+    profiles: { default: { ...baseProfile, requiredFilters: [] } },
+  }
+  assert.deepEqual(listQuery(emptyRequired, {}), {})
+
+  const withRequired: ListRules = {
+    accessProfileParameter: false,
+    profiles: { default: { ...baseProfile, requiredFilters: [['status']] } },
+  }
+  assert.throws(() => listQuery(withRequired, {}), TypeError)
+  assert.deepEqual(listQuery(withRequired, { where: { status: 'active' } }), { $filter: "status eq 'active'" })
 })
