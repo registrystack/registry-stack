@@ -32,7 +32,7 @@ use registry_platform_httputil::{loopback::loopback_host, valid_resource_uri, va
 use registry_platform_posture::DeclaredPosture;
 use registry_platform_yaml::{
     escape_pointer_segment, BoundedU32, BoundedU64, Diagnostic, ExternalId, Identified, Invalid,
-    LocalId, Report, Severity, UniqueList, Url,
+    LocalId, Report, Severity, UniqueIdList, UniqueList, Url,
 };
 use serde::{de, Deserialize, Deserializer};
 
@@ -170,7 +170,7 @@ pub struct RuntimeConfig {
     )]
     pub person_audience: Option<ResourceUri>,
     /// The products a page calls, each under one path prefix.
-    pub modules: Vec<ModuleConfig>,
+    pub modules: UniqueIdList<ModuleConfig>,
     /// The page routes that need a session of one kind.
     pub pages: Vec<PageConfig>,
     /// One confidential client per kind of sign-in, keyed by kind.
@@ -298,6 +298,12 @@ pub struct ModuleConfig {
         schemars(with = "UpstreamConfig", skip_serializing_if = "Option::is_none")
     )]
     pub upstream: Option<UpstreamConfig>,
+}
+
+impl Identified for ModuleConfig {
+    fn id(&self) -> &str {
+        self.id.as_str()
+    }
 }
 
 impl ModuleConfig {
@@ -1471,8 +1477,8 @@ pub(crate) fn clean_prefix(prefix: &str) -> bool {
 }
 
 /// Prefix rules for modules and pages: clean, outside the service's own
-/// routes, and not shared. Module ids are unique, and a module that takes
-/// the person audience needs one declared.
+/// routes, and not shared. A module that takes the person audience needs
+/// one declared.
 fn route_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
     let prefixes = config
         .modules
@@ -1519,17 +1525,6 @@ fn route_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
     }
     rewrite_findings(config, findings);
     for (index, module) in config.modules.iter().enumerate() {
-        if config.modules[..index]
-            .iter()
-            .any(|earlier| earlier.id == module.id)
-        {
-            findings.push(Finding::new(
-                "platform.session-runtime.duplicate-module-id",
-                &format!("/modules/{index}/id"),
-                "another module has the same id",
-                "Give each module its own id.",
-            ));
-        }
         if module.audience == ModuleAudience::Person && config.person_audience.is_none() {
             findings.push(Finding::new(
                 "platform.session-runtime.person-audience-missing",
@@ -1539,7 +1534,7 @@ fn route_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
             ));
         }
     }
-    // Module names use ids whose uniqueness is checked above. Page names
+    // Module names use ids whose uniqueness is checked during decoding. Page names
     // also need uniqueness after their path separators become hyphens.
     let mut names: Vec<(String, &str)> = Vec::new();
     for (index, page) in config.pages.iter().enumerate() {
@@ -2744,11 +2739,13 @@ audit:
 
     #[test]
     fn two_modules_cannot_share_an_id() {
-        refused(
-            &document().replace("id: documents", "id: breg"),
-            &code("duplicate-module-id"),
-            "/modules/1/id",
-        );
+        for prefix in ["/api/registry/", "/api/documents/"] {
+            let text = document().replace(
+                "id: documents\n    prefix: /api/documents/",
+                &format!("id: breg\n    prefix: {prefix}"),
+            );
+            refused(&text, "config.duplicate-id", "/modules/1/id");
+        }
     }
 
     #[test]
