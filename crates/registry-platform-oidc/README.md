@@ -175,8 +175,10 @@ Under `RefuseDevelopmentPeer`, a status answer whose `Registry-Posture` field is
 is refused as `TaskGrantError::DevelopmentPeer` (`platform.task-grant.development-peer`), and a
 task assertion carrying the claim `registry_posture: development` is refused as
 `GrantContextError::DevelopmentAssertion` (`platform.task-grant.development-assertion`).
-Under `AcceptDevelopmentPeer` both are accepted. Any other value of `registry_posture` is a
-malformed claim. The `*_without_peer_policy` forms behave as `RefuseDevelopmentPeer`.
+Under `AcceptDevelopmentPeer` both are accepted. On task grants, any other value of
+`registry_posture` is rejected as a malformed claim (`ClaimError::Malformed(ClaimMember::Posture)`).
+On bearer tokens, `refuses_development_assertion` acts only on `"development"` and ignores other
+values. The `*_without_peer_policy` forms behave as `RefuseDevelopmentPeer`.
 
 ## Testing
 

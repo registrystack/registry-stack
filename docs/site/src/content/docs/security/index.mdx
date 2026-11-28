@@ -173,21 +173,21 @@ network policy:
 - A key endpoint discovered on the issuer's own origin inherits the issuer's policy. On another
   origin it must use HTTPS and is refused when it resolves to a private or loopback address.
 - Redirects are not followed.
-- Plain HTTP beyond loopback needs the product's `allowInsecureHttp: true` setting. The setting
-  never extends plain HTTP to a discovered key endpoint on another origin. Startup logs a fixed
-  warning when it is on.
+- Plain HTTP beyond loopback needs the product's `allowInsecureHttp: true` setting, which is a
+  development-only setting (`platform.posture.insecure-issuer-http`). Production refuses
+  `allowInsecureHttp: true`. Development accepts it and lists it in the startup posture log. The
+  setting never extends plain HTTP to a discovered key endpoint on another origin.
 - `jwksSource` sets where the keys come from: `discovery` (the default), a declared `uri`, or
   `static` keys read from a secret for a deployment with no network access to the issuer.
 
-Under `allowInsecureHttp: true`, an attacker on the network path to the issuer can substitute keys
-and so mint tokens the product accepts. An HTTPS issuer, an unset `allowInsecureHttp`, or keys
-pinned with a static `jwksSource` each close that path. The security models for Base Registry
-Engine, Casework, Coordinator, Document Store, Messaging and Scheduling name their own setting path
-and any stricter rule, such as Coordinator's loopback rule.
+Under `allowInsecureHttp: true` in development, an attacker on the network path to the issuer can
+substitute keys and so mint tokens the product accepts. In production, plain HTTP beyond loopback is
+refused, and an HTTPS issuer or keys pinned with a static `jwksSource` close that path. The security
+models for Base Registry Engine, Casework, Coordinator, Document Store, Messaging and Scheduling
+name their own setting path and any stricter rule, such as Coordinator's loopback rule.
 
 Registry Evidence is stricter. It accepts only a declared `uri` key source, and it refuses
-`allowInsecureHttp` outside the local assurance profile. Registry Render and the `evidence-oid4vp`
-verifier front end log no startup warning when `allowInsecureHttp` is on.
+`allowInsecureHttp` outside the local assurance profile.
 
 {/* Evidence: crates/registry-evidence/src/config.rs, jwksSource and allowInsecureHttp validation;
     crates/registry-render/src/auth.rs; crates/registry-evidence-oid4vp/src/auth.rs;
@@ -200,13 +200,15 @@ verifier front end log no startup warning when `allowInsecureHttp` is on.
     cross_origin_private_jwks_and_metadata_stay_denied,
     cloud_metadata_is_refused_for_declared_and_discovered_key_endpoints;
     crates/registry-platform-httputil/src/lib.rs, outbound_client_does_not_follow_redirects;
-    crates/registry-platform-config/src/blocks.rs, JwksSource;
+    crates/registry-platform-config/src/blocks.rs, JwksSource, INSECURE_ISSUER_HTTP;
     crates/registry-breg/src/runtime_config.rs, insecure_http_startup_diagnostic;
-    crates/registry-casework/src/config.rs, loopback_issuer_http_needs_no_setting_in_production;
+    crates/registry-casework/src/config.rs, loopback_issuer_http_needs_no_setting_in_production,
+    an_insecure_http_issuer_is_refused_in_production_and_accepted_on_loopback_in_development;
     crates/registry-coordinator/src/runtime.rs, production_accepts_a_loopback_http_issuer_with_a_development_loopback_listener;
     crates/registry-documents/src/config.rs, allow_insecure_http;
-    crates/registry-messaging/src/config.rs, insecure_http_startup_diagnostic;
-    crates/registry-scheduling/src/config.rs, insecure_http_startup_diagnostic. */}
+    crates/registry-messaging/src/config.rs, default_posture_refuses_all_selected_development_settings,
+    runtime_reads_the_explicit_http_issuer_opt_in;
+    crates/registry-scheduling/src/config.rs, runtime_reads_the_explicit_http_issuer_opt_in. */}
 
 ## Refused requests
 
