@@ -584,7 +584,7 @@ step_prepare() {
 		[[ $CELL_OVER -eq 0 ]] || return 0
 		edit "$RUNTIME_FILE" "  bind: 127.0.0.1:8080" "  bind: 127.0.0.1:$PORT" listener-bind
 		edit "$RUNTIME_FILE" "    root: /var/lib/breg/secrets" "    root: $SECRETS" secret-file
-		edit "$RUNTIME_FILE" "  root: /var/lib/breg/package" "  root: $package" package
+		edit "$RUNTIME_FILE" "  root: /var/lib/breg/package" "  root: $WORK/build/package" package
 		edit "$RUNTIME_FILE" "  path: /var/log/breg/audit.jsonl" "  path: $WORK/audit.jsonl"
 		;;
 	casework)
@@ -679,6 +679,9 @@ step_prepare() {
 		)
 		;;
 	esac
+	if [[ "$(field "$product" usesPostgres)" == true ]]; then
+		edit "$RUNTIME_FILE" $'\ndatabase:\n' $'\ndatabase:\n  transport: loopback-plaintext\n' database-tls
+	fi
 	if harness_places_secrets "$product"; then
 		prefix_secret_references "$product" "$RUNTIME_FILE"
 	fi
@@ -759,13 +762,76 @@ write_product_secrets() {
 		[[ "$name" == "$product-"* ]] ||
 			journey_harness_failure "journey script error: the secret reference $name of $product was not renamed"
 		bytes=32
-		# Coordinator keys are exactly 32 bytes in a file: 16 random bytes
-		# written as 32 hexadecimal characters.
+		# Coordinator symmetric keys are exactly 32 bytes in a file (16 random
+		# bytes written as 32 hexadecimal characters); its signingKeyRef is a
+		# private JWK.
+		if [[ "$product" == coordinator && "$name" == coordinator-client-key ]]; then
+			local jwk
+			# shellcheck disable=SC2034 # jwk is read by name in write_own_secret
+			jwk=$(node -e '
+				const { privateKey } = require("node:crypto").generateKeyPairSync("ed25519");
+				const jwk = privateKey.export({ format: "jwk" });
+				process.stdout.write(JSON.stringify({
+					kty: jwk.kty, kid: "journey-client", alg: "EdDSA",
+					crv: jwk.crv, d: jwk.d, x: jwk.x
+				}));
+			') || journey_harness_failure "cannot generate Ed25519 JWK for $name"
+			write_own_secret "$name" jwk
+			continue
+		fi
 		if [[ "$product" == coordinator ]]; then
 			bytes=16
 		fi
 		journey_secret_new "$name" "$bytes"
 	done < <(secret_references "$RUNTIME_FILE")
+}
+
+# breg_schema_test_credentials: acquire a client-credentials token from Keycloak
+# for BReg's caller client and write a schema-test credential binding document
+# covering every step of tests/journeys.yaml.
+breg_schema_test_credentials() {
+	local credentials_file=$1 secret_file response token
+	journey_secret_path "client-breg" secret_file
+	response=$(curl --silent --show-error --max-time 30 \
+		--data grant_type=client_credentials \
+		--data "client_id=$CLIENT" \
+		--data-urlencode "client_secret@$secret_file" \
+		"$KC_ISSUER/protocol/openid-connect/token") ||
+		journey_harness_failure "Keycloak did not answer for $CLIENT while preparing bregctl test"
+	token=$(printf '%s' "$response" | jq -r '.access_token // empty') ||
+		journey_harness_failure "Keycloak answered non-JSON for $CLIENT while preparing bregctl test"
+	[[ -n "$token" ]] ||
+		journey_harness_failure "Keycloak refused client credentials for $CLIENT while preparing bregctl test"
+	# shellcheck disable=SC2034 # read by name in write_own_secret and journey_secret_register
+	BREG_SCHEMA_TOKEN=$token
+	journey_secret_register breg-schema-token BREG_SCHEMA_TOKEN
+	write_own_secret breg-schema-token BREG_SCHEMA_TOKEN
+	journey_write_file "$credentials_file" --concepts client,grant,scopes,secret-file < <(
+		perl -MJSON::PP -e '
+			my ($path) = @ARGV;
+			open my $fh, "<", $path or die "cannot read $path: $!\n";
+			my ($journey, @bindings);
+			while (my $line = <$fh>) {
+				if ($line =~ /^  - id: (\S+)/) {
+					$journey = $1;
+				} elsif (defined $journey && $line =~ /^      - id: (\S+)/) {
+					push @bindings, {
+						journeyId => $journey,
+						stepId => $1,
+						credential => {
+							kind => "bearer",
+							tokenRef => "secret:file/breg-schema-token",
+						},
+					};
+				}
+			}
+			die "no journey steps found in $path\n" unless @bindings;
+			print JSON::PP->new->utf8->canonical->pretty->encode({
+				apiVersion => "id.registrystack.org/formats/breg/schema-test-credentials/v1",
+				kind => "BRegSchemaTestCredentials",
+				bindings => \@bindings,
+			});' "$PROJECT/tests/journeys.yaml"
+	)
 }
 
 # database_step STEP TYPED -- COMMAND...: a database step and its blockers.
@@ -817,7 +883,18 @@ step_database() {
 			"$TOOL_BIN" apply --runtime-config "$RUNTIME_FILE" --format json
 		;;
 	breg)
-		journey_harness_failure "no database.connect recipe is written for breg: bregctl apply needs the package bregctl package builds from a bregctl test receipt, and bregctl test needs a schema-test credential binding document; extend step_database in own-provider.sh"
+		local credentials=$WORK/schema-test-credentials.json receipt=$WORK/schema-test-receipt.json build=$WORK/build
+		breg_schema_test_credentials "$credentials"
+		reader_command database.connect \
+			--typed "$TOOL test $PROJECT --runtime-config $RUNTIME_FILE --credentials $credentials --output $receipt" -- \
+			"$TOOL_BIN" --format json test "$PROJECT" --runtime-config "$RUNTIME_FILE" --credentials "$credentials" --output "$receipt"
+		[[ $CELL_OVER -eq 0 ]] || return 0
+		reader_command database.connect --concepts package \
+			--typed "$TOOL package $PROJECT --test-receipt $receipt --output $build" -- \
+			"$TOOL_BIN" --format json package "$PROJECT" --test-receipt "$receipt" --output "$build"
+		[[ $CELL_OVER -eq 0 ]] || return 0
+		database_step database.connect "$TOOL apply --initial --runtime-config $RUNTIME_FILE --package $build/package" -- \
+			"$TOOL_BIN" --format json apply --initial --runtime-config "$RUNTIME_FILE" --package "$build/package"
 		;;
 	adapter)
 		journey_harness_failure "no database.connect recipe is written for adapter: it has no apply command, and its runtime reads the database URLs from secret:env references; extend step_database in own-provider.sh"

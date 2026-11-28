@@ -53,52 +53,52 @@ changes: [posture, postgres-tls-requirement, rstack-dev-products, caller-contrac
 expectedFailures:
   - journey: own-provider
     product: breg
-    step: database.provision
-    code: journey.needs.certificate
-    removedBy: postgres-tls-requirement
+    step: database.connect
+    code: product.breg.runtime.package-root-unavailable
+    removedBy: rstack-dev-products
     basis: observed
-    observedOn: "PR #2798, journey run 20261128120405-7e2e"
-    reason: "prepare and issuer pass (bregctl check accepts the loopback Keycloak issuer with RS256 and JWT access tokens). bregctl provision (added in PR #2798 and updated to allow provisioning before package.root exists) requires verified TLS for the administrator connection (platform.provision.admin-connect-failed), which cannot connect to the reader's plain PostgreSQL server without a certificate."
+    observedOn: "journey run 20261128141250-8151"
+    reason: "prepare, issuer, and database.provision pass (bregctl provision accepts loopback-plaintext on the reader's plain PostgreSQL server). database.connect runs bregctl test to produce the receipt bregctl package requires, and bregctl test refuses because the package.root directory in runtime.yaml does not exist yet before bregctl package creates it."
   - journey: own-provider
     product: casework
-    step: database.provision
-    code: journey.needs.certificate
-    removedBy: postgres-tls-requirement
+    step: call
+    code: product.request.invalid
+    removedBy: caller-contract
     basis: observed
-    observedOn: "PR #2798, journey run 20261128120405-7e2e"
-    reason: "prepare and issuer pass (caseworkctl check accepts the scaffolded explicit client under the default production posture of PR #2798). caseworkctl provision (added in PR #2798) requires verified TLS for the administrator connection (platform.provision.admin-connect-failed), which cannot connect to the reader's plain PostgreSQL server without a certificate."
+    observedOn: "journey run 20261128141250-8151"
+    reason: "prepare, issuer, database.provision, database.connect (caseworkctl apply), start, ready, and token pass over loopback-plaintext PostgreSQL. GET /v1/review-policies answers 400 with problem request.invalid because Casework requires an access profile header on the request."
   - journey: own-provider
     product: messaging
-    step: database.provision
-    code: journey.needs.certificate
-    removedBy: postgres-tls-requirement
+    step: call
+    code: http.401.token-type
+    removedBy: caller-contract
     basis: observed
-    observedOn: "PR #2798, journey run 20261128120405-7e2e"
-    reason: "prepare and issuer pass (messagingctl check). messagingctl provision (added in PR #2798) requires verified TLS for the administrator connection (platform.provision.admin-connect-failed), which cannot connect to the reader's plain PostgreSQL server without a certificate."
+    observedOn: "journey run 20261128141250-8151"
+    reason: "prepare, issuer, database.provision, database.connect (messagingctl apply), start, ready, and token pass over loopback-plaintext PostgreSQL. POST /v1/messages answers 401 with failed_check=token-type because Messaging defaults to accessTokenType at+jwt against Keycloak's typ JWT."
   - journey: own-provider
     product: scheduling
-    step: database.provision
-    code: journey.needs.certificate
-    removedBy: postgres-tls-requirement
+    step: call
+    code: http.401.token-type
+    removedBy: caller-contract
     basis: observed
-    observedOn: "PR #2798, journey run 20261128120405-7e2e"
-    reason: "prepare and issuer pass (schedulingctl check). schedulingctl provision (added in PR #2798) requires verified TLS for the administrator connection (platform.provision.admin-connect-failed), which cannot connect to the reader's plain PostgreSQL server without a certificate."
+    observedOn: "journey run 20261128141250-8151"
+    reason: "prepare, issuer, database.provision, database.connect (schedulingctl apply), start, ready, and token pass over loopback-plaintext PostgreSQL. GET /v1/locations answers 401 with failed_check=token-type because Scheduling defaults to accessTokenType at+jwt against Keycloak's typ JWT."
   - journey: own-provider
     product: documents
-    step: database.provision
-    code: journey.needs.certificate
-    removedBy: postgres-tls-requirement
+    step: call
+    code: http.401.token-type
+    removedBy: caller-contract
     basis: observed
-    observedOn: "PR #2798, journey run 20261128120405-7e2e"
-    reason: "prepare and issuer pass (documentsctl check). documentsctl provision (added in PR #2798) requires verified TLS for the administrator connection (platform.provision.admin-connect-failed), which cannot connect to the reader's plain PostgreSQL server without a certificate."
+    observedOn: "journey run 20261128141250-8151"
+    reason: "prepare, issuer, database.provision, database.connect (documentsctl apply), start, ready, and token pass over loopback-plaintext PostgreSQL. GET /v1/document-policies answers 401 with failed_check=token-type because Documents defaults to accessTokenType at+jwt against Keycloak's typ JWT."
   - journey: own-provider
     product: coordinator
-    step: database.provision
-    code: journey.needs.certificate
-    removedBy: postgres-tls-requirement
+    step: call
+    code: http.401.token-type
+    removedBy: caller-contract
     basis: observed
-    observedOn: "PR #2798, journey run 20261128120405-7e2e"
-    reason: "prepare and issuer pass (coordinatorctl check, with the deployment block written by hand). coordinatorctl provision (added in PR #2798) requires verified TLS for the administrator connection (platform.provision.admin-connect-failed), which cannot connect to the reader's plain PostgreSQL server without a certificate."
+    observedOn: "journey run 20261128141250-8151"
+    reason: "prepare, issuer, database.provision, database.connect (coordinatorctl apply), start, ready, and token pass over loopback-plaintext PostgreSQL. GET /v1/workflows/coordinator answers 401 with failed_check=token-type because Coordinator defaults to accessTokenType at+jwt against Keycloak's typ JWT."
   - journey: own-provider
     product: adapter
     step: database.provision
@@ -115,63 +115,6 @@ expectedFailures:
     basis: observed
     observedOn: "PR #2798, journey run 20261128120405-7e2e"
     reason: "prepare runs evidencectl init --profile local, writing local-target.yaml with assuranceProfile: local. Under the default production posture of PR #2798, evidencectl check refuses local assurance at /assuranceProfile because locally held signing keys are accepted only when development is declared."
-
-  - journey: rstack-dev
-    product: breg
-    step: attach
-    code: journey.needs.certificate
-    removedBy: postgres-tls-requirement
-    basis: observed
-    observedOn: "PR #2798, journey run 20261128035909-a07d"
-    reason: "The managed run passed through keep. The reader's plain PostgreSQL server could not establish the required TLS connection."
-  - journey: rstack-dev
-    product: casework
-    step: attach
-    code: journey.needs.certificate
-    removedBy: postgres-tls-requirement
-    basis: observed
-    observedOn: "PR #2798, journey run 20261128035838-f991"
-    reason: "The managed run passed through keep. The reader's plain PostgreSQL server could not establish the required TLS connection."
-  - journey: rstack-dev
-    product: messaging
-    step: attach
-    code: journey.needs.certificate
-    removedBy: postgres-tls-requirement
-    basis: observed
-    observedOn: "PR #2798, journey run 20261128040034-0116"
-    reason: "The managed run passed through keep. The reader's plain PostgreSQL server could not establish the required TLS connection."
-  - journey: rstack-dev
-    product: scheduling
-    step: attach
-    code: journey.needs.certificate
-    removedBy: postgres-tls-requirement
-    basis: observed
-    observedOn: "PR #2798, journey run 20261128035900-3bec"
-    reason: "The managed run passed through keep. The reader's plain PostgreSQL server could not establish the required TLS connection."
-  - journey: rstack-dev
-    product: documents
-    step: attach
-    code: journey.needs.certificate
-    removedBy: postgres-tls-requirement
-    basis: observed
-    observedOn: "PR #2798, journey run 20261128035908-2c40"
-    reason: "The managed run passed through keep. The reader's plain PostgreSQL server could not establish the required TLS connection."
-  - journey: rstack-dev
-    product: coordinator
-    step: attach
-    code: journey.needs.certificate
-    removedBy: postgres-tls-requirement
-    basis: observed
-    observedOn: "PR #2798, journey run 20261128040126-31dd"
-    reason: "The managed run passed through keep. The reader's plain PostgreSQL server could not establish the required TLS connection."
-  - journey: rstack-dev
-    product: adapter
-    step: attach
-    code: journey.needs.certificate
-    removedBy: postgres-tls-requirement
-    basis: observed
-    observedOn: "PR #2798, journey run 20261128035921-56a4"
-    reason: "The managed run passed through keep. The reader's plain PostgreSQL server could not establish the required TLS connection."
 
   - journey: promote
     product: breg
@@ -389,9 +332,37 @@ passes:
     basis: observed
     observedOn: "PR #2798, journey run 20261128133312-c739"
   - journey: rstack-dev
+    product: breg
+    basis: observed
+    observedOn: "journey run 20261128141344-0c77"
+  - journey: rstack-dev
+    product: casework
+    basis: observed
+    observedOn: "journey run 20261128141344-0c77"
+  - journey: rstack-dev
+    product: messaging
+    basis: observed
+    observedOn: "journey run 20261128141344-0c77"
+  - journey: rstack-dev
     product: evidence
     basis: observed
     observedOn: "PR #2798, journey run 20261128035856-afe8"
+  - journey: rstack-dev
+    product: scheduling
+    basis: observed
+    observedOn: "journey run 20261128141344-0c77"
+  - journey: rstack-dev
+    product: documents
+    basis: observed
+    observedOn: "journey run 20261128141344-0c77"
+  - journey: rstack-dev
+    product: coordinator
+    basis: observed
+    observedOn: "journey run 20261128141344-0c77"
+  - journey: rstack-dev
+    product: adapter
+    basis: observed
+    observedOn: "journey run 20261128141344-0c77"
   - journey: rstack-dev
     product: render
     basis: observed
