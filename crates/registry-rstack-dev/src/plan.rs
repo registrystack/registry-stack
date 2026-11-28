@@ -270,7 +270,7 @@ impl Product {
             Self::Documents => "documents.yaml",
             Self::Coordinator => "workflow.yaml",
             Self::Adapter => "project.yaml",
-            Self::Render => "manifest.yaml",
+            Self::Render => "render.yaml",
             Self::Discovery => "origins.yaml",
         }
     }
@@ -3165,7 +3165,7 @@ mod tests {
             ("documents", "documents.yaml"),
             ("coordinator", "workflow.yaml"),
             ("adapter", "project.yaml"),
-            ("render", "manifest.yaml"),
+            ("render", "render.yaml"),
             ("discovery", "origins.yaml"),
         ] {
             let root = tempfile::tempdir().unwrap();

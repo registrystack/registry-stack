@@ -74,7 +74,7 @@ impl Service {
         writer: Option<AuditWriter>,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, RuntimeError> {
-        let secrets = config.secret_providers.resolver().map_err(|error| {
+        let secrets = config.secret_providers.resolver(None).map_err(|error| {
             RuntimeError::Secret(describe_secret_failure(
                 "secretProviders",
                 "secret providers",

@@ -86,6 +86,9 @@
 //! document and artifact revisions. The SQL and Action pins stay fixed.
 //! Publishing `requiredFilters` on each OpenAPI query profile likewise moves
 //! artifact revisions only. SQL and Action fingerprints stay fixed.
+//! Aligning Registry Manifest's projected metadata with the shared envelope and
+//! camelCase member names likewise moves the revisions of the fixtures that
+//! project a Manifest. SQL and Action fingerprints stay fixed.
 
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -119,7 +122,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "43acdae956eb2f932fb22a2cccc5cee5ed19cf806f2f28bbc677eff219d00b99",
-        revision: "sha256:80f0cf016dc73189cb9c9c80fba098297f28205e5ac83780b11a0f733c8049ed",
+        revision: "sha256:7c6691d418dcbed417f4ba3f06ef64cdb18f8b88612ba3835646dd34feae6f09",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -130,7 +133,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "6439a877ee6508b999a77242542695d8ccddc6d80518699d90eddc32b305780b",
-        revision: "sha256:92917195ba193c742aad2442a1f0067c626aaf5a7814ede97bc050c5a6db6021",
+        revision: "sha256:2bb67ba54fc7b6d0b96cc672871e019d0410f20ec9377371aced63b2c331ff2e",
     },
     Fixture {
         name: "household-contact-actions",
@@ -141,7 +144,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "f82f2f8376df97fb184c04d31c8e42c291f7a03dbd909828e1bf61612106de35",
-        revision: "sha256:a776a4d44e4d17a3d7f31f98bd3d23eb7e1970562fcdd16abd54c23921e52d59",
+        revision: "sha256:39af5e55c2af583dc026281a152912cbc77ec1d5bf19709203f7d0ea05e87f44",
     },
 ];
 
