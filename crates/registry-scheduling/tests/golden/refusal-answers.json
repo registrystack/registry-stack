@@ -1,4 +1,18 @@
 {
+  "actor-kind": {
+    "body": {
+      "code": "profile.not-authorized",
+      "detail": "The selected Scheduling profile does not authorize this request.",
+      "status": 403,
+      "title": "Profile not authorized",
+      "type": "https://id.registrystack.org/problems/registry-scheduling/profile/not-authorized"
+    },
+    "cacheControl": "no-store",
+    "contentType": "application/problem+json",
+    "retryAfter": null,
+    "status": 403,
+    "wwwAuthenticate": null
+  },
   "credential-malformed": {
     "body": {
       "code": "authentication.refused",
@@ -69,6 +83,34 @@
     "status": 403,
     "wwwAuthenticate": null
   },
+  "task-grant-claims": {
+    "body": {
+      "code": "profile.not-authorized",
+      "detail": "The selected Scheduling profile does not authorize this request.",
+      "status": 403,
+      "title": "Profile not authorized",
+      "type": "https://id.registrystack.org/problems/registry-scheduling/profile/not-authorized"
+    },
+    "cacheControl": "no-store",
+    "contentType": "application/problem+json",
+    "retryAfter": null,
+    "status": 403,
+    "wwwAuthenticate": null
+  },
+  "task-grant-expired": {
+    "body": {
+      "code": "profile.not-authorized",
+      "detail": "The selected Scheduling profile does not authorize this request.",
+      "status": 403,
+      "title": "Profile not authorized",
+      "type": "https://id.registrystack.org/problems/registry-scheduling/profile/not-authorized"
+    },
+    "cacheControl": "no-store",
+    "contentType": "application/problem+json",
+    "retryAfter": null,
+    "status": 403,
+    "wwwAuthenticate": null
+  },
   "task-grant-lifetime": {
     "body": {
       "code": "grant.lifetime-too-long",
@@ -90,6 +132,20 @@
       "status": 403,
       "title": "Operation not authorized",
       "type": "https://id.registrystack.org/problems/registry-scheduling/operation/not-authorized"
+    },
+    "cacheControl": "no-store",
+    "contentType": "application/problem+json",
+    "retryAfter": null,
+    "status": 403,
+    "wwwAuthenticate": null
+  },
+  "token-client": {
+    "body": {
+      "code": "profile.not-authorized",
+      "detail": "The selected Scheduling profile does not authorize this request.",
+      "status": 403,
+      "title": "Profile not authorized",
+      "type": "https://id.registrystack.org/problems/registry-scheduling/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
