@@ -70,7 +70,7 @@ async fn a_runtime_that_admits_the_package_clients_serves_a_call_from_each() {
         "registry_actor_kind": "service",
     }));
     let refused = harness.call("GET", &uri, Some(&stranger)).await;
-    assert_eq!(refused.0, StatusCode::UNAUTHORIZED, "{}", refused.1);
+    assert_problem(&refused, StatusCode::FORBIDDEN, "profile.not-authorized");
 }
 
 #[tokio::test]

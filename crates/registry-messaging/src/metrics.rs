@@ -316,7 +316,9 @@ impl Metrics {
     /// Count one authentication refusal by its outcome.
     pub fn record_authentication_refusal(&self, error: AuthenticationError) {
         let reason = match error {
-            AuthenticationError::Refused(_) => "refused",
+            AuthenticationError::Refused(_) | AuthenticationError::DevelopmentAssertion => {
+                "refused"
+            }
             AuthenticationError::Claims(_) => "claims",
             AuthenticationError::Profile(_) => "profile",
             AuthenticationError::Unavailable => "unavailable",

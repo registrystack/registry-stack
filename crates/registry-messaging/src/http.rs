@@ -53,7 +53,8 @@ use registry_messaging_core::{
     PROVIDER_CALLBACK_TOKEN_PATH, READY_PATH, TEMPLATE_PREVIEW_PATH,
 };
 use registry_platform_authcommon::{
-    parse_bearer_token, record_refusal, BearerParseError, DeclaredScope, FailedCheck, RefusalNote,
+    parse_bearer_token, record_refusal, BearerParseError, DeclaredScope, FailedCheck, RefusalClass,
+    RefusalNote,
 };
 use registry_platform_canonical_json::parse_json_strict;
 use registry_platform_httpsec::refusal_detail::name_failed_check;
@@ -996,23 +997,32 @@ fn bearer_token(headers: &HeaderMap) -> Result<&str, FailedCheck> {
     })
 }
 
-fn authentication_problem(error: AuthenticationError) -> HttpError {
-    match error {
-        AuthenticationError::Refused(check) | AuthenticationError::Claims(check) => {
-            HttpError::refused(ProblemCode::AuthenticationRefused, check)
+/// Map any failed check to its HTTP refusal problem through the shared
+/// [`RefusalClass`], so a new check cannot get a status without a class.
+#[deny(clippy::wildcard_enum_match_arm)]
+const fn refusal_problem_for_check(check: FailedCheck) -> ProblemCode {
+    match check.class() {
+        RefusalClass::Credential => ProblemCode::AuthenticationRefused,
+        RefusalClass::Admission => ProblemCode::ProfileNotAuthorized,
+        RefusalClass::Unavailable => {
+            if matches!(check, FailedCheck::RateLimit) {
+                ProblemCode::RateLimitExceeded
+            } else {
+                ProblemCode::ServiceUnavailable
+            }
         }
-        AuthenticationError::Profile(check) => {
-            HttpError::refused(ProblemCode::ProfileNotAuthorized, check)
-        }
-        // The verifier reached no verdict, so the credential is not what is
-        // wrong. `service.unavailable` carries `Retry-After` instead of a
-        // challenge that would send the caller rotating a good token. The
-        // answer counts under the key source it could not use.
-        AuthenticationError::Unavailable => HttpError::refused(
-            ProblemCode::ServiceUnavailable,
-            FailedCheck::KeySourceUnavailable,
-        ),
     }
+}
+
+fn authentication_problem(error: AuthenticationError) -> HttpError {
+    if matches!(error, AuthenticationError::DevelopmentAssertion) {
+        return HttpError::refused(
+            ProblemCode::AuthenticationRefused,
+            FailedCheck::TaskGrantClaims,
+        );
+    }
+    let check = error.failed_check();
+    HttpError::refused(refusal_problem_for_check(check), check)
 }
 
 /// A problem answer, and the check that failed when the problem refuses the
@@ -3729,5 +3739,137 @@ mod tests {
         let dev_response =
             post_json(router(dev_state), PREVIEW, Some(&marked), &sample_request()).await;
         assert_eq!(dev_response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn admission_refusals_answer_403_while_anonymous_and_concealed_keep_their_status() {
+        use crate::auth::IssuerSource;
+        use jsonwebtoken::Algorithm;
+        use registry_platform_oidc::{ActorKind, DeclaredKinds, TokenVerifierConfig};
+
+        let message = "/v1/messages/0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+
+        // Identity-only token (no scope, no declared kind): 403 profile.not-authorized.
+        let mut identity_only = sender_claims();
+        identity_only
+            .as_object_mut()
+            .unwrap()
+            .remove("registry_scopes");
+        let response = call(
+            router(state_with(authenticator(), true)),
+            "GET",
+            message,
+            Some(&token(identity_only)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get(WWW_AUTHENTICATE).is_none());
+        let body: ProblemDocument =
+            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(body.problem(), Some(ProblemCode::ProfileNotAuthorized));
+
+        // Unlisted client: 403 profile.not-authorized.
+        let mut unlisted = sender_claims();
+        unlisted["azp"] = json!("unrelated-app");
+        let response = call(
+            router(state_with(authenticator(), true)),
+            "GET",
+            message,
+            Some(&token(unlisted)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get(WWW_AUTHENTICATE).is_none());
+        let body: ProblemDocument =
+            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(body.problem(), Some(ProblemCode::ProfileNotAuthorized));
+
+        // Kind conflict (declared service, token claims human): 403 profile.not-authorized.
+        let verifier = TokenVerifierConfig::access_token_profile(
+            crate::auth::tests::ISSUER,
+            vec![crate::auth::tests::AUDIENCE.to_owned()],
+            vec![Algorithm::HS256],
+            registry_platform_oidc::access_token_typ_set("at+jwt"),
+        )
+        .with_scope_claim("registry_scopes")
+        .with_allowed_clients(vec![crate::auth::tests::SENDER_CLIENT.to_owned()]);
+        let conflict_auth = MessagingAuthenticator::new(
+            vec![IssuerSource::new(
+                "main",
+                verifier,
+                crate::auth::tests::keys(),
+                DeclaredKinds::Issuer(ActorKind::Service),
+            )],
+            crate::auth::tests::profiles(),
+        )
+        .unwrap();
+        let mut conflicting = sender_claims();
+        conflicting["registry_actor_kind"] = json!("human");
+        let response = call(
+            router(state_with(conflict_auth, true)),
+            "GET",
+            message,
+            Some(&token(conflicting)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get(WWW_AUTHENTICATE).is_none());
+        let body: ProblemDocument =
+            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(body.problem(), Some(ProblemCode::ProfileNotAuthorized));
+
+        // Anonymous request still answers 401 with Bearer challenge.
+        let response = call(
+            router(state_with(authenticator(), true)),
+            "GET",
+            message,
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.headers().get(WWW_AUTHENTICATE).unwrap(), "Bearer");
+
+        // Concealed message still answers 404 message.not-visible.
+        let response = call(
+            router(state_with(authenticator(), true)),
+            "GET",
+            "/v1/messages/not-an-id",
+            Some(&token(sender_claims())),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body: ProblemDocument =
+            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(body.problem(), Some(ProblemCode::MessageNotVisible));
+    }
+
+    #[test]
+    fn every_failed_check_maps_through_refusal_class() {
+        for check in FailedCheck::ALL {
+            let problem = refusal_problem_for_check(check);
+            match check.class() {
+                RefusalClass::Credential => {
+                    assert_eq!(problem, ProblemCode::AuthenticationRefused, "{check:?}");
+                    assert_eq!(problem.http_status(), 401);
+                }
+                RefusalClass::Admission => {
+                    assert_eq!(problem, ProblemCode::ProfileNotAuthorized, "{check:?}");
+                    assert_eq!(problem.http_status(), 403);
+                }
+                RefusalClass::Unavailable => {
+                    if check == FailedCheck::RateLimit {
+                        assert_eq!(problem, ProblemCode::RateLimitExceeded, "{check:?}");
+                        assert_eq!(problem.http_status(), 429);
+                    } else {
+                        assert_eq!(problem, ProblemCode::ServiceUnavailable, "{check:?}");
+                        assert_eq!(problem.http_status(), 503);
+                    }
+                }
+            }
+        }
     }
 }

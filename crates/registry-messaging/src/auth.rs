@@ -246,9 +246,25 @@ pub enum AuthenticationError {
     Claims(FailedCheck),
     #[error("the caller's access profile is not authorized for this request")]
     Profile(FailedCheck),
+    #[error("a production runtime refuses development-marked credentials")]
+    DevelopmentAssertion,
     /// The verifier could not reach a verdict at all.
     #[error("the credential could not be verified because this verifier cannot answer")]
     Unavailable,
+}
+
+impl AuthenticationError {
+    /// The check this refusal failed. Exhaustive so a new variant cannot
+    /// compile without naming its check.
+    #[must_use]
+    #[deny(clippy::wildcard_enum_match_arm)]
+    pub const fn failed_check(&self) -> FailedCheck {
+        match self {
+            Self::Refused(check) | Self::Claims(check) | Self::Profile(check) => *check,
+            Self::DevelopmentAssertion => FailedCheck::TaskGrantClaims,
+            Self::Unavailable => FailedCheck::KeySourceUnavailable,
+        }
+    }
 }
 
 /// Separate a verifier outage from a bad credential.
@@ -260,6 +276,7 @@ pub enum AuthenticationError {
 /// the same kind of failure.
 fn verifier_failure(error: &OidcError) -> AuthenticationError {
     match error {
+        OidcError::DevelopmentAssertion => AuthenticationError::DevelopmentAssertion,
         OidcError::Transport(_)
         | OidcError::BoundedRead(_)
         | OidcError::FetchUrl(_)
@@ -1223,7 +1240,7 @@ pub(crate) mod tests {
         ));
         assert_eq!(
             auth.authenticate(&marked).await.unwrap_err(),
-            AuthenticationError::Claims(FailedCheck::TokenClaims)
+            AuthenticationError::DevelopmentAssertion
         );
 
         let exchanged = token(with(
@@ -1233,7 +1250,7 @@ pub(crate) mod tests {
         ));
         assert_eq!(
             auth.authenticate(&exchanged).await.unwrap_err(),
-            AuthenticationError::Claims(FailedCheck::TokenClaims)
+            AuthenticationError::DevelopmentAssertion
         );
 
         let dev = auth.with_peer_policy(PeerPolicy::AcceptDevelopmentPeer);
