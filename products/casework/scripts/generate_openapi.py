@@ -239,7 +239,7 @@ def document(contract: dict, wire: dict) -> dict:
             )
             parameters.append(parameter(SOURCE_PROFILE,"header",bounded_identifier(),False,source_description))
             if not endpoint.delegated and not endpoint.path.endswith("/release"):
-                parameters.append(parameter("registry-source-authorization","header",{"type":"string","minLength":1,"maxLength":131079,"writeOnly":True},False,"Optional separate human source bearer. Requires explicit source profile and provider-bound configuration; both credentials must independently verify as the same direct human. Never persisted or used as Casework authority; absent preserves legacy single-bearer forwarding."))
+                parameters.append(parameter("registry-source-authorization","header",{"type":"string","minLength":1,"maxLength":131079,"writeOnly":True},False,"Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source."))
         for name in re.findall(r"\{([^}]+)\}",endpoint.path):
             schema={"type":"string","format":"uuid"}
             if name in ("policy_id","team_id","id"):schema=bounded_identifier()

@@ -1422,17 +1422,9 @@ impl RuntimeConfig {
     /// refuse, at the member that breaks the rule, without resolving a secret.
     fn check_context_providers(&self, findings: &mut Vec<RuntimeConfigError>) {
         for (deployment, binding) in &self.context_providers {
-            if binding
-                .human_source_authentication
-                .as_ref()
-                .is_some_and(|auth| {
-                    self.authentication
-                        .oidc
-                        .issuers
-                        .iter()
-                        .any(|(_, entry)| auth.audience == entry.core.provider.audience)
-                })
-            {
+            if self.authentication.oidc.issuers.iter().any(|(_, entry)| {
+                binding.human_source_authentication.audience == entry.core.provider.audience
+            }) {
                 findings.push(RuntimeConfigError::InvalidContextProvider {
                     path: format!(
                         "contextProviders.{deployment}.humanSourceAuthentication.audience"
@@ -1785,8 +1777,12 @@ impl RuntimeConfig {
             .filter_map(|provider| {
                 self.context_providers
                     .get(&provider.deployment_ref)
-                    .and_then(|binding| binding.human_source_authentication.as_ref())
-                    .map(|auth| (provider.id.clone(), auth.audience.clone()))
+                    .map(|binding| {
+                        (
+                            provider.id.clone(),
+                            binding.human_source_authentication.audience.clone(),
+                        )
+                    })
             })
             .collect()
     }
@@ -2255,6 +2251,9 @@ fn stand_in_for(pointer: &str) -> &'static str {
         | ["taskAuthority", "statusClients", _]
         | ["contextProviders", _, "baseUrl" | "tokenEndpoint" | "clientAssertionAudience" | "resource"]
         | ["reviewCompletionDestinations", _, "url"] => "https://deferred.invalid",
+        ["contextProviders", _, "humanSourceAuthentication", "audience"] => {
+            "https://deferred-human-source.invalid"
+        }
         _ => DEFAULT_STAND_IN,
     }
 }
@@ -2873,6 +2872,7 @@ mod tests {
         });
         value["contextProviders"] = json!({
             "facility": {
+                "humanSourceAuthentication": {"audience": "urn:example:registry"},
                 "baseUrl": "https://registry.example.test",
                 "statusProfile": "review-status",
                 "tokenEndpoint": "https://identity.example.test/token",
@@ -3142,6 +3142,7 @@ mod tests {
             json!(["test-client"]);
         value["taskAuthority"] = json!({"issuer":"https://casework.example.test","exchangeAudience":"urn:example:exchange","signingKeyRef":"secret:file/signer","statusClients":{}});
         value["contextProviders"] = json!({"facility":{
+            "humanSourceAuthentication":{"audience":"urn:example:registry"},
             "baseUrl":"https://registry.example.test", "statusProfile":"review-status",
             "tokenEndpoint":"https://identity.example.test/token", "clientIdRef":"secret:file/client-id", "clientAssertionKeyRef":"secret:file/client-key",
             "clientAssertionAudience":"https://identity.example.test",
@@ -3209,6 +3210,7 @@ mod tests {
         let mut value = operator_value(directory.path(), directory.path());
         value["contextProviders"] = json!({
             "registry-main": {
+                "humanSourceAuthentication": {"audience": "urn:example:registry-a"},
                 "baseUrl": "https://registry.example.test",
                 "statusProfile": "review-status",
                 "tokenEndpoint": "https://identity.example.test/token",
@@ -3217,6 +3219,7 @@ mod tests {
                 "clientAssertionAudience": "https://identity.example.test"
             },
             "registry_main": {
+                "humanSourceAuthentication": {"audience": "urn:example:registry-b"},
                 "baseUrl": "https://registry.example.test",
                 "statusProfile": "review-status",
                 "tokenEndpoint": "https://identity.example.test/token",
@@ -3336,10 +3339,66 @@ mod tests {
     }
 
     #[test]
+    fn context_provider_without_human_source_authentication_refuses_at_check_and_startup() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut value = operator_value(directory.path(), directory.path());
+        value["contextProviders"] = json!({"source-deployment": {
+            "baseUrl": "https://source.example.test",
+            "statusProfile": "status",
+            "tokenEndpoint": "https://identity.example.test/token",
+            "clientIdRef": "secret:file/client",
+            "clientAssertionKeyRef": "secret:file/key",
+            "clientAssertionAudience": "https://identity.example.test"
+        }});
+        let path = write_operator(&value, directory.path());
+        let report = check_runtime(&path, None, false, TEST_POSTURE);
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("humanSourceAuthentication")),
+            "expected refusal naming humanSourceAuthentication at check: {:?}",
+            report.diagnostics
+        );
+        let startup_err = RuntimeConfig::load(&path, TEST_POSTURE)
+            .expect_err("startup must refuse provider without humanSourceAuthentication");
+        assert_eq!(startup_err.code(), "config.missing-key");
+        assert_eq!(startup_err.pointer(), "/contextProviders/source-deployment");
+        assert!(
+            startup_err
+                .suggested_action()
+                .contains("humanSourceAuthentication")
+                || matches!(
+                    &startup_err,
+                    RuntimeConfigError::ReadReport(report)
+                        if report
+                            .diagnostics()
+                            .iter()
+                            .any(|d| d.message.contains("humanSourceAuthentication"))
+                ),
+            "{startup_err:?}"
+        );
+
+        // Equal audience to Casework issuer entry also refuses at check and startup.
+        value["contextProviders"]["source-deployment"]["humanSourceAuthentication"] =
+            json!({"audience": value["authentication"]["oidc"]["issuers"]["main"]["audience"]});
+        let equal_path = write_operator(&value, directory.path());
+        let equal_report = check_runtime(&equal_path, None, false, TEST_POSTURE);
+        assert!(
+            equal_report.diagnostics.iter().any(|d| d.path
+                == "/contextProviders/source-deployment/humanSourceAuthentication/audience"),
+            "expected equal-audience refusal at check: {:?}",
+            equal_report.diagnostics
+        );
+        assert!(RuntimeConfig::load(&equal_path, TEST_POSTURE).is_err());
+    }
+
+    #[test]
     fn context_provider_bindings_are_refused_at_the_member_and_rule_provider_construction_refuses()
     {
         let directory = tempfile::tempdir().unwrap();
         let binding = json!({
+            "humanSourceAuthentication": {"audience": "urn:example:registry"},
             "baseUrl": "https://registry.example.test",
             "statusProfile": "review-status",
             "tokenEndpoint": "https://identity.example.test/token",
@@ -3425,6 +3484,7 @@ mod tests {
             "generation": "casework-source-v1"
         });
         let binding = json!({
+            "humanSourceAuthentication": {"audience": "urn:example:registry"},
             "baseUrl": "https://registry.example.test",
             "statusProfile": "review-status",
             "tokenEndpoint": "https://identity.example.test/token",

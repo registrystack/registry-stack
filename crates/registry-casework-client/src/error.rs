@@ -9,8 +9,8 @@ use registry_casework_core::{
     REQUEST_LIMIT_OUT_OF_RANGE_PROBLEM, REQUEST_METHOD_NOT_ALLOWED_PROBLEM,
     REQUEST_NOT_FOUND_PROBLEM, REQUEST_UNPROCESSABLE_PROBLEM,
     REQUEST_UNSUPPORTED_MEDIA_TYPE_PROBLEM, RUNTIME_FAILURE_PROBLEM, SERVICE_UNAVAILABLE_PROBLEM,
-    SOURCE_BAD_GATEWAY_PROBLEM, SOURCE_PROFILE_NOT_APPLICABLE_PROBLEM,
-    SOURCE_PROFILE_REQUIRED_PROBLEM,
+    SOURCE_AUTHORIZATION_REQUIRED_PROBLEM, SOURCE_BAD_GATEWAY_PROBLEM,
+    SOURCE_PROFILE_NOT_APPLICABLE_PROBLEM, SOURCE_PROFILE_REQUIRED_PROBLEM,
 };
 use registry_platform_httputil::client::TransportKind;
 use std::fmt;
@@ -77,6 +77,7 @@ pub enum CaseworkProblemCode {
     ReviewTaskNotHeld,
     RuntimeFailure,
     ServiceUnavailable,
+    SourceAuthorizationRequired,
     SourceProfileNotApplicable,
     SourceProfileRequired,
     SourceVersionMismatch,
@@ -91,7 +92,7 @@ impl CaseworkProblemCode {
     ///
     /// `Unknown` is absent: it carries whatever a newer Casework service
     /// answered, so it names no registered code.
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 45] = [
         Self::AbsenceCoverCycle,
         Self::AbsenceInvalidPeriod,
         Self::AbsenceOverlap,
@@ -131,6 +132,7 @@ impl CaseworkProblemCode {
         Self::ReviewTaskNotHeld,
         Self::RuntimeFailure,
         Self::ServiceUnavailable,
+        Self::SourceAuthorizationRequired,
         Self::SourceProfileNotApplicable,
         Self::SourceProfileRequired,
         Self::SourceBadGateway,
@@ -180,6 +182,7 @@ impl CaseworkProblemCode {
             Self::ReviewTaskNotHeld => REVIEW_TASK_NOT_HELD_PROBLEM,
             Self::RuntimeFailure => RUNTIME_FAILURE_PROBLEM,
             Self::ServiceUnavailable => SERVICE_UNAVAILABLE_PROBLEM,
+            Self::SourceAuthorizationRequired => SOURCE_AUTHORIZATION_REQUIRED_PROBLEM,
             Self::SourceProfileNotApplicable => SOURCE_PROFILE_NOT_APPLICABLE_PROBLEM,
             Self::SourceProfileRequired => SOURCE_PROFILE_REQUIRED_PROBLEM,
             Self::SourceVersionMismatch => "source.version-mismatch",
@@ -230,6 +233,7 @@ impl CaseworkProblemCode {
             REVIEW_TASK_NOT_HELD_PROBLEM => Self::ReviewTaskNotHeld,
             RUNTIME_FAILURE_PROBLEM => Self::RuntimeFailure,
             SERVICE_UNAVAILABLE_PROBLEM => Self::ServiceUnavailable,
+            SOURCE_AUTHORIZATION_REQUIRED_PROBLEM => Self::SourceAuthorizationRequired,
             SOURCE_PROFILE_NOT_APPLICABLE_PROBLEM => Self::SourceProfileNotApplicable,
             SOURCE_PROFILE_REQUIRED_PROBLEM => Self::SourceProfileRequired,
             "source.version-mismatch" => Self::SourceVersionMismatch,
@@ -248,7 +252,7 @@ impl CaseworkProblemCode {
             | Self::AbsenceInvalidPeriod
             | Self::AbsenceOverlap
             | Self::AbsenceSelfCover => 422,
-            Self::AuthenticationRefused => 401,
+            Self::AuthenticationRefused | Self::SourceAuthorizationRequired => 401,
             Self::ClockRecomputePreviewExpired
             | Self::CursorExpired
             | Self::ReviewResultExpired => 410,
@@ -431,6 +435,10 @@ impl CaseworkProblemCode {
             Self::ServiceUnavailable => (
                 "Casework service unavailable",
                 "Casework storage is unavailable. Try again after the service recovers.",
+            ),
+            Self::SourceAuthorizationRequired => (
+                "Source authorization required",
+                "Send a separate source bearer token in the Registry-Source-Authorization header along with Registry-Source-Profile.",
             ),
             Self::SourceProfileNotApplicable => (
                 "Source profile not applicable",
@@ -991,23 +999,32 @@ mod tests {
 
     #[test]
     fn source_profile_header_problems_have_exact_recovery_contracts() {
-        for (value, expected, title, detail) in [
+        for (value, expected, status, title, detail) in [
+            (
+                "source-authorization.required",
+                CaseworkProblemCode::SourceAuthorizationRequired,
+                401,
+                "Source authorization required",
+                "Send a separate source bearer token in the Registry-Source-Authorization header along with Registry-Source-Profile.",
+            ),
             (
                 "source-profile.not-applicable",
                 CaseworkProblemCode::SourceProfileNotApplicable,
+                400,
                 "Source profile not applicable",
                 "Omit the Registry-Source-Profile header for this request.",
             ),
             (
                 "source-profile.required",
                 CaseworkProblemCode::SourceProfileRequired,
+                400,
                 "Source profile required",
                 "Send the Registry-Source-Profile header to select the source profile for this request.",
             ),
         ] {
             let code = CaseworkProblemCode::parse(value);
             assert_eq!(code, expected);
-            assert_eq!(code.expected_status(), Some(400));
+            assert_eq!(code.expected_status(), Some(status));
             assert_eq!(code.expected_text(), Some((title, detail)));
         }
     }

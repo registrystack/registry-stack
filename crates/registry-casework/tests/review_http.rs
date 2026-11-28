@@ -51,6 +51,7 @@ struct DelegatedSourceBarrier {
 }
 
 const AUDIENCE: &str = "urn:test:casework-review";
+const TEST_SOURCE_AUDIENCE: &str = "urn:test:breg-review-source";
 
 #[derive(Clone, Default)]
 struct InboxLogs(Arc<Mutex<Vec<u8>>>);
@@ -639,6 +640,10 @@ async fn app_with_posture(
     };
     let authenticator = CaseworkAuthenticator::new(&project, verifiers)
         .expect("the review HTTP issuer set")
+        .with_human_source_audiences(BTreeMap::from([(
+            "registry".to_owned(),
+            TEST_SOURCE_AUDIENCE.to_owned(),
+        )]))
         .with_delegated_staff_readers(BTreeMap::from([
             ("assistant-reader".to_owned(), delegated_reader.clone()),
             ("assistant-reader-rotation".to_owned(), delegated_reader),
@@ -712,6 +717,7 @@ fn alternate_producer_token(idp: &MockIdp) -> String {
 fn reviewer_token(idp: &MockIdp) -> String {
     idp.mint_token(json!({
         "aud": AUDIENCE,
+        "sub": "reviewer",
         "registry_principal": "reviewer",
         "scope": "casework:staff",
         "registry_actor_kind": "human"
@@ -721,6 +727,7 @@ fn reviewer_token(idp: &MockIdp) -> String {
 fn colleague_token(idp: &MockIdp) -> String {
     idp.mint_token(json!({
         "aud": AUDIENCE,
+        "sub": "colleague",
         "registry_principal": "colleague",
         "scope": "casework:staff",
         "registry_actor_kind": "human"
@@ -730,6 +737,7 @@ fn colleague_token(idp: &MockIdp) -> String {
 fn human_token(idp: &MockIdp, principal: &str, profile: &str) -> BearerToken {
     BearerToken::new(idp.mint_token(json!({
         "aud": AUDIENCE,
+        "sub": principal,
         "azp": "registry-mcp",
         "registry_principal": principal,
         "scope": format!("casework:{profile}"),
@@ -737,6 +745,27 @@ fn human_token(idp: &MockIdp, principal: &str, profile: &str) -> BearerToken {
         "registry_assertion_issuer": idp.issuer()
     })))
     .expect("synthetic human bearer")
+}
+
+fn source_token_for_value(idp: &MockIdp, subject: &str) -> String {
+    idp.mint_token(json!({
+        "aud": TEST_SOURCE_AUDIENCE,
+        "sub": subject,
+        "client_id": "source-client",
+        "registry_actor_kind": "human"
+    }))
+}
+
+fn source_token_for(idp: &MockIdp, subject: &str) -> BearerToken {
+    BearerToken::new(source_token_for_value(idp, subject)).expect("synthetic source bearer")
+}
+
+fn source_token_value(idp: &MockIdp) -> String {
+    source_token_for_value(idp, "reviewer")
+}
+
+fn source_token(idp: &MockIdp) -> BearerToken {
+    source_token_for(idp, "reviewer")
 }
 
 fn delegated_staff_read_token(idp: &MockIdp, principal: &str) -> BearerToken {
@@ -1354,9 +1383,18 @@ async fn delegated_reads_withhold_rows_and_context_when_assignment_changes_durin
         ),
     )
     .await;
+    let supervisor_source = source_token_for(&idp, "supervisor");
+    let supervisor_auth = || {
+        CaseworkAuth::new(&supervisor, "supervisor").with_source_credential(
+            registry_casework_client::HumanSourceCredential::new(
+                &supervisor_source,
+                "reviewer-source",
+            ),
+        )
+    };
     client
         .assign_review_task(
-            CaseworkAuth::new(&supervisor, "supervisor").with_source_profile("reviewer-source"),
+            supervisor_auth(),
             stable_task,
             1,
             "assign-delegated-list-stable",
@@ -1384,7 +1422,7 @@ async fn delegated_reads_withhold_rows_and_context_when_assignment_changes_durin
     .await;
     let assigned = client
         .assign_review_task(
-            CaseworkAuth::new(&supervisor, "supervisor").with_source_profile("reviewer-source"),
+            supervisor_auth(),
             list_task,
             1,
             "assign-delegated-list-race",
@@ -1418,7 +1456,7 @@ async fn delegated_reads_withhold_rows_and_context_when_assignment_changes_durin
     .expect("delegated list reached source disclosure");
     client
         .assign_review_task(
-            CaseworkAuth::new(&supervisor, "supervisor").with_source_profile("reviewer-source"),
+            supervisor_auth(),
             list_task,
             assigned.revision,
             "reassign-delegated-list-race",
@@ -1459,7 +1497,7 @@ async fn delegated_reads_withhold_rows_and_context_when_assignment_changes_durin
     .await;
     let assigned = client
         .assign_review_task(
-            CaseworkAuth::new(&supervisor, "supervisor").with_source_profile("reviewer-source"),
+            supervisor_auth(),
             context_task,
             1,
             "assign-delegated-context-race",
@@ -1492,7 +1530,7 @@ async fn delegated_reads_withhold_rows_and_context_when_assignment_changes_durin
     .expect("delegated context reached source disclosure");
     client
         .assign_review_task(
-            CaseworkAuth::new(&supervisor, "supervisor").with_source_profile("reviewer-source"),
+            supervisor_auth(),
             context_task,
             assigned.revision,
             "reassign-delegated-context-race",
@@ -1527,6 +1565,7 @@ fn review_note_http_request(
     idempotency_key: &str,
     note: &str,
     source_profile: Option<&str>,
+    source_auth: Option<&str>,
 ) -> Request<Body> {
     let mut request = Request::builder()
         .method("POST")
@@ -1537,6 +1576,9 @@ fn review_note_http_request(
         .header("idempotency-key", idempotency_key);
     if let Some(source_profile) = source_profile {
         request = request.header(SOURCE_PROFILE_HEADER, source_profile);
+    }
+    if let Some(source_auth) = source_auth {
+        request = request.header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"));
     }
     request
         .body(Body::from(
@@ -1652,6 +1694,7 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
     .unwrap();
     assert!(hidden.items.is_empty());
 
+    let source_auth = source_token_value(&idp);
     let visible_tasks = app
         .clone()
         .oneshot(
@@ -1660,6 +1703,7 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("source-authorized task list"),
         )
@@ -1684,6 +1728,7 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("source-unavailable task list"),
         )
@@ -1699,6 +1744,7 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("invalid-source task list"),
         )
@@ -1707,6 +1753,22 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
     assert_eq!(invalid_source_tasks.status(), StatusCode::BAD_GATEWAY);
     source_failure.store(0, Ordering::SeqCst);
 
+    let missing_context_source_auth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/v1/review-tasks/{task_id}/context"))
+                .header("authorization", format!("Bearer {reviewer_token}"))
+                .header(CASEWORK_PROFILE_HEADER, "staff")
+                .body(Body::empty())
+                .expect("task context without source authorization"),
+        )
+        .await
+        .expect("task context response without source authorization");
+    assert_eq!(
+        missing_context_source_auth.status(),
+        StatusCode::UNAUTHORIZED
+    );
     let missing_context_source_profile = app
         .clone()
         .oneshot(
@@ -1714,6 +1776,7 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
                 .uri(format!("/v1/review-tasks/{task_id}/context"))
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("task context without source profile"),
         )
@@ -1731,6 +1794,7 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("source-authorized task context"),
         )
@@ -1759,6 +1823,7 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("changed-binding task context"),
         )
@@ -1783,6 +1848,7 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("terminal-source task read"),
         )
@@ -1798,6 +1864,7 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .header("if-match", "\"1\"")
                 .header("idempotency-key", "claim-terminal-source")
                 .body(Body::empty())
@@ -1816,6 +1883,7 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("completed-source task read"),
         )
@@ -1831,6 +1899,7 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("active-source task context"),
         )
@@ -1847,6 +1916,7 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("concealed task context"),
         )
@@ -1861,6 +1931,7 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("revoked task list"),
         )
@@ -1882,6 +1953,7 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("revoked task read"),
         )
@@ -2191,6 +2263,20 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
     );
 
     let reviewer_token = reviewer_token(&idp);
+    let source_auth = source_token_value(&idp);
+    let missing_clock_source_auth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/v1/review-requests/{}/clocks", created.request_id))
+                .header("authorization", format!("Bearer {reviewer_token}"))
+                .header(CASEWORK_PROFILE_HEADER, "staff")
+                .body(Body::empty())
+                .expect("source clocks without source authorization"),
+        )
+        .await
+        .expect("source clocks response without source authorization");
+    assert_eq!(missing_clock_source_auth.status(), StatusCode::UNAUTHORIZED);
     let missing_clock_source_profile = app
         .clone()
         .oneshot(
@@ -2198,6 +2284,7 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
                 .uri(format!("/v1/review-requests/{}/clocks", created.request_id))
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("source clocks without source profile"),
         )
@@ -2215,6 +2302,7 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("authorized source clocks"),
         )
@@ -2222,6 +2310,19 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
         .expect("authorized source clocks response");
     assert_eq!(authorized_clocks.status(), StatusCode::OK);
     let note_canary = "SOURCE_HISTORY_NOTE_CANARY";
+    let missing_note_source_auth = app
+        .clone()
+        .oneshot(review_note_http_request(
+            created.request_id,
+            &reviewer_token,
+            "source-history-note-missing-auth",
+            "must not be stored",
+            None,
+            None,
+        ))
+        .await
+        .expect("source note response without source authorization");
+    assert_eq!(missing_note_source_auth.status(), StatusCode::UNAUTHORIZED);
     let missing_note_source_profile = app
         .clone()
         .oneshot(review_note_http_request(
@@ -2230,6 +2331,7 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
             "source-history-note-missing-profile",
             "must not be stored",
             None,
+            Some(&source_auth),
         ))
         .await
         .expect("source note response without source profile");
@@ -2246,11 +2348,28 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
             "source-history-note",
             note_canary,
             Some("reviewer-source"),
+            Some(&source_auth),
         ))
         .await
         .expect("source history note response");
     assert_eq!(note.status(), StatusCode::OK);
 
+    let missing_source_auth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/v1/review-requests/{}/history",
+                    created.request_id
+                ))
+                .header("authorization", format!("Bearer {reviewer_token}"))
+                .header(CASEWORK_PROFILE_HEADER, "staff")
+                .body(Body::empty())
+                .expect("source history without source authorization"),
+        )
+        .await
+        .expect("source history response without source authorization");
+    assert_eq!(missing_source_auth.status(), StatusCode::UNAUTHORIZED);
     let missing_source_profile = app
         .clone()
         .oneshot(
@@ -2261,6 +2380,7 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
                 ))
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("source history without source profile"),
         )
@@ -2279,6 +2399,7 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("authorized source history"),
         )
@@ -2303,6 +2424,7 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("revoked source clocks"),
         )
@@ -2318,6 +2440,7 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
             "source-history-note-after-revocation",
             revoked_note_canary,
             Some("reviewer-source"),
+            Some(&source_auth),
         ))
         .await
         .expect("revoked source note response");
@@ -2334,6 +2457,7 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("revoked source history"),
         )
@@ -2360,6 +2484,7 @@ async fn source_context_review_history_notes_and_clocks_require_current_pinned_s
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("restored source history"),
         )
@@ -2422,17 +2547,21 @@ async fn review_task_cursor_refusals_are_concealed_result_expired_problems_over_
     ] {
         let bearer = idp.mint_token(json!({
             "aud": AUDIENCE,
+            "sub": principal,
             "registry_principal": principal,
             "scope": format!("casework:{profile}"),
             "registry_actor_kind": "human"
         }));
+        let source_auth = source_token_for_value(&idp, principal);
         let list = |cursor: Uuid, source_profile: Option<&str>, queue: &str| {
             let mut request = Request::builder()
                 .uri(format!("{path}?queue={queue}&cursor={cursor}&limit=1"))
                 .header("authorization", format!("Bearer {bearer}"))
                 .header(CASEWORK_PROFILE_HEADER, profile);
             if let Some(source_profile) = source_profile {
-                request = request.header(SOURCE_PROFILE_HEADER, source_profile);
+                request = request
+                    .header(SOURCE_PROFILE_HEADER, source_profile)
+                    .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"));
             }
             app.clone().oneshot(
                 request
@@ -2448,6 +2577,7 @@ async fn review_task_cursor_refusals_are_concealed_result_expired_problems_over_
                     .header("authorization", format!("Bearer {bearer}"))
                     .header(CASEWORK_PROFILE_HEADER, profile)
                     .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                    .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -2521,10 +2651,12 @@ async fn review_task_cursor_refusals_are_concealed_result_expired_problems_over_
     ] {
         let bearer = idp.mint_token(json!({
             "aud": AUDIENCE,
+            "sub": principal,
             "registry_principal": principal,
             "scope": format!("casework:{profile}"),
             "registry_actor_kind": "human"
         }));
+        let source_auth = source_token_for_value(&idp, principal);
         let response = app
             .clone()
             .oneshot(
@@ -2536,6 +2668,7 @@ async fn review_task_cursor_refusals_are_concealed_result_expired_problems_over_
                     .header("authorization", format!("Bearer {bearer}"))
                     .header(CASEWORK_PROFILE_HEADER, profile)
                     .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                    .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                     .body(Body::empty())
                     .expect("expired cursor request"),
             )
@@ -2586,6 +2719,7 @@ async fn review_task_inbox_refuses_a_broad_live_query_and_accepts_exact_subject_
         .expect("create visible review task");
 
     let reviewer_token = reviewer_token(&idp);
+    let source_auth = source_token_value(&idp);
     let first = app
         .clone()
         .oneshot(
@@ -2594,6 +2728,7 @@ async fn review_task_inbox_refuses_a_broad_live_query_and_accepts_exact_subject_
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("first bounded task page"),
         )
@@ -2617,6 +2752,7 @@ async fn review_task_inbox_refuses_a_broad_live_query_and_accepts_exact_subject_
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -2691,9 +2827,10 @@ async fn mixed_context_inbox_lists_submitted_and_source_tasks_together() {
     .expect("mixed answer create JSON");
 
     let reviewer_token = reviewer_token(&idp);
-    // A supplied source profile declares the caller's source visibility; it
-    // does not narrow the unified inbox to source-backed kinds, so one page
-    // carries both the approval and the answer task.
+    let source_auth = source_token_value(&idp);
+    // A supplied source profile and source credential declare the caller's
+    // source visibility; they do not narrow the unified inbox to source-backed
+    // kinds, so one page carries both the approval and the answer task.
     let listed = app
         .clone()
         .oneshot(
@@ -2702,6 +2839,7 @@ async fn mixed_context_inbox_lists_submitted_and_source_tasks_together() {
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("mixed inbox task page request"),
         )
@@ -2924,6 +3062,7 @@ async fn standalone_structured_answer_can_be_claimed_decided_and_polled_over_htt
             "submitted-note",
             "Submitted context note",
             None,
+            None,
         ))
         .await
         .expect("submitted-context note response");
@@ -2937,6 +3076,7 @@ async fn standalone_structured_answer_can_be_claimed_decided_and_polled_over_htt
             "submitted-note-with-source-profile",
             "must not be stored",
             Some("reviewer-source"),
+            None,
         ))
         .await
         .expect("submitted-context note response with source profile");
@@ -2953,6 +3093,7 @@ async fn standalone_structured_answer_can_be_claimed_decided_and_polled_over_htt
             &reviewer_token,
             "submitted-note-maximum-utf8",
             &maximum_utf8_note,
+            None,
             None,
         ))
         .await
@@ -2971,6 +3112,7 @@ async fn standalone_structured_answer_can_be_claimed_decided_and_polled_over_htt
                 &reviewer_token,
                 idempotency_key,
                 &invalid_note,
+                None,
                 None,
             ))
             .await
@@ -3467,6 +3609,7 @@ async fn an_initiator_reads_only_the_requester_visible_history_of_their_own_requ
             .body(Body::empty())
             .expect("history request")
     };
+    let reviewer_source_auth = source_token_value(&idp);
     let note = |request_id: Uuid, token: &str, profile: &str, audience: &str, text: &str| {
         let mut request = Request::builder()
             .method("POST")
@@ -3476,7 +3619,12 @@ async fn an_initiator_reads_only_the_requester_visible_history_of_their_own_requ
             .header(CONTENT_TYPE, "application/json")
             .header("idempotency-key", format!("note-{profile}-{audience}"));
         if profile == "staff" {
-            request = request.header(SOURCE_PROFILE_HEADER, "reviewer-source");
+            request = request
+                .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(
+                    SOURCE_AUTHORIZATION_HEADER,
+                    format!("Bearer {reviewer_source_auth}"),
+                );
         }
         request
             .body(Body::from(
@@ -4089,15 +4237,17 @@ async fn supervisory_request_lookup_precedes_pagination_and_conceals_inaccessibl
     assert_eq!(expected.len(), 3);
     let list = |query: String, principal: &str| {
         let bearer = idp.mint_token(json!({
-            "aud": AUDIENCE, "registry_principal": principal,
+            "aud": AUDIENCE, "sub": principal, "registry_principal": principal,
             "scope": "casework:supervisor", "registry_actor_kind": "human"
         }));
+        let source_auth = source_token_for_value(&idp, principal);
         app.clone().oneshot(
             Request::builder()
                 .uri(format!("/v1/review-tasks/supervision?{query}"))
                 .header("authorization", format!("Bearer {bearer}"))
                 .header(CASEWORK_PROFILE_HEADER, "supervisor")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("supervisory lookup"),
         )
@@ -4558,8 +4708,15 @@ async fn supervisors_discover_operational_reviews_without_decision_eligibility_o
             .expect_err("private reasons stay supervisor-only"),
         403,
     );
+    let supervisor_source = source_token_for(&idp, "supervisor");
+    let supervisor_source_auth = || {
+        auth().with_source_credential(registry_casework_client::HumanSourceCredential::new(
+            &supervisor_source,
+            "reviewer-source",
+        ))
+    };
     let visible = client
-        .supervisory_review_tasks(auth().with_source_profile("reviewer-source"), &all)
+        .supervisory_review_tasks(supervisor_source_auth(), &all)
         .await
         .expect("current source authority")
         .value;
@@ -4567,7 +4724,7 @@ async fn supervisors_discover_operational_reviews_without_decision_eligibility_o
     assert!(visible.items.iter().all(|task| task.task_id != unrelated));
     revoked.store(true, Ordering::SeqCst);
     let concealed = client
-        .supervisory_review_tasks(auth().with_source_profile("reviewer-source"), &all)
+        .supervisory_review_tasks(supervisor_source_auth(), &all)
         .await
         .expect("source revocation conceals discovery")
         .value;
@@ -4690,18 +4847,20 @@ async fn decision_receipts_disclose_only_the_callers_retained_pinned_outcome_ove
     );
     let source = review_request_for_subject("source-receipt", "source-receipt", &idp.issuer());
     let (_, source_task) = create_task(&app, &database, &idp, &source).await;
+    let reviewer_source = source_token(&idp);
+    let source_auth = || {
+        auth().with_source_credential(registry_casework_client::HumanSourceCredential::new(
+            &reviewer_source,
+            "reviewer-source",
+        ))
+    };
     client
-        .claim_review_task(
-            auth().with_source_profile("reviewer-source"),
-            source_task,
-            1,
-            "claim-source-receipt",
-        )
+        .claim_review_task(source_auth(), source_task, 1, "claim-source-receipt")
         .await
         .expect("source-authorized claim");
     client
         .decide_review_task(
-            auth().with_source_profile("reviewer-source"),
+            source_auth(),
             source_task,
             2,
             "approve-source-receipt",
@@ -4715,7 +4874,7 @@ async fn decision_receipts_disclose_only_the_callers_retained_pinned_outcome_ove
         .await
         .expect("source-authorized approval");
     let approved = client
-        .review_task(auth().with_source_profile("reviewer-source"), source_task)
+        .review_task(source_auth(), source_task)
         .await
         .expect("own approval receipt")
         .value
@@ -4728,7 +4887,7 @@ async fn decision_receipts_disclose_only_the_callers_retained_pinned_outcome_ove
     assert_eq!(approved.outcome, "approved");
     revoked.store(true, Ordering::SeqCst);
     let retained_approved = client
-        .review_task(auth().with_source_profile("reviewer-source"), source_task)
+        .review_task(source_auth(), source_task)
         .await
         .expect("source revocation preserves Casework-owned receipt")
         .value
@@ -4737,7 +4896,7 @@ async fn decision_receipts_disclose_only_the_callers_retained_pinned_outcome_ove
     assert_eq!(retained_approved, approved);
     assert_client_status(
         client
-            .review_task_context(auth().with_source_profile("reviewer-source"), source_task)
+            .review_task_context(source_auth(), source_task)
             .await
             .expect_err("source revocation conceals context"),
         404,
@@ -5532,7 +5691,12 @@ async fn every_paged_route_names_its_limit_range_when_refusing_it() {
                     profile,
                 );
             if source_profile {
-                request = request.header(SOURCE_PROFILE_HEADER, "reviewer-source");
+                request = request
+                    .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                    .header(
+                        SOURCE_AUTHORIZATION_HEADER,
+                        format!("Bearer {}", source_token_value(&idp)),
+                    );
             }
             let body = match &body {
                 Some(body) => {
@@ -5598,7 +5762,8 @@ async fn a_statically_source_only_inbox_requires_a_source_profile() {
         .expect("create source-context review");
     assert_eq!(created.status(), StatusCode::CREATED);
     let reviewer_token = reviewer_token(&idp);
-    let list = |source_profile: Option<&str>| {
+    let source_auth = source_token_value(&idp);
+    let list = |source_profile: Option<&str>, send_source_auth: bool| {
         let mut request = Request::builder()
             .uri("/v1/review-tasks")
             .header("authorization", format!("Bearer {reviewer_token}"))
@@ -5606,13 +5771,32 @@ async fn a_statically_source_only_inbox_requires_a_source_profile() {
         if let Some(source_profile) = source_profile {
             request = request.header(SOURCE_PROFILE_HEADER, source_profile);
         }
+        if send_source_auth {
+            request = request.header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"));
+        }
         app.clone()
             .oneshot(request.body(Body::empty()).expect("inbox request"))
     };
 
-    // Every candidate is source-backed, so the page is empty only because
-    // the Registry-Source-Profile header is absent.
-    let refused = list(None).await.expect("profile-less inbox response");
+    // Every candidate is source-backed: omitting Registry-Source-Authorization
+    // refuses with 401 source-authorization.required before I/O, and sending
+    // it without Registry-Source-Profile refuses with 400 source-profile.required.
+    let refused_no_auth = list(None, false).await.expect("auth-less inbox response");
+    assert_eq!(refused_no_auth.status(), StatusCode::UNAUTHORIZED);
+    let auth_problem: Value = serde_json::from_slice(
+        &to_bytes(refused_no_auth.into_body(), 32 * 1024)
+            .await
+            .expect("bounded problem"),
+    )
+    .expect("problem JSON");
+    assert_eq!(auth_problem["code"], "source-authorization.required");
+    assert_eq!(
+        auth_problem.as_object().expect("problem object").len(),
+        6,
+        "the refusal names no task: {auth_problem}"
+    );
+
+    let refused = list(None, true).await.expect("profile-less inbox response");
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
     let problem: Value = serde_json::from_slice(
         &to_bytes(refused.into_body(), 32 * 1024)
@@ -5627,7 +5811,7 @@ async fn a_statically_source_only_inbox_requires_a_source_profile() {
         "the refusal names no task: {problem}"
     );
 
-    let listed = list(Some("reviewer-source"))
+    let listed = list(Some("reviewer-source"), true)
         .await
         .expect("profiled inbox response");
     assert_eq!(listed.status(), StatusCode::OK);
@@ -5649,7 +5833,7 @@ async fn a_statically_source_only_inbox_requires_a_source_profile() {
         .with_max_level(operational_log_level(Some("info")).expect("runtime info log level"))
         .with_writer(logs.clone())
         .finish();
-    let hidden = list(Some("other-source-profile"))
+    let hidden = list(Some("other-source-profile"), true)
         .with_subscriber(subscriber)
         .await
         .expect("mismatched profile inbox response");
@@ -5677,6 +5861,7 @@ async fn a_statically_source_only_inbox_requires_a_source_profile() {
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "other-source-profile")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
                 .expect("next request"),
         )
@@ -6443,8 +6628,8 @@ async fn separate_human_source_credentials_bind_before_empty_inbox_and_guard_mut
         (
             None,
             vec![],
-            StatusCode::BAD_REQUEST,
-            "source-profile.required",
+            StatusCode::UNAUTHORIZED,
+            "source-authorization.required",
         ),
         (
             None,
@@ -7388,18 +7573,22 @@ async fn delegated_institutional_reads_carry_neither_asks_nor_markers() {
         review_request_for_subject("ask-delegated", "ask-delegated-ref", &idp.issuer());
     let (_, task_id) = create_task(&app, &database, &idp, &created_request).await;
     let reviewer = human_token(&idp, "reviewer", "staff");
-    client
-        .claim_review_task(
-            CaseworkAuth::new(&reviewer, "staff").with_source_profile("reviewer-source"),
-            task_id,
-            1,
-            "claim",
+    let reviewer_source = source_token(&idp);
+    let reviewer_auth = || {
+        CaseworkAuth::new(&reviewer, "staff").with_source_credential(
+            registry_casework_client::HumanSourceCredential::new(
+                &reviewer_source,
+                "reviewer-source",
+            ),
         )
+    };
+    client
+        .claim_review_task(reviewer_auth(), task_id, 1, "claim")
         .await
         .expect("claim");
     let asked = client
         .ask_applicant(
-            CaseworkAuth::new(&reviewer, "staff").with_source_profile("reviewer-source"),
+            reviewer_auth(),
             task_id,
             2,
             "ask",
@@ -7425,10 +7614,7 @@ async fn delegated_institutional_reads_carry_neither_asks_nor_markers() {
     );
     // The reviewer sees the ask, its live answer and the marker.
     let own = client
-        .review_task_context(
-            CaseworkAuth::new(&reviewer, "staff").with_source_profile("reviewer-source"),
-            task_id,
-        )
+        .review_task_context(reviewer_auth(), task_id)
         .await
         .expect("reviewer context")
         .value;
@@ -7472,6 +7658,7 @@ async fn ask_creation_conceals_tasks_outside_reviewer_access_across_context_mode
     let idp = MockIdp::start().await;
     let outsider = idp.mint_token(json!({
         "aud": AUDIENCE,
+        "sub": "outsider-reviewer",
         "registry_principal": "outsider-reviewer",
         "scope": "casework:staff",
         "registry_actor_kind": "human"
@@ -7564,6 +7751,1041 @@ async fn ask_creation_conceals_tasks_outside_reviewer_access_across_context_mode
         let body: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(status, StatusCode::NOT_FOUND, "{case}: {body}");
         assert_eq!(body["code"], "request.not-found", "{case}: {body}");
+    }
+    idp.stop().await;
+}
+
+#[derive(Clone)]
+struct RecordingSourceProvider {
+    expected_token: String,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    tokens_seen: Arc<Mutex<Vec<String>>>,
+    answers: Arc<Mutex<BTreeMap<Uuid, ReviewContextAnswer>>>,
+    fields: BTreeMap<String, Value>,
+}
+
+#[async_trait]
+impl ReviewContextProvider for RecordingSourceProvider {
+    fn provider_id(&self) -> &str {
+        "registry"
+    }
+    fn capabilities(&self) -> &[ReviewContextCapability] {
+        &[
+            ReviewContextCapability::HumanDisplay,
+            ReviewContextCapability::ServiceStatus,
+        ]
+    }
+    async fn human_display(
+        &self,
+        request: HumanDisplayRequest<'_>,
+    ) -> Result<HumanDisplayObservation, ReviewContextError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let token = request.credential.expose().to_owned();
+        self.tokens_seen.lock().unwrap().push(token.clone());
+        if token != self.expected_token || request.source_profile_id != "reviewer-source" {
+            return Err(ReviewContextError::Concealed);
+        }
+        Ok(HumanDisplayObservation {
+            answers: if request.include_answers {
+                self.answers.lock().unwrap().clone()
+            } else {
+                BTreeMap::new()
+            },
+            identity: request.identity.clone(),
+            reviewable: true,
+            display_reference: None,
+            fields: self.fields.clone(),
+        })
+    }
+    async fn service_status(
+        &self,
+        identity: &ReviewContextIdentity,
+    ) -> Result<ServiceStatusObservation, ReviewContextError> {
+        Ok(ServiceStatusObservation {
+            identity: identity.clone(),
+            reviewable: true,
+        })
+    }
+}
+
+#[tokio::test]
+async fn current_source_targets_without_source_token_refuse_before_io_in_both_postures() {
+    const SOURCE_AUDIENCE: &str = "urn:test:breg-two-token-required";
+    const TRACE: &str = "00-11223344556677889900aabbccddeeff-0123456789abcdef-01";
+    let idp = MockIdp::start().await;
+    let (legacy, service, _, _, _, _, database) = app_with_database(&idp).await;
+    // Source-only project so every collection page (even when empty) requires a source token.
+    let mut source_only_project = project(&idp.issuer());
+    source_only_project
+        .review_policies
+        .retain(|p| matches!(p.context, ReviewContextPolicy::CurrentSource { .. }));
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tokens_seen = Arc::new(Mutex::new(Vec::new()));
+    let staff_primary = BearerToken::new(idp.mint_token(json!({
+        "aud": AUDIENCE,
+        "sub": "human-staff",
+        "client_id": "casework-client",
+        "registry_principal": "reviewer",
+        "scope": "casework:staff",
+        "registry_actor_kind": "human"
+    })))
+    .unwrap();
+    let staff_source_text = idp.mint_token(json!({
+        "aud": SOURCE_AUDIENCE,
+        "sub": "human-staff",
+        "client_id": "source-client",
+        "registry_principal": "reviewer",
+        "scope": "source:read",
+        "registry_actor_kind": "human"
+    }));
+    let staff_source = BearerToken::new(staff_source_text.clone()).unwrap();
+    let supervisor_primary = BearerToken::new(idp.mint_token(json!({
+        "aud": AUDIENCE,
+        "sub": "human-supervisor",
+        "client_id": "casework-client",
+        "registry_principal": "supervisor",
+        "scope": "casework:supervisor",
+        "registry_actor_kind": "human"
+    })))
+    .unwrap();
+    let admin_primary = BearerToken::new(idp.mint_token(json!({
+        "aud": AUDIENCE,
+        "sub": "human-admin",
+        "client_id": "casework-client",
+        "registry_principal": "administrator",
+        "scope": "casework:administrator",
+        "registry_actor_kind": "human"
+    })))
+    .unwrap();
+    let provider = Arc::new(RecordingSourceProvider {
+        expected_token: staff_source_text,
+        calls: calls.clone(),
+        tokens_seen: tokens_seen.clone(),
+        answers: Arc::new(Mutex::new(BTreeMap::new())),
+        fields: BTreeMap::from([("summary".into(), json!("Live source summary"))]),
+    });
+    let build_app = |posture: Posture, proj: CaseworkProject| {
+        let keys = Arc::new(JwksFetcher::new_with_fetch_url_policy(
+            idp.jwks_uri(),
+            JwksFetcherConfig::defaults(),
+            FetchUrlPolicy::https_or_loopback(),
+        ));
+        let authenticator = CaseworkAuthenticator::new(
+            &proj,
+            vec![CaseworkIssuerVerifier {
+                id: "main".to_owned(),
+                verifier: oidc_verifier_config(idp.issuer(), vec![AUDIENCE.into()])
+                    .with_allowed_clients(vec!["casework-client".into()]),
+                keys,
+                declared: DeclaredKinds::None,
+            }],
+        )
+        .unwrap()
+        .with_human_source_audiences(BTreeMap::from([(
+            "registry".into(),
+            SOURCE_AUDIENCE.into(),
+        )]));
+        let svc = CaseworkService::new(
+            service.store().clone(),
+            proj.clone(),
+            [provider.clone() as Arc<dyn ReviewContextProvider>],
+        )
+        .unwrap();
+        router(HttpState {
+            posture: PostureReport::new(DeclaredPosture {
+                posture,
+                source: PostureSource::Flag,
+            }),
+            service: svc,
+            authenticator: Arc::new(authenticator),
+            project: Arc::new(proj),
+        })
+    };
+
+    // 1) Empty collections must refuse before I/O in both postures.
+    for posture in [Posture::Production, Posture::Development] {
+        let app = build_app(posture, source_only_project.clone());
+        let collection_routes: Vec<(&str, &str, &BearerToken, &str)> = vec![
+            ("GET", "/v1/review-tasks", &staff_primary, "staff"),
+            ("GET", "/v1/review-tasks/next", &staff_primary, "staff"),
+            ("GET", "/v1/review-tasks/holdings", &staff_primary, "staff"),
+            (
+                "GET",
+                "/v1/review-tasks/own-decisions",
+                &staff_primary,
+                "staff",
+            ),
+            (
+                "GET",
+                "/v1/review-tasks/supervision",
+                &supervisor_primary,
+                "supervisor",
+            ),
+            (
+                "POST",
+                "/v1/directory/clocks/recompute/preview",
+                &admin_primary,
+                "administrator",
+            ),
+            (
+                "POST",
+                "/v1/directory/clocks/recompute/apply",
+                &admin_primary,
+                "administrator",
+            ),
+            (
+                "POST",
+                "/v1/directory/caseload/preview",
+                &supervisor_primary,
+                "supervisor",
+            ),
+            (
+                "POST",
+                "/v1/directory/caseload/apply",
+                &supervisor_primary,
+                "supervisor",
+            ),
+        ];
+        for (method, path, token, profile) in collection_routes {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header("traceparent", TRACE)
+                        .header("authorization", token.authorization_header_value())
+                        .header(CASEWORK_PROFILE_HEADER, profile)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{posture:?} empty {method} {path} must refuse with 401"
+            );
+            assert_eq!(
+                response
+                    .headers()
+                    .get("www-authenticate")
+                    .and_then(|v| v.to_str().ok()),
+                Some("Bearer"),
+                "{posture:?} {method} {path}"
+            );
+            let body: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 32768).await.unwrap())
+                    .unwrap();
+            assert_eq!(
+                body["code"], "source-authorization.required",
+                "{posture:?} {method} {path}: {body}"
+            );
+            if posture == Posture::Development {
+                assert_eq!(
+                    body["failedCheck"], "credential-missing",
+                    "{method} {path}: {body}"
+                );
+            } else {
+                assert!(body.get("failedCheck").is_none());
+            }
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    // 2) Create a current-source task and a submitted-context task, grant staff + supervisor memberships.
+    let (created, task) = create_task(
+        &legacy,
+        &database,
+        &idp,
+        &review_request("all-26-targets", &idp.issuer()),
+    )
+    .await;
+    let (_, submitted_task) =
+        create_answer_task(&legacy, &database, &idp, "submitted-no-source-token").await;
+    database
+        .execute(
+            "INSERT INTO casework_memberships(team_id,issuer,subject,membership_kind) \
+             VALUES('review-team',$1,'supervisor','supervisor') ON CONFLICT DO NOTHING",
+            &[&idp.issuer()],
+        )
+        .await
+        .unwrap();
+
+    let single_targets: Vec<(&str, String, &BearerToken, &str)> = vec![
+        (
+            "GET",
+            format!("/v1/review-tasks/{task}"),
+            &staff_primary,
+            "staff",
+        ),
+        (
+            "GET",
+            format!("/v1/review-tasks/{task}/context"),
+            &staff_primary,
+            "staff",
+        ),
+        (
+            "GET",
+            format!("/v1/review-tasks/{task}/draft"),
+            &staff_primary,
+            "staff",
+        ),
+        (
+            "PUT",
+            format!("/v1/review-tasks/{task}/draft"),
+            &staff_primary,
+            "staff",
+        ),
+        (
+            "DELETE",
+            format!("/v1/review-tasks/{task}/draft"),
+            &staff_primary,
+            "staff",
+        ),
+        (
+            "GET",
+            format!("/v1/review-tasks/{task}/task-templates"),
+            &staff_primary,
+            "staff",
+        ),
+        (
+            "GET",
+            format!("/v1/review-tasks/{task}/task-grants"),
+            &staff_primary,
+            "staff",
+        ),
+        (
+            "POST",
+            format!("/v1/review-tasks/{task}/task-grants"),
+            &staff_primary,
+            "staff",
+        ),
+        (
+            "POST",
+            format!("/v1/review-tasks/{task}/claim"),
+            &staff_primary,
+            "staff",
+        ),
+        (
+            "POST",
+            format!("/v1/review-tasks/{task}/assign"),
+            &supervisor_primary,
+            "supervisor",
+        ),
+        (
+            "POST",
+            format!("/v1/review-tasks/{task}/delegate"),
+            &staff_primary,
+            "staff",
+        ),
+        (
+            "POST",
+            format!("/v1/review-tasks/{task}/decisions"),
+            &staff_primary,
+            "staff",
+        ),
+        (
+            "POST",
+            format!("/v1/review-tasks/{task}/asks"),
+            &staff_primary,
+            "staff",
+        ),
+        (
+            "GET",
+            format!("/v1/review-requests/{}/history", created.request_id),
+            &staff_primary,
+            "staff",
+        ),
+        (
+            "GET",
+            format!("/v1/review-requests/{}/clocks", created.request_id),
+            &staff_primary,
+            "staff",
+        ),
+        (
+            "POST",
+            format!("/v1/review-requests/{}/notes", created.request_id),
+            &staff_primary,
+            "staff",
+        ),
+    ];
+
+    for posture in [Posture::Production, Posture::Development] {
+        let app = build_app(posture, project(&idp.issuer()));
+        for (method, path, token, profile) in &single_targets {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(*method)
+                        .uri(path.as_str())
+                        .header("traceparent", TRACE)
+                        .header("authorization", token.authorization_header_value())
+                        .header(CASEWORK_PROFILE_HEADER, *profile)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{posture:?} {method} {path} must refuse with 401 before I/O"
+            );
+            assert_eq!(
+                response
+                    .headers()
+                    .get("www-authenticate")
+                    .and_then(|v| v.to_str().ok()),
+                Some("Bearer"),
+            );
+            let body: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 32768).await.unwrap())
+                    .unwrap();
+            assert_eq!(
+                body["code"], "source-authorization.required",
+                "{posture:?} {method} {path}: {body}"
+            );
+            if posture == Posture::Development {
+                assert_eq!(
+                    body["failedCheck"], "credential-missing",
+                    "{method} {path}: {body}"
+                );
+            } else {
+                assert!(body.get("failedCheck").is_none());
+            }
+        }
+        // Condition 2: sending Registry-Source-Authorization without Registry-Source-Profile
+        // still returns 400 source-profile.required.
+        let missing_profile = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/v1/review-tasks/{task}/context"))
+                    .header("authorization", staff_primary.authorization_header_value())
+                    .header(CASEWORK_PROFILE_HEADER, "staff")
+                    .header(
+                        SOURCE_AUTHORIZATION_HEADER,
+                        staff_source.authorization_header_value(),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_profile.status(), StatusCode::BAD_REQUEST);
+        let missing_profile_body: Value =
+            serde_json::from_slice(&to_bytes(missing_profile.into_body(), 32768).await.unwrap())
+                .unwrap();
+        assert_eq!(missing_profile_body["code"], "source-profile.required");
+
+        // Submitted-context target needs no source token.
+        let submitted_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/v1/review-tasks/{submitted_task}/context"))
+                    .header("authorization", staff_primary.authorization_header_value())
+                    .header(CASEWORK_PROFILE_HEADER, "staff")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(submitted_ok.status(), StatusCode::OK);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    idp.stop().await;
+}
+
+#[tokio::test]
+async fn missing_source_token_conceals_unknown_and_invisible_targets_byte_identically_in_development(
+) {
+    const SOURCE_AUDIENCE: &str = "urn:test:breg-conceal";
+    const TRACE: &str = "00-abcdef0123456789abcdef0123456789-0123456789abcdef-01";
+    let idp = MockIdp::start().await;
+    let (legacy, service, _, _, _, _, database) = app_with_database(&idp).await;
+    let proj = project(&idp.issuer());
+    let (created, task) = create_task(
+        &legacy,
+        &database,
+        &idp,
+        &review_request("conceal-missing-source", &idp.issuer()),
+    )
+    .await;
+    // Remove staff membership so `outsider` cannot see `task` or `created.request_id`.
+    let outsider = BearerToken::new(idp.mint_token(json!({
+        "aud": AUDIENCE,
+        "sub": "human-outsider",
+        "client_id": "casework-client",
+        "registry_principal": "outsider",
+        "scope": "casework:staff",
+        "registry_actor_kind": "human"
+    })))
+    .unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let provider = Arc::new(RecordingSourceProvider {
+        expected_token: "unused".into(),
+        calls: calls.clone(),
+        tokens_seen: Arc::new(Mutex::new(Vec::new())),
+        answers: Arc::new(Mutex::new(BTreeMap::new())),
+        fields: BTreeMap::new(),
+    });
+    let keys = Arc::new(JwksFetcher::new_with_fetch_url_policy(
+        idp.jwks_uri(),
+        JwksFetcherConfig::defaults(),
+        FetchUrlPolicy::https_or_loopback(),
+    ));
+    let authenticator = CaseworkAuthenticator::new(
+        &proj,
+        vec![CaseworkIssuerVerifier {
+            id: "main".to_owned(),
+            verifier: oidc_verifier_config(idp.issuer(), vec![AUDIENCE.into()])
+                .with_allowed_clients(vec!["casework-client".into()]),
+            keys,
+            declared: DeclaredKinds::None,
+        }],
+    )
+    .unwrap()
+    .with_human_source_audiences(BTreeMap::from([(
+        "registry".into(),
+        SOURCE_AUDIENCE.into(),
+    )]));
+    let svc = CaseworkService::new(
+        service.store().clone(),
+        proj.clone(),
+        [provider as Arc<dyn ReviewContextProvider>],
+    )
+    .unwrap();
+    let app = router(HttpState {
+        posture: PostureReport::new(DeclaredPosture {
+            posture: Posture::Development,
+            source: PostureSource::Flag,
+        }),
+        service: svc,
+        authenticator: Arc::new(authenticator),
+        project: Arc::new(proj),
+    });
+
+    for (method, existing, unknown, extra_headers, body) in [
+        (
+            "GET",
+            format!("/v1/review-tasks/{task}"),
+            format!("/v1/review-tasks/{}", Uuid::new_v4()),
+            vec![],
+            None,
+        ),
+        (
+            "GET",
+            format!("/v1/review-tasks/{task}/context"),
+            format!("/v1/review-tasks/{}/context", Uuid::new_v4()),
+            vec![],
+            None,
+        ),
+        (
+            "POST",
+            format!("/v1/review-tasks/{task}/claim"),
+            format!("/v1/review-tasks/{}/claim", Uuid::new_v4()),
+            vec![("if-match", "\"1\""), ("idempotency-key", "conceal-claim")],
+            None,
+        ),
+        (
+            "GET",
+            format!("/v1/review-requests/{}/history", created.request_id),
+            format!("/v1/review-requests/{}/history", Uuid::new_v4()),
+            vec![],
+            None,
+        ),
+        (
+            "GET",
+            format!("/v1/review-requests/{}/clocks", created.request_id),
+            format!("/v1/review-requests/{}/clocks", Uuid::new_v4()),
+            vec![],
+            None,
+        ),
+        (
+            "POST",
+            format!("/v1/review-requests/{}/notes", created.request_id),
+            format!("/v1/review-requests/{}/notes", Uuid::new_v4()),
+            vec![("idempotency-key", "conceal-note")],
+            Some(json!({"note": "note", "audience": "reviewers"})),
+        ),
+    ] {
+        let mut replies = Vec::new();
+        for path in [&existing, &unknown] {
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(path.as_str())
+                .header("traceparent", TRACE)
+                .header("authorization", outsider.authorization_header_value())
+                .header(CASEWORK_PROFILE_HEADER, "staff");
+            for (name, val) in &extra_headers {
+                builder = builder.header(*name, *val);
+            }
+            let payload = match &body {
+                Some(json_body) => {
+                    builder = builder.header(CONTENT_TYPE, "application/json");
+                    Body::from(serde_json::to_vec(json_body).unwrap())
+                }
+                None => Body::empty(),
+            };
+            let response = app
+                .clone()
+                .oneshot(builder.body(payload).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 32768).await.unwrap();
+            replies.push((status, bytes));
+        }
+        assert_eq!(replies[0].0, StatusCode::NOT_FOUND, "{method} {existing}");
+        assert_eq!(
+            replies[0], replies[1],
+            "missing source header must answer byte-identically for invisible vs unknown in dev posture ({method} {existing})"
+        );
+        let body: Value = serde_json::from_slice(&replies[0].1).unwrap();
+        assert_eq!(body["code"], "request.not-found");
+        assert_eq!(body["failedCheck"], "visibility");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    idp.stop().await;
+}
+
+#[tokio::test]
+async fn decided_task_and_terminal_history_read_retained_state_without_source_token_while_context_still_requires_it(
+) {
+    const SOURCE_AUDIENCE: &str = "urn:test:breg-decided-state";
+    let idp = MockIdp::start().await;
+    let (legacy, service, _, _, _, _, database) = app_with_database(&idp).await;
+    let proj = project(&idp.issuer());
+    let (created, task) = create_task(
+        &legacy,
+        &database,
+        &idp,
+        &review_request("decided-retained-read", &idp.issuer()),
+    )
+    .await;
+    let primary = BearerToken::new(idp.mint_token(json!({
+        "aud": AUDIENCE,
+        "sub": "human-decider",
+        "client_id": "casework-client",
+        "registry_principal": "reviewer",
+        "scope": "casework:staff",
+        "registry_actor_kind": "human"
+    })))
+    .unwrap();
+    let source_text = idp.mint_token(json!({
+        "aud": SOURCE_AUDIENCE,
+        "sub": "human-decider",
+        "client_id": "source-client",
+        "registry_principal": "reviewer",
+        "scope": "source:read",
+        "registry_actor_kind": "human"
+    }));
+    let source = BearerToken::new(source_text.clone()).unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let provider = Arc::new(RecordingSourceProvider {
+        expected_token: source_text,
+        calls: calls.clone(),
+        tokens_seen: Arc::new(Mutex::new(Vec::new())),
+        answers: Arc::new(Mutex::new(BTreeMap::new())),
+        fields: BTreeMap::from([("summary".into(), json!("Authorized live view"))]),
+    });
+    let keys = Arc::new(JwksFetcher::new_with_fetch_url_policy(
+        idp.jwks_uri(),
+        JwksFetcherConfig::defaults(),
+        FetchUrlPolicy::https_or_loopback(),
+    ));
+    let authenticator = CaseworkAuthenticator::new(
+        &proj,
+        vec![CaseworkIssuerVerifier {
+            id: "main".to_owned(),
+            verifier: oidc_verifier_config(idp.issuer(), vec![AUDIENCE.into()])
+                .with_allowed_clients(vec!["casework-client".into()]),
+            keys,
+            declared: DeclaredKinds::None,
+        }],
+    )
+    .unwrap()
+    .with_human_source_audiences(BTreeMap::from([(
+        "registry".into(),
+        SOURCE_AUDIENCE.into(),
+    )]));
+    let svc = CaseworkService::new(
+        service.store().clone(),
+        proj.clone(),
+        [provider as Arc<dyn ReviewContextProvider>],
+    )
+    .unwrap();
+    let app = router(HttpState {
+        posture: PostureReport::new(DeclaredPosture {
+            posture: Posture::Development,
+            source: PostureSource::Flag,
+        }),
+        service: svc,
+        authenticator: Arc::new(authenticator),
+        project: Arc::new(proj),
+    });
+
+    // Claim and decide using both tokens.
+    let claim = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/review-tasks/{task}/claim"))
+                .header("authorization", primary.authorization_header_value())
+                .header(CASEWORK_PROFILE_HEADER, "staff")
+                .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(
+                    SOURCE_AUTHORIZATION_HEADER,
+                    source.authorization_header_value(),
+                )
+                .header("idempotency-key", "decided-claim")
+                .header("if-match", "\"1\"")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(claim.status(), StatusCode::OK);
+    let decide = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/review-tasks/{task}/decisions"))
+                .header("authorization", primary.authorization_header_value())
+                .header(CASEWORK_PROFILE_HEADER, "staff")
+                .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(
+                    SOURCE_AUTHORIZATION_HEADER,
+                    source.authorization_header_value(),
+                )
+                .header("idempotency-key", "decided-approve")
+                .header("if-match", "\"2\"")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "decision": {"type": "approve", "outcome": "approved"}
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(decide.status(), StatusCode::NO_CONTENT);
+
+    let before = calls.load(Ordering::SeqCst);
+    // Decided task read and terminal history read succeed without Registry-Source-Authorization and make 0 BReg calls.
+    for path in [
+        format!("/v1/review-tasks/{task}"),
+        format!("/v1/review-requests/{}/history", created.request_id),
+    ] {
+        let ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(path.as_str())
+                    .header("authorization", primary.authorization_header_value())
+                    .header(CASEWORK_PROFILE_HEADER, "staff")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK, "{path}");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), before);
+
+    // Context (even on decided task), clocks, and notes still read live source and require Registry-Source-Authorization.
+    for (method, path) in [
+        ("GET", format!("/v1/review-tasks/{task}/context")),
+        (
+            "GET",
+            format!("/v1/review-requests/{}/clocks", created.request_id),
+        ),
+        (
+            "POST",
+            format!("/v1/review-requests/{}/notes", created.request_id),
+        ),
+    ] {
+        let refused = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path.as_str())
+                    .header("authorization", primary.authorization_header_value())
+                    .header(CASEWORK_PROFILE_HEADER, "staff")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            refused.status(),
+            StatusCode::UNAUTHORIZED,
+            "{method} {path}"
+        );
+        let body: Value =
+            serde_json::from_slice(&to_bytes(refused.into_body(), 32768).await.unwrap()).unwrap();
+        assert_eq!(body["code"], "source-authorization.required");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), before);
+    idp.stop().await;
+}
+
+#[tokio::test]
+async fn human_source_disclosure_matches_breg_release_refuses_other_subject_and_stores_nothing() {
+    const SOURCE_AUDIENCE: &str = "urn:test:breg-disclosure";
+    let idp = MockIdp::start().await;
+    let mut proj = asks_http_project(&idp);
+    proj.review_policies[0].context = ReviewContextPolicy::CurrentSource {
+        provider: "registry".into(),
+        contract: context_contract(),
+    };
+    let (legacy, service, _, _, _, _, database) = app_with_project(&idp, proj.clone()).await;
+    let (_, task) = create_task(
+        &legacy,
+        &database,
+        &idp,
+        &review_request("disclosure-check", &idp.issuer()),
+    )
+    .await;
+    let primary = BearerToken::new(idp.mint_token(json!({
+        "aud": AUDIENCE,
+        "sub": "human-reviewer",
+        "client_id": "casework-client",
+        "registry_principal": "reviewer",
+        "scope": "casework:staff",
+        "registry_actor_kind": "human"
+    })))
+    .unwrap();
+    let source_text = idp.mint_token(json!({
+        "aud": SOURCE_AUDIENCE,
+        "sub": "human-reviewer",
+        "client_id": "source-client",
+        "registry_principal": "reviewer",
+        "scope": "source:read",
+        "registry_actor_kind": "human"
+    }));
+    let source = BearerToken::new(source_text.clone()).unwrap();
+    let other_subject_source = BearerToken::new(idp.mint_token(json!({
+        "aud": SOURCE_AUDIENCE,
+        "sub": "another-human",
+        "client_id": "source-client",
+        "registry_principal": "reviewer",
+        "scope": "source:read",
+        "registry_actor_kind": "human"
+    })))
+    .unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tokens_seen = Arc::new(Mutex::new(Vec::new()));
+    let answers = Arc::new(Mutex::new(BTreeMap::new()));
+    let field_sentinel = "SENSITIVE-LIVE-SOURCE-FIELD-991";
+    let answer_sentinel = "SENSITIVE-LIVE-APPLICANT-ANSWER-992";
+    let provider = Arc::new(RecordingSourceProvider {
+        expected_token: source_text.clone(),
+        calls: calls.clone(),
+        tokens_seen: tokens_seen.clone(),
+        answers: answers.clone(),
+        fields: BTreeMap::from([("summary".into(), json!(field_sentinel))]),
+    });
+    let keys = Arc::new(JwksFetcher::new_with_fetch_url_policy(
+        idp.jwks_uri(),
+        JwksFetcherConfig::defaults(),
+        FetchUrlPolicy::https_or_loopback(),
+    ));
+    let authenticator = CaseworkAuthenticator::new(
+        &proj,
+        vec![CaseworkIssuerVerifier {
+            id: "main".to_owned(),
+            verifier: oidc_verifier_config(idp.issuer(), vec![AUDIENCE.into()])
+                .with_allowed_clients(vec!["casework-client".into()]),
+            keys,
+            declared: DeclaredKinds::None,
+        }],
+    )
+    .unwrap()
+    .with_human_source_audiences(BTreeMap::from([(
+        "registry".into(),
+        SOURCE_AUDIENCE.into(),
+    )]));
+    let svc = CaseworkService::new(
+        service.store().clone(),
+        proj.clone(),
+        [provider as Arc<dyn ReviewContextProvider>],
+    )
+    .unwrap();
+    let app = router(HttpState {
+        posture: PostureReport::new(DeclaredPosture {
+            posture: Posture::Production,
+            source: PostureSource::Flag,
+        }),
+        service: svc,
+        authenticator: Arc::new(authenticator),
+        project: Arc::new(proj),
+    });
+
+    // Claim and create an ask so we also test answer disclosure.
+    let claim = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/review-tasks/{task}/claim"))
+                .header("authorization", primary.authorization_header_value())
+                .header(CASEWORK_PROFILE_HEADER, "staff")
+                .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(
+                    SOURCE_AUTHORIZATION_HEADER,
+                    source.authorization_header_value(),
+                )
+                .header("idempotency-key", "disclosure-claim")
+                .header("if-match", "\"1\"")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(claim.status(), StatusCode::OK);
+    let ask_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/review-tasks/{task}/asks"))
+                .header("authorization", primary.authorization_header_value())
+                .header(CASEWORK_PROFILE_HEADER, "staff")
+                .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(
+                    SOURCE_AUTHORIZATION_HEADER,
+                    source.authorization_header_value(),
+                )
+                .header("idempotency-key", "disclosure-ask")
+                .header("if-match", "\"2\"")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "text": "Provide proof",
+                        "wants": [{"kind": "answer"}]
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ask_resp.status(), StatusCode::OK);
+    let ask_body: Value =
+        serde_json::from_slice(&to_bytes(ask_resp.into_body(), 32768).await.unwrap()).unwrap();
+    let ask_id = Uuid::parse_str(ask_body["ask"]["askId"].as_str().unwrap()).unwrap();
+    let asked_at =
+        chrono::DateTime::parse_from_rfc3339(ask_body["ask"]["askedAt"].as_str().unwrap())
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+    answers.lock().unwrap().insert(
+        ask_id,
+        ReviewContextAnswer {
+            text: Some(answer_sentinel.into()),
+            documents: vec![],
+            answered_at: asked_at,
+        },
+    );
+
+    // Other-subject source token is refused before I/O.
+    let before = calls.load(Ordering::SeqCst);
+    let refused = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/review-tasks/{task}/context"))
+                .header("authorization", primary.authorization_header_value())
+                .header(CASEWORK_PROFILE_HEADER, "staff")
+                .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(
+                    SOURCE_AUTHORIZATION_HEADER,
+                    other_subject_source.authorization_header_value(),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+    assert_eq!(calls.load(Ordering::SeqCst), before);
+
+    // Valid source token returns exact fields + answers and sends ONLY source_text to provider.
+    let ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/review-tasks/{task}/context"))
+                .header("authorization", primary.authorization_header_value())
+                .header(CASEWORK_PROFILE_HEADER, "staff")
+                .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(
+                    SOURCE_AUTHORIZATION_HEADER,
+                    source.authorization_header_value(),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(ok.into_body(), 32768).await.unwrap()).unwrap();
+    assert_eq!(
+        body["context"]["projection"]["display"]["summary"],
+        field_sentinel
+    );
+    assert_eq!(body["asks"][0]["answer"]["text"], answer_sentinel);
+    assert!(
+        tokens_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|seen| seen == &source_text),
+        "only the source token may reach the context provider"
+    );
+
+    // Store holds neither the source fields nor the applicant's answer.
+    let tables = database
+        .query(
+            "SELECT tablename FROM pg_tables WHERE schemaname = 'public'",
+            &[],
+        )
+        .await
+        .unwrap();
+    for row in tables {
+        let table: String = row.get(0);
+        let query = format!(
+            "SELECT count(*) FROM \"{table}\" WHERE row_to_json(\"{table}\")::text LIKE $1 OR row_to_json(\"{table}\")::text LIKE $2"
+        );
+        let count: i64 = database
+            .query_one(
+                &query,
+                &[
+                    &format!("%{field_sentinel}%"),
+                    &format!("%{answer_sentinel}%"),
+                ],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            count, 0,
+            "table {table} must never store source fields or live answers"
+        );
     }
     idp.stop().await;
 }

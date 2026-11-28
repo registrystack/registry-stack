@@ -3,16 +3,16 @@
 set -euo pipefail
 
 if (($# != 4)); then
-  printf 'Usage: bash approve-task.sh CASEWORK_URL TASK_ID STAFF_HEADER_FILE SOURCE_PROFILE\n' >&2
+  printf 'Usage: bash approve-task.sh CASEWORK_URL TASK_ID STAFF_HEADER_FILE SOURCE_HEADER_FILE\n' >&2
   exit 2
 fi
 
 casework_url=${1%/}
 task_id=$2
 staff_header=$3
-source_profile=$4
-if [[ ! "$task_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ || ! -r "$staff_header" || -z "$source_profile" ]]; then
-  printf 'Supply an exact task UUID, a readable Staff header file and a BReg source profile.\n' >&2
+source_header=$4
+if [[ ! "$task_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ || ! -r "$staff_header" || ! -r "$source_header" ]]; then
+  printf 'Supply an exact task UUID, a readable Staff header file and a readable source header file.\n' >&2
   exit 2
 fi
 
@@ -22,7 +22,7 @@ api() {
     --max-time 15 --header "@$staff_header" "$@"
 }
 open_work() {
-  api --header "Registry-Source-Profile: $source_profile" "$@"
+  api --header "@$source_header" "$@"
 }
 
 task=$(open_work --url "$task_url")

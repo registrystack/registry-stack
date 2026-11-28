@@ -1548,6 +1548,9 @@ fn configure_project(
     runtime["secretProviders"]["file"]["root"] = json!(absolute.join("secrets"));
     runtime["audit"]["path"] = json!(absolute.join("state/audit.ndjson"));
     let mut provider_runtime = json!({
+        "humanSourceAuthentication": {
+            "audience": format!("urn:breg:{}", plan.source_namespace),
+        },
         "baseUrl":"https://registry.example.test",
         "statusProfile":plan.service_profile,
         "tokenEndpoint":"https://identity.example.test/oauth2/token",

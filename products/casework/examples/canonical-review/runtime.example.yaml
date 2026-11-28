@@ -26,6 +26,8 @@ audit:
   hashKeyRef: secret:file/casework-audit-key
 contextProviders:
   facility-registry:
+    humanSourceAuthentication:
+      audience: urn:breg:facility-registry
     baseUrl: https://registry.example.test
     statusProfile: casework-review-status
     tokenEndpoint: https://identity.example.test/oauth2/token

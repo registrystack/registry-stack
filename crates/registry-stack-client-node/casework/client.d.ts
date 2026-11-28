@@ -163,6 +163,7 @@ export type KnownCaseworkProblemCode =
   | 'review.task-not-held'
   | 'runtime.failure'
   | 'service.unavailable'
+  | 'source-authorization.required'
   | 'source-profile.not-applicable'
   | 'source-profile.required'
   | 'source.bad-gateway'

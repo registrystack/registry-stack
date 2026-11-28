@@ -670,11 +670,11 @@ async fn review_tasks(
 ) -> Result<Json<ReviewTaskPage>, HttpError> {
     page_limit(&state, query.limit)?;
     let source = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
-            .review_staffing_tasks(&actor, source, token, query)
+            .review_staffing_tasks(&actor, source, "", query)
             .await?,
     ))
 }
@@ -723,7 +723,7 @@ async fn next_review_task(
 ) -> Result<Json<Option<ReviewTask>>, HttpError> {
     page_limit(&state, query.limit)?;
     let source = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     // The next task is always the first of the due ordering, so a list cursor
     // never moves it.
     query.sort = ReviewTaskSort::Due;
@@ -733,7 +733,7 @@ async fn next_review_task(
     Ok(Json(
         state
             .service
-            .review_staffing_tasks(&actor, source, token, query)
+            .review_staffing_tasks(&actor, source, "", query)
             .await?
             .items
             .into_iter()
@@ -747,12 +747,12 @@ async fn review_task_holdings(
 ) -> Result<Json<ReviewTaskPage>, HttpError> {
     page_limit(&state, query.limit)?;
     let source = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     query.ownership = Some(ReviewTaskOwnership::AssignedToMe);
     Ok(Json(
         state
             .service
-            .review_staffing_tasks(&actor, source, token, query)
+            .review_staffing_tasks(&actor, source, "", query)
             .await?,
     ))
 }
@@ -771,14 +771,14 @@ async fn own_review_decisions(
     Query(query): Query<OwnReviewDecisionQuery>,
 ) -> Result<Json<OwnReviewDecisionPage>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
             .own_review_decisions(
                 &actor,
                 source_profile_id,
-                token,
+                "",
                 query.queue.as_deref(),
                 query.cursor,
                 page_limit(&state, query.limit)?,
@@ -802,14 +802,14 @@ async fn supervisory_review_tasks(
     Query(query): Query<SupervisoryReviewTaskQuery>,
 ) -> Result<Json<SupervisoryReviewTaskPage>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
             .supervisory_review_tasks(
                 &actor,
                 source_profile_id,
-                token,
+                "",
                 query.queue.as_deref(),
                 query.request_id,
                 query.cursor,
@@ -825,11 +825,11 @@ async fn get_review_task(
     Path(task_id): Path<Uuid>,
 ) -> Result<Json<ReviewTask>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
-            .review_task(&actor, task_id, source_profile_id, token)
+            .review_task(&actor, task_id, source_profile_id, "")
             .await?,
     ))
 }
@@ -840,11 +840,11 @@ async fn get_review_task_context(
     Path(task_id): Path<Uuid>,
 ) -> Result<Json<ReviewTaskContext>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
-            .review_task_context(&actor, task_id, source_profile_id, token)
+            .review_task_context(&actor, task_id, source_profile_id, "")
             .await?,
     ))
 }
@@ -988,7 +988,7 @@ async fn ask_applicant(
     StrictJson(request): StrictJson<ReviewTaskAskRequest>,
 ) -> Result<Response, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
@@ -997,7 +997,7 @@ async fn ask_applicant(
                 task_id,
                 request,
                 source_profile_id,
-                token,
+                "",
                 if_match(&headers)?,
                 idempotency_key(&headers)?,
             )
@@ -1017,7 +1017,7 @@ async fn claim_review_task(
         return Err(HttpError::Invalid);
     }
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
@@ -1025,7 +1025,7 @@ async fn claim_review_task(
                 &actor,
                 task_id,
                 source_profile_id,
-                token,
+                "",
                 if_match(&headers)?,
                 idempotency_key(&headers)?,
             )
@@ -1042,7 +1042,7 @@ async fn assign_review_task(
     StrictJson(request): StrictJson<AssignmentRequest>,
 ) -> Result<Json<ReviewTask>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
@@ -1050,7 +1050,7 @@ async fn assign_review_task(
                 &actor,
                 task_id,
                 source_profile_id,
-                token,
+                "",
                 if_match(&headers)?,
                 request,
                 idempotency_key(&headers)?,
@@ -1066,7 +1066,7 @@ async fn delegate_review_task(
     StrictJson(request): StrictJson<DelegateRequest>,
 ) -> Result<Json<ReviewTask>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
@@ -1074,7 +1074,7 @@ async fn delegate_review_task(
                 &actor,
                 task_id,
                 source_profile_id,
-                token,
+                "",
                 if_match(&headers)?,
                 request,
                 idempotency_key(&headers)?,
@@ -1098,10 +1098,10 @@ async fn get_review_task_draft(
     Path(task_id): Path<Uuid>,
 ) -> Result<Response, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     match state
         .service
-        .review_task_draft(&actor, task_id, source_profile_id, token)
+        .review_task_draft(&actor, task_id, source_profile_id, "")
         .await?
     {
         Some(draft) => Ok(Json(draft).into_response()),
@@ -1118,7 +1118,7 @@ async fn save_review_task_draft(
     StrictJson(input): StrictJson<ReviewTaskDraftInput>,
 ) -> Result<Json<ReviewTaskDraft>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
@@ -1126,7 +1126,7 @@ async fn save_review_task_draft(
                 &actor,
                 task_id,
                 source_profile_id,
-                token,
+                "",
                 if_match(&headers)?,
                 input,
                 idempotency_key(&headers)?,
@@ -1141,14 +1141,14 @@ async fn delete_review_task_draft(
     Path(task_id): Path<Uuid>,
 ) -> Result<StatusCode, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     state
         .service
         .delete_review_task_draft(
             &actor,
             task_id,
             source_profile_id,
-            token,
+            "",
             if_match(&headers)?,
             idempotency_key(&headers)?,
         )
@@ -1170,7 +1170,7 @@ async fn review_history(
     Query(query): Query<ReviewHistoryQuery>,
 ) -> Result<Json<ReviewHistoryPage>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
@@ -1178,7 +1178,7 @@ async fn review_history(
                 &actor,
                 request_id,
                 source_profile_id,
-                token,
+                "",
                 query.cursor,
                 page_limit(&state, query.limit)?,
             )
@@ -1192,11 +1192,11 @@ async fn review_clocks(
     Path(request_id): Path<Uuid>,
 ) -> Result<Json<Vec<registry_casework_core::ReviewClockOccurrence>>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
-            .review_clocks(&actor, request_id, source_profile_id, token)
+            .review_clocks(&actor, request_id, source_profile_id, "")
             .await?,
     ))
 }
@@ -1208,7 +1208,7 @@ async fn add_review_note(
     StrictJson(request): StrictJson<ReviewNoteRequest>,
 ) -> Result<Json<ReviewHistoryEntry>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
@@ -1216,7 +1216,7 @@ async fn add_review_note(
                 &actor,
                 request_id,
                 source_profile_id,
-                token,
+                "",
                 request,
                 idempotency_key(&headers)?,
             )
@@ -1272,7 +1272,7 @@ async fn decide_review_task(
     StrictJson(request): StrictJson<ReviewTaskDecisionRequest>,
 ) -> Result<StatusCode, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     state
         .service
         .decide_review_task(
@@ -1280,7 +1280,7 @@ async fn decide_review_task(
             task_id,
             request,
             source_profile_id,
-            token,
+            "",
             if_match(&headers)?,
             idempotency_key(&headers)?,
         )
@@ -1395,11 +1395,11 @@ async fn preview_clock_recompute(
     StrictJson(request): StrictJson<ReviewClockRecomputeRequest>,
 ) -> Result<Json<ReviewClockRecomputePreview>, HttpError> {
     let source = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
-            .preview_review_clock_recompute(&actor, source, token, request)
+            .preview_review_clock_recompute(&actor, source, "", request)
             .await?,
     ))
 }
@@ -1410,11 +1410,11 @@ async fn apply_clock_recompute(
     StrictJson(request): StrictJson<ReviewClockRecomputeApplyRequest>,
 ) -> Result<Json<ReviewClockRecomputeResult>, HttpError> {
     let source = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
-            .apply_review_clock_recompute(&actor, source, token, request)
+            .apply_review_clock_recompute(&actor, source, "", request)
             .await?,
     ))
 }
@@ -1504,11 +1504,11 @@ async fn preview_caseload_move(
     StrictJson(request): StrictJson<ReviewCaseloadMoveRequest>,
 ) -> Result<Json<ReviewCaseloadPreview>, HttpError> {
     let source = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
-            .preview_review_caseload(&actor, source, token, request)
+            .preview_review_caseload(&actor, source, "", request)
             .await?,
     ))
 }
@@ -1519,11 +1519,11 @@ async fn apply_caseload_move(
     StrictJson(request): StrictJson<ReviewCaseloadApplyRequest>,
 ) -> Result<Json<ReviewCaseloadResult>, HttpError> {
     let source = source_profile_optional(&headers)?;
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
-            .apply_review_caseload(&actor, source, token, request)
+            .apply_review_caseload(&actor, source, "", request)
             .await?,
     ))
 }
@@ -1539,16 +1539,11 @@ async fn preview_review_task_templates(
     headers: HeaderMap,
     Path(task_id): Path<Uuid>,
 ) -> Result<Json<registry_casework_core::TaskTemplatePreviews>, HttpError> {
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
-            .preview_review_task_templates(
-                &actor,
-                task_id,
-                source_profile_optional(&headers)?,
-                token,
-            )
+            .preview_review_task_templates(&actor, task_id, source_profile_optional(&headers)?, "")
             .await?,
     ))
 }
@@ -1558,7 +1553,7 @@ async fn approve_review_task_grant(
     Path(task_id): Path<Uuid>,
     StrictJson(request): StrictJson<registry_casework_core::TaskApprovalRequest>,
 ) -> Result<Json<registry_casework_core::TaskGrantView>, HttpError> {
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
@@ -1568,7 +1563,7 @@ async fn approve_review_task_grant(
                 if_match(&headers)?,
                 source_profile_optional(&headers)?,
                 idempotency_key(&headers)?,
-                token,
+                "",
                 request,
             )
             .await?,
@@ -1579,11 +1574,11 @@ async fn list_review_task_grants(
     headers: HeaderMap,
     Path(task_id): Path<Uuid>,
 ) -> Result<Json<registry_casework_core::TaskGrantList>, HttpError> {
-    let (actor, token) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers).await?;
     Ok(Json(
         state
             .service
-            .list_review_task_grants(&actor, task_id, source_profile_optional(&headers)?, token)
+            .list_review_task_grants(&actor, task_id, source_profile_optional(&headers)?, "")
             .await?,
     ))
 }
@@ -1830,6 +1825,7 @@ pub enum HttpError {
     Invalid,
     LimitOutOfRange,
     ServiceUnavailable,
+    SourceAuthorizationRequired,
     SourceProfileNotApplicable,
     SourceProfileRequired,
     SourceBadGateway,
@@ -1889,6 +1885,7 @@ impl From<ServiceError> for HttpError {
             ServiceError::Store(e) => e.into(),
             ServiceError::NotFound(check) => Self::NotFound(check),
             ServiceError::Absent => Self::Absent,
+            ServiceError::SourceAuthorizationRequired => Self::SourceAuthorizationRequired,
             ServiceError::Forbidden(check) => Self::Forbidden(check),
             ServiceError::ReviewValidation(e) => Self::Validation(e),
             ServiceError::Configuration => Self::Internal,
@@ -1925,6 +1922,7 @@ impl From<ReviewRuntimeError> for HttpError {
             ReviewRuntimeError::DistinctApproverRequired => Self::ReviewDistinctApproverRequired,
             ReviewRuntimeError::InitiatorExcluded => Self::ReviewInitiatorExcluded,
             ReviewRuntimeError::InitiatorRequired => Self::ReviewInitiatorRequired,
+            ReviewRuntimeError::SourceAuthorizationRequired => Self::SourceAuthorizationRequired,
             ReviewRuntimeError::SourceProfileRequired => Self::SourceProfileRequired,
             ReviewRuntimeError::SourceProfileNotApplicable => Self::SourceProfileNotApplicable,
             ReviewRuntimeError::SourceUnavailable => {
@@ -1965,6 +1963,8 @@ const SCOPE_REMEDY: &str =
 const PROFILE_REMEDY: &str = "check selected accessProfiles profile category and the caller's actor kind, declared in actorKind or clientActorKinds under authentication.oidc.issuers or carried as registry_actor_kind";
 /// Operator hint on a delegated staff read refused by its configured bindings.
 const DELEGATED_STAFF_REMEDY: &str = "check delegatedStaffReaders and authentication.oidc client, assertion, actor, scope and lifetime bindings";
+/// Operator hint on a current-source human request sent without a source bearer token.
+const SOURCE_AUTHORIZATION_REMEDY: &str = "send a separate human source bearer token in Registry-Source-Authorization alongside Registry-Source-Profile";
 
 impl HttpError {
     /// The check a refused request failed, for the operator's counter and
@@ -1978,6 +1978,7 @@ impl HttpError {
             | Self::ProfileNotHuman(check)
             | Self::Forbidden(check)
             | Self::NotFound(check) => Some(*check),
+            Self::SourceAuthorizationRequired => Some(FailedCheck::CredentialMissing),
             Self::DelegatedStaff(error) => Some(error.failed_check()),
             Self::ReviewDistinctApproverRequired | Self::ReviewInitiatorExcluded => {
                 Some(FailedCheck::SeparationOfDuties)
@@ -2019,6 +2020,7 @@ impl HttpError {
     /// The fixed operator hint that goes with the refusal, if there is one.
     fn remedy(&self) -> Option<&'static str> {
         match self {
+            Self::SourceAuthorizationRequired => Some(SOURCE_AUTHORIZATION_REMEDY),
             Self::ProfileNotAuthorized(FailedCheck::Scope) => Some(SCOPE_REMEDY),
             Self::ProfileNotAuthorized(FailedCheck::AccessProfile)
             | Self::ProfileNotHuman(FailedCheck::ActorKind) => Some(PROFILE_REMEDY),
@@ -2061,6 +2063,7 @@ impl HttpError {
             Self::Invalid | Self::Validation(_) => ProblemCode::RequestInvalid,
             Self::LimitOutOfRange => ProblemCode::RequestLimitOutOfRange,
             Self::ServiceUnavailable => ProblemCode::ServiceUnavailable,
+            Self::SourceAuthorizationRequired => ProblemCode::SourceAuthorizationRequired,
             Self::SourceProfileNotApplicable => ProblemCode::SourceProfileNotApplicable,
             Self::SourceProfileRequired => ProblemCode::SourceProfileRequired,
             Self::SourceBadGateway => ProblemCode::SourceBadGateway,

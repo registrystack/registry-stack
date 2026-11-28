@@ -9,6 +9,7 @@ pub struct CaseworkService {
     pub(crate) providers: Arc<BTreeMap<String, Arc<dyn ReviewContextProvider>>>,
     pub(crate) project: Arc<CaseworkProject>,
     pub(crate) task_authority: Option<Arc<crate::task_grants::TaskAuthority>>,
+    pub(crate) source_admitted: bool,
 }
 impl std::fmt::Debug for CaseworkService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -56,6 +57,7 @@ impl CaseworkService {
             providers: Arc::new(registered),
             project: Arc::new(project),
             task_authority: None,
+            source_admitted: false,
         })
     }
     pub fn store(&self) -> &PostgresStore {
@@ -81,6 +83,8 @@ pub enum ServiceError {
     /// An absence that conceals nothing and is not counted as a refusal.
     #[error("the requested resource was not found")]
     Absent,
+    #[error("a separate source bearer token is required for current-source review work")]
+    SourceAuthorizationRequired,
     #[error("the caller is not authorized")]
     Forbidden(FailedCheck),
     #[error(transparent)]

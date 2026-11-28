@@ -67,10 +67,16 @@ async fn producer_cancellation_settles_concealed_tasks_and_clocks_without_source
     let (client, server) = native_review_client(app).await;
     revoked.store(true, Ordering::SeqCst);
     let reviewer = human_token(&idp, "reviewer", "staff");
+    let reviewer_source = source_token(&idp);
     assert_client_status(
         client
             .review_task(
-                CaseworkAuth::new(&reviewer, "staff").with_source_profile("reviewer-source"),
+                CaseworkAuth::new(&reviewer, "staff").with_source_credential(
+                    registry_casework_client::HumanSourceCredential::new(
+                        &reviewer_source,
+                        "reviewer-source",
+                    ),
+                ),
                 task,
             )
             .await
@@ -78,9 +84,15 @@ async fn producer_cancellation_settles_concealed_tasks_and_clocks_without_source
         404,
     );
     let supervisor = human_token(&idp, "supervisor", "supervisor");
+    let supervisor_source = source_token_for(&idp, "supervisor");
     let page = client
         .supervisory_review_tasks(
-            CaseworkAuth::new(&supervisor, "supervisor").with_source_profile("reviewer-source"),
+            CaseworkAuth::new(&supervisor, "supervisor").with_source_credential(
+                registry_casework_client::HumanSourceCredential::new(
+                    &supervisor_source,
+                    "reviewer-source",
+                ),
+            ),
             &SupervisoryReviewTaskQuery {
                 request_id: Some(accepted.request_id),
                 ..Default::default()

@@ -125,6 +125,10 @@ async fn decide(app: Router, task_id: Uuid, token: String) -> StatusCode {
             .header("authorization", format!("Bearer {token}"))
             .header(CASEWORK_PROFILE_HEADER, "staff")
             .header(SOURCE_PROFILE_HEADER, "source-reader")
+            .header(
+                SOURCE_AUTHORIZATION_HEADER,
+                format!("Bearer {}", super::http_tests::source_token("human")),
+            )
             .header("content-type", "application/json")
             .header(IF_MATCH_HEADER, "\"1\"")
             .header(IDEMPOTENCY_KEY_HEADER, "lock-order-decision")

@@ -1323,7 +1323,9 @@ async fn fixture(
         .issuer_verifiers(&secrets, loaded.development.as_ref())
         .await
         .unwrap();
-    let auth = crate::CaseworkAuthenticator::new(&project, verifiers).unwrap();
+    let auth = crate::CaseworkAuthenticator::new(&project, verifiers)
+        .unwrap()
+        .with_human_source_audiences(BTreeMap::from([("source".into(), BREG_RESOURCE.into())]));
     let auth = Arc::new(auth);
     let router = |posture, service| {
         crate::router(crate::HttpState {
@@ -1358,6 +1360,7 @@ async fn request(
     path: &str,
     token: &str,
     human: bool,
+    human_source: Option<&str>,
     body: Option<Value>,
     key: Option<&str>,
 ) -> (StatusCode, Value) {
@@ -1367,9 +1370,12 @@ async fn request(
         .uri(path)
         .header("authorization", format!("Bearer {token}"));
     if human {
-        req = req
-            .header(CASEWORK_PROFILE_HEADER, "staff")
-            .header(SOURCE_PROFILE_HEADER, "source-reader");
+        req = req.header(CASEWORK_PROFILE_HEADER, "staff");
+        if let Some(source) = human_source {
+            req = req
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source}"))
+                .header(SOURCE_PROFILE_HEADER, "source-reader");
+        }
     }
     if let Some(key) = key {
         req = req
@@ -1505,6 +1511,18 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
         .await
         .unwrap(),
     );
+    let human_source = bearer(
+        &provider(
+            &issuer.url(),
+            "human-client",
+            &human_key,
+            BREG_RESOURCE,
+            "casework:staff",
+        )
+        .bearer_token()
+        .await
+        .unwrap(),
+    );
     let base = format!("/v1/review-tasks/{}/task-grants", f.review_task);
     let (code, preview) = request(
         &f.app,
@@ -1512,6 +1530,7 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
         &format!("/v1/review-tasks/{}/task-templates", f.review_task),
         &human,
         true,
+        Some(&human_source),
         None,
         None,
     )
@@ -1537,6 +1556,7 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
         &base,
         &human,
         true,
+        Some(&human_source),
         Some(json!({"templateId":"draft","templateVersion":"1"})),
         Some("native-approval"),
     )
@@ -1564,6 +1584,7 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
         false,
         None,
         None,
+        None,
     )
     .await;
     assert_eq!(code, StatusCode::OK);
@@ -1585,6 +1606,7 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
         &format!("/v1/task-grants/{grant_id}/assertion"),
         &bootstrap,
         false,
+        None,
         None,
         None,
     )
@@ -1708,6 +1730,7 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
         &base,
         &human,
         true,
+        Some(&human_source),
         Some(json!({"templateId":"schedule-update","templateVersion":"1"})),
         Some("native-scheduling-approval"),
     )
@@ -1757,6 +1780,7 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
         &base,
         &human,
         true,
+        Some(&human_source),
         Some(json!({"templateId":"evidence-check","templateVersion":"1"})),
         Some("native-evidence-approval"),
     )
@@ -1809,6 +1833,7 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
         &format!("/v1/task-grants/{evidence_grant_id}/assertion"),
         &evidence_bootstrap,
         false,
+        None,
         None,
         None,
     )
@@ -2053,6 +2078,7 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
         true,
         None,
         None,
+        None,
     )
     .await;
     assert_eq!(code, StatusCode::OK);
@@ -2076,6 +2102,7 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
         false,
         None,
         None,
+        None,
     )
     .await;
     assert_eq!(code, StatusCode::FORBIDDEN);
@@ -2095,6 +2122,7 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
         &base,
         &human,
         true,
+        Some(&human_source),
         Some(json!({"templateId":"draft","templateVersion":"1"})),
         Some("native-expiry-approval"),
     )
@@ -2108,6 +2136,7 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
         &format!("/v1/task-grants/{expiry_grant_id}/assertion"),
         &bootstrap,
         false,
+        None,
         None,
         None,
     )

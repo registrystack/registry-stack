@@ -41,6 +41,7 @@
     - ['`review.task-not-held`', '409', 'Claim the review task before deciding it, and decide only while the claim remains current.']
     - ['`runtime.failure`', '500', 'Casework could not complete the request.']
     - ['`service.unavailable`', '503', 'Casework storage is unavailable. Try again after the service recovers.']
+    - ['`source-authorization.required`', '401', 'Send a separate source bearer token in the Registry-Source-Authorization header along with Registry-Source-Profile.']
     - ['`source-profile.not-applicable`', '400', 'Omit the Registry-Source-Profile header for this request.']
     - ['`source-profile.required`', '400', 'Send the Registry-Source-Profile header to select the source profile for this request.']
     - ['`source.bad-gateway`', '502', 'The source returned a response that does not match its registered contract.']

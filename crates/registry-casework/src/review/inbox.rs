@@ -122,6 +122,13 @@ impl InboxObservations {
             }
         }
         let needed: usize = groups.values().map(Vec::len).sum();
+        if needed > 0
+            && credential.delegated.is_none()
+            && !service.source_admitted
+            && credential.token.trim().is_empty()
+        {
+            return Err(ReviewRuntimeError::SourceAuthorizationRequired);
+        }
         if self.human.len() + needed > service.project.inbox.maximum_source_reads {
             return Err(ReviewRuntimeError::QueryTooBroad);
         }
