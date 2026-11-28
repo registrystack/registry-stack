@@ -3,11 +3,12 @@
 This receiver uses the Python standard library, the public
 [BReg webhook contract](https://docs.registrystack.org/operate/breg-webhooks/), and
 `registry_client.breg.verify_hook_delivery` from the `registry-stack-client`
-package. That function authenticates the signed CloudEvents with the shared
-Rust verifier. The receiver then checks the expected registry/instance/event
-contract and delivery-time bound, and commits exact event content and the
-delivery binding to its own SQLite inbox before returning `204`. Storage
-failure returns `503` for retry.
+package. That function authenticates the Standard Webhooks headers
+(`webhook-id`, `webhook-timestamp`, `webhook-signature`), freshness window, and
+canonical hook envelope with the shared Rust verifier. The receiver then checks
+the expected registry, instance, event, schema, and field contract, and commits
+exact event content and the delivery metadata to its own SQLite inbox before
+returning `204`. Storage failure returns `503` for retry.
 
 Install a `registry-stack-client` release whose `breg` namespace provides
 `verify_hook_delivery`. Set the registry, instance, Record type, event ID and
