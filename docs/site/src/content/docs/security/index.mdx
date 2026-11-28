@@ -216,8 +216,9 @@ Each runtime counts every refused request by the check that refused it, in
 `<product>_request_refusals_total{check}`, with a closed set of 45 checks that start at zero.
 Each refusal also writes one `request refused` log line with `failed_check`, at most five lines per
 check per minute, and no token, claim, scope value or client identifier.
-The answer a caller receives does not change, so the counter is how an operator tells apart refusals
-that look the same to the caller.
+In production the answer a caller receives does not change, so the counter is how an operator tells
+apart refusals that look the same to the caller. In development a JSON refusal body also names the
+failed check in `failedCheck`.
 Alert on the counter, and not on a log line, because the line is rate limited.
 The counter names the check and never the caller.
 The labels `ownership` and `visibility` tell apart a target that exists from one that does not, so
@@ -228,6 +229,7 @@ The product pages say what each counter covers:
 [Scheduling](scheduling/).
 
 {/* Evidence: crates/registry-platform-authcommon/src/refusal.rs;
+    crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check;
     crates/registry-breg/tests/golden/authentication_refusals.json;
     crates/registry-messaging/tests/golden/refusals.json;
     crates/registry-scheduling/tests/golden/refusal-answers.json. */}
