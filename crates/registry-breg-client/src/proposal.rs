@@ -1832,6 +1832,7 @@ impl BaseRegistryClient {
                         .flat_map(|slot| slot.links.values()),
                 )
                 .chain(item.addition_links())
+                .chain(item.asks.iter().flat_map(|ask| ask.links.values()))
                 .any(|link| link.access_profile != collection.profile)
             {
                 return Err(refusal());
@@ -2549,6 +2550,9 @@ fn unavailable(availability: &BRegAvailability) -> BaseRegistryClientError {
         (Some(Reason::PendingReview), Some(Recovery::Refresh)) => {
             named!("pending-review", "refresh")
         }
+        (Some(Reason::ApplicationPending), Some(Recovery::Refresh)) => {
+            named!("application-pending", "refresh")
+        }
         (Some(Reason::ReviewRejected), Some(Recovery::ReceiptOnly)) => {
             named!("review-rejected", "receipt-only")
         }
@@ -2564,6 +2568,9 @@ fn unavailable(availability: &BRegAvailability) -> BaseRegistryClientError {
         }
         (Some(Reason::AlreadyApplied), Some(Recovery::ReceiptOnly)) => {
             named!("already-applied", "receipt-only")
+        }
+        (Some(Reason::LimitReached), Some(Recovery::ReceiptOnly)) => {
+            named!("limit-reached", "receipt-only")
         }
         (Some(Reason::PackageChanged), Some(Recovery::Rebase)) => {
             named!("package-changed", "rebase")
@@ -4643,5 +4650,151 @@ mod tests {
         )
         .is_ok());
         assert!(validate_body("rebase", &json!({"input":{"address":"Example"}})).is_ok());
+    }
+
+    #[tokio::test]
+    async fn proposal_list_refuses_mismatched_ask_link_access_profile() {
+        use axum::{extract::State, routing::get, Json, Router};
+        use std::sync::{Arc, Mutex};
+
+        let ask_id = "00000000-0000-4000-8000-000000000099";
+        let make_item = |profile: &str| {
+            let mut item = document();
+            item["asks"] = json!([{
+                "id": ask_id,
+                "text": "Provide proof",
+                "wants": [{"kind": "answer"}],
+                "askedAt": "2026-11-27T10:00:00Z",
+                "state": "open",
+                "links": {
+                    "answer": {
+                        "method": "POST",
+                        "path": format!("/v1/proposals/{ID}/asks/{ask_id}/answer"),
+                        "accessProfile": profile,
+                        "operation": "answer",
+                        "ifMatch": "\"etag-1\"",
+                        "availability": {"available": true, "observedRevision": 2}
+                    }
+                }
+            }]);
+            item
+        };
+        let response = Arc::new(Mutex::new(json!({"items": [make_item("author")]})));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route(
+                "/v1/proposals",
+                get(|State(value): State<Arc<Mutex<Value>>>| async move {
+                    (
+                        [
+                            (
+                                "traceparent",
+                                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+                            ),
+                            ("cache-control", "no-store"),
+                            ("vary", "authorization, accept"),
+                        ],
+                        Json(value.lock().unwrap().clone()),
+                    )
+                }),
+            )
+            .with_state(response.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = client(&format!("http://{address}/"));
+        let collection = BRegProposalCollection::from_metadata(
+            &json!({"method":"GET","path":"/v1/proposals","accessProfiles":["author"]}),
+            &client.source_binding(),
+            REVISION,
+            "author",
+        )
+        .unwrap();
+        assert!(
+            client
+                .list_proposals(&collection, &BRegProposalQuery::default())
+                .await
+                .is_ok(),
+            "matching ask link accessProfile must succeed"
+        );
+        *response.lock().unwrap() = json!({"items": [make_item("other-profile")]});
+        let result = client
+            .list_proposals(&collection, &BRegProposalQuery::default())
+            .await;
+        assert!(
+            result.is_err(),
+            "list_proposals must reject an ask link whose accessProfile differs from the collection profile"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn unavailable_names_application_pending_and_limit_reached_and_addition_preserves_reason() {
+        let app_pending = unavailable(&BRegAvailability {
+            available: false,
+            observed_revision: 2,
+            reason: Some(BRegAvailabilityReason::ApplicationPending),
+            recovery: Some(BRegRecoveryHint::Refresh),
+        });
+        assert!(
+            app_pending
+                .to_string()
+                .contains("reason application-pending, recovery refresh"),
+            "unexpected error: {app_pending}"
+        );
+        let limit_reached = unavailable(&BRegAvailability {
+            available: false,
+            observed_revision: 2,
+            reason: Some(BRegAvailabilityReason::LimitReached),
+            recovery: Some(BRegRecoveryHint::ReceiptOnly),
+        });
+        assert!(
+            limit_reached
+                .to_string()
+                .contains("reason limit-reached, recovery receipt-only"),
+            "unexpected error: {limit_reached}"
+        );
+
+        let mut doc = document();
+        doc["additions"] = json!({
+            "other": {
+                "id": "other",
+                "maximumBytes": 1024,
+                "maximumCount": 1,
+                "contentTypes": ["text/plain"],
+                "classification": "internal",
+                "items": [],
+                "links": {
+                    "add": {
+                        "method": "POST",
+                        "path": format!("/v1/proposals/{ID}/additions/other"),
+                        "accessProfile": "author",
+                        "operation": "add",
+                        "ifMatch": "\"etag-1\"",
+                        "availability": {
+                            "available": false,
+                            "observedRevision": 2,
+                            "reason": "limit-reached",
+                            "recovery": "receipt-only"
+                        }
+                    }
+                }
+            }
+        });
+        let client = client("https://registry.example/");
+        let proposal = BRegProposal::from_slice(&serde_json::to_vec(&doc).unwrap())
+            .unwrap()
+            .bind_profile(client.source_binding(), "author")
+            .unwrap();
+        let key = BRegIdempotencyKey::parse("addition-unavailable").unwrap();
+        let error = client
+            .add_proposal_addition(&proposal, "other", "text/plain", b"hello", &key)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("reason limit-reached, recovery receipt-only"),
+            "add_proposal_addition must report the served availability reason: {error}"
+        );
     }
 }
