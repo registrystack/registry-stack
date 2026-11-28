@@ -23,9 +23,9 @@ use registry_documents_core::{
 };
 use registry_platform_authcommon::{validate_compact_access_token, DeclaredScope, FailedCheck};
 use registry_platform_oidc::{
-    CallerKind, CallerRefusal, ClaimNames, DeclaredKinds, IssuerEntry, IssuerSet, IssuerSetError,
-    JwksFetcher, OidcError, TokenVerifier, TokenVerifierConfig, VerifiedCaller,
-    ASSERTION_ISSUER_CLAIM,
+    refuses_development_assertion, CallerKind, CallerRefusal, ClaimNames, DeclaredKinds,
+    IssuerEntry, IssuerSet, IssuerSetError, JwksFetcher, OidcError, PeerPolicy, TokenVerifier,
+    TokenVerifierConfig, VerifiedCaller, ASSERTION_ISSUER_CLAIM,
 };
 use thiserror::Error;
 
@@ -70,6 +70,7 @@ pub struct DocumentsAuthenticator {
     profiles: AccessProfiles,
     /// The settings of each entry, by issuer id.
     settings: BTreeMap<String, IssuerSettings>,
+    peer_policy: PeerPolicy,
 }
 
 impl DocumentsAuthenticator {
@@ -99,7 +100,15 @@ impl DocumentsAuthenticator {
             issuers: IssuerSet::new(entries, ClaimNames::default())?,
             profiles,
             settings,
+            peer_policy: PeerPolicy::RefuseDevelopmentPeer,
         })
+    }
+
+    /// Configures whether development-marked bearer tokens are accepted.
+    #[must_use]
+    pub const fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
+        self.peer_policy = peer_policy;
+        self
     }
 
     /// The issuer set's verdict on `token`, before any access profile is
@@ -131,6 +140,9 @@ impl DocumentsAuthenticator {
             declared.remedy = refusal.remedy;
             declared
         })?;
+        if refuses_development_assertion(&verified.token, self.peer_policy) {
+            return Err(AuthenticationError::Claims(FailedCheck::TokenClaims).into());
+        }
         // The entry that verified a token is one the set was built from, so
         // its settings exist. A set that lost one cannot vouch for the token.
         let Some(settings) = self.settings.get(&*verified.issuer_id) else {
@@ -1075,5 +1087,47 @@ pub(crate) mod tests {
             .await
             .unwrap_err();
         assert_eq!(partner.declared.expect("declared").scope_claim(), "scp");
+    }
+
+    #[tokio::test]
+    async fn production_refuses_development_marked_tokens() {
+        let authority = "https://authority.example.test";
+        let auth = DocumentsAuthenticator::new(
+            vec![main_source(
+                verifier().with_assertion_issuers(BTreeMap::from([(
+                    "citizen-portal".to_owned(),
+                    vec![authority.to_owned()],
+                )])),
+                DeclaredKinds::None,
+            )],
+            AccessProfiles::new(&project()),
+        )
+        .unwrap();
+        let plain = token(citizen_claims());
+        auth.authenticate(&plain).await.unwrap();
+
+        let marked = token(with(
+            citizen_claims(),
+            "registry_posture",
+            json!("development"),
+        ));
+        assert_eq!(
+            auth.authenticate(&marked).await.unwrap_err(),
+            AuthenticationError::Claims(FailedCheck::TokenClaims)
+        );
+
+        let exchanged = token(with(
+            with(citizen_claims(), ASSERTION_ISSUER_CLAIM, json!(authority)),
+            "registry_posture",
+            json!("development"),
+        ));
+        assert_eq!(
+            auth.authenticate(&exchanged).await.unwrap_err(),
+            AuthenticationError::Claims(FailedCheck::TokenClaims)
+        );
+
+        let dev = auth.with_peer_policy(PeerPolicy::AcceptDevelopmentPeer);
+        dev.authenticate(&marked).await.unwrap();
+        dev.authenticate(&exchanged).await.unwrap();
     }
 }
