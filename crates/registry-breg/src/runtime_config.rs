@@ -2068,7 +2068,7 @@ impl RuntimeConfig {
     }
 
     pub fn secret_resolver(&self) -> Result<SecretResolver> {
-        self.secret_providers.resolver()
+        self.secret_providers.resolver(self.development.as_ref())
     }
 
     pub fn runtime_database_connection_config(&self) -> Result<ConnectionConfig> {
@@ -2498,8 +2498,8 @@ impl SecretProvidersConfig {
         Ok(Self { block: raw })
     }
 
-    fn resolver(&self) -> Result<SecretResolver> {
-        self.block.resolver().map_err(Into::into)
+    fn resolver(&self, witness: Option<&DevelopmentWitness>) -> Result<SecretResolver> {
+        self.block.resolver(witness).map_err(Into::into)
     }
 
     fn file_root(&self) -> Option<&Path> {

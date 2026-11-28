@@ -29,6 +29,7 @@ fn accepted_algorithms() -> Vec<jsonwebtoken::Algorithm> {
 /// clients, with the entry's assertion issuers.
 async fn entry_verifier(
     runtime: &RenderRuntime,
+    witness: Option<&registry_platform_config::DevelopmentWitness>,
     id: &LocalId,
     entry: &IssuerRuntime,
 ) -> Result<TokenVerifier, RenderProblem> {
@@ -71,7 +72,7 @@ async fn entry_verifier(
         }
         registry_platform_config::JwksSource::Static { document_ref }
         | registry_platform_config::JwksSource::TestIssuer { document_ref } => {
-            let bytes = crate::runtime::resolve_secret(runtime, document_ref)?;
+            let bytes = crate::runtime::resolve_secret(runtime, witness, document_ref)?;
             let keys =
                 registry_platform_oidc::parse_static_jwks(&bytes).map_err(|error| match error {
                     OidcError::StaticKeySet(refused) => RenderProblem::new(
@@ -254,7 +255,10 @@ impl Callers {
 
 /// The callers of a runtime that configures OIDC authentication. `None` for
 /// the legacy API key.
-pub(crate) async fn callers(runtime: &RenderRuntime) -> Result<Option<Callers>, RenderProblem> {
+pub(crate) async fn callers(
+    runtime: &RenderRuntime,
+    witness: Option<&registry_platform_config::DevelopmentWitness>,
+) -> Result<Option<Callers>, RenderProblem> {
     let Some(oidc) = &runtime.authentication.oidc else {
         return Ok(None);
     };
@@ -272,7 +276,7 @@ pub(crate) async fn callers(runtime: &RenderRuntime) -> Result<Option<Callers>, 
                 ),
             )
         })?;
-        let verifier = entry_verifier(runtime, id, entry).await?;
+        let verifier = entry_verifier(runtime, witness, id, entry).await?;
         entries.push(IssuerEntry::new(id.as_str(), verifier, declared));
         scope_claims.insert(
             id.as_str().to_owned(),
@@ -663,7 +667,7 @@ pub(crate) mod tests {
             std::fs::write(&path, runtime).expect("write the runtime file");
             let (loaded, _) = crate::runtime::load_with_positions(&path, declared)
                 .expect("the runtime file loads");
-            callers(&loaded.config).await
+            callers(&loaded.config, loaded.development.as_ref()).await
         }
 
         /// A token signed by the key of issuer `name`.
@@ -1098,7 +1102,7 @@ pub(crate) mod tests {
         let path = home.join("runtime.yaml");
         std::fs::write(&path, runtime).expect("write the runtime file");
         let (runtime, _) = crate::runtime::load(&path).expect("the runtime file loads");
-        callers(&runtime).await
+        callers(&runtime, None).await
     }
 
     fn ec_public_key() -> Value {

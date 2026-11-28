@@ -69,11 +69,63 @@ fn a_reference_must_be_exact_and_its_provider_enabled() {
 
 #[test]
 fn the_resolver_enables_exactly_the_declared_providers() {
-    let resolver = providers("environment: {}").resolver().expect("resolver");
+    let resolver = providers("environment: {}")
+        .resolver(None)
+        .expect("resolver");
     assert!(matches!(
         resolver.resolve("secret:file/x"),
         Err(SecretError::ProviderDisabled)
     ));
+}
+
+#[cfg(unix)]
+#[test]
+fn secret_providers_resolver_relaxes_secret_file_permissions_only_with_a_development_witness() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let canonical = std::fs::canonicalize(root.path()).expect("canonical root");
+    let secret_path = canonical.join("token");
+    std::fs::write(&secret_path, b"shared-secret-canary").expect("write secret");
+    std::fs::set_permissions(&secret_path, std::fs::Permissions::from_mode(0o644))
+        .expect("set 0644");
+
+    let config = SecretProvidersConfig {
+        file: Some(FileSecretProviderConfig { root: canonical }),
+        environment: None,
+    };
+
+    assert_eq!(
+        config
+            .resolver(None)
+            .expect("production resolver")
+            .resolve("secret:file/token")
+            .unwrap_err(),
+        SecretError::UnsafeFile(crate::SecretFileCheck::WorldReadable)
+    );
+
+    let development = crate::RuntimeConfigLoader::new(
+        crate::RuntimeEnvelope {
+            api_version: "registry.registrystack.org/example/v1alpha1",
+            kind: "ExampleRuntimeConfig",
+        },
+        crate::DeclaredPosture {
+            posture: crate::Posture::Development,
+            source: crate::PostureSource::Flag,
+        },
+    )
+    .parse_str::<serde_json::Value>(
+        "apiVersion: registry.registrystack.org/example/v1alpha1\nkind: ExampleRuntimeConfig\n",
+        |_| None,
+    )
+    .expect("development witness");
+    let resolver = config
+        .resolver(development.development.as_ref())
+        .expect("development resolver");
+    let secret = resolver
+        .resolve("secret:file/token")
+        .expect("development loads 0644 secret file");
+    assert_eq!(secret.expose_secret(), b"shared-secret-canary");
 }
 
 #[test]

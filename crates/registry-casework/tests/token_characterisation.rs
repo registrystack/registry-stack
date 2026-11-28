@@ -259,7 +259,8 @@ async fn observe(case: FixtureCase, secrets: &Secrets) -> Outcome {
     .parse_str::<RuntimeConfig>(&shape.runtime_yaml(&case, &secrets.root), |_| None)
     .expect("the runtime file for this row parses");
     let config = loaded.config;
-    let resolver = secret_resolver(&config).expect("the secret providers resolve");
+    let resolver = secret_resolver(&config, loaded.development.as_ref())
+        .expect("the secret providers resolve");
     let verifiers = config
         .issuer_verifiers(&resolver, loaded.development.as_ref())
         .await

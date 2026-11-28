@@ -80,7 +80,7 @@ async fn router(root: &Path, database: &str, signer: &TokenSigner) -> Router {
     let workflows = deployment::load_workflows(config).unwrap();
     let authenticator = config
         .authentication
-        .authenticator(&runtime.secret_providers)
+        .authenticator(&runtime.secret_providers, runtime.development.as_ref())
         .await
         .unwrap();
     let store = Store::connect(database, "coordinator_refusal_golden")

@@ -115,7 +115,7 @@ pub(super) async fn acquire_header(
     connection.validate()?;
     let key = input
         .secret_providers
-        .resolver()?
+        .resolver(None)?
         .resolve_reference(&registration.assertion_key_ref)
         .map_err(|_| "make the fixture assertion key available through its secret reference")?;
     let key = PrivateJwk::parse(std::str::from_utf8(key.expose_secret())?)

@@ -714,7 +714,7 @@ async fn runtime_authenticator_derives_exact_admission_from_policy_keys() {
     policy.subjects = vec!["actual-subject".into()];
     access.policies = [("urn:client:producer.v1".into(), policy)].into();
     let auth = access
-        .authenticator(&runtime.secret_providers)
+        .authenticator(&runtime.secret_providers, runtime.development.as_ref())
         .await
         .unwrap();
     for (client, scopes, permitted) in [

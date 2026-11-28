@@ -162,7 +162,7 @@ async fn caller_authentication_matches_the_token_corpus() {
             let path = write_runtime(home, &case);
             let (runtime, _) =
                 crate::runtime::load(&path).expect("the runtime file loads and validates");
-            let callers = callers(&runtime)
+            let callers = callers(&runtime, None)
                 .await
                 .expect("the callers build over the static key set")
                 .expect("the runtime declares oidc authentication");

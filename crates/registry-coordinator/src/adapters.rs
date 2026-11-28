@@ -187,7 +187,7 @@ impl HttpAdapters {
         let secrets = Arc::new(
             config
                 .secret_providers
-                .resolver()
+                .resolver(config.development.as_ref())
                 .map_err(|_| config_error())?,
         );
         let mut connections = BTreeMap::new();

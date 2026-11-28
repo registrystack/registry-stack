@@ -2193,10 +2193,14 @@ fn invalid(message: impl Into<String>) -> RenderProblem {
 }
 
 /// Resolve a secret reference under the providers the runtime declares.
-pub fn resolve_secret(runtime: &RenderRuntime, reference: &str) -> Result<Vec<u8>, RenderProblem> {
+pub fn resolve_secret(
+    runtime: &RenderRuntime,
+    witness: Option<&DevelopmentWitness>,
+    reference: &str,
+) -> Result<Vec<u8>, RenderProblem> {
     let resolver = runtime
         .secret_providers
-        .resolver()
+        .resolver(witness)
         .map_err(|err| invalid(format!("secretProviders: {err}")))?;
     let secret = resolver
         .resolve(reference)
@@ -2208,9 +2212,13 @@ pub fn resolve_secret(runtime: &RenderRuntime, reference: &str) -> Result<Vec<u8
 /// keeping the resolver's value-free reason for a refusal.
 pub fn resolve_protected_secret(
     runtime: &RenderRuntime,
+    witness: Option<&DevelopmentWitness>,
     reference: &str,
 ) -> Result<registry_platform_config::ProtectedSecret, registry_platform_config::SecretError> {
-    runtime.secret_providers.resolver()?.resolve(reference)
+    runtime
+        .secret_providers
+        .resolver(witness)?
+        .resolve(reference)
 }
 
 #[cfg(test)]
@@ -2625,6 +2633,7 @@ mod tests {
         assert_eq!(
             resolve_secret(
                 &runtime,
+                None,
                 runtime
                     .authentication
                     .api_key_ref
@@ -2634,7 +2643,7 @@ mod tests {
             .expect("declared root"),
             b"from-the-declared-root"
         );
-        resolve_secret(&runtime, "secret:file/audit.key")
+        resolve_secret(&runtime, None, "secret:file/audit.key")
             .expect_err("a file outside the declared root does not resolve");
     }
 

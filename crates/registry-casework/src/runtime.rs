@@ -596,7 +596,7 @@ pub async fn serve_from_path(
     let package_digest = package.digest().to_owned();
     tracing::info!(package_digest = %package_digest, "verified Casework package");
     let project = package.project();
-    let secrets = secret_resolver(&config)?;
+    let secrets = secret_resolver(&config, loaded.development.as_ref())?;
     let audit = open_audit(&config, &secrets, None, declared.posture).await?;
     let store =
         PostgresStore::connect_runtime(&config.database, &secrets, loaded.development.as_ref())?
@@ -887,10 +887,13 @@ fn resolve_audit_secret(
     })
 }
 
-pub fn secret_resolver(config: &RuntimeConfig) -> Result<SecretResolver, RuntimeError> {
+pub fn secret_resolver(
+    config: &RuntimeConfig,
+    development: Option<&registry_platform_config::DevelopmentWitness>,
+) -> Result<SecretResolver, RuntimeError> {
     config
         .secret_providers
-        .resolver()
+        .resolver(development)
         .map_err(|_| RuntimeError::SecretConfiguration)
 }
 

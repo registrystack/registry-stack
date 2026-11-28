@@ -91,14 +91,20 @@ fn static_key_fetcher(document: &[u8]) -> Result<JwksFetcher, StartupError> {
     Ok(JwksFetcher::new_static(keys, JwksFetcherConfig::defaults()))
 }
 
-fn resolver(config: &RuntimeConfig) -> Result<SecretResolver, StartupError> {
-    config.secret_providers.resolver().map_err(|error| {
-        StartupError::Secret(describe_secret_failure(
-            "secretProviders",
-            "secret providers",
-            &error,
-        ))
-    })
+fn resolver(
+    config: &RuntimeConfig,
+    development: Option<&DevelopmentWitness>,
+) -> Result<SecretResolver, StartupError> {
+    config
+        .secret_providers
+        .resolver(development)
+        .map_err(|error| {
+            StartupError::Secret(describe_secret_failure(
+                "secretProviders",
+                "secret providers",
+                &error,
+            ))
+        })
 }
 
 fn resolve(
@@ -122,7 +128,7 @@ async fn assemble(
     posture: &PostureReport,
     development: Option<&DevelopmentWitness>,
 ) -> Result<Parts, StartupError> {
-    let secrets = resolver(config)?;
+    let secrets = resolver(config, development)?;
     let hash_key = resolve(
         &secrets,
         "audit.hashKeyRef",

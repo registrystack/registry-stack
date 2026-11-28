@@ -53,7 +53,7 @@ async fn build(document: &Value) -> Result<(), registry_coordinator::Coordinator
         .parse_str::<AccessConfig>(&document.to_string(), |_| None)
         .unwrap()
         .config;
-    access.authenticator(&secrets).await.map(|_| ())
+    access.authenticator(&secrets, None).await.map(|_| ())
 }
 
 #[tokio::test]

@@ -2271,7 +2271,7 @@ fn an_unusable_key_file_names_its_reason_and_fix() {
     use std::os::unix::fs::PermissionsExt;
     let fixture = sealed(None);
     let key_file = fixture.home.join("seal.jwk");
-    std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o666)).unwrap();
     let (code, stderr) = refused_startup(&fixture);
     assert_eq!(
         code,
@@ -2286,7 +2286,7 @@ fn an_unusable_key_file_names_its_reason_and_fix() {
         stderr.contains("the referenced secret file is unsafe"),
         "{stderr}"
     );
-    assert!(stderr.contains("mode 0400 or 0600"), "{stderr}");
+    assert!(stderr.contains("chmod o-rwx"), "{stderr}");
     assert!(
         stderr.contains(&seal_member_position(&fixture, "privateKeyRef:")),
         "{stderr}"

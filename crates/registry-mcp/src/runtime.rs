@@ -210,7 +210,7 @@ async fn assemble_router(
     })?;
     let secrets = config
         .secret_providers
-        .resolver()
+        .resolver(development)
         .map_err(|error| secret_failure("secretProviders".to_owned(), "", &error))?;
     let profile = AuditProfile::production_from_secret_bytes(secret(
         &secrets,

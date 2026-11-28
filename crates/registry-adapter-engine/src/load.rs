@@ -526,9 +526,10 @@ fn secret_refusal_fix(error: &SecretError) -> &'static str {
 
 fn facade_secret_resolver(
     providers: Option<&SecretProvidersConfig>,
+    witness: Option<&registry_platform_config::DevelopmentWitness>,
 ) -> Result<SecretResolver, LoadError> {
     match providers {
-        Some(providers) => providers.resolver(),
+        Some(providers) => providers.resolver(witness),
         None => SecretResolver::new([SecretProvider::Environment], ""),
     }
     .map_err(|error| {
@@ -796,7 +797,10 @@ fn load_inner(
         return Err(LoadError::Workspace(findings.join("; ")));
     }
 
-    let resolver = facade_secret_resolver(runtime.secret_providers.as_ref())?;
+    let resolver = facade_secret_resolver(
+        runtime.secret_providers.as_ref(),
+        loaded.development.as_ref(),
+    )?;
 
     let deployment = sha256_uri(
         &[project_bytes.as_slice(), &profile_bytes, &pack_bytes]
@@ -2103,7 +2107,7 @@ audit: {retentionDays: 90}
             environment: None,
         };
 
-        let resolver = facade_secret_resolver(Some(&providers)).expect("file resolver");
+        let resolver = facade_secret_resolver(Some(&providers), None).expect("file resolver");
         let resolved = resolver
             .resolve("secret:file/source-token")
             .expect("private file resolves");
@@ -2116,7 +2120,7 @@ audit: {retentionDays: 90}
 
     #[test]
     fn facade_secret_provider_omission_preserves_environment_only() {
-        let resolver = facade_secret_resolver(None).expect("legacy resolver");
+        let resolver = facade_secret_resolver(None, None).expect("legacy resolver");
         assert_eq!(
             resolver.resolve("secret:file/source-token").unwrap_err(),
             SecretError::ProviderDisabled

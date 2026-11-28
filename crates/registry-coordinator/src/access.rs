@@ -435,7 +435,11 @@ impl AccessConfig {
         }
     }
 
-    pub async fn authenticator(&self, secrets: &SecretProvidersConfig) -> Result<Authenticator> {
+    pub async fn authenticator(
+        &self,
+        secrets: &SecretProvidersConfig,
+        development: Option<&registry_platform_config::DevelopmentWitness>,
+    ) -> Result<Authenticator> {
         self.validate(secrets)?;
         let mut entries = Vec::new();
         for (id, entry) in self.issuers.iter() {
@@ -456,7 +460,7 @@ impl AccessConfig {
             .with_assertion_issuers(entry.assertion_issuers.clone())
             .with_max_token_lifetime(Some(Duration::from_secs(3600)));
             let scope_claim = profile.scope_claim.clone();
-            let keys = entry.keys(secrets).await?;
+            let keys = entry.keys(secrets, development).await?;
             keys.ensure_key_set().await.map_err(|_| refused())?;
             let declared = DeclaredKinds::from_core(&entry.core).map_err(|error| {
                 CoordinatorError::new("access.configuration", error.to_string())
@@ -482,14 +486,18 @@ fn related(path: String, message: String) -> Related {
 }
 
 impl IssuerConfig {
-    async fn keys(&self, secrets: &SecretProvidersConfig) -> Result<Arc<JwksFetcher>> {
+    async fn keys(
+        &self,
+        secrets: &SecretProvidersConfig,
+        development: Option<&registry_platform_config::DevelopmentWitness>,
+    ) -> Result<Arc<JwksFetcher>> {
         let issuer = &self.core.provider;
         let network = IssuerNetworkPolicy::new(issuer.issuer.as_str(), issuer.allow_insecure_http)
             .map_err(|_| refused())?;
         let keys = match &issuer.jwks_source {
             JwksSource::Static { document_ref } | JwksSource::TestIssuer { document_ref } => {
                 let value = secrets
-                    .resolver()
+                    .resolver(development)
                     .map_err(|_| refused())?
                     .resolve(document_ref)
                     .map_err(|_| refused())?;

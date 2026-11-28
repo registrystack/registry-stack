@@ -493,7 +493,7 @@ async fn open_named(
     d.validate(&runtime.secret_providers)?;
     let secrets = runtime
         .secret_providers
-        .resolver()
+        .resolver(runtime.development.as_ref())
         .map_err(|_| fail("configure secret providers"))?;
     let mut keys = BTreeMap::new();
     for (version, r) in &d.state_keys {

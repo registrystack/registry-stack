@@ -407,7 +407,8 @@ taskAuthority:
     .expect("runtime file");
     let config = loaded.config;
     let package = config.load_package().expect("package");
-    let secrets = registry_casework::secret_resolver(&config).expect("secrets");
+    let secrets =
+        registry_casework::secret_resolver(&config, loaded.development.as_ref()).expect("secrets");
     let error = registry_casework::build_context_providers(
         &config,
         &package,
@@ -545,11 +546,11 @@ mod marked_provider;
 async fn serving_provider_applies_peer_policy_to_marked_breg_response() {
     let fixture = marked_provider::Fixture::new();
     for posture in marked_provider::POSTURES {
-        let config = registry_casework::RuntimeConfig::load(&fixture.runtime, posture)
-            .unwrap()
-            .config;
+        let loaded = registry_casework::RuntimeConfig::load(&fixture.runtime, posture).unwrap();
+        let config = loaded.config;
         let package = config.load_package().unwrap();
-        let resolver = registry_casework::secret_resolver(&config).unwrap();
+        let resolver =
+            registry_casework::secret_resolver(&config, loaded.development.as_ref()).unwrap();
         let providers = registry_casework::build_context_providers(
             &config,
             &package,

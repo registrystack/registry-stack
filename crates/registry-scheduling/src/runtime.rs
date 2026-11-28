@@ -679,7 +679,7 @@ fn resolve_audit_secret(
 pub fn secret_resolver(config: &RuntimeConfig) -> Result<SecretResolver, RuntimeError> {
     config
         .secret_providers
-        .resolver()
+        .resolver(config.development_witness())
         .map_err(|_| RuntimeError::SecretConfiguration)
 }
 

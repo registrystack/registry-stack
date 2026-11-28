@@ -458,7 +458,7 @@ impl JobRuntimeConfig {
     /// environment-only; file authority is always explicit in the document.
     pub fn secret_resolver(&self) -> Result<SecretResolver, registry_platform_config::SecretError> {
         match &self.secret_providers {
-            Some(providers) => providers.resolver(),
+            Some(providers) => providers.resolver(self.development.as_ref()),
             None => {
                 SecretResolver::new([registry_platform_config::SecretProvider::Environment], "")
             }

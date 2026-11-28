@@ -1330,7 +1330,7 @@ impl RuntimeConfig {
     /// Build the secret resolver from the providers this document enables.
     pub fn secret_resolver(&self) -> Result<SecretResolver, RuntimeConfigError> {
         self.secret_providers
-            .resolver()
+            .resolver(self.development_witness())
             .map_err(|_| RuntimeConfigError::InvalidSecretProviders)
     }
 }
@@ -2918,6 +2918,59 @@ pub(crate) mod tests {
         for code in codes {
             assert!(startup.contains(code), "{startup}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn development_posture_loads_a_0644_secret_file_with_a_warning_and_production_refuses_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir().unwrap();
+        let canonical_root = std::fs::canonicalize(root.path()).unwrap();
+        let secrets_dir = canonical_root.join("secrets");
+        std::fs::create_dir(&secrets_dir).unwrap();
+        let secret_file = secrets_dir.join("audit-key");
+        std::fs::write(&secret_file, b"development-secret-file-canary").unwrap();
+        std::fs::set_permissions(&secret_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let mut document = base();
+        rebase(&mut document, &canonical_root);
+        document["secretProviders"] = json!({"environment": {}, "file": {"root": secrets_dir}});
+        let runtime_path = write_project(&canonical_root, &document, &package_value());
+
+        let production = RuntimeConfig::load(&runtime_path, DEFAULT_POSTURE)
+            .expect("production runtime config loads");
+        let production_resolver = production.secret_resolver().expect("production resolver");
+        assert_eq!(
+            production_resolver
+                .resolve("secret:file/audit-key")
+                .unwrap_err(),
+            registry_platform_config::SecretError::UnsafeFile(
+                registry_platform_config::SecretFileCheck::WorldReadable
+            )
+        );
+
+        let development = RuntimeConfig::load(
+            &runtime_path,
+            DeclaredPosture {
+                posture: Posture::Development,
+                source: PostureSource::Flag,
+            },
+        )
+        .expect("development runtime config loads");
+        let development_resolver = development.secret_resolver().expect("development resolver");
+        let captured = registry_platform_testing::CapturedDiagnosticLogs::default();
+        let secret = tracing::dispatcher::with_default(&captured.subscriber(), || {
+            development_resolver
+                .resolve("secret:file/audit-key")
+                .expect("development resolver loads a 0644 secret file")
+        });
+        assert_eq!(secret.expose_secret(), b"development-secret-file-canary");
+        let warning = captured.text();
+        assert!(
+            warning.contains("platform.secret-file.world-readable"),
+            "{warning}"
+        );
     }
 
     #[test]

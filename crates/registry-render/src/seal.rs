@@ -221,7 +221,8 @@ pub async fn load(
         .map_err(|error| RenderProblem::new(ProblemKind::RuntimeInvalid, error.to_string()))?;
     let test_only = profile == Some(crate::runtime::AssuranceProfile::Local);
     for (id, seal) in &signing.seals {
-        let loaded = Seal::load(runtime, id.as_str(), seal, test_only, peer_policy).await?;
+        let loaded =
+            Seal::load(runtime, witness, id.as_str(), seal, test_only, peer_policy).await?;
         seals.insert(id.as_str().to_owned(), Arc::new(loaded));
     }
     Ok(seals)
@@ -555,6 +556,7 @@ pub fn refuse_unsealable(bundle: &Bundle, seals: &Seals) -> Result<(), RenderPro
 /// secret `private_key_ref` holds.
 fn local_jwk_signer(
     runtime: &RenderRuntime,
+    witness: Option<&registry_platform_config::DevelopmentWitness>,
     id: &str,
     private_key_ref: &str,
 ) -> Result<LocalJwkSigner, RenderProblem> {
@@ -563,8 +565,8 @@ fn local_jwk_signer(
     };
     // The resolver's buffer erases the JWK text, private members included,
     // when it drops after parsing.
-    let secret =
-        crate::runtime::resolve_protected_secret(runtime, private_key_ref).map_err(|error| {
+    let secret = crate::runtime::resolve_protected_secret(runtime, witness, private_key_ref)
+        .map_err(|error| {
             let action = if matches!(error, SecretError::UnsafeFile(_)) {
                 error.suggested_action()
             } else {
@@ -648,6 +650,7 @@ fn transit_refusal(id: &str, error: TransitInitializationError) -> RenderProblem
 impl Seal {
     async fn load(
         runtime: &RenderRuntime,
+        witness: Option<&registry_platform_config::DevelopmentWitness>,
         id: &str,
         seal: &SealRuntime,
         test_only: bool,
@@ -665,7 +668,7 @@ impl Seal {
         let chain = read_chain(id, seal).map_err(certificate)?;
         let (signer, key_member): (Arc<dyn SigningProvider>, &str) = match &seal.signer {
             SealSignerRuntime::LocalJwk { private_key_ref } => (
-                Arc::new(local_jwk_signer(runtime, id, private_key_ref)?),
+                Arc::new(local_jwk_signer(runtime, witness, id, private_key_ref)?),
                 "signer/privateKeyRef",
             ),
             SealSignerRuntime::Transit {
@@ -758,6 +761,7 @@ impl Seal {
             None => None,
             Some(authority) => Some(TimestampAuthority::load(
                 runtime,
+                witness,
                 id,
                 authority,
                 peer_policy,
@@ -1187,6 +1191,7 @@ impl TimestampAuthority {
     /// one.
     fn load(
         runtime: &RenderRuntime,
+        witness: Option<&registry_platform_config::DevelopmentWitness>,
         seal_id: &str,
         authority: &TimestampAuthorityRuntime,
         peer_policy: registry_platform_httputil::PeerPolicy,
@@ -1194,8 +1199,8 @@ impl TimestampAuthority {
         let Some(reference) = authority.ca_bundle_ref.as_deref() else {
             return Self::new(seal_id, authority, None, peer_policy);
         };
-        let bundle =
-            crate::runtime::resolve_protected_secret(runtime, reference).map_err(|error| {
+        let bundle = crate::runtime::resolve_protected_secret(runtime, witness, reference)
+            .map_err(|error| {
                 refusal(
                     seal_id,
                     "timestampAuthority/caBundleRef",

@@ -138,9 +138,12 @@ fn validate_payments(
     Ok(())
 }
 
-fn resolver(runtime: &AdapterRuntimeConfig) -> Result<SecretResolver, ServeError> {
+fn resolver(
+    runtime: &AdapterRuntimeConfig,
+    witness: Option<&registry_platform_config::DevelopmentWitness>,
+) -> Result<SecretResolver, ServeError> {
     match &runtime.secret_providers {
-        Some(providers) => providers.resolver(),
+        Some(providers) => providers.resolver(witness),
         None => SecretResolver::new([SecretProvider::Environment], ""),
     }
     .map_err(|_| refused("payment secret providers were refused"))
@@ -337,7 +340,7 @@ impl PreparedPayments {
             ));
             }
         }
-        let resolver = Arc::new(resolver(runtime)?);
+        let resolver = Arc::new(resolver(runtime, development.as_ref())?);
         for connection in &config.connections {
             for reference in [
                 &connection.binding.provider_credential_ref,
@@ -520,7 +523,7 @@ pub async fn run_only(
         crate::serve::load_serve_configuration(runtime_path, Some(payments_path), declared)?;
     let runtime = loaded.config;
     crate::serve::check_database(&runtime.database)?;
-    let resolver = resolver(&runtime)?;
+    let resolver = resolver(&runtime, loaded.development.as_ref())?;
     let prepared = PreparedPayments::prepare(
         &runtime,
         payments.ok_or_else(|| refused("the payment configuration could not be loaded"))?,

@@ -542,7 +542,7 @@ fn resolve_client_key(config: &DeliveryConfig) -> Result<Zeroizing<String>, Serv
         |error| ServiceError::ClientKey(describe_secret_failure(FIELD, reference.as_str(), &error));
     let secret = config
         .secret_providers
-        .resolver()
+        .resolver(config.development_witness())
         .map_err(refused)?
         .resolve_reference(reference)
         .map_err(refused)?;
@@ -562,7 +562,7 @@ fn resolve_audit_key(config: &DeliveryConfig) -> Result<Zeroizing<Vec<u8>>, Serv
         |error| ServiceError::AuditKey(describe_secret_failure(FIELD, reference.as_str(), &error));
     let secret = config
         .secret_providers
-        .resolver()
+        .resolver(config.development_witness())
         .map_err(refused)?
         .resolve_binary_reference(reference)
         .map_err(refused)?;
@@ -2636,7 +2636,7 @@ mod tests {
             let config = DeliveryConfig::load(
                 &path,
                 registry_platform_config::DeclaredPosture {
-                    posture: registry_platform_config::Posture::Development,
+                    posture: registry_platform_config::Posture::Production,
                     source: registry_platform_config::PostureSource::Flag,
                 },
             )
