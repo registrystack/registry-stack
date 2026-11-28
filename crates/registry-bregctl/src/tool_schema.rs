@@ -28,7 +28,7 @@ struct Tool {
     members: fn() -> schemars::Schema,
 }
 
-fn tools() -> [Tool; 7] {
+fn tools() -> [Tool; 6] {
     [
         Tool {
             namespace: "breg",

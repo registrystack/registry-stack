@@ -89,7 +89,7 @@ type Check = fn(&Input<'_>) -> Result<Vec<Diagnostic>, Failure>;
 /// it is refused with, when the file is read as written (CFG-SEC-2); and its
 /// check. A file a command writes holds text it copied, which is never
 /// substituted, so it has no remedy.
-const CHECKS: [(FormatSpec<'static>, Option<&str>, Check); 13] = [
+const CHECKS: [(FormatSpec<'static>, Option<&str>, Check); 12] = [
     (
         registry_platform_yaml::CHECK_ACCEPTANCES_FORMAT,
         Some(WRITE_THE_VALUE),

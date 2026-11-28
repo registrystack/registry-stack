@@ -3,8 +3,6 @@
 
 use super::*;
 
-const MARKER: &str = "CONFORMANCE-MARKER-Q7ZK2W";
-
 fn repository(relative: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
