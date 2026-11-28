@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `adapterctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
-- BREAKING: Production refuses verified bearer tokens marked with `registry_posture: development`; development posture accepts them. Migration: run local development services under `REGISTRY_STACK_POSTURE=development` when presenting `rstack dev` tokens.
+- BREAKING: Production runtimes refuse bearer tokens carrying `registry_posture: development` on every facade and payment route with HTTP 401. Development runtimes accept them. Migration: Point production Adapter deployments at production token issuers.
 - Clean up managed project data through `rstack dev` after fixture runs.
 
 - BREAKING: Rust client configurations take a peer policy in `PaymentClientConfig::new`. Migration: pass `PeerPolicy::AcceptDevelopmentPeer` in application code and the runtime's policy in runtimes.

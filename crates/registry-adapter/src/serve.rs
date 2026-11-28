@@ -18,10 +18,10 @@ use registry_platform_config::{
     SecretResolver,
 };
 use registry_platform_oidc::{
-    fetch_discovery_for_issuer, parse_static_jwks, refuses_development_assertion,
-    AccessTokenAlgorithm, ClaimNames, DeclaredKinds, IssuerEntry, IssuerNetworkPolicy, IssuerSet,
-    JwksFetcher, JwksFetcherConfig, OidcDiscoveryConfig, OidcError, PeerPolicy, TokenVerifier,
-    TokenVerifierConfig, ASSERTION_ISSUER_CLAIM,
+    fetch_discovery_for_issuer, parse_static_jwks, AccessTokenAlgorithm, ClaimNames, DeclaredKinds,
+    IssuerEntry, IssuerNetworkPolicy, IssuerSet, JwksFetcher, JwksFetcherConfig,
+    OidcDiscoveryConfig, OidcError, PeerPolicy, TokenVerifier, TokenVerifierConfig,
+    ASSERTION_ISSUER_CLAIM,
 };
 use registry_platform_yaml::SecretReference;
 use thiserror::Error;
@@ -107,14 +107,14 @@ const MAXIMUM_SUBJECT_BYTES: usize = 256;
 pub struct Authenticator {
     issuers: IssuerSet,
     scope_claims: HashMap<Arc<str>, Arc<str>>,
-    peer_policy: PeerPolicy,
 }
 
 impl Authenticator {
-    /// Configures whether development-marked bearer tokens are accepted.
+    /// Enforce `peer_policy` on development-marked tokens across every issuer
+    /// entry.
     #[must_use]
-    pub const fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
-        self.peer_policy = peer_policy;
+    pub fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
+        self.issuers = self.issuers.with_peer_policy(peer_policy);
         self
     }
     /// The journal keeps the original subject for a single issuer. With
@@ -160,9 +160,6 @@ impl Authenticator {
                 }
             })?;
         let verified = caller.token;
-        if refuses_development_assertion(&verified, self.peer_policy) {
-            return Err(CallerRefusal::unauthenticated(FailedCheck::TokenClaims));
-        }
         // An exchanged token names the authority whose assertion produced
         // it. This runtime declares no assertion authority, so it admits
         // no exchanged token.
@@ -245,11 +242,11 @@ pub(crate) async fn authenticator(
         ));
     }
     let issuers = IssuerSet::new(entries, ClaimNames::default())
-        .map_err(|error| invalid(&error.to_string()))?;
+        .map_err(|error| invalid(&error.to_string()))?
+        .with_peer_policy(PeerPolicy::RefuseDevelopmentPeer);
     Ok(Authenticator {
         issuers,
         scope_claims,
-        peer_policy: PeerPolicy::RefuseDevelopmentPeer,
     })
 }
 
@@ -1733,6 +1730,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn production_refuses_a_development_marked_token_and_development_admits_it() {
+        use registry_platform_oidc::{PeerPolicy, POSTURE_CLAIM};
+        use serde_json::json;
+
+        let (auth, staff, partner) = issuer_fixture(json!({}), true).await;
+        let staff_marked = issuer_token(
+            &staff,
+            "application/at+jwt",
+            STAFF_ISSUER,
+            json!({POSTURE_CLAIM: "development"}),
+        );
+        let partner_marked = issuer_token(
+            &partner,
+            "at+jwt",
+            PARTNER_ISSUER,
+            json!({"scp": "partner.read", POSTURE_CLAIM: "development"}),
+        );
+
+        let prod_auth = auth.with_peer_policy(PeerPolicy::RefuseDevelopmentPeer);
+        for (label, token) in [("staff", &staff_marked), ("partner", &partner_marked)] {
+            let refusal = prod_auth
+                .authenticate(token)
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("{label} marked token must be refused in production"));
+            assert!(
+                matches!(refusal, CallerRefusal::Unauthenticated(_)),
+                "{label}: {refusal:?}"
+            );
+            assert_eq!(
+                refusal.failed_check(),
+                FailedCheck::TaskGrantClaims,
+                "{label}"
+            );
+        }
+
+        let (dev_base, staff2, partner2) = issuer_fixture(json!({}), true).await;
+        let dev_auth = dev_base.with_peer_policy(PeerPolicy::AcceptDevelopmentPeer);
+        let staff2_marked = issuer_token(
+            &staff2,
+            "application/at+jwt",
+            STAFF_ISSUER,
+            json!({POSTURE_CLAIM: "development"}),
+        );
+        let partner2_marked = issuer_token(
+            &partner2,
+            "at+jwt",
+            PARTNER_ISSUER,
+            json!({"scp": "partner.read", POSTURE_CLAIM: "development"}),
+        );
+        dev_auth
+            .authenticate(&staff2_marked)
+            .await
+            .expect("development admits marked staff token");
+        dev_auth
+            .authenticate(&partner2_marked)
+            .await
+            .expect("development admits marked partner token");
+    }
+
+    #[tokio::test]
     async fn a_jwt_typed_token_is_admitted_when_the_issuer_states_it() {
         use serde_json::json;
         let (auth, staff, _) = issuer_fixture(json!({"accessTokenType": "JWT"}), false).await;
@@ -2092,7 +2150,7 @@ audit: {retentionDays: 90}
             .err()
             .expect("production refuses marked token");
         assert!(matches!(refusal, CallerRefusal::Unauthenticated(_)));
-        assert_eq!(refusal.failed_check(), FailedCheck::TokenClaims);
+        assert_eq!(refusal.failed_check(), FailedCheck::TaskGrantClaims);
 
         let dev = auth.with_peer_policy(PeerPolicy::AcceptDevelopmentPeer);
         dev.authenticate(&marked).await.unwrap();
