@@ -78,6 +78,8 @@ pub struct Caller {
 pub enum CallerRefusal {
     /// The credential is absent or was refused, at the named check.
     Unauthenticated(RefusalNote),
+    /// A production runtime refused a token marked for development.
+    DevelopmentAssertion,
     /// The verifier could not reach a verdict (issuer or key set outage).
     Unavailable,
 }
@@ -92,6 +94,7 @@ impl CallerRefusal {
     pub(crate) const fn note(self) -> RefusalNote {
         match self {
             Self::Unauthenticated(note) => note,
+            Self::DevelopmentAssertion => RefusalNote::new(FailedCheck::TaskGrantClaims),
             Self::Unavailable => RefusalNote::new(FailedCheck::KeySourceUnavailable),
         }
     }
@@ -151,6 +154,7 @@ impl Authenticator {
                 | OidcError::EmptyKeySet
                 | OidcError::MissingIssuer
                 | OidcError::ConflictingEndpointConfiguration => CallerRefusal::Unavailable,
+                OidcError::DevelopmentAssertion => CallerRefusal::DevelopmentAssertion,
                 _ => {
                     let mut note = RefusalNote::new(refusal.failed_check());
                     if let Some(remedy) = refusal.remedy {
@@ -1589,13 +1593,13 @@ pub(crate) fn test_runtime(mut value: serde_json::Value) -> AdapterRuntimeConfig
 mod token_characterisation;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    const STAFF_ISSUER: &str = "https://staff.example.test";
+    pub(crate) const STAFF_ISSUER: &str = "https://staff.example.test";
     const PARTNER_ISSUER: &str = "https://partner.example.test";
 
-    async fn issuer_fixture(
+    pub(crate) async fn issuer_fixture(
         extra: serde_json::Value,
         second: bool,
     ) -> (
@@ -1667,7 +1671,7 @@ mod tests {
             .expect("authenticator")
     }
 
-    fn issuer_token(
+    pub(crate) fn issuer_token(
         key: &registry_platform_crypto::PrivateJwk,
         typ: &str,
         issuer: &str,
@@ -1756,7 +1760,7 @@ mod tests {
                 .err()
                 .unwrap_or_else(|| panic!("{label} marked token must be refused in production"));
             assert!(
-                matches!(refusal, CallerRefusal::Unauthenticated(_)),
+                matches!(refusal, CallerRefusal::DevelopmentAssertion),
                 "{label}: {refusal:?}"
             );
             assert_eq!(
@@ -2149,7 +2153,7 @@ audit: {retentionDays: 90}
             .await
             .err()
             .expect("production refuses marked token");
-        assert!(matches!(refusal, CallerRefusal::Unauthenticated(_)));
+        assert!(matches!(refusal, CallerRefusal::DevelopmentAssertion));
         assert_eq!(refusal.failed_check(), FailedCheck::TaskGrantClaims);
 
         let dev = auth.with_peer_policy(PeerPolicy::AcceptDevelopmentPeer);

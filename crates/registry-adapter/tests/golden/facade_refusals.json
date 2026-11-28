@@ -144,16 +144,16 @@
   },
   "unlisted-client": {
     "body": {
-      "status": 401,
-      "title": "the request carries no valid credential",
+      "status": 403,
+      "title": "the caller may not make this request",
       "traceId": "<per-request>",
-      "type": "https://govstack.global/problems/digital-registries/unauthorized"
+      "type": "https://govstack.global/problems/digital-registries/forbidden"
     },
     "cache-control": "no-store",
     "content-type": "application/problem+json",
     "retry-after": null,
-    "status": 401,
-    "www-authenticate": "Bearer"
+    "status": 403,
+    "www-authenticate": null
   },
   "wrong-audience": {
     "body": {

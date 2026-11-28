@@ -592,14 +592,34 @@ async fn caller(state: &HttpState, headers: &HeaderMap) -> Result<Caller, HttpEr
         .authenticator
         .authenticate(bearer)
         .await
-        .map_err(|error| HttpError {
-            code: match error {
-                CallerRefusal::Unauthenticated(_) => Error::Unauthenticated,
-                CallerRefusal::Unavailable => Error::Unavailable,
-            },
-            check: Some(error.note()),
-            declared: None,
-        })
+        .map_err(caller_refusal_error)
+}
+
+/// Map any failed check to its payment HTTP refusal code through the shared
+/// [`RefusalClass`], so a new check cannot get a status without a class.
+#[deny(clippy::wildcard_enum_match_arm)]
+const fn payment_refusal_error(check: FailedCheck) -> Error {
+    use registry_platform_authcommon::RefusalClass;
+    match check.class() {
+        RefusalClass::Credential => Error::Unauthenticated,
+        RefusalClass::Admission => Error::Forbidden,
+        RefusalClass::Unavailable => Error::Unavailable,
+    }
+}
+
+fn caller_refusal_error(error: CallerRefusal) -> HttpError {
+    let code = match error {
+        CallerRefusal::DevelopmentAssertion => Error::Unauthenticated,
+        CallerRefusal::Unauthenticated(note) if note.check == FailedCheck::KeySourceUnavailable => {
+            Error::Unauthenticated
+        }
+        other => payment_refusal_error(other.failed_check()),
+    };
+    HttpError {
+        code,
+        check: Some(error.note()),
+        declared: None,
+    }
 }
 
 fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, HttpError> {
@@ -1205,6 +1225,83 @@ mod tests {
         let response = HttpError::refused(Error::Forbidden, FailedCheck::Scope).into_response();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert!(response.extensions().get::<RefusalNote>().is_some());
+    }
+
+    #[tokio::test]
+    async fn admission_refusals_answer_403_while_anonymous_keeps_401() {
+        let (auth, staff, _) =
+            crate::serve::tests::issuer_fixture(serde_json::json!({}), false).await;
+
+        let identity_only = crate::serve::tests::issuer_token(
+            &staff,
+            "at+jwt",
+            crate::serve::tests::STAFF_ISSUER,
+            serde_json::json!({"scope": "openid profile"}),
+        );
+        let refusal = auth.authenticate(&identity_only).await.err().unwrap();
+        let response = caller_refusal_error(refusal).into_response();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .is_none());
+
+        let unlisted = crate::serve::tests::issuer_token(
+            &staff,
+            "at+jwt",
+            crate::serve::tests::STAFF_ISSUER,
+            serde_json::json!({"client_id": "unlisted-client"}),
+        );
+        let refusal = auth.authenticate(&unlisted).await.err().unwrap();
+        let response = caller_refusal_error(refusal).into_response();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .is_none());
+
+        let (declared_auth, staff2, _) =
+            crate::serve::tests::issuer_fixture(serde_json::json!({"actorKind": "service"}), false)
+                .await;
+        let conflict = crate::serve::tests::issuer_token(
+            &staff2,
+            "at+jwt",
+            crate::serve::tests::STAFF_ISSUER,
+            serde_json::json!({"registry_actor_kind": "human"}),
+        );
+        let refusal = declared_auth.authenticate(&conflict).await.err().unwrap();
+        let response = caller_refusal_error(refusal).into_response();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .is_none());
+
+        let anonymous = caller_refusal_error(CallerRefusal::unauthenticated(
+            FailedCheck::CredentialMissing,
+        ))
+        .into_response();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            anonymous
+                .headers()
+                .get(axum::http::header::WWW_AUTHENTICATE),
+            Some(&registry_platform_httpsec::bearer_challenge())
+        );
+    }
+
+    #[test]
+    fn every_failed_check_maps_through_refusal_class() {
+        use registry_platform_authcommon::RefusalClass;
+        for check in FailedCheck::ALL {
+            let code = payment_refusal_error(check);
+            let expected = match check.class() {
+                RefusalClass::Credential => Error::Unauthenticated,
+                RefusalClass::Admission => Error::Forbidden,
+                RefusalClass::Unavailable => Error::Unavailable,
+            };
+            assert_eq!(code, expected, "{check:?}");
+        }
     }
 
     #[test]

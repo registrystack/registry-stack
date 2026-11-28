@@ -166,17 +166,17 @@
   },
   "unlisted-client": {
     "body": {
-      "code": "adapter.payment.authentication-required",
-      "status": 401,
-      "title": "adapter.payment.authentication-required",
-      "type": "urn:registry:problem:adapter.payment.authentication-required"
+      "code": "adapter.payment.forbidden",
+      "status": 403,
+      "title": "adapter.payment.forbidden",
+      "type": "urn:registry:problem:adapter.payment.forbidden"
     },
     "cache-control": "no-store",
     "content-type": "application/problem+json",
     "retry-after": null,
-    "status": 401,
+    "status": 403,
     "traceparent-present": true,
-    "www-authenticate": "Bearer",
+    "www-authenticate": null,
     "x-content-type-options": "nosniff"
   }
 }
