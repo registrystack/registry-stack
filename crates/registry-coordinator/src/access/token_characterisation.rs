@@ -399,7 +399,12 @@ async fn caller_refusal_test(
         registry_platform_config::Posture::Development,
     )
     .await;
-    assert_eq!(status.as_u16(), 401);
+    let expected_status = match check.class() {
+        registry_platform_authcommon::RefusalClass::Credential => 401,
+        registry_platform_authcommon::RefusalClass::Admission => 403,
+        registry_platform_authcommon::RefusalClass::Unavailable => 503,
+    };
+    assert_eq!(status.as_u16(), expected_status);
     assert_eq!(body["failedCheck"], check.as_str(), "{body}");
     assert!(log.contains(remedy), "{log}");
     assert!(!body.to_string().contains(remedy));
