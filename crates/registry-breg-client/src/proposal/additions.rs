@@ -15,11 +15,14 @@ impl BaseRegistryClient {
             return Err(refusal());
         }
         let slot = proposal.additions.get(slot).ok_or_else(refusal)?;
-        let link = slot
-            .links
-            .get("add")
-            .filter(|link| link.availability.as_ref().is_none_or(|a| a.available))
-            .ok_or_else(refusal)?;
+        let link = slot.links.get("add").ok_or_else(refusal)?;
+        if let Some(availability) = link
+            .availability
+            .as_ref()
+            .filter(|availability| !availability.available)
+        {
+            return Err(unavailable(availability));
+        }
         if proposal.state != BRegProposalState::Submitted
             || bytes.is_empty()
             || bytes.len() as u64 > slot.maximum_bytes
