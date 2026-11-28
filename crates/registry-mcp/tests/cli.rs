@@ -231,7 +231,16 @@ fn the_shipped_example_separates_the_public_resource_from_the_listener() {
         .join("runtime.yaml");
     std::fs::copy(example(), &path).unwrap();
     let config = RuntimeConfig::load(&path).expect("the shipped runtime loads offline");
-    let issuer = config.resource_server.issuer_url(None).unwrap();
+    let issuer = &config
+        .resource_server
+        .issuers
+        .iter()
+        .next()
+        .expect("the shipped example configures an issuer")
+        .1
+        .core
+        .provider
+        .issuer;
     let resource = config.resource_server.resource_url(None).unwrap().to_url();
     let ProviderConfig::Breg { exchange, .. } = &config.bindings[0].provider else {
         panic!("the shipped example binds BReg");

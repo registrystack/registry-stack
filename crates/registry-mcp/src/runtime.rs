@@ -7,21 +7,19 @@ use crate::{
 };
 use axum::Router;
 use registry_mcp_edge::{
-    config::describe_development_settings, AuditOptions, AuthorizationFactory, Delegation,
-    DelegationOptions, FixedAuthorizationFactory, GatewayCore, GatewayInfo, ProviderBinding,
-    RateLimitOptions, ResourceServer, ServerOptions, TokenBucketOptions, ToolAuditLog,
+    config::{describe_development_settings, IssuerBuildError},
+    AuditOptions, AuthorizationFactory, Delegation, DelegationOptions, FixedAuthorizationFactory,
+    GatewayCore, GatewayInfo, ProviderBinding, RateLimitOptions, ResourceServer, ServerOptions,
+    TokenBucketOptions, ToolAuditLog,
 };
 use registry_platform_audit::{AuditError, AuditProfile, AuditWriter};
 use registry_platform_config::{
-    describe_secret_failure, DeclaredPosture, DevelopmentWitness, JwksSource, Posture,
-    PostureReport, SecretError, SecretResolver,
+    describe_secret_failure, DeclaredPosture, DevelopmentWitness, Posture, PostureReport,
+    SecretError, SecretResolver,
 };
 use registry_platform_crypto::PrivateJwk;
 use registry_platform_httputil::client::StaticToken;
-use registry_platform_oidc::{
-    fetch_discovery_for_issuer, parse_static_jwks, IssuerNetworkPolicy, JwksFetcher,
-    JwksFetcherConfig, OidcDiscoveryConfig, OidcError,
-};
+use registry_platform_oidc::OidcError;
 use std::{fmt, future::Future, io, sync::Arc, time::Duration};
 use zeroize::Zeroizing;
 
@@ -96,23 +94,45 @@ fn invalid_secret_value(
     startup_failure(field, cause, remedy)
 }
 
-/// Reads the static key document. A refusal of the document's own contents
-/// names what it refused, in words that carry no key material.
-fn static_key_fetcher(bytes: &[u8], field: String) -> Result<JwksFetcher, StartupError> {
-    let keys = parse_static_jwks(bytes).map_err(|error| {
-        let cause = match &error {
-            OidcError::StaticKeySet(refused) => {
-                format!("the resolved secret is not a usable JWKS document: {refused}")
-            }
-            _ => "the resolved secret is not a usable JWKS document".to_owned(),
-        };
-        invalid_secret_value(
+fn map_issuer_build_error(error: IssuerBuildError) -> StartupError {
+    match error {
+        IssuerBuildError::DevelopmentOnly { field, error } => {
+            startup_failure(field, error.to_string(), POSTURE_REMEDY)
+        }
+        IssuerBuildError::NetworkPolicy { field, .. } => startup_failure(
             field,
-            cause,
-            "Replace it with a bounded JSON Web Key Set containing the issuer's active verification keys.",
-        )
-    })?;
-    Ok(JwksFetcher::new_static(keys, JwksFetcherConfig::defaults()))
+            "the issuer network policy could not be configured",
+            "Use the checked issuer URL and its explicit insecure-HTTP policy.",
+        ),
+        IssuerBuildError::Discovery { field } => startup_failure(
+            field,
+            "OpenID Connect discovery was unavailable",
+            "Check issuer reachability and its discovery document, then retry startup.",
+        ),
+        IssuerBuildError::Secret {
+            field,
+            reference,
+            error,
+        } => secret_failure(field, &reference, &error),
+        IssuerBuildError::StaticKeySet { field, error } => {
+            let cause = match &error {
+                OidcError::StaticKeySet(refused) => {
+                    format!("the resolved secret is not a usable JWKS document: {refused}")
+                }
+                _ => "the resolved secret is not a usable JWKS document".to_owned(),
+            };
+            invalid_secret_value(
+                field,
+                cause,
+                "Replace it with a bounded JSON Web Key Set containing the issuer's active verification keys.",
+            )
+        }
+        IssuerBuildError::ActorKindTwice { field } => startup_failure(
+            field,
+            "the issuer declares both actorKind and clientActorKinds",
+            "Set either actorKind or clientActorKinds on each issuer entry, not both.",
+        ),
+    }
 }
 
 fn audit_failure(error: AuditError) -> StartupError {
@@ -228,66 +248,13 @@ async fn assemble_router(
     let resource_url = resource.resource_url(development).map_err(|error| {
         startup_failure("resourceServer.resource", error.to_string(), POSTURE_REMEDY)
     })?;
-    let issuer = resource.issuer_url(development).map_err(|error| {
-        startup_failure("resourceServer.issuer", error.to_string(), POSTURE_REMEDY)
-    })?;
-    let policy =
-        IssuerNetworkPolicy::new(issuer.as_str(), resource.allow_insecure_http).map_err(|_| {
-            startup_failure(
-                "resourceServer.issuer",
-                "the issuer network policy could not be configured",
-                "Use the checked issuer URL and its explicit insecure-HTTP policy.",
-            )
-        })?;
-    let jwks_source = resource.jwks_source.get(development).map_err(|error| {
-        startup_failure(
-            "resourceServer.jwksSource",
-            error.to_string(),
-            POSTURE_REMEDY,
-        )
-    })?;
-    let fetcher = match jwks_source {
-        JwksSource::Uri { uri } => JwksFetcher::new_with_fetch_url_policy(
-            uri.to_string(),
-            JwksFetcherConfig::defaults(),
-            policy.declared_jwks_fetch_policy(),
-        ),
-        JwksSource::Static { document_ref } | JwksSource::TestIssuer { document_ref } => {
-            let bytes = secret(
-                &secrets,
-                document_ref,
-                "resourceServer.jwksSource.documentRef".to_owned(),
-            )?;
-            static_key_fetcher(&bytes, "resourceServer.jwksSource.documentRef".to_owned())?
-        }
-        JwksSource::Discovery {} => {
-            let (discovery, network) = fetch_discovery_for_issuer(
-                &OidcDiscoveryConfig {
-                    issuer: issuer.to_string(),
-                    jwks_uri_override: None,
-                    discovery_timeout: Duration::from_secs(5),
-                    max_doc_bytes: 1024 * 1024,
-                },
-                resource.allow_insecure_http,
-            )
-            .await
-            .map_err(|_| {
-                startup_failure(
-                    "resourceServer.discovery",
-                    "OpenID Connect discovery was unavailable",
-                    "Check issuer reachability and its discovery document, then retry startup.",
-                )
-            })?;
-            JwksFetcher::new_with_fetch_url_policy(
-                discovery.jwks_uri,
-                JwksFetcherConfig::defaults(),
-                network,
-            )
-        }
-    };
     let options = config
         .resource_options(development)
         .map_err(|error| startup_failure("resourceServer", error.to_string(), POSTURE_REMEDY))?;
+    let entries = resource
+        .build_issuer_entries(&secrets, development)
+        .await
+        .map_err(map_issuer_build_error)?;
     let limits = &config.rate_limits;
     let bucket = |limit: &registry_mcp_edge::config::RateLimitConfig| TokenBucketOptions {
         requests_per_minute: limit.requests_per_minute.get(),
@@ -295,7 +262,7 @@ async fn assemble_router(
     };
     let resource_server = ResourceServer::new_with_posture(
         &options,
-        registry_mcp_edge::token_verifier(&options, Arc::new(fetcher)),
+        entries,
         profile.key_hasher(),
         RateLimitOptions {
             per_principal: bucket(&limits.per_principal),
@@ -598,19 +565,22 @@ mod tests {
 
     #[test]
     fn a_static_key_set_with_unknown_public_members_loads() {
-        static_key_fetcher(&provider_key_set(""), "field".to_owned())
+        registry_platform_oidc::parse_static_jwks(&provider_key_set(""))
             .expect("a provider key set with ext and x5c members loads");
     }
 
     #[test]
     fn a_static_key_set_with_a_private_member_is_refused_with_the_validator_text() {
-        let Err(error) = static_key_fetcher(
-            &provider_key_set(r#","d":"CANARY-PRIVATE""#),
-            "field".to_owned(),
-        ) else {
+        let Err(oidc_error) = registry_platform_oidc::parse_static_jwks(&provider_key_set(
+            r#","d":"CANARY-PRIVATE""#,
+        )) else {
             panic!("a private member is refused");
         };
-        let error = error.to_string();
+        let error = map_issuer_build_error(IssuerBuildError::StaticKeySet {
+            field: "resourceServer.issuers.main.jwksSource.documentRef".to_owned(),
+            error: oidc_error,
+        })
+        .to_string();
         assert!(
             error.contains("not a usable JWKS document"),
             "the refusal says the key set is unusable"

@@ -11,11 +11,11 @@ use axum::{
 };
 use registry_platform_audit::AuditProfile;
 use registry_platform_authcommon::FailedCheck;
-use registry_platform_config::Posture;
+use registry_platform_config::{AccessTokenType, Posture};
 use registry_platform_httputil::FetchUrlPolicy;
 use registry_platform_oidc::{
-    access_token_typ_set, is_access_token_typ_pair, Claims, JwksFetcher, JwksFetcherConfig,
-    OidcError, VerifiedToken,
+    access_token_typ_set, is_access_token_typ_pair, CallerKind, Claims, DeclaredKinds, JwksFetcher,
+    JwksFetcherConfig, OidcError, VerifiedCaller as OidcVerifiedCaller, VerifiedToken,
 };
 use registry_platform_testing::{CapturedDiagnosticLogs, TestAuthorizationServer, TestClient};
 use serde_json::{json, Value};
@@ -25,8 +25,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     inbound::{metadata_url, require_caller, retry_after_seconds, Refusal},
-    token_verifier, AccessTokenAlgorithm, RateLimitOptions, ResourceServer, ResourceServerError,
-    ResourceServerOptions, TokenBucketOptions, VerifiedCaller,
+    issuer_entry, AccessTokenAlgorithm, RateLimitOptions, ResourceServer, ResourceServerError,
+    ResourceServerIssuerOptions, ResourceServerOptions, TokenBucketOptions, VerifiedCaller,
 };
 
 const RESOURCE: &str = "https://gateway.example.test/mcp";
@@ -47,13 +47,19 @@ fn now() -> i64 {
 fn options(authorization: &TestAuthorizationServer) -> ResourceServerOptions {
     ResourceServerOptions {
         resource: RESOURCE.to_owned(),
-        issuer: authorization.issuer(),
-        allow_insecure_http: false,
-        algorithms: vec![AccessTokenAlgorithm::EdDSA],
-        allowed_clients: vec![CHAT_HOST.to_owned()],
+        issuers: vec![ResourceServerIssuerOptions {
+            id: "main".to_owned(),
+            issuer: authorization.issuer(),
+            audience: RESOURCE.to_owned(),
+            allow_insecure_http: false,
+            access_token_type: AccessTokenType::AtJwt,
+            algorithms: vec![AccessTokenAlgorithm::EdDSA],
+            allowed_clients: vec![CHAT_HOST.to_owned()],
+            scope_claim: "scope".to_owned(),
+            maximum_token_lifetime: Duration::from_secs(3600),
+            declared_kinds: DeclaredKinds::None,
+        }],
         required_scopes: vec![SCOPE.to_owned()],
-        scope_claim: "scope".to_owned(),
-        maximum_token_lifetime: Duration::from_secs(3600),
         resource_name: "Address correction".to_owned(),
         principal_audit_namespace: "breg-mcp-principal-v1".to_owned(),
         client_audit_namespace: "breg-mcp-client-v1".to_owned(),
@@ -88,7 +94,7 @@ fn resource_server_for(
     Arc::new(
         ResourceServer::new_with_posture(
             &options,
-            token_verifier(&options, fetcher),
+            vec![issuer_entry(&options.issuers[0], fetcher)],
             hasher(),
             RateLimitOptions {
                 per_principal: TokenBucketOptions {
@@ -154,12 +160,13 @@ async fn the_authored_resource_is_the_exact_audience_and_metadata_identifier() {
     let auth = authorization_server().await;
     let mut options = options(&auth);
     options.resource = AUTHORED_RESOURCE.to_owned();
+    options.issuers[0].audience = AUTHORED_RESOURCE.to_owned();
     let fetcher = Arc::new(JwksFetcher::new_with_fetch_url_policy(
         auth.jwks_uri(),
         JwksFetcherConfig::defaults(),
         FetchUrlPolicy::https_or_loopback(),
     ));
-    let verifier = token_verifier(&options, fetcher);
+    let entry = issuer_entry(&options.issuers[0], fetcher);
 
     let exact = auth.issue_access_token(
         CHAT_HOST,
@@ -168,7 +175,7 @@ async fn the_authored_resource_is_the_exact_audience_and_metadata_identifier() {
         SCOPE,
         now() + 300,
     );
-    assert!(verifier.verify(&exact).await.is_ok());
+    assert!(entry.verifier().verify(&exact).await.is_ok());
 
     let canonical = auth.issue_access_token(
         CHAT_HOST,
@@ -177,11 +184,11 @@ async fn the_authored_resource_is_the_exact_audience_and_metadata_identifier() {
         SCOPE,
         now() + 300,
     );
-    assert!(verifier.verify(&canonical).await.is_err());
+    assert!(entry.verifier().verify(&canonical).await.is_err());
 
     let resource_server = ResourceServer::new_with_posture(
         &options,
-        verifier,
+        vec![entry],
         hasher(),
         RateLimitOptions {
             per_principal: TokenBucketOptions {
@@ -290,7 +297,8 @@ async fn a_client_that_is_not_admitted_is_refused() {
 #[tokio::test]
 async fn a_token_without_the_required_scope_is_forbidden() {
     let auth = authorization_server().await;
-    let token = auth.issue_access_token(CHAT_HOST, "citizen-a", RESOURCE, "openid", now() + 300);
+    let token =
+        auth.issue_access_token(CHAT_HOST, "citizen-a", RESOURCE, "other:read", now() + 300);
     let response = call(&router_for(&auth, 10, 10), Some(&token)).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(
@@ -410,14 +418,19 @@ async fn every_refusal_is_a_problem_document() {
             true,
         ),
         (
-            Refusal::InvalidToken(FailedCheck::TokenAudience),
+            Refusal::InvalidToken {
+                check: FailedCheck::TokenAudience,
+                remedy: None,
+            },
             401,
             "Unauthorized",
             "invalid-token",
             true,
         ),
         (
-            Refusal::InsufficientScope,
+            Refusal::InsufficientScope {
+                scope_claim: "scope".to_owned(),
+            },
             403,
             "Forbidden",
             "insufficient-scope",
@@ -498,14 +511,14 @@ async fn an_unreachable_key_set_is_the_operators_failure() {
     let server = Arc::new(
         ResourceServer::new_with_posture(
             &options,
-            token_verifier(
-                &options,
+            vec![issuer_entry(
+                &options.issuers[0],
                 Arc::new(JwksFetcher::new_with_fetch_url_policy(
                     closed,
                     JwksFetcherConfig::defaults(),
                     FetchUrlPolicy::https_or_loopback(),
                 )),
-            ),
+            )],
             hasher(),
             RateLimitOptions {
                 per_principal: TokenBucketOptions {
@@ -565,7 +578,8 @@ async fn strict_fetch_policy_refuses_a_loopback_key_set_before_any_fetch() {
         JwksFetcherConfig::defaults(),
         FetchUrlPolicy::strict(),
     ));
-    let error = token_verifier(&options(&auth), fetcher)
+    let error = issuer_entry(&options(&auth).issuers[0], fetcher)
+        .verifier()
         .verify(&token)
         .await
         .expect_err("a loopback key set is refused");
@@ -594,7 +608,7 @@ async fn development_admits_loopback_http_and_production_refuses_all_http_resour
     ] {
         let mut options = options(&auth);
         options.resource = format!("http://{host}:8095/mcp");
-        options.issuer = format!("http://{host}:8096");
+        options.issuers[0].issuer = format!("http://{host}:8096");
         assert_eq!(
             options.validate_with_posture(Posture::Development),
             Ok(()),
@@ -622,7 +636,7 @@ async fn development_admits_loopback_http_and_production_refuses_all_http_resour
         );
         // Beyond loopback a plain http issuer also needs allowInsecureHttp,
         // even in development.
-        options.issuer = format!("http://{host}:8096");
+        options.issuers[0].issuer = format!("http://{host}:8096");
         assert_eq!(
             options.validate_with_posture(Posture::Development),
             Err(ResourceServerError::Issuer),
@@ -636,7 +650,7 @@ async fn localhost_is_a_development_loopback_resource_and_issuer() {
     let auth = authorization_server().await;
     let mut options = options(&auth);
     options.resource = "http://localhost:8095/mcp".to_owned();
-    options.issuer = "http://localhost:8096".to_owned();
+    options.issuers[0].issuer = "http://localhost:8096".to_owned();
     assert_eq!(options.validate_with_posture(Posture::Development), Ok(()));
     assert_eq!(options.validate(), Err(ResourceServerError::Resource));
 }
@@ -652,7 +666,7 @@ async fn a_token_that_already_names_an_actor_is_refused() {
     ));
     let server = ResourceServer::new_with_posture(
         &options,
-        token_verifier(&options, fetcher),
+        vec![issuer_entry(&options.issuers[0], fetcher)],
         hasher(),
         RateLimitOptions {
             per_principal: TokenBucketOptions {
@@ -667,38 +681,51 @@ async fn a_token_that_already_names_an_actor_is_refused() {
         Posture::Development,
     )
     .expect("server");
+    let wrap = |token: VerifiedToken| OidcVerifiedCaller {
+        issuer_id: Arc::from("main"),
+        token,
+        kind: CallerKind::Unspecified,
+    };
     let mut claims: Claims = serde_json::from_value(json!({
-        "sub": "citizen-a", "exp": now() + 300, "client_id": CHAT_HOST,
+        "iss": auth.issuer(), "sub": "citizen-a", "exp": now() + 300, "client_id": CHAT_HOST,
         "act": {"sub": "someone-else"},
     }))
     .expect("claims");
-    let delegated = VerifiedToken {
+    let delegated = wrap(VerifiedToken {
         claims: claims.clone(),
         matched_client: Some(format!("client_id:{CHAT_HOST}")),
         scopes: vec![SCOPE.to_owned()],
-    };
+    });
     assert_eq!(
         server.caller_for_test(&delegated, "token").err(),
-        Some(Refusal::InvalidToken(FailedCheck::Delegation))
+        Some(Refusal::InvalidToken {
+            check: FailedCheck::Delegation,
+            remedy: None,
+        })
     );
     claims
         .extra
         .insert("may_act".to_owned(), json!({"sub": "x"}));
     claims.extra.remove("act");
-    let may_act = VerifiedToken {
+    let may_act = wrap(VerifiedToken {
         claims: claims.clone(),
         matched_client: Some(format!("client_id:{CHAT_HOST}")),
         scopes: vec![SCOPE.to_owned()],
-    };
+    });
     assert_eq!(
         server.caller_for_test(&may_act, "token").err(),
-        Some(Refusal::InvalidToken(FailedCheck::Delegation))
+        Some(Refusal::InvalidToken {
+            check: FailedCheck::Delegation,
+            remedy: None,
+        })
     );
     claims.extra.remove("may_act");
-    let verified = |claims: Claims, matched_client: Option<String>| VerifiedToken {
-        claims,
-        matched_client,
-        scopes: vec![SCOPE.to_owned()],
+    let verified = |claims: Claims, matched_client: Option<String>| {
+        wrap(VerifiedToken {
+            claims,
+            matched_client,
+            scopes: vec![SCOPE.to_owned()],
+        })
     };
     let matched = || Some(format!("client_id:{CHAT_HOST}"));
 
@@ -708,13 +735,19 @@ async fn a_token_that_already_names_an_actor_is_refused() {
         server
             .caller_for_test(&verified(anonymous, matched()), "token")
             .err(),
-        Some(Refusal::InvalidToken(FailedCheck::TokenClaims))
+        Some(Refusal::InvalidToken {
+            check: FailedCheck::TokenClaims,
+            remedy: None,
+        })
     );
     assert_eq!(
         server
             .caller_for_test(&verified(claims.clone(), None), "token")
             .err(),
-        Some(Refusal::InvalidToken(FailedCheck::TokenClient))
+        Some(Refusal::InvalidToken {
+            check: FailedCheck::TokenClient,
+            remedy: None,
+        })
     );
     let mut unbounded = claims;
     unbounded.exp = None;
@@ -722,7 +755,10 @@ async fn a_token_that_already_names_an_actor_is_refused() {
         server
             .caller_for_test(&verified(unbounded, matched()), "token")
             .err(),
-        Some(Refusal::InvalidToken(FailedCheck::TokenClaims))
+        Some(Refusal::InvalidToken {
+            check: FailedCheck::TokenClaims,
+            remedy: None,
+        })
     );
 }
 

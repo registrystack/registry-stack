@@ -163,7 +163,7 @@ rows:
       adapter: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       evidence: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: false, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       render: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
-      mcp-edge: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: false, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
+      mcp-edge: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       evidence-oid4vci: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: false, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
   - fixture: keycloak-client-credentials
     against: plain-read
@@ -193,7 +193,7 @@ rows:
       adapter: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       evidence: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: false, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       render: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
-      mcp-edge: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: false, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
+      mcp-edge: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       evidence-oid4vci: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: false, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
   - fixture: keycloak-client-credentials-stock
     against: plain-read
@@ -238,7 +238,7 @@ rows:
       adapter: { main: none, basis: inferred, target: refused/client, changedBy: caller-contract, landed: true, targetReason: "the token has no client claim, and the client check runs before the actor kind is settled, so Adapter refuses it at client" }
       evidence: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: false, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       render: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
-      mcp-edge: { main: none, basis: inferred, target: refused/client, changedBy: none }
+      mcp-edge: { main: none, basis: inferred, target: refused/client, changedBy: caller-contract, landed: true, targetReason: "the token has no client claim, and the client check runs before the actor kind is settled, so the edge refuses it at client" }
       evidence-oid4vci: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: false, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
   - fixture: supabase-oauth-server-user-access
     against: plain-read
@@ -268,7 +268,7 @@ rows:
       adapter: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       evidence: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: false, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       render: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
-      mcp-edge: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: false, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
+      mcp-edge: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       evidence-oid4vci: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: false, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
   - fixture: entra-v2-user-access
     against: plain-read
@@ -298,7 +298,7 @@ rows:
       adapter: { main: none, basis: inferred, target: admitted, changedBy: caller-contract, landed: true }
       evidence: { main: none, basis: inferred, target: admitted/unspecified, changedBy: caller-contract, landed: false }
       render: { main: none, basis: inferred, target: admitted, changedBy: caller-contract, landed: true }
-      mcp-edge: { main: none, basis: inferred, target: admitted, changedBy: caller-contract, landed: false }
+      mcp-edge: { main: none, basis: inferred, target: admitted, changedBy: caller-contract, landed: true }
       evidence-oid4vci: { main: none, basis: inferred, target: admitted, changedBy: caller-contract, landed: false }
   - fixture: entra-v2-app-access
     against: plain-read
@@ -328,7 +328,7 @@ rows:
       adapter: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       evidence: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: false, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       render: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
-      mcp-edge: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: false, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
+      mcp-edge: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       evidence-oid4vci: { main: none, basis: inferred, target: refused/actor-kind, changedBy: caller-contract, landed: false, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
   - fixture: identity-only
     against: plain-read
@@ -433,7 +433,7 @@ rows:
       adapter: { main: none, basis: inferred, target: refused/audience, changedBy: caller-contract, landed: true }
       evidence: { main: none, basis: inferred, target: refused/audience, changedBy: caller-contract, landed: true }
       render: { main: none, basis: inferred, target: refused/audience, changedBy: caller-contract, landed: true }
-      mcp-edge: { main: none, basis: inferred, target: refused/audience, changedBy: caller-contract, landed: false }
+      mcp-edge: { main: none, basis: inferred, target: refused/audience, changedBy: caller-contract, landed: true }
       evidence-oid4vci: { main: none, basis: inferred, target: refused/audience, changedBy: caller-contract, landed: true }
   - fixture: keycloak-id-token
     against: plain-read
@@ -463,7 +463,7 @@ rows:
       adapter: { main: none, basis: inferred, target: refused/audience, changedBy: caller-contract, landed: true }
       evidence: { main: none, basis: inferred, target: refused/audience, changedBy: caller-contract, landed: true }
       render: { main: none, basis: inferred, target: refused/audience, changedBy: caller-contract, landed: true }
-      mcp-edge: { main: none, basis: inferred, target: refused/audience, changedBy: caller-contract, landed: false }
+      mcp-edge: { main: none, basis: inferred, target: refused/audience, changedBy: caller-contract, landed: true }
       evidence-oid4vci: { main: none, basis: inferred, target: refused/audience, changedBy: caller-contract, landed: true }
   - fixture: supabase-id-token
     against: plain-read
@@ -493,7 +493,7 @@ rows:
       adapter: { main: none, basis: inferred, target: refused/audience, changedBy: caller-contract, landed: true }
       evidence: { main: none, basis: inferred, target: refused/audience, changedBy: caller-contract, landed: true }
       render: { main: none, basis: inferred, target: refused/audience, changedBy: caller-contract, landed: true }
-      mcp-edge: { main: none, basis: inferred, target: refused/audience, changedBy: caller-contract, landed: false }
+      mcp-edge: { main: none, basis: inferred, target: refused/audience, changedBy: caller-contract, landed: true }
       evidence-oid4vci: { main: none, basis: inferred, target: refused/audience, changedBy: caller-contract, landed: true }
   - fixture: entra-id-token
     against: plain-read
@@ -523,7 +523,7 @@ rows:
       adapter: { main: none, basis: inferred, target: refused/token-type, changedBy: caller-contract, landed: true }
       evidence: { main: none, basis: inferred, target: refused/token-type, changedBy: caller-contract, landed: true }
       render: { main: none, basis: inferred, target: refused/token-type, changedBy: caller-contract, landed: true }
-      mcp-edge: { main: none, basis: inferred, target: refused/token-type, changedBy: caller-contract, landed: false }
+      mcp-edge: { main: none, basis: inferred, target: refused/token-type, changedBy: caller-contract, landed: true }
       evidence-oid4vci: { main: none, basis: inferred, target: refused/token-type, changedBy: caller-contract, landed: true }
   - fixture: keycloak-refresh-token
     against: plain-read
@@ -553,7 +553,7 @@ rows:
       adapter: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       evidence: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       render: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
-      mcp-edge: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: false, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
+      mcp-edge: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       evidence-oid4vci: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
   - fixture: supabase-api-key-service-role
     against: plain-read
@@ -568,7 +568,7 @@ rows:
       adapter: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       evidence: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       render: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
-      mcp-edge: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: false, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
+      mcp-edge: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       evidence-oid4vci: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
   - fixture: supabase-api-key-opaque
     against: plain-read
@@ -613,7 +613,7 @@ rows:
       adapter: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       evidence: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       render: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
-      mcp-edge: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: false, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
+      mcp-edge: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       evidence-oid4vci: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
   - fixture: thunderid-exchanged-holder
     against: plain-read
@@ -643,7 +643,7 @@ rows:
       adapter: { main: admitted, basis: observed, target: admitted, changedBy: none }
       evidence: { main: refused/claims, basis: observed, target: admitted/unspecified, changedBy: caller-contract, landed: false }
       render: { main: refused/scope, basis: observed, target: admitted, changedBy: caller-contract, landed: true, reason: "Render requires the fixed scope render:render and has no scope setting; the fixture carries records:get" }
-      mcp-edge: { main: none, basis: observed, target: admitted, changedBy: none, reason: "observed: the edge serves one MCP path, so the token's literal audience, which is not an /mcp URL, cannot be configured"}
+      mcp-edge: { main: none, basis: observed, target: admitted, changedBy: caller-contract, landed: true, reason: "observed: the edge serves one MCP path, so the token's literal audience, which is not an /mcp URL, cannot be configured" }
       evidence-oid4vci: { main: admitted, basis: observed, target: admitted, changedBy: none }
   - fixture: thunderid-exchanged-holder-no-scope
     against: plain-read
@@ -658,7 +658,7 @@ rows:
       adapter: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       evidence: { main: refused/claims, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed in the characterisation run: the cause was not traced", targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       render: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "Render requires the fixed scope render:render and has no scope setting; the fixture carries no scope claim", targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
-      mcp-edge: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: false, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
+      mcp-edge: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       evidence-oid4vci: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed in the characterisation run: the cause was not traced", targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
   - fixture: thunderid-exchanged-holder-no-scope
     against: plain-read
@@ -673,7 +673,7 @@ rows:
       adapter: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       evidence: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       render: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "Render requires the fixed scope render:render and has no scope setting; the fixture carries no scope claim", targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
-      mcp-edge: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: false, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
+      mcp-edge: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       evidence-oid4vci: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
   - fixture: esignet-standin-id-token
     against: plain-read
@@ -688,7 +688,7 @@ rows:
       adapter: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       evidence: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       render: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
-      mcp-edge: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: false, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
+      mcp-edge: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       evidence-oid4vci: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
   - fixture: esignet-standin-access-token
     against: plain-read
@@ -733,7 +733,7 @@ rows:
       adapter: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       evidence: { main: refused/claims, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       render: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
-      mcp-edge: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: false, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
+      mcp-edge: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       evidence-oid4vci: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
   - fixture: thunderid-user-access-attribute-claims
     against: plain-read
@@ -748,7 +748,7 @@ rows:
       adapter: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       evidence: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       render: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
-      mcp-edge: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: false, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
+      mcp-edge: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       evidence-oid4vci: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
 
   - fixture: thunderid-client-credentials-attribute-claims
@@ -764,7 +764,7 @@ rows:
       adapter: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       evidence: { main: refused/claims, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       render: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
-      mcp-edge: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: false, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
+      mcp-edge: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       evidence-oid4vci: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
   - fixture: thunderid-client-credentials-attribute-claims
     against: plain-read
@@ -779,7 +779,7 @@ rows:
       adapter: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       evidence: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       render: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
-      mcp-edge: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: false, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
+      mcp-edge: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       evidence-oid4vci: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
   - fixture: thunderid-user-access-identity-only
     against: plain-read
@@ -794,7 +794,7 @@ rows:
       adapter: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       evidence: { main: refused/claims, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       render: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
-      mcp-edge: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: false, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
+      mcp-edge: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       evidence-oid4vci: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
   - fixture: thunderid-user-access-identity-only
     against: plain-read
@@ -809,7 +809,7 @@ rows:
       adapter: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       evidence: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       render: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
-      mcp-edge: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: false, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
+      mcp-edge: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       evidence-oid4vci: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
   - fixture: thunderid-user-access-identity-only
     against: human-only-profile
@@ -839,7 +839,7 @@ rows:
       adapter: { main: none, basis: inferred, target: refused/client, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "a matched client is required and the token names none" }
       evidence: { main: none, basis: inferred, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the profile requires a scope and the token carries none" }
       render: { main: none, basis: inferred, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "Render requires a scope and the token carries none" }
-      mcp-edge: { main: none, basis: inferred, target: refused/client, changedBy: caller-contract, landed: false, reason: "no setting declares an actor kind", targetReason: "the edge requires a listed client and the token names none" }
+      mcp-edge: { main: none, basis: inferred, target: refused/client, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the edge requires a listed client and the token names none" }
       evidence-oid4vci: { main: none, basis: inferred, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the offer check requires a scope and the token carries none" }
   - fixture: supabase-user-access
     against: plain-read
@@ -854,7 +854,7 @@ rows:
       adapter: { main: none, basis: inferred, target: refused/client, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "a matched client is required and the token names none" }
       evidence: { main: none, basis: inferred, target: refused/scope, changedBy: caller-contract, landed: false, reason: "no setting declares an actor kind", targetReason: "the profile requires a scope and the token carries none" }
       render: { main: none, basis: inferred, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "Render requires a scope and the token carries none" }
-      mcp-edge: { main: none, basis: inferred, target: refused/client, changedBy: caller-contract, landed: false, reason: "no setting declares an actor kind", targetReason: "the edge requires a listed client and the token names none" }
+      mcp-edge: { main: none, basis: inferred, target: refused/client, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the edge requires a listed client and the token names none" }
       evidence-oid4vci: { main: none, basis: inferred, target: refused/scope, changedBy: caller-contract, landed: false, reason: "no setting declares an actor kind", targetReason: "the offer check requires a scope and the token carries none" }
   - fixture: supabase-oauth-server-user-access
     against: plain-read
@@ -869,7 +869,7 @@ rows:
       adapter: { main: none, basis: inferred, target: admitted, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "this check requires no scope and a declared kind satisfies the actor kind" }
       evidence: { main: none, basis: inferred, target: refused/scope, changedBy: caller-contract, landed: false, reason: "no setting declares an actor kind", targetReason: "the profile requires a scope and the token carries none" }
       render: { main: none, basis: inferred, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "Render requires a scope and the token carries none" }
-      mcp-edge: { main: none, basis: inferred, target: refused/scope, changedBy: caller-contract, landed: false, reason: "no setting declares an actor kind", targetReason: "the edge requires a scope and the token carries none" }
+      mcp-edge: { main: none, basis: inferred, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the edge requires a scope and the token carries none" }
       evidence-oid4vci: { main: none, basis: inferred, target: refused/scope, changedBy: caller-contract, landed: false, reason: "no setting declares an actor kind", targetReason: "the offer check requires a scope and the token carries none" }
   - fixture: entra-v2-app-access
     against: plain-read
@@ -884,5 +884,5 @@ rows:
       adapter: { main: none, basis: inferred, target: admitted, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "this check requires no scope and a declared kind satisfies the actor kind" }
       evidence: { main: none, basis: inferred, target: refused/scope, changedBy: caller-contract, landed: false, reason: "no setting declares an actor kind", targetReason: "the profile requires a scope and the token carries none" }
       render: { main: none, basis: inferred, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "Render requires a scope and the token carries none" }
-      mcp-edge: { main: none, basis: inferred, target: refused/scope, changedBy: caller-contract, landed: false, reason: "no setting declares an actor kind", targetReason: "the edge requires a scope and the token carries none" }
+      mcp-edge: { main: none, basis: inferred, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the edge requires a scope and the token carries none" }
       evidence-oid4vci: { main: none, basis: inferred, target: refused/scope, changedBy: caller-contract, landed: false, reason: "no setting declares an actor kind", targetReason: "the offer check requires a scope and the token carries none" }

@@ -18,7 +18,8 @@ use crate::{
     AccessTokenAlgorithm, AuditOptions, AuthorizationError, AuthorizationFactory, CallerContext,
     CatalogError, Delegation, DelegationOptions, EffectCertainty, GatewayCore, GatewayInfo,
     Invocation, Provider, ProviderAuthorization, ProviderBinding, ProviderFailure, ProviderOutcome,
-    ResolvedTool, ResourceServerError, ResourceServerOptions, ToolAuditLog, VerifiedCaller,
+    ResolvedTool, ResourceServerError, ResourceServerIssuerOptions, ResourceServerOptions,
+    ToolAuditLog, VerifiedCaller,
 };
 
 #[derive(Clone, Default)]
@@ -694,13 +695,19 @@ fn verified_caller_exposes_identity_without_leaking_it_through_debug() {
 fn resource_server_options_can_be_validated_without_runtime_dependencies() {
     let mut options = ResourceServerOptions {
         resource: "https://gateway.example.test/mcp".to_owned(),
-        issuer: "https://issuer.example.test/".to_owned(),
-        allow_insecure_http: false,
-        algorithms: vec![AccessTokenAlgorithm::EdDSA],
-        allowed_clients: vec!["chat-host".to_owned()],
+        issuers: vec![ResourceServerIssuerOptions {
+            id: "main".to_owned(),
+            issuer: "https://issuer.example.test/".to_owned(),
+            audience: "https://gateway.example.test/mcp".to_owned(),
+            allow_insecure_http: false,
+            access_token_type: registry_platform_config::AccessTokenType::AtJwt,
+            algorithms: vec![AccessTokenAlgorithm::EdDSA],
+            allowed_clients: vec!["chat-host".to_owned()],
+            scope_claim: "scope".to_owned(),
+            maximum_token_lifetime: Duration::from_secs(300),
+            declared_kinds: registry_platform_oidc::DeclaredKinds::None,
+        }],
         required_scopes: vec!["casework:read".to_owned()],
-        scope_claim: "scope".to_owned(),
-        maximum_token_lifetime: Duration::from_secs(300),
         resource_name: "Staff gateway".to_owned(),
         principal_audit_namespace: "registry-mcp-principal-v1".to_owned(),
         client_audit_namespace: "registry-mcp-client-v1".to_owned(),
@@ -711,13 +718,13 @@ fn resource_server_options_can_be_validated_without_runtime_dependencies() {
     assert_eq!(options.validate(), Err(ResourceServerError::Resource));
 
     options.resource = "https://gateway.example.test/mcp".to_owned();
-    options.issuer = "http://issuer.example.test/".to_owned();
+    options.issuers[0].issuer = "http://issuer.example.test/".to_owned();
     assert_eq!(options.validate(), Err(ResourceServerError::Issuer));
     assert_eq!(
         options.validate_with_posture(registry_platform_config::Posture::Development),
         Err(ResourceServerError::Issuer)
     );
-    options.allow_insecure_http = true;
+    options.issuers[0].allow_insecure_http = true;
     assert_eq!(
         options.validate_with_posture(registry_platform_config::Posture::Development),
         Ok(())

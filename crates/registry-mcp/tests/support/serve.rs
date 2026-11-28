@@ -72,13 +72,18 @@ pub fn write_runtime(
             "secretProviders": {"file": {"root": secrets}},
             "resourceServer": {
                 "resource": format!("http://localhost:{port}/mcp"),
-                "issuer": issuer,
-                "jwksSource": {"type": "uri", "uri": jwks_uri},
-                "allowInsecureHttp": true,
-                "algorithms": ["ES256"],
-                "allowedClients": ["chat-host"],
                 "requiredScopes": ["citizen:self"],
-                "scopeClaim": "scope"
+                "issuers": {
+                    "main": {
+                        "issuer": issuer,
+                        "audience": format!("http://localhost:{port}/mcp"),
+                        "jwksSource": {"type": "uri", "uri": jwks_uri},
+                        "allowInsecureHttp": true,
+                        "algorithms": ["ES256"],
+                        "allowedClients": ["chat-host"],
+                        "scopeClaim": "scope"
+                    }
+                }
             },
             "audit": {
                 "hashKeyRef": "secret:file/audit-key",

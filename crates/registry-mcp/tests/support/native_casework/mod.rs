@@ -690,7 +690,7 @@ fn write_gateway_runtime(
         &json!({
             "apiVersion":"id.registrystack.org/formats/platform/mcp-runtime/v1alpha1","kind":"PlatformMcpRuntimeConfig","name":"Native Casework proof","logLevel":"info",
             "listener":{"bind":"127.0.0.1:1","tlsTermination":"loopback-plaintext"},"secretProviders":{"file":{"root":scratch.join("secrets")}},
-            "resourceServer":{"resource":resource,"issuer":issuer.issuer(),"allowInsecureHttp":true,"jwksSource":{"type":"uri","uri":issuer.jwks_uri()},"algorithms":["ES256"],"allowedClients":[CHAT_CLIENT],"requiredScopes":[GATEWAY_SCOPE],"maximumTokenLifetimeSeconds":3600},
+            "resourceServer":{"resource":resource,"requiredScopes":[GATEWAY_SCOPE],"issuers":{"main":{"issuer":issuer.issuer(),"audience":resource,"allowInsecureHttp":true,"jwksSource":{"type":"uri","uri":issuer.jwks_uri()},"algorithms":["ES256"],"allowedClients":[CHAT_CLIENT],"maximumTokenLifetimeSeconds":3600}}},
             "audit":{"hashKeyRef":"secret:file/audit-key","destination":"file","path":scratch.join("gateway-audit.jsonl")},
             "rateLimits":{"perPrincipal":{"requestsPerMinute":1000,"burst":1000},"perClient":{"requestsPerMinute":1000,"burst":1000}},
             "bindings":[{"name":"native-casework","tools":[LIST_TOOL,CONTEXT_TOOL],"provider":{

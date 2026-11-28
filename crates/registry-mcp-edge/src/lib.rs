@@ -28,9 +28,9 @@ pub use core::{
     ProviderBindingError,
 };
 pub use inbound::{
-    token_verifier, AccessTokenAlgorithm, CallerContext, RateLimitOptions, ResourceServer,
-    ResourceServerError, ResourceServerOptions, TokenBucketOptions, VerifiedCaller,
-    VerifiedIdentity,
+    issuer_entry, AccessTokenAlgorithm, CallerContext, RateLimitOptions, ResourceServer,
+    ResourceServerError, ResourceServerIssuerOptions, ResourceServerOptions, TokenBucketOptions,
+    VerifiedCaller, VerifiedIdentity,
 };
 pub use provider::{
     EffectCertainty, Invocation, Provider, ProviderFailure, ProviderOutcome, ResolvedTool,

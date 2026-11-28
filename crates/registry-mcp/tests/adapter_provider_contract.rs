@@ -573,7 +573,19 @@ async fn runtime_admits_development_adapter_responses_only_in_development() {
             "name":"Adapter runtime posture fixture",
             "listener":{"bind":"127.0.0.1:8110","tlsTermination":"loopback-plaintext","networkExposure":"private-address"},
             "secretProviders":{"file":{"root":secrets}},
-            "resourceServer":{"resource":RESOURCE,"issuer":ISSUER,"jwksSource":{"type":source,"documentRef":"secret:file/jwks"},"algorithms":["ES256"],"allowedClients":["chat-host"],"requiredScopes":["fixture:read"]},
+            "resourceServer":{
+                "resource":RESOURCE,
+                "requiredScopes":["fixture:read"],
+                "issuers":{
+                    "main":{
+                        "issuer":ISSUER,
+                        "audience":RESOURCE,
+                        "jwksSource":{"type":source,"documentRef":"secret:file/jwks"},
+                        "algorithms":["ES256"],
+                        "allowedClients":["chat-host"]
+                    }
+                }
+            },
             "audit":{"hashKeyRef":"secret:file/audit-key","destination":"file","path":audit},
             "rateLimits":{"perPrincipal":{"requestsPerMinute":30,"burst":10},"perClient":{"requestsPerMinute":600,"burst":100}},
             "bindings":[{"name":"records","tools":["read_records"],"provider":{

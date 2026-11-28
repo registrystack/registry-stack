@@ -774,15 +774,18 @@ secretProviders:
     root: {secrets}
 resourceServer:
   resource: {resource}
-  issuer: {issuer}
-  allowInsecureHttp: true
-  jwksSource:
-    type: uri
-    uri: {jwks}
-  algorithms: [ES256]
-  allowedClients: [{CHAT_CLIENT}]
   requiredScopes: [{GATEWAY_SCOPE}]
-  maximumTokenLifetimeSeconds: 3600
+  issuers:
+    main:
+      issuer: {issuer}
+      audience: {resource}
+      allowInsecureHttp: true
+      jwksSource:
+        type: uri
+        uri: {jwks}
+      algorithms: [ES256]
+      allowedClients: [{CHAT_CLIENT}]
+      maximumTokenLifetimeSeconds: 3600
 audit:
   hashKeyRef: secret:file/audit-key
   destination: file

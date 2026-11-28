@@ -312,7 +312,7 @@ fn startup_failure(outcome: &Outcome) -> String {
     );
     assert_eq!(
         lines[1]["fields"]["pointer"],
-        "/resourceServer/jwksSource/uri"
+        "/resourceServer/issuers/main/jwksSource/uri"
     );
     assert_eq!(lines[2]["level"], "ERROR");
     lines[2]["fields"]["message"]

@@ -12,10 +12,13 @@ secretProviders:
   environment: {}
 resourceServer:
   resource: https://facility-assistant.example.invalid/mcp
-  issuer: https://login.example.invalid
-  algorithms: [EdDSA]
-  allowedClients: [facility-chat-host]
   requiredScopes: [facilities:read]
+  issuers:
+    main:
+      issuer: https://login.example.invalid
+      audience: https://facility-assistant.example.invalid/mcp
+      algorithms: [EdDSA]
+      allowedClients: [facility-chat-host]
 audit:
   hashKeyRef: secret:env/MCP_AUDIT_KEY
   destination: stdout

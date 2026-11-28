@@ -11,14 +11,17 @@ secretProviders:
     root: /run/secrets/breg-mcp
 resourceServer:
   resource: https://gateway.example.test/mcp
-  issuer: https://login.example.test
-  jwksSource:
-    type: uri
-    uri: https://login.example.test/jwks.json
-  algorithms: [EdDSA, ES256]
-  allowedClients: [chat-host]
   requiredScopes: [address-correction:self]
-  maximumTokenLifetimeSeconds: 3600
+  issuers:
+    main:
+      issuer: https://login.example.test
+      audience: https://gateway.example.test/mcp
+      jwksSource:
+        type: uri
+        uri: https://login.example.test/jwks.json
+      algorithms: [EdDSA, ES256]
+      allowedClients: [chat-host]
+      maximumTokenLifetimeSeconds: 3600
 registry:
   baseUrl: https://registry.example.test/
   # The source profile requires its trusted TaskGrant issuer and scoped read/Proposal powers.

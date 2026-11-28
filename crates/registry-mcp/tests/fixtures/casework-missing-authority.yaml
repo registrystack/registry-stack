@@ -13,11 +13,14 @@ secretProviders:
     root: /run/secrets/staff-mcp
 resourceServer:
   resource: https://staff-assistant.example.invalid/mcp
-  issuer: https://login.example.invalid
-  algorithms: [EdDSA, ES256]
-  allowedClients: [staff-chat-host]
   requiredScopes: [casework:staff]
-  maximumTokenLifetimeSeconds: 3600
+  issuers:
+    main:
+      issuer: https://login.example.invalid
+      audience: https://staff-assistant.example.invalid/mcp
+      algorithms: [EdDSA, ES256]
+      allowedClients: [staff-chat-host]
+      maximumTokenLifetimeSeconds: 3600
 audit:
   hashKeyRef: secret:file/audit-key
   destination: file

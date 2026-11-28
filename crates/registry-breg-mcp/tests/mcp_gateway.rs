@@ -910,8 +910,8 @@ async fn built_gateway_reports_and_audits_its_posture_behind_a_loopback_proxy() 
             limits: Limits::default(),
         })
         .replace(
-            "type: uri\n    uri: https://issuer.example.test/jwks",
-            &format!("type: {source}\n    documentRef: secret:file/jwks"),
+            "type: uri\n        uri: https://issuer.example.test/jwks",
+            &format!("type: {source}\n        documentRef: secret:file/jwks"),
         )
         .replace("algorithms: [EdDSA]", "algorithms: [ES256]");
         std::fs::write(&path, source_text).unwrap();
@@ -996,8 +996,8 @@ fn development_loaded(
         limits: Limits::default(),
     })
     .replace(
-        "type: uri\n    uri: https://login.example.invalid/jwks",
-        &format!("type: {jwks_source}\n    documentRef: secret:file/jwks"),
+        "type: uri\n        uri: https://login.example.invalid/jwks",
+        &format!("type: {jwks_source}\n        documentRef: secret:file/jwks"),
     )
     .replace("algorithms: [EdDSA]", "algorithms: [ES256]")
     .replace("audit:\n", &format!("audit:\n{audit_member}"));
@@ -1058,4 +1058,149 @@ async fn a_witness_that_does_not_match_the_report_is_refused() {
             "{error}"
         );
     }
+}
+
+#[tokio::test]
+async fn gateway_loads_a_two_entry_issuer_set_and_verifies_a_token_from_each_entry() {
+    use registry_breg_mcp::{config::RuntimeConfig, runtime};
+    use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+    use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+    use registry_platform_testing::{jwks_from_private_jwk, sign_compact_jwt_with_key};
+
+    const ISSUER_A: &str = "https://issuer-a.example.test";
+    const ISSUER_B: &str = "https://issuer-b.example.test";
+    let key_a = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
+    let key_b = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
+    let gateway_key = generate_private_jwk(GeneratedKeyAlgorithm::Es384).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let resource = format!("https://{address}/mcp");
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let secrets = gateway::write_secrets(&root, &gateway_key);
+    gateway::write_secret(
+        &secrets,
+        "jwks-a",
+        &jwks_from_private_jwk(&key_a).to_string(),
+    );
+    gateway::write_secret(
+        &secrets,
+        "jwks-b",
+        &jwks_from_private_jwk(&key_b).to_string(),
+    );
+    let audit = root.join("audit.jsonl");
+    let path = root.join("runtime.yaml");
+    let yaml = format!(
+        r#"apiVersion: id.registrystack.org/formats/breg/mcp-runtime/v1alpha1
+kind: BRegMcpRuntimeConfig
+listener:
+  bind: {address}
+  tlsTermination: loopback-plaintext
+secretProviders:
+  file:
+    root: {secrets}
+resourceServer:
+  resource: {resource}
+  requiredScopes: [{scope}]
+  issuers:
+    primary:
+      issuer: {ISSUER_A}
+      audience: {resource}
+      jwksSource:
+        type: static
+        documentRef: secret:file/jwks-a
+      algorithms: [ES256]
+      allowedClients: [chat-a]
+    partner:
+      issuer: {ISSUER_B}
+      audience: api://partner-breg-mcp
+      jwksSource:
+        type: static
+        documentRef: secret:file/jwks-b
+      accessTokenType: JWT
+      scopeClaim: scp
+      algorithms: [ES256]
+      allowedClients: [chat-b]
+registry:
+  baseUrl: http://127.0.0.1:1/
+  accessProfile: citizen-agent
+  audience: {audience}
+  scopes: [{scope}]
+exchange:
+  tokenEndpoint: http://127.0.0.1:1/token
+  clientId: {gateway}
+  privateKeyRef: secret:file/gateway-key
+  assertionAudience: {ISSUER_A}
+service:
+  name: Address correction
+  description: Correct the postal address the registry holds for you.
+  disclosure: The assistant you use will see your current address and the correction you request.
+  details:
+    recordType: person-address
+  application:
+    action: correct-address
+    targetInput: address
+  reviewBaseUrl: https://review.example.test
+audit:
+  hashKeyRef: secret:file/audit-key
+  destination: file
+  path: {audit}
+rateLimits:
+  perCitizen:
+    requestsPerMinute: 60
+    burst: 100
+  perClient:
+    requestsPerMinute: 600
+    burst: 100
+"#,
+        secrets = secrets.display(),
+        scope = gateway::SCOPE,
+        audience = gateway::AUDIENCE,
+        gateway = gateway::GATEWAY,
+        audit = audit.display(),
+    );
+    std::fs::write(&path, yaml).unwrap();
+    let loaded = RuntimeConfig::load_with_posture(
+        &path,
+        DeclaredPosture {
+            posture: Posture::Production,
+            source: PostureSource::Flag,
+        },
+    )
+    .expect("two-entry breg-mcp runtime loads");
+    let app =
+        runtime::build_with_posture(&loaded.config, &loaded.posture, loaded.development.as_ref())
+            .await
+            .expect("two-entry breg-mcp builds");
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let token_a = sign_compact_jwt_with_key(
+        &key_a,
+        "at+jwt",
+        key_a.kid.as_deref().unwrap(),
+        json!({
+            "iss": ISSUER_A, "sub": "citizen-a", "aud": resource, "client_id": "chat-a",
+            "scope": gateway::SCOPE, "iat": now(), "exp": now() + 300,
+        }),
+    );
+    let client_a = connect(&format!("http://{address}/mcp"), &token_a).await;
+    let answer_a = call(&client_a, "describe_service", json!({})).await;
+    assert_ne!(answer_a.is_error, Some(true), "{answer_a:?}");
+    client_a.cancel().await.expect("client A closes");
+
+    let token_b = sign_compact_jwt_with_key(
+        &key_b,
+        "JWT",
+        key_b.kid.as_deref().unwrap(),
+        json!({
+            "iss": ISSUER_B, "sub": "citizen-b", "aud": "api://partner-breg-mcp",
+            "azp": "chat-b", "scp": gateway::SCOPE, "iat": now(), "exp": now() + 300,
+        }),
+    );
+    let client_b = connect(&format!("http://{address}/mcp"), &token_b).await;
+    let answer_b = call(&client_b, "describe_service", json!({})).await;
+    assert_ne!(answer_b.is_error, Some(true), "{answer_b:?}");
+    client_b.cancel().await.expect("client B closes");
+
+    task.abort();
 }

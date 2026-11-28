@@ -43,6 +43,12 @@ impl IssuerEntry {
     pub fn verifier(&self) -> &TokenVerifier {
         &self.verifier
     }
+
+    /// The operator-declared actor kinds for this entry.
+    #[must_use]
+    pub const fn declared_kinds(&self) -> &DeclaredKinds {
+        &self.declared
+    }
 }
 
 /// Why a set could not be built.

@@ -674,6 +674,39 @@ pub fn deserialize_issuer_endpoint<'de, D: Deserializer<'de>>(
     Stated::<IssuerEndpoint>::deserialize(deserializer).map(|endpoint| endpoint.into_inner().0)
 }
 
+static MCP_HTTP_PUBLISHED_ISSUER: DevelopmentSetting = DevelopmentSetting {
+    code: "platform.posture.mcp-http-published-issuer",
+    key: "issuer",
+    summary: "The published resource server issuer is plain http",
+    production: "Use an https issuer.",
+};
+
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct PublishedIssuer(Url);
+
+impl DevelopmentClass for PublishedIssuer {
+    const SETTINGS: &'static [&'static DevelopmentSetting] = &[&MCP_HTTP_PUBLISHED_ISSUER];
+
+    fn development_setting(&self) -> Option<&'static DevelopmentSetting> {
+        (self.0.to_url().scheme() == "http").then_some(&MCP_HTTP_PUBLISHED_ISSUER)
+    }
+}
+
+/// The development-only posture setting for a plain HTTP published issuer.
+#[must_use]
+pub const fn published_http_issuer_setting() -> &'static DevelopmentSetting {
+    &MCP_HTTP_PUBLISHED_ISSUER
+}
+
+/// Read an issuer URL published in protected-resource metadata, recording any
+/// plain HTTP URL (including loopback) as development-only.
+pub fn deserialize_published_issuer<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Url, D::Error> {
+    Gated::<PublishedIssuer>::deserialize(deserializer).map(|issuer| issuer.into_inner().0)
+}
+
 /// Where a runtime obtains the OIDC issuer's signing keys.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -982,14 +1015,16 @@ impl DevelopmentClass for InsecureHttp {
 
 /// Read `allowInsecureHttp` through [`Gated`], so a loader that collects
 /// development-only settings records `true` with its pointer.
-fn deserialize_insecure_http<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+pub fn deserialize_insecure_http<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<bool, D::Error> {
     Gated::<InsecureHttp>::deserialize(deserializer)
         .map(|value| value.development_setting().is_some())
 }
 
 /// Read `jwksSource` through [`Gated`], so a loader that collects
 /// development-only settings records a test issuer with its pointer.
-fn deserialize_jwks_source<'de, D: Deserializer<'de>>(
+pub fn deserialize_jwks_source<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<JwksSource, D::Error> {
     Gated::<JwksSource>::deserialize(deserializer).map(Gated::into_inner)

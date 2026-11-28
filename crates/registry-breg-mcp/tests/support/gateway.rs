@@ -351,13 +351,16 @@ secretProviders:
     root: {secrets}
 resourceServer:
   resource: {resource}
-  issuer: {issuer}
-  jwksSource:
-    type: uri
-    uri: {jwks}
-  algorithms: [EdDSA]
-  allowedClients: [{CHAT_HOST}]
   requiredScopes: [{SCOPE}]
+  issuers:
+    main:
+      issuer: {issuer}
+      audience: {resource}
+      jwksSource:
+        type: uri
+        uri: {jwks}
+      algorithms: [EdDSA]
+      allowedClients: [{CHAT_HOST}]
 registry:
   baseUrl: {registry}
   accessProfile: citizen-agent

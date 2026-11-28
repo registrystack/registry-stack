@@ -574,15 +574,23 @@ ROWS: tuple[Row, ...] = (
         loader_sources=("crates/registry-breg-mcp/src",),
         runtime_schema="products/breg/generated/mcp-runtime/mcp-runtime.schema.json",
         shared_blocks=(
+            "AccessTokenType",
+            "AuditKeyCustody",
+            "DeclaredActorKind",
             "EnvironmentSecretProviderConfig",
+            "ExternalId",
             "FileSecretProviderConfig",
+            "IssuerActorKind",
             "JwksSource",
             "ListenerBind",
             "ListenerNetworkExposure",
+            "LocalId",
             "PrivateListenerConfig",
+            "ScopeClaimName",
             "SecretProvidersConfig",
             "SecretReference",
             "TlsTermination",
+            "Url",
         ),
         reference_refusal=TestRef(
             "crates/registry-breg-mcp/src/config.rs",
@@ -605,9 +613,6 @@ ROWS: tuple[Row, ...] = (
             ),
             RustBlock(
                 "crates/registry-mcp-edge/src/config.rs", "AuditConfig", "key", "AuditKeyConfig",
-            ),
-            RustBlock(
-                "crates/registry-mcp-edge/src/config.rs", "ResourceServerConfig", "jwks_source", "JwksSource",
             ),
         ),
     ),

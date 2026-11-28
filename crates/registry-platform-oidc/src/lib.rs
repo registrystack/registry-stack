@@ -1360,6 +1360,12 @@ impl TokenVerifier {
         &self.config.issuer
     }
 
+    /// The verification settings this verifier enforces.
+    #[must_use]
+    pub const fn config(&self) -> &TokenVerifierConfig {
+        &self.config
+    }
+
     /// True when the verifier admits access tokens typed `JWT`, and so refuses
     /// a token that carries an ID-token claim.
     pub(crate) fn admits_jwt_type(&self) -> bool {

@@ -6,23 +6,19 @@
 //! own configuration sections and their own secrets. Every failure names the
 //! configuration field and the stage that failed, never a resolved value.
 
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc};
 
 use axum::Router;
 use registry_mcp_edge::{
-    config::describe_development_settings, router, token_verifier, AuditOptions, GatewayCore,
-    GatewayInfo, ProviderBinding, RateLimitOptions, ResourceServer, ResourceServerError,
-    ServerOptions, TokenBucketOptions, ToolAuditLog,
+    config::{describe_development_settings, IssuerBuildError},
+    router, AuditOptions, GatewayCore, GatewayInfo, ProviderBinding, RateLimitOptions,
+    ResourceServer, ResourceServerError, ServerOptions, TokenBucketOptions, ToolAuditLog,
 };
 use registry_platform_audit::{AuditError, AuditProfile, AuditWriter};
 use registry_platform_config::{
-    DevelopmentWitness, JwksSource, PostureReport, ProtectedSecret, SecretResolver,
+    DevelopmentWitness, PostureReport, ProtectedSecret, SecretResolver,
 };
 use registry_platform_crypto::PrivateJwk;
-use registry_platform_oidc::{
-    fetch_discovery_for_issuer, parse_static_jwks, IssuerNetworkPolicy, JwksFetcher,
-    JwksFetcherConfig, OidcDiscoveryConfig,
-};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -42,7 +38,7 @@ pub enum StartupError {
     #[error("{0}")]
     Secret(String),
     #[error("the secret configured at {0} is not a usable key")]
-    Key(&'static str),
+    Key(String),
     #[error("the inbound resource server could not be configured: {0}")]
     ResourceServer(String),
     #[error("the outbound registry exchange could not be configured: {0}")]
@@ -81,14 +77,18 @@ fn resource_server_failure(error: ResourceServerError) -> StartupError {
     StartupError::ResourceServer(description)
 }
 
-/// Reads the static key document. The refusal text names what the document
-/// got wrong and carries no key material, so it goes to the operator's log.
-fn static_key_fetcher(document: &[u8]) -> Result<JwksFetcher, StartupError> {
-    let keys = parse_static_jwks(document).map_err(|error| {
+#[cfg(test)]
+fn static_key_fetcher(
+    document: &[u8],
+) -> Result<registry_platform_oidc::JwksFetcher, StartupError> {
+    let keys = registry_platform_oidc::parse_static_jwks(document).map_err(|error| {
         tracing::error!(%error, "the static key set was refused");
-        StartupError::Key("resourceServer.jwksSource.documentRef")
+        StartupError::Key("resourceServer.issuers.main.jwksSource.documentRef".to_owned())
     })?;
-    Ok(JwksFetcher::new_static(keys, JwksFetcherConfig::defaults()))
+    Ok(registry_platform_oidc::JwksFetcher::new_static(
+        keys,
+        registry_platform_oidc::JwksFetcherConfig::defaults(),
+    ))
 }
 
 fn resolver(
@@ -109,7 +109,7 @@ fn resolver(
 
 fn resolve(
     resolver: &SecretResolver,
-    field: &'static str,
+    field: &str,
     reference: &str,
 ) -> Result<ProtectedSecret, StartupError> {
     resolver
@@ -117,10 +117,36 @@ fn resolve(
         .map_err(|error| StartupError::Secret(describe_secret_failure(field, reference, &error)))
 }
 
-fn text(secret: &ProtectedSecret, field: &'static str) -> Result<Zeroizing<String>, StartupError> {
+fn text(secret: &ProtectedSecret, field: &str) -> Result<Zeroizing<String>, StartupError> {
     std::str::from_utf8(secret.expose_secret())
         .map(|value| Zeroizing::new(value.to_owned()))
-        .map_err(|_| StartupError::Key(field))
+        .map_err(|_| StartupError::Key(field.to_owned()))
+}
+
+fn issuer_build_failure(error: IssuerBuildError) -> StartupError {
+    match error {
+        IssuerBuildError::DevelopmentOnly { error, .. } => {
+            StartupError::ResourceServer(error.to_string())
+        }
+        IssuerBuildError::NetworkPolicy { error, .. } => {
+            StartupError::ResourceServer(error.to_string())
+        }
+        IssuerBuildError::Discovery { .. } => {
+            StartupError::ResourceServer("OIDC discovery failed".to_owned())
+        }
+        IssuerBuildError::Secret {
+            field,
+            reference,
+            error,
+        } => StartupError::Secret(describe_secret_failure(&field, &reference, &error)),
+        IssuerBuildError::StaticKeySet { field, error } => {
+            tracing::error!(%error, "the static key set was refused");
+            StartupError::Key(field)
+        }
+        IssuerBuildError::ActorKindTwice { field } => StartupError::ResourceServer(format!(
+            "{field} cannot be combined with actorKind on the same issuer entry"
+        )),
+    }
 }
 
 async fn assemble(
@@ -137,50 +163,12 @@ async fn assemble(
     let profile = AuditProfile::production_from_secret_bytes(Zeroizing::new(
         hash_key.expose_secret().to_vec(),
     ))
-    .map_err(|_| StartupError::Key("audit.hashKeyRef"))?;
+    .map_err(|_| StartupError::Key("audit.hashKeyRef".to_owned()))?;
     let server = &config.resource_server;
-    let issuer = server
-        .issuer_url(development)
-        .map_err(|error| StartupError::ResourceServer(error.to_string()))?;
-    let network = IssuerNetworkPolicy::new(issuer.as_str(), server.allow_insecure_http)
-        .map_err(|error| StartupError::ResourceServer(error.to_string()))?;
-    let jwks_source = server
-        .jwks_source
-        .get(development)
-        .map_err(|error| StartupError::ResourceServer(error.to_string()))?;
-    let fetcher = match jwks_source {
-        JwksSource::Uri { uri } => JwksFetcher::new_with_fetch_url_policy(
-            uri.to_string(),
-            JwksFetcherConfig::defaults(),
-            network.declared_jwks_fetch_policy(),
-        ),
-        JwksSource::Discovery {} => {
-            let (discovery, policy) = fetch_discovery_for_issuer(
-                &OidcDiscoveryConfig {
-                    issuer: issuer.to_string(),
-                    jwks_uri_override: None,
-                    discovery_timeout: Duration::from_secs(5),
-                    max_doc_bytes: 1024 * 1024,
-                },
-                server.allow_insecure_http,
-            )
-            .await
-            .map_err(|_| StartupError::ResourceServer("OIDC discovery failed".to_owned()))?;
-            JwksFetcher::new_with_fetch_url_policy(
-                discovery.jwks_uri,
-                JwksFetcherConfig::defaults(),
-                policy,
-            )
-        }
-        JwksSource::Static { document_ref } | JwksSource::TestIssuer { document_ref } => {
-            let document = resolve(
-                &secrets,
-                "resourceServer.jwksSource.documentRef",
-                document_ref,
-            )?;
-            static_key_fetcher(document.expose_secret())?
-        }
-    };
+    let entries = server
+        .build_issuer_entries(&secrets, development)
+        .await
+        .map_err(issuer_build_failure)?;
     let resource_options = server
         .options(
             development,
@@ -191,7 +179,7 @@ async fn assemble(
         .map_err(|error| StartupError::ResourceServer(error.to_string()))?;
     let resource_server = ResourceServer::new_with_posture(
         &resource_options,
-        token_verifier(&resource_options, Arc::new(fetcher)),
+        entries,
         profile.key_hasher(),
         RateLimitOptions {
             per_principal: TokenBucketOptions {
@@ -212,7 +200,7 @@ async fn assemble(
         config.exchange.private_key_ref.as_str(),
     )?;
     let key = PrivateJwk::parse(&text(&private_key, "exchange.privateKeyRef")?)
-        .map_err(|_| StartupError::Key("exchange.privateKeyRef"))?;
+        .map_err(|_| StartupError::Key("exchange.privateKeyRef".to_owned()))?;
     let binding = breg_binding(
         &config.registry,
         &config.exchange,
@@ -354,7 +342,7 @@ mod tests {
         });
         assert!(matches!(
             error,
-            StartupError::Key("resourceServer.jwksSource.documentRef")
+            StartupError::Key(ref field) if field == "resourceServer.issuers.main.jwksSource.documentRef"
         ));
         let text = logs.text();
         assert!(text.contains("private-key member"), "{text}");

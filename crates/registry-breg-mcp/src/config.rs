@@ -16,10 +16,11 @@ use std::{fmt, path::Path};
 
 use registry_mcp_edge::config::{
     bounded_restricting_list, record_development_settings, ResourceServerConfigError,
+    RESOURCE_SERVER_ISSUERS_POINTER,
 };
 pub use registry_mcp_edge::config::{
     AccessTokenAlgorithm, AuditConfig, ExchangeConfig, LimitsConfig, LogLevel, RateLimitConfig,
-    ResourceServerConfig, ResourceUri, ScopeToken,
+    ResourceServerConfig, ResourceServerIssuerConfig, ResourceUri, ScopeToken,
 };
 use registry_platform_audit::AuditDestinationError;
 pub(crate) use registry_platform_config::describe_secret_failure;
@@ -62,9 +63,9 @@ const RUNTIME_ENVELOPE: RuntimeEnvelope = RuntimeEnvelope {
 /// shared names, refused with the renames it needs.
 const RETIRED_RUNTIME_API_VERSIONS: &[RetiredApiVersion<'static>] = &[RetiredApiVersion {
     api_version: "registry.registrystack.org/breg-mcp-runtime/v1alpha1",
-    replacement: "Write apiVersion id.registrystack.org/formats/breg/mcp-runtime/v1alpha1, then \
-                  rename resourceServer.maxTokenLifetimeSeconds to \
-                  resourceServer.maximumTokenLifetimeSeconds, \
+    replacement: "Write apiVersion id.registrystack.org/formats/breg/mcp-runtime/v1alpha1, move \
+                  resourceServer issuer settings under resourceServer.issuers.ISSUER_ID with \
+                  audience and maximumTokenLifetimeSeconds, and rename \
                   registry.requestTimeoutMilliseconds to registry.attemptTimeoutMilliseconds, \
                   limits.maxRequestBodyBytes to limits.maximumRequestBytes, and \
                   audit.retainDays to audit.retentionDays.",
@@ -73,8 +74,45 @@ const RETIRED_RUNTIME_API_VERSIONS: &[RetiredApiVersion<'static>] = &[RetiredApi
 /// Keys an earlier runtime file carried, each refused with its replacement.
 const REMOVED_KEYS: &[RemovedKey] = &[
     RemovedKey {
+        path: "resourceServer.issuer",
+        replacement: "declare it under resourceServer.issuers.ISSUER_ID",
+    },
+    RemovedKey {
+        path: "resourceServer.jwksSource",
+        replacement: "declare it under resourceServer.issuers.ISSUER_ID",
+    },
+    RemovedKey {
+        path: "resourceServer.allowInsecureHttp",
+        replacement: "declare it under resourceServer.issuers.ISSUER_ID",
+    },
+    RemovedKey {
+        path: "resourceServer.algorithms",
+        replacement: "declare it under resourceServer.issuers.ISSUER_ID",
+    },
+    RemovedKey {
+        path: "resourceServer.allowedClients",
+        replacement: "declare it under resourceServer.issuers.ISSUER_ID",
+    },
+    RemovedKey {
+        path: "resourceServer.scopeClaim",
+        replacement: "declare it under resourceServer.issuers.ISSUER_ID",
+    },
+    RemovedKey {
+        path: "resourceServer.maximumTokenLifetimeSeconds",
+        replacement: "declare it under resourceServer.issuers.ISSUER_ID",
+    },
+    RemovedKey {
         path: "resourceServer.maxTokenLifetimeSeconds",
-        replacement: "declare resourceServer.maximumTokenLifetimeSeconds instead",
+        replacement: "declare resourceServer.issuers.ISSUER_ID.maximumTokenLifetimeSeconds instead",
+    },
+    RemovedKey {
+        path: "resourceServer.issuers.*.maxTokenLifetimeSeconds",
+        replacement: "declare resourceServer.issuers.ISSUER_ID.maximumTokenLifetimeSeconds instead",
+    },
+    RemovedKey {
+        path: "resourceServer.issuers.*.jwksSource.kind",
+        replacement:
+            "declare resourceServer.issuers.ISSUER_ID.jwksSource.type with the same value instead",
     },
     RemovedKey {
         path: "registry.requestTimeoutMilliseconds",
@@ -87,10 +125,6 @@ const REMOVED_KEYS: &[RemovedKey] = &[
     RemovedKey {
         path: "audit.retainDays",
         replacement: "declare audit.retentionDays instead",
-    },
-    RemovedKey {
-        path: "resourceServer.jwksSource.kind",
-        replacement: "declare resourceServer.jwksSource.type with the same value instead",
     },
 ];
 
@@ -501,6 +535,11 @@ fn read_runtime(
         |loaded| loaded.posture.diagnostics(path),
     );
     if let Some(loaded) = &check.loaded {
+        diagnostics.extend(loaded.config.resource_server.issuers.check_file(
+            RESOURCE_SERVER_ISSUERS_POINTER,
+            &check,
+            RUNTIME_KIND,
+        ));
         let defers = |pointer: &str| check.defers(pointer);
         for finding in findings(&loaded.config, &defers, loaded.development.as_ref()) {
             let audit_deferred =
@@ -653,12 +692,13 @@ fn cross_member_findings(
     let admitted = !defers("/exchange/clientId")
         && config
             .resource_server
-            .allowed_clients
-            .iter()
-            .enumerate()
-            .any(|(index, client)| {
-                !defers(&format!("/resourceServer/allowedClients/{index}"))
-                    && *client == config.exchange.client_id
+            .admitted_clients()
+            .any(|(issuer_id, index, client)| {
+                let pointer = format!(
+                    "{RESOURCE_SERVER_ISSUERS_POINTER}/{}/allowedClients/{index}",
+                    escape_pointer_segment(issuer_id.as_str())
+                );
+                !defers(&pointer) && client == config.exchange.client_id.as_str()
             });
     if admitted {
         findings.push(Finding::new(
@@ -666,7 +706,7 @@ fn cross_member_findings(
             "/exchange/clientId",
             "the gateway's own exchange client is also an accepted inbound client",
             "Give the gateway a client identifier of its own, and remove it from \
-             resourceServer.allowedClients.",
+             resourceServer.issuers.ISSUER_ID.allowedClients.",
         ));
     }
     if !defers("/resourceServer/resource")
@@ -695,22 +735,32 @@ fn is_loopback(url: &url::Url) -> bool {
 /// A value that satisfies the member at `pointer`, so a deferred expression
 /// never decides whether its neighbours decode.
 fn stand_in_for(pointer: &str) -> &'static str {
-    if let Some(index) = pointer.strip_prefix("/resourceServer/algorithms/") {
-        // The list is a set, so each position takes its own algorithm.
-        const ALGORITHMS: [&str; 5] = ["RS256", "RS384", "ES256", "ES384", "EdDSA"];
-        let index = index.parse::<usize>().unwrap_or(0);
-        return ALGORITHMS[index % ALGORITHMS.len()];
+    if let Some(rest) = pointer.strip_prefix("/resourceServer/issuers/") {
+        if let Some((_, tail)) = rest.split_once('/') {
+            if let Some(index) = tail.strip_prefix("algorithms/") {
+                // The list is a set, so each position takes its own algorithm.
+                const ALGORITHMS: [&str; 5] = ["RS256", "RS384", "ES256", "ES384", "EdDSA"];
+                let index = index.parse::<usize>().unwrap_or(0);
+                return ALGORITHMS[index % ALGORITHMS.len()];
+            }
+            match tail {
+                "issuer" | "jwksSource/uri" => return "https://deferred.invalid",
+                "audience" => return "https://deferred.invalid/mcp",
+                "accessTokenType" => return "at+jwt",
+                "actorKind" => return "human",
+                _ if tail.starts_with("clientActorKinds/") => return "human",
+                _ => {}
+            }
+        }
     }
     match pointer {
         "/listener/bind" => "127.0.0.1:8080",
         "/listener/tlsTermination" => "operator-controlled-upstream",
         "/listener/networkExposure" => "private-address",
         "/resourceServer/resource" => "https://deferred.invalid/mcp",
-        "/resourceServer/issuer"
-        | "/resourceServer/jwksSource/uri"
-        | "/registry/baseUrl"
-        | "/exchange/tokenEndpoint"
-        | "/service/reviewBaseUrl" => "https://deferred.invalid",
+        "/registry/baseUrl" | "/exchange/tokenEndpoint" | "/service/reviewBaseUrl" => {
+            "https://deferred.invalid"
+        }
         "/registry/audience" => "urn:deferred",
         "/audit/destination" => "file",
         "/audit/path" => "/audit.jsonl",
@@ -726,7 +776,7 @@ fn pointer_of(dotted: &str) -> String {
 }
 
 /// The one remedy for a refused resource-server issuer, in both MCP runtimes.
-pub const ISSUER_REMEDY: &str = "Write an https issuer URL. For plain http, start with `rstack dev` or declare development with REGISTRY_STACK_POSTURE=development or --posture development; beyond loopback, also set resourceServer.allowInsecureHttp: true.";
+pub const ISSUER_REMEDY: &str = "Write an https issuer URL. For plain http, start with `rstack dev` or declare development with REGISTRY_STACK_POSTURE=development or --posture development; beyond loopback, also set resourceServer.issuers.ISSUER_ID.allowInsecureHttp: true.";
 
 fn resource_server_finding(error: &ResourceServerConfigError) -> Finding {
     match error {
@@ -748,17 +798,32 @@ fn resource_server_finding(error: &ResourceServerConfigError) -> Finding {
             "the endpoint uses plain http, which is accepted only on a loopback host",
             "Write an https URL or a plain http loopback URL.",
         ),
-        ResourceServerConfigError::InvalidIssuer => Finding::new(
+        ResourceServerConfigError::InvalidIssuer { issuer_id } => Finding::new(
             "breg.mcp-runtime.endpoint-query-or-fragment",
-            "/resourceServer/issuer",
+            &format!(
+                "{RESOURCE_SERVER_ISSUERS_POINTER}/{}/issuer",
+                escape_pointer_segment(issuer_id)
+            ),
             "the endpoint carries a query or a fragment",
             "Remove the query and the fragment from the URL.",
         ),
-        ResourceServerConfigError::InsecureIssuer => Finding::new(
+        ResourceServerConfigError::InsecureIssuer { issuer_id } => Finding::new(
             "breg.mcp-runtime.plain-http-endpoint",
-            "/resourceServer/issuer",
+            &format!(
+                "{RESOURCE_SERVER_ISSUERS_POINTER}/{}/issuer",
+                escape_pointer_segment(issuer_id)
+            ),
             "the issuer uses plain http beyond loopback without allowInsecureHttp",
             ISSUER_REMEDY,
+        ),
+        ResourceServerConfigError::InvalidAudience { issuer_id } => Finding::new(
+            "breg.mcp-runtime.invalid-audience",
+            &format!(
+                "{RESOURCE_SERVER_ISSUERS_POINTER}/{}/audience",
+                escape_pointer_segment(issuer_id)
+            ),
+            "the issuer audience is invalid",
+            "Write a non-empty audience of at most 512 characters without control characters.",
         ),
         ResourceServerConfigError::JwksSource(error)
         | ResourceServerConfigError::JwksDocumentReference(error) => block_finding(error),
@@ -788,7 +853,7 @@ fn block_finding(error: &ConfigBlockError) -> Finding {
         ),
         ConfigBlockErrorKind::InvalidUri => (
             "breg.mcp-runtime.invalid-jwks-uri",
-            "Write an https URL without credentials or a plain http loopback URL. For plain http beyond loopback, set resourceServer.allowInsecureHttp: true and start with rstack dev, or declare development with REGISTRY_STACK_POSTURE=development or --posture development.",
+            "Write an https URL without credentials or a plain http loopback URL. For plain http beyond loopback, set resourceServer.issuers.ISSUER_ID.allowInsecureHttp: true and start with rstack dev, or declare development with REGISTRY_STACK_POSTURE=development or --posture development.",
         ),
         _ => (
             "breg.mcp-runtime.invalid-block",
@@ -913,13 +978,16 @@ secretProviders:
     root: /run/secrets/breg-mcp
 resourceServer:
   resource: https://gateway.example.test/mcp
-  issuer: https://login.example.test
-  jwksSource:
-    type: uri
-    uri: https://login.example.test/jwks.json
-  algorithms: [EdDSA, ES256]
-  allowedClients: [chat-host]
   requiredScopes: [address-correction:self]
+  issuers:
+    main:
+      issuer: https://login.example.test
+      audience: https://gateway.example.test/mcp
+      jwksSource:
+        type: uri
+        uri: https://login.example.test/jwks.json
+      algorithms: [EdDSA, ES256]
+      allowedClients: [chat-host]
 registry:
   baseUrl: https://registry.example.test/
   accessProfile: citizen-agent
@@ -1061,13 +1129,17 @@ rateLimits:
         assert_eq!(config.registry.access_profile.as_str(), "citizen-agent");
         assert_eq!(config.limits.request_bytes(), 64 * 1024);
         assert_eq!(config.registry.attempt_timeout_milliseconds.get(), 10_000);
-        assert_eq!(
-            config.resource_server.maximum_token_lifetime_seconds.get(),
-            3600
-        );
-        assert_eq!(config.resource_server.scope_claim.as_str(), "scope");
+        let main = config
+            .resource_server
+            .issuers
+            .iter()
+            .find(|(id, _)| id.as_str() == "main")
+            .map(|(_, entry)| entry)
+            .expect("main issuer");
+        assert_eq!(main.maximum_token_lifetime_seconds.get(), 3600);
+        assert_eq!(main.core.scope_claim.get().as_str(), "scope");
         assert!(matches!(
-            config.resource_server.jwks_source.get(None).unwrap(),
+            main.core.provider.jwks_source,
             JwksSource::Uri { .. }
         ));
     }
@@ -1133,8 +1205,15 @@ rateLimits:
         assert!(
             diagnostic
                 .suggested_action
-                .contains("resourceServer.maximumTokenLifetimeSeconds"),
+                .contains("resourceServer.issuers.ISSUER_ID"),
             "{}",
+            diagnostic.suggested_action
+        );
+        assert!(
+            !diagnostic
+                .suggested_action
+                .contains("resourceServer.maximumTokenLifetimeSeconds"),
+            "retired apiVersion must not suggest removed key: {}",
             diagnostic.suggested_action
         );
     }
@@ -1163,9 +1242,14 @@ rateLimits:
                 "/audit/retainDays",
             ),
             (
-                "    type: uri\n",
-                "    kind: uri\n",
-                "/resourceServer/jwksSource/kind",
+                "      allowedClients: [chat-host]\n",
+                "      allowedClients: [chat-host]\n      maxTokenLifetimeSeconds: 60\n",
+                "/resourceServer/issuers/main/maxTokenLifetimeSeconds",
+            ),
+            (
+                "        type: uri\n",
+                "        kind: uri\n",
+                "/resourceServer/issuers/main/jwksSource/kind",
             ),
         ] {
             let text = document().replacen(from, to, 1);
@@ -1178,12 +1262,71 @@ rateLimits:
         }
     }
 
+    #[test]
+    fn each_moved_resource_server_key_is_refused_with_its_issuer_replacement() {
+        for (line, path) in [
+            (
+                "  issuer: https://login.example.test\n",
+                "/resourceServer/issuer",
+            ),
+            (
+                "  jwksSource:\n    type: discovery\n",
+                "/resourceServer/jwksSource",
+            ),
+            (
+                "  allowInsecureHttp: false\n",
+                "/resourceServer/allowInsecureHttp",
+            ),
+            ("  algorithms: [EdDSA]\n", "/resourceServer/algorithms"),
+            (
+                "  allowedClients: [chat-host]\n",
+                "/resourceServer/allowedClients",
+            ),
+            ("  scopeClaim: scope\n", "/resourceServer/scopeClaim"),
+            (
+                "  maximumTokenLifetimeSeconds: 3600\n",
+                "/resourceServer/maximumTokenLifetimeSeconds",
+            ),
+        ] {
+            let text = document().replacen(
+                "  requiredScopes: [address-correction:self]\n",
+                &format!("  requiredScopes: [address-correction:self]\n{line}"),
+                1,
+            );
+            let (_directory, file) = written(&text);
+            let check = check_runtime(&file, true);
+            let diagnostic = check
+                .diagnostics
+                .iter()
+                .find(|diagnostic| {
+                    diagnostic.code == "config.removed-key" && diagnostic.path == path
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "expected config.removed-key at {path}: {:?}",
+                        check.diagnostics
+                    )
+                });
+            assert!(
+                diagnostic
+                    .suggested_action
+                    .contains("resourceServer.issuers.ISSUER_ID"),
+                "{path}: {}",
+                diagnostic.suggested_action
+            );
+        }
+    }
+
     /// Keys that predate the predecessor release carry no named guidance:
     /// the closed document shape refuses them as unknown keys.
     #[test]
     fn keys_older_than_the_predecessor_release_are_unknown() {
         for (from, to, path) in [
-            ("jwksSource:", "jwks:", "/resourceServer/jwks"),
+            (
+                "      jwksSource:",
+                "      jwks:",
+                "/resourceServer/issuers/main/jwks",
+            ),
             (
                 "  path: /var/lib/breg-mcp/audit/audit.jsonl\n",
                 "  path: /var/lib/breg-mcp/audit/audit.jsonl\n  maximumFileBytes: 1048576\n",
@@ -1245,8 +1388,8 @@ rateLimits:
             assert!(!error.to_string().contains(CANARY), "{error}");
         }
         let text = document().replace(
-            "    type: uri\n    uri: https://login.example.test/jwks.json",
-            &format!("    type: static\n    documentRef: '{{\"keys\":[\"{CANARY}\"]}}'"),
+            "        type: uri\n        uri: https://login.example.test/jwks.json",
+            &format!("        type: static\n        documentRef: '{{\"keys\":[\"{CANARY}\"]}}'"),
         );
         let error = load(&text).expect_err("an inline key set is refused");
         assert_eq!(
@@ -1255,7 +1398,7 @@ rateLimits:
         );
         assert_eq!(
             error.diagnostics[0].path,
-            "/resourceServer/jwksSource/documentRef"
+            "/resourceServer/issuers/main/jwksSource/documentRef"
         );
         assert!(!error.to_string().contains(CANARY), "{error}");
     }
@@ -1294,12 +1437,19 @@ rateLimits:
     #[test]
     fn an_omitted_jwks_source_uses_discovery() {
         let text = document().replace(
-            "  jwksSource:\n    type: uri\n    uri: https://login.example.test/jwks.json\n",
+            "      jwksSource:\n        type: uri\n        uri: https://login.example.test/jwks.json\n",
             "",
         );
         let config = load(&text).expect("discovery is the shared default");
+        let main = config
+            .resource_server
+            .issuers
+            .iter()
+            .find(|(id, _)| id.as_str() == "main")
+            .map(|(_, entry)| entry)
+            .expect("main issuer");
         assert!(matches!(
-            config.resource_server.jwks_source.get(None).unwrap(),
+            main.core.provider.jwks_source,
             JwksSource::Discovery {}
         ));
     }
@@ -1333,9 +1483,9 @@ rateLimits:
                 "/rateLimits/perClient/requestsPerMinute",
             ),
             (
-                "  requiredScopes: [address-correction:self]\n",
-                "  requiredScopes: [address-correction:self]\n  maximumTokenLifetimeSeconds: 0\n",
-                "/resourceServer/maximumTokenLifetimeSeconds",
+                "      allowedClients: [chat-host]\n",
+                "      allowedClients: [chat-host]\n      maximumTokenLifetimeSeconds: 0\n",
+                "/resourceServer/issuers/main/maximumTokenLifetimeSeconds",
             ),
             (
                 "  scopes: [address-correction:self]\n",
@@ -1356,31 +1506,35 @@ rateLimits:
 
     #[test]
     fn a_restricting_list_is_never_empty() {
-        for (from, to, path) in [
+        for (from, to, code, path) in [
             (
                 "algorithms: [EdDSA, ES256]",
                 "algorithms: []",
-                "/resourceServer/algorithms",
+                "config.invalid-length",
+                "/resourceServer/issuers/main/algorithms",
             ),
             (
                 "allowedClients: [chat-host]",
                 "allowedClients: []",
-                "/resourceServer/allowedClients",
+                "config.invalid-length",
+                "/resourceServer/issuers/main/allowedClients",
             ),
             (
                 "requiredScopes: [address-correction:self]",
                 "requiredScopes: []",
+                "config.invalid-length",
                 "/resourceServer/requiredScopes",
             ),
             (
                 "  scopes: [address-correction:self]",
                 "  scopes: []",
+                "config.invalid-length",
                 "/registry/scopes",
             ),
         ] {
             let text = document().replacen(from, to, 1);
             assert_ne!(text, document(), "{to}");
-            refused(&text, "config.invalid-length", path);
+            refused(&text, code, path);
         }
     }
 
@@ -1389,7 +1543,7 @@ rateLimits:
         refused(
             &document().replace("[chat-host]", "[chat-host, chat-host]"),
             "config.duplicate-item",
-            "/resourceServer/allowedClients/1",
+            "/resourceServer/issuers/main/allowedClients/1",
         );
     }
 
@@ -1422,8 +1576,8 @@ rateLimits:
             .iter()
             .find(|diagnostic| diagnostic.code == "breg.mcp-runtime.invalid-jwks-uri")
             .unwrap();
-        assert_eq!(diagnostic.message, "resourceServer.jwksSource.uri must be an absolute https URL without credentials; plain http beyond loopback needs allowInsecureHttp: true");
-        assert_eq!(diagnostic.suggested_action, "Write an https URL without credentials or a plain http loopback URL. For plain http beyond loopback, set resourceServer.allowInsecureHttp: true and start with rstack dev, or declare development with REGISTRY_STACK_POSTURE=development or --posture development.");
+        assert_eq!(diagnostic.message, "resourceServer.issuers.main.jwksSource.uri must be an absolute https URL without credentials; plain http beyond loopback needs allowInsecureHttp: true");
+        assert_eq!(diagnostic.suggested_action, "Write an https URL without credentials or a plain http loopback URL. For plain http beyond loopback, set resourceServer.issuers.ISSUER_ID.allowInsecureHttp: true and start with rstack dev, or declare development with REGISTRY_STACK_POSTURE=development or --posture development.");
     }
 
     #[test]
@@ -1463,8 +1617,8 @@ rateLimits:
     fn malformed_configuration_still_reports_http_issuer_and_review_origin() {
         let source = document()
             .replace(
-                "  issuer: https://login.example.test",
-                "  issuer: http://127.0.0.1:8111",
+                "      issuer: https://login.example.test",
+                "      issuer: http://127.0.0.1:8111",
             )
             .replace(
                 "reviewBaseUrl: https://review.example.test",
@@ -1475,7 +1629,7 @@ rateLimits:
         for (code, pointer) in [
             (
                 "platform.posture.mcp-http-published-issuer",
-                "/resourceServer/issuer",
+                "/resourceServer/issuers/main/issuer",
             ),
             (
                 "breg.posture.review-http-public-origin",
@@ -1489,7 +1643,7 @@ rateLimits:
         }
     }
 
-    /// Every gated member is recorded while the file decodes, at the pointer
+    /// Every gated member is recorded when the file loads, at the pointer
     /// `development_settings` names, so the runtime's own list and the
     /// loader's report cannot drift apart.
     #[test]
@@ -1497,12 +1651,12 @@ rateLimits:
         let yaml = document()
             .replace("https://gateway.example.test/mcp", "http://10.0.0.4/mcp")
             .replace(
-                "  issuer: https://login.example.test",
-                "  issuer: http://login.example.test\n  allowInsecureHttp: true",
+                "      issuer: https://login.example.test",
+                "      issuer: http://login.example.test\n      allowInsecureHttp: true",
             )
             .replace(
-                "    type: uri\n    uri: https://login.example.test/jwks.json",
-                "    type: test-issuer\n    documentRef: secret:file/test-issuer-jwks",
+                "        type: uri\n        uri: https://login.example.test/jwks.json",
+                "        type: test-issuer\n        documentRef: secret:file/test-issuer-jwks",
             )
             .replace(
                 "reviewBaseUrl: https://review.example.test",
@@ -1539,8 +1693,8 @@ rateLimits:
     #[test]
     fn an_http_issuer_beyond_loopback_names_its_one_remedy() {
         let source = document().replace(
-            "  issuer: https://login.example.test",
-            "  issuer: http://login.example.test",
+            "      issuer: https://login.example.test",
+            "      issuer: http://login.example.test",
         );
         let (_directory, path) = written(&source);
         let check = check_runtime_with_posture(
@@ -1556,12 +1710,12 @@ rateLimits:
             .iter()
             .find(|diagnostic| diagnostic.code == "breg.mcp-runtime.plain-http-endpoint")
             .unwrap_or_else(|| panic!("{:?}", check.diagnostics));
-        assert_eq!(diagnostic.path, "/resourceServer/issuer");
+        assert_eq!(diagnostic.path, "/resourceServer/issuers/main/issuer");
         assert_eq!(
             diagnostic.message,
             "the issuer uses plain http beyond loopback without allowInsecureHttp"
         );
-        assert_eq!(diagnostic.suggested_action, "Write an https issuer URL. For plain http, start with `rstack dev` or declare development with REGISTRY_STACK_POSTURE=development or --posture development; beyond loopback, also set resourceServer.allowInsecureHttp: true.");
+        assert_eq!(diagnostic.suggested_action, ISSUER_REMEDY);
     }
 
     #[test]
@@ -1593,17 +1747,17 @@ rateLimits:
     #[test]
     fn default_posture_refuses_insecure_resource_server_issuer() {
         let insecure = document().replace(
-            "  issuer: https://login.example.test",
-            "  issuer: http://login.example.test\n  allowInsecureHttp: true",
+            "      issuer: https://login.example.test",
+            "      issuer: http://login.example.test\n      allowInsecureHttp: true",
         );
         let actual = findings_of(&insecure);
         assert!(actual.contains(&(
             "platform.posture.insecure-issuer-http".to_owned(),
-            "/resourceServer/allowInsecureHttp".to_owned()
+            "/resourceServer/issuers/main/allowInsecureHttp".to_owned()
         )));
         assert!(actual.contains(&(
             "platform.posture.mcp-http-published-issuer".to_owned(),
-            "/resourceServer/issuer".to_owned()
+            "/resourceServer/issuers/main/issuer".to_owned()
         )));
     }
 
@@ -1612,12 +1766,12 @@ rateLimits:
         let yaml = document()
             .replace("https://gateway.example.test/mcp", "http://10.0.0.4/mcp")
             .replace(
-                "  issuer: https://login.example.test",
-                "  issuer: http://login.example.test\n  allowInsecureHttp: true",
+                "      issuer: https://login.example.test",
+                "      issuer: http://login.example.test\n      allowInsecureHttp: true",
             )
             .replace(
-                "    type: uri\n    uri: https://login.example.test/jwks.json",
-                "    type: test-issuer\n    documentRef: secret:file/test-issuer-jwks",
+                "        type: uri\n        uri: https://login.example.test/jwks.json",
+                "        type: test-issuer\n        documentRef: secret:file/test-issuer-jwks",
             )
             .replace(
                 "reviewBaseUrl: https://review.example.test",
@@ -1635,17 +1789,20 @@ rateLimits:
             ),
             (
                 "platform.posture.mcp-http-published-issuer",
-                "/resourceServer/issuer",
+                "/resourceServer/issuers/main/issuer",
             ),
             (
                 "platform.posture.insecure-issuer-http",
-                "/resourceServer/allowInsecureHttp",
+                "/resourceServer/issuers/main/allowInsecureHttp",
             ),
             (
                 "platform.posture.mcp-http-resource",
                 "/resourceServer/resource",
             ),
-            ("platform.posture.test-issuer", "/resourceServer/jwksSource"),
+            (
+                "platform.posture.test-issuer",
+                "/resourceServer/issuers/main/jwksSource",
+            ),
             (
                 "platform.posture.generated-audit-key",
                 "/audit/hashKeyCustody",
@@ -1703,9 +1860,9 @@ rateLimits:
                 "http://gateway.example.test/mcp",
             )
             .replace(
-                "  issuer: https://login.example.test",
-                "  issuer: http://login.example.test
-  allowInsecureHttp: true",
+                "      issuer: https://login.example.test",
+                "      issuer: http://login.example.test
+      allowInsecureHttp: true",
             );
         let (_directory, path) = written(&insecure);
         let declared = DeclaredPosture {
@@ -1714,7 +1871,15 @@ rateLimits:
         };
         let loaded =
             RuntimeConfig::load_with_posture(&path, declared).expect("development configuration");
-        assert!(loaded.config.resource_server.allow_insecure_http);
+        let main = loaded
+            .config
+            .resource_server
+            .issuers
+            .iter()
+            .find(|(id, _)| id.as_str() == "main")
+            .map(|(_, entry)| entry)
+            .expect("main issuer");
+        assert!(main.core.provider.allow_insecure_http);
         let ready = loaded.posture.ready_member();
         assert_eq!(ready["posture"], "development");
         for code in [
@@ -1762,7 +1927,7 @@ rateLimits:
             (
                 "issuer: https://login.example.test",
                 "issuer: https://login.example.test/#a",
-                "/resourceServer/issuer",
+                "/resourceServer/issuers/main/issuer",
             ),
         ] {
             refused(
@@ -1977,7 +2142,7 @@ rateLimits:
             found,
             [(
                 registry_platform_config::INCOMPLETE_CODE,
-                "/resourceServer/jwksSource/type",
+                "/resourceServer/issuers/main/jwksSource/type",
                 registry_platform_yaml::Severity::Warning
             )]
         );

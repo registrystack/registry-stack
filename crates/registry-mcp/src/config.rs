@@ -4,6 +4,7 @@ use registry_breg_mcp::config::{RegistryConfig, ServiceConfig};
 use registry_mcp_edge::config::{
     record_development_settings, AuditConfig, ExchangeConfig, LimitsConfig, LogLevel,
     RateLimitConfig, ResourceServerConfig, ResourceServerConfigError, ResourceUri, ScopeToken,
+    RESOURCE_SERVER_ISSUERS_POINTER,
 };
 use registry_mcp_edge::ResourceServerOptions;
 use registry_platform_config::{
@@ -12,7 +13,9 @@ use registry_platform_config::{
     SecretReference, TlsTermination, MAX_OIDC_AUDIENCE_CHARACTERS,
 };
 use registry_platform_httputil::loopback::loopback_host;
-use registry_platform_yaml::{Diagnostic, Digest, LocalId, Report, UniqueList, Url};
+use registry_platform_yaml::{
+    escape_pointer_segment, Diagnostic, Digest, LocalId, Report, UniqueList, Url,
+};
 use serde::Deserialize;
 use std::{
     collections::BTreeSet,
@@ -148,15 +151,59 @@ pub struct DelegationConfig {
     pub scopes: UniqueList<ScopeToken>,
 }
 
+const REMOVED_KEYS: &[RemovedKey] = &[
+    RemovedKey {
+        path: "rateLimits.perCitizen",
+        replacement: "Rename rateLimits.perCitizen to rateLimits.perPrincipal in PlatformMcpRuntimeConfig; breg-mcp retains perCitizen.",
+    },
+    RemovedKey {
+        path: "resourceServer.issuer",
+        replacement: "Move issuer under resourceServer.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "resourceServer.jwksSource",
+        replacement: "Move jwksSource under resourceServer.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "resourceServer.allowInsecureHttp",
+        replacement: "Move allowInsecureHttp under resourceServer.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "resourceServer.algorithms",
+        replacement: "Move algorithms under resourceServer.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "resourceServer.allowedClients",
+        replacement: "Move allowedClients under resourceServer.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "resourceServer.scopeClaim",
+        replacement: "Move scopeClaim under resourceServer.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "resourceServer.maximumTokenLifetimeSeconds",
+        replacement: "Move maximumTokenLifetimeSeconds under resourceServer.issuers.ISSUER_ID.",
+    },
+    RemovedKey {
+        path: "resourceServer.issuers.*.maxTokenLifetimeSeconds",
+        replacement: "Rename resourceServer.issuers.ISSUER_ID.maxTokenLifetimeSeconds to resourceServer.issuers.ISSUER_ID.maximumTokenLifetimeSeconds.",
+    },
+    RemovedKey {
+        path: "resourceServer.issuers.*.jwksSource.kind",
+        replacement: "Rename resourceServer.issuers.ISSUER_ID.jwksSource.kind to resourceServer.issuers.ISSUER_ID.jwksSource.type.",
+    },
+];
+
 impl RuntimeConfig {
     pub const fn loader(declared: DeclaredPosture) -> RuntimeConfigLoader {
-        RuntimeConfigLoader::new(RuntimeEnvelope {
-            api_version: API_VERSION,
-            kind: KIND,
-        }, declared).removed_keys(&[RemovedKey {
-            path: "rateLimits.perCitizen",
-            replacement: "Rename rateLimits.perCitizen to rateLimits.perPrincipal in PlatformMcpRuntimeConfig; breg-mcp retains perCitizen.",
-        }])
+        RuntimeConfigLoader::new(
+            RuntimeEnvelope {
+                api_version: API_VERSION,
+                kind: KIND,
+            },
+            declared,
+        )
+        .removed_keys(REMOVED_KEYS)
     }
     pub fn load(path: &Path) -> Result<Self, String> {
         Self::load_with_posture(path, default_posture()).map(|loaded| loaded.config)
@@ -195,7 +242,7 @@ impl RuntimeConfig {
         declared: DeclaredPosture,
         development: Option<&DevelopmentWitness>,
     ) -> Result<(), Report> {
-        let findings = self.findings(declared, development);
+        let findings = self.findings_inner(declared, development, true);
         if findings.is_empty() {
             Ok(())
         } else {
@@ -211,7 +258,7 @@ impl RuntimeConfig {
     pub fn resource_options(
         &self,
         development: Option<&DevelopmentWitness>,
-    ) -> Result<ResourceServerOptions, registry_platform_config::DevelopmentOnlyRefused> {
+    ) -> Result<ResourceServerOptions, registry_mcp_edge::config::ResourceServerOptionsError> {
         self.resource_server
             .options(development, &self.name, "mcp.principal", "mcp.client")
     }
@@ -232,12 +279,20 @@ impl RuntimeConfig {
         settings
     }
 
-    fn findings(
+    fn findings_inner(
         &self,
         declared: DeclaredPosture,
         development: Option<&DevelopmentWitness>,
+        include_issuer_set: bool,
     ) -> Vec<Diagnostic> {
         let mut result = Vec::new();
+        if include_issuer_set {
+            result.extend(
+                self.resource_server
+                    .issuers
+                    .check(RESOURCE_SERVER_ISSUERS_POINTER),
+            );
+        }
         let mut reject = |code: &str, location: &str, message: &str, action: &str| {
             result.push(Diagnostic::error(
                 format!("platform.mcp-runtime.{code}"),
@@ -291,41 +346,61 @@ impl RuntimeConfig {
         let resource_errors =
             self.resource_server
                 .validate(true, &self.secret_providers, development);
-        if resource_errors
-            .iter()
-            .any(|error| matches!(error, ResourceServerConfigError::InsecureResource))
-        {
-            reject(
-                "insecure-resource-server",
-                "/resourceServer",
-                "Production resource-server URLs must protect credentials.",
-                "Write an https URL without credentials or a plain http loopback URL. For plain http beyond loopback, set resourceServer.allowInsecureHttp: true and start with rstack dev, or declare development with REGISTRY_STACK_POSTURE=development or --posture development.",
-            );
-        }
-        if resource_errors
-            .iter()
-            .any(|error| matches!(error, ResourceServerConfigError::InsecureIssuer))
-        {
-            reject(
-                "insecure-resource-server",
-                "/resourceServer/issuer",
-                "The issuer uses plain http beyond loopback without allowInsecureHttp.",
-                registry_breg_mcp::config::ISSUER_REMEDY,
-            );
-        }
-        if resource_errors.iter().any(|error| {
-            matches!(
-                error,
-                ResourceServerConfigError::JwksSource(_)
-                    | ResourceServerConfigError::JwksDocumentReference(_)
-            )
-        }) {
-            reject(
-                "jwks-source-invalid",
-                "/resourceServer/jwksSource",
-                "The JWKS source is invalid.",
-                "Use a permitted HTTPS source or a declared static document reference.",
-            );
+        for error in &resource_errors {
+            match error {
+                ResourceServerConfigError::InsecureResource => {
+                    reject(
+                        "insecure-resource-server",
+                        "/resourceServer",
+                        "Production resource-server URLs must protect credentials.",
+                        "Write an https URL without credentials or a plain http loopback URL. For plain http beyond loopback, set resourceServer.issuers.ISSUER_ID.allowInsecureHttp: true and start with rstack dev, or declare development with REGISTRY_STACK_POSTURE=development or --posture development.",
+                    );
+                }
+                ResourceServerConfigError::InvalidIssuer { issuer_id } => {
+                    reject(
+                        "resource-server-invalid",
+                        &format!(
+                            "{RESOURCE_SERVER_ISSUERS_POINTER}/{}/issuer",
+                            escape_pointer_segment(issuer_id)
+                        ),
+                        "The issuer URL carries a query or a fragment.",
+                        "Remove the query and the fragment from the issuer URL.",
+                    );
+                }
+                ResourceServerConfigError::InsecureIssuer { issuer_id } => {
+                    reject(
+                        "insecure-resource-server",
+                        &format!(
+                            "{RESOURCE_SERVER_ISSUERS_POINTER}/{}/issuer",
+                            escape_pointer_segment(issuer_id)
+                        ),
+                        "The issuer uses plain http beyond loopback without allowInsecureHttp.",
+                        registry_breg_mcp::config::ISSUER_REMEDY,
+                    );
+                }
+                ResourceServerConfigError::InvalidAudience { issuer_id } => {
+                    reject(
+                        "resource-server-invalid",
+                        &format!(
+                            "{RESOURCE_SERVER_ISSUERS_POINTER}/{}/audience",
+                            escape_pointer_segment(issuer_id)
+                        ),
+                        "The issuer audience is invalid.",
+                        "Write a non-empty audience of at most 512 characters without control characters.",
+                    );
+                }
+                ResourceServerConfigError::JwksSource(block_error)
+                | ResourceServerConfigError::JwksDocumentReference(block_error) => {
+                    reject(
+                        "jwks-source-invalid",
+                        &pointer_of(block_error.field()),
+                        "The JWKS source is invalid.",
+                        "Use a permitted HTTPS source or a declared static document reference.",
+                    );
+                }
+                ResourceServerConfigError::InvalidResource
+                | ResourceServerConfigError::ResourceNotMcpEndpoint => {}
+            }
         }
         let protected_endpoint = |url: url::Url| {
             registry_platform_httputil::client::ServiceBaseUrl::new(url.clone()).is_ok()
@@ -399,9 +474,8 @@ impl RuntimeConfig {
                     }
                     if self
                         .resource_server
-                        .allowed_clients
-                        .iter()
-                        .any(|client| client == &exchange.client_id)
+                        .admitted_clients()
+                        .any(|(_, _, client)| client == exchange.client_id.as_str())
                     {
                         reject(
                             "exchange-client-reused",
@@ -461,9 +535,8 @@ impl RuntimeConfig {
                     let exchange = &authorization.exchange;
                     if self
                         .resource_server
-                        .allowed_clients
-                        .iter()
-                        .any(|client| client == &exchange.client_id)
+                        .admitted_clients()
+                        .any(|(_, _, client)| client == exchange.client_id.as_str())
                     {
                         reject(
                             "exchange-client-reused",
@@ -676,10 +749,29 @@ fn valid_adapter_audience(value: &str) -> bool {
         && value.chars().count() <= MAX_OIDC_AUDIENCE_CHARACTERS
         && !value.chars().any(char::is_control)
 }
+fn pointer_of(dotted: &str) -> String {
+    dotted
+        .split('.')
+        .map(|segment| format!("/{}", escape_pointer_segment(segment)))
+        .collect()
+}
+
 fn stand_in(pointer: &str) -> &'static str {
-    if let Some(index) = pointer.strip_prefix("/resourceServer/algorithms/") {
-        const ALGORITHMS: [&str; 5] = ["RS256", "RS384", "ES256", "ES384", "EdDSA"];
-        return ALGORITHMS[index.parse::<usize>().unwrap_or(0) % ALGORITHMS.len()];
+    if let Some(rest) = pointer.strip_prefix("/resourceServer/issuers/") {
+        if let Some((_, tail)) = rest.split_once('/') {
+            if let Some(index) = tail.strip_prefix("algorithms/") {
+                const ALGORITHMS: [&str; 5] = ["RS256", "RS384", "ES256", "ES384", "EdDSA"];
+                return ALGORITHMS[index.parse::<usize>().unwrap_or(0) % ALGORITHMS.len()];
+            }
+            match tail {
+                "issuer" | "jwksSource/uri" => return "https://deferred.invalid/",
+                "audience" => return "https://deferred.invalid/mcp",
+                "accessTokenType" => return "at+jwt",
+                "actorKind" => return "human",
+                _ if tail.starts_with("clientActorKinds/") => return "human",
+                _ => {}
+            }
+        }
     }
     if pointer == "/listener/bind" {
         "127.0.0.1:8080"
@@ -745,21 +837,28 @@ fn semantic_report(
         .loaded
         .as_ref()
         .map(|loaded| {
-            loaded
-                .config
-                .findings(declared, loaded.development.as_ref())
-                .into_iter()
-                .filter(|finding| !check.defers_within(&finding.path))
-                .map(|finding| {
-                    check.error_at(
-                        KIND,
-                        &finding.code,
-                        &finding.path,
-                        finding.message,
-                        finding.suggested_action,
-                    )
-                })
-                .collect::<Vec<_>>()
+            let mut all = loaded.config.resource_server.issuers.check_file(
+                RESOURCE_SERVER_ISSUERS_POINTER,
+                check,
+                KIND,
+            );
+            all.extend(
+                loaded
+                    .config
+                    .findings_inner(declared, loaded.development.as_ref(), false)
+                    .into_iter()
+                    .filter(|finding| !check.defers_within(&finding.path))
+                    .map(|finding| {
+                        check.error_at(
+                            KIND,
+                            &finding.code,
+                            &finding.path,
+                            finding.message,
+                            finding.suggested_action,
+                        )
+                    }),
+            );
+            all
         })
         .unwrap_or_default();
     check.report_with(KIND, diagnostics)
