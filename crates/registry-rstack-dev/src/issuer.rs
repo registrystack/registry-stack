@@ -4,6 +4,7 @@
 use anyhow::{ensure, Context, Result};
 use registry_platform_crypto::{
     generate_private_jwk, jws::sign_compact_jws, GeneratedKeyAlgorithm, LocalJwkSigner, PrivateJwk,
+    PublicJwk,
 };
 use serde_json::{json, Value};
 use std::path::Path;
@@ -28,6 +29,7 @@ pub(super) fn token_expiry(run_expires: u64, now: u64) -> u64 {
 
 pub(super) struct Issuer {
     signer: LocalJwkSigner,
+    public_key: PublicJwk,
     public_jwks: Value,
     runtime: tokio::runtime::Runtime,
 }
@@ -55,14 +57,20 @@ impl Issuer {
     }
 
     fn from_key(key: PrivateJwk) -> Result<Self> {
-        let public_jwks = json!({"keys": [key.public()]});
+        let public_key = key.public();
+        let public_jwks = json!({"keys": [&public_key]});
         Ok(Self {
             signer: LocalJwkSigner::new(key)?,
+            public_key,
             public_jwks,
             runtime: tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?,
         })
+    }
+
+    pub(super) fn public_key(&self) -> &PublicJwk {
+        &self.public_key
     }
 
     pub(super) fn public_jwks(&self) -> Value {
@@ -118,6 +126,103 @@ impl Issuer {
             None,
         )
         .await
+    }
+
+    pub(super) async fn sign_client_access(
+        &self,
+        input: &RunInput,
+        person: &TestPerson,
+        product: Product,
+        requested_scopes: &[String],
+        expires: u64,
+        lifetime: u64,
+    ) -> Result<Zeroizing<String>> {
+        self.sign_access(
+            input,
+            person,
+            product,
+            &person.client,
+            requested_scopes,
+            expires,
+            lifetime,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn sign_exchanged(
+        &self,
+        input: &RunInput,
+        product: Product,
+        subject: &str,
+        client_id: &str,
+        grant: &plan::Grant,
+        requested_scopes: &[String],
+        expires: u64,
+    ) -> Result<Zeroizing<String>> {
+        let now = clock()?;
+        ensure!(expires > now, "the exchanged token lifetime has expired");
+        let granted: std::collections::BTreeSet<_> = grant.scopes.iter().collect();
+        ensure!(
+            !requested_scopes.is_empty()
+                && requested_scopes.iter().all(|scope| granted.contains(scope)),
+            "requested scope is not granted to the client"
+        );
+        let scopes = requested_scopes
+            .iter()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        let scope_value = scopes.into_iter().collect::<Vec<_>>().join(" ");
+        let mut claims = grant.claims.clone();
+        if product == Product::Breg {
+            if let Some(authority) = &input.breg_authority {
+                claims.insert(authority.principal.clone(), json!(subject));
+            }
+        }
+        if product == Product::Casework {
+            if let Some(principal) = input.casework_principals.get(&grant.profile) {
+                if principal != "sub" {
+                    claims.insert(principal.clone(), json!(subject));
+                }
+            }
+        }
+        if product == Product::Evidence {
+            claims.insert("evidence_tags".to_owned(), json!([grant.profile]));
+            claims
+                .entry("registry_actor_kind".to_owned())
+                .or_insert_with(|| json!("service"));
+        }
+        claims.extend([
+            ("iss".to_owned(), json!(input.plan.issuer)),
+            (
+                "aud".to_owned(),
+                json!(input.plan.product(product).audience),
+            ),
+            ("sub".to_owned(), json!(subject)),
+            ("client_id".to_owned(), json!(client_id)),
+            ("scope".to_owned(), json!(scope_value)),
+            ("iat".to_owned(), json!(now)),
+            ("exp".to_owned(), json!(expires)),
+            ("jti".to_owned(), json!(uuid::Uuid::new_v4())),
+            (
+                "registry_assertion_issuer".to_owned(),
+                json!(input.plan.issuer),
+            ),
+            (
+                "registry_posture".to_owned(),
+                json!(registry_platform_config::DEVELOPMENT),
+            ),
+        ]);
+        let header = json!({"typ": "at+jwt"});
+        let bytes = serde_json::to_vec(&Value::Object(claims))?;
+        let token = sign_compact_jws(
+            header.as_object().expect("header object").clone(),
+            &bytes,
+            &self.signer,
+        )
+        .await?;
+        Ok(Zeroizing::new(token))
     }
 
     #[cfg(test)]
@@ -225,13 +330,15 @@ impl Issuer {
             json!(plan.product(product).audience)
         };
         if product == Product::Breg || forward_context {
-            let authority = input.breg_authority.as_ref().expect("BReg authority");
-            claims.insert(authority.principal.clone(), json!(person.subject));
+            if let Some(authority) = &input.breg_authority {
+                claims.insert(authority.principal.clone(), json!(person.subject));
+            }
         }
         if product == Product::Casework {
-            let principal = &input.casework_principals[&grant.profile];
-            if principal != "sub" {
-                claims.insert(principal.clone(), json!(person.subject));
+            if let Some(principal) = input.casework_principals.get(&grant.profile) {
+                if principal != "sub" {
+                    claims.insert(principal.clone(), json!(person.subject));
+                }
             }
         }
         if product == Product::Evidence {

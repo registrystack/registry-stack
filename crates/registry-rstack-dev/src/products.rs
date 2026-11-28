@@ -5271,6 +5271,7 @@ mod tests {
             managed_database: false,
             project_key: None,
             clean: false,
+            issuer_only: false,
         }
     }
 

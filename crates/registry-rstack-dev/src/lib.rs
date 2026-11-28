@@ -134,6 +134,13 @@ enum Entry {
         json: bool,
         project: PathBuf,
     },
+    Issuer {
+        #[arg(long)]
+        ttl: Option<String>,
+        #[arg(long)]
+        json: bool,
+        project: PathBuf,
+    },
     Status {
         #[arg(long)]
         json: bool,
@@ -188,6 +195,11 @@ struct RunInput {
     project_key: Option<String>,
     #[serde(default)]
     clean: bool,
+    /// When true, the supervisor runs only the loopback development issuer
+    /// (JWKS + OAuth token endpoint with RFC 8693 token exchange) and starts
+    /// no products or databases.
+    #[serde(default)]
+    issuer_only: bool,
 }
 
 impl RunInput {
@@ -623,6 +635,14 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
             });
             (json, outcome.map(|value| (value, u8::from(failed))))
         }
+        Entry::Issuer { project, ttl, json } => {
+            let outcome = require_development(declared(None))
+                .map_err(|(code, message, action)| {
+                    Usage(format!("{code}: {message}. {action}")).into()
+                })
+                .and_then(|()| issuer_start(&project, ttl.as_deref()));
+            (json, outcome.map(|value| (value, 0)))
+        }
         Entry::Status { run_id, json } => (json, status(&run_id).map(|value| (value, 0))),
         Entry::Token {
             run_id,
@@ -808,6 +828,12 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
     }
     if let Some(issuer) = report["issuer"].as_str() {
         writeln!(output, "  Issuer {issuer}")?;
+    }
+    if let Some(jwks) = report["jwks_uri"].as_str() {
+        writeln!(output, "  JWKS {jwks}")?;
+    }
+    if let Some(token_endpoint) = report["token_endpoint"].as_str() {
+        writeln!(output, "  Token endpoint {token_endpoint}")?;
     }
     if let Some(application) = report["application"].as_str() {
         writeln!(output, "  Application {application}")?;
@@ -1097,17 +1123,73 @@ fn start(
         managed_database,
         project_key,
         clean,
+        issuer_only: false,
     };
+    spawn_supervisor(&base, &root, &input, &signals)
+}
+
+fn issuer_start(project: &Path, ttl: Option<&str>) -> Result<Value> {
+    let ttl_seconds = parse_ttl(ttl.unwrap_or(DEFAULT_TTL))?;
+    let project = project.canonicalize().with_context(|| {
+        format!(
+            "cannot open the development project directory {}",
+            project.display()
+        )
+    })?;
+    let loaded = plan::load(&project)?;
+    let plan = loaded.plan;
+    ensure!(
+        plan.jwks_uri().is_none(),
+        "rstack dev issuer manages its own signing key; remove externalJwksUri from dev.yaml"
+    );
+    bindings::validate_issuer_clients(&plan)?;
+    let signals = signals()?;
+    let run_id = Uuid::new_v4().simple().to_string();
+    let base = state_dir()?;
+    if let Some(parent) = base.parent().filter(|path| !path.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    ensure_private(&base, true)?;
+    let base = base.canonicalize()?;
+    let root = base.join(&run_id);
+    private_directory(&root)?;
+    let input = RunInput {
+        run_id,
+        project,
+        application_root: None,
+        application_node: None,
+        plan,
+        scenarios: Vec::new(),
+        scenario_digest: loaded.scenario_digest,
+        ttl_seconds,
+        schema_people: Vec::new(),
+        breg_authority: None,
+        casework_principals: BTreeMap::new(),
+        binaries: BTreeMap::new(),
+        managed_database: false,
+        project_key: None,
+        clean: false,
+        issuer_only: true,
+    };
+    spawn_supervisor(&base, &root, &input, &signals)
+}
+
+fn spawn_supervisor(
+    base: &Path,
+    root: &Path,
+    input: &RunInput,
+    signals: &AtomicBool,
+) -> Result<Value> {
     let preparation = (|| {
-        write_private(&root.join("input.json"), &capture_input(&input)?)?;
+        write_private(&root.join("input.json"), &capture_input(input)?)?;
         private_directory(&root.join(guard::DIRECTORY))?;
         write_private(&root.join(POSTGRES_IDENTITY), b"null")?;
-        let supervisor_log = open_supervisor_log(&root)?;
+        let supervisor_log = open_supervisor_log(root)?;
         Command::new(env::current_exe()?)
             .env(POSTURE_ENV, DEVELOPMENT)
             .arg(COMMAND)
             .arg("supervisor")
-            .arg(&root)
+            .arg(root)
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1118,7 +1200,7 @@ fn start(
     let mut child = match preparation {
         Ok(child) => child,
         Err(error) => {
-            let kept = remove_failed_run(&root, &input.run_id)
+            let kept = remove_failed_run(root, &input.run_id)
                 .context("cannot remove unstarted run directory")?;
             return Err(note_kept_logs(error, kept));
         }
@@ -1143,11 +1225,11 @@ fn start(
             Ok(Ok(WorkerReply::Ready { report })) => return Ok(report),
             Ok(Ok(WorkerReply::Failed { error, operational })) => {
                 let error = restore_failure(error, operational);
-                let kept_logs = failed_logs_dir(&base, &input.run_id);
+                let kept_logs = failed_logs_dir(base, &input.run_id);
                 if root.join("worker.lock").exists() {
                     if let Err(cleanup) = stop(&input.run_id) {
                         return Err(startup_error(
-                            &root,
+                            root,
                             &input.run_id,
                             error.context(format!(
                                 "automatic cleanup could not finish: {cleanup:#}"
@@ -1155,7 +1237,7 @@ fn start(
                         ));
                     }
                 } else if root.exists() {
-                    remove_failed_run(&root, &input.run_id)
+                    remove_failed_run(root, &input.run_id)
                         .context("cannot remove unstarted run directory")?;
                 }
                 return Err(note_kept_logs(
@@ -1168,22 +1250,22 @@ fn start(
                     && root.exists()
                     && !root.join("worker.lock").exists()
                 {
-                    remove_failed_run(&root, &input.run_id)
+                    remove_failed_run(root, &input.run_id)
                         .context("cannot remove unstarted run directory")?;
                 }
-                return Err(startup_error(&root, &input.run_id, error));
+                return Err(startup_error(root, &input.run_id, error));
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Err(startup_error(
-                    &root,
+                    root,
                     &input.run_id,
                     anyhow::anyhow!("the supervisor lost its startup report"),
                 ));
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if let Some(error) = start_abandoned(&signals, deadline) {
-            stop(&input.run_id).map_err(|error| startup_error(&root, &input.run_id, error))?;
+        if let Some(error) = start_abandoned(signals, deadline) {
+            stop(&input.run_id).map_err(|error| startup_error(root, &input.run_id, error))?;
             return Err(error);
         }
     }
@@ -1323,6 +1405,9 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         restored.run_id == name,
         "captured development plan has a different run ID"
     );
+    if restored.issuer_only {
+        return issuer_worker(root, restored, output);
+    }
     if let Some(key) = &restored.project_key {
         ensure!(
             restored.managed_database
@@ -1715,6 +1800,106 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
     drop(clean_gate);
     drop(lock);
     drop(project_lock);
+    Ok(())
+}
+
+fn issuer_worker(root: &Path, mut restored: RunInput, output: &mut dyn Write) -> Result<()> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .context("reserve development issuer loopback listener")
+        .map_err(operational)?;
+    restored.plan.issuer = format!("http://{}", listener.local_addr()?);
+    let input = Arc::new(restored);
+    let signals = signals()?;
+    let clean_gate = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(root.join(CLEAN_GATE))?;
+    let lock = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(root.join("worker.lock"))?;
+    flock(&lock, FlockOperation::LockExclusive)?;
+    ensure_private(root, false)?;
+    write_private(&root.join("input.json"), &capture_input(&input)?)?;
+
+    let mut server = None;
+    let mut expiry = None;
+    let prepared = catch_startup(|| {
+        let issuer = Arc::new(Issuer::create(root)?);
+        let expires_at = clock()? + input.ttl_seconds;
+        let started = bindings::DevelopmentIssuerServer::start(
+            listener,
+            root,
+            input.clone(),
+            issuer,
+            expires_at,
+        )?;
+        let report = json!({
+            "schema_version": SCHEMA,
+            "run_id": input.run_id,
+            "status": "ready",
+            "issuer": started.origin,
+            "jwks_uri": started.jwks_uri,
+            "token_endpoint": started.token_endpoint,
+            "clients": started.clients_report,
+            "people": input.plan.people.keys().collect::<Vec<_>>(),
+            "expires_at": expires_at,
+            "logs": root.join("logs"),
+        });
+        server = Some(started);
+        expiry = Some(expires_at);
+        write_private(&root.join(REPORT), &capture_report(&report)?)?;
+        Ok::<_, anyhow::Error>(report)
+    });
+
+    let mut failure = None;
+    match prepared {
+        Ok(report) => {
+            if let Err(error) = reply(output, &WorkerReply::Ready { report }) {
+                failure = Some(WorkerReply::failure(
+                    format!("cannot report development issuer readiness: {error}"),
+                    true,
+                ));
+            } else {
+                let deadline = Instant::now() + Duration::from_secs(input.ttl_seconds);
+                while Instant::now() < deadline
+                    && !stopping(root, &signals)
+                    && !expiry.is_some_and(|at| clock().map_or(true, |now| expired(now, at)))
+                {
+                    if server
+                        .as_ref()
+                        .is_some_and(|issuer_server| !issuer_server.alive())
+                    {
+                        break;
+                    }
+                    thread::sleep(POLL);
+                }
+            }
+        }
+        Err(error) => failure = Some(WorkerReply::failed(&error)),
+    }
+    drop(server.take());
+    let stopped = simple_report(&input.run_id, "stopping");
+    let mark_stopping = write_private(&root.join(REPORT), &serde_json::to_vec(&stopped)?);
+    let removed = if failure.is_some() {
+        keep_logs(root, &input.run_id).map(drop)
+    } else {
+        Ok(())
+    }
+    .and_then(|()| remove_run_dir(root));
+    if let Some(WorkerReply::Failed { error, operational }) = failure {
+        let error = match removed.as_ref() {
+            Ok(()) => error,
+            Err(cleanup) => format!("{error}; run {} {cleanup}", input.run_id),
+        };
+        reply(output, &WorkerReply::failure(error, operational))?;
+    }
+    removed?;
+    mark_stopping?;
+    drop(clean_gate);
+    drop(lock);
     Ok(())
 }
 

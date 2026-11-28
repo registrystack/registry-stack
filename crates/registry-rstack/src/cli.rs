@@ -239,6 +239,19 @@ enum DevCommand {
         #[arg(long, value_name = "DURATION")]
         ttl: Option<String>,
     },
+    /// Start a development issuer for a registry project without starting services.
+    ///
+    /// Serves a loopback ES256 JWKS endpoint and an OAuth token endpoint supporting
+    /// private-key JWT client credentials and RFC 8693 token exchange.
+    #[command(after_help = "Example:\n  rstack dev issuer ./my-registry-project --ttl 1h")]
+    Issuer {
+        /// Project directory containing dev.yaml.
+        #[arg(value_name = "PROJECT")]
+        project: PathBuf,
+        /// Lifetime after readiness, from 1s to 24h. Defaults to 8h.
+        #[arg(long, value_name = "DURATION")]
+        ttl: Option<String>,
+    },
     /// Report the state of a development environment.
     #[command(after_help = "Example:\n  rstack dev status 0123456789abcdef0123456789abcdef")]
     Status {
@@ -1709,7 +1722,10 @@ fn dev_help(format: ReportFormat) -> Result<(), CliFailure> {
 }
 
 fn admit_dev(action: &DevCommand, format: ReportFormat) -> Result<(), CliFailure> {
-    if !matches!(action, DevCommand::Check { .. } | DevCommand::Start { .. }) {
+    if !matches!(
+        action,
+        DevCommand::Check { .. } | DevCommand::Start { .. } | DevCommand::Issuer { .. }
+    ) {
         return Ok(());
     }
     // The hosted commands also enforce this when called directly.
@@ -1730,7 +1746,7 @@ fn admit_dev(action: &DevCommand, format: ReportFormat) -> Result<(), CliFailure
         Ok(_) => return Ok(()),
     };
 
-    if matches!(action, DevCommand::Start { .. }) {
+    if matches!(action, DevCommand::Start { .. } | DevCommand::Issuer { .. }) {
         return Err(format!("{code}: {message}. {fix}").into());
     }
 
@@ -1803,6 +1819,13 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
             project.as_os_str(),
             database_url.as_deref(),
             DevNeeds::start(project),
+        ),
+        DevCommand::Issuer { project, ttl } => (
+            "issuer",
+            ttl.iter().map(|ttl| option("ttl", ttl.as_ref())).collect(),
+            project.as_os_str(),
+            None,
+            DevNeeds::any_host(),
         ),
         DevCommand::Status { run_id } => (
             "status",
