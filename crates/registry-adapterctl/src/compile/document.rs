@@ -294,6 +294,14 @@ pub(crate) fn assemble(
                             }
                         }
                     },
+                    "403": {
+                        "description": "The authenticated caller is not admitted.",
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {"$ref": "#/components/schemas/Problem"}
+                            }
+                        }
+                    },
                     "503": {
                         "description": "The Adapter could not verify protocol readiness.",
                         "content": {
@@ -1310,6 +1318,16 @@ mod tests {
             paths[registry_adapter::engine::effective_contract::WELL_KNOWN_PATH]["get"]
                 ["operationId"],
             "adapter-effective-contract"
+        );
+        let responses = &paths[registry_adapter::engine::effective_contract::WELL_KNOWN_PATH]
+            ["get"]["responses"];
+        assert!(
+            responses.get("403").is_some(),
+            "effective-contract must document 403 admission refusals"
+        );
+        assert_eq!(
+            responses["403"]["content"]["application/problem+json"]["schema"]["$ref"],
+            "#/components/schemas/Problem"
         );
     }
 

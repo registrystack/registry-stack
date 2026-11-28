@@ -1066,6 +1066,16 @@
             },
             "description": "The machine caller was not authenticated."
           },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The authenticated caller is not admitted."
+          },
           "503": {
             "content": {
               "application/problem+json": {

@@ -610,9 +610,6 @@ const fn payment_refusal_error(check: FailedCheck) -> Error {
 fn caller_refusal_error(error: CallerRefusal) -> HttpError {
     let code = match error {
         CallerRefusal::DevelopmentAssertion => Error::Unauthenticated,
-        CallerRefusal::Unauthenticated(note) if note.check == FailedCheck::KeySourceUnavailable => {
-            Error::Unauthenticated
-        }
         other => payment_refusal_error(other.failed_check()),
     };
     HttpError {
@@ -1288,6 +1285,19 @@ mod tests {
                 .get(axum::http::header::WWW_AUTHENTICATE),
             Some(&registry_platform_httpsec::bearer_challenge())
         );
+    }
+
+    #[test]
+    fn config_refused_key_sources_answer_503() {
+        let refused = caller_refusal_error(CallerRefusal::unauthenticated(
+            FailedCheck::KeySourceUnavailable,
+        ))
+        .into_response();
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(refused
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .is_none());
     }
 
     #[test]

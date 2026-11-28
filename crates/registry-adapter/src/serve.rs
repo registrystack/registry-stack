@@ -139,30 +139,20 @@ impl Authenticator {
     pub async fn authenticate(&self, token: &str) -> Result<Caller, CallerRefusal> {
         validate_compact_access_token(token)
             .map_err(|_| CallerRefusal::unauthenticated(FailedCheck::CredentialMalformed))?;
-        let caller = self
-            .issuers
-            .verify(token)
-            .await
-            .map_err(|refusal| match refusal.error {
-                OidcError::Transport(_)
-                | OidcError::BoundedRead(_)
-                | OidcError::FetchUrl(_)
-                | OidcError::HttpStatus(_)
-                | OidcError::InvalidUrl
-                | OidcError::Parse
-                | OidcError::InvalidJwk
-                | OidcError::EmptyKeySet
-                | OidcError::MissingIssuer
-                | OidcError::ConflictingEndpointConfiguration => CallerRefusal::Unavailable,
-                OidcError::DevelopmentAssertion => CallerRefusal::DevelopmentAssertion,
-                _ => {
-                    let mut note = RefusalNote::new(refusal.failed_check());
-                    if let Some(remedy) = refusal.remedy {
-                        note = note.with_remedy(remedy);
-                    }
-                    CallerRefusal::Unauthenticated(note)
+        let caller = self.issuers.verify(token).await.map_err(|refusal| {
+            use registry_platform_authcommon::RefusalClass;
+            if matches!(refusal.error, OidcError::DevelopmentAssertion) {
+                CallerRefusal::DevelopmentAssertion
+            } else if refusal.failed_check().class() == RefusalClass::Unavailable {
+                CallerRefusal::Unavailable
+            } else {
+                let mut note = RefusalNote::new(refusal.failed_check());
+                if let Some(remedy) = refusal.remedy {
+                    note = note.with_remedy(remedy);
                 }
-            })?;
+                CallerRefusal::Unauthenticated(note)
+            }
+        })?;
         let verified = caller.token;
         // An exchanged token names the authority whose assertion produced
         // it. This runtime declares no assertion authority, so it admits
