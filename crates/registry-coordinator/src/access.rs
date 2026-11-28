@@ -8,10 +8,10 @@ use registry_platform_config::{
     SecretProvidersConfig,
 };
 use registry_platform_oidc::{
-    fetch_discovery_for_issuer, parse_static_jwks, refuses_development_assertion,
-    AccessTokenAlgorithm, CallerKind, ClaimNames, DeclaredKinds, IssuerEntry, IssuerNetworkPolicy,
-    IssuerSet, JwksFetcher, JwksFetcherConfig, OidcDiscoveryConfig, OidcError, PeerPolicy,
-    TokenVerifier, TokenVerifierConfig, ASSERTION_ISSUER_CLAIM,
+    fetch_discovery_for_issuer, parse_static_jwks, AccessTokenAlgorithm, CallerKind, ClaimNames,
+    DeclaredKinds, IssuerEntry, IssuerNetworkPolicy, IssuerSet, JwksFetcher, JwksFetcherConfig,
+    OidcDiscoveryConfig, OidcError, PeerPolicy, TokenVerifier, TokenVerifierConfig,
+    ASSERTION_ISSUER_CLAIM,
 };
 use registry_platform_yaml::{escape_pointer_segment, Diagnostic, Related};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -555,7 +555,6 @@ pub struct Authenticator {
     issuers: IssuerSet,
     policies: BTreeMap<String, ClientPolicy>,
     settings: BTreeMap<Arc<str>, IssuerSettings>,
-    peer_policy: PeerPolicy,
 }
 
 struct IssuerSettings {
@@ -684,19 +683,20 @@ impl Authenticator {
             verifiers.push(entry);
         }
         let issuers = IssuerSet::new(verifiers, ClaimNames::default())
-            .map_err(|error| CoordinatorError::new("access.configuration", error.to_string()))?;
+            .map_err(|error| CoordinatorError::new("access.configuration", error.to_string()))?
+            .with_peer_policy(PeerPolicy::RefuseDevelopmentPeer);
         Ok(Self {
             issuers,
             policies,
             settings,
-            peer_policy: PeerPolicy::RefuseDevelopmentPeer,
         })
     }
 
-    /// Configures whether development-marked bearer tokens are accepted.
+    /// Enforce `peer_policy` on development-marked tokens across every issuer
+    /// entry.
     #[must_use]
-    pub const fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
-        self.peer_policy = peer_policy;
+    pub fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
+        self.issuers = self.issuers.with_peer_policy(peer_policy);
         self
     }
     pub async fn authenticate(&self, token: &str) -> Result<Caller> {
@@ -707,9 +707,6 @@ impl Authenticator {
             .verify(token)
             .await
             .map_err(verification_error)?;
-        if refuses_development_assertion(&caller.token, self.peer_policy) {
-            return Err(unauthenticated(FailedCheck::TokenClaims));
-        }
         let settings = self.settings.get(&caller.issuer_id).ok_or_else(refused)?;
         let verified = caller.token;
         if !settings.assertion_issuers && verified.claims.extra.contains_key(ASSERTION_ISSUER_CLAIM)
@@ -986,7 +983,7 @@ mod tests {
             .err()
             .expect("production refuses marked token");
         assert_eq!(error.code, "access.unauthenticated");
-        assert_eq!(error.check, Some(FailedCheck::TokenClaims));
+        assert_eq!(error.check, Some(FailedCheck::TaskGrantClaims));
 
         let exchanged = sign(json!({
             "registry_assertion_issuer": authority,
@@ -998,10 +995,103 @@ mod tests {
             .err()
             .expect("production refuses marked exchanged token");
         assert_eq!(error.code, "access.unauthenticated");
-        assert_eq!(error.check, Some(FailedCheck::TokenClaims));
+        assert_eq!(error.check, Some(FailedCheck::TaskGrantClaims));
 
         let dev = auth.with_peer_policy(PeerPolicy::AcceptDevelopmentPeer);
         dev.authenticate(&marked).await.unwrap();
         dev.authenticate(&exchanged).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn production_refuses_a_development_marked_token_and_development_admits_it() {
+        use base64::Engine as _;
+        use jsonwebtoken::{Algorithm, EncodingKey, Header};
+        use registry_platform_oidc::{PeerPolicy, POSTURE_CLAIM};
+        use serde_json::json;
+
+        const ISSUER: &str = "https://issuer.example.test";
+        const AUDIENCE: &str = "urn:coordinator:test";
+        const CLIENT: &str = "coordinator-client";
+        const SUBJECT: &str = "coordinator-subject";
+        const SECRET: &[u8] = b"01234567890123456789012345678901";
+
+        let keys = Arc::new(JwksFetcher::new_static(
+            serde_json::from_value(json!({"keys": [{
+                "kty": "oct",
+                "kid": "test",
+                "alg": "HS256",
+                "use": "sig",
+                "k": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(SECRET),
+            }]}))
+            .unwrap(),
+            JwksFetcherConfig::defaults(),
+        ));
+        let build = |peer_policy| {
+            let verifier = TokenVerifierConfig::access_token_profile(
+                ISSUER,
+                vec![AUDIENCE.to_owned()],
+                vec![Algorithm::HS256],
+                registry_platform_oidc::access_token_typ_set("at+jwt"),
+            )
+            .with_allowed_clients(vec![CLIENT.to_owned()]);
+            let entry = IssuerEntry::new(
+                "main",
+                TokenVerifier::new(verifier, Arc::clone(&keys)),
+                DeclaredKinds::None,
+            );
+            let policy = ClientPolicy {
+                subjects: vec![SUBJECT.to_owned()],
+                required_scopes: vec!["coordinator:operate".to_owned()],
+                workflows: vec!["follow-up".to_owned()],
+                actions: vec![Action::Status],
+                operator: false,
+            };
+            Authenticator::new(
+                vec![(entry, "scope".to_owned(), false)],
+                BTreeMap::from([(CLIENT.to_owned(), policy)]),
+            )
+            .expect("authenticator")
+            .with_peer_policy(peer_policy)
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let mut header = Header::new(Algorithm::HS256);
+        header.kid = Some("test".to_owned());
+        header.typ = Some("at+jwt".to_owned());
+        let marked = jsonwebtoken::encode(
+            &header,
+            &json!({
+                "iss": ISSUER,
+                "aud": AUDIENCE,
+                "sub": SUBJECT,
+                "client_id": CLIENT,
+                "scope": "coordinator:operate",
+                "iat": now,
+                "exp": now + 300,
+                POSTURE_CLAIM: "development",
+            }),
+            &EncodingKey::from_secret(SECRET),
+        )
+        .unwrap();
+
+        let prod_err = build(PeerPolicy::RefuseDevelopmentPeer)
+            .authenticate(&marked)
+            .await
+            .err()
+            .expect("production refuses a development-marked token");
+        assert_eq!(prod_err.code, "access.unauthenticated");
+        assert_eq!(prod_err.check, Some(FailedCheck::TaskGrantClaims));
+        assert_eq!(
+            crate::problem::for_error(&prod_err.code),
+            Some(crate::problem::ProblemCode::AuthenticationRefused)
+        );
+
+        let dev_caller = build(PeerPolicy::AcceptDevelopmentPeer)
+            .authenticate(&marked)
+            .await
+            .expect("development admits a development-marked token");
+        assert_eq!(dev_caller.actor.client_id, CLIENT);
     }
 }

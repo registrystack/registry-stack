@@ -3,7 +3,8 @@
 ## Unreleased
 
 - `coordinatorctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
-- BREAKING: Production refuses verified bearer tokens marked with `registry_posture: development`; development posture accepts them. Migration: run local development services under `REGISTRY_STACK_POSTURE=development` when presenting `rstack dev` tokens.
+- BREAKING: Production runtimes refuse bearer tokens carrying `registry_posture: development` on every route with HTTP 401 `authentication.refused`. Development runtimes accept them. Migration: Point production Coordinator deployments at production token issuers.
+
 - The `reviewed-notice` tutorial session runs on released tools only using `rstack dev issuer` instead of building a Cargo issuer fixture.
 - Verify BReg runtime issuer and audience against fixture tokens in the shared-issuer journeys.
 
