@@ -178,11 +178,41 @@ async fn additions_conceal_unknown_non_owner_and_out_of_boundary_proposals_ident
         ("non-owner", &other.base_url, proposal.id()),
     ] {
         for (probe, key, etag_val, content_type, body) in [
-            ("missing-key", None, Some("\"dummy\""), "text/plain", b"probe".as_slice()),
-            ("missing-if-match", Some("k1"), None, "text/plain", b"probe".as_slice()),
-            ("wrong-media-type", Some("k2"), Some("\"dummy\""), "application/pdf", b"probe".as_slice()),
-            ("oversized", Some("k3"), Some("\"dummy\""), "text/plain", oversized.as_slice()),
-            ("well-formed", Some("k4"), Some("\"dummy\""), "text/plain", b"probe".as_slice()),
+            (
+                "missing-key",
+                None,
+                Some("\"dummy\""),
+                "text/plain",
+                b"probe".as_slice(),
+            ),
+            (
+                "missing-if-match",
+                Some("k1"),
+                None,
+                "text/plain",
+                b"probe".as_slice(),
+            ),
+            (
+                "wrong-media-type",
+                Some("k2"),
+                Some("\"dummy\""),
+                "application/pdf",
+                b"probe".as_slice(),
+            ),
+            (
+                "oversized",
+                Some("k3"),
+                Some("\"dummy\""),
+                "text/plain",
+                oversized.as_slice(),
+            ),
+            (
+                "well-formed",
+                Some("k4"),
+                Some("\"dummy\""),
+                "text/plain",
+                b"probe".as_slice(),
+            ),
         ] {
             let mut req = client
                 .post(format!(
@@ -220,9 +250,27 @@ async fn additions_conceal_unknown_non_owner_and_out_of_boundary_proposals_ident
         .await
         .unwrap();
     for (probe, key, etag_val, content_type, body) in [
-        ("missing-if-match", Some("b1"), None, "text/plain", b"probe".as_slice()),
-        ("wrong-media-type", Some("b2"), Some("\"dummy\""), "application/pdf", b"probe".as_slice()),
-        ("well-formed", Some("b3"), Some("\"dummy\""), "text/plain", b"probe".as_slice()),
+        (
+            "missing-if-match",
+            Some("b1"),
+            None,
+            "text/plain",
+            b"probe".as_slice(),
+        ),
+        (
+            "wrong-media-type",
+            Some("b2"),
+            Some("\"dummy\""),
+            "application/pdf",
+            b"probe".as_slice(),
+        ),
+        (
+            "well-formed",
+            Some("b3"),
+            Some("\"dummy\""),
+            "text/plain",
+            b"probe".as_slice(),
+        ),
     ] {
         let mut req = client
             .post(format!(

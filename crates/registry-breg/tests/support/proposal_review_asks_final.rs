@@ -125,11 +125,41 @@ async fn answer_conceals_unknown_non_owner_and_out_of_boundary_proposals_identic
         ("non-owner", &non_owner.base_url, id),
     ] {
         for (probe, content_type, key, etag, body) in [
-            ("missing-if-match", "application/json", Some("k1"), None, r#"{"text":"probe"}"#),
-            ("wrong-content-type", "text/plain", Some("k2"), Some("\"dummy\""), r#"{"text":"probe"}"#),
-            ("missing-key", "application/json", None, Some("\"dummy\""), r#"{"text":"probe"}"#),
-            ("malformed-json", "application/json", Some("k3"), Some("\"dummy\""), "{bad"),
-            ("well-formed", "application/json", Some("k4"), Some("\"dummy\""), r#"{"text":"probe"}"#),
+            (
+                "missing-if-match",
+                "application/json",
+                Some("k1"),
+                None,
+                r#"{"text":"probe"}"#,
+            ),
+            (
+                "wrong-content-type",
+                "text/plain",
+                Some("k2"),
+                Some("\"dummy\""),
+                r#"{"text":"probe"}"#,
+            ),
+            (
+                "missing-key",
+                "application/json",
+                None,
+                Some("\"dummy\""),
+                r#"{"text":"probe"}"#,
+            ),
+            (
+                "malformed-json",
+                "application/json",
+                Some("k3"),
+                Some("\"dummy\""),
+                "{bad",
+            ),
+            (
+                "well-formed",
+                "application/json",
+                Some("k4"),
+                Some("\"dummy\""),
+                r#"{"text":"probe"}"#,
+            ),
         ] {
             let mut req = client
                 .post(format!(
@@ -163,9 +193,27 @@ async fn answer_conceals_unknown_non_owner_and_out_of_boundary_proposals_identic
         .await
         .unwrap();
     for (probe, content_type, key, etag, body) in [
-        ("missing-if-match", "application/json", Some("b1"), None, r#"{"text":"probe"}"#),
-        ("wrong-content-type", "text/plain", Some("b2"), Some("\"dummy\""), r#"{"text":"probe"}"#),
-        ("well-formed", "application/json", Some("b3"), Some("\"dummy\""), r#"{"text":"probe"}"#),
+        (
+            "missing-if-match",
+            "application/json",
+            Some("b1"),
+            None,
+            r#"{"text":"probe"}"#,
+        ),
+        (
+            "wrong-content-type",
+            "text/plain",
+            Some("b2"),
+            Some("\"dummy\""),
+            r#"{"text":"probe"}"#,
+        ),
+        (
+            "well-formed",
+            "application/json",
+            Some("b3"),
+            Some("\"dummy\""),
+            r#"{"text":"probe"}"#,
+        ),
     ] {
         let mut req = client
             .post(format!(
@@ -180,9 +228,16 @@ async fn answer_conceals_unknown_non_owner_and_out_of_boundary_proposals_identic
             req = req.header("if-match", etag);
         }
         let resp = req.body(body).send().await.unwrap();
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "out-of-boundary / {probe}");
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_FOUND,
+            "out-of-boundary / {probe}"
+        );
         let body: Value = resp.json().await.unwrap();
-        assert_eq!(body["code"], "resource.not_found", "out-of-boundary / {probe}");
+        assert_eq!(
+            body["code"], "resource.not_found",
+            "out-of-boundary / {probe}"
+        );
     }
     drop(non_owner);
     fixture.finish().await;
@@ -603,7 +658,10 @@ async fn asks_order_newest_first_across_whole_second_and_fractional_timestamps()
     let newer = Uuid::new_v4();
     {
         let mut state = authority.state.asks.lock().unwrap();
-        for (ask, ts, text) in [(older, whole, "Older whole-second"), (newer, fractional, "Newer fractional")] {
+        for (ask, ts, text) in [
+            (older, whole, "Older whole-second"),
+            (newer, fractional, "Newer fractional"),
+        ] {
             state.entries.push(json!({
                 "eventId": Uuid::new_v4(),
                 "requestId": binding.request_id,
