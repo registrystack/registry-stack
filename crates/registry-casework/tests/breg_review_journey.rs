@@ -1347,32 +1347,35 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let progress_unavailable = Arc::new(AtomicBool::new(false));
     let progress_counter = Arc::clone(&progress_reads);
     let unavailable = Arc::clone(&progress_unavailable);
-    let casework = casework_router(HttpState {
-        posture: registry_platform_config::PostureReport::new(
-            registry_platform_config::DeclaredPosture {
-                posture: registry_platform_config::Posture::Production,
-                source: registry_platform_config::PostureSource::Flag,
-            },
-        ),
-        service,
-        authenticator: Arc::new(casework_auth),
-        project: Arc::new(project.clone()),
-    })
-    .layer(axum::middleware::from_fn(
-        move |request: axum::extract::Request, next: axum::middleware::Next| {
-            let count = Arc::clone(&progress_counter);
-            let unavailable = Arc::clone(&unavailable);
-            async move {
-                if request.uri().query() == Some("include=progress") {
-                    count.fetch_add(1, Ordering::SeqCst);
-                    if unavailable.load(Ordering::SeqCst) {
-                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    let casework =
+        casework_router(HttpState {
+            posture: registry_platform_config::PostureReport::new(
+                registry_platform_config::DeclaredPosture {
+                    posture: registry_platform_config::Posture::Production,
+                    source: registry_platform_config::PostureSource::Flag,
+                },
+            ),
+            service,
+            authenticator: Arc::new(casework_auth),
+            project: Arc::new(project.clone()),
+        })
+        .layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let count = Arc::clone(&progress_counter);
+                let unavailable = Arc::clone(&unavailable);
+                async move {
+                    if request.uri().query().is_some_and(|query| {
+                        query.split('&').any(|pair| pair == "include=progress")
+                    }) {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        if unavailable.load(Ordering::SeqCst) {
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        }
                     }
+                    next.run(request).await
                 }
-                next.run(request).await
-            }
-        },
-    ));
+            },
+        ));
     let casework_server =
         tokio::spawn(async move { axum::serve(casework_listener, casework).await.unwrap() });
     let proposal_id = Uuid::parse_str(proposal.id()).unwrap();

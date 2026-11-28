@@ -3812,7 +3812,7 @@ async fn an_initiator_reads_only_the_requester_visible_history_of_their_own_requ
         ),
         (
             json!({"registry_grant_request": "grant"}),
-            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
         ),
         (
             json!({"registry_actor_kind": "service"}),
@@ -6392,12 +6392,32 @@ async fn separate_human_source_credentials_bind_before_empty_inbox_and_guard_mut
         .items
         .is_empty());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    for patch in [
-        json!({"sub":"different-human"}),
-        json!({"iat":0,"exp":1}),
-        json!({"aud":AUDIENCE}),
-        json!({"registry_actor_kind":"service"}),
-        json!({"aud":[SOURCE_AUDIENCE]}),
+    for (patch, expected_status, expected_code) in [
+        (
+            json!({"sub":"different-human"}),
+            StatusCode::UNAUTHORIZED,
+            "authentication.refused",
+        ),
+        (
+            json!({"iat":0,"exp":1}),
+            StatusCode::UNAUTHORIZED,
+            "authentication.refused",
+        ),
+        (
+            json!({"aud":AUDIENCE}),
+            StatusCode::UNAUTHORIZED,
+            "authentication.refused",
+        ),
+        (
+            json!({"registry_actor_kind":"service"}),
+            StatusCode::FORBIDDEN,
+            "profile.not-authorized",
+        ),
+        (
+            json!({"aud":[SOURCE_AUDIENCE]}),
+            StatusCode::UNAUTHORIZED,
+            "authentication.refused",
+        ),
     ] {
         let mut claims = source_claims.clone();
         claims
@@ -6422,11 +6442,11 @@ async fn separate_human_source_credentials_bind_before_empty_inbox_and_guard_mut
             )
             .await
             .unwrap();
-        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(refused.status(), expected_status, "{patch}");
         protected(&refused);
         let problem: Value =
             serde_json::from_slice(&to_bytes(refused.into_body(), 32768).await.unwrap()).unwrap();
-        assert_eq!(problem["code"], "authentication.refused");
+        assert_eq!(problem["code"], expected_code, "{patch}");
         assert_eq!(problem["traceId"], "0123456789abcdef0123456789abcdef");
         assert!(client
             .review_tasks(
@@ -9682,6 +9702,34 @@ async fn the_ambiguity_answer_is_the_same_for_a_persisted_existing_and_a_missing
         "registry_actor_kind": "human",
     }));
 
+    // Prove the seeded task really exists (200) and the missing task really does not (404)
+    // when the caller supplies an explicit profile selector.
+    let existing_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/v1/review-tasks/{existing_task}?accessProfile=staff"))
+                .header("authorization", format!("Bearer {multi_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(existing_ok.status(), StatusCode::OK);
+    let missing_not_found = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/v1/review-tasks/{missing_task}?accessProfile=staff"))
+                .header("authorization", format!("Bearer {multi_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_not_found.status(), StatusCode::NOT_FOUND);
+
+    // Without accessProfile, both return the identical 400 ambiguity answer before any store read.
     let mut responses = Vec::new();
     for task_id in [existing_task, missing_task] {
         let response = app

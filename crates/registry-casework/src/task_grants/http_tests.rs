@@ -823,7 +823,7 @@ async fn task_http_approval_assertion_status_and_revocation_enforce_current_auth
         request(&f, "POST", &assertion_path, &agent, true, None, None)
             .await
             .0,
-        StatusCode::UNAUTHORIZED
+        StatusCode::FORBIDDEN
     );
     let multi = token_claims(
         json!({"sub":"agent","azp":"agent-client","registry_actor_kind":"agent","scope":"casework:grants:assert","aud":["urn:casework:test","urn:breg:test"]}),
@@ -955,9 +955,9 @@ async fn task_http_approval_assertion_status_and_revocation_enforce_current_auth
             .1["active"],
         false
     );
-    for extra in [
-        json!({"act":{"sub":"human"}}),
-        json!({"registry_grant_id":"forged"}),
+    for (extra, expected) in [
+        (json!({"act":{"sub":"human"}}), StatusCode::UNAUTHORIZED),
+        (json!({"registry_grant_id":"forged"}), StatusCode::FORBIDDEN),
     ] {
         let mut claims = json!({"sub":"agent","azp":"agent-client","registry_actor_kind":"agent","scope":"casework:grants:assert"});
         claims
@@ -976,7 +976,7 @@ async fn task_http_approval_assertion_status_and_revocation_enforce_current_auth
             )
             .await
             .0,
-            StatusCode::UNAUTHORIZED
+            expected
         );
     }
     let stored = f
@@ -1257,11 +1257,16 @@ async fn delegated_or_grant_bearing_human_tokens_cannot_approve_or_revoke_task_g
     let grant_id = grant["id"].as_str().unwrap();
     let revoke = format!("{base}/{grant_id}/revoke");
 
-    for (key, extra) in [
-        ("delegated-approval", json!({"act": {"sub": "agent"}})),
+    for (key, extra, expected) in [
+        (
+            "delegated-approval",
+            json!({"act": {"sub": "agent"}}),
+            StatusCode::UNAUTHORIZED,
+        ),
         (
             "grant-bearing-approval",
             json!({"registry_grant_id": "delegated-grant"}),
+            StatusCode::FORBIDDEN,
         ),
     ] {
         let mut claims = json!({
@@ -1287,13 +1292,13 @@ async fn delegated_or_grant_bearing_human_tokens_cannot_approve_or_revoke_task_g
             )
             .await
             .0,
-            StatusCode::UNAUTHORIZED
+            expected
         );
         assert_eq!(
             request(&f, "POST", &revoke, &credential, true, None, None)
                 .await
                 .0,
-            StatusCode::UNAUTHORIZED
+            expected
         );
     }
 

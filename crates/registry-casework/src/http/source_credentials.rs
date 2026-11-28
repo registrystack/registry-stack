@@ -135,8 +135,8 @@ fn route_roles(target: Target) -> &'static [CaseworkActsAs] {
         | Target::Task {
             kind: TaskTargetKind::Read | TaskTargetKind::Other,
             ..
-        } => REVIEWER_ROLES,
-        Target::Request { .. } => REVIEWER_OR_REQUESTER_ROLES,
+        }
+        | Target::Request { .. } => REVIEWER_ROLES,
         Target::Collection(CollectionTarget::Supervisor)
         | Target::Task {
             kind: TaskTargetKind::Assign,
@@ -226,7 +226,7 @@ async fn require_source_authorization(
     let Some(target @ Target::Collection(_)) = target(method, path) else {
         return Ok(());
     };
-    let Ok((access_profile, _)) = split_access_profile_query(query) else {
+    let Ok(super::SplitQuery { access_profile, .. }) = split_access_profile_query(query) else {
         return Ok(());
     };
     let Ok((actor, _)) = authenticate(
@@ -275,7 +275,7 @@ async fn admit(
     registry_platform_authcommon::validate_compact_access_token(source)
         .map_err(|_| HttpError::AuthenticationRefused(FailedCheck::CredentialMalformed))?;
     single_header(headers, AUTHORIZATION.as_str())?;
-    let (access_profile, _) = split_access_profile_query(query)?;
+    let super::SplitQuery { access_profile, .. } = split_access_profile_query(query)?;
     if !headers.contains_key(SOURCE_PROFILE_HEADER) {
         return Err(HttpError::SourceProfileRequired);
     }
