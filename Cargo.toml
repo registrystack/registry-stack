@@ -163,6 +163,7 @@ registry-manifest-core = { path = "crates/registry-manifest-core", version = "0.
 registry-manifest-cli = { path = "crates/registry-manifest-cli", version = "0.49.0" }
 registry-rstack = { path = "crates/registry-rstack", version = "0.49.0" }
 registry-rstack-dev = { path = "crates/registry-rstack-dev", version = "0.49.0" }
+registry-session = { path = "crates/registry-session", version = "0.49.0" }
 registry-record = { path = "crates/registry-record", version = "0.49.0" }
 registry-render = { path = "crates/registry-render", version = "0.49.0" }
 registry-render-client = { path = "crates/registry-render-client", version = "0.49.0" }
