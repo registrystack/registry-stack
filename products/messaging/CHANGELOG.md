@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- BREAKING: Production refuses verified bearer tokens marked with `registry_posture: development`; development posture accepts them. Migration: run local development services under `REGISTRY_STACK_POSTURE=development` when presenting `rstack dev` tokens.
 - Verify external-issuer delivery and operator submit refusal in the shared-issuer journey.
 
 - Clean up managed project data through `rstack dev` after fixture runs.

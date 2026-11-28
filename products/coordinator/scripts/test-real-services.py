@@ -462,7 +462,7 @@ def prepare_native(destination, environment=None):
 
 class Journey:
     def __init__(self, root, binaries, wait_seconds, build_manifest=None, authority_preflight=False,
-                 required_binaries=None, require_reviewed_notice_starter=True):
+                 required_binaries=None, require_reviewed_notice_starter=True, use_dev_issuer=False):
         self.root = root
         self.started_at = stamp()
         self.source_at_start = source_digest()
@@ -470,16 +470,22 @@ class Journey:
         self.build_provenance = json.loads(build_manifest.read_text()) if build_manifest else None
         self.wait_seconds = wait_seconds
         self.authority_preflight = authority_preflight
+        self.use_dev_issuer = use_dev_issuer
         self.proxies = []
         self.log_index = 0
         self.children = []
         self.rstack_runs = []
+        self.dev_issuer_run = None
+        self.dev_issuer_clients = {}
         self.issuer_root = root / "thunderid"
         self.issuer_clients = None
         self.issuer_resource = "urn:example:coordinator:breg"
-        self.issuer_fixture = binaries / "journey-issuer"
-        if not self.issuer_fixture.is_file():
-            self.issuer_fixture = binaries / "examples/journey-issuer"
+        self.casework_resource = "urn:example:casework" if use_dev_issuer else self.issuer_resource
+        self.issuer_fixture = None
+        if not use_dev_issuer:
+            self.issuer_fixture = binaries / "journey-issuer"
+            if not self.issuer_fixture.is_file():
+                self.issuer_fixture = binaries / "examples/journey-issuer"
         self.containers = []
         self.mailpit_url = None
         self.env = os.environ.copy()
@@ -532,18 +538,19 @@ class Journey:
             env = f"export DYLD_FALLBACK_LIBRARY_PATH={shlex.quote(':'.join(dylibs))}\n" if sys.platform == "darwin" and dylibs else ""
             private(wrapper, "#!/bin/sh\n" + env + f"exec {shlex.quote(str(frozen))} \"$@\"\n")
             wrapper.chmod(0o700)
-        assert self.issuer_fixture.is_file(), "build the journey-issuer example with the session feature"
-        fixture_digest = file_digest(self.issuer_fixture)
-        frozen = frozen_binaries / "journey-issuer"
-        shutil.copy2(self.issuer_fixture, frozen)
-        frozen.chmod(0o500)
-        assert file_digest(frozen) == fixture_digest
-        if self.build_provenance:
-            assert self.build_provenance["helperSha256"]["journey-issuer"] == fixture_digest
-        self.issuer_fixture = self.bin / "journey-issuer"
-        environment = f"export DYLD_FALLBACK_LIBRARY_PATH={shlex.quote(':'.join(dylibs))}\n" if sys.platform == "darwin" and dylibs else ""
-        private(self.issuer_fixture, "#!/bin/sh\n" + environment + f"exec {shlex.quote(str(frozen))} \"$@\"\n")
-        self.issuer_fixture.chmod(0o700)
+        if not self.use_dev_issuer:
+            assert self.issuer_fixture.is_file(), "build the journey-issuer example with the session feature"
+            fixture_digest = file_digest(self.issuer_fixture)
+            frozen = frozen_binaries / "journey-issuer"
+            shutil.copy2(self.issuer_fixture, frozen)
+            frozen.chmod(0o500)
+            assert file_digest(frozen) == fixture_digest
+            if self.build_provenance:
+                assert self.build_provenance["helperSha256"]["journey-issuer"] == fixture_digest
+            self.issuer_fixture = self.bin / "journey-issuer"
+            environment = f"export DYLD_FALLBACK_LIBRARY_PATH={shlex.quote(':'.join(dylibs))}\n" if sys.platform == "darwin" and dylibs else ""
+            private(self.issuer_fixture, "#!/bin/sh\n" + environment + f"exec {shlex.quote(str(frozen))} \"$@\"\n")
+            self.issuer_fixture.chmod(0o700)
         self.reviewed_notice_starter_digest = None
         if require_reviewed_notice_starter:
             starter = binaries / "reviewed-notice-input"
@@ -606,7 +613,114 @@ class Journey:
         assert result.returncode == 0, f"issuer fixture failed; inspect private {log}"
         return result.stdout.decode().strip()
 
+    def start_dev_issuer(self, breg_project, coordinator_project):
+        """Start rstack dev issuer over a dev.yaml covering BReg, Casework, Messaging, and Coordinator."""
+        assert self.use_dev_issuer, "start_dev_issuer requires use_dev_issuer=True"
+        issuer_dir = self.root / "dev-issuer"
+        issuer_dir.mkdir(mode=0o700)
+        breg_dir = issuer_dir / "breg"
+        breg_dir.mkdir(mode=0o700)
+        shutil.copy2(Path(breg_project) / "registry.yaml", breg_dir / "registry.yaml")
+        write_review_casework(issuer_dir / "casework", self.urls)
+        write_messaging(issuer_dir / "messaging")
+        coord_dir = issuer_dir / "coordinator"
+        coord_dir.mkdir(mode=0o700)
+        shutil.copy2(Path(coordinator_project) / "workflow.yaml", coord_dir / "workflow.yaml")
+        private(issuer_dir / "scenarios.yaml", {
+            "apiVersion": "id.registrystack.org/formats/rstack/scenarios/v1alpha1",
+            "kind": "RStackScenarios",
+            "scenarios": [{
+                "id": "read-applications",
+                "steps": [{
+                    "id": "list",
+                    "product": "breg",
+                    "as": "seed-client",
+                    "method": "GET",
+                    "path": "/v1/records/applications",
+                    "expect": {"status": 200},
+                }],
+            }],
+        })
+        private(issuer_dir / "dev.yaml", {
+            "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1",
+            "kind": "RStackDev",
+            "issuer": "https://dev-issuer.local.test",
+            "scenarioFile": "scenarios.yaml",
+            "products": [
+                {"product": "breg", "project": "breg", "audience": self.issuer_resource},
+                {"product": "casework", "project": "casework", "audience": self.casework_resource},
+                {"product": "messaging", "project": "messaging", "audience": "urn:example:messaging"},
+                {"product": "coordinator", "project": "coordinator", "audience": COORDINATOR_RESOURCE},
+            ],
+            "people": {
+                "seed-client": {
+                    "subject": "seed-client", "client": "seed-client",
+                    "grants": {"breg": {
+                        "profile": "seeder", "scopes": ["records:get"],
+                        "claims": {"tenant_claim": "tenant-a", "registry_purpose": "review", "registry_actor_kind": "service"},
+                    }},
+                },
+                "application-reader": {
+                    "subject": "application-reader", "client": "application-reader",
+                    "grants": {"breg": {
+                        "profile": "follow-up-reader", "scopes": ["records:get"],
+                        "claims": {"tenant_claim": "tenant-a", "registry_purpose": "review", "registry_actor_kind": "service"},
+                    }},
+                },
+                "review-producer": {
+                    "subject": CASEWORK_PRINCIPALS["review-producer"], "client": "review-producer",
+                    "grants": {"casework": {
+                        "profile": "coordinator-producer", "scopes": ["casework:review"],
+                        "claims": {"casework_principal": CASEWORK_PRINCIPALS["review-producer"], "registry_actor_kind": "service"},
+                    }},
+                },
+                "staff": {
+                    "subject": CASEWORK_PRINCIPALS["staff"], "client": "staff",
+                    "grants": {"casework": {
+                        "profile": "staff", "scopes": ["casework:staff"],
+                        "claims": {"casework_principal": CASEWORK_PRINCIPALS["staff"], "registry_actor_kind": "human"},
+                    }},
+                },
+                "administrator": {
+                    "subject": CASEWORK_PRINCIPALS["administrator"], "client": "administrator",
+                    "grants": {"casework": {
+                        "profile": "administrator", "scopes": ["casework:admin"],
+                        "claims": {"casework_principal": CASEWORK_PRINCIPALS["administrator"], "registry_actor_kind": "human"},
+                    }},
+                },
+                "case-system": {
+                    "subject": "case-system", "client": "case-system",
+                    "grants": {"messaging": {
+                        "profile": "case-system", "scopes": ["messaging:send"],
+                        "claims": {"registry_actor_kind": "service"},
+                    }},
+                },
+                "coordinator-producer": {
+                    "subject": "coordinator-producer", "client": "coordinator-producer",
+                    "grants": {"coordinator": {
+                        "profile": "coordinator-producer", "scopes": ["coordinator:start", "coordinator:operate"],
+                        "claims": {"registry_actor_kind": "service"},
+                    }},
+                },
+                "status-client": {
+                    "subject": "status-client", "client": "status-client",
+                    "grants": {"casework": {
+                        "profile": "status-client", "scopes": ["casework:grants:status"],
+                        "claims": {"registry_actor_kind": "service"},
+                    }},
+                },
+            },
+        })
+        report = self.ctl("rstack", "dev", "issuer", issuer_dir, track_run=True)
+        self.dev_issuer_run = report["run_id"]
+        self.urls["issuer"] = report["issuer"]
+        self.dev_issuer_clients = report["clients"]
+        return report
+
     def token_file(self, client):
+        if self.use_dev_issuer:
+            report = self.ctl("rstack", "dev", "token", self.dev_issuer_run, "--as", client)
+            return {"headerFile": report["credentials"][0]["header_file"]}
         header = self.root / "headers" / f"{client}-{uuid.uuid4().hex}"
         header.parent.mkdir(exist_ok=True, mode=0o700)
         self.issuer_command("token", self.issuer_root, self.issuer_clients, client, header)
@@ -616,7 +730,175 @@ class Journey:
         lines = Path(self.token_file(client)["headerFile"]).read_text().splitlines()
         return next(line.removeprefix("Authorization: Bearer ") for line in lines if line.startswith("Authorization: Bearer "))
 
+    def _start_breg_with_dev_issuer(self, project, resource):
+        """Serve BReg directly against the ES256 rstack dev issuer over a TLS database."""
+        admin_url, ca_pem = self.tls_database("breg-database", superuser=True)
+        container = f"{self.root.name}-breg-database"
+        parts = urllib.parse.urlsplit(admin_url)
+        host, port = parts.hostname, parts.port or 5432
+        secrets_dir = self.root / "breg-secrets"
+        secrets_dir.mkdir(mode=0o700)
+        ca_path = secrets_dir / "database-ca.pem"
+        private(ca_path, ca_pem)
+        private(secrets_dir / "jwks", http("GET", self.urls["issuer"] + "/oauth2/jwks"))
+        private(secrets_dir / "audit-key", secrets.token_hex(32))
+        private(secrets_dir / "cursor-key", secrets.token_hex(32))
+        private(secrets_dir / "seed-token", self.token("seed-client"))
+
+        def db_url(role, password, database):
+            return f"postgresql://{role}:{password}@{host}:{port}/{database}?sslmode=require"
+
+        breg_schemas = (
+            "registry_internal", "registry_data", "registry_source",
+            "registry_derived", "registry_context",
+        )
+        urls = {}
+        for label in ("breg_test", "breg"):
+            mig_role = f"{label}_migration"
+            run_role = f"{label}_runtime"
+            mig_pw = secrets.token_hex(32)
+            run_pw = secrets.token_hex(32)
+            create_sql = (
+                f"CREATE ROLE {mig_role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '{mig_pw}';\n"
+                f"CREATE ROLE {run_role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '{run_pw}';\n"
+                f"CREATE DATABASE {label};\n"
+                f"REVOKE ALL ON DATABASE {label} FROM PUBLIC;\n"
+                f"GRANT CONNECT ON DATABASE {label} TO {mig_role}, {run_role};\n"
+            )
+            self.docker("exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1",
+                        "-U", "postgres", "-d", "postgres", stdin=create_sql.encode(), redact=mig_pw)
+            schema_sql = "CREATE EXTENSION btree_gist;\n" + "".join(
+                f'CREATE SCHEMA "{schema}" AUTHORIZATION {mig_role};\nREVOKE ALL ON SCHEMA "{schema}" FROM PUBLIC;\n'
+                for schema in breg_schemas
+            )
+            self.docker("exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1",
+                        "-U", "postgres", "-d", label, stdin=schema_sql.encode())
+            urls[label] = (
+                mig_role, run_role,
+                db_url(mig_role, mig_pw, label),
+                db_url(run_role, run_pw, label),
+            )
+
+        journeys = Path(project) / "tests/journeys.yaml"
+        rehearsal = json.loads(journeys.read_text())
+        for scenario in rehearsal["journeys"]:
+            for step in scenario["steps"]:
+                if step["claims"].get("principal") == "$localClientSubject":
+                    step["claims"]["principal"] = "seed-client"
+        private(journeys, rehearsal)
+
+        breg_port, = free_ports(1)
+        breg_bind = f"127.0.0.1:{breg_port}"
+
+        authored = json.loads((Path(project) / "fixture/issuer-registration.json").read_text())
+        task_grant_status = []
+        assertion_issuers = {}
+        for status in authored.get("taskGrantStatus", {}).values():
+            status_client = status["client"]
+            key_path = Path(self.dev_issuer_clients[status_client]["key_file"])
+            private(secrets_dir / f"{status_client}-key", key_path.read_bytes())
+            assertion_issuers.setdefault("task-agent", []).append(status["sourceIssuer"])
+            task_grant_status.append({
+                "sourceIssuer": status["sourceIssuer"],
+                "baseUrl": status["baseUrl"],
+                "tokenEndpoint": self.urls["issuer"] + "/oauth2/token",
+                "clientAssertionAudience": self.urls["issuer"],
+                "clientId": status_client,
+                "privateKeyRef": f"secret:file/{status_client}-key",
+                "statusResource": self.casework_resource,
+            })
+
+        def write_breg_runtime(path, label, package_dir, bind):
+            mig_role, run_role, mig_url, run_url = urls[label]
+            private(secrets_dir / f"{label}-migration-url", mig_url)
+            private(secrets_dir / f"{label}-runtime-url", run_url)
+            main_issuer = {
+                "issuer": self.urls["issuer"],
+                "audience": resource,
+                "allowedAlgorithm": "ES256",
+                "accessTokenType": "at+jwt",
+                "scopeClaim": "scope",
+                "scopeSeparator": " ",
+                "allowedClients": ["seed-client", "application-reader", "source-reader", "staff", "task-agent"],
+                "maximumTokenLifetimeSeconds": 3600,
+                "leewayMilliseconds": 1000,
+                "jwksSource": {"type": "static", "documentRef": "secret:file/jwks"},
+                "jwksCache": {
+                    "cacheTtlSeconds": 600, "negativeCacheTtlSeconds": 60,
+                    "refreshCooldownSeconds": 30, "maximumDocumentBytes": 65536,
+                    "attemptTimeoutMilliseconds": 5000, "outageToleranceSeconds": 0,
+                },
+            }
+            if assertion_issuers:
+                main_issuer["assertionIssuers"] = assertion_issuers
+            runtime_doc = {
+                "apiVersion": "id.registrystack.org/formats/breg/runtime/v1alpha1",
+                "kind": "BRegRuntimeConfig",
+                "identity": {"environment": "local", "instanceId": f"coordinator-{label}", "databaseId": f"coordinator-{label}"},
+                "package": {"root": str(package_dir)},
+                "listener": {"bind": bind},
+                "secretProviders": {"file": {"root": str(secrets_dir)}},
+                "database": {
+                    "runtimeUrlRef": f"secret:file/{label}-runtime-url",
+                    "migrationUrlRef": f"secret:file/{label}-migration-url",
+                    "caBundleRef": "secret:file/database-ca.pem",
+                    "pool": {"maximumConnections": 4},
+                    "roles": {"runtime": run_role, "migration": mig_role},
+                },
+                "authentication": {
+                    "oidc": {"issuers": {"main": main_issuer}},
+                    "authorityClaims": {"principal": "sub", "purpose": "registry_purpose"},
+                },
+                "audit": {
+                    "destination": "file",
+                    "path": str(self.root / f"audit/{label}.ndjson"),
+                    "hashKeyRef": "secret:file/audit-key",
+                    "hashKeyCustody": "development-generated",
+                },
+                "cursor": {"secretRef": "secret:file/cursor-key", "maximumAgeSeconds": 300},
+                "destinations": {"hooks": {}},
+                "operationalTimeouts": {
+                    "httpRequestMilliseconds": 10000, "shutdownGraceMilliseconds": 1000,
+                    "recordLockMilliseconds": 5000, "migrationLockMilliseconds": 30000,
+                    "migrationStatementMilliseconds": 60000,
+                },
+            }
+            if task_grant_status:
+                runtime_doc["taskGrantStatus"] = task_grant_status
+            private(path, runtime_doc)
+
+        empty_pkg = self.root / "breg-test-package"
+        empty_pkg.mkdir(mode=0o700)
+        test_runtime = self.root / "breg-test-runtime.yaml"
+        write_breg_runtime(test_runtime, "breg_test", empty_pkg, "127.0.0.1:0")
+        creds = self.root / "breg-schema-credentials.json"
+        private(creds, {
+            "apiVersion": "id.registrystack.org/formats/breg/schema-test-credentials/v1",
+            "kind": "BRegSchemaTestCredentials",
+            "bindings": [
+                {"journeyId": "synthetic-application", "stepId": "create", "credential": {"type": "bearer", "tokenRef": "secret:file/seed-token"}},
+                {"journeyId": "synthetic-application", "stepId": "read", "credential": {"type": "bearer", "tokenRef": "secret:file/seed-token"}},
+            ],
+        })
+        receipt = self.root / "breg-schema-receipt.json"
+        self.ctl("bregctl", "test", project, "--runtime-config", test_runtime, "--credentials", creds, "--output", receipt)
+        build_dir = self.root / "breg-build"
+        self.ctl("bregctl", "package", project, "--test-receipt", receipt, "--output", build_dir, "--posture", "development")
+        package = build_dir / "package"
+        runtime = self.root / "breg-runtime.yaml"
+        write_breg_runtime(runtime, "breg", package, breg_bind)
+        self.ctl("bregctl", "apply", "--runtime-config", runtime, "--package", package, "--initial")
+        self.ctl("bregctl", "verify", "--runtime-config", runtime)
+        breg_url = f"http://{breg_bind}"
+        child = self.spawn("breg", runtime, "breg")
+        self.ready(child, breg_url)
+        self.urls["breg"] = breg_url
+        return {"resource": resource, "issuer": self.urls["issuer"],
+                "runtimeConfig": str(runtime), "package": str(package), "instanceId": "coordinator-breg"}
+
     def start_breg(self, project, resource=None):
+        if self.use_dev_issuer:
+            return self._start_breg_with_dev_issuer(project, resource or self.issuer_resource)
         registration = project / "fixture/issuer-registration.json"
         authored = json.loads(registration.read_text())
         if self.issuer_clients is None:
@@ -759,18 +1041,23 @@ class Journey:
 
     def export(self, owner, client, destination):
         destination.mkdir(parents=True, exist_ok=True, mode=0o700)
-        registration = json.loads(self.issuer_clients.read_text())
-        resource = registration.get("issuer", {}).get("clientResources", {}).get(client, self.issuer_resource)
         client_id = destination / (client + "-id")
         key = destination / (client + "-key")
         private(client_id, client)
-        private(key, (self.issuer_root / "keys" / client).read_bytes())
+        if self.use_dev_issuer:
+            info = self.dev_issuer_clients[client]
+            private(key, Path(info["key_file"]).read_bytes())
+            resource = info["resources"][0]
+        else:
+            registration = json.loads(self.issuer_clients.read_text())
+            resource = registration.get("issuer", {}).get("clientResources", {}).get(client, self.issuer_resource)
+            private(key, (self.issuer_root / "keys" / client).read_bytes())
         return {"issuer": self.urls["issuer"], "tokenEndpoint": self.urls["issuer"] + "/oauth2/token",
                 "clientAssertionAudience": self.urls["issuer"], "resource": resource, "clientIdFile": str(client_id), "assertionKeyFile": str(key)}
 
     def spawn(self, binary, runtime, label):
         args = [str(self.bin / binary), "--runtime-config", str(runtime)]
-        if binary != "coordinator":
+        if binary not in ("coordinator", "breg"):
             args.append("serve")
         with open(self.root / "logs" / f"{label}.log", "wb") as log:
             child = subprocess.Popen(args, env=self.env, stdout=log, stderr=log)
@@ -912,11 +1199,15 @@ class Journey:
                     child.wait(timeout=5)
             stream.close()
         for run in reversed(self.rstack_runs):
-            if self.ctl("rstack", "dev", "stop", run, "--clean", success=False) != 0:
+            if run == self.dev_issuer_run:
+                if self.ctl("rstack", "dev", "stop", run, success=False) != 0:
+                    if self.ctl("rstack", "dev", "stop", run, "--recover", success=False) != 0:
+                        failures.append("rstack " + run)
+            elif self.ctl("rstack", "dev", "stop", run, "--clean", success=False) != 0:
                 if (self.ctl("rstack", "dev", "stop", run, "--recover", success=False) != 0
                         or self.ctl("rstack", "dev", "stop", run, "--clean", success=False) != 0):
                     failures.append("rstack " + run)
-        if (self.issuer_root / "fixture.json").exists():
+        if self.issuer_fixture is not None and (self.issuer_root / "fixture.json").exists():
             try:
                 self.issuer_command("stop", self.issuer_root)
             except AssertionError:
