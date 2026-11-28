@@ -1384,12 +1384,17 @@ async fn request(
     key: Option<&str>,
 ) -> (StatusCode, Value) {
     use tower::ServiceExt;
+    let uri = if human {
+        let sep = if path.contains('?') { '&' } else { '?' };
+        format!("{path}{sep}accessProfile=staff")
+    } else {
+        path.to_owned()
+    };
     let mut req = Request::builder()
         .method(method)
-        .uri(path)
+        .uri(uri)
         .header("authorization", format!("Bearer {token}"));
     if human {
-        req = req.header(CASEWORK_PROFILE_HEADER, "staff");
         if let Some(source) = human_source {
             req = req
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source}"))

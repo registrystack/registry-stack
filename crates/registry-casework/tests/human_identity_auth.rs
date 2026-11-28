@@ -364,6 +364,7 @@ fn authenticator_with_declared_kinds(
             verifier: oidc_verifier_config(idp.issuer(), vec![AUDIENCE.to_owned()]),
             keys,
             declared,
+            access_profiles: None,
         }],
     )
     .expect("one issuer entry")
@@ -410,6 +411,7 @@ fn project() -> CaseworkProject {
                 principal_claim: "registry_principal".to_owned(),
                 required_scopes: vec!["casework:request".to_owned()],
                 acts_as: CaseworkActsAs::Requester,
+                default: false,
             },
         ],
         queues: vec![QueuePolicy {
@@ -434,5 +436,6 @@ fn profile(id: &str, scope: &str, role: CaseworkActsAs) -> AccessProfile {
         principal_claim: "registry_principal".to_owned(),
         required_scopes: vec![scope.to_owned()],
         acts_as: role,
+        default: false,
     }
 }

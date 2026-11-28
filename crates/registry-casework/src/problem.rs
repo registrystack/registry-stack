@@ -11,6 +11,7 @@ pub enum ProblemCode {
     AbsenceInvalidPeriod,
     AbsenceOverlap,
     AbsenceSelfCover,
+    AccessProfileAmbiguous,
     AuthenticationRefused,
     ClockRecomputePreviewExpired,
     CursorExpired,
@@ -59,6 +60,7 @@ impl ProblemCode {
         Self::AbsenceInvalidPeriod,
         Self::AbsenceOverlap,
         Self::AbsenceSelfCover,
+        Self::AccessProfileAmbiguous,
         Self::AuthenticationRefused,
         Self::ClockRecomputePreviewExpired,
         Self::CursorExpired,
@@ -107,6 +109,7 @@ impl ProblemCode {
             Self::AbsenceInvalidPeriod => ABSENCE_INVALID_PERIOD_PROBLEM,
             Self::AbsenceOverlap => ABSENCE_OVERLAP_PROBLEM,
             Self::AbsenceSelfCover => ABSENCE_SELF_COVER_PROBLEM,
+            Self::AccessProfileAmbiguous => ACCESS_PROFILE_AMBIGUOUS_PROBLEM,
             Self::AuthenticationRefused => AUTHENTICATION_REFUSED_PROBLEM,
             Self::ClockRecomputePreviewExpired => CLOCK_RECOMPUTE_PREVIEW_EXPIRED_PROBLEM,
             Self::CursorExpired => CURSOR_EXPIRED_PROBLEM,
@@ -156,6 +159,7 @@ impl ProblemCode {
             Self::AbsenceInvalidPeriod => "Invalid absence period",
             Self::AbsenceOverlap => "Absence period overlaps",
             Self::AbsenceSelfCover => "Absence self-cover not allowed",
+            Self::AccessProfileAmbiguous => "Bad Request",
             Self::AuthenticationRefused => "Authentication refused",
             Self::ClockRecomputePreviewExpired => "Clock recompute preview expired",
             Self::CursorExpired => "Cursor expired",
@@ -207,6 +211,9 @@ Self::AbsenceCoverCycle=>{
 Self::AbsenceInvalidPeriod=>"Set until later than from.",
 Self::AbsenceOverlap=>"Adjust the period so this person has no overlapping absence.",
 Self::AbsenceSelfCover=>"Choose a different staff member as cover.",
+Self::AccessProfileAmbiguous=>{
+                "Multiple access profiles admit this request on this route; select one with accessProfile."
+            },
 Self::AuthenticationRefused=>{
                 "The bearer credential is missing, invalid, or expired. Sign in again."
             },
@@ -294,6 +301,7 @@ Self::ReviewQueryTooBroad=>"Narrow the queue or exact subject query to complete 
             Self::AbsenceInvalidPeriod => 422,
             Self::AbsenceOverlap => 422,
             Self::AbsenceSelfCover => 422,
+            Self::AccessProfileAmbiguous => 400,
             Self::AuthenticationRefused => 401,
             Self::ClockRecomputePreviewExpired => 410,
             Self::CursorExpired => 410,
@@ -359,6 +367,7 @@ pub const FRAMEWORK_PROBLEMS: &[ProblemCode] = &[
     ProblemCode::RequestBodyTooLarge,
 ];
 const READ: &[ProblemCode] = &[
+    ProblemCode::AccessProfileAmbiguous,
     ProblemCode::AuthenticationRefused,
     ProblemCode::ProfileNotAuthorized,
     ProblemCode::ProfileNotHuman,
@@ -379,6 +388,7 @@ const READ: &[ProblemCode] = &[
     ProblemCode::RuntimeFailure,
 ];
 const MUTATION: &[ProblemCode] = &[
+    ProblemCode::AccessProfileAmbiguous,
     ProblemCode::AuthenticationRefused,
     ProblemCode::ProfileNotAuthorized,
     ProblemCode::ProfileNotHuman,
@@ -411,6 +421,7 @@ const MUTATION: &[ProblemCode] = &[
 ];
 /// What the producer's answer call can refuse with.
 const ASK_ANSWER: &[ProblemCode] = &[
+    ProblemCode::AccessProfileAmbiguous,
     ProblemCode::AuthenticationRefused,
     ProblemCode::ProfileNotAuthorized,
     ProblemCode::OperationNotAuthorized,
@@ -424,6 +435,7 @@ const ASK_ANSWER: &[ProblemCode] = &[
 ];
 /// What the reviewer's ask command can refuse with.
 const ASK_COMMAND: &[ProblemCode] = &[
+    ProblemCode::AccessProfileAmbiguous,
     ProblemCode::AuthenticationRefused,
     ProblemCode::ProfileNotAuthorized,
     ProblemCode::ProfileNotHuman,

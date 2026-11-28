@@ -1209,6 +1209,21 @@ impl CaseworkProject {
                 "Require a scope that no other profile at the same or a lower role requires.",
             );
         }
+        let defaults: Vec<&AccessProfile> = self
+            .access_profiles
+            .iter()
+            .filter(|profile| profile.default)
+            .collect();
+        if defaults.len() > 1 {
+            for profile in &defaults[1..] {
+                findings.push(
+                    "casework.project.multiple-default-profiles",
+                    format!("{}/default", keyed("accessProfiles", &profile.id)),
+                    "more than one access profile declares default: true",
+                    "Keep default: true on at most one access profile in accessProfiles.",
+                );
+            }
+        }
     }
 
     /// A deployment trusts one issuer, so profiles that name different
@@ -1944,6 +1959,15 @@ pub struct AccessProfile {
     )]
     pub required_scopes: Vec<String>,
     pub acts_as: CaseworkActsAs,
+    /// When true, this profile wins when several profiles admit a request on a
+    /// route without an explicit `accessProfile` query parameter. At most one
+    /// access profile in a project may set `default: true`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub default: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

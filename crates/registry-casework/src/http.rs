@@ -3,10 +3,11 @@ use std::sync::Arc;
 
 use crate::auth::{CALLER_REMEDY, DECLARED_SCOPE};
 use axum::body::Bytes;
-use axum::extract::{FromRequest, Path, Query, Request, State};
+use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request, State};
 use axum::http::header::{
     AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER, WWW_AUTHENTICATE,
 };
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -26,11 +27,142 @@ use registry_platform_httputil::probe::{HEALTH_BODY, HEALTH_PATH, READY_PATH};
 use serde_json::error::Category;
 use uuid::Uuid;
 
+use crate::auth::RouteAuthError;
 use crate::problem::ProblemCode;
 use crate::{
     AuthenticationError, CaseworkAuthenticator, CaseworkService, ReviewResultRead,
     ReviewRuntimeError, ReviewTaskDecisionRequest, ServiceError, StoreError,
 };
+
+const ALL_ROLES: &[CaseworkActsAs] = &[
+    CaseworkActsAs::Staff,
+    CaseworkActsAs::Supervisor,
+    CaseworkActsAs::Administrator,
+    CaseworkActsAs::Requester,
+];
+const REVIEW_ROLES: &[CaseworkActsAs] = &[CaseworkActsAs::Requester];
+const REVIEWER_ROLES: &[CaseworkActsAs] = &[CaseworkActsAs::Staff, CaseworkActsAs::Supervisor];
+const REVIEWER_OR_REQUESTER_ROLES: &[CaseworkActsAs] = &[
+    CaseworkActsAs::Staff,
+    CaseworkActsAs::Supervisor,
+    CaseworkActsAs::Requester,
+];
+const SUPERVISOR_ROLES: &[CaseworkActsAs] = &[CaseworkActsAs::Supervisor];
+const STAFF_DIRECTORY_ROLES: &[CaseworkActsAs] = &[
+    CaseworkActsAs::Staff,
+    CaseworkActsAs::Supervisor,
+    CaseworkActsAs::Administrator,
+];
+const ADMINISTRATOR_ROLES: &[CaseworkActsAs] = &[CaseworkActsAs::Administrator];
+
+const RETIRED_PROFILE_HEADERS: [&str; 2] = ["registry-casework-profile", "registry-review-profile"];
+
+fn reject_retired_profile_headers(headers: &HeaderMap) -> Result<(), HttpError> {
+    if RETIRED_PROFILE_HEADERS
+        .iter()
+        .any(|name| headers.contains_key(*name))
+    {
+        return Err(HttpError::Invalid);
+    }
+    Ok(())
+}
+
+/// Extract at most one `accessProfile` query parameter and validate its syntax.
+/// Returns the optional selector and the remaining query pairs (for routes that
+/// also carry typed query parameters).
+fn has_access_profile_query(uri: &axum::http::Uri) -> bool {
+    let Some(raw) = uri.query() else {
+        return false;
+    };
+    reqwest::Url::parse(&format!("http://casework.invalid/?{raw}"))
+        .map(|parsed| {
+            parsed
+                .query_pairs()
+                .any(|(key, _)| key == ACCESS_PROFILE_QUERY_PARAM)
+        })
+        .unwrap_or(false)
+}
+
+fn split_access_profile_query(
+    raw_query: Option<&str>,
+) -> Result<(Option<String>, Vec<(String, String)>), HttpError> {
+    let Some(raw) = raw_query else {
+        return Ok((None, Vec::new()));
+    };
+    let parsed = reqwest::Url::parse(&format!("http://casework.invalid/?{raw}"))
+        .map_err(|_| HttpError::Invalid)?;
+    let mut selected: Option<String> = None;
+    let mut rest = Vec::new();
+    for (key, value) in parsed.query_pairs() {
+        if key == ACCESS_PROFILE_QUERY_PARAM {
+            if selected.is_some() || !valid_profile_identifier(&value) {
+                return Err(HttpError::Invalid);
+            }
+            selected = Some(value.into_owned());
+        } else {
+            rest.push((key.into_owned(), value.into_owned()));
+        }
+    }
+    Ok((selected, rest))
+}
+
+struct OptionalAccessProfile(Option<String>);
+
+impl<S: Send + Sync> FromRequestParts<S> for OptionalAccessProfile {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let (profile, _) =
+            split_access_profile_query(parts.uri.query()).map_err(IntoResponse::into_response)?;
+        Ok(Self(profile))
+    }
+}
+
+struct RouteQuery<T> {
+    access_profile: Option<String>,
+    query: T,
+}
+
+impl<T, S> FromRequestParts<S> for RouteQuery<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let (access_profile, rest) =
+            split_access_profile_query(parts.uri.query()).map_err(IntoResponse::into_response)?;
+        let query = if access_profile.is_none() {
+            Query::<T>::try_from_uri(&parts.uri)
+                .map_err(|_| HttpError::Invalid.into_response())?
+                .0
+        } else {
+            let mut rebuilt =
+                reqwest::Url::parse("http://casework.invalid/").expect("static base URL parses");
+            {
+                let mut pairs = rebuilt.query_pairs_mut();
+                for (key, value) in &rest {
+                    pairs.append_pair(key, value);
+                }
+            }
+            let uri_str = match rebuilt.query() {
+                Some(q) if !q.is_empty() => format!("/?{q}"),
+                _ => "/".to_owned(),
+            };
+            let filtered_uri: axum::http::Uri = uri_str
+                .parse()
+                .map_err(|_| HttpError::Invalid.into_response())?;
+            Query::<T>::try_from_uri(&filtered_uri)
+                .map_err(|_| HttpError::Invalid.into_response())?
+                .0
+        };
+        Ok(Self {
+            access_profile,
+            query,
+        })
+    }
+}
 
 tokio::task_local! {
     static REQUEST_TRACE: TraceContext;
@@ -49,13 +181,6 @@ impl HttpContract {
         REQUEST_CONTRACT
             .try_with(|contract| *contract)
             .unwrap_or_default()
-    }
-
-    fn profile_header(self) -> &'static str {
-        match self {
-            Self::Casework => CASEWORK_PROFILE_HEADER,
-            Self::Review => REVIEW_PROFILE_HEADER,
-        }
     }
 
     fn validation_headers(self) -> (&'static str, &'static str) {
@@ -571,8 +696,9 @@ async fn ready(RequestState(state): RequestState) -> Result<Response, HttpError>
 async fn description(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
 ) -> Result<Json<Description>, HttpError> {
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), ALL_ROLES).await?;
     Ok(Json(Description {
         project_id: state.project.project.id.to_string(),
         policy_version: state.project.project.version.clone(),
@@ -618,10 +744,11 @@ async fn description(
 async fn create_review_request(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     StrictJson(request): StrictJson<ReviewCreateRequest>,
 ) -> Result<Response, HttpError> {
     reject_source_profile(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;
     let outcome = state
         .service
         .create_review_request(&actor, request, idempotency_key(&headers)?)
@@ -643,19 +770,21 @@ async fn create_review_request(
 async fn review_policy_descriptions(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
 ) -> Result<Json<Vec<ReviewPolicyClosure>>, HttpError> {
     reject_source_profile(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), ALL_ROLES).await?;
     Ok(Json(state.service.review_policy_descriptions(&actor)?))
 }
 
 async fn review_policy_description(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(policy_id): Path<String>,
 ) -> Result<Json<ReviewPolicyClosure>, HttpError> {
     reject_source_profile(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), ALL_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -666,11 +795,14 @@ async fn review_policy_description(
 async fn review_tasks(
     RequestState(state): RequestState,
     headers: HeaderMap,
-    Query(query): Query<ReviewStaffingQuery>,
+    RouteQuery {
+        access_profile: profile,
+        query,
+    }: RouteQuery<ReviewStaffingQuery>,
 ) -> Result<Json<ReviewTaskPage>, HttpError> {
     page_limit(&state, query.limit)?;
     let source = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -689,11 +821,13 @@ struct DelegatedReviewTaskQuery {
 async fn delegated_review_tasks(
     RequestState(state): RequestState,
     headers: HeaderMap,
-    Query(query): Query<DelegatedReviewTaskQuery>,
+    uri: axum::http::Uri,
 ) -> Result<Json<ReviewTaskPage>, HttpError> {
-    let limit = page_limit(&state, query.limit)?;
     let source = source_profile_optional(&headers)?;
-    let (reader, token) = authenticate_delegated_staff_read(&state, &headers, source).await?;
+    let (reader, token) = authenticate_delegated_staff_read(&state, &headers, &uri, source).await?;
+    let Query(query) =
+        Query::<DelegatedReviewTaskQuery>::try_from_uri(&uri).map_err(|_| HttpError::Invalid)?;
+    let limit = page_limit(&state, query.limit)?;
     Ok(Json(
         state
             .service
@@ -705,10 +839,11 @@ async fn delegated_review_tasks(
 async fn delegated_review_task_context(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    uri: axum::http::Uri,
     Path(task_id): Path<Uuid>,
 ) -> Result<Json<ReviewTaskContext>, HttpError> {
     let source = source_profile_optional(&headers)?;
-    let (reader, token) = authenticate_delegated_staff_read(&state, &headers, source).await?;
+    let (reader, token) = authenticate_delegated_staff_read(&state, &headers, &uri, source).await?;
     Ok(Json(
         state
             .service
@@ -719,11 +854,14 @@ async fn delegated_review_task_context(
 async fn next_review_task(
     RequestState(state): RequestState,
     headers: HeaderMap,
-    Query(mut query): Query<ReviewStaffingQuery>,
+    RouteQuery {
+        access_profile: profile,
+        mut query,
+    }: RouteQuery<ReviewStaffingQuery>,
 ) -> Result<Json<Option<ReviewTask>>, HttpError> {
     page_limit(&state, query.limit)?;
     let source = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     // The next task is always the first of the due ordering, so a list cursor
     // never moves it.
     query.sort = ReviewTaskSort::Due;
@@ -743,11 +881,14 @@ async fn next_review_task(
 async fn review_task_holdings(
     RequestState(state): RequestState,
     headers: HeaderMap,
-    Query(mut query): Query<ReviewStaffingQuery>,
+    RouteQuery {
+        access_profile: profile,
+        mut query,
+    }: RouteQuery<ReviewStaffingQuery>,
 ) -> Result<Json<ReviewTaskPage>, HttpError> {
     page_limit(&state, query.limit)?;
     let source = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     query.ownership = Some(ReviewTaskOwnership::AssignedToMe);
     Ok(Json(
         state
@@ -768,10 +909,13 @@ struct OwnReviewDecisionQuery {
 async fn own_review_decisions(
     RequestState(state): RequestState,
     headers: HeaderMap,
-    Query(query): Query<OwnReviewDecisionQuery>,
+    RouteQuery {
+        access_profile: profile,
+        query,
+    }: RouteQuery<OwnReviewDecisionQuery>,
 ) -> Result<Json<OwnReviewDecisionPage>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -799,10 +943,13 @@ struct SupervisoryReviewTaskQuery {
 async fn supervisory_review_tasks(
     RequestState(state): RequestState,
     headers: HeaderMap,
-    Query(query): Query<SupervisoryReviewTaskQuery>,
+    RouteQuery {
+        access_profile: profile,
+        query,
+    }: RouteQuery<SupervisoryReviewTaskQuery>,
 ) -> Result<Json<SupervisoryReviewTaskPage>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), SUPERVISOR_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -822,10 +969,11 @@ async fn supervisory_review_tasks(
 async fn get_review_task(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(task_id): Path<Uuid>,
 ) -> Result<Json<ReviewTask>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -837,10 +985,11 @@ async fn get_review_task(
 async fn get_review_task_context(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(task_id): Path<Uuid>,
 ) -> Result<Json<ReviewTaskContext>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -853,10 +1002,13 @@ async fn get_review_request(
     RequestState(state): RequestState,
     headers: HeaderMap,
     Path(request_id): Path<Uuid>,
-    Query(query): Query<ReviewRequestQuery>,
+    RouteQuery {
+        access_profile: profile,
+        query,
+    }: RouteQuery<ReviewRequestQuery>,
 ) -> Result<Json<ReviewRequestView>, HttpError> {
     reject_source_profile(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;
     let view = match query.include {
         Some(ReviewRequestInclude::Progress) => {
             state
@@ -872,10 +1024,11 @@ async fn get_review_request(
 async fn get_review_result(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(request_id): Path<Uuid>,
 ) -> Result<Response, HttpError> {
     reject_source_profile(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;
     match state.service.review_result(&actor, request_id).await {
         Ok(ReviewResultRead::Available(result)) => Ok(Json(result).into_response()),
         Ok(ReviewResultRead::Pending) => Ok(StatusCode::ACCEPTED.into_response()),
@@ -895,10 +1048,13 @@ struct ReviewFeedQuery {
 async fn review_result_feed(
     RequestState(state): RequestState,
     headers: HeaderMap,
-    Query(query): Query<ReviewFeedQuery>,
+    RouteQuery {
+        access_profile: profile,
+        query,
+    }: RouteQuery<ReviewFeedQuery>,
 ) -> Result<Json<ReviewResultFeedPage>, HttpError> {
     reject_source_profile(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -911,11 +1067,12 @@ async fn review_result_feed(
 async fn cancel_review_request(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(request_id): Path<Uuid>,
     StrictJson(request): StrictJson<ReviewCancelRequest>,
 ) -> Result<Response, HttpError> {
     reject_source_profile(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -929,10 +1086,13 @@ async fn cancel_review_request(
 async fn review_ask_feed(
     RequestState(state): RequestState,
     headers: HeaderMap,
-    Query(query): Query<ReviewFeedQuery>,
+    RouteQuery {
+        access_profile: profile,
+        query,
+    }: RouteQuery<ReviewFeedQuery>,
 ) -> Result<Json<ReviewAskFeedPage>, HttpError> {
     reject_source_profile(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -945,10 +1105,11 @@ async fn review_ask_feed(
 async fn get_review_ask(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path((request_id, ask_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Response, HttpError> {
     reject_source_profile(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;
     match state.service.review_ask(&actor, request_id, ask_id).await {
         Ok(ask) => Ok(Json(ask).into_response()),
         Err(ReviewRuntimeError::NotFound) => Ok(bare_not_found()),
@@ -959,11 +1120,12 @@ async fn get_review_ask(
 async fn answer_review_ask(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path((request_id, ask_id)): Path<(Uuid, Uuid)>,
     StrictJson(answer): StrictJson<ReviewAskAnswer>,
 ) -> Result<Response, HttpError> {
     reject_source_profile(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;
     match state
         .service
         .answer_review_ask(
@@ -984,11 +1146,12 @@ async fn answer_review_ask(
 async fn ask_applicant(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(task_id): Path<Uuid>,
     StrictJson(request): StrictJson<ReviewTaskAskRequest>,
 ) -> Result<Response, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -1010,6 +1173,7 @@ async fn ask_applicant(
 async fn claim_review_task(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(task_id): Path<Uuid>,
     body: Bytes,
 ) -> Result<Response, HttpError> {
@@ -1017,7 +1181,7 @@ async fn claim_review_task(
         return Err(HttpError::Invalid);
     }
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -1038,11 +1202,12 @@ async fn claim_review_task(
 async fn assign_review_task(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(task_id): Path<Uuid>,
     StrictJson(request): StrictJson<AssignmentRequest>,
 ) -> Result<Json<ReviewTask>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), SUPERVISOR_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -1062,11 +1227,12 @@ async fn assign_review_task(
 async fn delegate_review_task(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(task_id): Path<Uuid>,
     StrictJson(request): StrictJson<DelegateRequest>,
 ) -> Result<Json<ReviewTask>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -1095,10 +1261,11 @@ fn bare_not_found() -> Response {
 async fn get_review_task_draft(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(task_id): Path<Uuid>,
 ) -> Result<Response, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     match state
         .service
         .review_task_draft(&actor, task_id, source_profile_id, "")
@@ -1114,11 +1281,12 @@ async fn get_review_task_draft(
 async fn save_review_task_draft(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(task_id): Path<Uuid>,
     StrictJson(input): StrictJson<ReviewTaskDraftInput>,
 ) -> Result<Json<ReviewTaskDraft>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -1138,10 +1306,11 @@ async fn save_review_task_draft(
 async fn delete_review_task_draft(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(task_id): Path<Uuid>,
 ) -> Result<StatusCode, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     state
         .service
         .delete_review_task_draft(
@@ -1167,10 +1336,19 @@ async fn review_history(
     RequestState(state): RequestState,
     headers: HeaderMap,
     Path(request_id): Path<Uuid>,
-    Query(query): Query<ReviewHistoryQuery>,
+    RouteQuery {
+        access_profile: profile,
+        query,
+    }: RouteQuery<ReviewHistoryQuery>,
 ) -> Result<Json<ReviewHistoryPage>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(
+        &state,
+        &headers,
+        profile.as_deref(),
+        REVIEWER_OR_REQUESTER_ROLES,
+    )
+    .await?;
     Ok(Json(
         state
             .service
@@ -1189,10 +1367,17 @@ async fn review_history(
 async fn review_clocks(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(request_id): Path<Uuid>,
 ) -> Result<Json<Vec<registry_casework_core::ReviewClockOccurrence>>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(
+        &state,
+        &headers,
+        profile.as_deref(),
+        REVIEWER_OR_REQUESTER_ROLES,
+    )
+    .await?;
     Ok(Json(
         state
             .service
@@ -1204,11 +1389,18 @@ async fn review_clocks(
 async fn add_review_note(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(request_id): Path<Uuid>,
     StrictJson(request): StrictJson<ReviewNoteRequest>,
 ) -> Result<Json<ReviewHistoryEntry>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(
+        &state,
+        &headers,
+        profile.as_deref(),
+        REVIEWER_OR_REQUESTER_ROLES,
+    )
+    .await?;
     Ok(Json(
         state
             .service
@@ -1227,10 +1419,11 @@ async fn add_review_note(
 async fn review_accountability(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(event_id): Path<Uuid>,
 ) -> Result<Json<ReviewAccountabilityRecord>, HttpError> {
     reject_source_profile(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), SUPERVISOR_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -1242,6 +1435,7 @@ async fn review_accountability(
 async fn release_review_task(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(task_id): Path<Uuid>,
     body: Bytes,
 ) -> Result<Response, HttpError> {
@@ -1249,7 +1443,7 @@ async fn release_review_task(
     if !body.is_empty() {
         return Err(HttpError::Invalid);
     }
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -1268,11 +1462,12 @@ async fn release_review_task(
 async fn decide_review_task(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(task_id): Path<Uuid>,
     StrictJson(request): StrictJson<ReviewTaskDecisionRequest>,
 ) -> Result<StatusCode, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     state
         .service
         .decide_review_task(
@@ -1292,8 +1487,10 @@ async fn decide_review_task(
 async fn directory(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
 ) -> Result<Json<DirectoryResponse>, HttpError> {
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) =
+        authenticate(&state, &headers, profile.as_deref(), ADMINISTRATOR_ROLES).await?;
     let (revision, teams) = state.service.store().directory(&actor).await?;
     Ok(Json(DirectoryResponse { revision, teams }))
 }
@@ -1301,10 +1498,14 @@ async fn directory(
 async fn directory_targets(
     RequestState(state): RequestState,
     headers: HeaderMap,
-    Query(query): Query<DirectoryTargetsQuery>,
+    RouteQuery {
+        access_profile: profile,
+        query,
+    }: RouteQuery<DirectoryTargetsQuery>,
 ) -> Result<Json<DirectoryTargetPage>, HttpError> {
     reject_source_profile(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) =
+        authenticate(&state, &headers, profile.as_deref(), STAFF_DIRECTORY_ROLES).await?;
     query.check().map_err(|_| HttpError::Invalid)?;
     let person = query.person();
     Ok(Json(
@@ -1325,10 +1526,12 @@ async fn directory_targets(
 async fn update_directory_team(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(team_id): Path<String>,
     StrictJson(request): StrictJson<DirectoryTeamUpdateRequest>,
 ) -> Result<Json<DirectoryResponse>, HttpError> {
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) =
+        authenticate(&state, &headers, profile.as_deref(), ADMINISTRATOR_ROLES).await?;
     state
         .service
         .update_directory_team(
@@ -1346,9 +1549,11 @@ async fn update_directory_team(
 async fn bootstrap(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     StrictJson(request): StrictJson<BootstrapDirectoryRequest>,
 ) -> Result<Json<DirectoryResponse>, HttpError> {
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) =
+        authenticate(&state, &headers, profile.as_deref(), ADMINISTRATOR_ROLES).await?;
     state
         .service
         .bootstrap_directory(
@@ -1365,9 +1570,11 @@ async fn bootstrap(
 async fn create_holiday_revision(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     StrictJson(input): StrictJson<HolidaySetRevisionInput>,
 ) -> Result<(StatusCode, Json<HolidaySetDocument>), HttpError> {
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) =
+        authenticate(&state, &headers, profile.as_deref(), ADMINISTRATOR_ROLES).await?;
     state
         .service
         .create_holiday_revision(&actor, &input.document, idempotency_key(&headers)?)
@@ -1378,9 +1585,11 @@ async fn create_holiday_revision(
 async fn holiday_revision(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path((id, revision)): Path<(String, u64)>,
 ) -> Result<Json<HolidaySetDocument>, HttpError> {
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) =
+        authenticate(&state, &headers, profile.as_deref(), ADMINISTRATOR_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -1392,10 +1601,12 @@ async fn holiday_revision(
 async fn preview_clock_recompute(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     StrictJson(request): StrictJson<ReviewClockRecomputeRequest>,
 ) -> Result<Json<ReviewClockRecomputePreview>, HttpError> {
     let source = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) =
+        authenticate(&state, &headers, profile.as_deref(), ADMINISTRATOR_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -1407,10 +1618,12 @@ async fn preview_clock_recompute(
 async fn apply_clock_recompute(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     StrictJson(request): StrictJson<ReviewClockRecomputeApplyRequest>,
 ) -> Result<Json<ReviewClockRecomputeResult>, HttpError> {
     let source = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) =
+        authenticate(&state, &headers, profile.as_deref(), ADMINISTRATOR_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -1422,9 +1635,13 @@ async fn apply_clock_recompute(
 async fn absences(
     RequestState(state): RequestState,
     headers: HeaderMap,
-    Query(query): Query<AbsencesQuery>,
+    RouteQuery {
+        access_profile: profile,
+        query,
+    }: RouteQuery<AbsencesQuery>,
 ) -> Result<Json<AbsenceList>, HttpError> {
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) =
+        authenticate(&state, &headers, profile.as_deref(), STAFF_DIRECTORY_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -1444,9 +1661,11 @@ async fn absences(
 async fn create_absence(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     StrictJson(input): StrictJson<AbsenceInput>,
 ) -> Result<(StatusCode, Json<AbsenceRecord>), HttpError> {
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) =
+        authenticate(&state, &headers, profile.as_deref(), STAFF_DIRECTORY_ROLES).await?;
     let absence = state
         .service
         .create_absence(
@@ -1462,10 +1681,12 @@ async fn create_absence(
 async fn update_absence(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(absence_id): Path<Uuid>,
     StrictJson(input): StrictJson<AbsenceInput>,
 ) -> Result<Json<AbsenceRecord>, HttpError> {
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) =
+        authenticate(&state, &headers, profile.as_deref(), STAFF_DIRECTORY_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -1483,9 +1704,11 @@ async fn update_absence(
 async fn delete_absence(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(absence_id): Path<Uuid>,
 ) -> Result<StatusCode, HttpError> {
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) =
+        authenticate(&state, &headers, profile.as_deref(), STAFF_DIRECTORY_ROLES).await?;
     state
         .service
         .delete_absence(
@@ -1501,10 +1724,11 @@ async fn delete_absence(
 async fn preview_caseload_move(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     StrictJson(request): StrictJson<ReviewCaseloadMoveRequest>,
 ) -> Result<Json<ReviewCaseloadPreview>, HttpError> {
     let source = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), SUPERVISOR_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -1516,10 +1740,11 @@ async fn preview_caseload_move(
 async fn apply_caseload_move(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     StrictJson(request): StrictJson<ReviewCaseloadApplyRequest>,
 ) -> Result<Json<ReviewCaseloadResult>, HttpError> {
     let source = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), SUPERVISOR_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -1537,9 +1762,10 @@ async fn task_jwks(
 async fn preview_review_task_templates(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(task_id): Path<Uuid>,
 ) -> Result<Json<registry_casework_core::TaskTemplatePreviews>, HttpError> {
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -1550,10 +1776,11 @@ async fn preview_review_task_templates(
 async fn approve_review_task_grant(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(task_id): Path<Uuid>,
     StrictJson(request): StrictJson<registry_casework_core::TaskApprovalRequest>,
 ) -> Result<Json<registry_casework_core::TaskGrantView>, HttpError> {
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -1572,9 +1799,10 @@ async fn approve_review_task_grant(
 async fn list_review_task_grants(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path(task_id): Path<Uuid>,
 ) -> Result<Json<registry_casework_core::TaskGrantList>, HttpError> {
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -1585,13 +1813,14 @@ async fn list_review_task_grants(
 async fn revoke_review_task_grant(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
     Path((task_id, grant_id)): Path<(Uuid, Uuid)>,
     body: Bytes,
 ) -> Result<Json<registry_casework_core::TaskGrantRevocation>, HttpError> {
     if !body.is_empty() {
         return Err(HttpError::Invalid);
     }
-    let (actor, _) = authenticate(&state, &headers).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     Ok(Json(
         state
             .service
@@ -1602,11 +1831,12 @@ async fn revoke_review_task_grant(
 async fn task_client(
     state: &HttpState,
     headers: &HeaderMap,
+    uri: &axum::http::Uri,
     scope: &str,
     kind: registry_platform_oidc::ActorKind,
 ) -> Result<registry_platform_oidc::VerifiedToken, HttpError> {
-    if headers.contains_key(CASEWORK_PROFILE_HEADER) || headers.contains_key(SOURCE_PROFILE_HEADER)
-    {
+    reject_retired_profile_headers(headers)?;
+    if has_access_profile_query(uri) || headers.contains_key(SOURCE_PROFILE_HEADER) {
         return Err(HttpError::AuthenticationRefused(FailedCheck::AccessProfile));
     }
     let token = bearer_credential(headers)?;
@@ -1619,6 +1849,7 @@ async fn task_client(
 async fn task_assertion(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    uri: axum::http::Uri,
     Path(grant): Path<Uuid>,
     body: Bytes,
 ) -> Result<Json<registry_casework_core::TaskAssertionResponse>, HttpError> {
@@ -1628,6 +1859,7 @@ async fn task_assertion(
     let client = task_client(
         &state,
         &headers,
+        &uri,
         "casework:grants:assert",
         registry_platform_oidc::ActorKind::Agent,
     )
@@ -1637,11 +1869,13 @@ async fn task_assertion(
 async fn task_status(
     RequestState(state): RequestState,
     headers: HeaderMap,
+    uri: axum::http::Uri,
     Path(grant): Path<Uuid>,
 ) -> Result<Json<registry_casework_core::TaskGrantStatus>, HttpError> {
     let client = task_client(
         &state,
         &headers,
+        &uri,
         "casework:grants:status",
         registry_platform_oidc::ActorKind::Service,
     )
@@ -1652,12 +1886,14 @@ async fn task_status(
 async fn authenticate<'a>(
     state: &HttpState,
     headers: &'a HeaderMap,
+    selected_profile: Option<&str>,
+    admitted_roles: &[CaseworkActsAs],
 ) -> Result<(registry_casework_core::ActorContext, &'a str), HttpError> {
+    reject_retired_profile_headers(headers)?;
     let token = bearer_credential(headers)?;
-    let profile = profile_header(headers, HttpContract::current().profile_header())?;
     let actor = state
         .authenticator
-        .authenticate(token, profile)
+        .authenticate_for_roles(token, selected_profile, admitted_roles)
         .await
         .map_err(HttpError::from)?;
     Ok((actor, token))
@@ -1666,10 +1902,14 @@ async fn authenticate<'a>(
 async fn authenticate_delegated_staff_read<'a>(
     state: &HttpState,
     headers: &'a HeaderMap,
+    uri: &axum::http::Uri,
     source_profile: Option<&str>,
 ) -> Result<(crate::auth::delegated::DelegatedStaffReader, &'a str), HttpError> {
-    if headers.contains_key(CASEWORK_PROFILE_HEADER) {
-        return Err(HttpError::ProfileNotAuthorized(FailedCheck::AccessProfile));
+    reject_retired_profile_headers(headers)?;
+    if has_access_profile_query(uri) {
+        return Err(HttpError::DelegatedStaff(AuthenticationError::Profile(
+            FailedCheck::AccessProfile,
+        )));
     }
     let token = bearer_credential(headers)?;
     let policy = profile_header(headers, DELEGATED_READER_HEADER)?;
@@ -1805,6 +2045,7 @@ fn if_match_with_minimum(headers: &HeaderMap, minimum: i64) -> Result<i64, HttpE
 
 #[derive(Debug)]
 pub enum HttpError {
+    AccessProfileAmbiguous(Vec<String>),
     AuthenticationRefused(FailedCheck),
     ProfileNotAuthorized(FailedCheck),
     ProfileNotHuman(FailedCheck),
@@ -1944,6 +2185,14 @@ impl From<ReviewRuntimeError> for HttpError {
         }
     }
 }
+impl From<RouteAuthError> for HttpError {
+    fn from(error: RouteAuthError) -> Self {
+        match error {
+            RouteAuthError::Auth(error) => Self::from(error),
+            RouteAuthError::Ambiguous(profiles) => Self::AccessProfileAmbiguous(profiles),
+        }
+    }
+}
 impl From<AuthenticationError> for HttpError {
     fn from(error: AuthenticationError) -> Self {
         match error {
@@ -1983,7 +2232,8 @@ impl HttpError {
             Self::ReviewDistinctApproverRequired | Self::ReviewInitiatorExcluded => {
                 Some(FailedCheck::SeparationOfDuties)
             }
-            Self::Absent
+            Self::AccessProfileAmbiguous(_)
+            | Self::Absent
             | Self::PreconditionFailed
             | Self::PreconditionRequired
             | Self::IdempotencyKeyReused
@@ -2043,6 +2293,7 @@ impl HttpError {
 
     fn problem(&self) -> ProblemCode {
         match self {
+            Self::AccessProfileAmbiguous(_) => ProblemCode::AccessProfileAmbiguous,
             Self::AuthenticationRefused(_) => ProblemCode::AuthenticationRefused,
             Self::ProfileNotAuthorized(_) => ProblemCode::ProfileNotAuthorized,
             Self::ProfileNotHuman(_) => ProblemCode::ProfileNotHuman,
@@ -2098,6 +2349,9 @@ impl HttpError {
 }
 impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
+        if let Self::AccessProfileAmbiguous(profiles) = self {
+            return build_ambiguous_profile_response(profiles);
+        }
         let validation = match &self {
             Self::Validation(v) => Some(v),
             _ => None,
@@ -2161,6 +2415,47 @@ fn problem_response(
         );
     }
     build_problem_response(problem, validation)
+}
+
+fn build_ambiguous_profile_response(access_profiles: Vec<String>) -> Response {
+    let trace = REQUEST_TRACE
+        .try_with(Clone::clone)
+        .unwrap_or_else(|_| TraceContext::server_created());
+    let problem = ProblemCode::AccessProfileAmbiguous;
+    let status = problem.status();
+    let body = ProblemBody {
+        type_uri: format!(
+            "{}{}",
+            CASEWORK_PROBLEM_TYPE_BASE,
+            problem.code().replace('.', "/")
+        ),
+        title: problem.title(),
+        status: status.as_u16(),
+        detail: problem.detail(),
+        code: problem.code(),
+        trace_id: trace.trace_id.clone(),
+    };
+    let mut value = serde_json::to_value(&body).expect("ProblemBody serialization is infallible");
+    value
+        .as_object_mut()
+        .expect("ProblemBody serializes as an object")
+        .insert(
+            "accessProfiles".to_owned(),
+            serde_json::Value::Array(
+                access_profiles
+                    .into_iter()
+                    .map(serde_json::Value::String)
+                    .collect(),
+            ),
+        );
+    let mut response = (
+        status,
+        [(CONTENT_TYPE, "application/problem+json")],
+        Json(value),
+    )
+        .into_response();
+    trace.apply(response.headers_mut());
+    response
 }
 
 fn build_problem_response(
@@ -2292,8 +2587,9 @@ mod tests {
     async fn bounded_header_route(
         State(calls): State<Arc<AtomicUsize>>,
         headers: HeaderMap,
+        OptionalAccessProfile(_profile): OptionalAccessProfile,
     ) -> Result<StatusCode, HttpError> {
-        profile_header(&headers, CASEWORK_PROFILE_HEADER)?;
+        reject_retired_profile_headers(&headers)?;
         source_profile_optional(&headers)?;
         idempotency_key(&headers)?;
         calls.fetch_add(1, Ordering::Relaxed);
@@ -2305,11 +2601,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn review_and_staff_routes_select_only_their_own_profile_contract() {
-        async fn selected_profile(headers: HeaderMap) -> Result<Json<String>, HttpError> {
-            Ok(Json(
-                profile_header(&headers, HttpContract::current().profile_header())?.to_owned(),
-            ))
+    async fn review_and_staff_routes_accept_access_profile_query_and_reject_retired_headers() {
+        async fn selected_profile(
+            headers: HeaderMap,
+            OptionalAccessProfile(profile): OptionalAccessProfile,
+        ) -> Result<Json<Option<String>>, HttpError> {
+            reject_retired_profile_headers(&headers)?;
+            Ok(Json(profile))
         }
         let app = http_edge(Router::new().route("/staff", post(selected_profile)), None).merge(
             contract_edge(
@@ -2319,28 +2617,13 @@ mod tests {
                 crate::metrics::refusal_recorder(),
             ),
         );
-        for (path, selected, other, base) in [
-            (
-                "/review",
-                REVIEW_PROFILE_HEADER,
-                CASEWORK_PROFILE_HEADER,
-                CASEWORK_PROBLEM_TYPE_BASE,
-            ),
-            (
-                "/staff",
-                CASEWORK_PROFILE_HEADER,
-                REVIEW_PROFILE_HEADER,
-                CASEWORK_PROBLEM_TYPE_BASE,
-            ),
-        ] {
+        for path in ["/review", "/staff"] {
             let response = app
                 .clone()
                 .oneshot(
                     Request::builder()
                         .method("POST")
-                        .uri(path)
-                        .header(selected, "expected")
-                        .header(other, "ignored")
+                        .uri(format!("{path}?accessProfile=expected"))
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -2351,23 +2634,28 @@ mod tests {
                 to_bytes(response.into_body(), 1024).await.unwrap(),
                 "\"expected\""
             );
-            let response = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method("POST")
-                        .uri(path)
-                        .header(other, "ignored")
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-            let problem: serde_json::Value =
-                serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap())
+            for retired in RETIRED_PROFILE_HEADERS {
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri(path)
+                            .header(retired, "legacy")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
                     .unwrap();
-            assert_eq!(problem["type"], format!("{base}request/invalid"));
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+                let problem: serde_json::Value =
+                    serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap())
+                        .unwrap();
+                assert_eq!(
+                    problem["type"],
+                    format!("{CASEWORK_PROBLEM_TYPE_BASE}request/invalid")
+                );
+            }
         }
     }
 
@@ -2829,15 +3117,24 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_bounded_headers_are_rejected_before_handler_work() {
-        for (name, value) in [
+        for (uri, header) in [
             (
-                CASEWORK_PROFILE_HEADER,
-                "x".repeat(MAXIMUM_CASEWORK_PROFILE_BYTES + 1),
+                format!(
+                    "/headers?accessProfile={}",
+                    "x".repeat(MAXIMUM_CASEWORK_PROFILE_BYTES + 1)
+                ),
+                None,
             ),
-            (SOURCE_PROFILE_HEADER, "invalid/profile".to_owned()),
             (
-                IDEMPOTENCY_KEY_HEADER,
-                "x".repeat(MAXIMUM_CASEWORK_IDEMPOTENCY_KEY_BYTES + 1),
+                "/headers?accessProfile=staff".to_owned(),
+                Some((SOURCE_PROFILE_HEADER, "invalid/profile".to_owned())),
+            ),
+            (
+                "/headers?accessProfile=staff".to_owned(),
+                Some((
+                    IDEMPOTENCY_KEY_HEADER,
+                    "x".repeat(MAXIMUM_CASEWORK_IDEMPOTENCY_KEY_BYTES + 1),
+                )),
             ),
         ] {
             let calls = Arc::new(AtomicUsize::new(0));
@@ -2849,30 +3146,27 @@ mod tests {
             );
             let mut request = Request::builder()
                 .method("POST")
-                .uri("/headers")
-                .header(CASEWORK_PROFILE_HEADER, "staff")
+                .uri(&uri)
                 .header(SOURCE_PROFILE_HEADER, "reviewer")
                 .header(IDEMPOTENCY_KEY_HEADER, "attempt-1")
                 .body(Body::empty())
                 .expect("bounded header request");
-            request.headers_mut().insert(
-                name,
-                value
-                    .parse()
-                    .expect("fixture header value is syntactically valid"),
-            );
+            if let Some((name, value)) = header {
+                request.headers_mut().insert(
+                    name,
+                    value
+                        .parse()
+                        .expect("fixture header value is syntactically valid"),
+                );
+            }
             let response = app.oneshot(request).await.expect("bounded header response");
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{name}");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
             let body = to_bytes(response.into_body(), 16 * 1024)
                 .await
                 .expect("bounded problem");
             let problem: serde_json::Value = serde_json::from_slice(&body).expect("problem JSON");
-            assert_eq!(
-                problem["code"],
-                ProblemCode::RequestInvalid.code(),
-                "{name}"
-            );
-            assert_eq!(calls.load(Ordering::Relaxed), 0, "{name}");
+            assert_eq!(problem["code"], ProblemCode::RequestInvalid.code(), "{uri}");
+            assert_eq!(calls.load(Ordering::Relaxed), 0, "{uri}");
         }
     }
 
@@ -3198,6 +3492,7 @@ mod tests {
         use registry_casework_core::AbsenceError;
         let check = FailedCheck::Operation;
         let answers = [
+            HttpError::AccessProfileAmbiguous(vec!["a".into(), "b".into()]),
             HttpError::AuthenticationRefused(check),
             HttpError::ProfileNotAuthorized(check),
             HttpError::ProfileNotHuman(check),

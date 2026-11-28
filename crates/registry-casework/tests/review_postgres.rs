@@ -242,6 +242,7 @@ fn profile(id: &str, role: CaseworkActsAs) -> AccessProfile {
         principal_claim: "sub".to_owned(),
         required_scopes: vec![format!("casework:{id}")],
         acts_as: role,
+        default: false,
     }
 }
 

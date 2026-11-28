@@ -34,7 +34,6 @@ use tower::ServiceExt as _;
 use tracing::instrument::WithSubscriber as _;
 
 const AUDIENCE: &str = "urn:casework:caller-contract";
-const PROFILE_HEADER: &str = "registry-casework-profile";
 const STAFF_SCOPE: &str = "casework:staff";
 const REQUEST_SCOPE: &str = "casework:request";
 const PORTAL: &str = "casework-portal";
@@ -246,13 +245,14 @@ fn refused(check: FailedCheck) -> AuthenticationError {
 }
 
 async fn get(app: &axum::Router, path: &str, token: &str, profile: &str) -> (StatusCode, Value) {
+    let separator = if path.contains('?') { '&' } else { '?' };
+    let uri = format!("{path}{separator}accessProfile={profile}");
     let response = app
         .clone()
         .oneshot(
             Request::builder()
-                .uri(path)
+                .uri(uri)
                 .header("authorization", format!("Bearer {token}"))
-                .header(PROFILE_HEADER, profile)
                 .body(Body::empty())
                 .expect("request"),
         )

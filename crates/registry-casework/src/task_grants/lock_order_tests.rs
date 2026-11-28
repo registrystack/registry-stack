@@ -121,9 +121,10 @@ async fn decide(app: Router, task_id: Uuid, token: String) -> StatusCode {
     app.oneshot(
         Request::builder()
             .method("POST")
-            .uri(format!("/v1/review-tasks/{task_id}/decisions"))
+            .uri(format!(
+                "/v1/review-tasks/{task_id}/decisions?accessProfile=staff"
+            ))
             .header("authorization", format!("Bearer {token}"))
-            .header(CASEWORK_PROFILE_HEADER, "staff")
             .header(SOURCE_PROFILE_HEADER, "source-reader")
             .header(
                 SOURCE_AUTHORIZATION_HEADER,

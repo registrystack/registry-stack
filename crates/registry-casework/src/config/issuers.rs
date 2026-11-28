@@ -7,12 +7,13 @@
 //! the key identifiers Casework refuses, and the longest token lifetime it
 //! accepts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use registry_platform_config::{
     Admitted, CallerIssuerCore, CallerIssuerEntry, ClientList, ClientRule, DevelopmentClass,
     DevelopmentSetting,
 };
+use registry_platform_yaml::LocalId;
 use serde::{Deserialize, Deserializer};
 
 use super::RevokedKeyIds;
@@ -67,6 +68,57 @@ pub struct CaseworkIssuer {
     )]
     #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 7_200)))]
     pub maximum_token_lifetime_seconds: Option<u64>,
+    /// The project access profiles this issuer entry may reach. Omitted, it
+    /// reaches every access profile in `casework.yaml`; written, it lists at
+    /// least one distinct profile identifier.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_non_empty_access_profiles"
+    )]
+    #[cfg_attr(feature = "schema", schemars(schema_with = "access_profiles_schema"))]
+    pub access_profiles: Option<Vec<LocalId>>,
+}
+
+const MAXIMUM_ISSUER_ACCESS_PROFILES: usize = 128;
+
+fn optional_non_empty_access_profiles<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<LocalId>>, D::Error> {
+    let profiles = Option::<Vec<LocalId>>::deserialize(deserializer)?;
+    let Some(profiles) = profiles else {
+        return Ok(None);
+    };
+    if profiles.is_empty() || profiles.len() > MAXIMUM_ISSUER_ACCESS_PROFILES {
+        return Err(registry_platform_yaml::Invalid::expected(
+            "at least one access profile",
+            "List at least one access profile this issuer entry reaches, or omit accessProfiles to reach every profile.",
+        )
+        .into_error());
+    }
+    let mut seen = BTreeSet::new();
+    for profile in &profiles {
+        if !seen.insert(profile.as_str()) {
+            return Err(registry_platform_yaml::Invalid::expected(
+                "distinct access profile identifiers",
+                "List each access profile identifier at most once under accessProfiles.",
+            )
+            .into_error());
+        }
+    }
+    Ok(Some(profiles))
+}
+
+#[cfg(feature = "schema")]
+fn access_profiles_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let item = generator.subschema_for::<LocalId>();
+    schemars::json_schema!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": MAXIMUM_ISSUER_ACCESS_PROFILES,
+        "uniqueItems": true,
+        "items": item
+    })
 }
 
 impl CallerIssuerEntry for CaseworkIssuer {
@@ -92,6 +144,23 @@ impl CaseworkIssuer {
     pub fn lists_client(&self, client: &str) -> bool {
         self.listed_clients()
             .is_some_and(|clients| clients.iter().any(|listed| listed == client))
+    }
+
+    /// The access profiles this issuer entry may reach, or `None` when it
+    /// reaches every profile in the project.
+    #[must_use]
+    pub fn access_profile_ids(&self) -> Option<BTreeSet<String>> {
+        self.access_profiles
+            .as_ref()
+            .map(|profiles| profiles.iter().map(|id| id.as_str().to_owned()).collect())
+    }
+
+    /// Whether this issuer entry may reach `profile_id`.
+    #[must_use]
+    pub fn reaches_profile(&self, profile_id: &str) -> bool {
+        self.access_profiles
+            .as_ref()
+            .is_none_or(|profiles| profiles.iter().any(|id| id.as_str() == profile_id))
     }
 }
 
