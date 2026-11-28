@@ -1,6 +1,7 @@
 # Base Registry Engine changelog
 
 ## Unreleased
+- `bregctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
 - BREAKING: HTTP 401 answers for bearer authentication now carry `WWW-Authenticate: Bearer`, and the `authentication.refused` problem `detail` changed from `"The bearer credential is missing or refused."` to `"The bearer token or delivery signature was not accepted."`. Clients that matched the old `detail` text must match the HTTP 401 status and the `authentication.refused` `code` instead.
 - `bregctl provision` no longer requires `package.root` to exist on disk, so operators can provision the database before building the package.
 - BREAKING: Use `dev.yaml` for local BReg development. The `dev-clients.yaml` (`BRegDevClients`) format and its schema have been removed, and `bregctl check` refuses any project or file that retains it with `breg.check.retired-development-file`. Migration: move people, bindings, and seeds to `dev.yaml` (using `externalBreg.hooks`, `bindings.bregReviewAuthority` or `externalBreg.reviewAuthority`, `externalBreg.taskGrant`, and `issuer` or `externalJwksUri` where needed), move `destinations.hooks`, `evidenceProviders`, `reviewAuthorities`, `taskGrantStatus`, `secretProviders`, and `issuer` settings to the BReg runtime configuration, and remove the retired file.

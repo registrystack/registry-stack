@@ -48,6 +48,8 @@ clap = { workspace = true, optional = true }
 postgres-protocol.workspace = true
 registry-cli-report = { workspace = true, optional = true }
 registry-platform-activation.workspace = true
+registry-platform-config.workspace = true
+registry-platform-postgres.workspace = true
 registry-platform-yaml = { workspace = true, optional = true }
 rustls.workspace = true
 schemars = { workspace = true, optional = true }

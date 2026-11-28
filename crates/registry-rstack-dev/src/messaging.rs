@@ -269,6 +269,7 @@ fn smtp_connection(port: u16) -> Value {
 /// `providers` connects each declared provider to its sink; a provider it
 /// omits is not activated, and a message that needs one fails with
 /// `provider-unconfigured`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn messaging_config(
     plan: &Plan,
     name: &str,
@@ -277,6 +278,7 @@ pub(super) fn messaging_config(
     identity: &str,
     bind: &str,
     providers: Option<&Value>,
+    database_transport: DatabaseTransport,
 ) -> Value {
     let (mut config, oidc) = shared_config(
         plan,
@@ -285,6 +287,7 @@ pub(super) fn messaging_config(
         root,
         package,
         &BTreeSet::new(),
+        database_transport,
     );
     config["apiVersion"] = json!("id.registrystack.org/formats/messaging/runtime/v1alpha1");
     config["kind"] = json!("MessagingRuntimeConfig");
@@ -401,6 +404,7 @@ mod tests {
             "dev-run-messaging",
             "127.0.0.1:9",
             Some(&providers),
+            DatabaseTransport::VerifiedTls,
         );
         assert_eq!(config["kind"], "MessagingRuntimeConfig");
         assert_eq!(config["listener"]["bind"], "127.0.0.1:9");
@@ -424,6 +428,7 @@ mod tests {
             "dev-run-messaging",
             "127.0.0.1:9",
             None,
+            DatabaseTransport::VerifiedTls,
         );
         assert!(bare.get("providers").is_none());
     }

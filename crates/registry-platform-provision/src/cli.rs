@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use std::str::FromStr;
 
 use registry_cli_report::{DeclaredPosture, Report};
+use registry_platform_config::{DatabaseConfig, DatabaseTransport};
 use registry_platform_yaml::Diagnostic;
 use serde::Serialize;
 use tokio_postgres::config::Host;
@@ -21,9 +22,9 @@ use url::Url;
 use zeroize::Zeroizing;
 
 use crate::{
-    admin_config, execute_recording, render_script, verify_logins, AdminConfig, AdminConfigError,
-    Failure, Mode, Needs, Outcome, Plan, PlanError, ProductDatabase, ProvisionError,
-    ProvisionTarget, RoleCredential, Scope, StatementOutcome,
+    admin_config_with_transport, execute_recording, render_script, verify_logins, AdminConfig,
+    AdminConfigError, Failure, Mode, Needs, Outcome, Plan, PlanError, ProductDatabase,
+    ProvisionError, ProvisionTarget, RoleCredential, Scope, StatementOutcome,
 };
 
 pub const REPORT_API_VERSION: &str =
@@ -70,6 +71,21 @@ pub struct ProvisionArgs {
     pub posture: Option<String>,
 }
 
+/// Reads the database transport from a validated runtime database block.
+/// Absent means `verified-tls`. `verified-tls` and `loopback-plaintext` are
+/// valid in every posture; a development-only transport such as
+/// `private-network-plaintext` maps to `PrivateNetworkPlaintext`, which
+/// `--print-sql` tolerates and execution refuses.
+pub fn provision_transport(database: &DatabaseConfig) -> DatabaseTransport {
+    match &database.transport {
+        None => DatabaseTransport::VerifiedTls,
+        Some(gated) => match gated.get(None) {
+            Ok(&transport) => transport,
+            Err(_) => DatabaseTransport::PrivateNetworkPlaintext,
+        },
+    }
+}
+
 /// What a product's loader hands the runner after validating its runtime file.
 pub struct ProvisionInput {
     pub product: ProductDatabase,
@@ -77,6 +93,8 @@ pub struct ProvisionInput {
     pub runtime_url: Zeroizing<String>,
     /// The CA behind `database.caBundleRef`, for the administrator connection.
     pub ca_pem: Option<Vec<u8>>,
+    /// How the runtime connects to PostgreSQL, from `database.transport`.
+    pub transport: DatabaseTransport,
 }
 
 /// Result class of a run, as in every other verb's report.
@@ -403,28 +421,38 @@ fn read_admin_url(args: &ProvisionArgs) -> Result<Zeroizing<String>, Refusal> {
 }
 
 fn admin_refusal(error: AdminConfigError) -> Refusal {
-    let url_rule = error.code() == "platform.provision.admin-url-invalid";
-    refuse(
-        if url_rule {
-            ReportStatus::UsageError
-        } else {
-            ReportStatus::DomainRefusal
-        },
-        error.code(),
-        "",
-        error.to_string(),
-        if url_rule {
-            "Correct the administrator URL, then run provision again."
-        } else {
+    match error {
+        AdminConfigError::UnsupportedTransport => refuse(
+            ReportStatus::DomainRefusal,
+            error.code(),
+            "/database/transport",
+            error.to_string(),
+            "Use verified-tls or loopback-plaintext, or run provision --print-sql and give the \
+             script to the database administrator.",
+        ),
+        AdminConfigError::CaInvalid
+        | AdminConfigError::TlsProvider
+        | AdminConfigError::NativeRoots => refuse(
+            ReportStatus::DomainRefusal,
+            error.code(),
+            "",
+            error.to_string(),
             "Correct database.caBundleRef in the runtime file, or install the CA in the system \
-             trust store, then run provision again."
-        },
-    )
+             trust store, then run provision again.",
+        ),
+        _ => refuse(
+            ReportStatus::UsageError,
+            error.code(),
+            "",
+            error.to_string(),
+            "Correct the administrator URL, then run provision again.",
+        ),
+    }
 }
 
 /// What the report says about a refusal from the executor, with the exit
 /// class of its code.
-fn execution_refusal(tool: &str, error: &ProvisionError) -> Refusal {
+fn execution_refusal(tool: &str, transport: DatabaseTransport, error: &ProvisionError) -> Refusal {
     use ProvisionError as E;
     let (status, action) = match error {
         E::AdminConnectFailed { sqlstate } if sqlstate.as_deref() == Some("3D000") => (
@@ -435,9 +463,16 @@ fn execution_refusal(tool: &str, error: &ProvisionError) -> Refusal {
         ),
         E::AdminConnectFailed { .. } => (
             ReportStatus::OperationalFailure,
-            "Check the host, port, credentials and TLS certificate of the administrator URL, \
-             then run provision again."
-                .to_owned(),
+            match transport {
+                DatabaseTransport::LoopbackPlaintext => {
+                    "Check the host, port and credentials of the administrator URL, then run \
+                     provision again."
+                        .to_owned()
+                }
+                _ => "Check the host, port, credentials and TLS certificate of the administrator \
+                      URL, then run provision again."
+                    .to_owned(),
+            },
         ),
         E::DatabaseConnectFailed { .. } => (
             ReportStatus::OperationalFailure,
@@ -514,10 +549,17 @@ fn execution_refusal(tool: &str, error: &ProvisionError) -> Refusal {
             ),
             Some("28000") => (
                 ReportStatus::DomainRefusal,
-                "The server refused the role. Check that the role can log in and that \
-                 pg_hba.conf lets it connect over TLS from this host, then run provision \
-                 again."
-                    .to_owned(),
+                match transport {
+                    DatabaseTransport::LoopbackPlaintext => {
+                        "The server refused the role. Check that the role can log in and that \
+                         pg_hba.conf admits it from this host, then run provision again."
+                            .to_owned()
+                    }
+                    _ => "The server refused the role. Check that the role can log in and that \
+                          pg_hba.conf lets it connect over TLS from this host, then run provision \
+                          again."
+                        .to_owned(),
+                },
             ),
             Some("53300") => (
                 ReportStatus::OperationalFailure,
@@ -806,6 +848,14 @@ fn run_with(
         return output.write_failed(written);
     }
 
+    if input.transport == DatabaseTransport::PrivateNetworkPlaintext {
+        refused(
+            &mut report,
+            admin_refusal(AdminConfigError::UnsupportedTransport),
+        );
+        return output.refusal(&report);
+    }
+
     let admin_url = match read_admin_url(args) {
         Ok(url) => url,
         Err(refusal) => {
@@ -813,13 +863,14 @@ fn run_with(
             return output.refusal(&report);
         }
     };
-    let admin = match admin_config(&admin_url, input.ca_pem.as_deref()) {
-        Ok(admin) => admin,
-        Err(error) => {
-            refused(&mut report, admin_refusal(error));
-            return output.refusal(&report);
-        }
-    };
+    let admin =
+        match admin_config_with_transport(&admin_url, input.ca_pem.as_deref(), input.transport) {
+            Ok(admin) => admin,
+            Err(error) => {
+                refused(&mut report, admin_refusal(error));
+                return output.refusal(&report);
+            }
+        };
     let admin_endpoint = Endpoint {
         user: admin.user().to_owned(),
         password: Zeroizing::new(String::new()),
@@ -865,7 +916,10 @@ fn run_with(
             report.executed =
                 !failure.reached.is_empty() || failure.error.may_have_run_statements();
             report.statements = report_statements(&plan, &failure.reached);
-            refused(&mut report, execution_refusal(tool, &failure.error));
+            refused(
+                &mut report,
+                execution_refusal(tool, input.transport, &failure.error),
+            );
             output.refusal(&report)
         }
     }
@@ -1074,6 +1128,7 @@ mod tests {
             migration_url: Zeroizing::new(migration.to_owned()),
             runtime_url: Zeroizing::new(runtime.to_owned()),
             ca_pem: None,
+            transport: DatabaseTransport::VerifiedTls,
         }
     }
 
@@ -2555,6 +2610,151 @@ mod tests {
                 assert!(!output.contains(secret), "{format:?} output holds {label}");
             }
         }
+    }
+
+    #[test]
+    fn loopback_plaintext_is_accepted_in_development_and_production() {
+        for flag in [None, Some("development"), Some("production")] {
+            let declared = registry_cli_report::declared_from(flag, None).unwrap();
+            let mut input = input_with(
+                &format!("postgres://app_migration:{MIGRATION_PASSWORD}@127.0.0.1:5432/app"),
+                &format!("postgres://app_runtime:{RUNTIME_PASSWORD}@127.0.0.1:5432/app"),
+                owned_product(),
+            );
+            input.transport = DatabaseTransport::LoopbackPlaintext;
+            for admin in [
+                format!("postgres://admin:{ADMIN_PASSWORD}@127.0.0.1:5432/postgres"),
+                format!(
+                    "postgres://admin:{ADMIN_PASSWORD}@127.0.0.1:5432/postgres?sslmode=disable"
+                ),
+            ] {
+                let run = execute_run_with_posture(
+                    &["--format", "json"],
+                    Some(&admin),
+                    Ok(ProvisionInput {
+                        product: input.product.clone(),
+                        migration_url: input.migration_url.clone(),
+                        runtime_url: input.runtime_url.clone(),
+                        ca_pem: None,
+                        transport: DatabaseTransport::LoopbackPlaintext,
+                    }),
+                    &created_everything,
+                    declared,
+                );
+                assert_eq!(run.exit, 0, "{flag:?} {admin}: {}", run.all_output());
+                assert!(!run.all_output().contains(ADMIN_PASSWORD));
+            }
+        }
+    }
+
+    #[test]
+    fn loopback_plaintext_refuses_non_loopback_and_tls_disagreement_without_leaking_password() {
+        let mut non_loopback = split_input();
+        non_loopback.transport = DatabaseTransport::LoopbackPlaintext;
+        let run = execute_run(
+            &["--format", "json"],
+            Some(&format!(
+                "postgres://admin:{ADMIN_PASSWORD}@db.example:5432/postgres"
+            )),
+            Ok(non_loopback),
+            &must_not_run,
+        );
+        assert_eq!(run.exit, 2, "{}", run.all_output());
+        assert_eq!(
+            first_diagnostic(&run)["code"],
+            "platform.provision.admin-url-invalid"
+        );
+        assert!(!run.all_output().contains(ADMIN_PASSWORD));
+
+        let mut loopback_input = input_with(
+            &format!("postgres://app_migration:{MIGRATION_PASSWORD}@127.0.0.1:5432/app"),
+            &format!("postgres://app_runtime:{RUNTIME_PASSWORD}@127.0.0.1:5432/app"),
+            owned_product(),
+        );
+        loopback_input.transport = DatabaseTransport::LoopbackPlaintext;
+        let run = execute_run(
+            &["--format", "json"],
+            Some(&format!(
+                "postgres://admin:{ADMIN_PASSWORD}@127.0.0.1:5432/postgres?sslmode=require"
+            )),
+            Ok(loopback_input),
+            &must_not_run,
+        );
+        assert_eq!(run.exit, 2, "{}", run.all_output());
+        assert_eq!(
+            first_diagnostic(&run)["code"],
+            "platform.provision.admin-url-invalid"
+        );
+        assert!(!run.all_output().contains(ADMIN_PASSWORD));
+    }
+
+    #[test]
+    fn private_network_plaintext_prints_sql_but_refuses_execution() {
+        let development = registry_cli_report::declared_from(Some("development"), None).unwrap();
+        let make_input = || {
+            let mut input = split_input();
+            input.transport = DatabaseTransport::PrivateNetworkPlaintext;
+            input
+        };
+        let printed = execute_run_with_posture(
+            &["--print-sql", "--format", "json"],
+            None,
+            Ok(make_input()),
+            &must_not_run,
+            development,
+        );
+        assert_eq!(printed.exit, 0, "{}", printed.all_output());
+
+        let executed = execute_run_with_posture(
+            &["--format", "json"],
+            Some(&format!(
+                "postgres://admin:{ADMIN_PASSWORD}@db.example:5432/postgres"
+            )),
+            Ok(make_input()),
+            &must_not_run,
+            development,
+        );
+        assert_eq!(executed.exit, 1, "{}", executed.all_output());
+        let report = executed.json();
+        assert_eq!(report["status"], "domain-refusal");
+        assert_eq!(report["executed"], false);
+        let diagnostic = first_diagnostic(&executed);
+        assert_eq!(
+            diagnostic["code"],
+            "platform.provision.transport-unsupported"
+        );
+        assert_eq!(diagnostic["path"], "/database/transport");
+        assert!(!executed.all_output().contains(ADMIN_PASSWORD));
+    }
+
+    #[test]
+    fn loopback_plaintext_connect_failure_action_does_not_mention_tls() {
+        let mut input = input_with(
+            &format!("postgres://app_migration:{MIGRATION_PASSWORD}@127.0.0.1:5432/app"),
+            &format!("postgres://app_runtime:{RUNTIME_PASSWORD}@127.0.0.1:5432/app"),
+            owned_product(),
+        );
+        input.transport = DatabaseTransport::LoopbackPlaintext;
+        let backend = |_: &AdminConfig, _: &Plan, _: &ProvisionTarget| {
+            Err(ProvisionError::AdminConnectFailed { sqlstate: None }.into())
+        };
+        let run = execute_run(
+            &["--format", "json"],
+            Some(&format!(
+                "postgres://admin:{ADMIN_PASSWORD}@127.0.0.1:5432/postgres"
+            )),
+            Ok(input),
+            &backend,
+        );
+        assert_eq!(run.exit, 3, "{}", run.all_output());
+        let action = first_diagnostic(&run)["suggestedAction"]
+            .as_str()
+            .unwrap()
+            .to_ascii_lowercase();
+        assert!(
+            !action.contains("tls") && !action.contains("certificate"),
+            "{action}"
+        );
     }
 }
 

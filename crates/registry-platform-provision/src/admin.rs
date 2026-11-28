@@ -6,6 +6,7 @@
 
 use std::{future::Future, str::FromStr, time::Duration};
 
+use registry_platform_config::{DatabaseTransport, HostResolver};
 use rustls::pki_types::{pem::PemObject as _, CertificateDer};
 use tokio_postgres::{
     config::{Host, SslMode},
@@ -20,18 +21,25 @@ pub(crate) const OPERATION_TIMEOUT: Duration = Duration::from_secs(15);
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
 const DEFAULT_PORT: u16 = 5432;
 
-/// A validated administrator endpoint with its TLS settings. `Debug` prints
-/// the host, port, user and database only.
+/// How the administrator session is protected.
+#[derive(Clone)]
+enum AdminTransport {
+    Tls(MakeRustlsConnect),
+    LoopbackPlaintext,
+}
+
+/// A validated administrator endpoint with its transport settings. `Debug`
+/// prints the host, port, user and database only.
 #[derive(Clone)]
 pub struct AdminConfig {
     config: Config,
-    tls: MakeRustlsConnect,
+    transport: AdminTransport,
     host: String,
     port: u16,
 }
 
-/// Why an administrator URL or CA file was refused. Each message names the
-/// rule, never the URL.
+/// Why an administrator URL, transport or CA file was refused. Each message
+/// names the rule, never the URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AdminConfigError {
     #[error("the PostgreSQL admin URL is not a parseable URL")]
@@ -45,10 +53,22 @@ pub enum AdminConfigError {
     #[error("the PostgreSQL admin URL must not override its endpoint or credentials in the query")]
     QueryOverridesEndpoint,
     #[error(
-        "the PostgreSQL admin URL sslmode must be require, verify-ca, or verify-full; \
-         provisioning always uses verified TLS"
+        "the PostgreSQL admin URL sslmode must be require, verify-ca, or verify-full for \
+         verified-tls, or disable for loopback-plaintext"
     )]
     UnsupportedSslMode,
+    #[error("the PostgreSQL admin URL sslmode disagrees with database.transport")]
+    SslModeDisagreesWithTransport,
+    #[error(
+        "the PostgreSQL admin URL host is not a numeric loopback address or localhost resolving \
+         only to loopback addresses"
+    )]
+    PlaintextHostNotLoopback,
+    #[error(
+        "provisioning does not support private-network-plaintext; use verified-tls, \
+         loopback-plaintext, or --print-sql"
+    )]
+    UnsupportedTransport,
     #[error("the PostgreSQL admin URL must not set sslrootcert; pass the CA PEM file instead")]
     SslRootCertInUrl,
     #[error(
@@ -75,16 +95,43 @@ impl AdminConfigError {
             Self::CaInvalid | Self::TlsProvider | Self::NativeRoots => {
                 "platform.provision.admin-ca-invalid"
             }
+            Self::UnsupportedTransport => "platform.provision.transport-unsupported",
             _ => "platform.provision.admin-url-invalid",
         }
     }
 }
 
-/// Validates an administrator URL and builds its verified-TLS settings.
+/// Validates an administrator URL and builds its connection settings for
+/// `transport`.
 ///
-/// With `ca_pem`, the server certificate must chain to it. Without, the
-/// platform's native roots are used. The connection always requires TLS.
-pub fn admin_config(url: &str, ca_pem: Option<&[u8]>) -> Result<AdminConfig, AdminConfigError> {
+/// Under `verified-tls`, with `ca_pem` the server certificate must chain to it;
+/// without `ca_pem`, the platform's native roots are used. Under
+/// `loopback-plaintext`, the host is checked with the runtime's loopback rule
+/// and the configuration is pinned to the checked numeric addresses so the
+/// driver never resolves a name again. `private-network-plaintext` is refused.
+pub fn admin_config_with_transport(
+    url: &str,
+    ca_pem: Option<&[u8]>,
+    transport: DatabaseTransport,
+) -> Result<AdminConfig, AdminConfigError> {
+    admin_config_with_resolver(
+        url,
+        ca_pem,
+        transport,
+        &registry_platform_config::resolve_database_host,
+    )
+}
+
+/// [`admin_config_with_transport`] with an explicit host resolver for tests.
+pub fn admin_config_with_resolver(
+    url: &str,
+    ca_pem: Option<&[u8]>,
+    transport: DatabaseTransport,
+    resolve: &HostResolver,
+) -> Result<AdminConfig, AdminConfigError> {
+    if transport == DatabaseTransport::PrivateNetworkPlaintext {
+        return Err(AdminConfigError::UnsupportedTransport);
+    }
     let parsed = Url::parse(url).map_err(|_| AdminConfigError::NotParseable)?;
     if !matches!(parsed.scheme(), "postgres" | "postgresql")
         || parsed.cannot_be_a_base()
@@ -112,11 +159,22 @@ pub fn admin_config(url: &str, ca_pem: Option<&[u8]>) -> Result<AdminConfig, Adm
     }
     for (key, value) in parsed.query_pairs() {
         match key.as_ref() {
-            "sslmode" => {
-                if !matches!(value.as_ref(), "require" | "verify-ca" | "verify-full") {
+            "sslmode" => match (transport, value.as_ref()) {
+                (DatabaseTransport::VerifiedTls, "require" | "verify-ca" | "verify-full") => {}
+                (DatabaseTransport::VerifiedTls, _) => {
                     return Err(AdminConfigError::UnsupportedSslMode);
                 }
-            }
+                (DatabaseTransport::LoopbackPlaintext, "disable") => {}
+                (DatabaseTransport::LoopbackPlaintext, "require" | "verify-ca" | "verify-full") => {
+                    return Err(AdminConfigError::SslModeDisagreesWithTransport);
+                }
+                (DatabaseTransport::LoopbackPlaintext, _) => {
+                    return Err(AdminConfigError::UnsupportedSslMode);
+                }
+                (DatabaseTransport::PrivateNetworkPlaintext, _) => {
+                    return Err(AdminConfigError::UnsupportedTransport);
+                }
+            },
             "sslrootcert" => return Err(AdminConfigError::SslRootCertInUrl),
             "connect_timeout" | "application_name" => {}
             _ => return Err(AdminConfigError::UnsupportedQueryParameter),
@@ -139,7 +197,6 @@ pub fn admin_config(url: &str, ca_pem: Option<&[u8]>) -> Result<AdminConfig, Adm
     let mut config =
         Config::from_str(sanitized.as_str()).map_err(|_| AdminConfigError::InvalidQueryValue)?;
     config.keepalives_idle(KEEPALIVE_IDLE);
-    config.ssl_mode(SslMode::Require);
     if config.get_hosts().len() != 1
         || !matches!(config.get_hosts().first(), Some(Host::Tcp(_)))
         || !config.get_hostaddrs().is_empty()
@@ -156,12 +213,38 @@ pub fn admin_config(url: &str, ca_pem: Option<&[u8]>) -> Result<AdminConfig, Adm
         _ => return Err(AdminConfigError::NotOneTcpEndpoint),
     };
     let port = config.get_ports().first().copied().unwrap_or(DEFAULT_PORT);
-    Ok(AdminConfig {
-        config,
-        tls: tls_connector(ca_pem)?,
-        host,
-        port,
-    })
+    match transport {
+        DatabaseTransport::VerifiedTls => {
+            config.ssl_mode(SslMode::Require);
+            Ok(AdminConfig {
+                config,
+                transport: AdminTransport::Tls(tls_connector(ca_pem)?),
+                host,
+                port,
+            })
+        }
+        DatabaseTransport::LoopbackPlaintext => {
+            let mut pinned =
+                registry_platform_postgres::loopback_postgres_connection(config, resolve)
+                    .map_err(|_| AdminConfigError::PlaintextHostNotLoopback)?;
+            pinned.ssl_mode(SslMode::Disable);
+            Ok(AdminConfig {
+                config: pinned,
+                transport: AdminTransport::LoopbackPlaintext,
+                host,
+                port,
+            })
+        }
+        DatabaseTransport::PrivateNetworkPlaintext => Err(AdminConfigError::UnsupportedTransport),
+    }
+}
+
+/// Validates an administrator URL and builds its verified-TLS settings.
+///
+/// With `ca_pem`, the server certificate must chain to it. Without, the
+/// platform's native roots are used. The connection requires verified TLS.
+pub fn admin_config(url: &str, ca_pem: Option<&[u8]>) -> Result<AdminConfig, AdminConfigError> {
+    admin_config_with_transport(url, ca_pem, DatabaseTransport::VerifiedTls)
 }
 
 impl AdminConfig {
@@ -188,7 +271,7 @@ impl AdminConfig {
         if let Some(database) = database {
             config.dbname(database);
         }
-        Session::open(&config, &self.tls).await
+        Session::open(&config, &self.transport).await
     }
 
     /// Opens a session to `database` as another role, over the same endpoint.
@@ -200,7 +283,7 @@ impl AdminConfig {
     ) -> Result<Session, ConnectFailure> {
         let mut config = self.config.clone();
         config.dbname(database).user(role).password(password);
-        Session::open(&config, &self.tls).await
+        Session::open(&config, &self.transport).await
     }
 }
 
@@ -217,9 +300,18 @@ impl AdminConfig {
         if let Some(database) = database {
             config.dbname(database);
         }
-        let (client, connection) = config.connect(self.tls.clone()).await?;
-        tokio::spawn(connection);
-        Ok(client)
+        match &self.transport {
+            AdminTransport::Tls(tls) => {
+                let (client, connection) = config.connect(tls.clone()).await?;
+                tokio::spawn(connection);
+                Ok(client)
+            }
+            AdminTransport::LoopbackPlaintext => {
+                let (client, connection) = config.connect(tokio_postgres::NoTls).await?;
+                tokio::spawn(connection);
+                Ok(client)
+            }
+        }
     }
 }
 
@@ -296,17 +388,37 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    async fn open(config: &Config, tls: &MakeRustlsConnect) -> Result<Self, ConnectFailure> {
-        let attempt = tokio::time::timeout(CONNECTION_TIMEOUT, config.connect(tls.clone())).await;
-        match attempt {
-            Ok(Ok((client, connection))) => Ok(Self {
-                client,
-                task: tokio::spawn(connection),
-            }),
-            Ok(Err(error)) => Err(ConnectFailure {
-                sqlstate: error.code().map(|code| code.code().to_owned()),
-            }),
-            Err(_) => Err(ConnectFailure { sqlstate: None }),
+    async fn open(config: &Config, transport: &AdminTransport) -> Result<Self, ConnectFailure> {
+        match transport {
+            AdminTransport::Tls(tls) => {
+                let attempt =
+                    tokio::time::timeout(CONNECTION_TIMEOUT, config.connect(tls.clone())).await;
+                match attempt {
+                    Ok(Ok((client, connection))) => Ok(Self {
+                        client,
+                        task: tokio::spawn(connection),
+                    }),
+                    Ok(Err(error)) => Err(ConnectFailure {
+                        sqlstate: error.code().map(|code| code.code().to_owned()),
+                    }),
+                    Err(_) => Err(ConnectFailure { sqlstate: None }),
+                }
+            }
+            AdminTransport::LoopbackPlaintext => {
+                let attempt =
+                    tokio::time::timeout(CONNECTION_TIMEOUT, config.connect(tokio_postgres::NoTls))
+                        .await;
+                match attempt {
+                    Ok(Ok((client, connection))) => Ok(Self {
+                        client,
+                        task: tokio::spawn(connection),
+                    }),
+                    Ok(Err(error)) => Err(ConnectFailure {
+                        sqlstate: error.code().map(|code| code.code().to_owned()),
+                    }),
+                    Err(_) => Err(ConnectFailure { sqlstate: None }),
+                }
+            }
         }
     }
 }
@@ -463,5 +575,138 @@ mod tests {
         let config = admin_config("postgresql://a:secret-pw@h/db", Some(ca.as_bytes()))
             .expect("valid administrator URL");
         assert_eq!(config.port(), 5432);
+    }
+
+    #[test]
+    fn loopback_plaintext_accepts_numeric_loopback_hosts_and_pins_hostaddr() {
+        let fail_resolve = |_: &str| -> std::io::Result<Vec<std::net::IpAddr>> {
+            panic!("literal must not resolve")
+        };
+        for (url, expected_ip, expected_host) in [
+            (
+                "postgresql://admin:secret-pw@127.0.0.1:5433/postgres",
+                std::net::IpAddr::from([127, 0, 0, 1]),
+                "127.0.0.1",
+            ),
+            (
+                "postgresql://admin:secret-pw@127.0.0.1:5433/postgres?sslmode=disable",
+                std::net::IpAddr::from([127, 0, 0, 1]),
+                "127.0.0.1",
+            ),
+            (
+                "postgresql://admin:secret-pw@[::1]:5433/postgres",
+                std::net::IpAddr::from(std::net::Ipv6Addr::LOCALHOST),
+                "::1",
+            ),
+        ] {
+            let config = admin_config_with_resolver(
+                url,
+                None,
+                DatabaseTransport::LoopbackPlaintext,
+                &fail_resolve,
+            )
+            .unwrap_or_else(|error| panic!("loopback URL refused ({url}): {error}"));
+            assert_eq!(config.host(), expected_host);
+            assert_eq!(config.port(), 5433);
+            assert_eq!(config.config.get_ssl_mode(), SslMode::Disable);
+            assert!(config.config.get_hosts().is_empty());
+            assert_eq!(config.config.get_hostaddrs(), &[expected_ip]);
+            assert!(!format!("{config:?}").contains("secret-pw"));
+        }
+    }
+
+    #[test]
+    fn loopback_plaintext_pins_localhost_and_refuses_non_loopback_hosts() {
+        let loopback_resolve = |name: &str| -> std::io::Result<Vec<std::net::IpAddr>> {
+            assert_eq!(name, "localhost");
+            Ok(vec![
+                std::net::IpAddr::from([127, 0, 0, 1]),
+                std::net::IpAddr::from(std::net::Ipv6Addr::LOCALHOST),
+            ])
+        };
+        let config = admin_config_with_resolver(
+            "postgresql://admin:secret-pw@localhost:5433/postgres",
+            None,
+            DatabaseTransport::LoopbackPlaintext,
+            &loopback_resolve,
+        )
+        .expect("localhost resolving only to loopback is accepted");
+        assert_eq!(config.host(), "localhost");
+        assert!(config.config.get_hosts().is_empty());
+        assert_eq!(
+            config.config.get_hostaddrs(),
+            &[
+                std::net::IpAddr::from([127, 0, 0, 1]),
+                std::net::IpAddr::from(std::net::Ipv6Addr::LOCALHOST),
+            ]
+        );
+
+        let mixed_resolve = |_: &str| -> std::io::Result<Vec<std::net::IpAddr>> {
+            Ok(vec![
+                std::net::IpAddr::from([127, 0, 0, 1]),
+                std::net::IpAddr::from([10, 0, 0, 5]),
+            ])
+        };
+        let error = admin_config_with_resolver(
+            "postgresql://admin:secret-pw@localhost:5433/postgres",
+            None,
+            DatabaseTransport::LoopbackPlaintext,
+            &mixed_resolve,
+        )
+        .expect_err("localhost resolving to a non-loopback address is refused");
+        assert_eq!(error.code(), "platform.provision.admin-url-invalid");
+        assert!(!error.to_string().contains("secret-pw"));
+
+        let empty_resolve = |_: &str| -> std::io::Result<Vec<std::net::IpAddr>> { Ok(vec![]) };
+        let error = admin_config_with_resolver(
+            "postgresql://admin:secret-pw@localhost:5433/postgres",
+            None,
+            DatabaseTransport::LoopbackPlaintext,
+            &empty_resolve,
+        )
+        .expect_err("unresolvable localhost is refused");
+        assert_eq!(error.code(), "platform.provision.admin-url-invalid");
+
+        for non_loopback in [
+            "postgresql://admin:secret-pw@db.example:5433/postgres",
+            "postgresql://admin:secret-pw@10.0.0.5:5433/postgres",
+        ] {
+            let error = admin_config_with_resolver(
+                non_loopback,
+                None,
+                DatabaseTransport::LoopbackPlaintext,
+                &loopback_resolve,
+            )
+            .expect_err("non-loopback host is refused");
+            assert_eq!(error.code(), "platform.provision.admin-url-invalid");
+            assert!(!error.to_string().contains("secret-pw"));
+        }
+    }
+
+    #[test]
+    fn loopback_plaintext_refuses_tls_sslmode_and_private_network_is_refused() {
+        let fail_resolve =
+            |_: &str| -> std::io::Result<Vec<std::net::IpAddr>> { panic!("must not resolve") };
+        for mode in ["require", "verify-ca", "verify-full", "allow", "prefer"] {
+            let error = admin_config_with_resolver(
+                &format!("postgresql://admin:secret-pw@127.0.0.1:5433/postgres?sslmode={mode}"),
+                None,
+                DatabaseTransport::LoopbackPlaintext,
+                &fail_resolve,
+            )
+            .expect_err("disagreeing or weak sslmode is refused");
+            assert_eq!(error.code(), "platform.provision.admin-url-invalid");
+            assert!(!error.to_string().contains("secret-pw"));
+        }
+
+        let error = admin_config_with_resolver(
+            "postgresql://admin:secret-pw@10.0.0.5:5433/postgres",
+            None,
+            DatabaseTransport::PrivateNetworkPlaintext,
+            &fail_resolve,
+        )
+        .expect_err("private-network-plaintext is refused");
+        assert_eq!(error.code(), "platform.provision.transport-unsupported");
+        assert!(!error.to_string().contains("secret-pw"));
     }
 }

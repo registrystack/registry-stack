@@ -13,7 +13,7 @@ use std::process::ExitCode;
 
 use registry_platform_config::{DeclaredPosture, SecretResolver};
 use registry_platform_provision::cli::{
-    run_provision, OutputFormat, ProvisionArgs, ProvisionInput,
+    provision_transport, run_provision, OutputFormat, ProvisionArgs, ProvisionInput,
 };
 use registry_platform_provision::{ProductDatabase, SchemaLayout};
 use registry_platform_yaml::Diagnostic;
@@ -108,6 +108,7 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
         migration_url,
         runtime_url,
         ca_pem,
+        transport: provision_transport(database),
     })
 }
 

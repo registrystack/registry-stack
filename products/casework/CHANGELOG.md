@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `caseworkctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
+
 - `caseworkctl init`, `caseworkctl provider add`, and `products/casework/examples/canonical-review/runtime.example.yaml` list an explicit OAuth client (`allowedClients: [casework-client]`) instead of `allowedClients: unrestricted`, so the scaffolded `runtime.example.yaml` passes `caseworkctl check --runtime-config` under the default production posture.
 - BREAKING: Production refuses verified bearer tokens marked with `registry_posture: development` (including paired human source tokens); development posture accepts them. Migration: run local development services under `REGISTRY_STACK_POSTURE=development` when presenting `rstack dev` tokens.
 - The Node and Python clients accept development peers by default and offer a configuration option to reject them.

@@ -10,7 +10,8 @@ use registry_casework::{secret_resolver, RuntimeConfig};
 use registry_platform_config::{describe_secret_failure, DeclaredPosture, SecretResolver};
 use registry_platform_provision::cli::OutputFormat;
 use registry_platform_provision::{
-    run_provision, ProductDatabase, ProvisionArgs, ProvisionInput, SchemaLayout,
+    provision_transport, run_provision, ProductDatabase, ProvisionArgs, ProvisionInput,
+    SchemaLayout,
 };
 use registry_platform_yaml::Diagnostic;
 use zeroize::Zeroizing;
@@ -98,6 +99,7 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
         migration_url,
         runtime_url,
         ca_pem,
+        transport: provision_transport(database),
     })
 }
 

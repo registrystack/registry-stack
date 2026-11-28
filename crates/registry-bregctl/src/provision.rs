@@ -16,7 +16,9 @@ use registry_breg::runtime_config::{
     load_runtime_config_without_package_root, RuntimeConfig, RuntimeConfigError,
     RUNTIME_CONFIG_KIND,
 };
-use registry_platform_provision::{ProductDatabase, ProvisionInput, SchemaLayout, Spatial};
+use registry_platform_provision::{
+    provision_transport, ProductDatabase, ProvisionInput, SchemaLayout, Spatial,
+};
 use registry_platform_yaml::Diagnostic;
 use zeroize::Zeroizing;
 
@@ -135,5 +137,6 @@ pub(crate) fn load(
         migration_url,
         runtime_url,
         ca_pem,
+        transport: provision_transport(database.transport_config()),
     })
 }

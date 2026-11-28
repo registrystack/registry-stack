@@ -9,7 +9,9 @@ use std::path::Path;
 use registry_messaging::config::{startup_report, RuntimeConfig};
 use registry_messaging_core::MESSAGING_RUNTIME_KIND;
 use registry_platform_config::describe_secret_failure;
-use registry_platform_provision::{ProductDatabase, ProvisionInput, SchemaLayout};
+use registry_platform_provision::{
+    provision_transport, ProductDatabase, ProvisionInput, SchemaLayout,
+};
 use registry_platform_yaml::Diagnostic;
 use zeroize::Zeroizing;
 
@@ -106,5 +108,6 @@ pub(crate) fn load(
         migration_url,
         runtime_url,
         ca_pem,
+        transport: provision_transport(&config.database),
     })
 }

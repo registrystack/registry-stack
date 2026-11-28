@@ -1,6 +1,7 @@
 # Registry Scheduling changelog
 
 ## Unreleased
+- `schedulingctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
 - `scheduling` refuses repeated `--posture` flags, including flags on both sides of `serve`.
 - Production rejects verified bearer tokens marked as development with a 401, `platform.task-grant.development-assertion`, and a Bearer challenge.
 
