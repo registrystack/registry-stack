@@ -1142,3 +1142,35 @@ fn unreadable_plan_is_reported_by_the_first_available_host() {
         }
     }
 }
+
+#[test]
+fn dev_issuer_dispatches_to_any_available_host_and_refuses_production_posture() {
+    let tools = SourceTools::new();
+    let output = tools
+        .empty_command()
+        .args(["dev", "issuer", "--ttl", "10m"])
+        .arg(&tools.project)
+        .env("RSTACK_CASEWORKCTL_BIN", &tools.caseworkctl)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        hosted(&output),
+        (
+            "caseworkctl".to_owned(),
+            runner_arguments("issuer", &["--ttl=10m"], &tools.project)
+        )
+    );
+
+    let refused = tools
+        .empty_command()
+        .env("REGISTRY_STACK_POSTURE", "production")
+        .args(["dev", "issuer"])
+        .arg(&tools.project)
+        .env("RSTACK_CASEWORKCTL_BIN", &tools.caseworkctl)
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    let stderr = String::from_utf8(refused.stderr).unwrap();
+    assert!(stderr.contains("platform.posture.conflict"), "{stderr}");
+}

@@ -28252,6 +28252,60 @@
               "subcommands": []
             },
             {
+              "name": "issuer",
+              "invocation": "rstack dev issuer",
+              "about": "Start a development issuer for a registry project without starting services",
+              "long_about": "Start a development issuer for a registry project without starting services. Serves a loopback ES256 JWKS endpoint and an OAuth token endpoint supporting private-key JWT client credentials and RFC 8693 token exchange.",
+              "usage": "rstack dev issuer [OPTIONS] <PROJECT>",
+              "arguments": [
+                {
+                  "display": "<PROJECT>",
+                  "description": "Project directory containing dev.yaml",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "options": [
+                {
+                  "display": "--ttl <DURATION>",
+                  "description": "Lifetime after readiness, from 1s to 24h. Defaults to 8h",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+                  "always_required": false,
+                  "repeatable": true,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help (see a summary with '-h')",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            },
+            {
               "name": "status",
               "invocation": "rstack dev status",
               "about": "Report the state of a development environment",
