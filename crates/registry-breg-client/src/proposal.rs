@@ -4728,7 +4728,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unavailable_names_application_pending_and_limit_reached_and_addition_preserves_reason() {
+    async fn unavailable_names_application_pending_and_limit_reached_and_addition_preserves_reason()
+    {
         let app_pending = unavailable(&BRegAvailability {
             available: false,
             observed_revision: 2,

@@ -7502,9 +7502,17 @@ async fn ask_creation_conceals_tasks_outside_reviewer_access_across_context_mode
         create_task(&submitted_app, &submitted_db, &idp, &submitted_req).await;
     for (case, target_id, source_profile) in [
         ("submitted-unknown-no-sp", Uuid::new_v4(), None),
-        ("submitted-unknown-with-sp", Uuid::new_v4(), Some("reviewer-source")),
+        (
+            "submitted-unknown-with-sp",
+            Uuid::new_v4(),
+            Some("reviewer-source"),
+        ),
         ("submitted-hidden-no-sp", submitted_task, None),
-        ("submitted-hidden-with-sp", submitted_task, Some("reviewer-source")),
+        (
+            "submitted-hidden-with-sp",
+            submitted_task,
+            Some("reviewer-source"),
+        ),
     ] {
         let (status, _, body) = http_json(
             &submitted_app,
@@ -7533,9 +7541,17 @@ async fn ask_creation_conceals_tasks_outside_reviewer_access_across_context_mode
     let (_, current_task) = create_task(&current_app, &current_db, &idp, &current_req).await;
     for (case, target_id, source_profile) in [
         ("current-unknown-no-sp", Uuid::new_v4(), None),
-        ("current-unknown-with-sp", Uuid::new_v4(), Some("reviewer-source")),
+        (
+            "current-unknown-with-sp",
+            Uuid::new_v4(),
+            Some("reviewer-source"),
+        ),
         ("current-hidden-no-sp", current_task, None),
-        ("current-hidden-with-sp", current_task, Some("reviewer-source")),
+        (
+            "current-hidden-with-sp",
+            current_task,
+            Some("reviewer-source"),
+        ),
     ] {
         let (status, _, body) = http_json(
             &current_app,

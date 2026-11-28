@@ -1226,7 +1226,10 @@ mod version_tests {
             .find(|r| r.url.path().ends_with("/review-context"))
             .expect("review-context request");
         assert!(
-            !context_req.url.query_pairs().any(|(key, _)| key == "include"),
+            !context_req
+                .url
+                .query_pairs()
+                .any(|(key, _)| key == "include"),
             "delegated_display must never send include=answers on the wire: {}",
             context_req.url
         );
