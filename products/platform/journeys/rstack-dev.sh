@@ -737,10 +737,10 @@ hook_received() {
 }
 
 # attach_database PROJECT: start PROJECT against a PostgreSQL server the reader
-# runs: a stock container with no certificate. `rstack dev` accepts only a TLS
-# server, so a reader with a plain one has no way forward that the journeys
-# allow. The password reaches the child process through the environment, never
-# an argument. The run that was live when this step began is stopped first.
+# runs: a stock container with no certificate, using explicit loopback plaintext
+# (?sslmode=disable). The password reaches the child process through the
+# environment, never an argument. The run that was live when this step began is
+# stopped first.
 # Records the outcome of step attach; returns 1 when the cell stopped.
 attach_database() {
 	local project=$1 port password_file password status=0
@@ -752,13 +752,20 @@ attach_database() {
 	journey_container_run "$role" --port 5432 --secret-env "POSTGRES_PASSWORD=$password_label" -- \
 		postgres:18.7@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc
 	journey_container_port "$role" 5432 port
-	# shellcheck disable=SC2016 # the probe expands its own argument
-	journey_container_wait "$role" 60 -- bash -c ': </dev/tcp/127.0.0.1/"$1"' _ "$port"
+	# Wait for PostgreSQL's final server to answer an SSLRequest (N or S) rather
+	# than accepting the Docker proxy's open port while initdb is still running.
+	# shellcheck disable=SC2016 # Perl reads its own variables inside single quotes
+	journey_container_wait "$role" 60 -- perl -MIO::Socket::INET -e '
+		my $s = IO::Socket::INET->new(PeerHost => "127.0.0.1", PeerPort => $ARGV[0], Proto => "tcp", Timeout => 2) or exit 1;
+		syswrite($s, "\x00\x00\x00\x08\x04\xd2\x16\x2f") == 8 or exit 1;
+		my $b = "";
+		exit 1 unless sysread($s, $b, 1) == 1 && ($b eq "N" || $b eq "S");
+	' "$port"
 	attach_start() {
-		RSTACK_DEV_DATABASE_URL="postgresql://postgres:$password@127.0.0.1:$port/postgres" rstack_dev start "$project"
+		RSTACK_DEV_DATABASE_URL="postgresql://postgres:$password@127.0.0.1:$port/postgres?sslmode=disable" rstack_dev start "$project"
 	}
 	journey_step attach --timeout 240 --concepts database-url,database-tls \
-		--typed "RSTACK_DEV_DATABASE_URL=postgresql://postgres:...@127.0.0.1:$port/postgres rstack dev start $project" -- attach_start || status=$?
+		--typed "RSTACK_DEV_DATABASE_URL=postgresql://postgres:...@127.0.0.1:$port/postgres?sslmode=disable rstack dev start $project" -- attach_start || status=$?
 	if [[ $status -eq 0 ]]; then
 		RUN=$(jq -er '.run_id' "$JOURNEY_STEP_STDOUT") || journey_harness_failure "the attach start report names no run id"
 		LIVE_RUNS+="$RUN"$'\n'
