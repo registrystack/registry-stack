@@ -628,36 +628,23 @@ fn denied(check: FailedCheck) -> CoordinatorError {
 fn admitted_subject(subject: &str) -> bool {
     !subject.is_empty() && subject.len() <= 512 && !subject.chars().any(char::is_control)
 }
-fn is_key_source_unavailable(error: &OidcError) -> bool {
-    // Preserve Coordinator's service-unavailable boundary for verification errors.
-    matches!(
-        error,
-        OidcError::Transport(_)
-            | OidcError::BoundedRead(_)
-            | OidcError::FetchUrl(_)
-            | OidcError::HttpStatus(_)
-            | OidcError::InvalidUrl
-            | OidcError::Parse
-            | OidcError::InvalidJwk
-            | OidcError::EmptyKeySet
-            | OidcError::MissingIssuer
-            | OidcError::ConflictingEndpointConfiguration
-    )
-}
-
 fn verification_error(refusal: registry_platform_oidc::CallerRefusal) -> CoordinatorError {
-    if is_key_source_unavailable(&refusal.error) {
-        CoordinatorError::new(
+    use registry_platform_authcommon::RefusalClass;
+    if matches!(refusal.error, OidcError::DevelopmentAssertion) {
+        return unauthenticated(FailedCheck::TaskGrantClaims)
+            .for_development_assertion()
+            .with_remedy(refusal.remedy);
+    }
+    let check = refusal.failed_check();
+    match check.class() {
+        RefusalClass::Unavailable => CoordinatorError::new(
             "access.unavailable",
             "the configured verifier cannot answer",
         )
-        .failing(FailedCheck::KeySourceUnavailable)
-    } else if matches!(refusal.error, OidcError::DevelopmentAssertion) {
-        unauthenticated(FailedCheck::TaskGrantClaims)
-            .for_development_assertion()
-            .with_remedy(refusal.remedy)
-    } else {
-        unauthenticated(refusal.failed_check()).with_remedy(refusal.remedy)
+        .failing(check)
+        .with_remedy(refusal.remedy),
+        RefusalClass::Admission => denied(check).with_remedy(refusal.remedy),
+        RefusalClass::Credential => unauthenticated(check).with_remedy(refusal.remedy),
     }
 }
 
@@ -719,8 +706,8 @@ impl Authenticator {
         }
         let client = verified
             .matched_client_id()
-            .map_err(|_| unauthenticated(FailedCheck::TokenClient))?
-            .ok_or_else(|| unauthenticated(FailedCheck::TokenClient))?;
+            .map_err(|_| denied(FailedCheck::TokenClient))?
+            .ok_or_else(|| denied(FailedCheck::TokenClient))?;
         let issuer = verified
             .claims
             .iss
@@ -737,7 +724,7 @@ impl Authenticator {
         // that presents it, typically a person delegated to that client. The
         // Coordinator admits only a client's own identities.
         if verified.claims.extra.contains_key("act") {
-            return Err(denied(FailedCheck::Delegation));
+            return Err(unauthenticated(FailedCheck::Delegation));
         }
         let p = self
             .policies
