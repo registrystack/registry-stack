@@ -259,6 +259,10 @@ impl Issuer {
             ("iat".to_owned(), json!(now)),
             ("exp".to_owned(), json!(expires)),
             ("jti".to_owned(), json!(uuid::Uuid::new_v4())),
+            (
+                "registry_posture".to_owned(),
+                json!(registry_platform_config::DEVELOPMENT),
+            ),
         ]);
         let header = json!({"typ": "at+jwt"});
         let bytes = serde_json::to_vec(&Value::Object(claims))?;
@@ -393,6 +397,7 @@ mod tests {
         assert_eq!(claims["name"], "person");
         assert_eq!(claims["scope"], "registry.read");
         assert_eq!(claims["registry_scopes"], "registry.read");
+        assert_eq!(claims["registry_posture"], "development");
         let cli = issuer
             .token(
                 &input,
@@ -401,7 +406,19 @@ mod tests {
                 clock().unwrap() + TOKEN_LIFETIME_SECONDS,
             )
             .unwrap();
-        assert!(payload(&cli).get("registry_scopes").is_none());
+        let cli_claims = payload(&cli);
+        assert!(cli_claims.get("registry_scopes").is_none());
+        assert_eq!(cli_claims["registry_posture"], "development");
+    }
+
+    #[test]
+    fn startup_tokens_carry_the_development_posture_mark() {
+        let root = tempfile::tempdir().unwrap();
+        let issuer = Issuer::create(root.path()).unwrap();
+        let input = browser_input();
+        let person = &input.plan.people["person"];
+        let token = issuer.startup_token(&input, person, Product::Breg).unwrap();
+        assert_eq!(payload(&token)["registry_posture"], "development");
     }
 
     #[test]

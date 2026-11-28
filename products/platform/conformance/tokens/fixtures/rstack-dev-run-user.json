@@ -10,8 +10,8 @@
     "basis": "observed",
     "observedFrom": "code",
     "path": "crates/registry-rstack-dev/src/issuer.rs",
-    "lines": "232-244",
-    "observedOn": "2026-11-27"
+    "lines": "253-267",
+    "observedOn": "2026-11-28"
   },
   "header": {
     "alg": "ES256",
@@ -36,11 +36,12 @@
     "exp": {
       "offsetSeconds": 300
     },
-    "jti": "synthetic-jti-0011"
+    "jti": "synthetic-jti-0011",
+    "registry_posture": "development"
   },
   "omits": [
     "azp",
     "registry_actor_kind"
   ],
-  "notes": "The shape the development runner signs for a product it starts, read from the signing code. Its lifetime constant is 300 seconds. No capture exists because the runner was read, not run."
+  "notes": "The shape the development runner signs for a product it starts, carrying registry_posture: development so production deployments refuse it while development deployments admit it."
 }

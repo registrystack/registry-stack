@@ -805,6 +805,7 @@ pub(super) fn reserved_claim(claim: &str) -> bool {
             | "scope"
             | "registry_principal"
             | "registry_assertion_issuer"
+            | "registry_posture"
     ) || claim.starts_with("registry_grant_")
 }
 
@@ -3069,5 +3070,10 @@ mod tests {
                 "{error:#}"
             );
         }
+    }
+
+    #[test]
+    fn registry_posture_is_reserved_for_the_development_issuer() {
+        assert!(reserved_claim("registry_posture"));
     }
 }
