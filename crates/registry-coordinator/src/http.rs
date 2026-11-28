@@ -268,6 +268,29 @@ const fn refusal_problem_for_check(check: FailedCheck) -> ProblemCode {
     }
 }
 
+/// Map an access refusal error to its public problem code through the shared
+/// [`RefusalClass`], keeping production refusals of development-marked tokens
+/// at 401 `authentication.refused`.
+fn refusal_problem(error: &CoordinatorError) -> ProblemCode {
+    if error.development_assertion {
+        ProblemCode::AuthenticationRefused
+    } else if let Some(check) = error.check {
+        refusal_problem_for_check(check)
+    } else {
+        for_error(&error.code).unwrap_or(ProblemCode::RuntimeFailure)
+    }
+}
+
+/// Map an access refusal error to its Prometheus `AuthenticationRefusal` label
+/// from the same [`refusal_problem`] mapping that decides the HTTP status.
+fn authentication_refusal_metric(error: &CoordinatorError) -> AuthenticationRefusal {
+    match refusal_problem(error) {
+        ProblemCode::OperationNotAuthorized => AuthenticationRefusal::Policy,
+        ProblemCode::ServiceUnavailable => AuthenticationRefusal::Unavailable,
+        _ => AuthenticationRefusal::Refused,
+    }
+}
+
 /// Answer an internal refusal as the public problem it maps to. A server-side
 /// problem is logged by its internal code, a fixed category that carries no
 /// request value, and by the trace its response carries; an internal code with
@@ -278,16 +301,7 @@ pub(crate) fn problem(error: CoordinatorError) -> Response {
         error.code.as_str(),
         "access.unauthenticated" | "access.denied" | "access.unavailable"
     ) {
-        if error.development_assertion
-            || (error.code == "access.unauthenticated"
-                && error.check == Some(FailedCheck::KeySourceUnavailable))
-        {
-            ProblemCode::AuthenticationRefused
-        } else if let Some(check) = error.check {
-            refusal_problem_for_check(check)
-        } else {
-            for_error(&error.code).unwrap_or(ProblemCode::RuntimeFailure)
-        }
+        refusal_problem(&error)
     } else {
         for_error(&error.code).unwrap_or_else(|| {
             tracing::error!(
@@ -450,7 +464,7 @@ pub(crate) async fn caller(s: &HttpState, headers: &HeaderMap) -> Result<Caller>
     if let Err(error) = &result {
         s.store
             .metrics()
-            .record_authentication_refusal(AuthenticationRefusal::from_code(&error.code));
+            .record_authentication_refusal(authentication_refusal_metric(error));
     }
     result
 }
@@ -750,6 +764,47 @@ mod problem_tests {
         assert_eq!(trace.len(), 32);
         assert!(traceparent.contains(trace));
         assert!(!body.to_string().contains("canary"));
+    }
+
+    #[test]
+    fn authentication_refusal_metric_matches_mapped_http_problem() {
+        let cases = [
+            (
+                CoordinatorError::new("access.unauthenticated", "c")
+                    .failing(FailedCheck::TokenClient),
+                StatusCode::FORBIDDEN,
+                AuthenticationRefusal::Policy,
+            ),
+            (
+                CoordinatorError::new("access.unauthenticated", "c")
+                    .failing(FailedCheck::ActorKind),
+                StatusCode::FORBIDDEN,
+                AuthenticationRefusal::Policy,
+            ),
+            (
+                CoordinatorError::new("access.denied", "c").failing(FailedCheck::Delegation),
+                StatusCode::UNAUTHORIZED,
+                AuthenticationRefusal::Refused,
+            ),
+            (
+                CoordinatorError::new("access.unauthenticated", "c")
+                    .failing(FailedCheck::KeySourceUnavailable),
+                StatusCode::SERVICE_UNAVAILABLE,
+                AuthenticationRefusal::Unavailable,
+            ),
+            (
+                CoordinatorError::new("access.unauthenticated", "c")
+                    .failing(FailedCheck::TaskGrantClaims)
+                    .for_development_assertion(),
+                StatusCode::UNAUTHORIZED,
+                AuthenticationRefusal::Refused,
+            ),
+        ];
+        for (error, expected_status, expected_metric) in cases {
+            assert_eq!(authentication_refusal_metric(&error), expected_metric);
+            let response = problem(error);
+            assert_eq!(response.status(), expected_status);
+        }
     }
 
     #[tokio::test]

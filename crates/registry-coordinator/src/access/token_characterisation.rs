@@ -124,20 +124,19 @@ async fn observe(authenticator: &Authenticator, token: &str) -> Outcome {
         }
         (Err(error), Ok(_)) => {
             let (outcome, checks): (_, &[FailedCheck]) = match error.code.as_str() {
+                "access.denied" if error.check == Some(FailedCheck::TokenClient) => {
+                    ("refused/client", &[FailedCheck::TokenClient])
+                }
                 "access.denied" => (
                     "refused/scope",
-                    &[
-                        FailedCheck::Delegation,
-                        FailedCheck::AccessProfile,
-                        FailedCheck::Scope,
-                    ],
+                    &[FailedCheck::AccessProfile, FailedCheck::Scope],
                 ),
                 "access.unauthenticated" => (
                     "refused/claims",
                     &[
                         FailedCheck::TokenAssertionIssuer,
-                        FailedCheck::TokenClient,
                         FailedCheck::TokenClaims,
+                        FailedCheck::Delegation,
                     ],
                 ),
                 "access.unavailable" => {
@@ -328,12 +327,13 @@ async fn caller_authentication_matches_the_token_corpus() {
 }
 
 #[tokio::test]
-async fn verifier_errors_outside_the_original_key_source_set_answer_401() {
+async fn config_refused_key_sources_answer_503_service_unavailable() {
     use registry_platform_oidc::{CallerRefusal, OidcEndpoint, StaticJwksError};
 
     let mut statuses = Vec::new();
     for error in [
         OidcError::StaticKeySet(StaticJwksError::Empty),
+        OidcError::ConflictingEndpointConfiguration,
         OidcError::InsecureHttpRequiresOptIn,
         OidcError::EndpointRefused {
             endpoint: OidcEndpoint::DeclaredJwks,
@@ -345,6 +345,8 @@ async fn verifier_errors_outside_the_original_key_source_set_answer_401() {
             error,
             remedy: None,
         });
+        assert_eq!(error.code, "access.unavailable", "{variant}");
+        assert_eq!(error.check, Some(FailedCheck::KeySourceUnavailable));
         let (status, _, _, _) = crate::http::refusal_recording_tests::refused_in(
             error,
             registry_platform_config::Posture::Production,
@@ -353,7 +355,7 @@ async fn verifier_errors_outside_the_original_key_source_set_answer_401() {
         statuses.push((variant, status.as_u16()));
     }
     assert!(
-        statuses.iter().all(|(_, status)| *status == 401),
+        statuses.iter().all(|(_, status)| *status == 503),
         "{statuses:?}"
     );
 }

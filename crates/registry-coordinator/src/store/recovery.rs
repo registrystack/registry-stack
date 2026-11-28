@@ -85,7 +85,7 @@ fn bounded_identity(actor: &Actor) -> Result<()> {
             "access.denied",
             "verified bounded caller identity is required",
         )
-        .failing(FailedCheck::TokenClaims));
+        .failing(FailedCheck::AccessProfile));
     }
     Ok(())
 }
@@ -1186,11 +1186,17 @@ mod tests {
     }
 
     #[test]
-    fn an_identity_outside_the_bound_is_refused_under_token_claims() {
+    fn an_identity_outside_the_bound_is_refused_under_access_profile_with_403() {
         for subject in ["", &"s".repeat(513)] {
             let error = bounded_identity(&actor(subject, false)).unwrap_err();
             assert_eq!(error.code, "access.denied");
-            assert_eq!(error.check, Some(FailedCheck::TokenClaims));
+            assert_eq!(error.check, Some(FailedCheck::AccessProfile));
+            let response = crate::http::problem(error);
+            assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
+            assert!(response
+                .headers()
+                .get(axum::http::header::WWW_AUTHENTICATE)
+                .is_none());
         }
         assert!(bounded_identity(&actor(&"s".repeat(512), false)).is_ok());
     }
