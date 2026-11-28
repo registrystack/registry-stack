@@ -19,6 +19,13 @@ pub(super) fn proposal_problem(error: MutationError) -> Response {
     }
 }
 
+pub(super) fn proposal_target_problem(error: MutationError) -> Response {
+    match error {
+        MutationError::AuthorizationRefused(_) => concealed(FailedCheck::Visibility),
+        error => proposal_problem(error),
+    }
+}
+
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ExecutorLease {
@@ -710,7 +717,7 @@ pub(super) async fn admitted_http_refusal(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn known_action_refusal(
+async fn known_action_refusal(
     mutations: &crate::postgres::PostgresRecordMutationService,
     action: &CompiledAction,
     claims: &VerifiedRequestClaims,
@@ -756,7 +763,10 @@ pub(super) async fn known_action_refusal(
         )
         .await
     {
-        Ok(()) => profile_not_authorized(check),
+        Ok(()) => match operation {
+            ProposalAuthorityOperation::Start => profile_not_authorized(check),
+            ProposalAuthorityOperation::Lifecycle(_) => concealed(FailedCheck::Visibility),
+        },
         Err(_) => unavailable(),
     }
 }
@@ -803,10 +813,9 @@ async fn audited_list_concealment(
 }
 
 /// Verify that at least one compiled Proposal action admits the caller for
-/// `operation` before any Proposal row lookup, so an unknown Proposal ID and an
-/// existing Proposal ID give byte-identical 403 `profile.not-authorized`
-/// answers on an admission failure without reading the database.
-pub(super) async fn ensure_proposal_route_admitted(
+/// `operation` before looking up the Proposal. Route-wide refusal or ambiguity
+/// does not depend on any Proposal ID.
+async fn ensure_proposal_route_admitted(
     service: &HttpService,
     mutations: &crate::postgres::PostgresRecordMutationService,
     claims: &VerifiedRequestClaims,
@@ -821,14 +830,29 @@ pub(super) async fn ensure_proposal_route_admitted(
         if !matches!(action.execution, CompiledActionExecution::Proposal { .. }) {
             continue;
         }
-        match authorize_checked(
+        let admission = authorize_checked(
             &service.registry,
             action,
             claims,
             selected,
             ProposalAuthorityOperation::Lifecycle(operation),
             None,
-        ) {
+        )
+        .and_then(|authority| {
+            if operation == ProposalOperation::Rebase {
+                authorize_checked(
+                    &service.registry,
+                    action,
+                    claims,
+                    selected,
+                    ProposalAuthorityOperation::Start,
+                    None,
+                )
+            } else {
+                Ok(authority)
+            }
+        });
+        match admission {
             Ok(_) => return Ok(()),
             Err(ProposalAdmissionError::Ambiguous(ids)) => {
                 ambiguous_profiles.extend(ids);
@@ -844,6 +868,30 @@ pub(super) async fn ensure_proposal_route_admitted(
         ));
     }
     let check = first_refusal.unwrap_or(FailedCheck::AccessProfile);
+    Err(audited_proposal_route_refusal(
+        service,
+        mutations,
+        claims,
+        selected,
+        operation,
+        method,
+        correlation,
+        profile_not_authorized(check),
+    )
+    .await)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn audited_proposal_route_refusal(
+    service: &HttpService,
+    mutations: &crate::postgres::PostgresRecordMutationService,
+    claims: &VerifiedRequestClaims,
+    selected: Option<&str>,
+    operation: ProposalOperation,
+    method: HttpMethod,
+    correlation: &RequestCorrelation,
+    response: Response,
+) -> Response {
     let selected_access_profile = selected.filter(|selected| {
         service.registry.actions().actions.iter().any(|action| {
             matches!(
@@ -873,9 +921,103 @@ pub(super) async fn ensure_proposal_route_admitted(
         })
         .await
     {
-        Ok(()) => Err(profile_not_authorized(check)),
-        Err(_) => Err(unavailable()),
+        Ok(()) => response,
+        Err(_) => unavailable(),
     }
+}
+
+/// Authorize a route named by Proposal ID. Only route-wide admission may
+/// report a profile error. Once the lookup starts, a missing or inaccessible
+/// Proposal gives the same refusal, including its development detail.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn authorize_target<'a>(
+    service: &'a HttpService,
+    mutations: &crate::postgres::PostgresRecordMutationService,
+    id: Uuid,
+    claims: &VerifiedRequestClaims,
+    selected: Option<&str>,
+    operation: ProposalOperation,
+    method: HttpMethod,
+    correlation: &RequestCorrelation,
+) -> Result<(&'a CompiledAction, ProposalAuthority), Response> {
+    ensure_proposal_route_admitted(
+        service,
+        mutations,
+        claims,
+        selected,
+        operation,
+        method,
+        correlation,
+    )
+    .await?;
+    let target = mutations
+        .proposal_route_target(id)
+        .await
+        .map_err(proposal_target_problem)?;
+    let Some((action, owner)) = target.and_then(|(action_id, owner)| {
+        service
+            .registry
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.id == action_id)
+            .map(|action| (action, owner))
+    }) else {
+        return Err(audited_proposal_route_refusal(
+            service,
+            mutations,
+            claims,
+            selected,
+            operation,
+            method,
+            correlation,
+            concealed(FailedCheck::Visibility),
+        )
+        .await);
+    };
+    let operation = ProposalAuthorityOperation::Lifecycle(operation);
+    let authority = match authorize_checked(
+        &service.registry,
+        action,
+        claims,
+        selected,
+        operation,
+        Some(id),
+    ) {
+        Ok(authority) => authority,
+        Err(error) => {
+            let check = match error {
+                ProposalAdmissionError::Refused(check) => check,
+                ProposalAdmissionError::Ambiguous(_) => FailedCheck::AccessProfile,
+            };
+            return Err(known_action_refusal(
+                mutations,
+                action,
+                claims,
+                selected,
+                operation,
+                method,
+                correlation,
+                check,
+            )
+            .await);
+        }
+    };
+    // The task-context service is admitted by the exact accepted review
+    // binding, independently of any caller-owned Get in the same grant.
+    if operation != ProposalAuthorityOperation::Lifecycle(ProposalOperation::GetTaskGrantContext)
+        && !mutations.proposal_owner_matches(&authority, &owner)
+    {
+        return Err(admitted_http_refusal(
+            mutations,
+            &authority,
+            method,
+            correlation,
+            concealed(FailedCheck::Visibility),
+        )
+        .await);
+    }
+    Ok((action, authority))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1052,9 +1194,10 @@ pub(super) async fn get(
     let Ok(selected) = selected_profile(raw_query.as_deref()) else {
         return concealed(FailedCheck::Visibility);
     };
-    if let Err(response) = ensure_proposal_route_admitted(
+    let (_, authority) = match authorize_target(
         &service,
         mutations,
+        id,
         &claims,
         selected.as_deref(),
         ProposalOperation::Get,
@@ -1063,47 +1206,8 @@ pub(super) async fn get(
     )
     .await
     {
-        return response;
-    }
-    let action_id = match mutations.proposal_action_id(id).await {
-        Ok(Some(id)) => id,
-        Ok(None) => return concealed(FailedCheck::Visibility),
-        Err(error) => return proposal_problem(error),
-    };
-    let Some(action) = service
-        .registry
-        .actions()
-        .actions
-        .iter()
-        .find(|a| a.id == action_id)
-    else {
-        return concealed(FailedCheck::Visibility);
-    };
-    let authority = match authorize_checked(
-        &service.registry,
-        action,
-        &claims,
-        selected.as_deref(),
-        ProposalAuthorityOperation::Lifecycle(ProposalOperation::Get),
-        Some(id),
-    ) {
-        Ok(authority) => authority,
-        Err(ProposalAdmissionError::Ambiguous(profiles)) => {
-            return crate::correlation::ambiguous_access_profile_response(profiles);
-        }
-        Err(ProposalAdmissionError::Refused(check)) => {
-            return known_action_refusal(
-                mutations,
-                action,
-                &claims,
-                selected.as_deref(),
-                ProposalAuthorityOperation::Lifecycle(ProposalOperation::Get),
-                HttpMethod::Get,
-                &correlation,
-                check,
-            )
-            .await;
-        }
+        Ok(admitted) => admitted,
+        Err(response) => return response,
     };
     match mutations
         .proposal_document(id, &authority, &claims, &correlation)
@@ -1111,7 +1215,7 @@ pub(super) async fn get(
     {
         Ok((value, etag)) => json_response(value, Some(&etag)),
         Err(MutationError::PreconditionFailed) => concealed(FailedCheck::Visibility),
-        Err(error) => proposal_problem(error),
+        Err(error) => proposal_target_problem(error),
     }
 }
 
@@ -1141,9 +1245,10 @@ pub(super) async fn submission(
     let Ok(selected) = selected_profile(raw_query.as_deref()) else {
         return concealed(FailedCheck::Visibility);
     };
-    if let Err(response) = ensure_proposal_route_admitted(
+    let (_, authority) = match authorize_target(
         &service,
         mutations,
+        id,
         &claims,
         selected.as_deref(),
         ProposalOperation::Get,
@@ -1152,47 +1257,8 @@ pub(super) async fn submission(
     )
     .await
     {
-        return response;
-    }
-    let action_id = match mutations.proposal_action_id(id).await {
-        Ok(Some(id)) => id,
-        Ok(None) => return concealed(FailedCheck::Visibility),
-        Err(error) => return proposal_problem(error),
-    };
-    let Some(action) = service
-        .registry
-        .actions()
-        .actions
-        .iter()
-        .find(|a| a.id == action_id)
-    else {
-        return concealed(FailedCheck::Visibility);
-    };
-    let authority = match authorize_checked(
-        &service.registry,
-        action,
-        &claims,
-        selected.as_deref(),
-        ProposalAuthorityOperation::Lifecycle(ProposalOperation::Get),
-        Some(id),
-    ) {
-        Ok(authority) => authority,
-        Err(ProposalAdmissionError::Ambiguous(profiles)) => {
-            return crate::correlation::ambiguous_access_profile_response(profiles);
-        }
-        Err(ProposalAdmissionError::Refused(check)) => {
-            return known_action_refusal(
-                mutations,
-                action,
-                &claims,
-                selected.as_deref(),
-                ProposalAuthorityOperation::Lifecycle(ProposalOperation::Get),
-                HttpMethod::Get,
-                &correlation,
-                check,
-            )
-            .await;
-        }
+        Ok(admitted) => admitted,
+        Err(response) => return response,
     };
     match mutations
         .proposal_submission_read(id, version, &authority, &correlation)
@@ -1201,7 +1267,7 @@ pub(super) async fn submission(
         Ok(Some(value)) => json_response(value, None),
         Ok(None) => fixed_problem(ProblemCode::ProposalSubmissionExpired),
         Err(MutationError::PreconditionFailed) => concealed(FailedCheck::Visibility),
-        Err(error) => proposal_problem(error),
+        Err(error) => proposal_target_problem(error),
     }
 }
 
@@ -1234,9 +1300,10 @@ pub(super) async fn transition(
     let Ok(selected) = selected_profile(raw_query.as_deref()) else {
         return concealed(FailedCheck::Visibility);
     };
-    if let Err(response) = ensure_proposal_route_admitted(
+    let (action, authority) = match authorize_target(
         &service,
         mutations,
+        id,
         &claims,
         selected.as_deref(),
         operation,
@@ -1245,47 +1312,8 @@ pub(super) async fn transition(
     )
     .await
     {
-        return response;
-    }
-    let action_id = match mutations.proposal_action_id(id).await {
-        Ok(Some(id)) => id,
-        Ok(None) => return concealed(FailedCheck::Visibility),
-        Err(error) => return proposal_problem(error),
-    };
-    let Some(action) = service
-        .registry
-        .actions()
-        .actions
-        .iter()
-        .find(|a| a.id == action_id)
-    else {
-        return concealed(FailedCheck::Visibility);
-    };
-    let authority = match authorize_checked(
-        &service.registry,
-        action,
-        &claims,
-        selected.as_deref(),
-        ProposalAuthorityOperation::Lifecycle(operation),
-        Some(id),
-    ) {
-        Ok(authority) => authority,
-        Err(ProposalAdmissionError::Ambiguous(profiles)) => {
-            return crate::correlation::ambiguous_access_profile_response(profiles);
-        }
-        Err(ProposalAdmissionError::Refused(check)) => {
-            return known_action_refusal(
-                mutations,
-                action,
-                &claims,
-                selected.as_deref(),
-                ProposalAuthorityOperation::Lifecycle(operation),
-                HttpMethod::Post,
-                &correlation,
-                check,
-            )
-            .await;
-        }
+        Ok(admitted) => admitted,
+        Err(response) => return response,
     };
     let rebase_start_authority = if operation == ProposalOperation::Rebase {
         match authorize_checked(
@@ -1297,16 +1325,13 @@ pub(super) async fn transition(
             None,
         ) {
             Ok(authority) => Some(authority),
-            Err(ProposalAdmissionError::Ambiguous(profiles)) => {
-                return crate::correlation::ambiguous_access_profile_response(profiles);
-            }
-            Err(ProposalAdmissionError::Refused(check)) => {
+            Err(_) => {
                 return admitted_http_refusal(
                     mutations,
                     &authority,
                     HttpMethod::Post,
                     &correlation,
-                    profile_not_authorized(check),
+                    concealed(FailedCheck::Visibility),
                 )
                 .await;
             }
@@ -1496,7 +1521,7 @@ pub(super) async fn transition(
             )
             .await
         }
-        Err(error) => proposal_problem(error),
+        Err(error) => proposal_target_problem(error),
     }
 }
 
@@ -1614,7 +1639,7 @@ pub(super) async fn review_context_batch(
     {
         return concealed(FailedCheck::Visibility);
     }
-    let profile = Some(profile.join("&"));
+    let profile = (!profile.is_empty()).then(|| profile.join("&"));
     if selected_profile(profile.as_deref()).is_err() {
         return concealed(FailedCheck::Visibility);
     }
@@ -1716,59 +1741,21 @@ pub(super) async fn task_grant_context(
     let Ok(selected) = selected_profile(raw.as_deref()) else {
         return concealed(FailedCheck::Visibility);
     };
-    if let Err(response) = ensure_proposal_route_admitted(
+    let operation = ProposalOperation::GetTaskGrantContext;
+    let (action, authority) = match authorize_target(
         &service,
         mutations,
+        id,
         &claims,
         selected.as_deref(),
-        ProposalOperation::GetTaskGrantContext,
+        operation,
         HttpMethod::Post,
         &correlation,
     )
     .await
     {
-        return response;
-    }
-    let action_id = match mutations.proposal_action_id(id).await {
-        Ok(Some(id)) => id,
-        Ok(None) => return concealed(FailedCheck::Visibility),
-        Err(error) => return proposal_problem(error),
-    };
-    let Some(action) = service
-        .registry
-        .actions()
-        .actions
-        .iter()
-        .find(|action| action.id == action_id)
-    else {
-        return concealed(FailedCheck::Visibility);
-    };
-    let operation = ProposalOperation::GetTaskGrantContext;
-    let authority = match authorize_checked(
-        &service.registry,
-        action,
-        &claims,
-        selected.as_deref(),
-        ProposalAuthorityOperation::Lifecycle(operation),
-        Some(id),
-    ) {
-        Ok(authority) => authority,
-        Err(ProposalAdmissionError::Ambiguous(profiles)) => {
-            return crate::correlation::ambiguous_access_profile_response(profiles);
-        }
-        Err(ProposalAdmissionError::Refused(check)) => {
-            return known_action_refusal(
-                mutations,
-                action,
-                &claims,
-                selected.as_deref(),
-                ProposalAuthorityOperation::Lifecycle(operation),
-                HttpMethod::Post,
-                &correlation,
-                check,
-            )
-            .await;
-        }
+        Ok(admitted) => admitted,
+        Err(response) => return response,
     };
     if !single_content_type(&headers, "application/json") {
         return admitted_http_refusal(
@@ -1840,7 +1827,7 @@ pub(super) async fn task_grant_context(
             &authority,
             HttpMethod::Post,
             &correlation,
-            concealed(FailedCheck::Disclosure),
+            concealed(FailedCheck::Visibility),
         )
         .await;
     }
@@ -1882,7 +1869,7 @@ pub(super) async fn task_grant_context(
             response
         }
         Err(MutationError::PreconditionFailed) => concealed(FailedCheck::Visibility),
-        Err(error) => proposal_problem(error),
+        Err(error) => proposal_target_problem(error),
     }
 }
 
@@ -1920,9 +1907,10 @@ async fn review_read(
     }) else {
         return concealed(FailedCheck::Visibility);
     };
-    if let Err(response) = ensure_proposal_route_admitted(
+    let (action, mut authority) = match authorize_target(
         &service,
         mutations,
+        id,
         &claims,
         selected.as_deref(),
         operation,
@@ -1931,47 +1919,8 @@ async fn review_read(
     )
     .await
     {
-        return response;
-    }
-    let action_id = match mutations.proposal_action_id(id).await {
-        Ok(Some(id)) => id,
-        Ok(None) => return concealed(FailedCheck::Visibility),
-        Err(error) => return proposal_problem(error),
-    };
-    let Some(action) = service
-        .registry
-        .actions()
-        .actions
-        .iter()
-        .find(|action| action.id == action_id)
-    else {
-        return concealed(FailedCheck::Visibility);
-    };
-    let mut authority = match authorize_checked(
-        &service.registry,
-        action,
-        &claims,
-        selected.as_deref(),
-        ProposalAuthorityOperation::Lifecycle(operation),
-        Some(id),
-    ) {
-        Ok(authority) => authority,
-        Err(ProposalAdmissionError::Ambiguous(profiles)) => {
-            return crate::correlation::ambiguous_access_profile_response(profiles);
-        }
-        Err(ProposalAdmissionError::Refused(check)) => {
-            return known_action_refusal(
-                mutations,
-                action,
-                &claims,
-                selected.as_deref(),
-                ProposalAuthorityOperation::Lifecycle(operation),
-                HttpMethod::Get,
-                &correlation,
-                check,
-            )
-            .await;
-        }
+        Ok(admitted) => admitted,
+        Err(response) => return response,
     };
     if answers == ReviewAnswers::Omitted || !included {
         authority.receives_review_answers = false;
@@ -2001,7 +1950,7 @@ async fn review_read(
     {
         Ok((value, etag)) => json_response(value, etag.as_deref()),
         Err(MutationError::PreconditionFailed) => concealed(FailedCheck::Visibility),
-        Err(error) => proposal_problem(error),
+        Err(error) => proposal_target_problem(error),
     }
 }
 

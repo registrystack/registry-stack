@@ -40,18 +40,19 @@ add its optional related read.
 
 ## How a token reaches a profile
 
-The runtime verifies every bearer token against the one issuer its runtime configuration names,
-and admits only the clients listed in `allowedClients`. A request without a verified token is
-refused before any profile is considered. The same configuration names the token claims that
-carry the caller's principal and [purpose](../../reference/glossary/#purpose); [What a token must
-carry](../../operate/breg/#what-a-token-must-carry) covers that side.
+BReg verifies the bearer token against the issuer entry whose `issuer` matches the token's `iss`.
+Each entry under `authentication.oidc.issuers` has its own audience, keys and `allowedClients`.
+Use `authentication.oidc.issuers.<id>.accessProfiles` to limit which profiles that issuer's tokens can reach.
+BReg refuses a request without a verified token before profile selection.
+[What a token must carry](../../operate/breg/#what-a-token-must-carry) explains the principal and purpose claims.
 
-Each request then uses exactly one profile. The caller names it with the `accessProfile` query
-option; without one, the route's default applies: the only profile granting that route, or the
-one marked `default: true`. Profiles are never merged, and naming a profile grants nothing. The
-profile admits the request only when the token carries its `principalClaim`, every scope in
-`requiredScopes`, and one of its `requiredPurposes`, and matches `actorKind` and
-`requesterClients` when the profile sets them. Here is the profile that maintains operators:
+Each request uses one profile. Name it with the `accessProfile` query option.
+If you omit that option, BReg uses the sole admitting profile or the admitting route default.
+If several profiles admit and none is the default, BReg returns `400 access-profile.ambiguous` with their sorted IDs in `accessProfiles`.
+The profile must grant the operation and match the issuer's profile limits.
+The token must satisfy the profile's `principalClaim`, `requiredScopes`, and `requiredPurposes`.
+The token must also match `actorKind` and `requesterClients` when the profile sets them.
+The facility example grants operator maintenance through `operator-editor`.
 
 ```yaml title="registry.yaml" test-excerpt="facility/registry.yaml"
 accessProfiles:
@@ -68,9 +69,9 @@ accessProfiles:
           rowBoundaries: {rowBoundarySet: same-jurisdiction}
 ```
 
-When the token fails any of these checks, or the profile does not grant the operation, BReg
-answers exactly as it does for a Record that does not exist, and records the refusal in the audit
-journal. A caller cannot tell a forbidden Record from a missing one.
+BReg answers `403 profile.not-authorized` if the selected profile fails these checks.
+BReg records the refusal in its audit journal. After admission, BReg returns the same
+`404 resource.not_found` on Get for a missing Record and one outside the caller's read boundary.
 
 BReg has no built-in notion of jurisdiction, region, or office. In the template, `jurisdiction`
 is an ordinary token claim, and the row boundary compares it with the Record's `jurisdiction`
@@ -107,8 +108,8 @@ still decides what each token can read or change. In production, configure an is
 assert the claim.
 
 {/* Evidence: crates/registry-breg/src/api/mod.rs, authorize_direct_route_mode(), authorize_profile_claims(),
-    concealed() and audited_read_concealment(); crates/registry-breg/src/compiler.rs, route_default_profile();
-    crates/registry-breg/src/runtime_config.rs, OIDC issuer, allowed_clients and RawAuthorityClaimsConfig;
+    concealed(), audited_read_concealment(), and select_surface_by_fit();
+    crates/registry-breg/src/runtime_config.rs, authenticator_issuer(), allowed_clients and RawAuthorityClaimsConfig;
     products/breg/examples/facility/registry.yaml; products/breg/examples/facility/dev.yaml. */}
 
 ## Grant fields and rows

@@ -701,7 +701,9 @@ pub(super) fn append_operation_problems(operation: &mut Value, method: &str) {
     let read_body = id == "proposals.get-task-grant-context";
     let mutation = method != "get" && !read_body;
     let mut codes = vec![
+        ProblemCode::AccessProfileAmbiguous,
         ProblemCode::AuthenticationRefused,
+        ProblemCode::ProfileNotAuthorized,
         ProblemCode::ResourceNotFound,
         ProblemCode::ServiceUnavailable,
         ProblemCode::SourceUnavailable,
@@ -791,9 +793,9 @@ fn operation_document(
     collection: bool,
     additions: bool,
 ) -> Value {
-    let mut parameters = vec![
-        json!({"name":"accessProfile","in":"query","required":false,"schema":{"type":"string","enum":profiles}}),
-    ];
+    let mut profile = access_profile_parameter();
+    profile["schema"]["enum"] = json!(profiles);
+    let mut parameters = vec![profile];
     if !collection {
         parameters.push(json!({"name":"proposal_id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}));
     }

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-#![cfg(feature = "schema")]
 
 #[path = "support/proposal_hooks_model.rs"]
 #[allow(dead_code)]
@@ -205,7 +204,9 @@ fn every_proposal_error_response_declares_its_problem_body() {
             // raw slot bodies have their own media/size problems.
             use registry_breg::problem::ProblemCode as Code;
             let mut expected = std::collections::BTreeSet::from([
+                Code::AccessProfileAmbiguous,
                 Code::AuthenticationRefused,
+                Code::ProfileNotAuthorized,
                 Code::ResourceNotFound,
                 Code::ServiceUnavailable,
                 Code::SourceUnavailable,

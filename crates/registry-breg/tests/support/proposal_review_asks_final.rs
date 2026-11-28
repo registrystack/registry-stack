@@ -125,7 +125,9 @@ async fn answer_conceals_unknown_non_owner_and_out_of_boundary_proposals_identic
     let non_owner = fixture
         .client_for(caller_claims("other-applicant", ActorKind::Human))
         .await;
+    let owner = fixture.client_for(applicant()).await;
     let client = reqwest::Client::new();
+    let mut concealed_problem = None;
     for (case, base, target_id) in [
         ("unknown", &non_owner.base_url, unknown),
         ("non-owner", &non_owner.base_url, id),
@@ -171,6 +173,7 @@ async fn answer_conceals_unknown_non_owner_and_out_of_boundary_proposals_identic
                 .post(format!(
                     "{base}/v1/proposals/{target_id}/asks/{ask}/answer?accessProfile=clerk"
                 ))
+                .header("traceparent", TRACE)
                 .header("content-type", content_type);
             if let Some(key) = key {
                 req = req.header("idempotency-key", key);
@@ -182,6 +185,10 @@ async fn answer_conceals_unknown_non_owner_and_out_of_boundary_proposals_identic
             assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{case} / {probe}");
             let body: Value = resp.json().await.unwrap();
             assert_eq!(body["code"], "resource.not_found", "{case} / {probe}");
+            match &concealed_problem {
+                Some(expected) => assert_eq!(&body, expected, "{case} / {probe}"),
+                None => concealed_problem = Some(body),
+            }
         }
     }
     let target = Uuid::parse_str(before["input"]["target"].as_str().unwrap()).unwrap();
@@ -224,8 +231,9 @@ async fn answer_conceals_unknown_non_owner_and_out_of_boundary_proposals_identic
         let mut req = client
             .post(format!(
                 "{}/v1/proposals/{id}/asks/{ask}/answer?accessProfile=clerk",
-                fixture.http.base_url
+                owner.base_url
             ))
+            .header("traceparent", TRACE)
             .header("content-type", content_type);
         if let Some(key) = key {
             req = req.header("idempotency-key", key);
@@ -244,8 +252,13 @@ async fn answer_conceals_unknown_non_owner_and_out_of_boundary_proposals_identic
             body["code"], "resource.not_found",
             "out-of-boundary / {probe}"
         );
+        assert_eq!(
+            Some(&body),
+            concealed_problem.as_ref(),
+            "out-of-boundary / {probe}"
+        );
     }
-    drop(non_owner);
+    drop((non_owner, owner));
     fixture.finish().await;
 }
 

@@ -2016,12 +2016,16 @@ fn action_problem_responses(
     let mut responses = BTreeMap::from([
         (
             "400",
-            vec![ProblemExample {
-                code: "request.invalid",
-                detail: "The request is invalid.",
-            }],
+            vec![
+                ProblemExample {
+                    code: "request.invalid",
+                    detail: "The request is invalid.",
+                },
+                ACCESS_PROFILE_AMBIGUOUS,
+            ],
         ),
         ("401", vec![AUTHENTICATION_REFUSAL_EXAMPLE]),
+        ("403", vec![PROFILE_NOT_AUTHORIZED]),
         (
             "404",
             vec![ProblemExample {
@@ -2137,7 +2141,10 @@ fn action_problem_responses(
         }
     }
     if may_refuse_write {
-        responses.insert("403", vec![WRITE_OUTSIDE_BOUNDARY]);
+        responses
+            .entry("403")
+            .or_default()
+            .push(WRITE_OUTSIDE_BOUNDARY);
     }
     responses
 }
@@ -2620,9 +2627,10 @@ pub(crate) fn openapi_access_log_operation(
                     }
                 }
             },
-            "400": access_log_problem_response("The query or cursor is invalid."),
-            "404": access_log_problem_response("The record or subject-owned access log was not found."),
-            "503": access_log_problem_response("The subject access-log service is unavailable.")
+            "400": record_profile_problem_response("The query or cursor is invalid, or profile selection is ambiguous.", "400", ACCESS_PROFILE_AMBIGUOUS),
+            "403": record_profile_problem_response(PROFILE_NOT_AUTHORIZED.detail, "403", PROFILE_NOT_AUTHORIZED),
+            "404": record_detail_problem_response("The record or subject-owned access log was not found."),
+            "503": record_detail_problem_response("The subject access-log service is unavailable.")
         }),
     );
     Value::Object(operation)
@@ -2730,15 +2738,27 @@ pub(crate) fn openapi_record_attachment_operation(
                 },
                 "content": content
             },
-            "400": access_log_problem_response("The query is invalid."),
-            "404": access_log_problem_response("The record or its file was not found."),
-            "503": access_log_problem_response("The record attachment service is unavailable.")
+            "400": record_profile_problem_response("The query is invalid or profile selection is ambiguous.", "400", ACCESS_PROFILE_AMBIGUOUS),
+            "403": record_profile_problem_response(PROFILE_NOT_AUTHORIZED.detail, "403", PROFILE_NOT_AUTHORIZED),
+            "404": record_detail_problem_response("The record or its file was not found."),
+            "503": record_detail_problem_response("The record attachment service is unavailable.")
         }),
     );
     Value::Object(operation)
 }
 
-fn access_log_problem_response(description: &str) -> Value {
+fn record_profile_problem_response(
+    description: &str,
+    status: &str,
+    example: ProblemExample,
+) -> Value {
+    let mut response = record_detail_problem_response(description);
+    response["content"]["application/problem+json"]["examples"][example.code]["value"] =
+        problem_example(status, example.code, example.detail);
+    response
+}
+
+fn record_detail_problem_response(description: &str) -> Value {
     json!({
         "description": description,
         "headers": {
@@ -4373,6 +4393,16 @@ const AUTHENTICATION_REFUSAL_EXAMPLE: ProblemExample = {
     }
 };
 
+const ACCESS_PROFILE_AMBIGUOUS: ProblemExample = ProblemExample {
+    code: crate::problem::ProblemCode::AccessProfileAmbiguous.code(),
+    detail: crate::problem::ProblemCode::AccessProfileAmbiguous.description(),
+};
+
+const PROFILE_NOT_AUTHORIZED: ProblemExample = ProblemExample {
+    code: crate::problem::ProblemCode::ProfileNotAuthorized.code(),
+    detail: crate::problem::ProblemCode::ProfileNotAuthorized.description(),
+};
+
 const FILTER_REQUIRED: ProblemExample = ProblemExample {
     code: crate::problem::ProblemCode::QueryFilterRequired.code(),
     detail: crate::problem::ProblemCode::QueryFilterRequired.description(),
@@ -4435,12 +4465,16 @@ fn problem_responses(
     let mut responses = BTreeMap::from([
         (
             "400",
-            vec![ProblemExample {
-                code: "request.invalid",
-                detail: "The request is invalid.",
-            }],
+            vec![
+                ProblemExample {
+                    code: "request.invalid",
+                    detail: "The request is invalid.",
+                },
+                ACCESS_PROFILE_AMBIGUOUS,
+            ],
         ),
         ("401", vec![AUTHENTICATION_REFUSAL_EXAMPLE]),
+        ("403", vec![PROFILE_NOT_AUTHORIZED]),
         (
             "404",
             vec![ProblemExample {
@@ -4538,7 +4572,10 @@ fn problem_responses(
         Operation::Create | Operation::Patch | Operation::Batch
     ) && may_refuse_write
     {
-        responses.insert("403", vec![WRITE_OUTSIDE_BOUNDARY]);
+        responses
+            .entry("403")
+            .or_default()
+            .push(WRITE_OUTSIDE_BOUNDARY);
     }
     if operation == Operation::Batch && may_refuse_write {
         responses.insert(
@@ -4696,7 +4733,9 @@ fn problem_schema() -> Value {
                 "if": {"properties": {"code": {"const": "access-profile.ambiguous"}}},
                 "then": {
                     "required": ["accessProfiles"],
-                    "properties": {"status": {"const": 400}}
+                    "properties": {"status": {"const": 400}},
+                    // The enclosing Problem schema owns all other members.
+                    "additionalProperties": true
                 }
             },
             {
@@ -4768,7 +4807,7 @@ fn problem_schema() -> Value {
 }
 
 fn problem_example(status: &str, code: &str, detail: &str) -> Value {
-    json!({
+    let mut example = json!({
         "type": crate::problem::type_uri(code),
         "title": match status {
             "400" => "Bad Request",
@@ -4791,7 +4830,11 @@ fn problem_example(status: &str, code: &str, detail: &str) -> Value {
         "detail": detail,
         "code": code,
         "traceId": OPENAPI_EXAMPLE_TRACE_ID,
-    })
+    });
+    if code == crate::problem::ProblemCode::AccessProfileAmbiguous.code() {
+        example["accessProfiles"] = json!(["profile-a", "profile-b"]);
+    }
+    example
 }
 
 fn batch_permissions(spec: OpenApiOperationSpec<'_>) -> (bool, bool) {

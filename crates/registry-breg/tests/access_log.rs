@@ -218,6 +218,16 @@ fn generated_openapi_publishes_the_subject_owned_bounded_route() {
         "#/components/schemas/SubjectAccessLogPage"
     );
     assert!(operation["responses"]["404"].is_object());
+    for (status, code) in [
+        ("400", "access-profile.ambiguous"),
+        ("403", "profile.not-authorized"),
+    ] {
+        assert_eq!(
+            operation["responses"][status]["content"]["application/problem+json"]["examples"][code]
+                ["value"]["code"],
+            code
+        );
+    }
     let schema = &openapi["components"]["schemas"]["SubjectAccessLogPage"];
     assert_eq!(schema["properties"]["events"]["maxItems"], 100);
     assert_eq!(

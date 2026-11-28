@@ -56,6 +56,80 @@ async fn count(fixture: &client_http::ClientFixture) -> i64 {
 }
 
 #[tokio::test]
+async fn addition_download_admission_is_independent_of_the_proposal_and_its_slots() {
+    let mut source = addition_source();
+    source["actions"]["plain-name"] = registry_source(false)["actions"]["correct-name"].clone();
+    let grants = source["accessProfiles"]["clerk"]["permissions"]["actions"]
+        .as_array_mut()
+        .unwrap();
+    let mut plain_start = grants[0].clone();
+    plain_start["action"] = json!("plain-name");
+    grants.push(plain_start);
+    let fixture = with_source(source).await;
+    let with_additions = submitted_addition_proposal(&fixture, "download-admission").await;
+    let target = with_additions.input().unwrap()["target"].as_str().unwrap();
+    let response = reqwest::Client::new()
+        .post(format!(
+            "{}/v1/actions/plain-name/proposals?accessProfile=clerk",
+            fixture.http.base_url
+        ))
+        .header("idempotency-key", "plain-draft")
+        .json(&json!({"input":{"target":target,"value":"Plain draft"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 201);
+    let without_additions: Value = response.json().await.unwrap();
+    let reader = fixture
+        .client_for(
+            VerifiedRequestClaims::authenticated(
+                "sub",
+                "reader",
+                BTreeSet::from(["record:read".into()]),
+                Some("registry-administration".into()),
+                BTreeMap::new(),
+            )
+            .unwrap(),
+        )
+        .await;
+    let http = reqwest::Client::new();
+    let file = uuid::Uuid::new_v4();
+    let absent = uuid::Uuid::new_v4().to_string();
+    let mut bodies = Vec::new();
+    for proposal in [
+        absent.as_str(),
+        without_additions["id"].as_str().unwrap(),
+        with_additions.id(),
+    ] {
+        let response = http
+            .get(format!(
+                "{}/v1/proposals/{proposal}/additions/{file}?submissionVersion=1",
+                reader.base_url
+            ))
+            .header(
+                "traceparent",
+                "00-11111111111111111111111111111111-2222222222222222-01",
+            )
+            .send()
+            .await
+            .unwrap();
+        bodies.push((response.status(), response.bytes().await.unwrap()));
+    }
+    for (status, body) in &bodies {
+        assert_eq!(
+            (*status, body),
+            (reqwest::StatusCode::FORBIDDEN, &bodies[0].1)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(body).unwrap()["code"],
+            "profile.not-authorized"
+        );
+    }
+    drop(reader);
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn additions_require_add_even_when_the_caller_holds_edit_or_get() {
     let mut source = addition_source();
     for (profile, operation) in [("get-and-edit", "edit"), ("get-only", "get")] {

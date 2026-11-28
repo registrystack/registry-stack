@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Every concealed read refusal answers with the fixed 404 problem, counts
-//! once under `breg_request_refusals_total{check}`, and writes one value-free
-//! `request refused` line that names the check.
+//! Route admission and concealed Record read refusals keep their published
+//! status and problem. Each counts once under `breg_request_refusals_total{check}`
+//! and writes one value-free `request refused` line that names the check.
 //!
 //! The recorder is process-wide and admits five log lines per check per
 //! minute, so this file drives every case from one test and keeps each check

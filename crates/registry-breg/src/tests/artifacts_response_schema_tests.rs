@@ -38,8 +38,15 @@ fn unconditioned_action_schema_accepts_only_empty_optional_preconditions() {
 #[test]
 fn prospective_row_boundary_refusal_is_documented_only_where_it_can_apply() {
     for operation in [Operation::Create, Operation::Patch, Operation::Batch] {
-        assert!(super::problem_responses(operation, true, false).contains_key("403"));
-        assert!(!super::problem_responses(operation, false, false).contains_key("403"));
+        for may_refuse_write in [false, true] {
+            let responses = super::problem_responses(operation, may_refuse_write, false);
+            assert_eq!(
+                responses["403"]
+                    .iter()
+                    .any(|example| example.code == "write.outside-boundary"),
+                may_refuse_write,
+            );
+        }
     }
     assert!(!super::problem_responses(Operation::Create, true, false).contains_key("412"));
     assert!(super::problem_responses(Operation::Batch, true, false).contains_key("412"));
@@ -50,6 +57,28 @@ fn prospective_row_boundary_refusal_is_documented_only_where_it_can_apply() {
         "The write falls outside what the selected access profile may write: its row boundary or a disclosure condition.",
     );
     assert_eq!(example["title"], "Forbidden");
+}
+
+#[test]
+fn generated_record_and_action_responses_document_access_profile_refusals() {
+    let openapi = generated_openapi(&compiled_facility_registry());
+    let validator = inline_validator(&openapi["components"]["schemas"]["Problem"]);
+    for (path, method) in [
+        ("/v1/records/facilities", "get"),
+        ("/v1/actions/register-facility", "post"),
+        ("/v1/actions/register-facility/availability", "post"),
+    ] {
+        let responses = &openapi["paths"][path][method]["responses"];
+        for (status, code) in [
+            ("400", "access-profile.ambiguous"),
+            ("403", "profile.not-authorized"),
+        ] {
+            let body = &responses[status]["content"]["application/problem+json"]["examples"][code]
+                ["value"];
+            assert_eq!(body["code"], code, "{method} {path}");
+            assert_valid(&validator, body);
+        }
+    }
 }
 
 #[test]
@@ -1029,6 +1058,12 @@ fn compiled_asset_result_action_registry() -> CompiledRegistry {
     compile_project(&project, &[], CompileProfile::Authoring).expect("fixture compiles")
 }
 
+fn declares_write_boundary_refusal(operation: &Value) -> bool {
+    operation
+        .pointer("/responses/403/content/application~1problem+json/examples/write.outside-boundary")
+        .is_some()
+}
+
 #[test]
 fn a_caller_document_declares_the_workflow_write_refusal_only_to_a_bound_writer() {
     let registry = compiled_bound_writer_registry();
@@ -1052,7 +1087,7 @@ fn a_caller_document_declares_the_workflow_write_refusal_only_to_a_bound_writer(
             super::OpenApiAccessProfiles::Selected(profile),
         );
         assert_eq!(
-            operation["responses"]["403"].is_object(),
+            declares_write_boundary_refusal(&operation),
             declared,
             "{profile} invoke"
         );
@@ -1070,7 +1105,7 @@ fn a_caller_document_declares_the_workflow_write_refusal_only_to_a_bound_writer(
         )
         .unwrap();
         assert_eq!(
-            paths["/v1/proposals/{proposal_id}/apply"]["post"]["responses"]["403"].is_object(),
+            declares_write_boundary_refusal(&paths["/v1/proposals/{proposal_id}/apply"]["post"]),
             declared,
             "{profile} apply"
         );
@@ -1154,7 +1189,7 @@ fn a_caller_document_declares_a_record_condition_write_refusal_to_a_bound_writer
                 super::OpenApiAccessProfiles::Selected(profile),
             );
             assert_eq!(
-                operation["responses"]["403"].is_object(),
+                declares_write_boundary_refusal(&operation),
                 declared,
                 "{profile} invoke of a {effect}"
             );
@@ -1172,7 +1207,9 @@ fn a_caller_document_declares_a_record_condition_write_refusal_to_a_bound_writer
             )
             .unwrap();
             assert_eq!(
-                paths["/v1/proposals/{proposal_id}/apply"]["post"]["responses"]["403"].is_object(),
+                declares_write_boundary_refusal(
+                    &paths["/v1/proposals/{proposal_id}/apply"]["post"]
+                ),
                 declared,
                 "{profile} apply of a {effect}"
             );

@@ -48,13 +48,15 @@ The principal and purpose claims are the ones named under `authorityClaims`.
 A missing or rejected token usually returns `401 authentication.refused` before profile selection.
 Production returns `401 platform.task-grant.development-assertion` for a task assertion issued in development.
 
-Each route has one default access profile; select another with the `accessProfile` query option. A
-profile admits the caller when the token satisfies its `requiredScopes`, `requiredPurposes`, and
-`principalClaim`, and the profile grants the operation on that Record type.
+Select a profile with `accessProfile`. BReg checks the issuer's profile limits and the profile's
+operation grant and token requirements. If you omit `accessProfile`, BReg uses the sole admitting
+profile or the default if it admits. If several profiles admit without an admitting default, BReg
+returns `400 access-profile.ambiguous` with their sorted IDs in `accessProfiles`.
 
-An unknown route, an unsupported method, an unknown or ungranted profile, and an ungranted
-operation all answer the same `404 resource.not_found`. Reads conceal records outside the caller's
-boundary; see [Read refusals](#read-refusals). A direct Create, direct Batch item, or Patch that
+BReg returns `403 profile.not-authorized` when no profile admits the caller on a served route or
+when the supplied profile does not admit the request. Unknown routes and unsupported methods
+return `404 resource.not_found`. For Record reads, see [Read refusals](#read-refusals).
+A direct Create, direct Batch item, or Patch that
 moves a visible Record outside the selected profile's row boundary answers
 `403 write.outside-boundary`. The fixed problem has no field, value, claim, or location extension,
 and no item commits. A hidden or absent Patch target and a stale condition remain the same value-free
@@ -62,7 +64,7 @@ and no item commits. A hidden or absent Patch target and a stale condition remai
 effects also retain their generic `412` boundary refusal.
 
 {/* Evidence: crates/registry-breg/src/auth.rs;
-    crates/registry-breg/src/api/mod.rs, probe_routes(), authenticated_router(), not_found(), refuse_head();
+    crates/registry-breg/src/api/mod.rs, probe_routes(), authenticated_router(), not_found(), refuse_head(), select_surface_by_fit();
     crates/registry-breg/src/query.rs, access_profile;
     crates/registry-breg/src/contract.rs, ProjectAccessProfileSource and PermissionsSource;
     crates/registry-breg/tests/postgres_mutation.rs, real_postgres_row_boundary_write_refusals_are_safe_audited_and_atomic. */}
@@ -575,6 +577,14 @@ An Action with `execution.mode: proposal` starts a durable Proposal at
 
 <ApiReferenceTable id="proposal-transitions" />
 
+BReg checks route admission before looking up a Proposal ID. After admission, a missing Proposal
+and one outside the caller's Action, ownership or task-grant scope return the same `404 resource.not_found`.
+The review-context batch preserves input order and returns each permitted context with `status: visible`.
+Each missing or inaccessible item has `status: concealed` and carries only its `id` and status.
+
+{/* Evidence: crates/registry-breg/src/api/proposals.rs, authorize_target(), review_context_batch();
+    crates/registry-breg/tests/postgres_proposal_security.rs, proposal_target_refusals_are_identical_across_routes_and_postures. */}
+
 A Proposal read carries an `ETag`. Every transition, attachment upload, and attachment removal
 requires `If-Match` with that value and answers `428 precondition.required` without it. The
 Proposal `ETag` is distinct from a record `ETag` and is bound to the caller's profile, principal,
@@ -792,7 +802,8 @@ Every input requires the compiler-emitted JSON Schema; clients do not reconstruc
 The MCP gateway copies that schema exactly, and the caller cannot change an Action's execution mode.
 
 Request metadata for the intended `accessProfile`, select the Action from that caller-filtered document, and prepare from the resulting binding.
-Do not discover profiles by probing an Action route: an omitted profile when no default exists, an unknown profile, and a profile unusable by the caller all return the same concealed 404, with no list of alternatives.
+An Action route returns `403 profile.not-authorized` if you name an unknown or ungranted profile.
+If you omit the profile and several admit without an admitting default, BReg lists those profiles in its `400 access-profile.ambiguous` response.
 
 For an immediate Action, `required` means the value must be present at Invoke.
 For a Proposal Action, Start, Edit, Revise, and Rebase can retain an incomplete draft, and Submit enforces required inputs before any plan runs.
@@ -837,7 +848,10 @@ Hosts can use the exact inventory to choose their UI, while per-Proposal links s
     crates/registry-breg-client-node/__test__/proposals.test.js;
     crates/registry-breg-client-py/tests/python/test_proposals.py test_proposal_review_and_application_are_served_values_or_none;
     crates/registry-breg-client/src/actions.rs. */}
-{/* TODO[evidence]: no named test shows that an omitted, unknown, and unusable profile return the same concealed 404 on an Action route, or the Python proposal_actions name. */}
+{/* Evidence: crates/registry-breg/src/api/actions.rs, ActionAdmissionError;
+    crates/registry-breg/src/api/proposals.rs, authorize_checked();
+    crates/registry-breg/tests/postgres_proposal.rs, holder_identity_is_a_draft_value_but_submit_authority_remains_server_owned. */}
+{/* TODO[evidence]: no named test shows the Python proposal_actions name. */}
 
 ### Proposals and promoted links in metadata
 
