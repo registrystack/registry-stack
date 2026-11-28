@@ -202,7 +202,7 @@ fn manifest_endpoint_description_is_an_http_url() {
         .diagnostics()
         .iter()
         .find(|diagnostic| {
-            diagnostic.path == "project.manifestProjection.data_services[0].endpoint_description"
+            diagnostic.path == "project.manifestProjection.dataServices[0].endpointDescription"
         })
         .unwrap_or_else(|| panic!("endpoint description refusal is located: {failure:?}"));
     assert_eq!(diagnostic.code, "breg.manifest-projection.invalid");
@@ -8988,7 +8988,7 @@ fn a_projected_vocabulary_names_where_it_is_published_as_external_reference() {
     )
     .expect("the manifest is JSON");
     assert_eq!(
-        manifest["codelists"][0]["external_ref"],
+        manifest["codelists"][0]["externalReference"],
         json!("https://codes.example.test/authorization-status.html")
     );
 }
