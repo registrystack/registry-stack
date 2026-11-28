@@ -585,6 +585,7 @@ fn check_printed_authoring_fragments(bregctl: &Path, variant: &str) {
         }
     }
     let action = &mut registry["actions"]["correct-address"];
+    let original_input_count = action["inputs"].as_array().unwrap().len();
     if variant == "requirement-input" {
         action["inputs"].as_array_mut().unwrap().push(json!({
             "id":"expected-address", "typeRef":"address-line",
@@ -646,6 +647,23 @@ fn check_printed_authoring_fragments(bregctl: &Path, variant: &str) {
             .unwrap()
             .remove("reviewContext");
     }
+
+    // The Proposal author must be able to read every input the author can edit.
+    let added_inputs = action["inputs"].as_array().unwrap()[original_input_count..]
+        .iter()
+        .map(|input| input["id"].clone())
+        .collect::<Vec<_>>();
+    let correction_grant = registry["accessProfiles"]["facility-correction-author"]["permissions"]
+        ["proposals"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|grant| grant["action"] == "correct-address")
+        .unwrap();
+    correction_grant["readableInputs"]
+        .as_array_mut()
+        .unwrap()
+        .extend(added_inputs);
     fs::write(&registry_path, serde_norway::to_string(&registry).unwrap()).unwrap();
 
     let mut source_check = Command::new(bregctl);
