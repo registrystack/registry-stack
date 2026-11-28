@@ -46,7 +46,12 @@ impl PendingHumanSource {
         self.authenticator
             .verify_human_source_pair(&self.primary, &self.source, provider_id)
             .await
-            .map_err(|_| ReviewRuntimeError::NotFound)?;
+            .map_err(|_| {
+                // Keep concealed single-target refusals indistinguishable on
+                // operator logs as well as responses.
+                let _ = crate::auth::CALLER_REMEDY.try_with(|slot| slot.set(None));
+                ReviewRuntimeError::NotFound
+            })?;
         Ok(Arc::new(
             crate::http::source_credentials::VerifiedSourceProvider::new(
                 inner,

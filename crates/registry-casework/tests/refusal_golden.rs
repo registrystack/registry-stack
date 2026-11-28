@@ -428,38 +428,65 @@ fn unconnected_store(root: &std::path::Path) -> PostgresStore {
 }
 
 fn app(idp: &MockIdp, root: &std::path::Path, recorder: Arc<RefusalRecorder>) -> axum::Router {
+    app_in_posture(
+        idp,
+        root,
+        recorder,
+        registry_platform_config::Posture::Production,
+    )
+    .0
+}
+
+fn app_in_posture(
+    idp: &MockIdp,
+    root: &std::path::Path,
+    recorder: Arc<RefusalRecorder>,
+    posture: registry_platform_config::Posture,
+) -> (axum::Router, Arc<CaseworkAuthenticator>) {
     let project = project();
     let keys = Arc::new(JwksFetcher::new_with_fetch_url_policy(
         idp.jwks_uri(),
         JwksFetcherConfig::defaults(),
         FetchUrlPolicy::https_or_loopback(),
     ));
-    let authenticator = CaseworkAuthenticator::new(
-        &project,
-        vec![CaseworkIssuerVerifier {
-            id: "main".to_owned(),
-            verifier: oidc_verifier_config(idp.issuer(), vec![AUDIENCE.to_owned()]),
-            keys,
-            declared: DeclaredKinds::None,
-        }],
-    )
-    .expect("one issuer entry");
+    let peer_policy = match posture {
+        registry_platform_config::Posture::Production => {
+            registry_platform_oidc::PeerPolicy::RefuseDevelopmentPeer
+        }
+        registry_platform_config::Posture::Development => {
+            registry_platform_oidc::PeerPolicy::AcceptDevelopmentPeer
+        }
+    };
+    let authenticator = Arc::new(
+        CaseworkAuthenticator::new(
+            &project,
+            vec![CaseworkIssuerVerifier {
+                id: "main".to_owned(),
+                verifier: oidc_verifier_config(idp.issuer(), vec![AUDIENCE.to_owned()]),
+                keys,
+                declared: DeclaredKinds::None,
+            }],
+        )
+        .expect("one issuer entry")
+        .with_peer_policy(peer_policy),
+    );
     let service = CaseworkService::new(unconnected_store(root), project.clone(), [])
         .expect("a service with no providers");
-    router_with_recorder(
+    let router = router_with_recorder(
         HttpState {
             posture: registry_platform_config::PostureReport::new(
                 registry_platform_config::DeclaredPosture {
-                    posture: registry_platform_config::Posture::Production,
+                    posture,
                     source: registry_platform_config::PostureSource::Flag,
                 },
             ),
             service,
-            authenticator: Arc::new(authenticator),
+            authenticator: Arc::clone(&authenticator),
             project: Arc::new(project),
         },
         recorder,
-    )
+    );
+    (router, authenticator)
 }
 
 const KEPT_HEADERS: [&str; 5] = [
@@ -645,4 +672,159 @@ fn assert_one_value_free_line(case: &Case, logs: &CapturedDiagnosticLogs, tokens
         }
         assert!(!text.contains(secret.as_str()), "{}: {secret}", case.name);
     }
+}
+
+#[tokio::test]
+async fn production_refuses_a_development_marked_token_and_development_admits_it() {
+    let idp = MockIdp::start().await;
+    let mut dev_claims = claims("casework:staff", Some("human"));
+    dev_claims[registry_platform_oidc::POSTURE_CLAIM] = json!("development");
+    let token = idp.mint_token(dev_claims);
+
+    let prod_root = tempfile::tempdir().expect("temporary directory");
+    let prod_recorder = Arc::new(RefusalRecorder::new("casework").expect("recorder"));
+    let (prod_app, _) = app_in_posture(
+        &idp,
+        prod_root.path(),
+        Arc::clone(&prod_recorder),
+        registry_platform_config::Posture::Production,
+    );
+    let dev_case = case(
+        "development-marked-token",
+        "task-grant-claims",
+        "GET",
+        "/v1/review-tasks",
+        vec![
+            ("authorization", bearer(&token)),
+            (PROFILE_HEADER, "staff".to_owned()),
+        ],
+    );
+    let logs = CapturedDiagnosticLogs::default();
+    let observed = observe(&prod_app, &dev_case)
+        .with_subscriber(logs.subscriber())
+        .await;
+    assert_eq!(observed["status"], 401);
+    assert_eq!(observed["headers"]["www-authenticate"], "Bearer");
+    assert_eq!(observed["body"]["code"], "authentication.refused");
+    assert!(
+        observed["body"].get("failedCheck").is_none(),
+        "production refusal body must not gain failedCheck: {}",
+        observed["body"]
+    );
+    assert_eq!(prod_recorder.counter().get(&["task-grant-claims"]), Some(1));
+    assert_one_value_free_line(&dev_case, &logs, std::slice::from_ref(&token));
+
+    let dev_root = tempfile::tempdir().expect("temporary directory");
+    let dev_recorder = Arc::new(RefusalRecorder::new("casework").expect("recorder"));
+    let (_dev_app, dev_auth) = app_in_posture(
+        &idp,
+        dev_root.path(),
+        dev_recorder,
+        registry_platform_config::Posture::Development,
+    );
+    let actor = dev_auth
+        .authenticate(&token, "staff")
+        .await
+        .expect("development posture admits a development-marked token");
+    assert_eq!(actor.profile_id, "staff");
+    idp.stop().await;
+}
+
+#[tokio::test]
+async fn production_collection_route_refuses_a_development_marked_source_token() {
+    use registry_casework_core::{ContentDigest, ReviewContextContract, ReviewContextPolicy};
+    use std::collections::BTreeMap;
+
+    const SOURCE_AUDIENCE: &str = "urn:test:source";
+    let idp = MockIdp::start().await;
+    let primary = idp.mint_token(claims("casework:staff", Some("human")));
+    let mut marked_source_claims = json!({
+        "aud": SOURCE_AUDIENCE,
+        "sub": PRINCIPAL,
+        "scope": "breg:read",
+        "registry_actor_kind": "human",
+    });
+    marked_source_claims[registry_platform_oidc::POSTURE_CLAIM] = json!("development");
+    let marked_source = idp.mint_token(marked_source_claims);
+
+    let mut project = project();
+    let digest = ContentDigest::parse(&format!("sha256:{}", "a".repeat(64))).expect("digest");
+    for policy in &mut project.review_policies {
+        policy.context = ReviewContextPolicy::CurrentSource {
+            provider: "source".to_owned(),
+            contract: ReviewContextContract {
+                id: "urn:test:context".to_owned(),
+                revision: digest.clone(),
+                schema_digest: digest.clone(),
+            },
+        };
+    }
+
+    let root = tempfile::tempdir().expect("temporary directory");
+    let recorder = Arc::new(RefusalRecorder::new("casework").expect("recorder"));
+    let keys = Arc::new(JwksFetcher::new_with_fetch_url_policy(
+        idp.jwks_uri(),
+        JwksFetcherConfig::defaults(),
+        FetchUrlPolicy::https_or_loopback(),
+    ));
+    let authenticator = Arc::new(
+        CaseworkAuthenticator::new(
+            &project,
+            vec![CaseworkIssuerVerifier {
+                id: "main".to_owned(),
+                verifier: oidc_verifier_config(idp.issuer(), vec![AUDIENCE.to_owned()]),
+                keys,
+                declared: DeclaredKinds::None,
+            }],
+        )
+        .expect("one issuer entry")
+        .with_peer_policy(registry_platform_oidc::PeerPolicy::RefuseDevelopmentPeer)
+        .with_human_source_audiences(BTreeMap::from([(
+            "source".to_owned(),
+            SOURCE_AUDIENCE.to_owned(),
+        )])),
+    );
+    let service = CaseworkService::new(unconnected_store(root.path()), project.clone(), [])
+        .expect("a service with no providers");
+    let app = router_with_recorder(
+        HttpState {
+            posture: registry_platform_config::PostureReport::new(
+                registry_platform_config::DeclaredPosture {
+                    posture: registry_platform_config::Posture::Production,
+                    source: registry_platform_config::PostureSource::Flag,
+                },
+            ),
+            service,
+            authenticator,
+            project: Arc::new(project),
+        },
+        Arc::clone(&recorder),
+    );
+    let marked_case = case(
+        "development-marked-source-token-on-collection",
+        "task-grant-claims",
+        "GET",
+        "/v1/review-tasks",
+        vec![
+            ("authorization", bearer(&primary)),
+            (PROFILE_HEADER, "staff".to_owned()),
+            (SOURCE_AUTHORIZATION_HEADER, bearer(&marked_source)),
+            (SOURCE_PROFILE_HEADER, "review-agent".to_owned()),
+        ],
+    );
+    let logs = CapturedDiagnosticLogs::default();
+    let observed = observe(&app, &marked_case)
+        .with_subscriber(logs.subscriber())
+        .await;
+    assert_eq!(observed["status"], 401);
+    assert_eq!(observed["headers"]["www-authenticate"], "Bearer");
+    assert_eq!(observed["body"]["code"], "authentication.refused");
+    assert!(
+        observed["body"].get("failedCheck").is_none(),
+        "production refusal body must not gain failedCheck: {}",
+        observed["body"]
+    );
+    assert_eq!(recorder.counter().get(&["task-grant-claims"]), Some(1));
+    assert_one_value_free_line(&marked_case, &logs, &[primary, marked_source]);
+    idp.stop().await;
 }

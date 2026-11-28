@@ -23,7 +23,6 @@ pub struct CaseworkAuthenticator {
     /// The issuers a token may come from. A token is verified only by the
     /// entry whose issuer it names.
     issuers: IssuerSet,
-    peer_policy: PeerPolicy,
     /// What each entry configures beyond its verifier, by issuer id.
     entries: BTreeMap<Arc<str>, IssuerFacts>,
     /// The verifier of a human source token, by context provider and then by
@@ -138,8 +137,8 @@ impl CaseworkAuthenticator {
             ));
         }
         Ok(Self {
-            issuers: IssuerSet::new(issuer_entries, ClaimNames::default())?,
-            peer_policy: PeerPolicy::RefuseDevelopmentPeer,
+            issuers: IssuerSet::new(issuer_entries, ClaimNames::default())?
+                .with_peer_policy(PeerPolicy::RefuseDevelopmentPeer),
             entries,
             source_verifiers: BTreeMap::new(),
             profiles: project
@@ -158,8 +157,8 @@ impl CaseworkAuthenticator {
     }
 
     #[must_use]
-    pub(crate) fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
-        self.peer_policy = peer_policy;
+    pub fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
+        self.issuers = self.issuers.with_peer_policy(peer_policy);
         self
     }
 
@@ -216,7 +215,6 @@ impl CaseworkAuthenticator {
             declare_caller_remedy(refusal.remedy);
             AuthenticationError::Refused(refusal.failed_check())
         })?;
-        self.check_peer_posture(&caller.token)?;
         // The set and this map hold the same ids, so an entry that verified
         // a token always has its settings here.
         let facts = self
@@ -227,8 +225,12 @@ impl CaseworkAuthenticator {
     }
 
     fn check_peer_posture(&self, token: &VerifiedToken) -> Result<(), AuthenticationError> {
-        if refuses_development_assertion(token, self.peer_policy) {
-            return Err(AuthenticationError::Refused(FailedCheck::TokenClaims));
+        if self
+            .issuers
+            .peer_policy()
+            .is_some_and(|peer_policy| refuses_development_assertion(token, peer_policy))
+        {
+            return Err(AuthenticationError::Refused(FailedCheck::TaskGrantClaims));
         }
         Ok(())
     }

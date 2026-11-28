@@ -590,4 +590,165 @@ mod tests {
             .is_err());
         assert_eq!(captured.lock().unwrap().len(), 2);
     }
+
+    #[tokio::test]
+    async fn pending_human_source_refuses_marked_secondary_token_with_visibility_concealment() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use jsonwebtoken::{Algorithm, EncodingKey, Header};
+        use registry_platform_oidc::{
+            DeclaredKinds, JwksFetcher, JwksFetcherConfig, PeerPolicy, TokenVerifierConfig,
+            POSTURE_CLAIM,
+        };
+        use serde_json::json;
+        use std::collections::BTreeMap;
+
+        const ISSUER: &str = "https://casework-source.test";
+        const CASEWORK_AUD: &str = "urn:casework:test";
+        const SOURCE_AUD: &str = "urn:breg:test";
+        const CLIENT: &str = "review-ui";
+        const SECRET: &[u8] = b"01234567890123456789012345678901";
+
+        let keys = Arc::new(JwksFetcher::new_static(
+            serde_json::from_value(json!({"keys": [{
+                "kty": "oct",
+                "kid": "test",
+                "alg": "HS256",
+                "use": "sig",
+                "k": URL_SAFE_NO_PAD.encode(SECRET),
+            }]}))
+            .unwrap(),
+            JwksFetcherConfig::defaults(),
+        ));
+        let project = CaseworkProject {
+            api_version: CASEWORK_API_VERSION.to_owned(),
+            kind: CASEWORK_KIND.to_owned(),
+            project: ProjectIdentity::new("source-pair-fixture".parse().unwrap(), "1".to_owned()),
+            access_profiles: Vec::new(),
+            queues: Vec::new(),
+            teams: Vec::new(),
+            context_providers: Vec::new(),
+            review_policies: Vec::new(),
+            trusted_producers: Vec::new(),
+            calendars: Vec::new(),
+            clocks: Vec::new(),
+            inbox: InboxPolicy::default(),
+            task_templates: Vec::new(),
+        };
+        let build_auth = |peer_policy| {
+            let verifier = TokenVerifierConfig::access_token_profile(
+                ISSUER,
+                vec![CASEWORK_AUD.to_owned()],
+                vec![Algorithm::HS256],
+                vec!["at+jwt".to_owned()],
+            )
+            .with_scope_claim("scope")
+            .with_allowed_clients(vec![CLIENT.to_owned()]);
+            Arc::new(
+                CaseworkAuthenticator::new(
+                    &project,
+                    vec![crate::CaseworkIssuerVerifier {
+                        id: "main".to_owned(),
+                        verifier,
+                        keys: Arc::clone(&keys),
+                        declared: DeclaredKinds::None,
+                    }],
+                )
+                .expect("one issuer entry")
+                .with_peer_policy(peer_policy)
+                .with_human_source_audiences(BTreeMap::from([(
+                    "source".to_owned(),
+                    SOURCE_AUD.to_owned(),
+                )])),
+            )
+        };
+        let now = chrono::Utc::now().timestamp();
+        let sign = |claims: serde_json::Value| {
+            let mut header = Header::new(Algorithm::HS256);
+            header.kid = Some("test".to_owned());
+            header.typ = Some("at+jwt".to_owned());
+            jsonwebtoken::encode(&header, &claims, &EncodingKey::from_secret(SECRET)).unwrap()
+        };
+        let primary = sign(json!({
+            "iss": ISSUER,
+            "aud": CASEWORK_AUD,
+            "sub": "person-1",
+            "azp": CLIENT,
+            "scope": "casework:review",
+            "registry_actor_kind": "human",
+            "iat": now,
+            "exp": now + 300,
+        }));
+        let marked_source = sign(json!({
+            "iss": ISSUER,
+            "aud": SOURCE_AUD,
+            "sub": "person-1",
+            "azp": CLIENT,
+            "scope": "breg:read",
+            "registry_actor_kind": "human",
+            "iat": now,
+            "exp": now + 300,
+            POSTURE_CLAIM: "development",
+        }));
+
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let inner: Arc<dyn ReviewContextProvider> = Arc::new(Capture(Arc::clone(&captured)));
+        let prod_pending = crate::service::PendingHumanSource::new(
+            build_auth(PeerPolicy::RefuseDevelopmentPeer),
+            primary.clone(),
+            marked_source.clone(),
+            "source-profile".to_owned(),
+        );
+        let (prod_err, prod_remedy) = CALLER_REMEDY
+            .scope(std::cell::Cell::new(Some("stale")), async {
+                let err = prod_pending
+                    .verify_and_wrap("source", Arc::clone(&inner))
+                    .await
+                    .err()
+                    .expect("production refuses a development-marked deferred source token");
+                (err, CALLER_REMEDY.with(std::cell::Cell::get))
+            })
+            .await;
+        assert!(matches!(prod_err, ReviewRuntimeError::NotFound));
+        assert_eq!(prod_remedy, None, "concealed refusal clears caller remedy");
+        let http_error = HttpError::from(prod_err);
+        assert_eq!(http_error.problem(), ProblemCode::RequestNotFound);
+        assert_eq!(http_error.failed_check(), Some(FailedCheck::Visibility));
+        assert!(captured.lock().unwrap().is_empty());
+
+        let dev_pending = crate::service::PendingHumanSource::new(
+            build_auth(PeerPolicy::AcceptDevelopmentPeer),
+            primary,
+            marked_source,
+            "source-profile".to_owned(),
+        );
+        let verified = dev_pending
+            .verify_and_wrap("source", inner)
+            .await
+            .expect("development admits a development-marked deferred source token");
+        let digest = ContentDigest::parse(&format!("sha256:{}", "a".repeat(64))).unwrap();
+        let identity = ReviewContextIdentity {
+            subject: registry_casework_core::SubjectBinding {
+                source: "source".into(),
+                subject_type: "proposal".into(),
+                id: "one".into(),
+                version: "1".into(),
+                digest: digest.clone(),
+            },
+            contract: ReviewContextContract {
+                id: "context".into(),
+                revision: digest.clone(),
+                schema_digest: digest,
+            },
+        };
+        verified
+            .human_display(HumanDisplayRequest {
+                include_answers: true,
+                identity: &identity,
+                source_profile_id: "source-profile",
+                credential: EphemeralCredential::new("unused"),
+            })
+            .await
+            .expect("development source provider runs");
+        assert_eq!(captured.lock().unwrap().len(), 1);
+    }
 }
