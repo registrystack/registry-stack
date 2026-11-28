@@ -7465,3 +7465,88 @@ async fn delegated_institutional_reads_carry_neither_asks_nor_markers() {
     server.abort();
     idp.stop().await;
 }
+
+#[tokio::test]
+async fn ask_creation_conceals_tasks_outside_reviewer_access_across_context_modes() {
+    let idp = MockIdp::start().await;
+    let outsider = idp.mint_token(json!({
+        "aud": AUDIENCE,
+        "registry_principal": "outsider-reviewer",
+        "scope": "casework:staff",
+        "registry_actor_kind": "human"
+    }));
+    let ask_body = json!({"text": "Probe?", "wants": [{"kind": "answer"}]});
+    let headers = |key: &str, source_profile: Option<&str>| {
+        let mut h = vec![
+            ("authorization", format!("Bearer {outsider}")),
+            (CASEWORK_PROFILE_HEADER, "staff".to_owned()),
+            ("if-match", "\"1\"".to_owned()),
+            ("idempotency-key", key.to_owned()),
+        ];
+        if let Some(profile) = source_profile {
+            h.push((SOURCE_PROFILE_HEADER, profile.to_owned()));
+        }
+        h
+    };
+
+    // Submitted-context task on another team's queue.
+    let (submitted_app, _, _, _, _, _, submitted_db) =
+        app_with_project(&idp, asks_http_project(&idp)).await;
+    let mut submitted_req =
+        review_request_for_subject("ask-conceal-sub", "ask-conceal-sub-ref", &idp.issuer());
+    submitted_req.context = ReviewContext::Submitted {
+        snapshot: json!({"summary": "Hidden submitted task"}),
+    };
+    let (_, submitted_task) =
+        create_task(&submitted_app, &submitted_db, &idp, &submitted_req).await;
+    for (case, target_id, source_profile) in [
+        ("submitted-unknown-no-sp", Uuid::new_v4(), None),
+        ("submitted-unknown-with-sp", Uuid::new_v4(), Some("reviewer-source")),
+        ("submitted-hidden-no-sp", submitted_task, None),
+        ("submitted-hidden-with-sp", submitted_task, Some("reviewer-source")),
+    ] {
+        let (status, _, body) = http_json(
+            &submitted_app,
+            "POST",
+            format!("/v1/review-tasks/{target_id}/asks"),
+            &headers(case, source_profile),
+            Some(ask_body.clone()),
+        )
+        .await;
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, StatusCode::NOT_FOUND, "{case}: {body}");
+        assert_eq!(body["code"], "request.not-found", "{case}: {body}");
+    }
+
+    // Current-source task on another team's queue.
+    let mut current_project = asks_http_project(&idp);
+    current_project.review_policies[0].context = ReviewContextPolicy::CurrentSource {
+        provider: "registry".into(),
+        contract: context_contract(),
+    };
+    let barrier = Arc::new(DelegatedSourceBarrier::default());
+    let (current_app, _, _, _, _, _, current_db) =
+        app_with_project_options(&idp, current_project, Some(barrier), false, None, None).await;
+    let current_req =
+        review_request_for_subject("ask-conceal-cur", "ask-conceal-cur-ref", &idp.issuer());
+    let (_, current_task) = create_task(&current_app, &current_db, &idp, &current_req).await;
+    for (case, target_id, source_profile) in [
+        ("current-unknown-no-sp", Uuid::new_v4(), None),
+        ("current-unknown-with-sp", Uuid::new_v4(), Some("reviewer-source")),
+        ("current-hidden-no-sp", current_task, None),
+        ("current-hidden-with-sp", current_task, Some("reviewer-source")),
+    ] {
+        let (status, _, body) = http_json(
+            &current_app,
+            "POST",
+            format!("/v1/review-tasks/{target_id}/asks"),
+            &headers(case, source_profile),
+            Some(ask_body.clone()),
+        )
+        .await;
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, StatusCode::NOT_FOUND, "{case}: {body}");
+        assert_eq!(body["code"], "request.not-found", "{case}: {body}");
+    }
+    idp.stop().await;
+}
