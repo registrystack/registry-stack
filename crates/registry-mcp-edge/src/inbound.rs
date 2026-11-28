@@ -470,18 +470,7 @@ impl ResourceServer {
 
     async fn authenticate(&self, headers: &HeaderMap) -> Result<VerifiedCaller, Refusal> {
         let token = bearer_token(headers)?;
-        let verified = match self.issuers.verify(token).await {
-            Ok(verified) => verified,
-            Err(refusal) if refusal.error.is_key_source_unavailable() => {
-                return Err(Refusal::KeySource);
-            }
-            Err(refusal) => {
-                return Err(Refusal::InvalidToken {
-                    check: refusal.failed_check(),
-                    remedy: refusal.remedy,
-                });
-            }
-        };
+        let verified = self.issuers.verify(token).await.map_err(caller_refusal)?;
         let caller = self.caller(&verified, token)?;
         admit(&self.per_principal, caller.principal_pseudonym()).await?;
         admit(&self.per_client, caller.client_pseudonym()).await?;
@@ -645,10 +634,34 @@ impl ResourceServer {
     }
 }
 
+fn caller_refusal(refusal: registry_platform_oidc::CallerRefusal) -> Refusal {
+    if matches!(
+        refusal.error,
+        registry_platform_oidc::OidcError::DevelopmentAssertion
+    ) {
+        return Refusal::DevelopmentAssertion;
+    }
+    let check = refusal.failed_check();
+    if check.class() == RefusalClass::Unavailable {
+        return Refusal::KeySource;
+    }
+    Refusal::InvalidToken {
+        check,
+        remedy: refusal.remedy,
+    }
+}
+
 /// Map any failed check to its HTTP refusal status through the shared
 /// [`RefusalClass`], so a new check cannot get a status without a class.
+///
+/// `HostOrigin` is a Streamable HTTP transport-layer DNS rebinding rejection
+/// before bearer authentication and answers `403 Forbidden` without a Bearer
+/// challenge.
 #[deny(clippy::wildcard_enum_match_arm)]
 pub(crate) const fn refusal_status_for_check(check: FailedCheck) -> StatusCode {
+    if matches!(check, FailedCheck::HostOrigin) {
+        return StatusCode::FORBIDDEN;
+    }
     match check.class() {
         RefusalClass::Credential => StatusCode::UNAUTHORIZED,
         RefusalClass::Admission => StatusCode::FORBIDDEN,
