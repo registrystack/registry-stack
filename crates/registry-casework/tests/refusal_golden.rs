@@ -732,8 +732,38 @@ async fn production_refuses_a_development_marked_token_and_development_admits_it
 
 #[tokio::test]
 async fn production_collection_route_refuses_a_development_marked_source_token() {
-    use registry_casework_core::{ContentDigest, ReviewContextContract, ReviewContextPolicy};
+    use registry_casework_core::{
+        ContentDigest, HumanDisplayObservation, HumanDisplayRequest, ReviewContextCapability,
+        ReviewContextContract, ReviewContextError, ReviewContextIdentity, ReviewContextPolicy,
+        ReviewContextProvider, ReviewContextProviderPolicy, ServiceStatusObservation,
+    };
     use std::collections::BTreeMap;
+
+    struct UnusedProvider;
+    #[async_trait::async_trait]
+    impl ReviewContextProvider for UnusedProvider {
+        fn provider_id(&self) -> &str {
+            "source"
+        }
+        fn capabilities(&self) -> &[ReviewContextCapability] {
+            &[
+                ReviewContextCapability::HumanDisplay,
+                ReviewContextCapability::ServiceStatus,
+            ]
+        }
+        async fn human_display(
+            &self,
+            _request: HumanDisplayRequest<'_>,
+        ) -> Result<HumanDisplayObservation, ReviewContextError> {
+            panic!("refused collection request must not call source provider");
+        }
+        async fn service_status(
+            &self,
+            _identity: &ReviewContextIdentity,
+        ) -> Result<ServiceStatusObservation, ReviewContextError> {
+            panic!("refused collection request must not call source provider");
+        }
+    }
 
     const SOURCE_AUDIENCE: &str = "urn:test:source";
     let idp = MockIdp::start().await;
@@ -749,6 +779,20 @@ async fn production_collection_route_refuses_a_development_marked_source_token()
 
     let mut project = project();
     let digest = ContentDigest::parse(&format!("sha256:{}", "a".repeat(64))).expect("digest");
+    project.context_providers.push(ReviewContextProviderPolicy {
+        id: "source".to_owned(),
+        description: None,
+        capabilities: vec![
+            ReviewContextCapability::HumanDisplay,
+            ReviewContextCapability::ServiceStatus,
+        ],
+        source_namespace: "standalone".to_owned(),
+        deployment_ref: "source".to_owned(),
+        service_profiles: BTreeMap::from([(
+            ReviewContextCapability::ServiceStatus,
+            "service-status".to_owned(),
+        )]),
+    });
     for policy in &mut project.review_policies {
         policy.context = ReviewContextPolicy::CurrentSource {
             provider: "source".to_owned(),
@@ -784,8 +828,9 @@ async fn production_collection_route_refuses_a_development_marked_source_token()
             SOURCE_AUDIENCE.to_owned(),
         )])),
     );
-    let service = CaseworkService::new(unconnected_store(root.path()), project.clone(), [])
-        .expect("a service with no providers");
+    let provider: Arc<dyn ReviewContextProvider> = Arc::new(UnusedProvider);
+    let service = CaseworkService::new(unconnected_store(root.path()), project.clone(), [provider])
+        .expect("a service with one current-source provider");
     let app = router_with_recorder(
         HttpState {
             posture: registry_platform_config::PostureReport::new(

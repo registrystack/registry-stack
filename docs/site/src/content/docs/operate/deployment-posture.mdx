@@ -113,14 +113,27 @@ A process running in `production` enforces three boundaries:
   as one comma-separated value.
   Run every service in a composed stack under one posture.
 - **Development-marked tokens and task grants.** A production runtime refuses a verified token or
-  task grant that carries the `registry_posture: "development"` claim, under code
-  `platform.task-grant.development-assertion`.
+  task grant that carries the `registry_posture: "development"` claim, recording
+  `task-grant-claims` as the operator-side failed check:
+  - Base Registry Engine, Registry Scheduling, Registry Evidence, `registry-mcp`, and `breg-mcp`
+    answer HTTP 401 with problem code `platform.task-grant.development-assertion` and a `Bearer`
+    challenge.
+  - Registry Casework, Registry Messaging, Document Store, Registry Coordinator, Registry Render,
+    Registry Adapter, Evidence OID4VCI, and Evidence OID4VP answer HTTP 401 with their standard
+    credential-refusal response (`authentication.refused`, `render.unauthorized`, GovStack
+    `unauthorized`, `adapter.payment.authentication-required`, or equivalent) and a `Bearer`
+    challenge, keeping production bodies unchanged. On Casework single-target current-source routes,
+    a refused paired `Registry-Source-Authorization` token is concealed as HTTP 404
+    `request.not-found` under `visibility` so target existence is not disclosed.
 
 {/* Evidence: crates/registry-platform-config/src/posture.rs, PostureReport::decide;
     crates/registry-platform-httputil/src/lib.rs, PeerPolicy, validate_response_headers,
     ResponseHeaderError::DevelopmentPeer;
     crates/registry-platform-oidc/src/authorization_claims.rs, POSTURE_CLAIM,
-    DEVELOPMENT_ASSERTION_CODE, refuses_development_assertion, GrantContextError. */}
+    DEVELOPMENT_ASSERTION_CODE, refuses_development_assertion, GrantContextError;
+    crates/registry-platform-oidc/src/issuer_set.rs, IssuerSet::with_peer_policy;
+    crates/registry-platform-oidc/src/diagnostics.rs, OidcError::failed_check, OidcError::code;
+    crates/registry-casework/src/service.rs, PendingHumanSource::verify_and_wrap. */}
 
 ## The development mark
 
