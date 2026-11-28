@@ -613,3 +613,157 @@ async fn the_same_token_reaches_the_same_profile_in_both_postures() {
     assert_eq!(answers[0].0, StatusCode::OK, "{:?}", answers[0].1);
     assert_eq!(answers[0], answers[1]);
 }
+
+async fn get_with_headers(
+    app: &axum::Router,
+    path: &str,
+    token: &str,
+    profile: &str,
+) -> (StatusCode, axum::http::HeaderMap, Value) {
+    let separator = if path.contains('?') { '&' } else { '?' };
+    let uri = format!("{path}{separator}accessProfile={profile}");
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(uri)
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("body");
+    let mut body: Value = serde_json::from_slice(&bytes).expect("a JSON body");
+    if let Some(problem) = body.as_object_mut() {
+        problem.remove("traceId");
+    }
+    (status, headers, body)
+}
+
+#[tokio::test]
+async fn an_identity_only_token_answers_403_over_http() {
+    let main = Issuer::main();
+    let deployment = Deployment::new(&[&main]);
+    let entries = json!({"main": main.entry(json!({}))});
+    let recorder = Arc::new(RefusalRecorder::new("casework").expect("recorder"));
+    let app = deployment
+        .router(entries, Posture::Production, Arc::clone(&recorder))
+        .await;
+    let token = main.sign("at+jwt", person("openid profile email"));
+    let (status, headers, body) = get_with_headers(&app, "/v1/review-tasks", &token, "staff").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "profile.not-authorized");
+    assert!(headers.get(axum::http::header::WWW_AUTHENTICATE).is_none());
+    assert!(body.get("failedCheck").is_none(), "{body}");
+    assert_eq!(recorder.counter().get(&["actor-kind"]), Some(1));
+}
+
+#[tokio::test]
+async fn a_kind_conflict_token_answers_403_over_http() {
+    let main = Issuer::main();
+    let deployment = Deployment::new(&[&main]);
+    let entries = json!({"main": main.entry(json!({
+        "allowedClients": [PORTAL],
+        "clientActorKinds": {PORTAL: "human"},
+    }))});
+    let recorder = Arc::new(RefusalRecorder::new("casework").expect("recorder"));
+    let app = deployment
+        .router(entries, Posture::Production, Arc::clone(&recorder))
+        .await;
+    let token = main.sign(
+        "at+jwt",
+        json!({"scope": REQUEST_SCOPE, "azp": PORTAL, "registry_actor_kind": "service"}),
+    );
+    let (status, headers, body) = get_with_headers(&app, "/v1/casework", &token, "requester").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "profile.not-authorized");
+    assert!(headers.get(axum::http::header::WWW_AUTHENTICATE).is_none());
+    assert!(body.get("failedCheck").is_none(), "{body}");
+    assert_eq!(recorder.counter().get(&["actor-kind"]), Some(1));
+}
+
+#[tokio::test]
+async fn an_unlisted_client_answers_403_over_http() {
+    let main = Issuer::main();
+    let deployment = Deployment::new(&[&main]);
+    let entries = json!({"main": main.entry(json!({"allowedClients": [PORTAL]}))});
+    let recorder = Arc::new(RefusalRecorder::new("casework").expect("recorder"));
+    let app = deployment
+        .router(entries, Posture::Production, Arc::clone(&recorder))
+        .await;
+    let mut claims = person(STAFF_SCOPE);
+    claims["azp"] = json!("another-app");
+    let token = main.sign("at+jwt", claims);
+    let (status, headers, body) = get_with_headers(&app, "/v1/review-tasks", &token, "staff").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "profile.not-authorized");
+    assert!(headers.get(axum::http::header::WWW_AUTHENTICATE).is_none());
+    assert!(body.get("failedCheck").is_none(), "{body}");
+    assert_eq!(recorder.counter().get(&["token-client"]), Some(1));
+}
+
+#[tokio::test]
+async fn an_unavailable_key_source_answers_503_with_retry_after() {
+    let main = Issuer::main();
+    let deployment = Deployment::new(&[&main]);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral port");
+    let closed_port = listener.local_addr().expect("addr").port();
+    drop(listener);
+    let keys = Arc::new(
+        registry_platform_oidc::JwksFetcher::new_with_fetch_url_policy(
+            format!("http://127.0.0.1:{closed_port}/.well-known/jwks.json"),
+            registry_platform_oidc::JwksFetcherConfig::defaults(),
+            registry_platform_httputil::FetchUrlPolicy::https_or_loopback(),
+        ),
+    );
+    let proj = project();
+    let verifier = registry_platform_oidc::TokenVerifierConfig::access_token_profile(
+        main.iss,
+        vec![AUDIENCE.to_owned()],
+        vec![jsonwebtoken::Algorithm::ES256],
+        vec!["at+jwt".to_owned()],
+    );
+    let authenticator = Arc::new(
+        CaseworkAuthenticator::new(
+            &proj,
+            vec![registry_casework::CaseworkIssuerVerifier {
+                id: "main".to_owned(),
+                verifier,
+                keys,
+                declared: registry_platform_oidc::DeclaredKinds::None,
+                access_profiles: None,
+            }],
+        )
+        .expect("authenticator"),
+    );
+    let recorder = Arc::new(RefusalRecorder::new("casework").expect("recorder"));
+    let service = CaseworkService::new(unconnected_store(deployment.path()), proj.clone(), [])
+        .expect("service");
+    let app = router_with_recorder(
+        HttpState {
+            posture: PostureReport::new(declared(Posture::Production)),
+            service,
+            authenticator,
+            project: Arc::new(proj),
+        },
+        Arc::clone(&recorder),
+    );
+    let token = main.sign("at+jwt", person(STAFF_SCOPE));
+    let (status, headers, body) = get_with_headers(&app, "/v1/review-tasks", &token, "staff").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["code"], "service.unavailable");
+    assert_eq!(
+        headers
+            .get(axum::http::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()),
+        Some("5")
+    );
+    assert!(headers.get(axum::http::header::WWW_AUTHENTICATE).is_none());
+    assert!(body.get("failedCheck").is_none(), "{body}");
+    assert_eq!(recorder.counter().get(&["key-source-unavailable"]), Some(1));
+}

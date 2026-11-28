@@ -228,7 +228,14 @@ impl CaseworkAuthenticator {
             .map_err(|_| AuthenticationError::Refused(FailedCheck::CredentialMalformed))?;
         let caller = self.issuers.verify(token).await.map_err(|refusal| {
             declare_caller_remedy(refusal.remedy);
-            AuthenticationError::Refused(refusal.failed_check())
+            if matches!(
+                refusal.error,
+                registry_platform_oidc::OidcError::DevelopmentAssertion
+            ) {
+                AuthenticationError::DevelopmentAssertion
+            } else {
+                AuthenticationError::Refused(refusal.failed_check())
+            }
         })?;
         // The set and this map hold the same ids, so an entry that verified
         // a token always has its settings here.
@@ -245,7 +252,7 @@ impl CaseworkAuthenticator {
             .peer_policy()
             .is_some_and(|peer_policy| refuses_development_assertion(token, peer_policy))
         {
-            return Err(AuthenticationError::Refused(FailedCheck::TaskGrantClaims));
+            return Err(AuthenticationError::DevelopmentAssertion);
         }
         Ok(())
     }
@@ -597,6 +604,9 @@ pub enum RouteAuthError {
 /// caller.
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum AuthenticationError {
+    /// A development-marked token refused under production posture.
+    #[error("a development-marked bearer credential was refused in production")]
+    DevelopmentAssertion,
     #[error("the bearer credential was refused")]
     Refused(FailedCheck),
     #[error("the selected Casework profile was refused")]
@@ -612,6 +622,7 @@ impl AuthenticationError {
     #[must_use]
     pub const fn failed_check(self) -> FailedCheck {
         match self {
+            Self::DevelopmentAssertion => FailedCheck::TaskGrantClaims,
             Self::Refused(check)
             | Self::Profile(check)
             | Self::NotHuman(check)
@@ -1474,7 +1485,11 @@ mod tests {
         );
         assert_eq!(
             access_token_results(&auth, &development_mark()).await,
-            [Err(AuthenticationError::Refused(FailedCheck::TokenClaims)); 5]
+            [Err(AuthenticationError::DevelopmentAssertion); 5]
+        );
+        assert_eq!(
+            AuthenticationError::DevelopmentAssertion.failed_check(),
+            FailedCheck::TaskGrantClaims
         );
     }
 
@@ -1929,6 +1944,7 @@ mod tests {
             principal_claim: "sub".into(),
             required_scopes: vec!["casework:staff".into()],
             acts_as: CaseworkActsAs::Staff,
+            default: false,
         });
         let verifier = TokenVerifierConfig::access_token_profile(
             ISSUER,
@@ -1960,7 +1976,7 @@ mod tests {
         }));
         assert_eq!(
             auth.authenticate(&marked, "staff").await.unwrap_err(),
-            AuthenticationError::Refused(FailedCheck::TokenClaims)
+            AuthenticationError::DevelopmentAssertion
         );
 
         let exchanged = token(json!({
@@ -1973,7 +1989,7 @@ mod tests {
         }));
         assert_eq!(
             auth.authenticate(&exchanged, "staff").await.unwrap_err(),
-            AuthenticationError::Refused(FailedCheck::TokenClaims)
+            AuthenticationError::DevelopmentAssertion
         );
 
         let dev = auth.with_peer_policy(PeerPolicy::AcceptDevelopmentPeer);
@@ -2011,7 +2027,7 @@ mod tests {
             auth.verify_human_source_pair(&primary, &marked_source, "registry")
                 .await
                 .unwrap_err(),
-            AuthenticationError::Refused(FailedCheck::TokenClaims)
+            AuthenticationError::DevelopmentAssertion
         );
         let dev = auth.with_peer_policy(PeerPolicy::AcceptDevelopmentPeer);
         dev.verify_human_source_pair(&primary, &marked_source, "registry")

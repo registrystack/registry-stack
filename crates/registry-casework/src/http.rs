@@ -15,8 +15,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use registry_casework_core::*;
 use registry_platform_authcommon::{
-    parse_bearer_token, record_refusal, BearerParseError, DeclaredScope, FailedCheck, RefusalNote,
-    RefusalRecorder,
+    parse_bearer_token, record_refusal, BearerParseError, DeclaredScope, FailedCheck, RefusalClass,
+    RefusalNote, RefusalRecorder,
 };
 use registry_platform_httpsec::refusal_detail::name_failed_check;
 use registry_platform_httpsec::{
@@ -1837,14 +1837,19 @@ async fn task_client(
 ) -> Result<registry_platform_oidc::VerifiedToken, HttpError> {
     reject_retired_profile_headers(headers)?;
     if has_access_profile_query(uri) || headers.contains_key(SOURCE_PROFILE_HEADER) {
-        return Err(HttpError::AuthenticationRefused(FailedCheck::AccessProfile));
+        return Err(refusal_from_check(FailedCheck::AccessProfile));
     }
     let token = bearer_credential(headers)?;
     state
         .authenticator
         .authenticate_task_client(token, scope, kind)
         .await
-        .map_err(|error| HttpError::AuthenticationRefused(error.failed_check()))
+        .map_err(|error| match error {
+            AuthenticationError::DevelopmentAssertion => {
+                HttpError::AuthenticationRefused(FailedCheck::TaskGrantClaims)
+            }
+            other => refusal_from_check(other.failed_check()),
+        })
 }
 async fn task_assertion(
     RequestState(state): RequestState,
@@ -2049,6 +2054,7 @@ pub enum HttpError {
     AuthenticationRefused(FailedCheck),
     ProfileNotAuthorized(FailedCheck),
     ProfileNotHuman(FailedCheck),
+    UnavailableRefusal(FailedCheck),
     /// A refusal of the delegated staff read, which answers a person's
     /// refusal as a profile refusal and carries its own operator hint.
     DelegatedStaff(AuthenticationError),
@@ -2193,11 +2199,22 @@ impl From<RouteAuthError> for HttpError {
         }
     }
 }
+fn refusal_from_check(check: FailedCheck) -> HttpError {
+    match check.class() {
+        RefusalClass::Credential => HttpError::AuthenticationRefused(check),
+        RefusalClass::Admission => HttpError::ProfileNotAuthorized(check),
+        RefusalClass::Unavailable => HttpError::UnavailableRefusal(check),
+    }
+}
+
 impl From<AuthenticationError> for HttpError {
     fn from(error: AuthenticationError) -> Self {
         match error {
+            AuthenticationError::DevelopmentAssertion => {
+                Self::AuthenticationRefused(FailedCheck::TaskGrantClaims)
+            }
             AuthenticationError::Refused(check) | AuthenticationError::Claims(check) => {
-                Self::AuthenticationRefused(check)
+                refusal_from_check(check)
             }
             AuthenticationError::Profile(check) => Self::ProfileNotAuthorized(check),
             AuthenticationError::NotHuman(check) => Self::ProfileNotHuman(check),
@@ -2225,6 +2242,7 @@ impl HttpError {
             Self::AuthenticationRefused(check)
             | Self::ProfileNotAuthorized(check)
             | Self::ProfileNotHuman(check)
+            | Self::UnavailableRefusal(check)
             | Self::Forbidden(check)
             | Self::NotFound(check) => Some(*check),
             Self::SourceAuthorizationRequired => Some(FailedCheck::CredentialMissing),
@@ -2297,9 +2315,15 @@ impl HttpError {
             Self::AuthenticationRefused(_) => ProblemCode::AuthenticationRefused,
             Self::ProfileNotAuthorized(_) => ProblemCode::ProfileNotAuthorized,
             Self::ProfileNotHuman(_) => ProblemCode::ProfileNotHuman,
+            Self::UnavailableRefusal(_) => ProblemCode::ServiceUnavailable,
             Self::DelegatedStaff(error) => match error {
-                AuthenticationError::Refused(_) | AuthenticationError::Claims(_) => {
-                    ProblemCode::AuthenticationRefused
+                AuthenticationError::DevelopmentAssertion => ProblemCode::AuthenticationRefused,
+                AuthenticationError::Refused(check) | AuthenticationError::Claims(check) => {
+                    match check.class() {
+                        RefusalClass::Credential => ProblemCode::AuthenticationRefused,
+                        RefusalClass::Admission => ProblemCode::ProfileNotAuthorized,
+                        RefusalClass::Unavailable => ProblemCode::ServiceUnavailable,
+                    }
                 }
                 AuthenticationError::Profile(_) | AuthenticationError::NotHuman(_) => {
                     ProblemCode::ProfileNotAuthorized
@@ -3496,6 +3520,8 @@ mod tests {
             HttpError::AuthenticationRefused(check),
             HttpError::ProfileNotAuthorized(check),
             HttpError::ProfileNotHuman(check),
+            HttpError::UnavailableRefusal(FailedCheck::KeySourceUnavailable),
+            HttpError::DelegatedStaff(AuthenticationError::DevelopmentAssertion),
             HttpError::DelegatedStaff(AuthenticationError::Refused(check)),
             HttpError::DelegatedStaff(AuthenticationError::Claims(check)),
             HttpError::DelegatedStaff(AuthenticationError::Profile(check)),
@@ -3647,8 +3673,12 @@ mod tests {
     }
 
     #[test]
-    fn an_authentication_error_maps_to_the_answer_it_always_had() {
+    fn an_authentication_error_maps_status_from_failed_check_class() {
         for (error, problem) in [
+            (
+                AuthenticationError::DevelopmentAssertion,
+                ProblemCode::AuthenticationRefused,
+            ),
             (
                 AuthenticationError::Refused(FailedCheck::TokenKey),
                 ProblemCode::AuthenticationRefused,
@@ -3656,6 +3686,22 @@ mod tests {
             (
                 AuthenticationError::Claims(FailedCheck::TokenClaims),
                 ProblemCode::AuthenticationRefused,
+            ),
+            (
+                AuthenticationError::Refused(FailedCheck::TokenClient),
+                ProblemCode::ProfileNotAuthorized,
+            ),
+            (
+                AuthenticationError::Refused(FailedCheck::ActorKind),
+                ProblemCode::ProfileNotAuthorized,
+            ),
+            (
+                AuthenticationError::Refused(FailedCheck::TaskGrantClaims),
+                ProblemCode::ProfileNotAuthorized,
+            ),
+            (
+                AuthenticationError::Refused(FailedCheck::KeySourceUnavailable),
+                ProblemCode::ServiceUnavailable,
             ),
             (
                 AuthenticationError::Profile(FailedCheck::Scope),
@@ -3666,13 +3712,30 @@ mod tests {
                 ProblemCode::ProfileNotHuman,
             ),
         ] {
-            assert_eq!(HttpError::from(error).problem(), problem);
+            assert_eq!(HttpError::from(error).problem(), problem, "{error:?}");
         }
-        // The delegated staff read answers a person's refusal as a profile one.
+        // The delegated staff read answers a person's refusal as a profile one,
+        // and classifies other checks by FailedCheck::class().
         assert_eq!(
             HttpError::DelegatedStaff(AuthenticationError::NotHuman(FailedCheck::ActorKind))
                 .problem(),
             ProblemCode::ProfileNotAuthorized
+        );
+        assert_eq!(
+            HttpError::DelegatedStaff(AuthenticationError::Refused(FailedCheck::TokenClient))
+                .problem(),
+            ProblemCode::ProfileNotAuthorized
+        );
+        assert_eq!(
+            HttpError::DelegatedStaff(AuthenticationError::Refused(
+                FailedCheck::KeySourceUnavailable
+            ))
+            .problem(),
+            ProblemCode::ServiceUnavailable
+        );
+        assert_eq!(
+            HttpError::DelegatedStaff(AuthenticationError::DevelopmentAssertion).problem(),
+            ProblemCode::AuthenticationRefused
         );
     }
 
