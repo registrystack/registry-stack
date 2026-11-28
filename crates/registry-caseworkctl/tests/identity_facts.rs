@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //! CLI tests for `caseworkctl generate identity-facts --issuer`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use registry_thunderid_tooling::identity_facts::{self, Admission, IdentityFacts};
+use registry_thunderid_tooling::identity_generate::{
+    self, Inputs as GenerateInputs, Source as GenerateSource,
+};
+use registry_thunderid_tooling::ToolingError;
 use serde_json::Value;
 
 #[path = "support/cli.rs"]
@@ -305,4 +310,345 @@ fn generate_identity_facts_respects_entry_actor_kind_and_never_flattens_partial_
         vec!["administrator", "requester", "staff", "supervisor"],
         "partial clientActorKinds must not be flattened to a single entry-wide actor kind"
     );
+    let mixed_requesters: BTreeMap<&str, Option<&[String]>> = mixed_facts
+        .access_profiles
+        .iter()
+        .map(|profile| (profile.id.as_str(), profile.requester_clients.as_deref()))
+        .collect();
+    assert_eq!(
+        mixed_requesters["staff"],
+        Some(&["staff-app".to_owned()][..]),
+        "service-only batch-client must be omitted from human-only profile requesterClients"
+    );
+    assert_eq!(
+        mixed_requesters["requester"], None,
+        "requester profile remains reachable by all admitted clients"
+    );
+}
+
+#[test]
+fn generate_identity_facts_handles_client_actor_kinds_conservatively_and_never_advertises_empty_status_clients(
+) {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // 1. Listed entry where every listed client is non-human via clientActorKinds omits human-only profiles.
+    let base_simple = fs::read_to_string(fixture(
+        "../../products/casework/examples/canonical-review/runtime.example.yaml",
+    ))
+    .expect("read runtime example");
+    let anchor = "        allowedClients: [casework-client]\n";
+    assert!(base_simple.contains(anchor));
+    let all_non_human_yaml = base_simple.replace(
+        anchor,
+        "        allowedClients: [batch-service, grant-agent]\n        clientActorKinds:\n          batch-service: service\n          grant-agent: agent\n",
+    );
+    let all_non_human_runtime = write_runtime(dir.path(), &all_non_human_yaml);
+    let all_non_human_output = dir.path().join("all-non-human.yaml");
+    let (code, report, _) = run_generate(
+        &canonical_example(),
+        &all_non_human_runtime,
+        &all_non_human_output,
+        None,
+    );
+    assert_eq!(code, 0, "report={report}");
+    let all_non_human_facts = read_facts(&all_non_human_output);
+    let ids: Vec<&str> = all_non_human_facts
+        .access_profiles
+        .iter()
+        .map(|profile| profile.id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["requester"],
+        "entry whose listed clients are all non-human must omit human-only profiles"
+    );
+
+    // 2. Mixed clientActorKinds: human profiles stay reachable via casework-staff, while
+    //    task-agent (declared service) cannot assert and task-status (declared human) cannot read status.
+    let base_ta = fs::read_to_string(fixture(
+        "tests/fixtures/identity/runtime-task-authority.yaml",
+    ))
+    .expect("read task authority runtime");
+    let ta_anchor = "        assertionIssuers:\n";
+    assert!(base_ta.contains(ta_anchor));
+    let mismatched_kinds_yaml = base_ta.replace(
+        ta_anchor,
+        "        clientActorKinds:\n          task-agent: service\n          task-status: human\n        assertionIssuers:\n",
+    );
+    let mismatched_runtime = write_runtime(dir.path(), &mismatched_kinds_yaml);
+    let mismatched_output = dir.path().join("mismatched-kinds.yaml");
+    let (code, report, _) = run_generate(
+        &canonical_example(),
+        &mismatched_runtime,
+        &mismatched_output,
+        None,
+    );
+    assert_eq!(code, 0, "report={report}");
+    let mismatched_facts = read_facts(&mismatched_output);
+    let mismatched_ids: Vec<&str> = mismatched_facts
+        .access_profiles
+        .iter()
+        .map(|profile| profile.id.as_str())
+        .collect();
+    assert_eq!(
+        mismatched_ids,
+        vec!["administrator", "requester", "staff", "supervisor"],
+        "incompatible clientActorKinds must filter task-status and task-assert while keeping human profiles reachable"
+    );
+    assert!(
+        mismatched_facts.assertion_issuers.is_empty(),
+        "no assertionIssuers when every exchange client is incompatible with agent kind"
+    );
+
+    // 3. Unrestricted entry alongside a listed entry (so RuntimeConfig accepts taskAuthority)
+    //    with empty statusClients and no matching exchange clients must not advertise
+    //    task-status, task-assert, or assertionIssuers.
+    let unrestricted_empty_yaml = base_ta
+        .replace(
+            "      main:\n        issuer: https://identity.example.test/realms/registry\n        audience: urn:example:casework\n        allowedClients:\n          - casework-staff\n          - task-agent\n          - task-status\n        assertionIssuers:\n          task-agent:\n            - https://casework.example.test\n",
+            "      listed:\n        issuer: https://listed.example.test/realms/registry\n        audience: urn:example:casework\n        allowedClients:\n          - casework-staff\n      open:\n        issuer: https://open.example.test/realms/registry\n        audience: urn:example:casework\n        allowedClients: unrestricted\n",
+        )
+        .replace(
+            "  statusClients:\n    task-status: urn:example:casework",
+            "  statusClients: {}",
+        );
+    let unrestricted_runtime = write_runtime(dir.path(), &unrestricted_empty_yaml);
+    let unrestricted_output = dir.path().join("unrestricted-empty.yaml");
+    let (code, report, _) = run_generate(
+        &canonical_example(),
+        &unrestricted_runtime,
+        &unrestricted_output,
+        Some("open"),
+    );
+    assert_eq!(code, 0, "report={report}");
+    let unrestricted_facts = read_facts(&unrestricted_output);
+    let unrestricted_ids: Vec<&str> = unrestricted_facts
+        .access_profiles
+        .iter()
+        .map(|profile| profile.id.as_str())
+        .collect();
+    assert_eq!(
+        unrestricted_ids,
+        vec!["administrator", "requester", "staff", "supervisor"],
+        "unrestricted entry with empty statusClients must not advertise task-status or task-assert"
+    );
+    assert!(unrestricted_facts.assertion_issuers.is_empty());
+}
+
+#[test]
+fn mixed_issuer_entry_narrows_human_profile_requester_clients_for_consumer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = fs::read_to_string(fixture(
+        "../../products/casework/examples/canonical-review/runtime.example.yaml",
+    ))
+    .expect("read runtime example");
+    let anchor = "        allowedClients: [casework-client]\n";
+    assert!(base.contains(anchor));
+
+    // 1. Finite mixed entry: batch-client is service-only, staff-app is unrestricted (could be human).
+    let mixed_yaml = base.replace(
+        anchor,
+        "        allowedClients: [batch-client, staff-app]\n        clientActorKinds:\n          batch-client: service\n",
+    );
+    let mixed_runtime = write_runtime(dir.path(), &mixed_yaml);
+    let mixed_output = dir.path().join("mixed-consumer.yaml");
+    let (code, report, _) = run_generate(&canonical_example(), &mixed_runtime, &mixed_output, None);
+    assert_eq!(code, 0, "report={report}");
+    let mixed_bytes = fs::read(&mixed_output).expect("read mixed facts");
+    let mixed_facts = identity_facts::read("casework", &mixed_bytes).expect("parse mixed facts");
+
+    for id in ["administrator", "staff", "supervisor"] {
+        let profile = mixed_facts
+            .access_profiles
+            .iter()
+            .find(|profile| profile.id == id)
+            .unwrap_or_else(|| panic!("missing profile {id}"));
+        assert_eq!(
+            profile.requester_clients,
+            Some(vec!["staff-app".to_owned()]),
+            "human-only profile {id} must omit service-only batch-client and list only staff-app"
+        );
+    }
+    let requester = mixed_facts
+        .access_profiles
+        .iter()
+        .find(|profile| profile.id == "requester")
+        .expect("requester profile");
+    assert_eq!(
+        requester.requester_clients, None,
+        "ordinary requester profile remains reachable by both batch-client and staff-app"
+    );
+
+    // Consumer verification: granting staff via browser app `staff-app` and requester via
+    // service client `batch-client` succeeds.
+    let jwks_bytes = fs::read(fixture(
+        "../registry-thunderid-tooling/fixtures/identity/keys/case-portal.jwks.json",
+    ))
+    .expect("read sample jwks");
+    let mut public_jwks = BTreeMap::new();
+    public_jwks.insert("keys/batch-client.jwks.json".to_owned(), jwks_bytes);
+
+    let accepted_deployment = "\
+apiVersion: id.registrystack.org/formats/platform/identity-deployment/v1
+kind: PlatformIdentityDeployment
+organizationUnit:
+  handle: registry
+  name: Registry
+  description: Casework mixed entry test
+clients:
+  - id: batch-client
+    publicJwksFile: keys/batch-client.jwks.json
+    grants:
+      - product: casework
+        accessProfiles: [requester]
+    claims:
+      registry_actor_kind: service
+browserApps:
+  - id: staff-app
+    clientSecretRef: secret:env/STAFF_APP_CLIENT_SECRET
+    origin: https://staff.casework.example
+    redirectUris: [https://staff.casework.example/auth/callback]
+    product: casework
+    tokenAttributes: [registry_actor_kind]
+    grants:
+      - product: casework
+        accessProfiles: [staff]
+users:
+  - id: officer-one
+    username: officer-one
+    email: officer.one@agency.example
+    passwordRef: secret:env/OFFICER_ONE_PASSWORD
+    claims:
+      registry_actor_kind: human
+    grants:
+      - product: casework
+        accessProfiles: [staff]
+";
+    let facts_source = [GenerateSource {
+        label: "casework.yaml",
+        bytes: &mixed_bytes,
+    }];
+    identity_generate::generate(&GenerateInputs {
+        deployment: GenerateSource {
+            label: "deployment.yaml",
+            bytes: accepted_deployment.as_bytes(),
+        },
+        facts: &facts_source,
+        public_jwks: &public_jwks,
+    })
+    .expect("staff-app human grant and batch-client requester grant must be accepted");
+
+    // Consumer verification: a browser app named `batch-client` (declared service in Casework)
+    // must be refused for `staff` with `identity.deployment.client-not-admitted`.
+    let refused_deployment = "\
+apiVersion: id.registrystack.org/formats/platform/identity-deployment/v1
+kind: PlatformIdentityDeployment
+organizationUnit:
+  handle: registry
+  name: Registry
+  description: Casework mixed entry refusal test
+browserApps:
+  - id: batch-client
+    clientSecretRef: secret:env/BATCH_CLIENT_SECRET
+    origin: https://batch.casework.example
+    redirectUris: [https://batch.casework.example/auth/callback]
+    product: casework
+    tokenAttributes: [registry_actor_kind]
+    grants:
+      - product: casework
+        accessProfiles: [staff]
+users:
+  - id: officer-one
+    username: officer-one
+    email: officer.one@agency.example
+    passwordRef: secret:env/OFFICER_ONE_PASSWORD
+    claims:
+      registry_actor_kind: human
+    grants:
+      - product: casework
+        accessProfiles: [staff]
+";
+    let error = identity_generate::generate(&GenerateInputs {
+        deployment: GenerateSource {
+            label: "deployment.yaml",
+            bytes: refused_deployment.as_bytes(),
+        },
+        facts: &facts_source,
+        public_jwks: &BTreeMap::new(),
+    })
+    .expect_err("service-only batch-client must be refused for staff by the facts consumer");
+    let codes: Vec<String> = match error {
+        ToolingError::IdentityRefused { code, .. } => vec![code.to_owned()],
+        other => other
+            .report()
+            .expect("diagnostic report")
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| diagnostic.code.clone())
+            .collect(),
+    };
+    assert!(
+        codes
+            .iter()
+            .any(|code| code == "identity.deployment.client-not-admitted"),
+        "expected identity.deployment.client-not-admitted, got {codes:?}"
+    );
+
+    // 2. Finite entry with service + agent + declared-human + undeclared clients keeps
+    //    only the exact human-capable subset (sorted) on human-only profiles.
+    let four_client_yaml = base.replace(
+        anchor,
+        "        allowedClients: [batch-client, grant-agent, staff-web, staff-mobile]\n        clientActorKinds:\n          batch-client: service\n          grant-agent: agent\n          staff-web: human\n",
+    );
+    let four_client_runtime = write_runtime(dir.path(), &four_client_yaml);
+    let four_client_output = dir.path().join("four-client.yaml");
+    let (code, report, _) = run_generate(
+        &canonical_example(),
+        &four_client_runtime,
+        &four_client_output,
+        None,
+    );
+    assert_eq!(code, 0, "report={report}");
+    let four_client_facts = read_facts(&four_client_output);
+    let staff = four_client_facts
+        .access_profiles
+        .iter()
+        .find(|profile| profile.id == "staff")
+        .expect("staff profile");
+    assert_eq!(
+        staff.requester_clients,
+        Some(vec!["staff-mobile".to_owned(), "staff-web".to_owned()]),
+        "exact human-capable clients (human + undeclared) must be emitted"
+    );
+
+    // 3. Unrestricted entry with clientActorKinds preserves unrestricted semantics (requesterClients: None).
+    let unrestricted_mixed_yaml = base.replace(
+        anchor,
+        "        allowedClients: unrestricted\n        clientActorKinds:\n          batch-client: service\n",
+    );
+    let unrestricted_mixed_runtime = write_runtime(dir.path(), &unrestricted_mixed_yaml);
+    let unrestricted_mixed_output = dir.path().join("unrestricted-mixed.yaml");
+    let (code, report, _) = run_generate(
+        &canonical_example(),
+        &unrestricted_mixed_runtime,
+        &unrestricted_mixed_output,
+        None,
+    );
+    assert_eq!(code, 0, "report={report}");
+    let unrestricted_mixed_facts = read_facts(&unrestricted_mixed_output);
+    assert_eq!(
+        unrestricted_mixed_facts.allowed_clients,
+        Admission::Unrestricted
+    );
+    for id in ["administrator", "requester", "staff", "supervisor"] {
+        let profile = unrestricted_mixed_facts
+            .access_profiles
+            .iter()
+            .find(|profile| profile.id == id)
+            .unwrap_or_else(|| panic!("missing profile {id}"));
+        assert_eq!(
+            profile.requester_clients, None,
+            "unrestricted entry must keep requesterClients omitted on {id}"
+        );
+    }
 }

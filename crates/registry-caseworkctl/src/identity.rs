@@ -93,6 +93,11 @@ pub(crate) struct Inputs<'a> {
     pub profiles: &'a [ProjectProfile],
     /// Requester profiles a trusted producer names as its initiator.
     pub initiator_profiles: BTreeSet<String>,
+    /// When a finite `allowed_clients` list excludes some clients from being
+    /// human via `clientActorKinds`, the narrowed sorted list of clients that
+    /// could still be human. `None` when every admitted client can be human or
+    /// when `allowed_clients` is `Admission::Unrestricted`.
+    pub human_clients: Option<Vec<String>>,
     pub authority: Option<Authority>,
 }
 
@@ -131,7 +136,9 @@ pub(crate) fn facts(inputs: &Inputs<'_>) -> IdentityFacts {
             id: profile.id.clone(),
             scopes: profile.required_scopes.clone(),
             purposes: Vec::new(),
-            requester_clients: None,
+            requester_clients: requires_person
+                .then(|| inputs.human_clients.clone())
+                .flatten(),
             exchange: None,
             selected_by: BTreeMap::new(),
             actor_kind: requires_person.then_some(ActorKind::Human),
@@ -236,6 +243,38 @@ fn selected<'a>(runtime: &'a RuntimeConfig, issuer: Option<&str>) -> Result<&'a 
     }
 }
 
+fn declared_kind_for_client(entry: &CaseworkIssuer, client: &str) -> Option<DeclaredActorKind> {
+    if let Some(fixed) = entry.core.actor_kind.as_ref().map(|stated| stated.get().0) {
+        return Some(fixed);
+    }
+    entry.core.client_actor_kinds.as_ref().and_then(|kinds| {
+        kinds
+            .get()
+            .0
+            .iter()
+            .find(|(id, _)| id.as_str() == client)
+            .map(|(_, kind)| *kind)
+    })
+}
+
+fn client_can_be_kind(entry: &CaseworkIssuer, client: &str, required: DeclaredActorKind) -> bool {
+    declared_kind_for_client(entry, client).is_none_or(|kind| kind == required)
+}
+
+fn entry_can_be_kind(entry: &CaseworkIssuer, required: DeclaredActorKind) -> bool {
+    if let Some(fixed) = entry.core.actor_kind.as_ref().map(|stated| stated.get().0) {
+        return fixed == required;
+    }
+    match entry.listed_clients() {
+        Some(clients) => clients
+            .iter()
+            .any(|client| client_can_be_kind(entry, client, required)),
+        // An unrestricted entry can admit unlisted clients whose actor kind
+        // comes from the token claim, so never flatten clientActorKinds.
+        None => true,
+    }
+}
+
 /// The inputs a deployment's runtime file and project state. Reads the
 /// selected entry of `authentication.oidc.issuers` and `taskAuthority`, and
 /// opens no secret.
@@ -248,10 +287,19 @@ fn deployed(
         Some(clients) => Admission::Clients(clients.to_vec()),
         None => Admission::Unrestricted,
     };
-    // Only an entry-level `actorKind` fixes every client of the entry. Never
-    // flatten `clientActorKinds`, which may apply to only some clients or mix
-    // kinds across clients.
-    let fixed_kind = entry.core.actor_kind.as_ref().map(|stated| stated.get().0);
+    let selected_issuer = entry.core.provider.issuer.as_str();
+    let entry_can_be_human = entry_can_be_kind(entry, DeclaredActorKind::Human);
+    let human_clients = entry.listed_clients().and_then(|clients| {
+        let unique_listed: BTreeSet<&str> = clients.iter().map(String::as_str).collect();
+        let human_capable: Vec<String> = unique_listed
+            .iter()
+            .copied()
+            .filter(|client| client_can_be_kind(entry, client, DeclaredActorKind::Human))
+            .map(str::to_owned)
+            .collect();
+        (!human_capable.is_empty() && human_capable.len() < unique_listed.len())
+            .then_some(human_capable)
+    });
     let initiators = initiator_profiles(project);
     let profiles: Vec<ProjectProfile> = project
         .access_profiles
@@ -262,7 +310,7 @@ fn deployed(
             }
             let requires_person =
                 profile.acts_as != CaseworkActsAs::Requester || initiators.contains(&profile.id);
-            !(requires_person && fixed_kind.is_some_and(|kind| kind != DeclaredActorKind::Human))
+            !requires_person || entry_can_be_human
         })
         .cloned()
         .collect();
@@ -271,6 +319,7 @@ fn deployed(
         let mut raw_exchange_clients: BTreeSet<String> = project
             .task_templates
             .iter()
+            .filter(|template| template.agent.issuer == selected_issuer)
             .map(|template| template.client.clone())
             .collect();
         raw_exchange_clients.extend(
@@ -283,20 +332,22 @@ fn deployed(
         let status_clients: BTreeSet<String> = authority
             .status_clients
             .keys()
-            .filter(|client| allowed_clients.admits(client))
+            .filter(|client| {
+                allowed_clients.admits(client)
+                    && client_can_be_kind(entry, client, DeclaredActorKind::Service)
+            })
             .cloned()
             .collect();
         let exchange_clients: BTreeSet<String> = raw_exchange_clients
             .iter()
-            .filter(|client| allowed_clients.admits(client))
+            .filter(|client| {
+                allowed_clients.admits(client)
+                    && client_can_be_kind(entry, client, DeclaredActorKind::Agent)
+            })
             .cloned()
             .collect();
-        let unrestricted = matches!(allowed_clients, Admission::Unrestricted);
-        let include_status = fixed_kind.is_none_or(|kind| kind == DeclaredActorKind::Service)
-            && (!status_clients.is_empty()
-                || (unrestricted && authority.status_clients.is_empty()));
-        let include_assert = fixed_kind.is_none_or(|kind| kind == DeclaredActorKind::Agent)
-            && (!exchange_clients.is_empty() || (unrestricted && raw_exchange_clients.is_empty()));
+        let include_status = !status_clients.is_empty();
+        let include_assert = !exchange_clients.is_empty();
         (include_status || include_assert).then(|| Authority {
             jwks_url: format!("{}/.well-known/jwks.json", issuer.trim_end_matches('/')),
             issuer,
@@ -307,12 +358,13 @@ fn deployed(
         })
     });
     let inputs = Inputs {
-        issuer: entry.core.provider.issuer.as_str(),
+        issuer: selected_issuer,
         audience: &entry.core.provider.audience,
         allowed_clients,
         human_claim: HOSTED_HUMAN_CLAIM,
         profiles: &profiles,
         initiator_profiles: initiators,
+        human_clients,
         authority,
     };
     facts(&inputs)
@@ -538,6 +590,7 @@ mod tests {
             human_claim: "registry_actor_kind",
             profiles: &project.access_profiles,
             initiator_profiles: initiator_profiles(&project),
+            human_clients: None,
             authority: None,
         });
         let requester = facts
@@ -563,6 +616,7 @@ mod tests {
             human_claim: "registry_actor_kind",
             profiles: &project.access_profiles,
             initiator_profiles: initiator_profiles(&project),
+            human_clients: None,
             authority: None,
         });
         let required: BTreeMap<_, _> = facts
@@ -685,5 +739,92 @@ mod tests {
             );
             assert!(!output.exists());
         }
+    }
+
+    #[test]
+    fn task_template_exchange_clients_are_filtered_by_selected_issuer() {
+        use registry_casework_core::{
+            IssuerPrincipal, TaskAuthorizationMode, TaskGrantBounds, TaskPermission, TaskTemplate,
+        };
+
+        let mut project = crate::project::load_and_check_policy(&manifest(EXAMPLE)).unwrap();
+        project.task_templates.push(TaskTemplate {
+            id: "address-summary".to_owned(),
+            version: "1".to_owned(),
+            label: "Prepare summary".to_owned(),
+            eligible_teams: vec!["reviewers".to_owned()],
+            eligible_profiles: vec!["staff".to_owned()],
+            source: "facility-registry".to_owned(),
+            review_policies: vec!["facility-address-review".to_owned()],
+            agent: IssuerPrincipal {
+                issuer: "https://issuer-a.example.test/realms/registry".to_owned(),
+                subject: "summary-agent".to_owned(),
+            },
+            client: "shared-agent".to_owned(),
+            resource: "urn:breg:facility-registry".to_owned(),
+            scopes: vec!["registry:facility:read".to_owned()],
+            purpose: "prepare-summary".to_owned(),
+            bounds: TaskGrantBounds::Breg {
+                permissions: vec![TaskPermission {
+                    collection: "facilities".to_owned(),
+                    operations: vec!["get".to_owned()],
+                }],
+            },
+            evidence_context: None,
+            subjects: BTreeMap::new(),
+            authorization_mode: TaskAuthorizationMode::Immediate,
+            lifetime_seconds: 900,
+        });
+
+        let base = fs::read_to_string(manifest(
+            "tests/fixtures/identity/runtime-task-authority.yaml",
+        ))
+        .unwrap();
+        let main_block = "      main:\n        issuer: https://identity.example.test/realms/registry\n        audience: urn:example:casework\n        allowedClients:\n          - casework-staff\n          - task-agent\n          - task-status\n        assertionIssuers:\n          task-agent:\n            - https://casework.example.test\n";
+        assert!(base.contains(main_block));
+        let runtime_yaml = base.replace(
+            main_block,
+            "      issuer-a:\n        issuer: https://issuer-a.example.test/realms/registry\n        audience: urn:example:casework\n        allowedClients:\n          - casework-staff\n          - shared-agent\n      issuer-b:\n        issuer: https://issuer-b.example.test/realms/registry\n        audience: urn:example:casework\n        allowedClients:\n          - casework-staff\n          - shared-agent\n",
+        );
+        let runtime = RuntimeConfig::loader(DeclaredPosture {
+            posture: registry_platform_config::Posture::Development,
+            source: registry_platform_config::PostureSource::Flag,
+        })
+        .parse_str::<RuntimeConfig>(&runtime_yaml, |_| None)
+        .expect("runtime parses")
+        .config;
+
+        let entry_a = selected(&runtime, Some("issuer-a")).expect("issuer-a");
+        let entry_b = selected(&runtime, Some("issuer-b")).expect("issuer-b");
+
+        let facts_a = deployed(&runtime, entry_a, &project);
+        let facts_b = deployed(&runtime, entry_b, &project);
+
+        let a_assert = facts_a
+            .access_profiles
+            .iter()
+            .find(|profile| profile.id == ASSERT_PROFILE);
+        assert!(
+            a_assert.is_some(),
+            "issuer-a owns the task template and must emit task-assert"
+        );
+        assert_eq!(
+            a_assert.unwrap().requester_clients,
+            Some(vec!["shared-agent".to_owned()])
+        );
+        assert_eq!(facts_a.assertion_issuers.len(), 1);
+
+        assert!(
+            facts_b
+                .access_profiles
+                .iter()
+                .all(|profile| profile.id != ASSERT_PROFILE),
+            "issuer-b does not own the task template and must not emit task-assert, got {:?}",
+            facts_b.access_profiles
+        );
+        assert!(
+            facts_b.assertion_issuers.is_empty(),
+            "issuer-b must not emit assertionIssuers when no template or assertionIssuers entry belongs to it"
+        );
     }
 }

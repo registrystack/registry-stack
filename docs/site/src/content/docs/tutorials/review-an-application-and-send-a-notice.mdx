@@ -249,16 +249,14 @@ As staff, find the open task in the `applications` queue and read the facts you 
 applicant's email address stays in BReg.
 
 ```sh
-caseworkctl api '/v1/review-tasks?queue=applications' \
+caseworkctl api '/v1/review-tasks?queue=applications&accessProfile=staff' \
   --url "$casework_url" \
   --header @"$staff_headers" \
-  --header 'Registry-Casework-Profile: staff' \
   --output tutorial-work/tasks.json
 task_id="$(jq -r '.items[] | select(.state == "open") | .taskId' tutorial-work/tasks.json)"
-caseworkctl api "/v1/review-tasks/$task_id/context" \
+caseworkctl api "/v1/review-tasks/$task_id/context?accessProfile=staff" \
   --url "$casework_url" \
-  --header @"$staff_headers" \
-  --header 'Registry-Casework-Profile: staff' | jq .context.snapshot
+  --header @"$staff_headers" | jq .context.snapshot
 ```
 
 ```json test-excerpt
@@ -273,10 +271,9 @@ Claim the task at the revision you read:
 
 ```sh
 revision="$(jq -r '.items[] | select(.state == "open") | .revision' tutorial-work/tasks.json)"
-caseworkctl api "/v1/review-tasks/$task_id/claim" \
+caseworkctl api "/v1/review-tasks/$task_id/claim?accessProfile=staff" \
   --url "$casework_url" \
   --header @"$staff_headers" \
-  --header 'Registry-Casework-Profile: staff' \
   --method POST \
   --if-match "\"$revision\"" \
   --idempotency-key "$(openssl rand -hex 16)" \
@@ -301,19 +298,17 @@ jq .coordinatorRestarts "$session"
 Now approve at the task's current revision, with the policy's `approved` outcome:
 
 ```sh
-caseworkctl api "/v1/review-tasks/$task_id" \
+caseworkctl api "/v1/review-tasks/$task_id?accessProfile=staff" \
   --url "$casework_url" \
   --header @"$staff_headers" \
-  --header 'Registry-Casework-Profile: staff' \
   --output tutorial-work/task.json
 revision="$(jq -r .revision tutorial-work/task.json)"
 cat > tutorial-work/decision.json <<'JSON'
 {"decision":{"type":"approve","outcome":"approved"}}
 JSON
-caseworkctl api "/v1/review-tasks/$task_id/decisions" \
+caseworkctl api "/v1/review-tasks/$task_id/decisions?accessProfile=staff" \
   --url "$casework_url" \
   --header @"$staff_headers" \
-  --header 'Registry-Casework-Profile: staff' \
   --if-match "\"$revision\"" \
   --idempotency-key "$(openssl rand -hex 16)" \
   --input tutorial-work/decision.json \

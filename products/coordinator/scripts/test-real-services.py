@@ -1055,13 +1055,12 @@ class Journey:
         child = self.spawn("casework", runtime, "casework")
         self.ready(child, self.urls["casework"])
         administrator = self.token("administrator")
-        headers = {"Registry-Casework-Profile": "administrator"}
-        directory = http("GET", self.urls["casework"] + "/v1/directory", administrator, headers=headers)
+        directory = http("GET", self.urls["casework"] + "/v1/directory?accessProfile=administrator", administrator)
         principal = lambda name: {"issuer": self.urls["issuer"], "subject": CASEWORK_PRINCIPALS[name]}
-        http("POST", self.urls["casework"] + "/v1/directory/bootstrap", administrator,
+        http("POST", self.urls["casework"] + "/v1/directory/bootstrap?accessProfile=administrator", administrator,
              {"teamId": "team", "queueId": "review", "supervisors": [principal("supervisor")],
               "staff": [principal("staff")]},
-             {**headers, "If-Match": f'"{directory["revision"]}"', "Idempotency-Key": str(uuid.uuid4())})
+             {"If-Match": f'"{directory["revision"]}"', "Idempotency-Key": str(uuid.uuid4())})
         return child
 
     def export(self, owner, client, destination):
@@ -1310,13 +1309,12 @@ class Journey:
         human = self.token("staff")
         human_source = self.token("staff", resource)
         human_headers = {
-            "Registry-Casework-Profile": "staff",
             "Registry-Source-Profile": "reviewer",
             "Registry-Source-Authorization": "Bearer " + human_source,
         }
         deadline = time.monotonic() + 90
         while True:
-            page = http("GET", self.urls["casework"] + "/v1/review-tasks?queue=review&limit=25", human, headers=human_headers)
+            page = http("GET", self.urls["casework"] + "/v1/review-tasks?queue=review&limit=25&accessProfile=staff", human, headers=human_headers)
             private(self.root / "native-source-inbox-progress.json", page)
             item = next((row for row in page["items"] if row["state"] == "open" and row["subject"]["id"] == submitted["id"]), None)
             if item is not None:
@@ -1324,12 +1322,12 @@ class Journey:
             assert time.monotonic() < deadline, "BReg's exact review submission never reached Casework"
             time.sleep(0.2)
         task_url = self.urls["casework"] + "/v1/review-tasks/" + item["taskId"]
-        http("POST", task_url + "/claim", human, headers={**human_headers,
+        http("POST", task_url + "/claim?accessProfile=staff", human, headers={**human_headers,
                        "If-Match":f'"{item["revision"]}"', "Idempotency-Key":str(uuid.uuid4())})
-        http("GET", task_url + "/task-templates", human, headers=human_headers)
+        http("GET", task_url + "/task-templates?accessProfile=staff", human, headers=human_headers)
         def approve(template):
-            current = http("GET", task_url, human, headers=human_headers)
-            return http("POST", task_url + "/task-grants", human,
+            current = http("GET", task_url + "?accessProfile=staff", human, headers=human_headers)
+            return http("POST", task_url + "/task-grants?accessProfile=staff", human,
                         {"templateId":template,"templateVersion":"1"},
                         {**human_headers,"If-Match":f'"{current["revision"]}"',"Idempotency-Key":str(uuid.uuid4())})
         print("Casework source visibility and human task approval ready.", flush=True)
@@ -1786,12 +1784,11 @@ class Journey:
         child = self.spawn("casework", runtime, "review-casework")
         self.ready(child, url)
         administrator = self.token("administrator")
-        headers = {"Registry-Casework-Profile": "administrator"}
-        directory = http("GET", url + "/v1/directory", administrator, headers=headers)
-        http("POST", url + "/v1/directory/bootstrap", administrator,
+        directory = http("GET", url + "/v1/directory?accessProfile=administrator", administrator)
+        http("POST", url + "/v1/directory/bootstrap?accessProfile=administrator", administrator,
              {"teamId": "reviewers", "queueId": "applications", "supervisors": [],
               "staff": [{"issuer": self.urls["issuer"], "subject": CASEWORK_PRINCIPALS["staff"]}]},
-             {**headers, "If-Match": f'"{directory["revision"]}"', "Idempotency-Key": str(uuid.uuid4())})
+             {"If-Match": f'"{directory["revision"]}"', "Idempotency-Key": str(uuid.uuid4())})
         return url
 
     def reviewed_notice(self, owner, resource, messaging_url, messaging_runtime):
@@ -1903,24 +1900,23 @@ class Journey:
         self.ready(worker, url)
 
         staff = self.token("staff")
-        headers = {"Registry-Casework-Profile": "staff"}
-        page = http("GET", casework_url + "/v1/review-tasks?queue=applications&limit=25", staff, headers=headers)
+        page = http("GET", casework_url + "/v1/review-tasks?queue=applications&limit=25&accessProfile=staff", staff)
         tasks = [item for item in page["items"] if item["state"] == "open"]
         assert len(tasks) == len(runs) - 2, "timeout and operator cancellation must close their reviews"
         decided_at = time.monotonic()
         for item in tasks:
             task_url = casework_url + "/v1/review-tasks/" + item["taskId"]
-            http("POST", task_url + "/claim", staff, headers={**headers, "If-Match": f'"{item["revision"]}"',
+            http("POST", task_url + "/claim?accessProfile=staff", staff, headers={"If-Match": f'"{item["revision"]}"',
                  "Idempotency-Key": str(uuid.uuid4())})
-            context = http("GET", task_url + "/context", staff, headers=headers)
+            context = http("GET", task_url + "/context?accessProfile=staff", staff)
             outcome = next(name for name, (application, _) in runs.items()
                            if application == context["requesterReference"])
             assert set(context["context"]["snapshot"]) == {
                 "applicantName", "benefitProgram", "requestedAmount"}
             body = ({"decision": {"type": "reject", "outcome": "missing-evidence"}}
                     if outcome == "reject" else {"decision": {"type": "approve", "outcome": "approved"}})
-            current = http("GET", task_url, staff, headers=headers)
-            http("POST", task_url + "/decisions", staff, body, {**headers, "If-Match": f'"{current["revision"]}"',
+            current = http("GET", task_url + "?accessProfile=staff", staff)
+            http("POST", task_url + "/decisions?accessProfile=staff", staff, body, {"If-Match": f'"{current["revision"]}"',
                  "Idempotency-Key": str(uuid.uuid4())}, (204,))
         settled = {"operator-cancel": operator_status["run"], "timeout": timeout_status["run"]}
         deadline = time.monotonic() + 120

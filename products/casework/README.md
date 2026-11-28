@@ -404,16 +404,21 @@ caseworkctl generate identity-facts ./casework \
   --runtime-config /etc/registry-casework/runtime.yaml --output ./casework.identity-facts.yaml
 ```
 
-The facts state the issuer, audience and admitted clients from the issuer
-entry under `authentication.oidc.issuers`, the human-actor claim, each access profile's scopes
-and whether it requires a human (as Casework does for a profile that does not
-act as a requester, or that initiates reviews), and, when `taskAuthority` is configured, the task authority as an
-assertion issuer, a status profile limited to its `statusClients`, and the
-exchange profile for the clients that present its assertions. The assertion
-issuer's key location is `<taskAuthority.issuer>/.well-known/jwks.json`, where
-the Casework service publishes it. The command refuses a runtime file with
-more than one issuer entry or a `scopeClaim` other than `scope`, refuses an
-existing output file, opens no secret, and prints only the output path and counts.
+The facts state the issuer, audience, and admitted clients from the selected
+issuer entry under `authentication.oidc.issuers`, the human-actor claim, each
+reachable access profile's scopes and whether it requires a human (as Casework
+does for a profile that does not act as a requester, or that initiates
+reviews), and, when `taskAuthority` is configured and reachable from that
+entry, the task authority as an assertion issuer, a status profile limited to
+its admitted `statusClients`, and the exchange profile for the clients that
+present its assertions. The assertion issuer's key location is
+`<taskAuthority.issuer>/.well-known/jwks.json`, where the Casework service
+publishes it. Pass `--issuer <id>` to select one issuer entry; `--issuer` is
+optional when `authentication.oidc.issuers` has one entry and required when it
+has two or more. The command refuses an unknown `--issuer`, a runtime file with
+two or more issuer entries and no `--issuer`, a `scopeClaim` other than
+`scope`, or an existing output file, opens no secret, and prints only the
+output path and counts.
 
 `check --runtime-config` checks authored configuration offline. `check
 --production` also reads the exact package input closure and points an unpaired
