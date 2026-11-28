@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- BREAKING: A valid token whose caller is not admitted (its actor kind or its client) answers HTTP 403 `render.forbidden` instead of HTTP 401 `render.unauthorized`. Migration: Treat HTTP 403 on valid tokens as caller admission failure rather than retrying token acquisition.
+
 - BREAKING: Production runtimes refuse bearer tokens carrying `registry_posture: development` on every route with HTTP 401 `render.unauthorized`. Development runtimes accept them. Migration: Point production Render deployments at production token issuers.
 
 - BREAKING: Render reads a RenderProject with project identity and documentTypes in render.yaml and lists document types at /v1/document-types. Migration: rename manifest.yaml to render.yaml, RenderBundle to RenderProject, render/bundle to render/project, bundleVersion to project.version as text, documents to documentTypes, and /v1/documents to /v1/document-types.
