@@ -3845,7 +3845,8 @@ impl SchemaTestRuntime {
                 issuers,
                 config.authentication().authority_claim_config(),
             )
-            .map_err(|_| FixtureError::RuntimeSetup(SchemaTestRuntimeSetupError::Authentication))?,
+            .map_err(|_| FixtureError::RuntimeSetup(SchemaTestRuntimeSetupError::Authentication))?
+            .with_peer_policy(config.peer_policy()),
         );
         let readiness = Arc::new(SchemaTestReadiness {
             pool: pool.clone(),
