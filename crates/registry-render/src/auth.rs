@@ -4,9 +4,10 @@ use crate::runtime::{IssuerRuntime, RenderRuntime};
 use registry_platform_authcommon::FailedCheck;
 use registry_platform_config::{Admitted, CallerIssuerEntry, ClientRule};
 use registry_platform_oidc::{
-    fetch_discovery_for_issuer, AccessTokenAlgorithm, CallerRefusal, ClaimNames, DeclaredKinds,
-    IssuerEntry, IssuerNetworkPolicy, IssuerSet, IssuerSetError, JwksFetcher, JwksFetcherConfig,
-    OidcDiscoveryConfig, OidcError, TokenVerifier, TokenVerifierConfig,
+    fetch_discovery_for_issuer, refuses_development_assertion, AccessTokenAlgorithm, CallerRefusal,
+    ClaimNames, DeclaredKinds, IssuerEntry, IssuerNetworkPolicy, IssuerSet, IssuerSetError,
+    JwksFetcher, JwksFetcherConfig, OidcDiscoveryConfig, OidcError, PeerPolicy, TokenVerifier,
+    TokenVerifierConfig,
 };
 use registry_platform_yaml::LocalId;
 use std::collections::BTreeMap;
@@ -101,6 +102,7 @@ pub(crate) struct Callers {
     /// The issuer id of the entry that lists a client. A client belongs to
     /// that one issuer: a token another issuer signs never carries it.
     client_issuers: BTreeMap<String, String>,
+    peer_policy: PeerPolicy,
 }
 
 /// The two routes that take an OIDC credential, each with its own scope.
@@ -154,7 +156,15 @@ impl Callers {
             seal_scope,
             scope_claims,
             client_issuers,
+            peer_policy: PeerPolicy::RefuseDevelopmentPeer,
         })
+    }
+
+    /// Configures whether development-marked bearer tokens are accepted.
+    #[must_use]
+    pub(crate) const fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
+        self.peer_policy = peer_policy;
+        self
     }
 
     /// The scope `route` requires.
@@ -191,6 +201,9 @@ impl Callers {
         registry_platform_authcommon::validate_compact_access_token(token)
             .map_err(|_| AuthenticationError::refused(FailedCheck::CredentialMalformed))?;
         let caller = self.issuers.verify(token).await.map_err(verifier_failure)?;
+        if refuses_development_assertion(&caller.token, self.peer_policy) {
+            return Err(AuthenticationError::refused(FailedCheck::TokenClaims));
+        }
         // The entry's verifier owns resource membership and the configured
         // client binding. Unrelated task-grant claims confer no Render
         // authority.
@@ -1130,5 +1143,54 @@ pub(crate) mod tests {
             "the detail names the setting: {}",
             problem.detail
         );
+    }
+
+    #[tokio::test]
+    async fn production_refuses_development_marked_tokens() {
+        let authority = "https://authority.example.test";
+        let profile = TokenVerifierConfig::access_token_profile(
+            "https://issuer.example.test".to_owned(),
+            vec!["urn:render:test".to_owned()],
+            vec![Algorithm::HS256],
+            vec!["at+jwt".to_owned()],
+        )
+        .with_allowed_clients(vec!["portal".to_owned()])
+        .with_assertion_issuers(BTreeMap::from([(
+            "portal".to_owned(),
+            vec![authority.to_owned()],
+        )]))
+        .with_leeway(Duration::ZERO);
+        let callers = callers_of(vec![IssuerEntry::new(
+            "test",
+            TokenVerifier::new(profile, static_keys()),
+            DeclaredKinds::None,
+        )]);
+        let plain = token(json!({}));
+        callers.authenticate(&plain, Route::Render).await.unwrap();
+
+        let marked = token(json!({"registry_posture": "development"}));
+        assert_eq!(
+            callers
+                .authenticate(&marked, Route::Render)
+                .await
+                .unwrap_err(),
+            AuthenticationError::refused(FailedCheck::TokenClaims)
+        );
+
+        let exchanged = token(json!({
+            "registry_assertion_issuer": authority,
+            "registry_posture": "development"
+        }));
+        assert_eq!(
+            callers
+                .authenticate(&exchanged, Route::Render)
+                .await
+                .unwrap_err(),
+            AuthenticationError::refused(FailedCheck::TokenClaims)
+        );
+
+        let dev = callers.with_peer_policy(PeerPolicy::AcceptDevelopmentPeer);
+        dev.authenticate(&marked, Route::Render).await.unwrap();
+        dev.authenticate(&exchanged, Route::Render).await.unwrap();
     }
 }
