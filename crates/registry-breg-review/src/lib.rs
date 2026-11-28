@@ -219,7 +219,7 @@ impl Cookies {
 
 /// Everything a request handler shares.
 pub(crate) struct App {
-    posture: PostureReport,
+    pub(crate) posture: PostureReport,
     pub issuer: String,
     pub client_id: String,
     pub scopes: Vec<String>,

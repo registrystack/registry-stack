@@ -1825,7 +1825,7 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
             ttl.iter().map(|ttl| option("ttl", ttl.as_ref())).collect(),
             project.as_os_str(),
             None,
-            DevNeeds::any_host(),
+            DevNeeds::check(project),
         ),
         DevCommand::Status { run_id } => (
             "status",

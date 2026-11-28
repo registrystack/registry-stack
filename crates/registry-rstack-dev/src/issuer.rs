@@ -27,6 +27,10 @@ pub(super) fn token_expiry(run_expires: u64, now: u64) -> u64 {
     run_expires.min(now.saturating_add(TOKEN_LIFETIME_SECONDS))
 }
 
+fn is_identity_claim(name: &str, authority_principal: Option<&str>) -> bool {
+    name == "registry_actor_kind" || authority_principal.is_some_and(|principal| principal == name)
+}
+
 pub(super) struct Issuer {
     signer: LocalJwkSigner,
     public_key: PublicJwk,
@@ -156,6 +160,7 @@ impl Issuer {
         input: &RunInput,
         product: Product,
         subject: &str,
+        subject_claims: &serde_json::Map<String, Value>,
         client_id: &str,
         grant: &plan::Grant,
         requested_scopes: &[String],
@@ -174,18 +179,36 @@ impl Issuer {
             .map(String::as_str)
             .collect::<std::collections::BTreeSet<_>>();
         let scope_value = scopes.into_iter().collect::<Vec<_>>().join(" ");
-        let mut claims = grant.claims.clone();
-        if product == Product::Breg {
-            if let Some(authority) = &input.breg_authority {
-                claims.insert(authority.principal.clone(), json!(subject));
+        let authority_principal = match product {
+            Product::Breg => Some(
+                input
+                    .breg_authority
+                    .as_ref()
+                    .expect("BReg authority")
+                    .principal
+                    .as_str(),
+            )
+            .filter(|principal| *principal != "sub"),
+            Product::Casework => Some(input.casework_principals[&grant.profile].as_str())
+                .filter(|principal| *principal != "sub"),
+            _ => None,
+        };
+        let mut claims = serde_json::Map::new();
+        for (name, value) in &grant.claims {
+            if is_identity_claim(name, authority_principal) {
+                continue;
+            }
+            claims.insert(name.clone(), value.clone());
+        }
+        for (name, value) in subject_claims {
+            if is_identity_claim(name, authority_principal) {
+                claims.insert(name.clone(), value.clone());
             }
         }
-        if product == Product::Casework {
-            if let Some(principal) = input.casework_principals.get(&grant.profile) {
-                if principal != "sub" {
-                    claims.insert(principal.clone(), json!(subject));
-                }
-            }
+        if let Some(principal) = authority_principal {
+            claims
+                .entry(principal.to_owned())
+                .or_insert_with(|| json!(subject));
         }
         if product == Product::Evidence {
             claims.insert("evidence_tags".to_owned(), json!([grant.profile]));
@@ -330,15 +353,13 @@ impl Issuer {
             json!(plan.product(product).audience)
         };
         if product == Product::Breg || forward_context {
-            if let Some(authority) = &input.breg_authority {
-                claims.insert(authority.principal.clone(), json!(person.subject));
-            }
+            let authority = input.breg_authority.as_ref().expect("BReg authority");
+            claims.insert(authority.principal.clone(), json!(person.subject));
         }
         if product == Product::Casework {
-            if let Some(principal) = input.casework_principals.get(&grant.profile) {
-                if principal != "sub" {
-                    claims.insert(principal.clone(), json!(person.subject));
-                }
+            let principal = &input.casework_principals[&grant.profile];
+            if principal != "sub" {
+                claims.insert(principal.clone(), json!(person.subject));
             }
         }
         if product == Product::Evidence {
@@ -407,8 +428,13 @@ impl Issuer {
         let expires = run_expires.min(now.saturating_add(BROWSER_TOKEN_LIFETIME_SECONDS));
         ensure!(expires > now, "the development run has expired");
         let claims = json!({
-            "iss": issuer, "aud": client_id, "sub": subject,
-            "nonce": nonce, "iat": now, "exp": expires,
+            "iss": issuer,
+            "aud": client_id,
+            "sub": subject,
+            "nonce": nonce,
+            "iat": now,
+            "exp": expires,
+            "registry_posture": registry_platform_config::DEVELOPMENT,
         });
         let header = json!({"typ": "JWT"});
         let token = sign_compact_jws(
@@ -616,6 +642,7 @@ mod tests {
         assert_eq!(claims["aud"], "browser-client");
         assert_eq!(claims["sub"], "subject-1");
         assert_eq!(claims["nonce"], nonce);
+        assert_eq!(claims["registry_posture"], "development");
     }
 
     #[test]
@@ -663,5 +690,95 @@ mod tests {
         let claims = payload(&access);
         let lifetime = claims["exp"].as_u64().unwrap() - claims["iat"].as_u64().unwrap();
         assert_eq!(lifetime, 3600);
+    }
+
+    #[test]
+    #[should_panic(expected = "BReg authority")]
+    fn normal_run_panics_when_breg_authority_is_missing() {
+        let scratch = tempfile::tempdir().unwrap();
+        let issuer = Issuer::create(scratch.path()).unwrap();
+        let mut input = browser_input();
+        input.issuer_only = false;
+        input.breg_authority = None;
+        let _ = issuer.token(
+            &input,
+            &input.plan.people["person"],
+            Product::Breg,
+            clock().unwrap() + TOKEN_LIFETIME_SECONDS,
+        );
+    }
+
+    #[test]
+    #[should_panic]
+    fn normal_run_panics_when_casework_principal_is_missing() {
+        let scratch = tempfile::tempdir().unwrap();
+        let issuer = Issuer::create(scratch.path()).unwrap();
+        let mut input = browser_input();
+        input.issuer_only = false;
+        input.plan.products.push(plan::ProductPlan {
+            product: Product::Casework,
+            project: ".".into(),
+            audience: "casework-service".to_owned(),
+        });
+        input.plan.people.get_mut("person").unwrap().grants.insert(
+            Product::Casework,
+            plan::Grant {
+                profile: "viewer".to_owned(),
+                scopes: vec!["casework.read".to_owned()],
+                claims: serde_json::Map::new(),
+            },
+        );
+        let _ = issuer.token(
+            &input,
+            &input.plan.people["person"],
+            Product::Casework,
+            clock().unwrap() + TOKEN_LIFETIME_SECONDS,
+        );
+    }
+
+    #[test]
+    fn issuer_only_mode_carries_inspected_breg_and_casework_principals() {
+        let scratch = tempfile::tempdir().unwrap();
+        let issuer = Issuer::create(scratch.path()).unwrap();
+        let mut input = browser_input();
+        input.issuer_only = true;
+        input.plan.products.push(plan::ProductPlan {
+            product: Product::Casework,
+            project: ".".into(),
+            audience: "casework-service".to_owned(),
+        });
+        input.plan.people.get_mut("person").unwrap().grants.insert(
+            Product::Casework,
+            plan::Grant {
+                profile: "viewer".to_owned(),
+                scopes: vec!["casework.read".to_owned()],
+                claims: serde_json::Map::new(),
+            },
+        );
+        input
+            .casework_principals
+            .insert("viewer".to_owned(), "casework_principal".to_owned());
+        let breg_token = issuer
+            .token(
+                &input,
+                &input.plan.people["person"],
+                Product::Breg,
+                clock().unwrap() + TOKEN_LIFETIME_SECONDS,
+            )
+            .unwrap();
+        let breg_claims = payload(&breg_token);
+        assert_eq!(breg_claims["sub"], "subject-1");
+        assert_eq!(breg_claims["registry_principal"], "subject-1");
+        let cw_token = issuer
+            .token(
+                &input,
+                &input.plan.people["person"],
+                Product::Casework,
+                clock().unwrap() + TOKEN_LIFETIME_SECONDS,
+            )
+            .unwrap();
+        let cw_claims = payload(&cw_token);
+        assert_eq!(cw_claims["sub"], "subject-1");
+        assert_eq!(cw_claims["casework_principal"], "subject-1");
     }
 }

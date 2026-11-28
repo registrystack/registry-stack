@@ -28,6 +28,19 @@ use crate::{
 };
 
 pub(crate) const RETIRED_DEVELOPMENT_FILE: &str = "dev-clients.yaml";
+const RETIRED_DEVELOPMENT_KIND: &str = "BRegDevClients";
+
+fn retired_development_file_report(label: &str) -> Report {
+    let diagnostic = Diagnostic::error(
+        "breg.check.retired-development-file",
+        "",
+        "BRegDevClients (dev-clients.yaml) has been retired",
+        "Move people, bindings, and seeds to dev.yaml (with externalBreg.hooks, bindings.bregReviewAuthority or externalBreg.reviewAuthority, externalBreg.taskGrant, and issuer/externalJwksUri where needed), move destinations.hooks, evidenceProviders, reviewAuthorities, taskGrantStatus, secretProviders, and issuer settings to the BReg runtime configuration (evidenceProviders and secretProviders have no dev.yaml equivalent), and remove the retired file.",
+    );
+    let mut report = Report::new(vec![in_file(diagnostic, label)]);
+    report.set_files_checked(1);
+    report
+}
 
 /// What `bregctl check --file` was asked to check.
 pub(crate) struct Request<'a> {
@@ -256,27 +269,23 @@ pub(crate) fn check_project_file(file: &Path, registry: Option<&CompiledRegistry
 }
 
 fn check(file: &Path, label: &str, against: &Against<'_>) -> Result<Report, Failure> {
+    let bytes = read(file, label)?;
     if file
         .file_name()
         .is_some_and(|name| name == RETIRED_DEVELOPMENT_FILE)
     {
-        let diagnostic = Diagnostic::error(
-            "breg.check.retired-development-file",
-            "",
-            "dev-clients.yaml has been retired",
-            "Move its people, bindings and seeds to dev.yaml and remove the retired file.",
-        );
-        let mut report = Report::new(vec![in_file(diagnostic, label)]);
-        report.set_files_checked(1);
-        return Err(Failure::Refused(report));
+        return Err(Failure::Refused(retired_development_file_report(label)));
     }
-    let bytes = read(file, label)?;
     let formats: Vec<FormatSpec<'static>> = CHECKS.iter().map(|(format, ..)| *format).collect();
     // Whether the file may hold a substitution expression depends on its
     // format, which only its `kind` names, so the kind is looked up before
     // the read that refuses one. A file whose kind no format carries is read
     // with the refusal, so an expression in its envelope is named as one.
-    let remedy = match written_kind(label, &bytes) {
+    let kind = written_kind(label, &bytes);
+    if kind.as_deref() == Some(RETIRED_DEVELOPMENT_KIND) {
+        return Err(Failure::Refused(retired_development_file_report(label)));
+    }
+    let remedy = match kind {
         Some(kind) => CHECKS
             .iter()
             .find(|(format, ..)| format.kind == kind)

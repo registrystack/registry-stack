@@ -10,7 +10,7 @@
     "basis": "observed",
     "observedFrom": "code",
     "path": "crates/registry-rstack-dev/src/issuer.rs",
-    "lines": "253-267",
+    "lines": "381-395",
     "observedOn": "2026-11-28"
   },
   "header": {

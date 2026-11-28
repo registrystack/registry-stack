@@ -14,6 +14,8 @@ use axum::response::{IntoResponse, Response};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use registry_platform_httputil::client::TokenError;
+use registry_platform_httputil::PeerPolicy;
+use registry_platform_oidc::refuses_development_assertion;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -257,6 +259,10 @@ async fn complete(
             );
         }
     };
+    if refuses_development_assertion(&verified, PeerPolicy::from_posture(app.posture.posture())) {
+        tracing::warn!("the ID token carries a development posture mark");
+        return Err(finish_problem(app, operation, Outcome::Refused, Problem::SignInRefused).await);
+    }
     let nonce = verified
         .claims
         .extra

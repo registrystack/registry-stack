@@ -3768,6 +3768,21 @@ async fn response_problem(response: Response<Body>) -> (Option<String>, Option<S
     (Some(code.to_owned()), detail)
 }
 
+#[cfg(feature = "runtime")]
+fn build_schema_test_authenticator(
+    registry: &CompiledRegistry,
+    config: &RuntimeConfig,
+    issuers: Vec<AuthenticatorIssuer>,
+) -> Result<RegistryAuthenticator, FixtureError> {
+    RegistryAuthenticator::with_issuers(
+        registry,
+        issuers,
+        config.authentication().authority_claim_config(),
+    )
+    .map_err(|_| FixtureError::RuntimeSetup(SchemaTestRuntimeSetupError::Authentication))
+    .map(|authenticator| authenticator.with_peer_policy(config.peer_policy()))
+}
+
 struct SchemaTestRuntime {
     app: Router,
     pool: RuntimePool,
@@ -3839,15 +3854,7 @@ impl SchemaTestRuntime {
                     ))
                 })?,
         );
-        let authenticator = Arc::new(
-            RegistryAuthenticator::with_issuers(
-                &registry,
-                issuers,
-                config.authentication().authority_claim_config(),
-            )
-            .map_err(|_| FixtureError::RuntimeSetup(SchemaTestRuntimeSetupError::Authentication))?
-            .with_peer_policy(config.peer_policy()),
-        );
+        let authenticator = Arc::new(build_schema_test_authenticator(&registry, config, issuers)?);
         let readiness = Arc::new(SchemaTestReadiness {
             pool: pool.clone(),
             catalog_verifier: database.catalog_verifier(),
@@ -9090,5 +9097,138 @@ journeys:
                 serde_json::to_vec(&document).map_err(|_| FixtureError::ExecutionRefused)?,
             ))
             .map_err(|_| FixtureError::ExecutionRefused)
+    }
+
+    #[cfg(all(feature = "runtime", feature = "tooling"))]
+    #[tokio::test]
+    async fn schema_test_authenticator_accepts_development_marked_token_only_in_development() {
+        use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+        use registry_platform_crypto::{
+            generate_private_jwk, jws::sign_compact_jws, GeneratedKeyAlgorithm, LocalJwkSigner,
+        };
+        use std::os::unix::fs::PermissionsExt;
+
+        let project = crate::contract::parse_project_yaml(include_bytes!(
+            "../../../products/breg/examples/minimal/registry.yaml"
+        ))
+        .expect("minimal example parses");
+        let compiled = crate::compile_project(&project, &[], crate::CompileProfile::Production)
+            .expect("minimal example compiles");
+        let scratch = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(scratch.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
+        let jwks_path = scratch.path().join("jwks");
+        std::fs::write(
+            &jwks_path,
+            serde_json::to_vec(&json!({"keys": [key.public()]})).unwrap(),
+        )
+        .unwrap();
+        std::fs::set_permissions(&jwks_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let signer = LocalJwkSigner::new(key).unwrap();
+        let now = chrono::Utc::now().timestamp() as u64;
+        let token = sign_compact_jws(
+            json!({"typ": "at+jwt"}).as_object().unwrap().clone(),
+            &serde_json::to_vec(&json!({
+                "iss": "https://issuer.example.com",
+                "aud": "urn:breg:local-directory",
+                "sub": "editor-1",
+                "client_id": "directory-client",
+                "scope": "registry:directory:write",
+                "registry_principal": "editor-1",
+                "registry_purpose": "directory-administration",
+                "registry_actor_kind": "service",
+                "jurisdiction": "north",
+                "registry_posture": "development",
+                "iat": now,
+                "exp": now + 300,
+            }))
+            .unwrap(),
+            &signer,
+        )
+        .await
+        .unwrap();
+
+        let runtime_yaml = format!(
+            r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+kind: BRegRuntimeConfig
+logLevel: info
+listener:
+  bind: 127.0.0.1:8080
+identity:
+  environment: example
+  instanceId: local-directory
+  databaseId: local-directory-db
+secretProviders:
+  file:
+    root: {root}
+database:
+  runtimeUrlRef: secret:file/runtime-database-url
+  migrationUrlRef: secret:file/migration-database-url
+  pool:
+    maximumConnections: 4
+  roles:
+    migration: breg_migration
+    runtime: breg_runtime
+package:
+  root: /var/lib/breg/package
+authentication:
+  oidc:
+    issuers:
+      primary:
+        issuer: https://issuer.example.com
+        audience: urn:breg:local-directory
+        allowedAlgorithm: ES256
+        accessTokenType: at+jwt
+        scopeClaim: scope
+        scopeSeparator: " "
+        allowedClients: [directory-client]
+        maximumTokenLifetimeSeconds: 3600
+        leewayMilliseconds: 60000
+        jwksSource:
+          type: static
+          documentRef: secret:file/jwks
+  authorityClaims:
+    principal: registry_principal
+    purpose: registry_purpose
+audit:
+  hashKeyRef: secret:file/audit-key
+  path: /var/log/breg/audit.jsonl
+cursor:
+  secretRef: secret:file/cursor-key
+"#,
+            root = scratch.path().display()
+        );
+
+        let dev_config = crate::runtime_config::parse_runtime_config(
+            &runtime_yaml,
+            DeclaredPosture {
+                posture: Posture::Development,
+                source: PostureSource::Flag,
+            },
+        )
+        .unwrap();
+        let dev_issuers = dev_config.authenticator_issuers().await.unwrap();
+        let dev_auth =
+            build_schema_test_authenticator(&compiled, &dev_config, dev_issuers).unwrap();
+        assert!(
+            dev_auth.authenticate(&token).await.is_ok(),
+            "development schema-test authenticator must accept development-marked tokens"
+        );
+
+        let prod_config = crate::runtime_config::parse_runtime_config(
+            &runtime_yaml,
+            DeclaredPosture {
+                posture: Posture::Production,
+                source: PostureSource::Flag,
+            },
+        )
+        .unwrap();
+        let prod_issuers = prod_config.authenticator_issuers().await.unwrap();
+        let prod_auth =
+            build_schema_test_authenticator(&compiled, &prod_config, prod_issuers).unwrap();
+        assert!(
+            prod_auth.authenticate(&token).await.is_err(),
+            "production schema-test authenticator must refuse development-marked tokens"
+        );
     }
 }

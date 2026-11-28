@@ -3,7 +3,7 @@
 ## Unreleased
 - BREAKING: HTTP 401 answers for bearer authentication now carry `WWW-Authenticate: Bearer`, and the `authentication.refused` problem `detail` changed from `"The bearer credential is missing or refused."` to `"The bearer token or delivery signature was not accepted."`. Clients that matched the old `detail` text must match the HTTP 401 status and the `authentication.refused` `code` instead.
 - `bregctl provision` no longer requires `package.root` to exist on disk, so operators can provision the database before building the package.
-- BREAKING: Use `dev.yaml` for local BReg development. The `dev-clients.yaml` file, its schema, and support in `bregctl check` have been removed.
+- BREAKING: Use `dev.yaml` for local BReg development. The `dev-clients.yaml` (`BRegDevClients`) format and its schema have been removed, and `bregctl check` refuses any project or file that retains it with `breg.check.retired-development-file`. Migration: move people, bindings, and seeds to `dev.yaml` (using `externalBreg.hooks`, `bindings.bregReviewAuthority` or `externalBreg.reviewAuthority`, `externalBreg.taskGrant`, and `issuer` or `externalJwksUri` where needed), move `destinations.hooks`, `evidenceProviders`, `reviewAuthorities`, `taskGrantStatus`, `secretProviders`, and `issuer` settings to the BReg runtime configuration, and remove the retired file.
 - BReg examples recover exact pending requests after a kept development run restarts on a new loopback port.
 - Run-backed `bregctl examples` and `bregctl prepare-source` refuse an explicit production posture before reading run state.
 - `breg-review` refuses repeated `--posture` flags, including flags on both sides of `serve`.

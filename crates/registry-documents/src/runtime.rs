@@ -461,14 +461,7 @@ async fn prepare_with(
     let authenticator = Arc::new(
         DocumentsAuthenticator::new(sources, AccessProfiles::new(&project))
             .map_err(|_| config.issuer_set_refusal())?
-            .with_peer_policy(match posture.posture() {
-                registry_platform_config::Posture::Production => {
-                    registry_platform_oidc::PeerPolicy::RefuseDevelopmentPeer
-                }
-                registry_platform_config::Posture::Development => {
-                    registry_platform_oidc::PeerPolicy::AcceptDevelopmentPeer
-                }
-            }),
+            .with_peer_policy(config.peer_policy()),
     );
     let service = Arc::new(DocumentService::new(
         store,

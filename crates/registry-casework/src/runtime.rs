@@ -634,14 +634,9 @@ pub async fn serve_from_path(
     let authenticator = Arc::new(
         CaseworkAuthenticator::new(project, verifiers)
             .map_err(RuntimeError::IssuerSet)?
-            .with_peer_policy(match declared.posture {
-                registry_platform_config::Posture::Production => {
-                    registry_platform_oidc::PeerPolicy::RefuseDevelopmentPeer
-                }
-                registry_platform_config::Posture::Development => {
-                    registry_platform_oidc::PeerPolicy::AcceptDevelopmentPeer
-                }
-            })
+            .with_peer_policy(registry_platform_oidc::PeerPolicy::from_posture(
+                declared.posture,
+            ))
             .with_human_source_audiences(config.human_source_audiences(project))
             .with_delegated_staff_readers(
                 config

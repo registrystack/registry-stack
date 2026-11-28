@@ -97,11 +97,7 @@ pub struct HttpAdapters {
 }
 
 pub(crate) fn peer_policy(posture: registry_platform_config::Posture) -> PeerPolicy {
-    use registry_platform_config::Posture;
-    match posture {
-        Posture::Production => PeerPolicy::RefuseDevelopmentPeer,
-        Posture::Development => PeerPolicy::AcceptDevelopmentPeer,
-    }
+    PeerPolicy::from_posture(posture)
 }
 
 fn config_error() -> CoordinatorError {

@@ -1128,7 +1128,12 @@ fn start(
     spawn_supervisor(&base, &root, &input, &signals)
 }
 
-fn issuer_start(project: &Path, ttl: Option<&str>) -> Result<Value> {
+fn prepare_issuer_input(
+    project: &Path,
+    ttl: Option<&str>,
+    signals: &AtomicBool,
+    resolve_tool: impl Fn(Product) -> Result<PathBuf>,
+) -> Result<RunInput> {
     let ttl_seconds = parse_ttl(ttl.unwrap_or(DEFAULT_TTL))?;
     let project = project.canonicalize().with_context(|| {
         format!(
@@ -1143,17 +1148,9 @@ fn issuer_start(project: &Path, ttl: Option<&str>) -> Result<Value> {
         "rstack dev issuer manages its own signing key; remove externalJwksUri from dev.yaml"
     );
     bindings::validate_issuer_clients(&plan)?;
-    let signals = signals()?;
+    let inspection = products::inspect_with(&project, &plan, signals, resolve_tool)?;
     let run_id = Uuid::new_v4().simple().to_string();
-    let base = state_dir()?;
-    if let Some(parent) = base.parent().filter(|path| !path.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
-    }
-    ensure_private(&base, true)?;
-    let base = base.canonicalize()?;
-    let root = base.join(&run_id);
-    private_directory(&root)?;
-    let input = RunInput {
+    Ok(RunInput {
         run_id,
         project,
         application_root: None,
@@ -1163,14 +1160,27 @@ fn issuer_start(project: &Path, ttl: Option<&str>) -> Result<Value> {
         scenario_digest: loaded.scenario_digest,
         ttl_seconds,
         schema_people: Vec::new(),
-        breg_authority: None,
-        casework_principals: BTreeMap::new(),
+        breg_authority: inspection.breg_authority,
+        casework_principals: inspection.casework_principals,
         binaries: BTreeMap::new(),
         managed_database: false,
         project_key: None,
         clean: false,
         issuer_only: true,
-    };
+    })
+}
+
+fn issuer_start(project: &Path, ttl: Option<&str>) -> Result<Value> {
+    let signals = signals()?;
+    let input = prepare_issuer_input(project, ttl, &signals, product_tool)?;
+    let base = state_dir()?;
+    if let Some(parent) = base.parent().filter(|path| !path.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    ensure_private(&base, true)?;
+    let base = base.canonicalize()?;
+    let root = base.join(&input.run_id);
+    private_directory(&root)?;
     spawn_supervisor(&base, &root, &input, &signals)
 }
 
@@ -1803,7 +1813,30 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
-fn issuer_worker(root: &Path, mut restored: RunInput, output: &mut dyn Write) -> Result<()> {
+fn issuer_worker(root: &Path, restored: RunInput, output: &mut dyn Write) -> Result<()> {
+    issuer_worker_with(
+        root,
+        restored,
+        output,
+        bindings::DevelopmentIssuerServer::start,
+    )
+}
+
+fn issuer_worker_with<F>(
+    root: &Path,
+    mut restored: RunInput,
+    output: &mut dyn Write,
+    start_server: F,
+) -> Result<()>
+where
+    F: FnOnce(
+        TcpListener,
+        &Path,
+        Arc<RunInput>,
+        Arc<Issuer>,
+        u64,
+    ) -> Result<bindings::DevelopmentIssuerServer>,
+{
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .context("reserve development issuer loopback listener")
         .map_err(operational)?;
@@ -1829,13 +1862,7 @@ fn issuer_worker(root: &Path, mut restored: RunInput, output: &mut dyn Write) ->
     let prepared = catch_startup(|| {
         let issuer = Arc::new(Issuer::create(root)?);
         let expires_at = clock()? + input.ttl_seconds;
-        let started = bindings::DevelopmentIssuerServer::start(
-            listener,
-            root,
-            input.clone(),
-            issuer,
-            expires_at,
-        )?;
+        let started = start_server(listener, root, input.clone(), issuer, expires_at)?;
         let report = json!({
             "schema_version": SCHEMA,
             "run_id": input.run_id,
@@ -1855,6 +1882,7 @@ fn issuer_worker(root: &Path, mut restored: RunInput, output: &mut dyn Write) ->
     });
 
     let mut failure = None;
+    let mut server_failure: Option<String> = None;
     match prepared {
         Ok(report) => {
             if let Err(error) = reply(output, &WorkerReply::Ready { report }) {
@@ -1868,11 +1896,15 @@ fn issuer_worker(root: &Path, mut restored: RunInput, output: &mut dyn Write) ->
                     && !stopping(root, &signals)
                     && !expiry.is_some_and(|at| clock().map_or(true, |now| expired(now, at)))
                 {
-                    if server
-                        .as_ref()
-                        .is_some_and(|issuer_server| !issuer_server.alive())
-                    {
-                        break;
+                    if let Some(issuer_server) = server.as_ref() {
+                        if !issuer_server.alive() {
+                            let reason = issuer_server.error().unwrap_or_else(|| {
+                                "development issuer server stopped unexpectedly".to_owned()
+                            });
+                            eprintln!("rstack dev issuer failed: {reason}");
+                            server_failure = Some(reason);
+                            break;
+                        }
                     }
                     thread::sleep(POLL);
                 }
@@ -1883,7 +1915,7 @@ fn issuer_worker(root: &Path, mut restored: RunInput, output: &mut dyn Write) ->
     drop(server.take());
     let stopped = simple_report(&input.run_id, "stopping");
     let mark_stopping = write_private(&root.join(REPORT), &serde_json::to_vec(&stopped)?);
-    let removed = if failure.is_some() {
+    let removed = if failure.is_some() || server_failure.is_some() {
         keep_logs(root, &input.run_id).map(drop)
     } else {
         Ok(())
@@ -1900,6 +1932,11 @@ fn issuer_worker(root: &Path, mut restored: RunInput, output: &mut dyn Write) ->
     mark_stopping?;
     drop(clean_gate);
     drop(lock);
+    if let Some(reason) = server_failure {
+        return Err(operational(anyhow::anyhow!(
+            "development issuer failed: {reason}"
+        )));
+    }
     Ok(())
 }
 
@@ -3608,5 +3645,365 @@ mod tests {
             .to_string();
         assert!(error.contains("rstack install casework"), "{error}");
         assert!(error.contains("RSTACK_DEV_TEST_UNSET_BIN"), "{error}");
+    }
+
+    fn issuer_only_run_input(ttl_seconds: u64) -> RunInput {
+        serde_json::from_value(json!({
+            "run_id": RUN_ID,
+            "project": "/project",
+            "ttl_seconds": ttl_seconds,
+            "plan": {
+                "issuer": "https://placeholder.example.test",
+                "products": [{"product": "breg", "project": ".", "audience": "urn:dev:breg"}],
+                "people": {
+                    "reader": {
+                        "subject": "reader-1",
+                        "client": "reader-client",
+                        "grants": {
+                            "breg": {
+                                "profile": "reader",
+                                "scopes": ["records:get"],
+                                "claims": {"registry_actor_kind": "service"}
+                            }
+                        }
+                    }
+                },
+                "scenarioFile": "dev/scenarios.yaml"
+            },
+            "schema_people": [],
+            "breg_authority": {
+                "principal": "registry_principal",
+                "purpose": false,
+                "requires_postgis": false,
+                "encrypts_fields": false,
+                "named_clients": []
+            },
+            "casework_principals": {},
+            "binaries": {},
+            "issuer_only": true
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn issuer_worker_reports_failure_and_keeps_logs_when_server_exits_with_error() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        let root = base.join(RUN_ID);
+        private_directory(&root).unwrap();
+        private_directory(&root.join("logs")).unwrap();
+        write_private(&root.join("logs").join("supervisor.log"), b"startup ok\n").unwrap();
+
+        let mut output = Vec::new();
+        let result = issuer_worker_with(
+            &root,
+            issuer_only_run_input(60),
+            &mut output,
+            |listener, _root, _input, issuer, _expires_at| {
+                bindings::DevelopmentIssuerServer::start_with_blocking_listener_for_test(
+                    listener, issuer,
+                )
+            },
+        );
+        let reply_text = String::from_utf8(output).unwrap();
+        let lines: Vec<&str> = reply_text.lines().collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "expected one worker reply line: {reply_text}"
+        );
+        let reply: WorkerReply = serde_json::from_str(lines[0]).unwrap();
+        match reply {
+            WorkerReply::Failed { error, operational } => {
+                assert!(
+                    error.contains("rstack-dev-issuer-test")
+                        && (error.contains("server thread panicked")
+                            || error.contains("cannot adopt loopback listener")),
+                    "{error}"
+                );
+                assert!(operational, "startup server failure must be operational");
+            }
+            WorkerReply::Ready { report } => {
+                panic!("failed issuer server must report Failed, not Ready: {report}");
+            }
+        }
+        result.expect("supervisor reports startup failure over the reply channel");
+        assert!(!root.exists(), "failed run directory must be removed");
+        assert!(
+            failed_logs_dir(&base, RUN_ID)
+                .join("supervisor.log")
+                .is_file(),
+            "failed issuer run must keep its logs"
+        );
+    }
+
+    struct ChannelWriter {
+        tx: std::sync::mpsc::Sender<String>,
+        buffer: Vec<u8>,
+    }
+
+    impl Write for ChannelWriter {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.buffer.extend_from_slice(data);
+            while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
+                let line = self.buffer.drain(..=pos).collect::<Vec<_>>();
+                let text = String::from_utf8_lossy(&line).trim().to_owned();
+                let _ = self.tx.send(text);
+            }
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn issuer_worker_lifecycle_ready_report_stop_and_cleanup() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        let root = base.join(RUN_ID);
+        private_directory(&root).unwrap();
+        private_directory(&root.join("logs")).unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker_root = root.clone();
+        let handle = thread::spawn(move || {
+            let mut writer = ChannelWriter {
+                tx,
+                buffer: Vec::new(),
+            };
+            issuer_worker(&worker_root, issuer_only_run_input(60), &mut writer)
+        });
+
+        let line = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("issuer worker should report readiness");
+        let WorkerReply::Ready { report } = serde_json::from_str(&line).unwrap() else {
+            panic!("expected Ready reply, got {line}");
+        };
+        assert_eq!(report["status"], "ready");
+        let origin = report["issuer"].as_str().unwrap();
+        assert!(origin.starts_with("http://127.0.0.1:"), "{origin}");
+        assert_eq!(report["jwks_uri"], format!("{origin}/oauth2/jwks"));
+        assert_eq!(report["token_endpoint"], format!("{origin}/oauth2/token"));
+        assert_eq!(report["people"], json!(["reader"]));
+        assert!(Path::new(
+            report["clients"]["reader-client"]["key_file"]
+                .as_str()
+                .unwrap()
+        )
+        .is_file());
+
+        // The captured input records the bound origin instead of the placeholder issuer.
+        let captured: Value =
+            serde_json::from_slice(&fs::read(root.join("input.json")).unwrap()).unwrap();
+        assert_eq!(captured["plan"]["issuer"], origin);
+
+        // The bound JWKS endpoint answers while the worker is running.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let jwks: Value = runtime.block_on(async {
+            reqwest::get(report["jwks_uri"].as_str().unwrap())
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap()
+        });
+        assert_eq!(jwks["keys"][0]["alg"], "ES256");
+
+        // Signalling stop ends the worker cleanly and removes the run directory.
+        write_private(&root.join("stop"), b"").unwrap();
+        handle
+            .join()
+            .expect("worker thread must not panic")
+            .expect("stopping issuer worker cleanly must succeed");
+        assert!(!root.exists(), "stopped run directory must be cleaned up");
+    }
+
+    #[test]
+    fn issuer_worker_stops_and_cleans_up_on_ttl_expiry() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        let root = base.join(RUN_ID);
+        private_directory(&root).unwrap();
+        private_directory(&root.join("logs")).unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker_root = root.clone();
+        let handle = thread::spawn(move || {
+            let mut writer = ChannelWriter {
+                tx,
+                buffer: Vec::new(),
+            };
+            issuer_worker(&worker_root, issuer_only_run_input(1), &mut writer)
+        });
+
+        let line = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("issuer worker should report readiness");
+        let WorkerReply::Ready { report } = serde_json::from_str(&line).unwrap() else {
+            panic!("expected Ready reply, got {line}");
+        };
+        assert_eq!(report["status"], "ready");
+
+        handle
+            .join()
+            .expect("worker thread must not panic")
+            .expect("expired issuer worker must stop cleanly");
+        assert!(!root.exists(), "expired run directory must be cleaned up");
+    }
+
+    #[test]
+    fn issuer_only_token_for_default_breg_project_carries_registry_principal() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let project = scratch.path().join("project");
+        fs::create_dir_all(project.join("breg")).unwrap();
+        fs::create_dir_all(project.join("casework")).unwrap();
+        fs::write(project.join("breg/registry.yaml"), "placeholder: true\n").unwrap();
+        fs::write(
+            project.join("casework/casework.yaml"),
+            "placeholder: true\n",
+        )
+        .unwrap();
+        fs::write(
+            project.join("scenarios.yaml"),
+            serde_json::to_string_pretty(&json!({
+                "apiVersion": "id.registrystack.org/formats/rstack/scenarios/v1alpha1",
+                "kind": "RStackScenarios",
+                "scenarios": [{
+                    "id": "read-records",
+                    "steps": [{
+                        "id": "list",
+                        "product": "breg",
+                        "as": "reader",
+                        "method": "GET",
+                        "path": "/v1/records/items",
+                        "expect": {"status": 200}
+                    }]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            project.join("dev.yaml"),
+            serde_json::to_string_pretty(&json!({
+                "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1",
+                "kind": "RStackDev",
+                "issuer": "https://issuer.example.test",
+                "scenarioFile": "scenarios.yaml",
+                "products": [
+                    {"product": "breg", "project": "breg", "audience": "urn:dev:breg"},
+                    {"product": "casework", "project": "casework", "audience": "urn:dev:casework"}
+                ],
+                "people": {
+                    "reader": {
+                        "subject": "reader-subject-1",
+                        "client": "reader-client",
+                        "grants": {
+                            "breg": {
+                                "profile": "reader",
+                                "scopes": ["records:get"],
+                                "claims": {"registry_actor_kind": "human"}
+                            }
+                        }
+                    },
+                    "staff": {
+                        "subject": "staff-subject-1",
+                        "client": "staff-client",
+                        "grants": {
+                            "casework": {
+                                "profile": "staff",
+                                "scopes": ["casework:staff"],
+                                "claims": {"registry_actor_kind": "human"}
+                            }
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let fake_bregctl = scratch.path().join("fake-bregctl");
+        fs::write(
+            &fake_bregctl,
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" == *"explain access"* ]]; then
+  cat <<'EOF'
+{"ok":true,"command":"explain","status":"complete","explanation":{"claimContract":{"directClaims":{},"principalClaims":["registry_principal"],"purposeRequired":false,"requesterClients":["reader-client"]},"consent":null}}
+EOF
+else
+  cat <<'EOF'
+{"ok":true,"command":"explain","status":"complete","explanation":{"requiresPostgis":false,"accessProfiles":[{"id":"reader"}],"actions":[],"reviewAuthorities":[],"recordTypes":[]}}
+EOF
+fi
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&fake_bregctl, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let fake_caseworkctl = scratch.path().join("fake-caseworkctl");
+        fs::write(
+            &fake_caseworkctl,
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+cat <<'EOF'
+{"apiVersion":"id.registrystack.org/formats/casework/report/v1alpha2","kind":"CaseworkReport","command":"explain","status":"complete","ok":true,"accessProfiles":[{"id":"staff","principalClaim":"casework_principal"}],"trustedProducers":[],"contextProviders":[]}
+EOF
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&fake_caseworkctl, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let terminate = AtomicBool::new(false);
+        let input =
+            prepare_issuer_input(&project, Some("5m"), &terminate, |product| match product {
+                Product::Breg => Ok(fake_bregctl.clone()),
+                Product::Casework => Ok(fake_caseworkctl.clone()),
+                other => anyhow::bail!("unexpected tool request for {}", other.name()),
+            })
+            .unwrap();
+        let issuer_dir = scratch.path().join("issuer");
+        private_directory(&issuer_dir).unwrap();
+        let issuer = Issuer::create(&issuer_dir).unwrap();
+        let expires = clock().unwrap() + 300;
+
+        let breg_token = issuer
+            .token(&input, &input.plan.people["reader"], Product::Breg, expires)
+            .unwrap();
+        let breg_claims: Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(breg_token.split('.').nth(1).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(breg_claims["sub"], "reader-subject-1");
+        assert_eq!(breg_claims["registry_principal"], "reader-subject-1");
+
+        let casework_token = issuer
+            .token(
+                &input,
+                &input.plan.people["staff"],
+                Product::Casework,
+                expires,
+            )
+            .unwrap();
+        let casework_claims: Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(casework_token.split('.').nth(1).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(casework_claims["sub"], "staff-subject-1");
+        assert_eq!(casework_claims["casework_principal"], "staff-subject-1");
     }
 }

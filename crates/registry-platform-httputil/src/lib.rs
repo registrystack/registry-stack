@@ -46,6 +46,16 @@ pub enum PeerPolicy {
     AcceptDevelopmentPeer,
 }
 
+impl PeerPolicy {
+    /// Select the peer policy for a runtime's declared posture.
+    pub const fn from_posture(posture: registry_platform_posture::Posture) -> Self {
+        match posture {
+            registry_platform_posture::Posture::Production => Self::RefuseDevelopmentPeer,
+            registry_platform_posture::Posture::Development => Self::AcceptDevelopmentPeer,
+        }
+    }
+}
+
 /// Value-free reason a response's headers were refused by the shared client checks.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -2732,6 +2742,18 @@ mod tests {
                 Err(ResponseHeaderError::TooManyFields)
             );
         }
+    }
+
+    #[test]
+    fn peer_policy_from_posture_maps_both_postures() {
+        assert_eq!(
+            PeerPolicy::from_posture(registry_platform_posture::Posture::Production),
+            PeerPolicy::RefuseDevelopmentPeer
+        );
+        assert_eq!(
+            PeerPolicy::from_posture(registry_platform_posture::Posture::Development),
+            PeerPolicy::AcceptDevelopmentPeer
+        );
     }
 
     proptest! {

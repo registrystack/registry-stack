@@ -581,6 +581,8 @@ class Journey:
         self.env["RSTACK_DEV_STATE_DIR"] = str(root / "rstack-runs")
         self.env["RSTACK_BREGCTL_BIN"] = str(self.bin / "bregctl")
         self.env["RSTACK_BREG_BIN"] = str(self.bin / "breg")
+        if (self.bin / "caseworkctl").is_file():
+            self.env["RSTACK_CASEWORKCTL_BIN"] = str(self.bin / "caseworkctl")
         listeners = [socket.socket() for _ in range(6)]
         for listener in listeners:
             listener.bind(("127.0.0.1", 0))
@@ -674,21 +676,21 @@ class Journey:
                     "subject": CASEWORK_PRINCIPALS["review-producer"], "client": "review-producer",
                     "grants": {"casework": {
                         "profile": "coordinator-producer", "scopes": ["casework:review"],
-                        "claims": {"casework_principal": CASEWORK_PRINCIPALS["review-producer"], "registry_actor_kind": "service"},
+                        "claims": {"registry_actor_kind": "service"},
                     }},
                 },
                 "staff": {
                     "subject": CASEWORK_PRINCIPALS["staff"], "client": "staff",
                     "grants": {"casework": {
                         "profile": "staff", "scopes": ["casework:staff"],
-                        "claims": {"casework_principal": CASEWORK_PRINCIPALS["staff"], "registry_actor_kind": "human"},
+                        "claims": {"registry_actor_kind": "human"},
                     }},
                 },
                 "administrator": {
                     "subject": CASEWORK_PRINCIPALS["administrator"], "client": "administrator",
                     "grants": {"casework": {
                         "profile": "administrator", "scopes": ["casework:admin"],
-                        "claims": {"casework_principal": CASEWORK_PRINCIPALS["administrator"], "registry_actor_kind": "human"},
+                        "claims": {"registry_actor_kind": "human"},
                     }},
                 },
                 "case-system": {
@@ -708,7 +710,7 @@ class Journey:
                 "status-client": {
                     "subject": "status-client", "client": "status-client",
                     "grants": {"casework": {
-                        "profile": "status-client", "scopes": ["casework:grants:status"],
+                        "profile": "coordinator-producer", "scopes": ["casework:grants:status"],
                         "claims": {"registry_actor_kind": "service"},
                     }},
                 },
@@ -769,7 +771,7 @@ class Journey:
                 f"GRANT CONNECT ON DATABASE {label} TO {mig_role}, {run_role};\n"
             )
             self.docker("exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1",
-                        "-U", "postgres", "-d", "postgres", stdin=create_sql.encode(), redact=mig_pw)
+                        "-U", "postgres", "-d", "postgres", stdin=create_sql.encode(), redact=(mig_pw, run_pw))
             schema_sql = "CREATE EXTENSION btree_gist;\n" + "".join(
                 f'CREATE SCHEMA "{schema}" AUTHORIZATION {mig_role};\nREVOKE ALL ON SCHEMA "{schema}" FROM PUBLIC;\n'
                 for schema in breg_schemas
@@ -1622,7 +1624,10 @@ class Journey:
                                 capture_output=True, timeout=120)
         output = result.stdout.decode(errors="replace") + result.stderr.decode(errors="replace")
         if redact:
-            output = output.replace(redact, "<redacted>")
+            secrets_to_redact = (redact,) if isinstance(redact, str) else redact
+            for secret in secrets_to_redact:
+                if secret:
+                    output = output.replace(secret, "<redacted>")
         log = self.root / "logs" / f"command-{self.log_index:03d}.txt"
         private(log, output)
         assert result.returncode == 0, f"docker {args[0]} failed; inspect private {log}"

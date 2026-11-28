@@ -144,14 +144,7 @@ pub(crate) async fn load_service(
         .with_diagnostics(diagnostics)
     })?;
     let oidc = crate::auth::callers(&runtime).await?.map(|callers| {
-        callers.with_peer_policy(match loaded.posture.posture() {
-            registry_platform_config::Posture::Production => {
-                registry_platform_oidc::PeerPolicy::RefuseDevelopmentPeer
-            }
-            registry_platform_config::Posture::Development => {
-                registry_platform_oidc::PeerPolicy::AcceptDevelopmentPeer
-            }
-        })
+        callers.with_peer_policy(PeerPolicy::from_posture(loaded.posture.posture()))
     });
     let api_key = if oidc.is_none() {
         normalize_api_key(runtime::resolve_secret(
@@ -1896,10 +1889,7 @@ fn insert_header(map: &mut header::HeaderMap, name: &str, value: &str) {
 }
 
 fn peer_policy(declared: DeclaredPosture) -> PeerPolicy {
-    match declared.posture {
-        registry_platform_config::Posture::Development => PeerPolicy::AcceptDevelopmentPeer,
-        registry_platform_config::Posture::Production => PeerPolicy::RefuseDevelopmentPeer,
-    }
+    PeerPolicy::from_posture(declared.posture)
 }
 
 /// `registry-render healthcheck`: one plain HTTP GET against /health.

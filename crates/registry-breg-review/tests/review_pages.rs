@@ -1827,6 +1827,96 @@ async fn client_facing_scheme_controls_cookies_and_hsts() {
 }
 
 #[tokio::test]
+async fn production_refuses_development_marked_id_token_and_development_accepts_it() {
+    use registry_platform_config::Posture;
+
+    let provider =
+        support::start_development_id_token_provider(Some("https://issuer.example/authorize"))
+            .await;
+    for (posture, expected_status, session_cookie_prefix, expected_outcome) in [
+        (
+            Posture::Production,
+            StatusCode::BAD_REQUEST,
+            "__Host-breg-review-session=",
+            "refused",
+        ),
+        (
+            Posture::Development,
+            StatusCode::OK,
+            "breg-review-session=",
+            "ok",
+        ),
+    ] {
+        let page = build_custom_issuer_page(&provider.issuer, posture, false)
+            .await
+            .unwrap();
+        let response = page
+            .http
+            .get(format!("{}{}", page.origin, sign_in_location()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let sign_in_cookie = response.headers()[reqwest::header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let redirect = url::Url::parse(
+            response.headers()[reqwest::header::LOCATION]
+                .to_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let state = redirect
+            .query_pairs()
+            .find(|(key, _)| key == "state")
+            .unwrap()
+            .1
+            .into_owned();
+        let nonce = redirect
+            .query_pairs()
+            .find(|(key, _)| key == "nonce")
+            .unwrap()
+            .1
+            .into_owned();
+        let code = provider.issue_code(&nonce);
+        let callback = page
+            .http
+            .get(format!(
+                "{}/signin/callback?state={state}&code={code}",
+                page.origin
+            ))
+            .header(reqwest::header::COOKIE, cookie_pair(&sign_in_cookie))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(callback.status(), expected_status, "{posture:?}");
+        let cookies: Vec<String> = callback
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .map(|value| value.to_str().unwrap().to_owned())
+            .collect();
+        let opened_session = cookies
+            .iter()
+            .any(|cookie| cookie.starts_with(session_cookie_prefix));
+        assert_eq!(
+            opened_session,
+            posture == Posture::Development,
+            "{posture:?}: {cookies:?}"
+        );
+        let audit = std::fs::read_to_string(&page.audit_path).unwrap();
+        let line: serde_json::Value =
+            serde_json::from_str(audit.lines().last().expect("terminal sign-in audit")).unwrap();
+        assert_eq!(line["phase"], "response", "{posture:?}: {line}");
+        assert_eq!(
+            line["record"]["outcome"], expected_outcome,
+            "{posture:?}: {line}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_sign_in_request_audit_refusal_prevents_provider_io() {
     use std::os::unix::fs::PermissionsExt;
 
