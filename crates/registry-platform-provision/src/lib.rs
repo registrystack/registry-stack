@@ -24,7 +24,10 @@ pub mod sql;
 #[doc(hidden)]
 pub mod test_support;
 
-pub use admin::{admin_config, AdminConfig, AdminConfigError};
+pub use admin::{
+    admin_config, admin_config_with_resolver, admin_config_with_transport, AdminConfig,
+    AdminConfigError,
+};
 pub use execute::{
     execute, execute_recording, verify_logins, Failure, Mode, Outcome, ProvisionError,
     StatementOutcome,
@@ -37,4 +40,4 @@ pub use plan::{
 };
 
 #[cfg(feature = "cli")]
-pub use cli::{run_provision, ProvisionArgs, ProvisionInput};
+pub use cli::{provision_transport, run_provision, ProvisionArgs, ProvisionInput};

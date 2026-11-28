@@ -9,6 +9,7 @@ use std::{
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use registry_platform_config::{DatabaseTransport, HostResolver};
 use registry_platform_provision::{
     plan,
     sql::{owned_schema_sql, quote_identifier, quote_literal},
@@ -257,19 +258,43 @@ fn read_recovery_identity(
 
 type AdminConnectionTask = tokio::task::JoinHandle<Result<(), tokio_postgres::Error>>;
 
+#[derive(Clone)]
+enum AdminTransport {
+    Tls(MakeRustlsConnect),
+    LoopbackPlaintext,
+}
+
+impl AdminTransport {
+    async fn connect(
+        &self,
+        config: &Config,
+        timeout: Duration,
+    ) -> Result<(Client, AdminConnectionTask)> {
+        match self {
+            Self::Tls(tls) => {
+                let (client, connection) =
+                    bounded_connection(config.connect(tls.clone()), timeout).await?;
+                Ok((client, tokio::spawn(connection)))
+            }
+            Self::LoopbackPlaintext => {
+                let (client, connection) =
+                    bounded_connection(config.connect(tokio_postgres::NoTls), timeout).await?;
+                Ok((client, tokio::spawn(connection)))
+            }
+        }
+    }
+}
+
 fn open_admin_session(
     runtime: &Runtime,
     config: &Config,
-    tls: &MakeRustlsConnect,
+    transport: &AdminTransport,
     ownership_lock: &str,
     expected_identity: Option<&RecoveryIdentity>,
     deadline: Instant,
 ) -> Result<(Client, AdminConnectionTask, RecoveryIdentity)> {
-    let (client, connection) = runtime.block_on(bounded_connection(
-        config.connect(tls.clone()),
-        remaining_timeout(deadline, CONNECTION_TIMEOUT)?,
-    ))?;
-    let connection_task = runtime.spawn(connection);
+    let (client, connection_task) = runtime
+        .block_on(transport.connect(config, remaining_timeout(deadline, CONNECTION_TIMEOUT)?))?;
     // PostgreSQL advisory locks are scoped to one cluster and database. Bind
     // both before acquiring the lock, or the same run id at another target
     // could appear to be exclusively owned.
@@ -302,6 +327,7 @@ fn open_admin_session(
 pub(super) struct DatabaseUrls {
     pub runtime: String,
     pub migration: String,
+    pub transport: DatabaseTransport,
 }
 
 #[derive(Clone)]
@@ -314,7 +340,7 @@ pub(super) struct Database {
     client: Client,
     _connection_task: AdminConnectionTask,
     admin_session_failed: bool,
-    tls: MakeRustlsConnect,
+    transport: AdminTransport,
     admin_config: Config,
     ownership_lock: String,
     recovery_identity: RecoveryIdentity,
@@ -329,6 +355,7 @@ pub(super) struct Database {
 struct Endpoint {
     host: UrlHost<String>,
     port: Option<u16>,
+    transport: DatabaseTransport,
 }
 
 impl Endpoint {
@@ -354,7 +381,17 @@ impl Endpoint {
             anyhow!("the generated PostgreSQL password cannot be represented in a URL")
         })?;
         url.set_path(&format!("/{database}"));
-        url.query_pairs_mut().append_pair("sslmode", "require");
+        match self.transport {
+            DatabaseTransport::VerifiedTls => {
+                url.query_pairs_mut().append_pair("sslmode", "require");
+            }
+            DatabaseTransport::LoopbackPlaintext => {
+                url.query_pairs_mut().append_pair("sslmode", "disable");
+            }
+            DatabaseTransport::PrivateNetworkPlaintext => {
+                bail!("private-network-plaintext is not supported by rstack dev");
+            }
+        }
         Ok(url.into())
     }
 }
@@ -381,9 +418,28 @@ impl Database {
     ) -> Result<Self> {
         validate_run_id(run_id)?;
         let (mut admin_config, endpoint) = admin_config(admin_url)?;
-        admin_config.ssl_mode(SslMode::Require);
         apply_session_options(&mut admin_config);
-        let tls = tls_connector(ca_pem)?;
+        let transport = match endpoint.transport {
+            DatabaseTransport::VerifiedTls => AdminTransport::Tls(tls_connector(ca_pem)?),
+            DatabaseTransport::LoopbackPlaintext => {
+                if ca_pem.is_some() {
+                    bail!(
+                        "RSTACK_DEV_DATABASE_CA cannot be set when the PostgreSQL administrator \
+                         URL uses sslmode=disable"
+                    );
+                }
+                AdminTransport::LoopbackPlaintext
+            }
+            DatabaseTransport::PrivateNetworkPlaintext => {
+                bail!("private-network-plaintext is not supported by rstack dev");
+            }
+        };
+        let session_context = match endpoint.transport {
+            DatabaseTransport::LoopbackPlaintext => {
+                "cannot establish the PostgreSQL administrator session over loopback plaintext"
+            }
+            _ => "cannot establish the PostgreSQL administrator session over verified TLS",
+        };
         let runtime = Builder::new_current_thread()
             .enable_all()
             .build()
@@ -393,12 +449,12 @@ impl Database {
         let (client, connection_task, recovery_identity) = open_admin_session(
             &runtime,
             &admin_config,
-            &tls,
+            &transport,
             &ownership_lock,
             expected_identity,
             session_deadline,
         )
-        .context("cannot establish the PostgreSQL administrator session over verified TLS")
+        .context(session_context)
         // The server is unreachable or refused the session: the environment
         // failed, not the request.
         .map_err(super::operational)?;
@@ -406,7 +462,7 @@ impl Database {
             client,
             _connection_task: connection_task,
             admin_session_failed: false,
-            tls,
+            transport,
             admin_config,
             ownership_lock,
             recovery_identity,
@@ -478,6 +534,7 @@ impl Database {
                 &names.migration_role,
                 &migration_password,
             )?,
+            transport: self.endpoint.transport,
         })
     }
 
@@ -624,7 +681,7 @@ impl Database {
         let (client, connection_task, _) = open_admin_session(
             &self.runtime,
             &self.admin_config,
-            &self.tls,
+            &self.transport,
             &self.ownership_lock,
             Some(&self.recovery_identity),
             deadline,
@@ -736,14 +793,14 @@ impl Database {
         let postgis = &batches.postgis;
 
         let mut target = self.admin_config.clone();
-        target.dbname(&names.database).ssl_mode(SslMode::Require);
+        target.dbname(&names.database);
         self.runtime
             .block_on(async {
-                let (client, connection) =
-                    bounded_connection(target.connect(self.tls.clone()), CONNECTION_TIMEOUT)
-                        .await
-                        .context("cannot connect to the provisioned PostgreSQL database")?;
-                let connection_task = tokio::spawn(connection);
+                let (client, connection_task) = self
+                    .transport
+                    .connect(&target, CONNECTION_TIMEOUT)
+                    .await
+                    .context("cannot connect to the provisioned PostgreSQL database")?;
                 let executed = tokio::time::timeout(OPERATION_TIMEOUT, async {
                     client
                         .batch_execute(statement)
@@ -1078,6 +1135,13 @@ fn validate_label(label: &str) -> Result<()> {
 }
 
 fn admin_config(admin_url: &str) -> Result<(Config, Endpoint)> {
+    admin_config_with_resolver(admin_url, &registry_platform_config::resolve_database_host)
+}
+
+fn admin_config_with_resolver(
+    admin_url: &str,
+    resolve: &HostResolver,
+) -> Result<(Config, Endpoint)> {
     let parsed = Url::parse(admin_url)
         .map_err(|_| anyhow!("the PostgreSQL admin URL is not a parseable URL"))?;
     if !matches!(parsed.scheme(), "postgres" | "postgresql")
@@ -1106,15 +1170,22 @@ fn admin_config(admin_url: &str) -> Result<(Config, Endpoint)> {
             "the PostgreSQL admin URL must not override its endpoint or credentials in the query"
         );
     }
+    let mut requested_transport: Option<DatabaseTransport> = None;
     for (key, value) in parsed.query_pairs() {
         match key.as_ref() {
             "sslmode" => {
-                if !matches!(value.as_ref(), "require" | "verify-ca" | "verify-full") {
-                    bail!(
+                let next = match value.as_ref() {
+                    "require" | "verify-ca" | "verify-full" => DatabaseTransport::VerifiedTls,
+                    "disable" => DatabaseTransport::LoopbackPlaintext,
+                    _ => bail!(
                         "the PostgreSQL admin URL sslmode must be require, verify-ca, or \
-                         verify-full; the runner always uses verified TLS"
-                    );
+                         verify-full for verified TLS, or disable for loopback plaintext"
+                    ),
+                };
+                if requested_transport.is_some_and(|previous| previous != next) {
+                    bail!("the PostgreSQL admin URL must not mix TLS and plaintext sslmode values");
                 }
+                requested_transport = Some(next);
             }
             "sslrootcert" => bail!(
                 "the PostgreSQL admin URL must not set sslrootcert; set RSTACK_DEV_DATABASE_CA \
@@ -1124,6 +1195,7 @@ fn admin_config(admin_url: &str) -> Result<(Config, Endpoint)> {
             other => bail!("the PostgreSQL admin URL query parameter {other} is not supported"),
         }
     }
+    let transport = requested_transport.unwrap_or(DatabaseTransport::VerifiedTls);
 
     // tokio-postgres does not parse verify-ca or verify-full, and the runner
     // sets its own TLS mode, so the checked sslmode is not passed on.
@@ -1151,12 +1223,32 @@ fn admin_config(admin_url: &str) -> Result<(Config, Endpoint)> {
         bail!("the PostgreSQL admin URL must name one TCP host, user, password, and database");
     }
 
+    match transport {
+        DatabaseTransport::VerifiedTls => {
+            config.ssl_mode(SslMode::Require);
+        }
+        DatabaseTransport::LoopbackPlaintext => {
+            config = registry_platform_postgres::loopback_postgres_connection(config, resolve)
+                .map_err(|_| {
+                    anyhow!(
+                        "the PostgreSQL admin URL with sslmode=disable must name a numeric \
+                         loopback address or localhost resolving only to loopback addresses"
+                    )
+                })?;
+            config.ssl_mode(SslMode::Disable);
+        }
+        DatabaseTransport::PrivateNetworkPlaintext => {
+            bail!("private-network-plaintext is not supported by rstack dev");
+        }
+    }
+
     let host = parsed.host().expect("the host was checked").to_owned();
     Ok((
         config,
         Endpoint {
             host,
             port: parsed.port(),
+            transport,
         },
     ))
 }
@@ -1308,7 +1400,7 @@ mod tests {
         let Err(error) = open_admin_session(
             &runtime,
             &stalled_admin_config(port),
-            &untrusting_tls(),
+            &AdminTransport::Tls(untrusting_tls()),
             "SELECT 1",
             None,
             Instant::now() + Duration::from_millis(300),
@@ -1368,7 +1460,7 @@ mod tests {
             client,
             _connection_task: connection_task,
             admin_session_failed: true,
-            tls: untrusting_tls(),
+            transport: AdminTransport::Tls(untrusting_tls()),
             admin_config: stalled_admin_config(stalled_port),
             ownership_lock: "SELECT 1".to_owned(),
             recovery_identity: RecoveryIdentity {
@@ -1378,6 +1470,7 @@ mod tests {
             endpoint: Endpoint {
                 host: UrlHost::Ipv4(std::net::Ipv4Addr::LOCALHOST),
                 port: Some(stalled_port),
+                transport: DatabaseTransport::VerifiedTls,
             },
             run_id: RUN_ID.to_owned(),
             project_key: None,
@@ -1583,9 +1676,15 @@ mod tests {
             );
         }
         for (query, expected) in [
-            ("sslmode=disable", "always uses verified TLS"),
-            ("sslmode=allow", "always uses verified TLS"),
-            ("sslmode=prefer", "always uses verified TLS"),
+            ("sslmode=disable", "numeric loopback address or localhost"),
+            (
+                "sslmode=allow",
+                "verified TLS, or disable for loopback plaintext",
+            ),
+            (
+                "sslmode=prefer",
+                "verified TLS, or disable for loopback plaintext",
+            ),
             ("sslrootcert=/tmp/ca.pem", "RSTACK_DEV_DATABASE_CA"),
             (
                 "options=-csearch_path%3Dx",
@@ -1626,6 +1725,147 @@ mod tests {
     }
 
     #[test]
+    fn admin_url_accepts_loopback_plaintext_with_sslmode_disable_and_pins_hostaddr() {
+        let password = random_password().unwrap();
+        let password = password.as_str();
+        for (url, expected_ip) in [
+            (
+                format!("postgresql://admin:{password}@127.0.0.1:5432/postgres?sslmode=disable"),
+                std::net::IpAddr::from([127, 0, 0, 1]),
+            ),
+            (
+                format!("postgresql://admin:{password}@[::1]:5432/postgres?sslmode=disable"),
+                std::net::IpAddr::from(std::net::Ipv6Addr::LOCALHOST),
+            ),
+        ] {
+            let (config, endpoint) = admin_config(&url)
+                .unwrap_or_else(|error| panic!("loopback sslmode=disable refused: {error}"));
+            assert_eq!(config.get_ssl_mode(), SslMode::Disable);
+            assert!(config.get_hosts().is_empty());
+            assert_eq!(config.get_hostaddrs(), &[expected_ip]);
+            let product_url = endpoint.product_url("owned", "runtime", "pw").unwrap();
+            assert!(
+                product_url.ends_with("/owned?sslmode=disable"),
+                "{product_url}"
+            );
+        }
+    }
+
+    #[test]
+    fn admin_url_loopback_plaintext_pins_localhost_and_refuses_non_loopback_or_ca() {
+        let password = random_password().unwrap();
+        let password = password.as_str();
+        let loopback_resolve = |name: &str| -> std::io::Result<Vec<std::net::IpAddr>> {
+            assert_eq!(name, "localhost");
+            Ok(vec![
+                std::net::IpAddr::from([127, 0, 0, 1]),
+                std::net::IpAddr::from(std::net::Ipv6Addr::LOCALHOST),
+            ])
+        };
+        let (config, endpoint) = admin_config_with_resolver(
+            &format!("postgresql://admin:{password}@localhost:5432/postgres?sslmode=disable"),
+            &loopback_resolve,
+        )
+        .expect("localhost resolving only to loopback is accepted");
+        assert_eq!(config.get_ssl_mode(), SslMode::Disable);
+        assert!(config.get_hosts().is_empty());
+        assert_eq!(
+            config.get_hostaddrs(),
+            &[
+                std::net::IpAddr::from([127, 0, 0, 1]),
+                std::net::IpAddr::from(std::net::Ipv6Addr::LOCALHOST),
+            ]
+        );
+        assert!(endpoint
+            .product_url("owned", "runtime", "pw")
+            .unwrap()
+            .ends_with("/owned?sslmode=disable"));
+
+        let mixed_resolve = |_: &str| -> std::io::Result<Vec<std::net::IpAddr>> {
+            Ok(vec![
+                std::net::IpAddr::from([127, 0, 0, 1]),
+                std::net::IpAddr::from([10, 0, 0, 5]),
+            ])
+        };
+        let error = admin_config_with_resolver(
+            &format!("postgresql://admin:{password}@localhost:5432/postgres?sslmode=disable"),
+            &mixed_resolve,
+        )
+        .err()
+        .expect("localhost resolving to non-loopback is refused")
+        .to_string();
+        assert!(!error.contains(password));
+
+        for bad in [
+            format!("postgresql://admin:{password}@10.0.0.5:5432/postgres?sslmode=disable"),
+            format!(
+                "postgresql://admin:{password}@127.0.0.1:5432/postgres?sslmode=require&sslmode=disable"
+            ),
+        ] {
+            let error = admin_config_with_resolver(&bad, &loopback_resolve)
+                .err()
+                .expect("invalid plaintext admin URL is refused")
+                .to_string();
+            assert!(!error.contains(password));
+        }
+
+        let ca_conflict = Database::connect(
+            &format!("postgresql://admin:{password}@127.0.0.1:5432/postgres?sslmode=disable"),
+            Some(b"unused-ca-bytes"),
+            RUN_ID,
+        )
+        .err()
+        .expect("CA with sslmode=disable is refused")
+        .to_string();
+        assert!(
+            ca_conflict.contains("RSTACK_DEV_DATABASE_CA"),
+            "{ca_conflict}"
+        );
+        assert!(!ca_conflict.contains(password));
+    }
+
+    /// Attaching `rstack dev` to a plain loopback PostgreSQL server without TLS
+    /// via `?sslmode=disable` provisions roles and database, yields plaintext
+    /// product URLs, and cleans up every created object.
+    #[test]
+    #[ignore = "requires RSTACK_DEV_TEST_PLAINTEXT_DATABASE_URL (plain loopback PostgreSQL with sslmode=disable)"]
+    fn loopback_plaintext_attach_provisions_and_cleans_up() {
+        let admin_url = std::env::var("RSTACK_DEV_TEST_PLAINTEXT_DATABASE_URL")
+            .expect("RSTACK_DEV_TEST_PLAINTEXT_DATABASE_URL names a plain loopback PostgreSQL URL");
+        let mut bytes = [0_u8; 16];
+        getrandom::fill(&mut bytes).unwrap();
+        let run_id: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+
+        let mut database = Database::connect(&admin_url, None, &run_id)
+            .expect("attach to plain loopback PostgreSQL with sslmode=disable");
+        let urls = database
+            .provision("documents", false, false)
+            .expect("provision documents database over loopback plaintext");
+        assert_eq!(urls.transport, DatabaseTransport::LoopbackPlaintext);
+        assert!(urls.runtime.ends_with("?sslmode=disable"));
+        assert!(urls.migration.ends_with("?sslmode=disable"));
+
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        for url in [&urls.migration, &urls.runtime] {
+            let (client, connection) = runtime
+                .block_on(tokio_postgres::connect(url, tokio_postgres::NoTls))
+                .expect("provisioned role logs in over plaintext loopback");
+            let task = runtime.spawn(connection);
+            let value: i32 = runtime
+                .block_on(client.query_one("SELECT 1", &[]))
+                .unwrap()
+                .get(0);
+            assert_eq!(value, 1);
+            task.abort();
+        }
+
+        database
+            .cleanup()
+            .expect("cleanup drops every provisioned database and role");
+        assert!(database.pending_names().is_empty());
+    }
+
+    #[test]
     fn spatial_runs_are_refused_without_a_supported_postgis() {
         assert!(require_postgis(Some("3.5.2")).is_ok());
         assert!(require_postgis(Some("3.5")).is_ok());
@@ -1650,6 +1890,7 @@ mod tests {
         let endpoint = Endpoint {
             host: UrlHost::Domain("db.example".to_owned()),
             port: Some(5543),
+            transport: DatabaseTransport::VerifiedTls,
         };
         let password = random_password().unwrap();
         let password = password.as_str();

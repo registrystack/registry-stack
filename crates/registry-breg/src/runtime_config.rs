@@ -2590,6 +2590,11 @@ impl DatabaseConfig {
     pub fn migration_url_ref(&self) -> &SecretReference {
         &self.migration_url_ref
     }
+
+    /// The shared database block holding `database.transport`.
+    pub fn transport_config(&self) -> &registry_platform_config::DatabaseConfig {
+        &self.transport
+    }
 }
 
 impl fmt::Debug for DatabaseConfig {

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `provision` and `rstack dev` attach support `loopback-plaintext` using the runtime's loopback host rule in both development and production postures, pinning the connection to the checked numeric loopback addresses, refusing non-loopback hosts, transport/sslmode disagreements, and `private-network-plaintext` execution (`platform.provision.transport-unsupported`), and emitting `database.transport: loopback-plaintext` with `sslmode=disable` product URLs when `rstack dev` attaches with `sslmode=disable`.
 - BREAKING: Every token minted by `rstack dev` carries `registry_posture: development`, and production runtimes refuse development-marked bearer tokens across all bearer-accepting products (including `registry-mcp-edge`). Migration: use `REGISTRY_STACK_POSTURE=development` (or `--posture development`) for local runs that accept `rstack dev` tokens; never present `rstack dev` tokens to production deployments.
 - `rstack dev issuer <PROJECT>` serves a loopback-only ES256 development issuer from `dev.yaml` with `GET /oauth2/jwks` and `POST /oauth2/token` supporting `private_key_jwt` `client_credentials` and RFC 8693 `token-exchange`, marking every issued token with `registry_posture: development`.
 - The ThunderID journey example acquires task grants only through its own numeric loopback issuer and a numeric loopback Casework service.

@@ -2,6 +2,7 @@
 //! Activate ordinary packages and serve them on the run's private bindings.
 
 use anyhow::{bail, ensure, Context, Result};
+use registry_platform_config::DatabaseTransport;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -1349,6 +1350,7 @@ impl<'a> ProductRunner<'a> {
             self.root,
             package,
             &BTreeSet::new(),
+            urls.map_or(DatabaseTransport::VerifiedTls, |urls| urls.transport),
         );
         config["audit"]["path"] = json!(self.audit_path(name));
         config["apiVersion"] = json!(format!(
@@ -1570,6 +1572,7 @@ impl<'a> ProductRunner<'a> {
                     self.root,
                     package,
                     &authority.named_clients,
+                    urls.transport,
                 );
                 oidc["allowedAlgorithm"] = json!(if plan.jwks_uri().is_some() {
                     "RS256"
@@ -1639,7 +1642,15 @@ impl<'a> ProductRunner<'a> {
                 });
                 config
             }
-            Product::Casework => casework_config(plan, name, self.root, package, &identity, bind),
+            Product::Casework => casework_config(
+                plan,
+                name,
+                self.root,
+                package,
+                &identity,
+                bind,
+                urls.transport,
+            ),
             Product::Messaging => {
                 let mut config = messaging::messaging_config(
                     plan,
@@ -1649,6 +1660,7 @@ impl<'a> ProductRunner<'a> {
                     &identity,
                     bind,
                     self.messaging_providers.as_ref(),
+                    urls.transport,
                 );
                 let metrics = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?;
                 config["metricsListener"] = json!({"bind": metrics.to_string()});
@@ -2185,6 +2197,7 @@ fn shared_config(
     root: &Path,
     package: &Path,
     extra_clients: &BTreeSet<String>,
+    database_transport: DatabaseTransport,
 ) -> (Value, Value) {
     let clients: BTreeSet<_> = plan
         .people
@@ -2218,7 +2231,9 @@ fn shared_config(
         "runtimeUrlRef": secret_ref(&format!("{name}-runtime-url")),
         "migrationUrlRef": secret_ref(&format!("{name}-migration-url"))
     });
-    if root.join("postgres-ca").is_file() {
+    if database_transport == DatabaseTransport::LoopbackPlaintext {
+        database["transport"] = json!("loopback-plaintext");
+    } else if root.join("postgres-ca").is_file() {
         database["caBundleRef"] = json!(secret_ref("postgres-ca"));
     }
     let audit = json!({
@@ -2250,6 +2265,7 @@ fn casework_config(
     package: &Path,
     identity: &str,
     bind: &str,
+    database_transport: DatabaseTransport,
 ) -> Value {
     let (mut config, mut oidc) = shared_config(
         plan,
@@ -2258,6 +2274,7 @@ fn casework_config(
         root,
         package,
         &BTreeSet::new(),
+        database_transport,
     );
     config["apiVersion"] = json!("id.registrystack.org/formats/casework/runtime/v1alpha1");
     config["kind"] = json!("CaseworkRuntimeConfig");
@@ -2890,6 +2907,7 @@ fn check_casework_binding(
             &root.join("casework-package"),
             "dev-check-casework",
             CHECK_BIND,
+            DatabaseTransport::VerifiedTls,
         );
         config["authentication"]["oidc"]["issuers"]["main"]["issuer"] =
             json!(super::bindings::issuer_for_check(plan));
@@ -4264,6 +4282,7 @@ mod tests {
                     DatabaseUrls {
                         runtime: "postgresql://runtime:password@127.0.0.1:5432/run".to_owned(),
                         migration: "postgresql://migration:password@127.0.0.1:5432/run".to_owned(),
+                        transport: DatabaseTransport::VerifiedTls,
                     },
                 )
                 .unwrap();
@@ -4369,6 +4388,7 @@ mod tests {
         let urls = DatabaseUrls {
             runtime: "postgresql://runtime:password@127.0.0.1:5432/run".to_owned(),
             migration: "postgresql://migration:password@127.0.0.1:5432/run".to_owned(),
+            transport: DatabaseTransport::VerifiedTls,
         };
         let package = root.join("casework-package");
         let path = runner
@@ -4383,6 +4403,7 @@ mod tests {
             &package,
             &identity,
             "127.0.0.1:0",
+            DatabaseTransport::VerifiedTls,
         );
         assert_eq!(
             rendered["authentication"]["oidc"]["issuers"]["main"]["maximumTokenLifetimeSeconds"],
@@ -4393,7 +4414,20 @@ mod tests {
             written["authentication"]["oidc"]["issuers"]["main"]["allowedClients"],
             json!(["reviewer-client"])
         );
+        assert!(written["database"].get("transport").is_none());
         assert!(!written.to_string().contains("password"), "{written}");
+
+        let plaintext = casework_config(
+            &runner.input.plan,
+            "casework",
+            &root,
+            &package,
+            &identity,
+            "127.0.0.1:0",
+            DatabaseTransport::LoopbackPlaintext,
+        );
+        assert_eq!(plaintext["database"]["transport"], "loopback-plaintext");
+        assert!(plaintext["database"].get("caBundleRef").is_none());
     }
 
     #[test]
@@ -5170,6 +5204,7 @@ mod tests {
         let database = DatabaseUrls {
             runtime: "postgresql://runtime@localhost/database".to_owned(),
             migration: "postgresql://migration@localhost/database".to_owned(),
+            transport: DatabaseTransport::VerifiedTls,
         };
         for product in [
             Product::Scheduling,
@@ -5399,6 +5434,7 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
         let database = DatabaseUrls {
             runtime: "postgresql://runtime@localhost/fixture".to_owned(),
             migration: "postgresql://migration@localhost/fixture".to_owned(),
+            transport: DatabaseTransport::VerifiedTls,
         };
         let config = runner
             .config(
@@ -5424,6 +5460,7 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
         let urls = DatabaseUrls {
             runtime: "postgresql://runtime:password@127.0.0.1:5432/run".to_owned(),
             migration: "postgresql://migration:password@127.0.0.1:5432/run".to_owned(),
+            transport: DatabaseTransport::VerifiedTls,
         };
         let path = runner
             .config(

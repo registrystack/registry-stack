@@ -6156,7 +6156,7 @@
       "description": "Report of the shared `provision` command that creates a product's PostgreSQL roles, database, schemas and extensions.",
       "source": {
         "path": "crates/registry-platform-provision/src/cli.rs",
-        "sha256": "0f932a94a50e2ef9af6bfc925519d91eb319c9851cc24040727ef660ba3c51d7"
+        "sha256": "c7f54ab887de9988fb007a44e1f7ebe6fd7655a83bdb85587f2cbd0dc026e5f0"
       },
       "artifact": {
         "path": "crates/registry-platform-provision/schema/provision-report.schema.json",
@@ -6228,7 +6228,7 @@
       "description": "rstack error report JSON Schema.",
       "source": {
         "path": "crates/registry-rstack/src/cli.rs",
-        "sha256": "25110c94a1d0c0a1e8cedbef36c52f9fbaa332d35d723784468be8ed9d1889a6"
+        "sha256": "b47bcb29f6d6ca531f470c6bfbbd78e30241e5c05a7a0f17c0b5438c339349d9"
       },
       "artifact": {
         "path": "products/platform/schemas/rstack-dev-error.v1.schema.json",
