@@ -4460,6 +4460,25 @@
       }
     },
     {
+      "uri": "https://id.registrystack.org/problems/registry-scheduling/access-profile/ambiguous",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "scheduling",
+      "title": "Ambiguous access profile",
+      "description": "Multiple access profiles admit this request on this route; select one with accessProfile.",
+      "source": {
+        "path": "crates/registry-scheduling-core/src/problem.rs",
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
+      },
+      "problem": {
+        "code": "access-profile.ambiguous",
+        "httpStatuses": [
+          400
+        ]
+      }
+    },
+    {
       "uri": "https://id.registrystack.org/problems/registry-scheduling/authentication/refused",
       "kind": "problem",
       "status": "active",
@@ -4469,7 +4488,7 @@
       "description": "The bearer credential is missing, invalid, or expired. Sign in again.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "authentication.refused",
@@ -4488,7 +4507,7 @@
       "description": "An active booking already holds this party's duplicate key. Cancel it, or wait until it has passed, before booking again.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "booking.duplicate-active",
@@ -4507,7 +4526,7 @@
       "description": "The cancellation cutoff for this appointment has passed, so it can no longer be cancelled.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "cancellation.cutoff-passed",
@@ -4526,7 +4545,7 @@
       "description": "The party or backing supply does not carry every capability this offering requires.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "capability.unmatched",
@@ -4545,7 +4564,7 @@
       "description": "The supply is fully committed for the requested interval. Choose another time.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "capacity.exhausted",
@@ -4564,7 +4583,7 @@
       "description": "This cursor has expired. Start again without a cursor and deduplicate entries by id.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "cursor.expired",
@@ -4583,7 +4602,7 @@
       "description": "The cursor is invalid for this request.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "cursor.invalid",
@@ -4602,7 +4621,7 @@
       "description": "A required eligibility check could not run. Retry; do not treat this as permission.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "eligibility.unavailable",
@@ -4621,7 +4640,7 @@
       "description": "The task grant has more than 900 seconds left before it expires. Present a task grant that expires within 900 seconds.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "grant.lifetime-too-long",
@@ -4640,7 +4659,7 @@
       "description": "The hold expired before confirmation. Its capacity is bookable again; start a new request.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "hold.expired",
@@ -4659,7 +4678,7 @@
       "description": "The claim is not an active hold. It may already be confirmed or released.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "hold.released",
@@ -4678,7 +4697,7 @@
       "description": "A required lifecycle hook could not run, so the request was refused rather than half-applied.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "hook.unavailable",
@@ -4697,7 +4716,7 @@
       "description": "The requested start is earlier than the lead time allows or further ahead than the horizon allows.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "horizon.outside",
@@ -4716,7 +4735,7 @@
       "description": "The stored response for this idempotency key has expired. For an appointment command, read the appointment by its external reference or its identifier to learn the original outcome before choosing a new key. A hold cannot be read and expires on its own, so start a new request.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "idempotency.expired",
@@ -4735,7 +4754,7 @@
       "description": "This idempotency key was used for a different request.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "idempotency.key-reused",
@@ -4754,7 +4773,7 @@
       "description": "A closure covers the requested start. Choose a start outside the closure.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "location.closed",
@@ -4773,7 +4792,7 @@
       "description": "Your current Scheduling authority does not allow this operation.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "operation.not-authorized",
@@ -4792,7 +4811,7 @@
       "description": "The party is larger than this offering can ever serve, or its size falls outside the published units.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "party.capacity-inadequate",
@@ -4811,7 +4830,7 @@
       "description": "A production registry refuses task assertions issued in development.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "platform.task-grant.development-assertion",
@@ -4830,7 +4849,7 @@
       "description": "The policy revision changed before the request committed. Reload the catalogue and try again with the current revision.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "policy.changed",
@@ -4849,7 +4868,7 @@
       "description": "The appointment changed since you loaded it. Reload and try again.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "precondition.failed",
@@ -4868,7 +4887,7 @@
       "description": "This mutation requires the revision you loaded, or the duplicate key this offering keys on.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "precondition.required",
@@ -4887,7 +4906,7 @@
       "description": "The party is missing a prerequisite this offering requires.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "prerequisite.missing",
@@ -4906,7 +4925,7 @@
       "description": "The selected Scheduling profile does not authorize this request.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "profile.not-authorized",
@@ -4925,7 +4944,7 @@
       "description": "No retained success receipt matches this caller, key, and original request. The original outcome remains unknown; this is not evidence that no effect occurred.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "receipt.unresolved",
@@ -4944,7 +4963,7 @@
       "description": "The request body exceeds the accepted size.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "request.body-too-large",
@@ -4963,7 +4982,7 @@
       "description": "The request could not be read as a Scheduling request.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "request.invalid",
@@ -4982,7 +5001,7 @@
       "description": "The route exists but not for this method.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "request.method-not-allowed",
@@ -5001,7 +5020,7 @@
       "description": "The requested route does not exist.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "request.not-found",
@@ -5020,7 +5039,7 @@
       "description": "The request body could not be processed.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "request.unprocessable",
@@ -5039,7 +5058,7 @@
       "description": "The request body is not JSON.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "request.unsupported-media-type",
@@ -5058,7 +5077,7 @@
       "description": "Every capable member is unavailable for this interval.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "resource.unavailable",
@@ -5077,7 +5096,7 @@
       "description": "The observed revision is no longer current.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "revision.mismatch",
@@ -5096,7 +5115,7 @@
       "description": "No published schedule serves that start. Choose a start on the published grid.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "schedule.unpublished",
@@ -5115,7 +5134,7 @@
       "description": "Scheduling storage is unavailable. Try again after the service recovers.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "9fa7d15a594966a521f75b016727e93c5792efd4795626ecdf61a8c439942042"
+        "sha256": "36f4a7fb7d13ebc64bb2825eb83c7101d818557cbccc91873cf9f232b51cf404"
       },
       "problem": {
         "code": "service.unavailable",
@@ -6812,7 +6831,7 @@
       },
       "artifact": {
         "path": "products/scheduling/generated/fixture/fixture.schema.json",
-        "sha256": "71f8f476fba19f21f76af96962fa01b5b1569c8082f25be2992019de6ae8f2d1",
+        "sha256": "8b7da475c7231609f485d747244eb0e289fbab1edd15b5e7cb64451ad55c94ae",
         "mediaType": "application/schema+json"
       }
     },
@@ -6866,7 +6885,7 @@
       },
       "artifact": {
         "path": "products/scheduling/generated/runtime/runtime.schema.json",
-        "sha256": "99382d715444e4971e81714cf8c70258b0eda33a7ea2593b993f0913683ef1a4",
+        "sha256": "cc273246ed9c4d572be2defc82b8dfdb574fb845bac62a43bc7ed4e289301c09",
         "mediaType": "application/schema+json"
       }
     },

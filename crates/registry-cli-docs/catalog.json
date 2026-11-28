@@ -30368,6 +30368,113 @@
           ],
           "constraints": [],
           "subcommands": []
+        },
+        {
+          "name": "generate",
+          "invocation": "schedulingctl generate",
+          "about": "Generate artifacts derived from Scheduling's runtime configuration",
+          "long_about": null,
+          "usage": "schedulingctl generate [OPTIONS] <COMMAND>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--format <FORMAT>",
+              "description": "Emit the selected command's report in this format",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json"
+              ],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": [
+            {
+              "name": "identity-facts",
+              "invocation": "schedulingctl generate identity-facts",
+              "about": "Write the identity facts this Scheduling deployment states for one issuer entry",
+              "long_about": null,
+              "usage": "schedulingctl generate identity-facts [OPTIONS] --runtime-config <FILE> --output <FILE>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--runtime-config <FILE>",
+                  "description": "Runtime configuration file",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--issuer <ISSUER_ID>",
+                  "description": "The id under authentication.oidc.issuers to describe; optional when one entry is configured",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--output <FILE>",
+                  "description": "New YAML file to write; refuses to overwrite an existing file",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Emit the selected command's report in this format",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            }
+          ]
         }
       ]
     }

@@ -84,8 +84,8 @@ invariants:
       configured explain scope that is never the read scope, and a complete
       task grant bound to the verified client and this deployment's audience.
     refusal: >-
-      Refuse an incomplete grant set as a credentials problem and never honour
-      it partially; refuse a grant naming another resource as a profile
+      Refuse an incomplete grant set with 403 profile.not-authorized and never
+      honour it partially; refuse a grant naming another resource as a profile
       refusal.
     negativeTest:
       path: crates/registry-scheduling/src/auth.rs

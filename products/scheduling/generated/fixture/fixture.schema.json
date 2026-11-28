@@ -280,6 +280,7 @@
             "code": {
               "description": "A public problem code, exactly as a caller would receive it.",
               "enum": [
+                "access-profile.ambiguous",
                 "authentication.refused",
                 "booking.duplicate-active",
                 "cancellation.cutoff-passed",
