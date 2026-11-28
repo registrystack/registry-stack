@@ -83,11 +83,17 @@ fn has_access_profile_query(uri: &axum::http::Uri) -> bool {
         .unwrap_or(false)
 }
 
-fn split_access_profile_query(
-    raw_query: Option<&str>,
-) -> Result<(Option<String>, Vec<(String, String)>), HttpError> {
+struct SplitQuery {
+    access_profile: Option<String>,
+    rest: Vec<(String, String)>,
+}
+
+fn split_access_profile_query(raw_query: Option<&str>) -> Result<SplitQuery, HttpError> {
     let Some(raw) = raw_query else {
-        return Ok((None, Vec::new()));
+        return Ok(SplitQuery {
+            access_profile: None,
+            rest: Vec::new(),
+        });
     };
     let parsed = reqwest::Url::parse(&format!("http://casework.invalid/?{raw}"))
         .map_err(|_| HttpError::Invalid)?;
@@ -103,7 +109,10 @@ fn split_access_profile_query(
             rest.push((key.into_owned(), value.into_owned()));
         }
     }
-    Ok((selected, rest))
+    Ok(SplitQuery {
+        access_profile: selected,
+        rest,
+    })
 }
 
 struct OptionalAccessProfile(Option<String>);
@@ -112,9 +121,9 @@ impl<S: Send + Sync> FromRequestParts<S> for OptionalAccessProfile {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        let (profile, _) =
+        let SplitQuery { access_profile, .. } =
             split_access_profile_query(parts.uri.query()).map_err(IntoResponse::into_response)?;
-        Ok(Self(profile))
+        Ok(Self(access_profile))
     }
 }
 
@@ -131,8 +140,10 @@ where
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        let (access_profile, rest) =
-            split_access_profile_query(parts.uri.query()).map_err(IntoResponse::into_response)?;
+        let SplitQuery {
+            access_profile,
+            rest,
+        } = split_access_profile_query(parts.uri.query()).map_err(IntoResponse::into_response)?;
         let query = if access_profile.is_none() {
             Query::<T>::try_from_uri(&parts.uri)
                 .map_err(|_| HttpError::Invalid.into_response())?
@@ -698,7 +709,14 @@ async fn description(
     headers: HeaderMap,
     OptionalAccessProfile(profile): OptionalAccessProfile,
 ) -> Result<Json<Description>, HttpError> {
-    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), ALL_ROLES).await?;
+    let (actor, _) = authenticate_with_fit(
+        &state,
+        &headers,
+        profile.as_deref(),
+        ALL_ROLES,
+        crate::auth::RequesterFit::Any,
+    )
+    .await?;
     Ok(Json(Description {
         project_id: state.project.project.id.to_string(),
         policy_version: state.project.project.version.clone(),
@@ -1342,11 +1360,17 @@ async fn review_history(
     }: RouteQuery<ReviewHistoryQuery>,
 ) -> Result<Json<ReviewHistoryPage>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(
+    let roles = if source_profile_id.is_some() {
+        REVIEWER_ROLES
+    } else {
+        REVIEWER_OR_REQUESTER_ROLES
+    };
+    let (actor, _) = authenticate_with_fit(
         &state,
         &headers,
         profile.as_deref(),
-        REVIEWER_OR_REQUESTER_ROLES,
+        roles,
+        crate::auth::RequesterFit::TrustedProducerOrInitiator,
     )
     .await?;
     Ok(Json(
@@ -1371,13 +1395,12 @@ async fn review_clocks(
     Path(request_id): Path<Uuid>,
 ) -> Result<Json<Vec<registry_casework_core::ReviewClockOccurrence>>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(
-        &state,
-        &headers,
-        profile.as_deref(),
-        REVIEWER_OR_REQUESTER_ROLES,
-    )
-    .await?;
+    let roles = if source_profile_id.is_some() {
+        REVIEWER_ROLES
+    } else {
+        REVIEWER_OR_REQUESTER_ROLES
+    };
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), roles).await?;
     Ok(Json(
         state
             .service
@@ -1394,13 +1417,12 @@ async fn add_review_note(
     StrictJson(request): StrictJson<ReviewNoteRequest>,
 ) -> Result<Json<ReviewHistoryEntry>, HttpError> {
     let source_profile_id = source_profile_optional(&headers)?;
-    let (actor, _) = authenticate(
-        &state,
-        &headers,
-        profile.as_deref(),
-        REVIEWER_OR_REQUESTER_ROLES,
-    )
-    .await?;
+    let roles = if source_profile_id.is_some() {
+        REVIEWER_ROLES
+    } else {
+        REVIEWER_OR_REQUESTER_ROLES
+    };
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), roles).await?;
     Ok(Json(
         state
             .service
@@ -1894,11 +1916,28 @@ async fn authenticate<'a>(
     selected_profile: Option<&str>,
     admitted_roles: &[CaseworkActsAs],
 ) -> Result<(registry_casework_core::ActorContext, &'a str), HttpError> {
+    authenticate_with_fit(
+        state,
+        headers,
+        selected_profile,
+        admitted_roles,
+        crate::auth::RequesterFit::TrustedProducer,
+    )
+    .await
+}
+
+async fn authenticate_with_fit<'a>(
+    state: &HttpState,
+    headers: &'a HeaderMap,
+    selected_profile: Option<&str>,
+    admitted_roles: &[CaseworkActsAs],
+    requester_fit: crate::auth::RequesterFit,
+) -> Result<(registry_casework_core::ActorContext, &'a str), HttpError> {
     reject_retired_profile_headers(headers)?;
     let token = bearer_credential(headers)?;
     let actor = state
         .authenticator
-        .authenticate_for_roles(token, selected_profile, admitted_roles)
+        .authenticate_for_roles(token, selected_profile, admitted_roles, requester_fit)
         .await
         .map_err(HttpError::from)?;
     Ok((actor, token))

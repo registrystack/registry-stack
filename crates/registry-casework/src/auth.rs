@@ -32,7 +32,33 @@ pub struct CaseworkAuthenticator {
     /// Requester profiles through which a person reads their own review
     /// requests; they authenticate a person as strictly as reviewer profiles.
     initiator_profiles: BTreeSet<String>,
+    /// Static `(profile, issuer, subject)` triples from `project.trusted_producers`,
+    /// used to narrow implicit Requester profile fit on producer routes without
+    /// reading target state or widening eligibility.
+    trusted_producers: Vec<TrustedProducerIdentity>,
     delegated_staff_readers: BTreeMap<String, crate::DelegatedStaffReaderConfig>,
+}
+
+struct TrustedProducerIdentity {
+    profile: String,
+    issuer: String,
+    subject: String,
+}
+
+/// Static route-fit constraint for `CaseworkActsAs::Requester` profiles during
+/// implicit profile selection (when `accessProfile` is omitted). Explicit
+/// `accessProfile` selectors ignore this and let the handler enforce its usual
+/// role/producer refusal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RequesterFit {
+    /// Any Requester profile can serve the route (e.g. `GET /v1/casework`).
+    Any,
+    /// Only a Requester profile matching a configured `trustedProducers`
+    /// `(profile, issuer, subject)` identity can serve the route.
+    TrustedProducer,
+    /// A configured `trustedProducers` identity or a declared `initiatorProfile`
+    /// can serve the route (e.g. `GET /v1/review-requests/{id}/history`).
+    TrustedProducerOrInitiator,
 }
 
 /// One issuer entry's settings that the authenticator reads after the set
@@ -166,6 +192,15 @@ impl CaseworkAuthenticator {
                 .trusted_producers
                 .iter()
                 .filter_map(|producer| producer.initiator_profile.clone())
+                .collect(),
+            trusted_producers: project
+                .trusted_producers
+                .iter()
+                .map(|producer| TrustedProducerIdentity {
+                    profile: producer.profile.clone(),
+                    issuer: producer.issuer.clone(),
+                    subject: producer.subject.clone(),
+                })
                 .collect(),
             delegated_staff_readers: BTreeMap::new(),
         })
@@ -399,7 +434,7 @@ impl CaseworkAuthenticator {
             CaseworkActsAs::Requester,
         ];
         match self
-            .authenticate_for_roles(token, Some(selected_profile), ALL_ROLES)
+            .authenticate_for_roles(token, Some(selected_profile), ALL_ROLES, RequesterFit::Any)
             .await
         {
             Ok(actor) => Ok(actor),
@@ -410,22 +445,25 @@ impl CaseworkAuthenticator {
         }
     }
 
-    /// Authenticate a request for a route that admits `admitted_roles`.
+    /// Authenticate a request for a route that admits `admitted_roles` and
+    /// constrains implicit `Requester` candidates with `requester_fit`.
     ///
     /// When `selected_profile` is `Some`, only that declared profile is
     /// evaluated (provided the verifying issuer entry may reach it). When
     /// `selected_profile` is `None`, every declared profile that the issuer
     /// entry reaches and whose `actsAs` is in `admitted_roles` is evaluated
-    /// against the verified token claims alone: one admitting profile is
-    /// selected; several admitting profiles pick the `default: true` profile
-    /// if it is among them or answer [`RouteAuthError::Ambiguous`] with their
-    /// sorted ids; zero admitting profiles answer with the refusal of the
-    /// default candidate (if any) or the first candidate.
+    /// against the verified token claims and static route-fit constraints
+    /// alone: one admitting profile is selected; several admitting profiles
+    /// pick the `default: true` profile if it is among them or answer
+    /// [`RouteAuthError::Ambiguous`] with their sorted ids; zero admitting
+    /// profiles answer with the generic `profile.not-authorized`
+    /// (`FailedCheck::AccessProfile`) refusal.
     pub async fn authenticate_for_roles(
         &self,
         token: &str,
         selected_profile: Option<&str>,
         admitted_roles: &[CaseworkActsAs],
+        requester_fit: RequesterFit,
     ) -> Result<ActorContext, RouteAuthError> {
         let (caller, facts) = self
             .verify_caller(token)
@@ -488,7 +526,9 @@ impl CaseworkAuthenticator {
         }) {
             if let Ok(actor) = self.evaluate_profile(verified, caller.kind, &actual_scopes, profile)
             {
-                admitted.push((profile, actor));
+                if self.fits_requester(&actor, requester_fit) {
+                    admitted.push((profile, actor));
+                }
             }
         }
         clear_declared_scope();
@@ -508,6 +548,28 @@ impl CaseworkAuthenticator {
             .map(|(profile, _)| profile.id.clone())
             .collect();
         Err(RouteAuthError::Ambiguous(ids))
+    }
+
+    fn fits_requester(&self, actor: &ActorContext, requester_fit: RequesterFit) -> bool {
+        if actor.role != CaseworkActsAs::Requester {
+            return true;
+        }
+        match requester_fit {
+            RequesterFit::Any => true,
+            RequesterFit::TrustedProducer => self.is_trusted_producer(actor),
+            RequesterFit::TrustedProducerOrInitiator => {
+                self.is_trusted_producer(actor)
+                    || self.initiator_profiles.contains(&actor.profile_id)
+            }
+        }
+    }
+
+    fn is_trusted_producer(&self, actor: &ActorContext) -> bool {
+        self.trusted_producers.iter().any(|producer| {
+            producer.profile == actor.profile_id
+                && producer.issuer == actor.principal.issuer
+                && producer.subject == actor.principal.subject
+        })
     }
 
     fn evaluate_profile<'a>(

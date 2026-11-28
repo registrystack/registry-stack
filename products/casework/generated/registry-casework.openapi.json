@@ -6999,9 +6999,6 @@
                 "schema": {
                   "oneOf": [
                     {
-                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
-                    },
-                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -7020,7 +7017,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -7303,9 +7300,6 @@
                 "schema": {
                   "oneOf": [
                     {
-                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
-                    },
-                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -7324,7 +7318,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -25323,9 +25317,6 @@
                 "schema": {
                   "oneOf": [
                     {
-                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
-                    },
-                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -25338,7 +25329,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -25678,9 +25669,6 @@
                 "schema": {
                   "oneOf": [
                     {
-                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
-                    },
-                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -25699,7 +25687,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"

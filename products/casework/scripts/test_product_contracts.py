@@ -126,6 +126,30 @@ class ProductContractTests(unittest.TestCase):
         self.assertNotIn("kind", create["properties"])
         self.assertIn("ReviewStaffingQuery", document["components"]["schemas"])
 
+    def test_selector_free_routes_do_not_advertise_access_profile_ambiguity(self):
+        document = json.loads((PRODUCT / "generated/registry-casework.openapi.json").read_text())
+        paths = document["paths"]
+        selector_free = [
+            ("post", "/v1/task-grants/{grant_id}/assertion"),
+            ("get", "/v1/task-grants/{grant_id}/status"),
+            ("get", "/v1/delegated-staff/review-tasks"),
+            ("get", "/v1/delegated-staff/review-tasks/{task_id}/context"),
+        ]
+        for method, path in selector_free:
+            with self.subTest(route=f"{method.upper()} {path}"):
+                bad_request = paths[path][method]["responses"]["400"]["content"]["application/problem+json"]["schema"]
+                refs = [item.get("$ref", "") for item in bad_request.get("oneOf", [bad_request])]
+                self.assertNotIn("#/components/schemas/ProblemAccessProfileAmbiguous", refs)
+        for method, path in [
+            ("get", "/v1/casework"),
+            ("get", "/v1/review-tasks"),
+            ("post", "/v1/review-requests"),
+        ]:
+            with self.subTest(route=f"{method.upper()} {path}"):
+                bad_request = paths[path][method]["responses"]["400"]["content"]["application/problem+json"]["schema"]
+                refs = [item.get("$ref", "") for item in bad_request.get("oneOf", [bad_request])]
+                self.assertIn("#/components/schemas/ProblemAccessProfileAmbiguous", refs)
+
     def test_staffing_diagnostic_is_optional_on_both_task_projections(self):
         schemas = json.loads((PRODUCT / "generated/registry-casework.openapi.json").read_text())["components"]["schemas"]
         self.assertEqual(schemas["StaffingDiagnostic"]["enum"], ["no-cover-available", "insufficient-distinct-approvers"])
