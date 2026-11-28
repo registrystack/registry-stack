@@ -39,7 +39,12 @@ for pattern in single-reviewer-approval two-peer-approval technical-check-then-a
   "$caseworkctl_bin" --format json test "$work/$pattern" >"$work/test.json"
   "$caseworkctl_bin" --format json package "$work/$pattern" --dry-run >"$work/dry-run.json"
 done
-for project in "$work/standalone" "$repo_root/products/casework/examples/standalone-decision" "$repo_root/products/casework/examples/canonical-review" "$repo_root/products/casework/examples/multi-stage-routing-clocks"; do
+for project in \
+  "$work/standalone" \
+  "$repo_root/products/casework/examples/standalone-decision" \
+  "$repo_root/products/casework/examples/canonical-review" \
+  "$repo_root/products/casework/examples/multi-stage-routing-clocks" \
+  "$repo_root/products/casework/examples/applicant-asks"; do
   "$caseworkctl_bin" --format json check "$project" >"$work/check.json"
   "$caseworkctl_bin" --format json explain "$project" >"$work/explain.json"
   "$caseworkctl_bin" --format json test "$project" >"$work/test.json"

@@ -518,18 +518,27 @@ Only an approval policy can declare it, and a stage without `asks` behaves as be
 The producer must say it reads asks, with `readsAsks: true` on its `trustedProducers` entry.
 `caseworkctl check` reports a policy with `asks` that a listed producer does not read.
 
-```yaml
+```yaml title="products/casework/examples/applicant-asks/casework.yaml"
+trustedProducers:
+  licensing-registry:
+    profile: requester
+    issuer: https://identity.example.test
+    subject: licensing-registry
+    sourceNamespaces: [licence-register]
+    reviewPolicies: [licence-renewal]
+    retention: {receiptRetentionDays: 30}
+    readsAsks: true
 reviewPolicies:
   licence-renewal:
+    version: "1"
+    purpose: approval
+    context: {mode: submitted}
     stages:
       - id: review
         queue: licensing
         decidingProfiles: [licensing-officer]
         requiredApprovals: 1
         asks: {}
-trustedProducers:
-  licensing-registry:
-    readsAsks: true
 ```
 
 The holder sends `POST /v1/review-tasks/{taskId}/asks` with `If-Match`, `Idempotency-Key` and a body of `text` and `wants`.
@@ -558,12 +567,12 @@ Asks and their feed announcements are erased with the request's history.
 
 Set `answerWithin` under `asks` to give the applicant an elapsed-time budget:
 
-```yaml
-asks:
-  answerWithin:
-    hours: 48
-  onDue: return-to-reviewer
-  pauseClocks: true
+```yaml title="products/casework/examples/applicant-asks/casework.yaml"
+        asks:
+          answerWithin:
+            hours: 48
+          onDue: return-to-reviewer
+          pauseClocks: true
 ```
 
 `answerWithin` accepts one unit: `minutes`, `hours`, or `days`, as elapsed clocks do.
