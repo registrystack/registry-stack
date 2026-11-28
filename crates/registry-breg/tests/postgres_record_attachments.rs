@@ -2909,6 +2909,16 @@ fn generated_contracts_publish_the_slot_download_and_the_invoke_file_member() {
     );
     assert_eq!(content["text/plain"]["schema"]["maxLength"], 64);
     assert!(download["responses"]["200"]["headers"]["Repr-Digest"].is_object());
+    for (status, code) in [
+        ("400", "access-profile.ambiguous"),
+        ("403", "profile.not-authorized"),
+    ] {
+        assert_eq!(
+            download["responses"][status]["content"]["application/problem+json"]["examples"][code]
+                ["value"]["code"],
+            code
+        );
+    }
     // A record type with no slot has no download path.
     assert!(openapi["paths"]
         .as_object()

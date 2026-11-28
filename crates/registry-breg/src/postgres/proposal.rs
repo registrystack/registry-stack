@@ -6,7 +6,7 @@ use super::*;
 use crate::api::proposals::ReviewDocumentSource;
 use crate::api::proposals::{ProposalListQuery, ProposalMutationInput};
 use crate::api::VerifiedRequestClaims;
-use crate::model::ProposalOperation;
+use crate::model::{ProposalOperation, ProposalOwnership};
 use crate::mutation::{link_readable, CheckedProposalTaskAuthority, ProposalApplyPreflight};
 use crate::postgres::{begin_proposal_transaction, ProposalAuthority, ProposalAuthorityOperation};
 use crate::proposal_store;
@@ -598,21 +598,40 @@ impl PostgresRecordMutationService {
         result
     }
 
-    pub(crate) async fn proposal_action_id(
+    /// Read only the stable route and ownership metadata. The handler must
+    /// admit the operation first, and the transaction rechecks authority.
+    pub(crate) async fn proposal_route_target(
         &self,
         id: Uuid,
-    ) -> Result<Option<String>, MutationError> {
+    ) -> Result<Option<(String, String)>, MutationError> {
         let deadline = tokio::time::Instant::now() + self.action_timeout;
         let client = tokio::time::timeout_at(deadline, self.pool.get())
             .await
             .map_err(|_| MutationError::Unavailable)?
             .map_err(|_| MutationError::Unavailable)?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
-        match tokio::time::timeout_at(deadline,guard.client().query_opt(
-            "SELECT action_id FROM registry_internal.registry_proposal_state WHERE proposal_id=$1",&[&id])).await {
-            Ok(row)=>{guard.disarm();Ok(row.map_err(|_|MutationError::Unavailable)?.map(|row|row.get(0)))},
-            Err(_)=>{guard.cancel_and_discard().await;Err(MutationError::Unavailable)},
+        let sql = "SELECT action_id, owner_reference FROM registry_internal.registry_proposal_state WHERE proposal_id=$1";
+        match tokio::time::timeout_at(deadline, guard.client().query_opt(sql, &[&id])).await {
+            Ok(row) => {
+                guard.disarm();
+                Ok(row
+                    .map_err(|_| MutationError::Unavailable)?
+                    .map(|row| (row.get(0), row.get(1))))
+            }
+            Err(_) => {
+                guard.cancel_and_discard().await;
+                Err(MutationError::Unavailable)
+            }
         }
+    }
+
+    pub(crate) fn proposal_owner_matches(
+        &self,
+        authority: &ProposalAuthority,
+        owner_reference: &str,
+    ) -> bool {
+        authority.ownership != Some(ProposalOwnership::Caller)
+            || self.coordinator.proposal_owner_of(&authority.common) == owner_reference
     }
 
     pub(crate) async fn proposal_visible(

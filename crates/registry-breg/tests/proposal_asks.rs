@@ -109,7 +109,9 @@ fn answer_openapi_declares_the_exact_problem_set_and_closed_ask_documents() {
         .is_valid(&serde_json::json!({"additions":["00000000-0000-4000-8000-000000000001"]})));
     assert_eq!(operation["operationId"], "proposals.answer");
     let expected = BTreeSet::from([
+        Code::AccessProfileAmbiguous,
         Code::AuthenticationRefused,
+        Code::ProfileNotAuthorized,
         Code::ResourceNotFound,
         Code::ServiceUnavailable,
         Code::SourceUnavailable,

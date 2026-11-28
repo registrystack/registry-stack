@@ -1376,7 +1376,7 @@ async fn known_proposal_http_authorization_refusals_are_value_free_and_audit_gat
         }
         assert_eq!(refusals.len(), 1, "{method} {suffix}");
         let refusal = refusals[0];
-        if expected_status == reqwest::StatusCode::FORBIDDEN && !suffix.starts_with("rebase?") {
+        if expected_status == reqwest::StatusCode::FORBIDDEN {
             assert!(
                 refusal["record"].get("actionId").is_none(),
                 "pre-database admission refusal discloses no actionId: {refusal}"
@@ -1434,56 +1434,53 @@ async fn known_proposal_http_authorization_refusals_are_value_free_and_audit_gat
             entries[before + 1]["correlation"]
         );
     }
-    for (suffix, expected_status, audited_pre_db) in [
+    let unknown = uuid::Uuid::new_v4();
+    for (suffix, expected_status, operation) in [
         (
             "review-context?accessProfile=clerk",
             reqwest::StatusCode::FORBIDDEN,
-            true,
+            "get-review-context",
         ),
         (
             "attachments/support?accessProfile=no-bytes&submissionVersion=1",
             reqwest::StatusCode::NOT_FOUND,
-            false,
+            "get",
         ),
     ] {
         let before = fixture.audit_capture.entries().len();
         let response = reqwest::get(format!(
-            "{}/v1/proposals/{}/{suffix}",
-            fixture.http.base_url,
-            uuid::Uuid::new_v4()
+            "{}/v1/proposals/{unknown}/{suffix}",
+            fixture.http.base_url
         ))
         .await
         .unwrap();
         assert_eq!(response.status(), expected_status, "{suffix}");
-        if audited_pre_db {
-            assert_eq!(
-                fixture.audit_capture.entries().len(),
-                before + 1,
-                "pre-database admission refusal is audited identically for unknown Proposal"
-            );
-        } else {
-            assert_eq!(
-                fixture.audit_capture.entries().len(),
-                before,
-                "unknown Proposal has no known Action attribution"
-            );
-        }
+        let entries = fixture.audit_capture.entries();
+        assert_eq!(entries.len(), before + 1, "{suffix}");
+        let refusal = &entries[before]["record"];
+        assert_eq!(refusal["phase"], "refusal");
+        assert_eq!(refusal["operationId"], format!("proposals.{operation}"));
+        assert!(refusal.get("actionId").is_none(), "{suffix}: {refusal}");
+        assert!(!refusal.to_string().contains(&unknown.to_string()));
     }
     fixture.audit_capture.fail_after(0);
+    let unknown = unknown.to_string();
     for (method, suffix, _, _) in cases {
-        let response = reqwest::Client::new()
-            .request(
-                method.parse().unwrap(),
-                format!("{}/v1/proposals/{id}/{suffix}", fixture.http.base_url),
-            )
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(
-            response.status(),
-            reqwest::StatusCode::SERVICE_UNAVAILABLE,
-            "{method} {suffix} must fail closed on audit loss"
-        );
+        for proposal in [&id, &unknown] {
+            let response = reqwest::Client::new()
+                .request(
+                    method.parse().unwrap(),
+                    format!("{}/v1/proposals/{proposal}/{suffix}", fixture.http.base_url),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                "{method} {proposal}/{suffix} must fail closed on audit loss"
+            );
+        }
     }
     fixture.finish().await;
 }

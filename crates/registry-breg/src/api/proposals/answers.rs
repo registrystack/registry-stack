@@ -25,9 +25,10 @@ pub(in crate::api) async fn answer(
     let Ok(selected) = selected_profile(raw_query.as_deref()) else {
         return concealed(FailedCheck::Visibility);
     };
-    if let Err(response) = ensure_proposal_route_admitted(
+    let (action, authority) = match authorize_target(
         &service,
         mutations,
+        id,
         &claims,
         selected.as_deref(),
         ProposalOperation::Answer,
@@ -36,62 +37,12 @@ pub(in crate::api) async fn answer(
     )
     .await
     {
-        return response;
-    }
-    let action_id = match mutations.proposal_action_id(id).await {
-        Ok(Some(action)) => action,
-        Ok(None) => return concealed(FailedCheck::Visibility),
-        Err(error) => return proposal_problem(error),
-    };
-    let Some(action) = service
-        .registry
-        .actions()
-        .actions
-        .iter()
-        .find(|action| action.id == action_id)
-    else {
-        return concealed(FailedCheck::Visibility);
-    };
-    let operation = ProposalAuthorityOperation::Lifecycle(ProposalOperation::Answer);
-    let authority = match authorize_checked(
-        &service.registry,
-        action,
-        &claims,
-        selected.as_deref(),
-        operation,
-        Some(id),
-    ) {
-        Ok(authority) => authority,
-        Err(ProposalAdmissionError::Ambiguous(profiles)) => {
-            return crate::correlation::ambiguous_access_profile_response(profiles);
-        }
-        Err(ProposalAdmissionError::Refused(check)) => {
-            return known_action_refusal(
-                mutations,
-                action,
-                &claims,
-                selected.as_deref(),
-                operation,
-                HttpMethod::Post,
-                &correlation,
-                check,
-            )
-            .await
-        }
+        Ok(admitted) => admitted,
+        Err(response) => return response,
     };
     if let Err(error) = mutations.proposal_visible(id, &authority).await {
         return match error {
-            MutationError::AuthorizationRefused(check) => {
-                admitted_http_refusal(
-                    mutations,
-                    &authority,
-                    HttpMethod::Post,
-                    &correlation,
-                    concealed(check),
-                )
-                .await
-            }
-            MutationError::PreconditionFailed => {
+            MutationError::PreconditionFailed | MutationError::AuthorizationRefused(_) => {
                 admitted_http_refusal(
                     mutations,
                     &authority,
@@ -144,7 +95,7 @@ pub(in crate::api) async fn answer(
         .proposal_mutation(ProposalMutationInput {
             action_id: &action.id,
             proposal_id: Some(id),
-            operation,
+            operation: ProposalAuthorityOperation::Lifecycle(ProposalOperation::Answer),
             authority: &authority,
             idempotency_key: key,
             expected_etag: Some(etag),
@@ -168,6 +119,6 @@ pub(in crate::api) async fn answer(
             "",
             service.field_encryption.as_deref(),
         ),
-        Err(error) => proposal_problem(error),
+        Err(error) => proposal_target_problem(error),
     }
 }

@@ -204,8 +204,9 @@ The `check` label is a closed set of 45 names, every one published at zero, and 
 Each refusal also writes one `request refused` log line with `failed_check` and the request's trace id when it has one, at most five lines per check per minute, with `suppressed` counting what a window held back.
 In production, a request that BReg answers `404 resource.not_found` because the caller may not see the target reads the same to the caller whatever the reason.
 The operator can tell the reasons apart: the counter holds the request under the rule that refused it, for example `scope`, `purpose`, `requester-client`, `row-boundary`, `task-grant-binding`, `disclosure` or `visibility`.
-A refused write the engine answers with `write.outside-boundary` counts under `row-boundary`, and a Proposal outside the caller's scope counts under `ownership`.
-A batch of Proposal review contexts answers `200`, and each concealed item counts once under its own check.
+A refused write the engine answers with `write.outside-boundary` counts under `row-boundary`.
+Once the route admits the caller, BReg counts a missing or inaccessible Proposal under `visibility`.
+A successful Proposal review-context batch answers `200` and each concealed item counts once.
 A `412` for a stale version and a request for an unknown route are not counted.
 A failed field guard counts under `action-guard`, also when it answers the generic `412`.
 A refusal on the `scope` check also names the claim that carries scopes, the scope the operation needs and the access profile, each as the configuration or package declares it.
@@ -217,6 +218,8 @@ The audit journal's `refusalReason` stays the three values it lists below.
     every_concealed_read_refusal_is_counted_logged_and_unchanged_on_the_wire;
     crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check;
     crates/registry-breg/src/api/mod.rs, concealed(), refusal_check_tests;
+    crates/registry-breg/src/api/proposals.rs, authorize_target(), review_context_batch();
+    crates/registry-breg/tests/postgres_proposal_security.rs, proposal_target_refusals_are_identical_across_routes_and_postures;
     crates/registry-breg/tests/postgres_proposal.rs,
     review_context_projects_an_omitted_optional_input_as_null;
     crates/registry-breg/src/mutation.rs, MutationError::failed_check. */}

@@ -3,7 +3,7 @@
 //! Engine-owned Proposal slots. Get and Edit have explicit, separate byte grants.
 use super::proposals::ReviewDocumentSource;
 use super::*;
-use crate::model::{CompiledActionExecution, HttpMethod, ProposalOperation};
+use crate::model::{CompiledAction, CompiledActionExecution, HttpMethod, ProposalOperation};
 use crate::postgres::{ProposalAuthority, ProposalAuthorityOperation};
 
 pub(super) fn routes(_service: &HttpService) -> Router<Arc<HttpService>> {
@@ -102,8 +102,8 @@ async fn remove(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn authorize(
-    service: &HttpService,
+async fn authorize<'a>(
+    service: &'a HttpService,
     id: Uuid,
     slot: &str,
     claims: &VerifiedRequestClaims,
@@ -113,14 +113,15 @@ async fn authorize(
     addition: bool,
     method: HttpMethod,
     correlation: &RequestCorrelation,
-) -> Result<(String, ProposalAuthority), Response> {
+) -> Result<(&'a CompiledAction, Option<&'a str>, ProposalAuthority), Response> {
     let mutations = service
         .mutations
         .as_ref()
         .ok_or_else(|| concealed(FailedCheck::Visibility))?;
-    super::proposals::ensure_proposal_route_admitted(
+    let (action, authority) = super::proposals::authorize_target(
         service,
         mutations,
+        id,
         claims,
         selected,
         operation,
@@ -128,49 +129,20 @@ async fn authorize(
         correlation,
     )
     .await?;
-    let action_id = mutations
-        .proposal_action_id(id)
-        .await
-        .map_err(super::proposals::proposal_problem)?
-        .ok_or_else(|| concealed(FailedCheck::Visibility))?;
-    let action = service
-        .registry
-        .actions()
-        .actions
-        .iter()
-        .find(|action| action.id == action_id)
-        .ok_or_else(|| concealed(FailedCheck::Visibility))?;
     let CompiledActionExecution::Proposal { proposal } = &action.execution else {
-        return Err(concealed(FailedCheck::Operation));
+        return Err(concealed(FailedCheck::Visibility));
     };
-    let authority = match super::proposals::authorize_checked(
-        &service.registry,
-        action,
-        claims,
-        selected,
-        ProposalAuthorityOperation::Lifecycle(operation),
-        Some(id),
-    ) {
-        Ok(authority) => authority,
-        Err(super::proposals::ProposalAdmissionError::Ambiguous(profiles)) => {
-            return Err(crate::correlation::ambiguous_access_profile_response(
-                profiles,
-            ));
-        }
-        Err(super::proposals::ProposalAdmissionError::Refused(check)) => {
-            return Err(super::proposals::known_action_refusal(
-                mutations,
-                action,
-                claims,
-                selected,
-                ProposalAuthorityOperation::Lifecycle(operation),
-                method,
-                correlation,
-                check,
-            )
-            .await);
-        }
+    // An addition download names a file UUID. Its slot comes from the
+    // admitted Action, while mutations and ordinary downloads name a slot.
+    let addition_slot = if addition && method == HttpMethod::Get {
+        proposal
+            .additions
+            .as_ref()
+            .map(|addition| addition.id.as_str())
+    } else {
+        None
     };
+    let slot = addition_slot.unwrap_or(slot);
     let grant = proposal.permissions.iter().find(|grant| {
         grant.profile_id == authority.common.access_profile()
             && grant.operations.contains(&operation)
@@ -220,11 +192,11 @@ async fn authorize(
             &authority,
             method,
             correlation,
-            concealed(FailedCheck::Operation),
+            concealed(FailedCheck::Visibility),
         )
         .await);
     }
-    Ok((action_id, authority))
+    Ok((action, addition_slot, authority))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -249,7 +221,7 @@ async fn mutate(
     let Ok(selected) = super::proposals::selected_profile(raw.as_deref()) else {
         return concealed(FailedCheck::Visibility);
     };
-    let (action_id, authority) = match authorize(
+    let (action, _, authority) = match authorize(
         &service,
         id,
         &slot,
@@ -272,13 +244,13 @@ async fn mutate(
     };
     if let Err(error) = mutations.proposal_visible(id, &authority).await {
         return match error {
-            MutationError::AuthorizationRefused(check) => {
+            MutationError::AuthorizationRefused(_) => {
                 super::proposals::admitted_http_refusal(
                     mutations,
                     &authority,
                     mutation_method(removal, addition),
                     &correlation,
-                    concealed(check),
+                    concealed(FailedCheck::Visibility),
                 )
                 .await
             }
@@ -302,7 +274,7 @@ async fn mutate(
                 )
                 .await
             }
-            error => super::proposals::proposal_problem(error),
+            error => super::proposals::proposal_target_problem(error),
         };
     }
     let Some(key) =
@@ -327,15 +299,8 @@ async fn mutate(
         )
         .await;
     };
-    let action = service
-        .registry
-        .actions()
-        .actions
-        .iter()
-        .find(|action| action.id == action_id)
-        .expect("admitted Action");
     let CompiledActionExecution::Proposal { proposal } = &action.execution else {
-        return concealed(FailedCheck::Operation);
+        return concealed(FailedCheck::Visibility);
     };
     let (content_types, maximum_bytes) = if addition {
         let definition = proposal.additions.as_ref().expect("admitted addition slot");
@@ -390,7 +355,7 @@ async fn mutate(
         (Some(content_type.to_owned()), Some(bytes))
     };
     let input = super::proposals::ProposalMutationInput {
-        action_id: &action_id,
+        action_id: &action.id,
         proposal_id: Some(id),
         operation: ProposalAuthorityOperation::Lifecycle(if addition {
             ProposalOperation::Add
@@ -424,7 +389,7 @@ async fn mutate(
             service.field_encryption.as_deref(),
         ),
         Err(MutationError::PreconditionFailed) => precondition_failed(),
-        Err(error) => super::proposals::proposal_problem(error),
+        Err(error) => super::proposals::proposal_target_problem(error),
     }
 }
 
@@ -451,7 +416,7 @@ async fn download_addition(
 async fn download_file(
     service: Arc<HttpService>,
     id: String,
-    mut slot: String,
+    slot: String,
     correlation: RequestCorrelation,
     claims: VerifiedRequestClaims,
     raw: Option<String>,
@@ -467,25 +432,6 @@ async fn download_file(
         let Ok(file) = Uuid::parse_str(&slot) else {
             return concealed(FailedCheck::Visibility);
         };
-        let action_id = match mutations.proposal_action_id(id).await {
-            Ok(Some(action)) => action,
-            Ok(None) => return concealed(FailedCheck::Visibility),
-            Err(error) => return super::proposals::proposal_problem(error),
-        };
-        let Some(definition) = service
-            .registry
-            .actions()
-            .actions
-            .iter()
-            .find(|action| action.id == action_id)
-            .and_then(|action| match &action.execution {
-                CompiledActionExecution::Proposal { proposal } => proposal.additions.as_ref(),
-                _ => None,
-            })
-        else {
-            return concealed(FailedCheck::Visibility);
-        };
-        slot = definition.id.clone();
         Some(file)
     } else {
         None
@@ -497,7 +443,7 @@ async fn download_file(
         Some(review) => (Some(review.source()), ProposalOperation::GetReviewContext),
         None => (None, ProposalOperation::Get),
     };
-    let (action_id, authority) = match authorize(
+    let (action, addition_slot, authority) = match authorize(
         &service,
         id,
         &slot,
@@ -513,15 +459,6 @@ async fn download_file(
     {
         Ok(value) => value,
         Err(response) => return response,
-    };
-    let Some(action) = service
-        .registry
-        .actions()
-        .actions
-        .iter()
-        .find(|action| action.id == action_id)
-    else {
-        return concealed(FailedCheck::Visibility);
     };
     let Some(records) = super::proposals::review_record_authorities(
         &service.registry,
@@ -553,7 +490,7 @@ async fn download_file(
         .proposal_attachment_download(
             id,
             query.version,
-            &slot,
+            addition_slot.unwrap_or(&slot),
             addition_id,
             &authority,
             review.as_ref(),
@@ -574,7 +511,7 @@ async fn download_file(
             .body(Body::from(bytes))
             .unwrap_or_else(|_| unavailable()),
         Err(MutationError::PreconditionFailed) => concealed(FailedCheck::Visibility),
-        Err(error) => super::proposals::proposal_problem(error),
+        Err(error) => super::proposals::proposal_target_problem(error),
     }
 }
 
