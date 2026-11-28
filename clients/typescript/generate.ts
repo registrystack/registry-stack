@@ -30,11 +30,6 @@ const unconstrained: Record<string, readonly string[]> = {
     '/paths/~1v1~1provider-callbacks~1{provider_id}/post/requestBody/content/application~1json/schema',
     '/paths/~1v1~1provider-callbacks~1{provider_id}~1{token}/post/requestBody/content/application~1json/schema',
   ],
-  'local-directory': [
-    '/paths/~1v1~1records~1contacts~1{record_id}/patch/requestBody/content/application~1json-patch+json/schema/items/properties/value',
-  ],
-  'facility-registry': ['directory-entries', 'operators'].map(route =>
-    '/paths/~1v1~1records~1' + route + '~1{record_id}/patch/requestBody/content/application~1json-patch+json/schema/items/properties/value'),
 }
 
 // Receipt lookups read a retained answer under the caller's original key. The documents
@@ -169,6 +164,13 @@ const bregRoutes = [
 ]
 const bregRoute = new RegExp('^/v1/(?:' + bregRoutes.join('|') + ')$')
 
+// A record patch can target fields of different types, so BReg leaves its value open.
+const bregPatchValue = new RegExp(
+  '^/paths/~1v1~1records~1' + record + '~1\\{record_id\\}/patch/requestBody/content/' +
+  'application~1json-patch\\+json/schema/items/properties/value$',
+  'u',
+)
+
 const isJson = (media: string) => /(?:\/json|\+json)(?:;|$)/u.test(media)
 const members = (value: Node | undefined): [string, any][] => Object.entries(value ?? {})
 const identifier = (value: string) => value.replace(/[^a-zA-Z0-9_]/gu, '_')
@@ -262,7 +264,9 @@ export function generate(source: string, settings: Settings = {}): string {
       }
     }
     if (!keys.some(key => keywords.has(key))) {
-      if (!allowed.has(pointer)) fail(pointer, 'unconstrained schema is outside the reviewed allowlist')
+      if (!allowed.has(pointer) && !(breg && bregPatchValue.test(pointer))) {
+        fail(pointer, 'unconstrained schema is outside the reviewed allowlist')
+      }
       used.add(pointer)
       rules.set(pointer, true)
       return

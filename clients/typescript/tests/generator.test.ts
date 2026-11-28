@@ -46,6 +46,31 @@ function endpoint(operation: object, method = 'get') {
   return { ...document({ type: 'string' }), paths: { '/v1/example': { [method]: { operationId: 'example', responses: success, ...operation } } } }
 }
 
+const recordPath = '/v1/records/licences/{record_id}'
+const patchMedia = 'application/json-patch+json'
+for (const [scope, breg, path, method, media, property] of [
+  ['on a custom record route', true, recordPath, 'patch', patchMedia, 'value'],
+  ['in a non-BReg document', false, recordPath, 'patch', patchMedia, 'value'],
+  ['on an attachment route', true, recordPath + '/attachments/proof', 'patch', patchMedia, 'value'],
+  ['in a POST request', true, recordPath, 'post', patchMedia, 'value'],
+  ['in an ordinary JSON request', true, recordPath, 'patch', 'application/json', 'value'],
+  ['in another patch property', true, recordPath, 'patch', patchMedia, 'extra'],
+] as const) {
+  test('record patch schema ' + scope, () => {
+    const schema = { type: 'array', items: { type: 'object', properties: { [property]: true } } }
+    const operation = { operationId: 'update', responses: success, requestBody: { content: { [media]: { schema } } } }
+    const source = { ...document({ type: 'string' }), paths: { [path]: { [method]: operation } } }
+    const generateClient = () => generate(JSON.stringify(source), { breg })
+    const pointer = '/paths/' + path.replaceAll('/', '~1') + '/' + method + '/requestBody/content/' +
+      media.replaceAll('/', '~1') + '/schema/items/properties/' + property
+    if (scope === 'on a custom record route') {
+      assert.ok(generateClient().includes('// Unconstrained JSON ' + pointer))
+    } else {
+      assert.throws(generateClient, { message: pointer + ': unconstrained schema is outside the reviewed allowlist' })
+    }
+  })
+}
+
 for (const [name, location, schema] of [
   ['filter', 'query', { type: 'object', properties: { value: { type: 'string' } } }],
   ['session', 'cookie', { type: 'string' }],
