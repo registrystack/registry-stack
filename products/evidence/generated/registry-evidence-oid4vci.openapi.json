@@ -664,6 +664,7 @@
         "properties": {
           "error": {
             "enum": [
+              "access_denied",
               "invalid_request",
               "invalid_token",
               "unsupported_grant_type",
@@ -1552,6 +1553,13 @@
             "content": {
               "application/json": {
                 "examples": {
+                  "callerNotAuthorized": {
+                    "summary": "The verified offer caller is not admitted",
+                    "value": {
+                      "error": "access_denied",
+                      "error_description": "the caller is not authorized to create offers"
+                    }
+                  },
                   "catalogRefused": {
                     "summary": "The authenticated Evidence catalog was refused",
                     "value": {
@@ -1569,6 +1577,7 @@
                       "properties": {
                         "error": {
                           "enum": [
+                            "access_denied",
                             "invalid_credential_request"
                           ]
                         }
@@ -1579,7 +1588,7 @@
                 }
               }
             },
-            "description": "Backing Evidence refused authenticated catalog discovery",
+            "description": "The authenticated caller is not admitted to create offers, or backing Evidence refused authenticated catalog discovery",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -2150,6 +2159,13 @@
             "content": {
               "application/json": {
                 "examples": {
+                  "callerNotAuthorized": {
+                    "summary": "The verified offer caller is not admitted",
+                    "value": {
+                      "error": "access_denied",
+                      "error_description": "the caller is not authorized to create offers"
+                    }
+                  },
                   "catalogRefused": {
                     "summary": "The authenticated Evidence catalog was refused",
                     "value": {
@@ -2167,6 +2183,7 @@
                       "properties": {
                         "error": {
                           "enum": [
+                            "access_denied",
                             "invalid_credential_request"
                           ]
                         }
@@ -2177,7 +2194,7 @@
                 }
               }
             },
-            "description": "Backing Evidence refused authenticated catalog discovery",
+            "description": "The authenticated caller is not admitted to create offers, or backing Evidence refused authenticated catalog discovery",
             "headers": {
               "Cache-Control": {
                 "schema": {

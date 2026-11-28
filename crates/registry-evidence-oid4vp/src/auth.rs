@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use registry_platform_authcommon::{
     parse_bearer_token, validate_compact_access_token, BearerParseError, DeclaredScope,
-    FailedCheck, RefusalNote,
+    FailedCheck, RefusalClass, RefusalNote,
 };
 use registry_platform_config::{Admitted, ClientRule, JwksSource, Posture, SecretResolver};
 use registry_platform_oidc::{
@@ -30,6 +30,9 @@ pub enum AuthError {
     Caller(RefusalNote),
     #[error("the presented credential lacks a required scope")]
     Scope(DeclaredScope),
+    /// A development-marked token arrived at a production verifier.
+    #[error("a development-marked token is not accepted in production")]
+    DevelopmentAssertion,
     #[error("the issuer key set is unavailable")]
     KeySource,
 }
@@ -43,6 +46,7 @@ impl AuthError {
             Self::Refused(check) => *check,
             Self::Caller(note) => note.check,
             Self::Scope(_) => FailedCheck::Scope,
+            Self::DevelopmentAssertion => FailedCheck::TaskGrantClaims,
             Self::KeySource => FailedCheck::KeySourceUnavailable,
         }
     }
@@ -244,7 +248,7 @@ impl TokenAuthenticator {
         if self.posture == Posture::Production
             && refuses_development_assertion(&verified, PeerPolicy::RefuseDevelopmentPeer)
         {
-            return Err(AuthError::Refused(FailedCheck::TaskGrantClaims));
+            return Err(AuthError::DevelopmentAssertion);
         }
         // The scope gate runs on the verified token's scope set: a correctly
         // signed token for this audience without the scope grants nothing.
@@ -294,18 +298,10 @@ impl TokenAuthenticator {
 }
 
 fn caller_refusal(refusal: registry_platform_oidc::CallerRefusal) -> AuthError {
-    if matches!(
-        refusal.error,
-        OidcError::Transport(_)
-            | OidcError::BoundedRead(_)
-            | OidcError::FetchUrl(_)
-            | OidcError::HttpStatus(_)
-            | OidcError::InvalidUrl
-            | OidcError::Parse
-            | OidcError::InvalidJwk
-            | OidcError::EmptyKeySet
-            | OidcError::MissingIssuer
-    ) {
+    if matches!(refusal.error, OidcError::DevelopmentAssertion) {
+        return AuthError::DevelopmentAssertion;
+    }
+    if refusal.failed_check().class() == RefusalClass::Unavailable {
         return AuthError::KeySource;
     }
     let mut note = RefusalNote::new(refusal.failed_check());
@@ -321,7 +317,7 @@ mod verifier_key_source_status_tests {
     use registry_platform_oidc::{OidcEndpoint, StaticJwksError};
 
     #[test]
-    fn configuration_errors_keep_their_caller_refusal_status() {
+    fn configuration_errors_map_to_key_source_unavailable() {
         for error in [
             OidcError::StaticKeySet(StaticJwksError::Empty),
             OidcError::ConflictingEndpointConfiguration,
@@ -331,13 +327,16 @@ mod verifier_key_source_status_tests {
                 remedy: "review the issuer endpoint",
             },
         ] {
-            assert!(matches!(
-                caller_refusal(registry_platform_oidc::CallerRefusal {
-                    error,
-                    remedy: None
-                }),
-                AuthError::Caller(_)
-            ));
+            assert!(
+                matches!(
+                    caller_refusal(registry_platform_oidc::CallerRefusal {
+                        error,
+                        remedy: None
+                    }),
+                    AuthError::KeySource
+                ),
+                "expected KeySource"
+            );
         }
         assert!(matches!(
             caller_refusal(registry_platform_oidc::CallerRefusal {

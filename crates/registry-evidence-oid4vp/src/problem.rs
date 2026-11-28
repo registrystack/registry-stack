@@ -18,6 +18,7 @@ pub enum ProblemCode {
     AuditUnavailable,
     BodyTooLarge,
     Capacity,
+    Forbidden,
     InternalError,
     InvalidRequest,
     IssuerUnavailable,
@@ -40,6 +41,7 @@ impl ProblemCode {
         Self::AuditUnavailable,
         Self::BodyTooLarge,
         Self::Capacity,
+        Self::Forbidden,
         Self::InternalError,
         Self::InvalidRequest,
         Self::IssuerUnavailable,
@@ -63,6 +65,7 @@ impl ProblemCode {
             Self::AuditUnavailable => "audit-unavailable",
             Self::BodyTooLarge => "body-too-large",
             Self::Capacity => "capacity",
+            Self::Forbidden => "forbidden",
             Self::InternalError => "internal-error",
             Self::InvalidRequest => "invalid-request",
             Self::IssuerUnavailable => "issuer-unavailable",
@@ -100,6 +103,7 @@ impl ProblemCode {
         match self {
             Self::AuditUnavailable | Self::Capacity | Self::IssuerUnavailable => 503,
             Self::BodyTooLarge => 413,
+            Self::Forbidden => 403,
             Self::InternalError => 500,
             Self::InvalidRequest => 400,
             Self::MethodNotAllowed => 405,
@@ -121,6 +125,7 @@ impl ProblemCode {
                 "Service Unavailable"
             }
             Self::BodyTooLarge => "Payload Too Large",
+            Self::Forbidden => "Forbidden",
             Self::InternalError => "Internal Server Error",
             Self::InvalidRequest => "Invalid Request",
             Self::MethodNotAllowed => "Method Not Allowed",
@@ -146,6 +151,7 @@ impl ProblemCode {
             Self::Capacity => {
                 "The service is at capacity or holds as many sessions as it allows. Retry after the interval given."
             }
+            Self::Forbidden => "The caller is not authorized for this operation.",
             Self::InternalError => "The request could not be completed.",
             Self::InvalidRequest => "The request body is malformed or does not have the required members.",
             Self::IssuerUnavailable => {
@@ -180,7 +186,7 @@ mod tests {
 
     #[test]
     fn the_vocabulary_is_closed_sorted_and_unique() {
-        assert_eq!(ProblemCode::ALL.len(), 17);
+        assert_eq!(ProblemCode::ALL.len(), 18);
         let codes: Vec<&str> = ProblemCode::ALL.iter().map(|p| p.code()).collect();
         let mut sorted = codes.clone();
         sorted.sort_unstable();

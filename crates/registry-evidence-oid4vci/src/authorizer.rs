@@ -60,6 +60,8 @@ pub enum AuthorizationError {
     Caller(RefusalNote),
     #[error("the presented credential lacks a required scope")]
     Scope(DeclaredScope),
+    #[error("a production runtime refuses development-marked credentials")]
+    DevelopmentAssertion,
     #[error("the offer key set is unavailable")]
     KeySource,
 }
@@ -74,6 +76,7 @@ impl AuthorizationError {
             Self::Refused(check) => *check,
             Self::Caller(note) => note.check,
             Self::Scope(_) => FailedCheck::Scope,
+            Self::DevelopmentAssertion => FailedCheck::TaskGrantClaims,
             Self::KeySource => FailedCheck::KeySourceUnavailable,
         }
     }
@@ -294,7 +297,9 @@ impl OfferAuthorizer for MintResourceServer {
             }
             Verification::Fixture(verifier) => {
                 let verified = verifier.verify(credential).await.map_err(|error| {
-                    if is_key_source_failure(&error) {
+                    if matches!(error, OidcError::DevelopmentAssertion) {
+                        AuthorizationError::DevelopmentAssertion
+                    } else if is_key_source_failure(&error) {
                         AuthorizationError::KeySource
                     } else {
                         AuthorizationError::Refused(error.failed_check())
@@ -307,7 +312,7 @@ impl OfferAuthorizer for MintResourceServer {
             if self.posture == Posture::Production
                 && refuses_development_assertion(&verified, PeerPolicy::RefuseDevelopmentPeer)
             {
-                return Err(AuthorizationError::Refused(FailedCheck::TaskGrantClaims));
+                return Err(AuthorizationError::DevelopmentAssertion);
             }
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -398,39 +403,10 @@ impl OfferAuthorizer for MintResourceServer {
 }
 
 /// Whether a verification failure was this deployment's key source rather than
-/// the caller's token.
-///
-/// Every known failure is listed rather than folded into the wildcard, which
-/// covers only variants added to the shared verifier after this was written.
-/// Those default to the caller's side: a failure this code has never seen is
-/// one it cannot honestly describe as an unreachable key set.
+/// the caller's token. Both live outages and configuration-refused key sources
+/// classify under `RefusalClass::Unavailable`.
 fn is_key_source_failure(error: &OidcError) -> bool {
-    match error {
-        OidcError::Transport(_)
-        | OidcError::BoundedRead(_)
-        | OidcError::FetchUrl(_)
-        | OidcError::HttpStatus(_)
-        | OidcError::InvalidUrl
-        | OidcError::Parse
-        | OidcError::InvalidJwk
-        | OidcError::EmptyKeySet
-        | OidcError::MissingIssuer => true,
-        OidcError::IssuerMismatch { .. }
-        | OidcError::MalformedToken
-        | OidcError::AlgorithmNotAllowed
-        | OidcError::TokenTypeNotAllowed
-        | OidcError::MissingKid
-        | OidcError::KidTooLong
-        | OidcError::UnknownKid
-        | OidcError::TokenExpired
-        | OidcError::TokenNotYetValid
-        | OidcError::AudienceMismatch
-        | OidcError::SignatureInvalid
-        | OidcError::InvalidToken
-        | OidcError::ClientNotAllowed
-        | OidcError::AssertionIssuerNotAllowed => false,
-        _ => false,
-    }
+    error.failed_check().class() == registry_platform_authcommon::RefusalClass::Unavailable
 }
 
 #[cfg(test)]
@@ -498,6 +474,9 @@ mod tests {
 }
 
 fn caller_refusal(refusal: registry_platform_oidc::CallerRefusal) -> AuthorizationError {
+    if matches!(refusal.error, OidcError::DevelopmentAssertion) {
+        return AuthorizationError::DevelopmentAssertion;
+    }
     if is_key_source_failure(&refusal.error) {
         return AuthorizationError::KeySource;
     }
@@ -514,7 +493,7 @@ mod offer_key_source_status_tests {
     use registry_platform_oidc::{OidcEndpoint, OidcError, StaticJwksError};
 
     #[test]
-    fn configuration_errors_keep_their_caller_refusal_status() {
+    fn configuration_errors_map_to_key_source_unavailable() {
         for error in [
             OidcError::StaticKeySet(StaticJwksError::Empty),
             OidcError::ConflictingEndpointConfiguration,
@@ -524,13 +503,16 @@ mod offer_key_source_status_tests {
                 remedy: "review the issuer endpoint",
             },
         ] {
-            assert!(matches!(
-                caller_refusal(registry_platform_oidc::CallerRefusal {
-                    error,
-                    remedy: None
-                }),
-                AuthorizationError::Caller(_)
-            ));
+            assert!(
+                matches!(
+                    caller_refusal(registry_platform_oidc::CallerRefusal {
+                        error,
+                        remedy: None
+                    }),
+                    AuthorizationError::KeySource
+                ),
+                "expected KeySource"
+            );
         }
         assert!(matches!(
             caller_refusal(registry_platform_oidc::CallerRefusal {

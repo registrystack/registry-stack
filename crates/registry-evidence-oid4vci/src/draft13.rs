@@ -40,7 +40,7 @@ use crate::{
     config::DeliveryConfig,
     contracts::{
         bearer_problem_response, catalog_refusal_response, framework_response, json_response,
-        problem_response, retry_response,
+        offer_forbidden_response, problem_response, retry_response,
     },
     metadata::{CredentialCatalog, ES256},
     CREDENTIAL_FORMAT, PRE_AUTHORIZED_CODE_GRANT_TYPE, TRANSACTION_CODE_INPUT_MODE,
@@ -168,7 +168,7 @@ pub(crate) fn openapi_paths() -> Vec<(&'static str, Value)> {
                     "201": json_response("Draft 13 credential offer", "Draft13OfferResponse"),
                     "400": problem_response("The offer request is outside the published catalog"),
                     "401": bearer_problem_response("The offer bearer token is missing or refused"),
-                    "403": catalog_refusal_response(),
+                    "403": offer_forbidden_response(),
                     "408": problem_response("The configured request deadline elapsed"),
                     "429": retry_response("The request budget is spent; retry after the interval in Retry-After"),
                     "413": framework_response("The request body exceeds the configured byte limit"),

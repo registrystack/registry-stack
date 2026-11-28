@@ -227,7 +227,7 @@ async fn each_refusal_is_counted_and_logged_under_its_check() {
         l,
         c,
         FailedCheck::Scope,
-        401,
+        403,
         create(Some(bearer(&unscoped))).into_future(),
     )
     .await;
@@ -286,7 +286,7 @@ async fn each_refusal_is_counted_and_logged_under_its_check() {
         l,
         c,
         FailedCheck::TokenClient,
-        401,
+        403,
         read(
             Some(bearer(&applicant_as_reader)),
             reference.clone(),
@@ -300,7 +300,7 @@ async fn each_refusal_is_counted_and_logged_under_its_check() {
         l,
         c,
         FailedCheck::Scope,
-        401,
+        403,
         read(
             Some(bearer(&reader_wrong_scope)),
             reference.clone(),

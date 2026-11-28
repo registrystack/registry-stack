@@ -430,6 +430,7 @@ fn normalized_status(status: StatusCode) -> &'static str {
 
 fn normalized_problem(problem: &str) -> &'static str {
     match problem {
+        "access_denied" => "access_denied",
         "invalid_request" => "invalid_request",
         "invalid_token" => "invalid_token",
         "unsupported_grant_type" => "unsupported_grant_type",

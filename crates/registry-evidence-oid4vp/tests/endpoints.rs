@@ -130,9 +130,20 @@ async fn creating_a_session_requires_a_valid_applicant_token() {
 
     // A correctly signed token for this audience without the session scope.
     let unscoped = harness.token("portal", "user-1", "something:else");
-    create(&server, &unscoped, "national-id")
-        .await
-        .assert_status_unauthorized();
+    let refused = create(&server, &unscoped, "national-id").await;
+    refused.assert_status_forbidden();
+    assert!(refused.maybe_header("www-authenticate").is_none());
+
+    // An identity-only token (openid only, no actor kind) is refused as 403 forbidden.
+    let identity_only = harness.token("portal", "user-1", "openid");
+    let refused = create(&server, &identity_only, "national-id").await;
+    refused.assert_status_forbidden();
+    assert!(refused.maybe_header("www-authenticate").is_none());
+    let body: Value = refused.json();
+    assert_eq!(
+        body["type"],
+        "https://id.registrystack.org/problems/registry-evidence-oid4vp/forbidden"
+    );
 
     let token = harness.applicant_token("portal", "user-1");
     let created = create(&server, &token, "national-id").await;

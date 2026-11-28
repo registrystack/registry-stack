@@ -387,7 +387,11 @@ async fn ordinary_offer_token_posture_refuses_development_in_production() {
     let config = offer_config(FIXTURE_ISSUER, OFFER_AUDIENCE, AccessTokenAlgorithm::ES256);
     assert_eq!(
         resource_server(&config, &keys).authorize(&token).await,
-        Err(AuthorizationError::Refused(FailedCheck::TaskGrantClaims))
+        Err(AuthorizationError::DevelopmentAssertion)
+    );
+    assert_eq!(
+        AuthorizationError::DevelopmentAssertion.failed_check(),
+        FailedCheck::TaskGrantClaims
     );
     resource_server(&config, &keys)
         .with_posture(registry_platform_config::Posture::Development)

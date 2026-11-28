@@ -1524,13 +1524,58 @@ fn holder_public_key(jwk: &PublicJwk) -> Option<HolderPublicKey> {
     key.is_acceptable().then_some(key)
 }
 
+/// Map any failed check on the offer boundary to its OAuth JSON refusal
+/// response through the shared [`registry_platform_authcommon::RefusalClass`],
+/// so a new check cannot get a status without a class.
+#[deny(clippy::wildcard_enum_match_arm)]
+fn offer_refusal_response(check: FailedCheck, missing_credential: bool) -> Response {
+    use registry_platform_authcommon::RefusalClass;
+    match check.class() {
+        RefusalClass::Credential => unauthorized(
+            check,
+            if missing_credential {
+                "a bearer access token is required"
+            } else {
+                "the presented credential was refused"
+            },
+        ),
+        RefusalClass::Admission => refusal(
+            StatusCode::FORBIDDEN,
+            "access_denied",
+            "the caller is not authorized to create offers",
+            check,
+        ),
+        RefusalClass::Unavailable => {
+            if matches!(check, FailedCheck::RateLimit) {
+                refused(
+                    problem(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "temporarily_unavailable",
+                        "too many requests; retry after the interval in Retry-After",
+                    ),
+                    check,
+                )
+            } else {
+                refused(
+                    problem(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "temporarily_unavailable",
+                        "offers cannot be authorized at the moment",
+                    ),
+                    check,
+                )
+            }
+        }
+    }
+}
+
 /// Authorize one offer request, or answer why not.
 async fn authorize_offer(
     service: &DeliveryService,
     headers: &HeaderMap,
 ) -> Result<crate::authorizer::AuthorizedOffer, Response> {
-    let credential = bearer_credential(headers)
-        .map_err(|check| unauthorized(check, "a bearer access token is required"))?;
+    let credential =
+        bearer_credential(headers).map_err(|check| offer_refusal_response(check, true))?;
     service
         .authorizer
         .authorize(credential)
@@ -1538,30 +1583,24 @@ async fn authorize_offer(
         .map_err(|error| {
             let check = error.failed_check();
             match error {
-                AuthorizationError::Missing => {
-                    unauthorized(check, "a bearer access token is required")
-                }
-                AuthorizationError::Refused(_) => {
-                    unauthorized(check, "the presented credential was refused")
+                AuthorizationError::DevelopmentAssertion => unauthorized(
+                    FailedCheck::TaskGrantClaims,
+                    "the presented credential was refused",
+                ),
+                AuthorizationError::Missing => offer_refusal_response(check, true),
+                AuthorizationError::Refused(_) | AuthorizationError::KeySource => {
+                    offer_refusal_response(check, false)
                 }
                 AuthorizationError::Caller(note) => {
-                    let mut response = unauthorized(check, "the presented credential was refused");
+                    let mut response = offer_refusal_response(check, false);
                     response.extensions_mut().insert(note);
                     response
                 }
                 AuthorizationError::Scope(scope) => {
-                    let mut response = unauthorized(check, "the presented credential was refused");
+                    let mut response = offer_refusal_response(check, false);
                     response.extensions_mut().insert(scope);
                     response
                 }
-                AuthorizationError::KeySource => refused(
-                    problem(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "temporarily_unavailable",
-                        "offers cannot be authorized at the moment",
-                    ),
-                    check,
-                ),
             }
         })
 }
@@ -2636,7 +2675,7 @@ mod tests {
                 }
                 Posture::Production => assert!(matches!(
                     result,
-                    Err(AuthorizationError::Refused(FailedCheck::TaskGrantClaims))
+                    Err(AuthorizationError::DevelopmentAssertion)
                 )),
             }
         }
@@ -3506,10 +3545,14 @@ mod tests {
                     if state == "ordinary" {
                         StatusCode::CREATED
                     } else {
-                        StatusCode::UNAUTHORIZED
+                        StatusCode::FORBIDDEN
                     },
                     "renamed={renamed}, state={state}"
                 );
+                if state != "ordinary" {
+                    assert!(response.maybe_header("www-authenticate").is_none());
+                    assert_eq!(response.json::<Value>()["error"], "access_denied");
+                }
             }
             assert!(issuer.requests().is_empty());
         }
@@ -4151,7 +4194,10 @@ mod tests {
             .add_header("authorization", "Bearer scope-canary-held-by-the-token")
             .json(&offer_body(false))
             .await;
-        assert_eq!(refused.status_code(), StatusCode::UNAUTHORIZED);
+        assert_eq!(refused.status_code(), StatusCode::FORBIDDEN);
+        assert!(refused.maybe_header("www-authenticate").is_none());
+        let body: Value = refused.json();
+        assert_eq!(body["error"], "access_denied");
 
         let rendered = String::from_utf8(buffer.0.lock().expect("log buffer lock").clone())
             .expect("logs are UTF-8");
@@ -6030,6 +6076,26 @@ mod tests {
                 }))
                 .await,
         );
+
+        // Offer caller admission refused (scope/client/actor-kind): 403 access_denied.
+        let admission_service = Arc::new(DeliveryService::with_halves(
+            load_deployment(directory.path()),
+            Arc::new(ScopeGateAuthorizer),
+            Arc::new(RecordingIssuer::new()),
+            test_audit(),
+        ));
+        let admission_server = TestServer::new(build_app(Arc::clone(&admission_service)));
+        services.push(admission_service);
+        current.set(6);
+        put(
+            "offer-admission-refused",
+            Some(FailedCheck::Scope),
+            admission_server
+                .post(OFFERS_PATH)
+                .add_header("authorization", format!("Bearer {OFFER_TOKEN}"))
+                .json(&offer_body(false))
+                .await,
+        );
         (cases, services)
     }
 
@@ -6113,5 +6179,209 @@ mod tests {
         ] {
             assert!(!rendered.contains(canary), "logs rendered {canary}");
         }
+    }
+
+    #[test]
+    fn offer_refusal_response_covers_every_failed_check() {
+        use registry_platform_authcommon::RefusalClass;
+        for check in FailedCheck::ALL {
+            let response = offer_refusal_response(check, false);
+            match check.class() {
+                RefusalClass::Credential => {
+                    assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{check:?}");
+                    assert_eq!(
+                        response.headers().get(WWW_AUTHENTICATE),
+                        Some(&HeaderValue::from_static("Bearer")),
+                        "{check:?}"
+                    );
+                }
+                RefusalClass::Admission => {
+                    assert_eq!(response.status(), StatusCode::FORBIDDEN, "{check:?}");
+                    assert!(
+                        response.headers().get(WWW_AUTHENTICATE).is_none(),
+                        "{check:?}"
+                    );
+                }
+                RefusalClass::Unavailable => {
+                    let expected = if check == FailedCheck::RateLimit {
+                        StatusCode::TOO_MANY_REQUESTS
+                    } else {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    };
+                    assert_eq!(response.status(), expected, "{check:?}");
+                    assert!(
+                        response.headers().get(WWW_AUTHENTICATE).is_none(),
+                        "{check:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn offer_admission_refusals_answer_403_access_denied_while_credential_refusals_keep_401()
+    {
+        let directory = canonical_tempdir();
+        let issuer = registry_platform_testing::MockHttpUpstream::start().await;
+        let key = private_jwk("offer-admission-test");
+        issuer
+            .expect("GET", "/jwks.json")
+            .respond_json(200, json!({"keys": [public_jwk(&key)]}))
+            .await;
+        let write_config = |declared_kind: Option<&str>| {
+            let kind_line = declared_kind
+                .map(|kind| format!("      actorKind: {kind}\n"))
+                .unwrap_or_default();
+            let path = directory.path().join(format!(
+                "offer-admission-{}.yaml",
+                declared_kind.unwrap_or("none")
+            ));
+            let base =
+                include_str!("../../../products/evidence/examples/oid4vci-runtime/runtime.yaml");
+            let rendered = base
+                .replace(
+                    "      issuer: https://mint.example.org",
+                    &format!("      issuer: {}", issuer.url()),
+                )
+                .replace(
+                    "      jwksSource: {type: uri, uri: https://mint.example.org/.well-known/jwks.json}",
+                    &format!(
+                        "      jwksSource: {{type: uri, uri: {}/jwks.json}}\n      algorithms: [ES256]\n{kind_line}",
+                        issuer.url()
+                    ),
+                );
+            fs::write(&path, rendered).unwrap();
+            DeliveryConfig::load(
+                &path,
+                registry_platform_config::DeclaredPosture {
+                    posture: registry_platform_config::Posture::Development,
+                    source: registry_platform_config::PostureSource::Flag,
+                },
+            )
+            .unwrap()
+        };
+
+        let config = write_config(None);
+        let authorizer = Arc::new(
+            MintResourceServer::from_config(&config.offers)
+                .unwrap()
+                .with_posture(registry_platform_config::Posture::Production),
+        );
+        let service = Arc::new(DeliveryService::with_halves(
+            load_deployment(directory.path()),
+            authorizer,
+            Arc::new(RecordingIssuer::new()),
+            test_audit(),
+        ));
+        let server = TestServer::new(build_app(Arc::clone(&service)));
+
+        let sign = |extra: Value| {
+            let now = now();
+            let mut claims = json!({
+                "iss": issuer.url(),
+                "aud": "https://wallet.example.org",
+                "sub": "caller-1",
+                "client_id": "adopter-front-end",
+                "scope": "oid4vci:offer",
+                "iat": now,
+                "exp": now + 300,
+            });
+            for (k, v) in extra.as_object().unwrap() {
+                claims[k] = v.clone();
+            }
+            proof_jwt_with_header(
+                &key,
+                json!({"alg": "ES256", "typ": "at+jwt", "kid": "offer-admission-test"}),
+                claims,
+            )
+        };
+
+        // Identity-only token -> 403 access_denied without WWW-Authenticate.
+        let identity_only = sign(json!({"scope": "openid profile"}));
+        let res = server
+            .post(OFFERS_PATH)
+            .add_header("authorization", format!("Bearer {identity_only}"))
+            .json(&offer_body(false))
+            .await;
+        assert_eq!(res.status_code(), StatusCode::FORBIDDEN);
+        assert!(res.maybe_header("www-authenticate").is_none());
+        assert_eq!(res.json::<Value>()["error"], "access_denied");
+
+        // Unlisted client -> 403 access_denied without WWW-Authenticate.
+        let unlisted = sign(json!({"client_id": "other-client"}));
+        let res = server
+            .post(OFFERS_PATH)
+            .add_header("authorization", format!("Bearer {unlisted}"))
+            .json(&offer_body(false))
+            .await;
+        assert_eq!(res.status_code(), StatusCode::FORBIDDEN);
+        assert!(res.maybe_header("www-authenticate").is_none());
+        assert_eq!(res.json::<Value>()["error"], "access_denied");
+
+        // Missing required scope -> 403 access_denied without WWW-Authenticate.
+        let wrong_scope = sign(json!({"scope": "other:scope"}));
+        let res = server
+            .post(OFFERS_PATH)
+            .add_header("authorization", format!("Bearer {wrong_scope}"))
+            .json(&offer_body(false))
+            .await;
+        assert_eq!(res.status_code(), StatusCode::FORBIDDEN);
+        assert!(res.maybe_header("www-authenticate").is_none());
+        assert_eq!(res.json::<Value>()["error"], "access_denied");
+
+        // Development-marked token in production -> 401 invalid_token with Bearer challenge.
+        let dev_marked = sign(json!({"registry_posture": "development"}));
+        let res = server
+            .post(OFFERS_PATH)
+            .add_header("authorization", format!("Bearer {dev_marked}"))
+            .json(&offer_body(false))
+            .await;
+        assert_eq!(res.status_code(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            res.maybe_header("www-authenticate")
+                .and_then(|v| v.to_str().ok().map(str::to_owned))
+                .as_deref(),
+            Some("Bearer")
+        );
+        assert_eq!(res.json::<Value>()["error"], "invalid_token");
+
+        // Anonymous request -> 401 invalid_token with Bearer challenge.
+        let res = server.post(OFFERS_PATH).json(&offer_body(false)).await;
+        assert_eq!(res.status_code(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            res.maybe_header("www-authenticate")
+                .and_then(|v| v.to_str().ok().map(str::to_owned))
+                .as_deref(),
+            Some("Bearer")
+        );
+        assert_eq!(res.json::<Value>()["error"], "invalid_token");
+
+        // Kind conflict against declared issuer actor kind -> 403 access_denied.
+        let declared_config = write_config(Some("service"));
+        let declared_authorizer =
+            Arc::new(MintResourceServer::from_config(&declared_config.offers).unwrap());
+        let declared_service = Arc::new(DeliveryService::with_halves(
+            load_deployment(directory.path()),
+            declared_authorizer,
+            Arc::new(RecordingIssuer::new()),
+            test_audit(),
+        ));
+        let declared_server = TestServer::new(build_app(declared_service));
+        let kind_conflict = sign(json!({"registry_actor_kind": "human"}));
+        let res = declared_server
+            .post(OFFERS_PATH)
+            .add_header("authorization", format!("Bearer {kind_conflict}"))
+            .json(&offer_body(false))
+            .await;
+        assert_eq!(res.status_code(), StatusCode::FORBIDDEN);
+        assert!(res.maybe_header("www-authenticate").is_none());
+        assert_eq!(res.json::<Value>()["error"], "access_denied");
+
+        // Observability metrics record error="access_denied", not error="other".
+        let metrics_text = service.metrics.render();
+        assert!(
+            metrics_text.contains("error=\"access_denied\""),
+            "{metrics_text}"
+        );
     }
 }

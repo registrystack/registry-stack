@@ -183,9 +183,9 @@ async fn only_the_evidence_service_credential_reads() {
     let wrong_client = harness.token("portal", "user-1", READ_SCOPE);
     let missing_scope = harness.token("evidence", "evidence-service", "something:else");
     for token in [&applicant, &wrong_client, &missing_scope] {
-        read(&server, token, &exchange.reference, &issuer, "user-1")
-            .await
-            .assert_status_unauthorized();
+        let refused = read(&server, token, &exchange.reference, &issuer, "user-1").await;
+        refused.assert_status_forbidden();
+        assert!(refused.maybe_header("www-authenticate").is_none());
     }
 
     read(
