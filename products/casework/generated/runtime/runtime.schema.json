@@ -160,7 +160,7 @@
         },
         "humanSourceAuthentication": {
           "$ref": "#/$defs/HumanSourceAuthentication",
-          "description": "Opt in to independently verified, same-human source credentials."
+          "description": "Independently verified, same-human source credential audience."
         },
         "resource": {
           "type": "string"
@@ -182,6 +182,7 @@
         }
       },
       "required": [
+        "humanSourceAuthentication",
         "baseUrl",
         "statusProfile",
         "tokenEndpoint",

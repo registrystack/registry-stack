@@ -114,6 +114,7 @@ impl Fixture {
             }}}},
             "audit": {"path": path.join("audit.ndjson"), "hashKeyRef": "secret:file/audit"},
             "contextProviders": {"facility-registry": {
+                "humanSourceAuthentication": {"audience": "urn:example:registry"},
                 "baseUrl": url,
                 "statusProfile": "casework-review-status",
                 "tokenEndpoint": format!("{url}/token"),

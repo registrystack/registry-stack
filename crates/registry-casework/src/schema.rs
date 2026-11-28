@@ -799,6 +799,9 @@ mod tests {
         instance["audit"]["hashKeyRef"] = Value::String("secret:env/CASEWORK_AUDIT_KEY".to_owned());
         instance["contextProviders"] = serde_json::json!({
             "facility-registry": {
+                "humanSourceAuthentication": {
+                    "audience": "urn:example:registry"
+                },
                 "baseUrl": "https://registry.example.test",
                 "statusProfile": "casework-review-status",
                 "tokenEndpoint": "https://identity.example.test/oauth2/token",

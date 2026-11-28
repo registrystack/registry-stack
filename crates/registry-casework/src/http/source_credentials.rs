@@ -26,35 +26,57 @@ impl FromRequestParts<HttpState> for RequestState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CollectionTarget {
+    Reviewer,
+    Supervisor,
+    Administrator,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskTargetKind {
+    Read,
+    Assign,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RequestTargetKind {
+    History,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
-    Collection,
-    Task(Uuid),
-    Request(Uuid),
+    Collection(CollectionTarget),
+    Task { id: Uuid, kind: TaskTargetKind },
+    Request { id: Uuid, kind: RequestTargetKind },
 }
 
 fn target(method: &Method, path: &str) -> Option<Target> {
-    if method == Method::GET
-        && [
-            "/v1/review-tasks",
-            "/v1/review-tasks/next",
-            "/v1/review-tasks/holdings",
-            "/v1/review-tasks/own-decisions",
-            "/v1/review-tasks/supervision",
-        ]
-        .contains(&path)
-    {
-        return Some(Target::Collection);
+    if method == Method::GET {
+        match path {
+            "/v1/review-tasks"
+            | "/v1/review-tasks/next"
+            | "/v1/review-tasks/holdings"
+            | "/v1/review-tasks/own-decisions" => {
+                return Some(Target::Collection(CollectionTarget::Reviewer));
+            }
+            "/v1/review-tasks/supervision" => {
+                return Some(Target::Collection(CollectionTarget::Supervisor));
+            }
+            _ => {}
+        }
     }
-    if method == Method::POST
-        && [
-            "/v1/directory/clocks/recompute/preview",
-            "/v1/directory/clocks/recompute/apply",
-            "/v1/directory/caseload/preview",
-            "/v1/directory/caseload/apply",
-        ]
-        .contains(&path)
-    {
-        return Some(Target::Collection);
+    if method == Method::POST {
+        match path {
+            "/v1/directory/clocks/recompute/preview" | "/v1/directory/clocks/recompute/apply" => {
+                return Some(Target::Collection(CollectionTarget::Administrator));
+            }
+            "/v1/directory/caseload/preview" | "/v1/directory/caseload/apply" => {
+                return Some(Target::Collection(CollectionTarget::Supervisor));
+            }
+            _ => {}
+        }
     }
     let parts: Vec<_> = path.split('/').collect();
     if parts.len() < 4 || !parts[0].is_empty() || parts[1] != "v1" {
@@ -63,27 +85,37 @@ fn target(method: &Method, path: &str) -> Option<Target> {
     let id = Uuid::parse_str(parts[3]).ok()?;
     let suffix = parts.get(4).copied().unwrap_or("");
     if parts[2] == "review-tasks" && parts.len() <= 5 {
-        let admitted = (method == Method::GET
-            && ["", "context", "draft", "task-templates", "task-grants"].contains(&suffix))
+        let kind = if method == Method::GET && suffix.is_empty() {
+            Some(TaskTargetKind::Read)
+        } else if method == Method::POST && suffix == "assign" {
+            Some(TaskTargetKind::Assign)
+        } else if (method == Method::GET
+            && ["context", "draft", "task-templates", "task-grants"].contains(&suffix))
             || (method == Method::POST
-                && [
-                    "claim",
-                    "assign",
-                    "delegate",
-                    "decisions",
-                    "asks",
-                    "task-grants",
-                ]
-                .contains(&suffix))
-            || ((method == Method::PUT || method == Method::DELETE) && suffix == "draft");
-        return admitted.then_some(Target::Task(id));
+                && ["claim", "delegate", "decisions", "asks", "task-grants"].contains(&suffix))
+            || ((method == Method::PUT || method == Method::DELETE) && suffix == "draft")
+        {
+            Some(TaskTargetKind::Other)
+        } else {
+            None
+        };
+        return kind.map(|kind| Target::Task { id, kind });
     }
-    if parts[2] == "review-requests"
-        && parts.len() == 5
-        && ((method == Method::GET && ["history", "clocks"].contains(&suffix))
-            || (method == Method::POST && suffix == "notes"))
-    {
-        return Some(Target::Request(id));
+    if parts[2] == "review-requests" && parts.len() == 5 {
+        if method == Method::GET && suffix == "history" {
+            return Some(Target::Request {
+                id,
+                kind: RequestTargetKind::History,
+            });
+        }
+        if (method == Method::GET && suffix == "clocks")
+            || (method == Method::POST && suffix == "notes")
+        {
+            return Some(Target::Request {
+                id,
+                kind: RequestTargetKind::Other,
+            });
+        }
     }
     None
 }
@@ -103,6 +135,16 @@ pub(super) async fn boundary(
     next: Next,
 ) -> Response {
     if !request.headers().contains_key(SOURCE_AUTHORIZATION_HEADER) {
+        if let Err(error) = require_source_authorization(
+            &state,
+            request.method(),
+            request.uri().path(),
+            request.headers(),
+        )
+        .await
+        {
+            return error.into_response();
+        }
         return next.run(request).await;
     }
     let admitted = admit(
@@ -129,18 +171,114 @@ pub(super) async fn boundary(
     }
 }
 
+/// Refuses a human request to a current-source target when
+/// `Registry-Source-Authorization` is omitted, before any call to the source.
+/// Single-target visibility runs first so invisible and unknown targets keep
+/// their concealed 404 answer.
+async fn require_source_authorization(
+    state: &HttpState,
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+) -> Result<(), HttpError> {
+    let Some(target) = target(method, path) else {
+        return Ok(());
+    };
+    let Ok((actor, _)) = authenticate(state, headers).await else {
+        return Ok(());
+    };
+    match target {
+        Target::Collection(kind) => {
+            let role_matches = match kind {
+                CollectionTarget::Reviewer => {
+                    matches!(
+                        actor.role,
+                        CaseworkActsAs::Staff | CaseworkActsAs::Supervisor
+                    )
+                }
+                CollectionTarget::Supervisor => actor.role == CaseworkActsAs::Supervisor,
+                CollectionTarget::Administrator => actor.role == CaseworkActsAs::Administrator,
+            };
+            if !role_matches || !state.service.has_any_current_source_policy() {
+                return Ok(());
+            }
+            if state.service.has_only_current_source_policies()
+                || headers.contains_key(SOURCE_PROFILE_HEADER)
+            {
+                return Err(HttpError::SourceAuthorizationRequired);
+            }
+            Ok(())
+        }
+        Target::Task { id, kind } => {
+            let role_matches = match kind {
+                TaskTargetKind::Assign => actor.role == CaseworkActsAs::Supervisor,
+                TaskTargetKind::Read | TaskTargetKind::Other => {
+                    matches!(
+                        actor.role,
+                        CaseworkActsAs::Staff | CaseworkActsAs::Supervisor
+                    )
+                }
+            };
+            if !role_matches {
+                return Ok(());
+            }
+            match state
+                .service
+                .requires_human_source_for_task(
+                    &actor,
+                    id,
+                    kind == TaskTargetKind::Read,
+                    kind == TaskTargetKind::Assign,
+                )
+                .await
+            {
+                Ok(true) => Err(HttpError::SourceAuthorizationRequired),
+                Ok(false)
+                | Err(
+                    ReviewRuntimeError::NotFound
+                    | ReviewRuntimeError::Forbidden(_)
+                    | ReviewRuntimeError::ResultExpired,
+                ) => Ok(()),
+                Err(error) => Err(error.into()),
+            }
+        }
+        Target::Request { id, kind } => {
+            if !matches!(
+                actor.role,
+                CaseworkActsAs::Staff | CaseworkActsAs::Supervisor
+            ) {
+                return Ok(());
+            }
+            match state
+                .service
+                .requires_human_source_for_request(&actor, id, kind == RequestTargetKind::History)
+                .await
+            {
+                Ok(true) => Err(HttpError::SourceAuthorizationRequired),
+                Ok(false)
+                | Err(
+                    ReviewRuntimeError::NotFound
+                    | ReviewRuntimeError::Forbidden(_)
+                    | ReviewRuntimeError::ResultExpired,
+                ) => Ok(()),
+                Err(error) => Err(error.into()),
+            }
+        }
+    }
+}
+
 /// Target-dependent refusals keep the ordinary concealed-row shape: a refused
 /// source credential on a current-source target, or an unknown target id,
 /// answers as not found.
 fn conceal_target_error(target: Target, error: HttpError) -> HttpError {
     match (target, error) {
-        (Target::Task(_) | Target::Request(_), HttpError::NotFound(check)) => {
+        (Target::Task { .. } | Target::Request { .. }, HttpError::NotFound(check)) => {
             HttpError::NotFound(check)
         }
-        (Target::Task(_) | Target::Request(_), HttpError::AuthenticationRefused(check)) => {
+        (Target::Task { .. } | Target::Request { .. }, HttpError::AuthenticationRefused(check)) => {
             HttpError::NotFound(check)
         }
-        (Target::Task(_) | Target::Request(_), HttpError::SourceProfileNotApplicable) => {
+        (Target::Task { .. } | Target::Request { .. }, HttpError::SourceProfileNotApplicable) => {
             HttpError::NotFound(FailedCheck::Visibility)
         }
         (_, error) => error,
@@ -179,11 +317,11 @@ async fn admit(
         .service
         .human_source_provider(
             match target {
-                Target::Task(id) => Some(id),
+                Target::Task { id, .. } => Some(id),
                 _ => None,
             },
             match target {
-                Target::Request(id) => Some(id),
+                Target::Request { id, .. } => Some(id),
                 _ => None,
             },
         )
@@ -213,6 +351,7 @@ async fn admit(
     providers.insert(provider, Arc::new(scoped));
     let mut state = state.clone();
     state.service.providers = Arc::new(providers);
+    state.service.source_admitted = true;
     Ok(Some(state))
 }
 
@@ -317,9 +456,17 @@ mod tests {
             assert!(target(&method, &path).is_some(), "{method} {path}");
         }
         for suffix in ["", "/context", "/draft", "/task-templates", "/task-grants"] {
+            let expected_kind = if suffix.is_empty() {
+                TaskTargetKind::Read
+            } else {
+                TaskTargetKind::Other
+            };
             assert_eq!(
                 target(&Method::GET, &format!("/v1/review-tasks/{id}{suffix}")),
-                Some(Target::Task(Uuid::parse_str(id).unwrap()))
+                Some(Target::Task {
+                    id: Uuid::parse_str(id).unwrap(),
+                    kind: expected_kind,
+                })
             );
         }
         for suffix in [

@@ -36,6 +36,7 @@ pub const REQUEST_UNPROCESSABLE_PROBLEM: &str = "request.unprocessable";
 pub const REQUEST_UNSUPPORTED_MEDIA_TYPE_PROBLEM: &str = "request.unsupported-media-type";
 pub const RUNTIME_FAILURE_PROBLEM: &str = "runtime.failure";
 pub const SERVICE_UNAVAILABLE_PROBLEM: &str = "service.unavailable";
+pub const SOURCE_AUTHORIZATION_REQUIRED_PROBLEM: &str = "source-authorization.required";
 pub const SOURCE_BAD_GATEWAY_PROBLEM: &str = "source.bad-gateway";
 pub const SOURCE_PROFILE_NOT_APPLICABLE_PROBLEM: &str = "source-profile.not-applicable";
 pub const SOURCE_PROFILE_REQUIRED_PROBLEM: &str = "source-profile.required";

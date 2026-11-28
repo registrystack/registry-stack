@@ -39,29 +39,31 @@ The source schema is vendored for offline policy compilation. BReg remains the a
 Start the paired projects with `rstack --format json dev start` and leave the
 Proposal pending. Set `CASEWORK_URL` to the `casework` address under `products`
 in its JSON report. Run `rstack dev token RUN --as staff` to write the
-reviewer's owner-only header file, and set `STAFF_HEADER` to the
-`header_file` path of the Casework credential it returns. The file carries the
-bearer and Casework profile.
+reviewer's owner-only header files: set `STAFF_HEADER` to the `header_file`
+path of the `casework` credential (bearer and Casework profile), and set
+`SOURCE_HEADER` to the `header_file` path of the `casework-source` credential
+(`Registry-Source-Authorization` and `Registry-Source-Profile`).
 
-With that header file and `Registry-Source-Profile: proposal-reviewer`, read
-`GET /v1/review-tasks` and inspect the selected task's current context at
-`GET /v1/review-tasks/{taskId}/context`. Set `TASK_ID` to the UUID you reviewed.
-The facility example admits this reviewer with Casework's `staff` profile and
-BReg's `proposal-reviewer` profile, which requires `registry:proposal:review`.
+With both header files, read `GET /v1/review-tasks` and inspect the selected
+task's current context at `GET /v1/review-tasks/{taskId}/context`. Set `TASK_ID`
+to the UUID you reviewed. The facility example admits this reviewer with
+Casework's `staff` profile and BReg's `proposal-reviewer` profile, which
+requires `registry:proposal:review`.
 
 From the directory containing this README, run the
 [staff example](approve-task.sh) with Bash, `curl` and `jq`.
 
 ```sh
-bash ./approve-task.sh "$CASEWORK_URL" "$TASK_ID" "$STAFF_HEADER" proposal-reviewer
+bash ./approve-task.sh "$CASEWORK_URL" "$TASK_ID" "$STAFF_HEADER" "$SOURCE_HEADER"
 ```
 
 The script reads and claims that task with its quoted `If-Match` revision.
 It verifies that the claim returned the same task in the held state and uses
 that holding's revision as `If-Match` for the decision. If the task changes in
 between, the decision is refused. Both writes carry an `Idempotency-Key`.
-The open-task requests send `Registry-Source-Profile` so BReg can enforce
-current disclosure for this reviewer.
+The open-task requests send `Registry-Source-Authorization` and
+`Registry-Source-Profile` so Casework forwards only the BReg-audience source
+token and BReg enforces current disclosure for this reviewer.
 
 After HTTP 204, the script reads `GET /v1/review-tasks/{taskId}` with the
 same Staff header and checks `decidedByCaller` before printing

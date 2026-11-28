@@ -34,6 +34,10 @@ async fn ordinary_http_inbox_pages_a_queue_larger_than_its_scan_budget() {
                         .header("authorization", format!("Bearer {}", reviewer_token(&idp)))
                         .header(CASEWORK_PROFILE_HEADER, "staff")
                         .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                        .header(
+                            SOURCE_AUTHORIZATION_HEADER,
+                            format!("Bearer {}", source_token_value(&idp)),
+                        )
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -84,6 +88,10 @@ async fn live_reference_http_queries_keep_the_complete_scan_refusal() {
                     .header("authorization", format!("Bearer {}", reviewer_token(&idp)))
                     .header(CASEWORK_PROFILE_HEADER, "staff")
                     .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                    .header(
+                        SOURCE_AUTHORIZATION_HEADER,
+                        format!("Bearer {}", source_token_value(&idp)),
+                    )
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -114,11 +122,25 @@ async fn staffing_notice_counts_distinct_available_reviewers_without_exposing_me
         let (accepted, task) = create_task(&app, &database, &idp, &body).await;
         let (client, server) = native_review_client(app).await;
         let supervisor = human_token(&idp, "supervisor", "supervisor");
-        let auth =
-            || CaseworkAuth::new(&supervisor, "supervisor").with_source_profile("reviewer-source");
+        let supervisor_source = source_token_for(&idp, "supervisor");
+        let auth = || {
+            CaseworkAuth::new(&supervisor, "supervisor").with_source_credential(
+                registry_casework_client::HumanSourceCredential::new(
+                    &supervisor_source,
+                    "reviewer-source",
+                ),
+            )
+        };
         let staff = human_token(&idp, "reviewer", "staff");
-        let staff_auth =
-            || CaseworkAuth::new(&staff, "staff").with_source_profile("reviewer-source");
+        let staff_source = source_token(&idp);
+        let staff_auth = || {
+            CaseworkAuth::new(&staff, "staff").with_source_credential(
+                registry_casework_client::HumanSourceCredential::new(
+                    &staff_source,
+                    "reviewer-source",
+                ),
+            )
+        };
         let supervision = client
             .supervisory_review_tasks(
                 auth(),
@@ -247,7 +269,12 @@ async fn staffing_notice_excludes_absent_people_and_the_initiator() {
     let (_, task) = create_task(&app, &database, &idp, &body).await;
     let (client, server) = native_review_client(app).await;
     let staff = human_token(&idp, "reviewer", "staff");
-    let auth = || CaseworkAuth::new(&staff, "staff").with_source_profile("reviewer-source");
+    let staff_source = source_token(&idp);
+    let auth = || {
+        CaseworkAuth::new(&staff, "staff").with_source_credential(
+            registry_casework_client::HumanSourceCredential::new(&staff_source, "reviewer-source"),
+        )
+    };
     assert_eq!(
         client
             .review_task(auth(), task)

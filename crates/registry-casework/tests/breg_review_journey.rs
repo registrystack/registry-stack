@@ -596,14 +596,23 @@ async fn post_review(url: &Url, token: &str, body: &Value, key: &str) -> (Status
     (status, response.json().await.unwrap())
 }
 
-async fn pattern_tasks(url: &Url, token: &str, profile: &str, queue: &str) -> Vec<Value> {
+async fn pattern_tasks(
+    url: &Url,
+    tokens: &(String, String),
+    profile: &str,
+    queue: &str,
+) -> Vec<Value> {
     let response = reqwest::Client::new()
         .get(
             url.join(&format!("v1/review-tasks?queue={queue}&limit=25"))
                 .unwrap(),
         )
-        .bearer_auth(token)
+        .bearer_auth(&tokens.0)
         .header("registry-casework-profile", profile)
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", tokens.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .send()
         .await
@@ -616,7 +625,7 @@ async fn pattern_tasks(url: &Url, token: &str, profile: &str, queue: &str) -> Ve
 
 async fn pattern_decide(
     url: &Url,
-    token: &str,
+    tokens: &(String, String),
     profile: &str,
     task: &Value,
     key_prefix: &str,
@@ -628,8 +637,12 @@ async fn pattern_decide(
             url.join(&format!("v1/review-tasks/{task_id}/claim"))
                 .unwrap(),
         )
-        .bearer_auth(token)
+        .bearer_auth(&tokens.0)
         .header("registry-casework-profile", profile)
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", tokens.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .header(
             "if-match",
@@ -647,8 +660,12 @@ async fn pattern_decide(
             url.join(&format!("v1/review-tasks/{task_id}/decisions"))
                 .unwrap(),
         )
-        .bearer_auth(token)
+        .bearer_auth(&tokens.0)
         .header("registry-casework-profile", profile)
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", tokens.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .header(
             "if-match",
@@ -664,7 +681,7 @@ async fn pattern_decide(
 
 async fn pattern_claim_refused(
     url: &Url,
-    token: &str,
+    tokens: &(String, String),
     profile: &str,
     task: &Value,
     key: &str,
@@ -676,8 +693,12 @@ async fn pattern_claim_refused(
             url.join(&format!("v1/review-tasks/{task_id}/claim"))
                 .unwrap(),
         )
-        .bearer_auth(token)
+        .bearer_auth(&tokens.0)
         .header("registry-casework-profile", profile)
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", tokens.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .header(
             "if-match",
@@ -820,7 +841,8 @@ async fn native_current_source_approval_pattern(pattern: ApprovalPattern, index:
             declared: DeclaredKinds::None,
         }],
     )
-    .expect("one issuer entry");
+    .expect("one issuer entry")
+    .with_human_source_audiences(BTreeMap::from([("facility".into(), BREG_AUDIENCE.into())]));
     let (casework_url, casework_server) = serve(casework_router(HttpState {
         posture: registry_platform_config::PostureReport::new(
             registry_platform_config::DeclaredPosture {
@@ -904,22 +926,30 @@ async fn native_current_source_approval_pattern(pattern: ApprovalPattern, index:
     );
 
     let human = |subject: &str, scopes: &str| {
-        minted(
-            &idp,
-            json!([CASEWORK_AUDIENCE, BREG_AUDIENCE]),
-            subject,
-            "casework-human",
-            scopes,
-            "human",
-            Some("facility-review"),
+        (
+            minted(
+                &idp,
+                json!(CASEWORK_AUDIENCE),
+                subject,
+                "casework-human",
+                scopes,
+                "human",
+                Some("facility-review"),
+            ),
+            minted(
+                &idp,
+                json!(BREG_AUDIENCE),
+                subject,
+                "casework-human",
+                "registry:proposal:review",
+                "human",
+                Some("facility-review"),
+            ),
         )
     };
     let initiator = human(
         initiator_subject,
-        &format!(
-            "casework:{} registry:proposal:review",
-            pattern.first_profile()
-        ),
+        &format!("casework:{}", pattern.first_profile()),
     );
     let initiator_tasks = pattern_tasks(
         &casework_url,
@@ -941,7 +971,7 @@ async fn native_current_source_approval_pattern(pattern: ApprovalPattern, index:
 
     match pattern {
         ApprovalPattern::SingleReviewer => {
-            let reviewer = human("reviewer-one", "casework:staff registry:proposal:review");
+            let reviewer = human("reviewer-one", "casework:staff");
             let tasks = pattern_tasks(&casework_url, &reviewer, "staff", "reviews").await;
             assert_eq!(tasks.len(), 1);
             pattern_decide(
@@ -955,7 +985,7 @@ async fn native_current_source_approval_pattern(pattern: ApprovalPattern, index:
             .await;
         }
         ApprovalPattern::TwoPeer => {
-            let first = human("reviewer-one", "casework:staff registry:proposal:review");
+            let first = human("reviewer-one", "casework:staff");
             let tasks = pattern_tasks(&casework_url, &first, "staff", "reviews").await;
             assert_eq!(tasks.len(), 2);
             pattern_decide(
@@ -984,7 +1014,7 @@ async fn native_current_source_approval_pattern(pattern: ApprovalPattern, index:
                 "review.distinct-approver-required",
             )
             .await;
-            let second = human("reviewer-two", "casework:staff registry:proposal:review");
+            let second = human("reviewer-two", "casework:staff");
             let tasks = pattern_tasks(&casework_url, &second, "staff", "reviews").await;
             assert_eq!(tasks.len(), 1);
             pattern_decide(
@@ -1000,7 +1030,7 @@ async fn native_current_source_approval_pattern(pattern: ApprovalPattern, index:
         ApprovalPattern::TechnicalThenAuthorization => {
             let technical = human(
                 "reviewer-one",
-                "casework:technical-reviewer casework:authorizer registry:proposal:review",
+                "casework:technical-reviewer casework:authorizer",
             );
             let tasks = pattern_tasks(
                 &casework_url,
@@ -1039,10 +1069,7 @@ async fn native_current_source_approval_pattern(pattern: ApprovalPattern, index:
                 "operation.not-authorized",
             )
             .await;
-            let authorizer = human(
-                "authorizer-one",
-                "casework:authorizer registry:proposal:review",
-            );
+            let authorizer = human("authorizer-one", "casework:authorizer");
             let tasks =
                 pattern_tasks(&casework_url, &authorizer, "authorizer", "authorizations").await;
             assert_eq!(tasks.len(), 1);
@@ -1312,7 +1339,8 @@ async fn native_proposal_journey(producer_id: &'static str) {
             declared: DeclaredKinds::None,
         }],
     )
-    .expect("one issuer entry");
+    .expect("one issuer entry")
+    .with_human_source_audiences(BTreeMap::from([("facility".into(), BREG_AUDIENCE.into())]));
     let progress_reads = Arc::new(AtomicUsize::new(0));
     let progress_unavailable = Arc::new(AtomicBool::new(false));
     let progress_counter = Arc::clone(&progress_reads);
@@ -1493,14 +1521,25 @@ async fn native_proposal_journey(producer_id: &'static str) {
     );
     let (status, _) = post_review(&casework_url, &other, &create, "other-producer").await;
     assert!(status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND);
-    let human = minted(
-        &idp,
-        json!([CASEWORK_AUDIENCE, BREG_AUDIENCE]),
-        "reviewer-one",
-        "casework-human",
-        "casework:staff registry:proposal:review",
-        "human",
-        Some("facility-review"),
+    let human = (
+        minted(
+            &idp,
+            json!(CASEWORK_AUDIENCE),
+            "reviewer-one",
+            "casework-human",
+            "casework:staff",
+            "human",
+            Some("facility-review"),
+        ),
+        minted(
+            &idp,
+            json!(BREG_AUDIENCE),
+            "reviewer-one",
+            "casework-human",
+            "registry:proposal:review",
+            "human",
+            Some("facility-review"),
+        ),
     );
     let (_, batch_proposal) = start_proposal(&fixture, &breg_url, &idp, 99).await;
     assert!(
@@ -1525,8 +1564,12 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .join("v1/review-tasks?queue=review&limit=25")
                 .unwrap(),
         )
-        .bearer_auth(&human)
+        .bearer_auth(&human.0)
         .header("registry-casework-profile", "staff")
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", human.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .send()
         .await
@@ -1544,14 +1587,25 @@ async fn native_proposal_journey(producer_id: &'static str) {
         0,
         "the inbox sends no scalar context exchange"
     );
-    let supervisor = minted(
-        &idp,
-        json!([CASEWORK_AUDIENCE, BREG_AUDIENCE]),
-        "supervisor-one",
-        "casework-human",
-        "casework:supervisor registry:proposal:review",
-        "human",
-        Some("facility-review"),
+    let supervisor = (
+        minted(
+            &idp,
+            json!(CASEWORK_AUDIENCE),
+            "supervisor-one",
+            "casework-human",
+            "casework:supervisor",
+            "human",
+            Some("facility-review"),
+        ),
+        minted(
+            &idp,
+            json!(BREG_AUDIENCE),
+            "supervisor-one",
+            "casework-human",
+            "registry:proposal:review",
+            "human",
+            Some("facility-review"),
+        ),
     );
     let batch_task = page["items"]
         .as_array()
@@ -1679,8 +1733,12 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let id = task["taskId"].as_str().unwrap();
     let response = reqwest::Client::new()
         .get(casework_url.join(&format!("v1/review-tasks/{id}")).unwrap())
-        .bearer_auth(&human)
+        .bearer_auth(&human.0)
         .header("registry-casework-profile", "staff")
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", human.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .send()
         .await
@@ -1695,8 +1753,12 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .join(&format!("v1/review-tasks/{id}/context"))
                 .unwrap(),
         )
-        .bearer_auth(&human)
+        .bearer_auth(&human.0)
         .header("registry-casework-profile", "staff")
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", human.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .send()
         .await
@@ -1721,7 +1783,15 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let mut auth_header = tempfile::NamedTempFile::new_in(scratch.path()).unwrap();
     writeln!(
         auth_header,
-        "Authorization: Bearer {human}\nRegistry-Casework-Profile: staff\nRegistry-Review-Profile: staff"
+        "Authorization: Bearer {}\nRegistry-Casework-Profile: staff\nRegistry-Review-Profile: staff",
+        human.0
+    )
+    .unwrap();
+    let mut source_header = tempfile::NamedTempFile::new_in(scratch.path()).unwrap();
+    writeln!(
+        source_header,
+        "Registry-Source-Authorization: Bearer {}\nRegistry-Source-Profile: proposal-reviewer",
+        human.1
     )
     .unwrap();
     let mut example = std::process::Command::new("bash");
@@ -1732,7 +1802,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
         ))
         .args([casework_url.as_str(), id])
         .arg(auth_header.path())
-        .arg("proposal-reviewer");
+        .arg(source_header.path());
     let example = tokio::task::spawn_blocking(move || example.output())
         .await
         .unwrap()
@@ -1766,8 +1836,12 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .join("v1/review-tasks?queue=review&limit=25")
                 .unwrap(),
         )
-        .bearer_auth(&supervisor)
+        .bearer_auth(&supervisor.0)
         .header("registry-casework-profile", "supervisor")
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", supervisor.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .send()
         .await
@@ -1787,8 +1861,12 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .join(&format!("v1/review-tasks/{supervisor_task_id}/claim"))
                 .unwrap(),
         )
-        .bearer_auth(&supervisor)
+        .bearer_auth(&supervisor.0)
         .header("registry-casework-profile", "supervisor")
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", supervisor.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .header(
             "if-match",
@@ -1811,8 +1889,12 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .join(&format!("v1/review-tasks/{supervisor_task_id}/decisions"))
                 .unwrap(),
         )
-        .bearer_auth(&supervisor)
+        .bearer_auth(&supervisor.0)
         .header("registry-casework-profile", "supervisor")
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", supervisor.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .header(
             "if-match",
@@ -1870,8 +1952,12 @@ async fn native_proposal_journey(producer_id: &'static str) {
     assert_eq!(progress_reads.load(Ordering::SeqCst), count);
     let decided_task = reqwest::Client::new()
         .get(casework_url.join(&format!("v1/review-tasks/{id}")).unwrap())
-        .bearer_auth(&human)
+        .bearer_auth(&human.0)
         .header("registry-casework-profile", "staff")
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", human.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .send()
         .await
@@ -1897,8 +1983,12 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .join(&format!("v1/review-tasks/{id}/context"))
                 .unwrap(),
         )
-        .bearer_auth(&human)
+        .bearer_auth(&human.0)
         .header("registry-casework-profile", "staff")
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", human.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .send()
         .await
@@ -1987,24 +2077,39 @@ async fn native_proposal_journey(producer_id: &'static str) {
     // the decision's author, so the retained context stays not found and is
     // indistinguishable from an unknown task.
     admin.execute("INSERT INTO casework_memberships(team_id,issuer,subject,membership_kind) VALUES('reviewers',$1,'reviewer-two','staff')", &[&idp.issuer()]).await.unwrap();
-    let other_reviewer = minted(
-        &idp,
-        json!([CASEWORK_AUDIENCE, BREG_AUDIENCE]),
-        "reviewer-two",
-        "casework-human",
-        "casework:staff registry:proposal:review",
-        "human",
-        Some("facility-review"),
+    let other_reviewer = (
+        minted(
+            &idp,
+            json!(CASEWORK_AUDIENCE),
+            "reviewer-two",
+            "casework-human",
+            "casework:staff",
+            "human",
+            Some("facility-review"),
+        ),
+        minted(
+            &idp,
+            json!(BREG_AUDIENCE),
+            "reviewer-two",
+            "casework-human",
+            "registry:proposal:review",
+            "human",
+            Some("facility-review"),
+        ),
     );
-    let context_body = |task: String, token: String| {
+    let context_body = |task: String, tokens: (String, String)| {
         let url = casework_url
             .join(&format!("v1/review-tasks/{task}/context"))
             .unwrap();
         async move {
             let response = reqwest::Client::new()
                 .get(url)
-                .bearer_auth(&token)
+                .bearer_auth(&tokens.0)
                 .header("registry-casework-profile", "staff")
+                .header(
+                    "registry-source-authorization",
+                    format!("Bearer {}", tokens.1),
+                )
                 .header("registry-source-profile", "proposal-reviewer")
                 .send()
                 .await
@@ -2015,8 +2120,12 @@ async fn native_proposal_journey(producer_id: &'static str) {
     };
     let other_task = reqwest::Client::new()
         .get(casework_url.join(&format!("v1/review-tasks/{id}")).unwrap())
-        .bearer_auth(&other_reviewer)
+        .bearer_auth(&other_reviewer.0)
         .header("registry-casework-profile", "staff")
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", other_reviewer.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .send()
         .await
@@ -2074,7 +2183,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     assert_eq!(retained_task_status, StatusCode::OK, "{retained_task}");
     assert_eq!(retained_task["taskId"], id, "{retained_task}");
     assert_eq!(retained_task["state"], "decided", "{retained_task}");
-    let concealed_context = reqwest::Client::new()
+    let missing_source_context = reqwest::Client::new()
         .get(
             casework_url
                 .join(&format!("v1/review-tasks/{id}/context"))
@@ -2086,6 +2195,37 @@ async fn native_proposal_journey(producer_id: &'static str) {
         .send()
         .await
         .unwrap();
+    assert_eq!(missing_source_context.status(), StatusCode::UNAUTHORIZED);
+    let missing_source_problem: Value = missing_source_context.json().await.unwrap();
+    assert_eq!(
+        missing_source_problem["code"],
+        "source-authorization.required"
+    );
+    let unscoped_breg_source = minted(
+        &idp,
+        json!(BREG_AUDIENCE),
+        "reviewer-one",
+        "casework-human",
+        "registry:other",
+        "human",
+        Some("facility-review"),
+    );
+    let concealed_context = reqwest::Client::new()
+        .get(
+            casework_url
+                .join(&format!("v1/review-tasks/{id}/context"))
+                .unwrap(),
+        )
+        .bearer_auth(&casework_only_human)
+        .header("registry-casework-profile", "staff")
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {unscoped_breg_source}"),
+        )
+        .header("registry-source-profile", "proposal-reviewer")
+        .send()
+        .await
+        .unwrap();
     assert_eq!(concealed_context.status(), StatusCode::NOT_FOUND);
     let retained_note = reqwest::Client::new()
         .post(
@@ -2093,8 +2233,12 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .join(&format!("v1/review-requests/{}/notes", accepted.request_id))
                 .unwrap(),
         )
-        .bearer_auth(&human)
+        .bearer_auth(&human.0)
         .header("registry-casework-profile", "staff")
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", human.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .header("idempotency-key", "native-retained-note")
         .json(&json!({"audience":"reviewers","note":"decision archived"}))
@@ -2153,13 +2297,17 @@ async fn native_proposal_journey(producer_id: &'static str) {
     assert_eq!(unauthorized_terminal_task.status(), StatusCode::NOT_FOUND);
     // A decided task stays listed while BReg still shows the applied
     // Proposal to the reader, although it is no longer reviewable there.
-    let decided_list = |path: &'static str, token: String, profile: &'static str| {
+    let decided_list = |path: &'static str, tokens: (String, String), profile: &'static str| {
         let url = casework_url.join(path).unwrap();
         async move {
             let response = reqwest::Client::new()
                 .get(url)
-                .bearer_auth(&token)
+                .bearer_auth(&tokens.0)
                 .header("registry-casework-profile", profile)
+                .header(
+                    "registry-source-authorization",
+                    format!("Bearer {}", tokens.1),
+                )
                 .header("registry-source-profile", "proposal-reviewer")
                 .send()
                 .await
@@ -2252,8 +2400,12 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .join("v1/review-tasks?queue=review&limit=25")
                 .unwrap(),
         )
-        .bearer_auth(&human)
+        .bearer_auth(&human.0)
         .header("registry-casework-profile", "staff")
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", human.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .send()
         .await
@@ -2307,8 +2459,12 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .join(&format!("v1/review-tasks/{pending_task_id}/claim"))
                 .unwrap(),
         )
-        .bearer_auth(&human)
+        .bearer_auth(&human.0)
         .header("registry-casework-profile", "staff")
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", human.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .header("if-match", format!("\"{pending_revision}\""))
         .header("idempotency-key", "superseded-claim")
@@ -2342,8 +2498,12 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .join("v1/review-tasks?queue=review&limit=25")
                 .unwrap(),
         )
-        .bearer_auth(&human)
+        .bearer_auth(&human.0)
         .header("registry-casework-profile", "staff")
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", human.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .send()
         .await
@@ -2386,8 +2546,12 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .join("v1/review-tasks?queue=review&limit=25")
                 .unwrap(),
         )
-        .bearer_auth(&human)
+        .bearer_auth(&human.0)
         .header("registry-casework-profile", "staff")
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", human.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .send()
         .await
@@ -2407,8 +2571,12 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .join(&format!("v1/review-tasks/{rejected_task_id}/claim"))
                 .unwrap(),
         )
-        .bearer_auth(&human)
+        .bearer_auth(&human.0)
         .header("registry-casework-profile", "staff")
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", human.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .header(
             "if-match",
@@ -2427,8 +2595,12 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 .join(&format!("v1/review-tasks/{rejected_task_id}/decisions"))
                 .unwrap(),
         )
-        .bearer_auth(&human)
+        .bearer_auth(&human.0)
         .header("registry-casework-profile", "staff")
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", human.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .header(
             "if-match",
@@ -2480,8 +2652,12 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 ))
                 .unwrap(),
         )
-        .bearer_auth(&human)
+        .bearer_auth(&human.0)
         .header("registry-casework-profile", "staff")
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", human.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .header("idempotency-key", "native-reject-note")
         .json(&json!({"audience":"reviewers","note":"survey copy filed"}))
@@ -2500,8 +2676,12 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 ))
                 .unwrap(),
         )
-        .bearer_auth(&human)
+        .bearer_auth(&human.0)
         .header("registry-casework-profile", "staff")
+        .header(
+            "registry-source-authorization",
+            format!("Bearer {}", human.1),
+        )
         .header("registry-source-profile", "proposal-reviewer")
         .send()
         .await

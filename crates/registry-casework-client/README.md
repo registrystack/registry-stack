@@ -133,7 +133,8 @@ let page = client.review_tasks(auth, &query).await?;
 Casework independently verifies both credentials as the same direct human;
 BReg still decides source client, profile, scope, purpose and disclosure. The
 source selector is explicit. A conflicting `with_source_profile` refuses before
-I/O. An absent source credential keeps legacy single-bearer behavior. Never
+I/O. Human reads of a current source require `HumanSourceCredential`; omitting
+it refuses before source I/O with `401 source-authorization.required`. Never
 put the source token in a task, draft, request body or recovery object.
 
 Node ordinary source methods append optional

@@ -19,7 +19,15 @@ async fn second_approval_claim_names_distinct_approver_rule_without_membership_d
         .get(0);
     let (client, server) = native_review_client(app.clone()).await;
     let reviewer = human_token(&idp, "reviewer", "staff");
-    let auth = || CaseworkAuth::new(&reviewer, "staff").with_source_profile("reviewer-source");
+    let reviewer_source = source_token(&idp);
+    let auth = || {
+        CaseworkAuth::new(&reviewer, "staff").with_source_credential(
+            registry_casework_client::HumanSourceCredential::new(
+                &reviewer_source,
+                "reviewer-source",
+            ),
+        )
+    };
     let held = client
         .claim_review_task(auth(), first, 1, "claim-distinct-first")
         .await
@@ -49,6 +57,10 @@ async fn second_approval_claim_names_distinct_approver_rule_without_membership_d
                 .header("authorization", format!("Bearer {}", reviewer_token(&idp)))
                 .header(CASEWORK_PROFILE_HEADER, "staff")
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(
+                    SOURCE_AUTHORIZATION_HEADER,
+                    format!("Bearer {}", source_token_value(&idp)),
+                )
                 .header("if-match", "\"1\"")
                 .header("idempotency-key", "claim-distinct-second")
                 .body(Body::empty())
@@ -68,9 +80,15 @@ async fn second_approval_claim_names_distinct_approver_rule_without_membership_d
         );
     }
     let colleague = human_token(&idp, "colleague", "staff");
+    let colleague_source = source_token_for(&idp, "colleague");
     client
         .claim_review_task(
-            CaseworkAuth::new(&colleague, "staff").with_source_profile("reviewer-source"),
+            CaseworkAuth::new(&colleague, "staff").with_source_credential(
+                registry_casework_client::HumanSourceCredential::new(
+                    &colleague_source,
+                    "reviewer-source",
+                ),
+            ),
             second,
             1,
             "claim-distinct-colleague",

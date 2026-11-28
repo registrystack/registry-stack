@@ -950,3 +950,162 @@ async fn intrinsic_answers_are_validated_and_transported_beside_authored_fields_
         .iter()
         .all(|request| request.headers.get("authorization").unwrap() == "Bearer human-bearer"));
 }
+
+#[tokio::test]
+async fn human_reads_forward_only_source_token_with_scalar_breg_audience_single_and_batch() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    fn compact_jwt(claims: Value) -> String {
+        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"ES256","typ":"at+jwt"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
+        let sig = URL_SAFE_NO_PAD.encode(b"synthetic-signature");
+        format!("{header}.{payload}.{sig}")
+    }
+    fn decoded_aud(header: &str) -> Value {
+        let token = header.strip_prefix("Bearer ").expect("bearer header");
+        let payload = token.split('.').nth(1).expect("jwt payload");
+        let bytes = URL_SAFE_NO_PAD.decode(payload).unwrap();
+        let claims: Value = serde_json::from_slice(&bytes).unwrap();
+        claims["aud"].clone()
+    }
+
+    let breg_aud = "urn:test:breg-source";
+    let casework_aud = "urn:test:casework";
+    let source_token = compact_jwt(json!({
+        "iss": "https://idp.example.test",
+        "sub": "reviewer-1",
+        "aud": breg_aud,
+        "registry_actor_kind": "human"
+    }));
+    let casework_token = compact_jwt(json!({
+        "iss": "https://idp.example.test",
+        "sub": "reviewer-1",
+        "aud": casework_aud,
+        "registry_actor_kind": "human"
+    }));
+    assert_ne!(source_token, casework_token);
+
+    let server = MockServer::start().await;
+    let export = export();
+    let first = identity(&export);
+    let mut second = first.clone();
+    second.subject.id = "00000000-0000-4000-8000-000000000002".into();
+    let provider = provider(&server, export.clone());
+
+    // Empty credential must be refused before any I/O.
+    assert_eq!(
+        provider
+            .human_display(HumanDisplayRequest {
+                include_answers: false,
+                identity: &first,
+                source_profile_id: "reviewer",
+                credential: EphemeralCredential::new(""),
+            })
+            .await
+            .unwrap_err(),
+        ReviewContextError::Denied
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    let ask = uuid::Uuid::from_u128(9);
+    let answer =
+        json!({"text":"Applicant live answer","documents":[],"answeredAt":"2026-11-27T01:00:00Z"});
+    mocks(&server, "reviewer", &source_token, true, DIGEST).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/proposals/{ID}/review-context")))
+        .and(query_param("accessProfile", "reviewer"))
+        .and(query_param("include", "answers"))
+        .and(header("authorization", format!("Bearer {source_token}")))
+        .respond_with(response(json!({
+            "id": ID, "actionId": "correct-address", "actionRevision": DIGEST,
+            "submissionVersion": 1, "revision": 2, "effectDigest": DIGEST,
+            "authority": "provider", "policy": {"id": "check", "version": "1", "digest": DIGEST},
+            "subject": {"source": "source", "subjectType": "proposal", "id": ID, "version": "1", "digest": DIGEST},
+            "context": {
+                "reference": "native-proposal",
+                "contract": export.contract,
+                "fields": {"reference": "REF-42"},
+                "asks": [{"id": ask, "text": "Clarify?", "wants": [{"kind": "answer"}], "askedAt": "2026-11-27T00:00:00Z", "state": "answered", "answer": answer}]
+            },
+            "reviewable": true
+        })))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let items = [&first, &second]
+        .into_iter()
+        .map(|id| {
+            json!({
+                "id": id.subject.id, "status": "visible", "context": {
+                    "id": id.subject.id, "actionId": "correct-address", "actionRevision": DIGEST,
+                    "submissionVersion": 1, "revision": 1, "effectDigest": DIGEST,
+                    "authority": "provider", "policy": {"id": "check", "version": "1", "digest": DIGEST},
+                    "subject": {"source": "source", "subjectType": "proposal", "id": id.subject.id, "version": "1", "digest": DIGEST},
+                    "context": {"reference": "native-proposal", "contract": id.contract, "fields": {"reference": "REF-42"}},
+                    "reviewable": true
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    Mock::given(method("GET"))
+        .and(path("/v1/proposals/review-context"))
+        .and(query_param("accessProfile", "reviewer"))
+        .and(query_param(
+            "ids",
+            format!("{},{}", first.subject.id, second.subject.id),
+        ))
+        .and(header("authorization", format!("Bearer {source_token}")))
+        .respond_with(response(json!({"items": items})))
+        .mount(&server)
+        .await;
+
+    let preflight = provider
+        .human_display(HumanDisplayRequest {
+            include_answers: false,
+            identity: &first,
+            source_profile_id: "reviewer",
+            credential: EphemeralCredential::new(&source_token),
+        })
+        .await
+        .unwrap();
+    assert_eq!(preflight.fields["reference"], json!("REF-42"));
+    assert!(preflight.answers.is_empty());
+
+    let display = provider
+        .human_display(HumanDisplayRequest {
+            include_answers: true,
+            identity: &first,
+            source_profile_id: "reviewer",
+            credential: EphemeralCredential::new(&source_token),
+        })
+        .await
+        .unwrap();
+    assert_eq!(display.fields["reference"], json!("REF-42"));
+    assert_eq!(
+        serde_json::to_value(&display.answers[&ask]).unwrap(),
+        answer
+    );
+
+    let batch = provider
+        .human_display_batch(
+            &[first.clone(), second.clone()],
+            "reviewer",
+            EphemeralCredential::new(&source_token),
+        )
+        .await;
+    assert_eq!(batch.len(), 2);
+    assert!(batch.iter().all(Result::is_ok));
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests.len(),
+        6,
+        "3 binding reads + 2 single reads + 1 batch read"
+    );
+    for req in &requests {
+        let auth = req.headers.get("authorization").unwrap().to_str().unwrap();
+        assert_eq!(auth, format!("Bearer {source_token}"));
+        assert_eq!(decoded_aud(auth), json!(breg_aud));
+        assert!(!auth.contains(&casework_token));
+        assert_ne!(auth, "Bearer status-bearer");
+    }
+}

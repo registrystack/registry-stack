@@ -69,9 +69,8 @@ impl BregContextExport {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BregBinding {
-    /// Opt in to independently verified, same-human source credentials.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub human_source_authentication: Option<HumanSourceAuthentication>,
+    /// Independently verified, same-human source credential audience.
+    pub human_source_authentication: HumanSourceAuthentication,
     #[serde(deserialize_with = "registry_casework_core::typed::url")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::Url"))]
     pub base_url: String,
@@ -146,11 +145,7 @@ impl BregBinding {
     /// the identifier themselves are checked when the provider is built.
     pub fn check_offline(&self) -> Result<(), BindingRefusal> {
         use registry_platform_httputil::{valid_resource_uri, validate_requested_scopes};
-        if self
-            .human_source_authentication
-            .as_ref()
-            .is_some_and(|auth| !valid_resource_uri(&auth.audience))
-        {
+        if !valid_resource_uri(&self.human_source_authentication.audience) {
             return Err(BindingRefusal::new(
                 "/humanSourceAuthentication/audience",
                 RESOURCE_URI_RULE,
@@ -472,6 +467,7 @@ mod tests {
 
     fn offline_binding() -> serde_json::Value {
         json!({
+            "humanSourceAuthentication": {"audience": "urn:example:registry"},
             "baseUrl": "http://127.0.0.1:31001",
             "statusProfile": "casework-review-status",
             "tokenEndpoint": "http://127.0.0.1:31003/oauth2/token",
@@ -653,8 +649,24 @@ mod tests {
     }
 
     #[test]
+    fn human_source_authentication_is_required_with_no_default() {
+        let mut binding = offline_binding();
+        binding
+            .as_object_mut()
+            .unwrap()
+            .remove("humanSourceAuthentication");
+        let error = serde_json::from_value::<BregBinding>(binding)
+            .expect_err("a binding without humanSourceAuthentication was accepted");
+        assert!(
+            error.to_string().contains("`humanSourceAuthentication`"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn delegated_display_exchange_is_explicit_and_redacted() {
         let binding: BregBinding = serde_json::from_value(json!({
+            "humanSourceAuthentication": {"audience": "urn:casework:facility-breg"},
             "baseUrl": "https://breg.example.test",
             "statusProfile": "casework-review-status",
             "tokenEndpoint": "https://idp.example.test/token",

@@ -110,6 +110,16 @@ fn context_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"properties":{"person-reference":{"type":"string","maxLength":128}}})
 }
 
+pub(super) fn source_token(subject: &str) -> String {
+    token_claims(json!({
+        "aud": "urn:source:test",
+        "sub": subject,
+        "azp": "source-client",
+        "registry_actor_kind": "human",
+        "scope": "source:read"
+    }))
+}
+
 pub(super) fn token(subject: &str, client: &str, kind: &str, scope: &str) -> String {
     token_claims(json!({"sub":subject,"azp":client,"registry_actor_kind":kind,"scope":scope}))
 }
@@ -353,7 +363,11 @@ pub(super) fn test_app(
             declared: registry_platform_oidc::DeclaredKinds::None,
         }],
     )
-    .expect("one issuer entry");
+    .expect("one issuer entry")
+    .with_human_source_audiences(std::collections::BTreeMap::from([(
+        "source".to_owned(),
+        "urn:source:test".to_owned(),
+    )]));
     crate::router(crate::HttpState {
         posture: registry_platform_config::PostureReport::new(
             registry_platform_config::DeclaredPosture {
@@ -396,6 +410,10 @@ async fn start_blocked_get(
             .header("authorization", format!("Bearer {token}"))
             .header(CASEWORK_PROFILE_HEADER, profile_id)
             .header(SOURCE_PROFILE_HEADER, "source-reader")
+            .header(
+                SOURCE_AUTHORIZATION_HEADER,
+                format!("Bearer {}", source_token("human")),
+            )
             .body(Body::empty())
             .unwrap();
         let response = app.oneshot(request).await.unwrap();
@@ -429,6 +447,20 @@ async fn request_with_profiles(
     }
     if source_profile {
         req = req.header(SOURCE_PROFILE_HEADER, "source-reader");
+        if !path.ends_with("/revoke") && !path.ends_with("/assertion") && !path.ends_with("/status")
+        {
+            let subject = token
+                .split('.')
+                .nth(1)
+                .and_then(|part| URL_SAFE_NO_PAD.decode(part).ok())
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .and_then(|claims| claims["sub"].as_str().map(str::to_owned))
+                .unwrap_or_else(|| "human".to_owned());
+            req = req.header(
+                SOURCE_AUTHORIZATION_HEADER,
+                format!("Bearer {}", source_token(&subject)),
+            );
+        }
     }
     if let Some(key) = key {
         req = req

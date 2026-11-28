@@ -378,6 +378,8 @@ taskTemplates:
             "contextProviders: {}\n",
             "contextProviders:
   facility-registry:
+    humanSourceAuthentication:
+      audience: urn:breg:facility-registry
     baseUrl: https://registry.example.test
     statusProfile: casework-review-status
     # The provider declares a distinct task-grant-context service profile, so

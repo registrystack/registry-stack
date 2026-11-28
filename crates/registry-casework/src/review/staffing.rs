@@ -53,7 +53,13 @@ impl CaseworkService {
                     matches!(policy.context, ReviewContextPolicy::CurrentSource { .. })
                 })
             {
-                return Err(ReviewRuntimeError::SourceProfileRequired);
+                return Err(
+                    if delegated.is_none() && !self.source_admitted && token.trim().is_empty() {
+                        ReviewRuntimeError::SourceAuthorizationRequired
+                    } else {
+                        ReviewRuntimeError::SourceProfileRequired
+                    },
+                );
             }
         }
         let mut limit = query

@@ -935,7 +935,7 @@
       "description": "Choose cover assignments that do not return to an earlier person during a shared period.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "absence.cover-cycle",
@@ -954,7 +954,7 @@
       "description": "Set until later than from.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "absence.invalid-period",
@@ -973,7 +973,7 @@
       "description": "Adjust the period so this person has no overlapping absence.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "absence.overlap",
@@ -992,7 +992,7 @@
       "description": "Choose a different staff member as cover.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "absence.self-cover",
@@ -1011,7 +1011,7 @@
       "description": "The bearer credential is missing, invalid, or expired. Sign in again.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "authentication.refused",
@@ -1030,7 +1030,7 @@
       "description": "Create a new recompute preview and review it before applying.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "clock.recompute-preview-expired",
@@ -1049,7 +1049,7 @@
       "description": "This cursor has expired. Start again without a cursor and deduplicate entries by eventId.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "cursor.expired",
@@ -1068,7 +1068,7 @@
       "description": "The cursor is invalid for this request.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "cursor.invalid",
@@ -1087,7 +1087,7 @@
       "description": "The stored response for this idempotency key has expired. Reconcile the original operation before choosing a new key.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "idempotency.expired",
@@ -1106,7 +1106,7 @@
       "description": "This idempotency key was used for a different request.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "idempotency.key-reused",
@@ -1125,7 +1125,7 @@
       "description": "Your current Casework authority does not allow this operation.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "operation.not-authorized",
@@ -1144,7 +1144,7 @@
       "description": "The item or directory changed since you loaded it. Reload and try again.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "precondition.failed",
@@ -1163,7 +1163,7 @@
       "description": "This mutation requires the revision that you loaded.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "precondition.required",
@@ -1182,7 +1182,7 @@
       "description": "The selected Casework profile does not authorize this request.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "profile.not-authorized",
@@ -1201,7 +1201,7 @@
       "description": "This action is reserved for a human session.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "profile.not-human",
@@ -1220,7 +1220,7 @@
       "description": "The request body exceeds the one MiB limit.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "request.body-too-large",
@@ -1239,7 +1239,7 @@
       "description": "The Casework request is invalid.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "request.invalid",
@@ -1258,7 +1258,7 @@
       "description": "The limit query parameter must be from 1 to 100, or from 1 to 1000 on the directory absence list. Omit it for the default page size.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "request.limit-out-of-range",
@@ -1277,7 +1277,7 @@
       "description": "This route does not accept that HTTP method.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "request.method-not-allowed",
@@ -1296,7 +1296,7 @@
       "description": "The requested Casework route does not exist.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "request.not-found",
@@ -1315,7 +1315,7 @@
       "description": "The request body does not match the Casework contract.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "request.unprocessable",
@@ -1334,7 +1334,7 @@
       "description": "Send a JSON request body with Content-Type application/json.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "request.unsupported-media-type",
@@ -1353,7 +1353,7 @@
       "description": "Wait for the open ask on this request to be answered or closed before asking again.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "review.ask-already-open",
@@ -1372,7 +1372,7 @@
       "description": "Report the time the applicant's answer was committed: not before the ask was made and no more than five minutes ahead of Casework's clock.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "review.ask-answer-time-invalid",
@@ -1391,7 +1391,7 @@
       "description": "This review request has reached its limit of 50 asks. Continue the review without opening another ask.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "review.ask-limit-reached",
@@ -1410,7 +1410,7 @@
       "description": "The active stage of this review policy does not let a reviewer ask the applicant.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "review.ask-not-offered",
@@ -1429,7 +1429,7 @@
       "description": "This ask was already answered or closed, or the applicant answered after its due date.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "review.ask-not-open",
@@ -1448,7 +1448,7 @@
       "description": "The producer of this request does not read asks, so the reviewer cannot ask the applicant.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "review.ask-producer-unsupported",
@@ -1467,7 +1467,7 @@
       "description": "Ask from a task at the active stage of a request that is still under review.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "review.ask-task-inactive",
@@ -1486,7 +1486,7 @@
       "description": "Each approval in this stage must be supplied by a different reviewer.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "review.distinct-approver-required",
@@ -1505,7 +1505,7 @@
       "description": "You submitted this request, and this review stage excludes the person who submitted it. Another reviewer must take it.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "review.initiator-excluded",
@@ -1524,7 +1524,7 @@
       "description": "This review policy excludes the person who submitted the request, so the request must name its initiator.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "review.initiator-required",
@@ -1543,7 +1543,7 @@
       "description": "The expected review policy binding does not match the active policy.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "review.policy-mismatch",
@@ -1562,7 +1562,7 @@
       "description": "Narrow the queue or exact subject query to complete it within the configured read budget.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "review.query-too-broad",
@@ -1581,7 +1581,7 @@
       "description": "The retained review result is no longer available. Reconcile through the producer's retained source correlation.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "review.result-expired",
@@ -1600,7 +1600,7 @@
       "description": "The same producer, source subject, version, and policy were already submitted with different canonical content.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "review.submission-conflict",
@@ -1619,7 +1619,7 @@
       "description": "Claim the review task before deciding it, and decide only while the claim remains current.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "review.task-not-held",
@@ -1638,7 +1638,7 @@
       "description": "Casework could not complete the request.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "runtime.failure",
@@ -1657,12 +1657,31 @@
       "description": "Casework storage is unavailable. Try again after the service recovers.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "service.unavailable",
         "httpStatuses": [
           503
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-casework/source-authorization/required",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "casework",
+      "title": "Source authorization required",
+      "description": "Send a separate source bearer token in the Registry-Source-Authorization header along with Registry-Source-Profile.",
+      "source": {
+        "path": "crates/registry-casework/src/problem.rs",
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
+      },
+      "problem": {
+        "code": "source-authorization.required",
+        "httpStatuses": [
+          401
         ]
       }
     },
@@ -1676,7 +1695,7 @@
       "description": "Omit the Registry-Source-Profile header for this request.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "source-profile.not-applicable",
@@ -1695,7 +1714,7 @@
       "description": "Send the Registry-Source-Profile header to select the source profile for this request.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "source-profile.required",
@@ -1714,7 +1733,7 @@
       "description": "The source returned a response that does not match its registered contract.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "source.bad-gateway",
@@ -1733,7 +1752,7 @@
       "description": "Deploy the same Registry Stack version for Casework and its source.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "source.version-mismatch",
@@ -1752,7 +1771,7 @@
       "description": "The source did not report its engine version. Deploy matching Registry Stack versions.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "be58eef528abde414d32523a76b329645c485bd020ca0d4fddb8b9eb266c274c"
+        "sha256": "d3c5c952cb2ad6f82de3f2a0065b6f19bbc85b11d55dba2191d0a90078e8c7f7"
       },
       "problem": {
         "code": "source.version-unavailable",
@@ -5321,11 +5340,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/EventsExplanation.schema.json",
-        "sha256": "13bb8f2e95d3244f368dccb5ea2c9779ad14a7b3f4661f61487cf56f983b2d45"
+        "sha256": "5aa42feda951f66b823a7d5ec44901864089313704790f571231352ab9a4a89b"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/EventsExplanation.schema.json",
-        "sha256": "13bb8f2e95d3244f368dccb5ea2c9779ad14a7b3f4661f61487cf56f983b2d45",
+        "sha256": "5aa42feda951f66b823a7d5ec44901864089313704790f571231352ab9a4a89b",
         "mediaType": "application/schema+json"
       }
     },
@@ -5681,11 +5700,11 @@
       "description": "Registry Casework runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-casework/src/schema.rs",
-        "sha256": "067373ae15cfda09fac99f77ff6f2af4a318415244d1a47820173a3bb4f39e60"
+        "sha256": "02280ed9cb6330d6d8fc4f67be39edb2c3a3ce7b3890af22c6de8e982dd42c1e"
       },
       "artifact": {
         "path": "products/casework/generated/runtime/runtime.schema.json",
-        "sha256": "635c82ac890aafd122f1759899052322ca7bdce2ca3623f2edda4d62a4a6cf73",
+        "sha256": "9344b06409996d0eb20de077690dbe33479e1bf202a87d23d83977b3cc7e5a9a",
         "mediaType": "application/schema+json"
       }
     },
