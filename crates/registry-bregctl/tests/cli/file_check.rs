@@ -668,7 +668,79 @@ fn project_check_refuses_retired_development_input() {
         diagnostics
     );
     let diagnostic = diagnostics[0].to_string();
-    for expected in ["dev.yaml", "people", "bindings", "seeds"] {
+    for expected in [
+        "dev.yaml",
+        "people",
+        "bindings",
+        "seeds",
+        "destinations.hooks",
+        "evidenceProviders",
+        "reviewAuthorities",
+        "taskGrantStatus",
+        "secretProviders",
+        "issuer",
+    ] {
         assert!(diagnostic.contains(expected), "{diagnostic}");
+    }
+}
+
+#[test]
+fn retired_dev_clients_kind_is_refused_under_any_filename() {
+    let (_scratch, project) = generic_fixture();
+    let renamed = project.join("tests/legacy-clients.yaml");
+    fs::write(
+        &renamed,
+        "apiVersion: id.registrystack.org/formats/breg/dev-clients/v1alpha1\nkind: BRegDevClients\n",
+    )
+    .unwrap();
+
+    for output in [
+        check_file(&renamed, &["--format", "json"]),
+        bregctl(&["check", path(&project), "--format", "json"]),
+    ] {
+        let report = json_report(&output);
+        assert_eq!(output.status.code(), Some(1), "{report}");
+        let diagnostics = diagnostics_about(&report, &renamed);
+        assert_eq!(diagnostics.len(), 1, "{report}");
+        assert_eq!(
+            diagnostics[0]["code"],
+            "breg.check.retired-development-file"
+        );
+        let text = diagnostics[0].to_string();
+        for expected in [
+            "dev.yaml",
+            "destinations.hooks",
+            "evidenceProviders",
+            "reviewAuthorities",
+            "taskGrantStatus",
+            "secretProviders",
+            "issuer",
+        ] {
+            assert!(text.contains(expected), "{text}");
+        }
+    }
+}
+
+#[test]
+fn unreadable_dev_clients_paths_fail_as_unreadable_before_retirement_refusal() {
+    let (_scratch, project) = generic_fixture();
+    let missing = project.join("dev-clients.yaml");
+    let target = project.join("target-clients.yaml");
+    fs::write(&target, "unparseable: [").unwrap();
+    let symlink_dir = project.join("links");
+    fs::create_dir(&symlink_dir).unwrap();
+    let symlink = symlink_dir.join("dev-clients.yaml");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &symlink).unwrap();
+    let parent_traversal = project.join("links/../dev-clients.yaml");
+
+    for candidate in [&missing, &symlink, &parent_traversal] {
+        let output = check_file(candidate, &["--format", "json"]);
+        let report = json_report(&output);
+        assert_eq!(output.status.code(), Some(3), "{candidate:?}: {report}");
+        assert_eq!(
+            report["diagnostics"][0]["code"], "breg.check.file-unreadable",
+            "{candidate:?}: {report}"
+        );
     }
 }

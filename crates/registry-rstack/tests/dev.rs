@@ -1174,3 +1174,36 @@ fn dev_issuer_dispatches_to_any_available_host_and_refuses_production_posture() 
     let stderr = String::from_utf8(refused.stderr).unwrap();
     assert!(stderr.contains("platform.posture.conflict"), "{stderr}");
 }
+
+#[test]
+fn dev_issuer_selects_the_plans_first_host_without_requiring_runtime_binaries() {
+    let tools = SourceTools::new();
+    write_plan(&tools.project, &["breg", "casework"]);
+    let output = tools
+        .empty_command()
+        .args(["dev", "issuer"])
+        .arg(&tools.project)
+        .env("RSTACK_BREGCTL_BIN", &tools.bregctl)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        hosted(&output),
+        (
+            "bregctl".to_owned(),
+            runner_arguments("issuer", &[], &tools.project)
+        )
+    );
+
+    let missing_breg = tools
+        .empty_command()
+        .args(["dev", "issuer"])
+        .arg(&tools.project)
+        .env("RSTACK_CASEWORKCTL_BIN", &tools.caseworkctl)
+        .output()
+        .unwrap();
+    assert_eq!(missing_breg.status.code(), Some(1), "{missing_breg:?}");
+    let stderr = String::from_utf8(missing_breg.stderr).unwrap();
+    assert!(stderr.contains("RSTACK_BREGCTL_BIN"), "{stderr}");
+    assert!(!stderr.contains("RSTACK_BREG_BIN"), "{stderr}");
+}

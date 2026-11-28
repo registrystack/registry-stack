@@ -30,7 +30,7 @@ use std::{
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Weak,
+        Arc, Mutex, Weak,
     },
     thread,
     time::Duration,
@@ -261,13 +261,144 @@ fn require_machine_person<'a>(
     Ok(person)
 }
 
-struct TokenServer {
-    endpoint: String,
+struct ServerExitGuard {
+    thread_name: &'static str,
+    alive: Arc<AtomicBool>,
+    error: Arc<Mutex<Option<String>>>,
+}
+
+impl Drop for ServerExitGuard {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            let message = "server thread panicked".to_owned();
+            eprintln!("{}: {message}", self.thread_name);
+            if let Ok(mut slot) = self.error.lock() {
+                slot.get_or_insert(message);
+            }
+        }
+        self.alive.store(false, Ordering::Relaxed);
+    }
+}
+
+struct SpawnedServer {
+    alive: Arc<AtomicBool>,
+    error: Arc<Mutex<Option<String>>>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
-impl Drop for TokenServer {
+impl SpawnedServer {
+    fn start(thread_name: &'static str, listener: TcpListener, app: Router) -> Result<Self> {
+        let alive = Arc::new(AtomicBool::new(true));
+        let server_alive = alive.clone();
+        let error = Arc::new(Mutex::new(None));
+        let server_error = error.clone();
+        let guard_error = error.clone();
+        let record_error = move |message: String| {
+            eprintln!("{thread_name}: {message}");
+            if let Ok(mut slot) = server_error.lock() {
+                *slot = Some(message);
+            }
+        };
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let (ready_tx, ready_rx) =
+            std::sync::mpsc::sync_channel::<std::result::Result<(), String>>(1);
+        let server_thread =
+            thread::Builder::new()
+                .name(thread_name.to_owned())
+                .spawn(move || {
+                    let _exit_guard = ServerExitGuard {
+                        thread_name,
+                        alive: server_alive,
+                        error: guard_error,
+                    };
+                    let runtime = match tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        Ok(runtime) => runtime,
+                        Err(err) => {
+                            let message = format!("cannot build server runtime: {err}");
+                            record_error(message.clone());
+                            let _ = ready_tx.send(Err(message));
+                            return;
+                        }
+                    };
+                    runtime.block_on(async move {
+                        let listener = match tokio::net::TcpListener::from_std(listener) {
+                            Ok(listener) => listener,
+                            Err(err) => {
+                                let message = format!("cannot adopt loopback listener: {err}");
+                                record_error(message.clone());
+                                let _ = ready_tx.send(Err(message));
+                                return;
+                            }
+                        };
+                        if ready_tx.send(Ok(())).is_err() {
+                            return;
+                        }
+                        let (drain_tx, drain_rx) = tokio::sync::oneshot::channel::<()>();
+                        let server = async move {
+                            if let Err(err) = axum::serve(listener, app)
+                                .with_graceful_shutdown(async move {
+                                    let _ = drain_rx.await;
+                                })
+                                .await
+                            {
+                                record_error(format!("server exited with error: {err}"));
+                            }
+                        };
+                        tokio::pin!(server);
+                        tokio::select! {
+                            () = &mut server => return,
+                            _ = shutdown_rx => {}
+                        }
+                        let _ = drain_tx.send(());
+                        // A client that never finishes its request must not hold up
+                        // stop; whatever is still open after the grace is dropped.
+                        let _ = tokio::time::timeout(TOKEN_SERVER_SHUTDOWN_GRACE, server).await;
+                    });
+                    runtime.shutdown_timeout(TOKEN_SERVER_SHUTDOWN_GRACE);
+                })?;
+        match ready_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(())) => {}
+            Ok(Err(message)) => {
+                let _ = server_thread.join();
+                return Err(super::operational(anyhow::anyhow!(
+                    "{thread_name}: {message}"
+                )));
+            }
+            Err(err) => {
+                let _ = shutdown_tx.send(());
+                let _ = server_thread.join();
+                let message = error
+                    .lock()
+                    .ok()
+                    .and_then(|slot| slot.clone())
+                    .unwrap_or_else(|| format!("server did not initialize: {err}"));
+                return Err(super::operational(anyhow::anyhow!(
+                    "{thread_name}: {message}"
+                )));
+            }
+        }
+        Ok(Self {
+            alive,
+            error,
+            shutdown: Some(shutdown_tx),
+            thread: Some(server_thread),
+        })
+    }
+
+    fn alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+
+    fn error(&self) -> Option<String> {
+        self.error.lock().ok().and_then(|slot| slot.clone())
+    }
+}
+
+impl Drop for SpawnedServer {
     fn drop(&mut self) {
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
@@ -276,6 +407,11 @@ impl Drop for TokenServer {
             let _ = thread.join();
         }
     }
+}
+
+struct TokenServer {
+    endpoint: String,
+    _server: SpawnedServer,
 }
 
 const BREG_REVIEW_CLIENT: &str = "breg-review-client";
@@ -613,44 +749,10 @@ fn start_token_server(
         .route("/oauth2/token", post(token))
         .layer(DefaultBodyLimit::max(FORM_LIMIT))
         .with_state(state);
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let server_thread = thread::Builder::new()
-        .name("rstack-dev-token".to_owned())
-        .spawn(move || {
-            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            else {
-                return;
-            };
-            runtime.block_on(async move {
-                let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
-                    return;
-                };
-                let (drain_tx, drain_rx) = tokio::sync::oneshot::channel::<()>();
-                let server = async move {
-                    let _ = axum::serve(listener, app)
-                        .with_graceful_shutdown(async move {
-                            let _ = drain_rx.await;
-                        })
-                        .await;
-                };
-                tokio::pin!(server);
-                tokio::select! {
-                    () = &mut server => return,
-                    _ = shutdown_rx => {}
-                }
-                let _ = drain_tx.send(());
-                // A client that never finishes its request must not hold up
-                // stop; whatever is still open after the grace is dropped.
-                let _ = tokio::time::timeout(TOKEN_SERVER_SHUTDOWN_GRACE, server).await;
-            });
-            runtime.shutdown_timeout(TOKEN_SERVER_SHUTDOWN_GRACE);
-        })?;
+    let server = SpawnedServer::start("rstack-dev-token", listener, app)?;
     Ok(TokenServer {
         endpoint,
-        shutdown: Some(shutdown_tx),
-        thread: Some(server_thread),
+        _server: server,
     })
 }
 
@@ -661,8 +763,8 @@ async fn token(State(state): State<Arc<TokenState>>, headers: HeaderMap, body: B
     }
 }
 
-async fn issue_token(state: Arc<TokenState>, headers: HeaderMap, body: Bytes) -> Response {
-    if !headers
+fn valid_form_request(headers: &HeaderMap, body: &Bytes) -> bool {
+    headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| {
@@ -671,14 +773,91 @@ async fn issue_token(state: Arc<TokenState>, headers: HeaderMap, body: Bytes) ->
                 .next()
                 .is_some_and(|media| media.trim() == "application/x-www-form-urlencoded")
         })
-        || body.len() > FORM_LIMIT
-        || !body.is_ascii()
+        && body.len() <= FORM_LIMIT
+        && body.is_ascii()
+}
+
+fn verify_client_assertion<'a, C, F>(
+    assertion: &str,
+    expected_audience: &str,
+    now: u64,
+    find_client: F,
+) -> Option<C>
+where
+    F: FnOnce(&str) -> Option<(C, &'a str, &'a PublicJwk)>,
+{
+    if assertion.len() > ASSERTION_LIMIT {
+        return None;
+    }
+    let limits = JwsLimits {
+        max_compact_bytes: ASSERTION_LIMIT,
+        max_header_bytes: 1024,
+        max_payload_bytes: 2048,
+    };
+    let parsed = parse_compact_jws(assertion, &limits).ok()?;
+    let kid = parsed.header().get("kid").and_then(Value::as_str)?;
+    let (client, client_id, public_key) = find_client(kid)?;
+    if public_key.kid.as_deref() != Some(kid)
+        || parsed.header().len() != 3
+        || !matches!(
+            parsed.header().get("typ").and_then(Value::as_str),
+            Some(CLIENT_ASSERTION_TYP | "JWT")
+        )
+        || parsed.header().get("alg").and_then(Value::as_str) != Some("ES256")
     {
+        return None;
+    }
+    let payload = parsed.verify(public_key, &[SigningAlgorithm::Es256]).ok()?;
+    let payload = parse_json_strict(payload).ok()?;
+    let claims = serde_json::from_value::<AssertionClaims>(payload).ok()?;
+    // RFC 10070 section 4 requires the issuer identifier as the only audience
+    // and refusal of the token endpoint, so any other value, this endpoint's
+    // own URL included, is refused here. This dev endpoint accepts the issuer
+    // as one string only: the audience deserializes only as a string, so an
+    // array is refused above. That is a local choice, not an RFC requirement,
+    // and the endpoint does not promise compatibility with independent
+    // clients that send the issuer in an array.
+    if claims.iss != client_id
+        || claims.sub != client_id
+        || claims.aud != expected_audience
+        || claims.jti.is_empty()
+        || claims.jti.len() > 128
+        || claims
+            .jti
+            .chars()
+            .any(|value| value.is_control() || value.is_whitespace())
+        || claims.iat > now.saturating_add(CLOCK_LEEWAY_SECONDS)
+        || claims.exp <= now
+        || !(1..=ASSERTION_LIFETIME_SECONDS).contains(&claims.exp.saturating_sub(claims.iat))
+    {
+        return None;
+    }
+    Some(client)
+}
+
+const CLIENT_CREDENTIALS_FORM_KEYS: &[&str] = &[
+    "grant_type",
+    "client_id",
+    "client_assertion_type",
+    "client_assertion",
+    "resource",
+    "scope",
+];
+
+fn has_exact_form_keys(form: &BTreeMap<String, String>, allowed: &[&str]) -> bool {
+    form.len() == allowed.len() && form.keys().all(|key| allowed.contains(&key.as_str()))
+}
+
+async fn issue_token(state: Arc<TokenState>, headers: HeaderMap, body: Bytes) -> Response {
+    if !valid_form_request(&headers, &body) {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
     let Some(form) = parse_form(&body) else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
+    if !has_exact_form_keys(&form, CLIENT_CREDENTIALS_FORM_KEYS) {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
+    }
     if form.get("grant_type").map(String::as_str) != Some("client_credentials") {
         return oauth_error(StatusCode::BAD_REQUEST, "unsupported_grant_type");
     }
@@ -693,72 +872,29 @@ async fn issue_token(state: Arc<TokenState>, headers: HeaderMap, body: Bytes) ->
     ) else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
-    if assertion.len() > ASSERTION_LIMIT {
-        return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
-    }
-
-    let limits = JwsLimits {
-        max_compact_bytes: ASSERTION_LIMIT,
-        max_header_bytes: 1024,
-        max_payload_bytes: 2048,
-    };
-    let Ok(parsed) = parse_compact_jws(assertion, &limits) else {
-        return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
-    };
-    let Some(kid) = parsed.header().get("kid").and_then(Value::as_str) else {
-        return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
-    };
-    let Some(client) = state.clients.iter().find(|candidate| {
-        candidate.client_id == client_id.as_str()
-            && candidate.public_key.kid.as_deref() == Some(kid)
-            && candidate.resource == resource.as_str()
-            && candidate.scope == scope.as_str()
-    }) else {
-        return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
-    };
-    if parsed.header().len() != 3
-        || !matches!(
-            parsed.header().get("typ").and_then(Value::as_str),
-            Some(CLIENT_ASSERTION_TYP | "JWT")
-        )
-        || parsed.header().get("alg").and_then(Value::as_str) != Some("ES256")
-    {
-        return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
-    }
-    let Ok(payload) = parsed.verify(&client.public_key, &[SigningAlgorithm::Es256]) else {
-        return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
-    };
-    let Ok(payload) = parse_json_strict(payload) else {
-        return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
-    };
-    let Ok(claims) = serde_json::from_value::<AssertionClaims>(payload) else {
-        return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
-    };
     let Ok(now) = clock() else {
         return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
     };
-    // RFC 10070 section 4 requires the issuer identifier as the only audience
-    // and refusal of the token endpoint, so any other value, this endpoint's
-    // own URL included, is refused here. This dev endpoint accepts the issuer
-    // as one string only: the audience deserializes only as a string, so an
-    // array is refused above. That is a local choice, not an RFC requirement,
-    // and the endpoint does not promise compatibility with independent
-    // clients that send the issuer in an array.
-    if claims.iss != client.client_id
-        || claims.sub != client.client_id
-        || claims.aud != state.audience
-        || claims.jti.is_empty()
-        || claims.jti.len() > 128
-        || claims
-            .jti
-            .chars()
-            .any(|value| value.is_control() || value.is_whitespace())
-        || claims.iat > now.saturating_add(CLOCK_LEEWAY_SECONDS)
-        || claims.exp <= now
-        || !(1..=ASSERTION_LIFETIME_SECONDS).contains(&claims.exp.saturating_sub(claims.iat))
-    {
+    let Some(client) = verify_client_assertion(assertion, &state.audience, now, |kid| {
+        state
+            .clients
+            .iter()
+            .find(|candidate| {
+                candidate.client_id == client_id.as_str()
+                    && candidate.public_key.kid.as_deref() == Some(kid)
+                    && candidate.resource == resource.as_str()
+                    && candidate.scope == scope.as_str()
+            })
+            .map(|candidate| {
+                (
+                    candidate,
+                    candidate.client_id.as_str(),
+                    &candidate.public_key,
+                )
+            })
+    }) else {
         return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
-    }
+    };
     let Some(person) = state.input.plan.people.get(&client.person) else {
         return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
     };
@@ -793,24 +929,15 @@ async fn issue_token(state: Arc<TokenState>, headers: HeaderMap, body: Bytes) ->
 
 fn parse_form(body: &[u8]) -> Option<BTreeMap<String, String>> {
     let mut values = BTreeMap::new();
-    let allowed = BTreeSet::from([
-        "grant_type",
-        "client_id",
-        "client_assertion_type",
-        "client_assertion",
-        "resource",
-        "scope",
-    ]);
     for (name, value) in url::form_urlencoded::parse(body) {
-        if !allowed.contains(name.as_ref())
-            || values
-                .insert(name.into_owned(), value.into_owned())
-                .is_some()
+        if values
+            .insert(name.into_owned(), value.into_owned())
+            .is_some()
         {
             return None;
         }
     }
-    (values.len() == allowed.len()).then_some(values)
+    Some(values)
 }
 
 fn oauth_error(status: StatusCode, error: &'static str) -> Response {
@@ -896,9 +1023,7 @@ pub(super) struct DevelopmentIssuerServer {
     pub(super) jwks_uri: String,
     pub(super) token_endpoint: String,
     pub(super) clients_report: Value,
-    alive: Arc<AtomicBool>,
-    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
-    thread: Option<thread::JoinHandle<()>>,
+    server: SpawnedServer,
     // Kept outside the server state so Issuer's Tokio runtime drops on the
     // supervisor thread rather than inside the server's runtime.
     _issuer: Arc<Issuer>,
@@ -982,67 +1107,40 @@ impl DevelopmentIssuerServer {
             .route("/oauth2/token", post(dev_token))
             .layer(DefaultBodyLimit::max(FORM_LIMIT))
             .with_state(state);
-        let alive = Arc::new(AtomicBool::new(true));
-        let server_alive = alive.clone();
-        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-        let server_thread = thread::Builder::new()
-            .name("rstack-dev-issuer".to_owned())
-            .spawn(move || {
-                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                else {
-                    server_alive.store(false, Ordering::Relaxed);
-                    return;
-                };
-                runtime.block_on(async move {
-                    let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
-                        return;
-                    };
-                    let (drain_tx, drain_rx) = tokio::sync::oneshot::channel::<()>();
-                    let server = async move {
-                        let _ = axum::serve(listener, app)
-                            .with_graceful_shutdown(async move {
-                                let _ = drain_rx.await;
-                            })
-                            .await;
-                    };
-                    tokio::pin!(server);
-                    tokio::select! {
-                        () = &mut server => return,
-                        _ = shutdown_rx => {}
-                    }
-                    let _ = drain_tx.send(());
-                    let _ = tokio::time::timeout(TOKEN_SERVER_SHUTDOWN_GRACE, server).await;
-                });
-                runtime.shutdown_timeout(TOKEN_SERVER_SHUTDOWN_GRACE);
-                server_alive.store(false, Ordering::Relaxed);
-            })?;
+        let server = SpawnedServer::start("rstack-dev-issuer", listener, app)?;
         Ok(Self {
             origin,
             jwks_uri,
             token_endpoint,
             clients_report: Value::Object(clients_report),
-            alive,
-            shutdown: Some(shutdown_tx),
-            thread: Some(server_thread),
+            server,
             _issuer: issuer,
         })
     }
 
     pub(super) fn alive(&self) -> bool {
-        self.alive.load(Ordering::Relaxed)
+        self.server.alive()
     }
-}
 
-impl Drop for DevelopmentIssuerServer {
-    fn drop(&mut self) {
-        if let Some(shutdown) = self.shutdown.take() {
-            let _ = shutdown.send(());
-        }
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+    pub(super) fn error(&self) -> Option<String> {
+        self.server.error()
+    }
+
+    #[cfg(test)]
+    pub(super) fn start_with_blocking_listener_for_test(
+        listener: TcpListener,
+        issuer: Arc<Issuer>,
+    ) -> Result<Self> {
+        let origin = format!("http://{}", listener.local_addr()?);
+        let server = SpawnedServer::start("rstack-dev-issuer-test", listener, Router::new())?;
+        Ok(Self {
+            jwks_uri: format!("{origin}/oauth2/jwks"),
+            token_endpoint: format!("{origin}/oauth2/token"),
+            origin,
+            clients_report: json!({}),
+            server,
+            _issuer: issuer,
+        })
     }
 }
 
@@ -1074,19 +1172,6 @@ async fn dev_token(
     }
 }
 
-fn parse_unique_form(body: &[u8]) -> Option<BTreeMap<String, String>> {
-    let mut values = BTreeMap::new();
-    for (name, value) in url::form_urlencoded::parse(body) {
-        if values
-            .insert(name.into_owned(), value.into_owned())
-            .is_some()
-        {
-            return None;
-        }
-    }
-    Some(values)
-}
-
 fn parse_requested_scopes(raw: &str, granted: &BTreeSet<String>) -> Option<Vec<String>> {
     let mut requested = BTreeSet::new();
     for scope in raw.split_whitespace() {
@@ -1110,56 +1195,40 @@ fn authenticate_dev_client<'a>(
     else {
         return None;
     };
-    if assertion.len() > ASSERTION_LIMIT {
-        return None;
+    verify_client_assertion(assertion, &state.audience, now, |_kid| {
+        state
+            .clients
+            .get(client_id.as_str())
+            .map(|client| (client, client.client_id.as_str(), &client.public_key))
+    })
+}
+
+struct VerifiedSubjectToken {
+    subject: String,
+    exp: u64,
+    claims: serde_json::Map<String, Value>,
+}
+
+fn subject_token_audience_admitted(aud: Option<&Value>, client: &DevIssuerClient) -> bool {
+    let matches_client =
+        |value: &str| value == client.client_id || client.grants.contains_key(value);
+    match aud {
+        Some(Value::String(value)) => matches_client(value),
+        Some(Value::Array(values)) if !values.is_empty() => {
+            values.iter().all(Value::is_string)
+                && values.iter().filter_map(Value::as_str).any(matches_client)
+        }
+        _ => false,
     }
-    let client = state.clients.get(client_id.as_str())?;
-    let limits = JwsLimits {
-        max_compact_bytes: ASSERTION_LIMIT,
-        max_header_bytes: 1024,
-        max_payload_bytes: 2048,
-    };
-    let parsed = parse_compact_jws(assertion, &limits).ok()?;
-    let kid = parsed.header().get("kid").and_then(Value::as_str)?;
-    if client.public_key.kid.as_deref() != Some(kid)
-        || parsed.header().len() != 3
-        || !matches!(
-            parsed.header().get("typ").and_then(Value::as_str),
-            Some(CLIENT_ASSERTION_TYP | "JWT")
-        )
-        || parsed.header().get("alg").and_then(Value::as_str) != Some("ES256")
-    {
-        return None;
-    }
-    let payload = parsed
-        .verify(&client.public_key, &[SigningAlgorithm::Es256])
-        .ok()?;
-    let payload = parse_json_strict(payload).ok()?;
-    let claims = serde_json::from_value::<AssertionClaims>(payload).ok()?;
-    if claims.iss != client.client_id
-        || claims.sub != client.client_id
-        || claims.aud != state.audience
-        || claims.jti.is_empty()
-        || claims.jti.len() > 128
-        || claims
-            .jti
-            .chars()
-            .any(|value| value.is_control() || value.is_whitespace())
-        || claims.iat > now.saturating_add(CLOCK_LEEWAY_SECONDS)
-        || claims.exp <= now
-        || !(1..=ASSERTION_LIFETIME_SECONDS).contains(&claims.exp.saturating_sub(claims.iat))
-    {
-        return None;
-    }
-    Some(client)
 }
 
 fn verify_subject_token(
     subject_token: &str,
     issuer: &Issuer,
     expected_issuer: &str,
+    client: &DevIssuerClient,
     now: u64,
-) -> Option<(String, u64)> {
+) -> Option<VerifiedSubjectToken> {
     if subject_token.len() > ASSERTION_LIMIT {
         return None;
     }
@@ -1170,7 +1239,9 @@ fn verify_subject_token(
     };
     let parsed = parse_compact_jws(subject_token, &limits).ok()?;
     let public_key = issuer.public_key();
-    if parsed.header().get("alg").and_then(Value::as_str) != Some("ES256") {
+    if parsed.header().get("alg").and_then(Value::as_str) != Some("ES256")
+        || parsed.header().get("typ").and_then(Value::as_str) != Some("at+jwt")
+    {
         return None;
     }
     if let Some(expected_kid) = public_key.kid.as_deref() {
@@ -1180,8 +1251,13 @@ fn verify_subject_token(
     }
     let payload = parsed.verify(public_key, &[SigningAlgorithm::Es256]).ok()?;
     let claims = parse_json_strict(payload).ok()?;
-    let object = claims.as_object()?;
+    let Value::Object(object) = claims else {
+        return None;
+    };
     if object.get("iss").and_then(Value::as_str) != Some(expected_issuer) {
+        return None;
+    }
+    if !subject_token_audience_admitted(object.get("aud"), client) {
         return None;
     }
     let sub = object.get("sub").and_then(Value::as_str)?;
@@ -1198,25 +1274,18 @@ fn verify_subject_token(
             return None;
         }
     }
-    Some((sub.to_owned(), exp))
+    Some(VerifiedSubjectToken {
+        subject: sub.to_owned(),
+        exp,
+        claims: object,
+    })
 }
 
 async fn handle_dev_token(state: Arc<DevIssuerState>, headers: HeaderMap, body: Bytes) -> Response {
-    if !headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split(';')
-                .next()
-                .is_some_and(|media| media.trim() == "application/x-www-form-urlencoded")
-        })
-        || body.len() > FORM_LIMIT
-        || !body.is_ascii()
-    {
+    if !valid_form_request(&headers, &body) {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
-    let Some(form) = parse_unique_form(&body) else {
+    let Some(form) = parse_form(&body) else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
     let Ok(now) = clock() else {
@@ -1227,16 +1296,7 @@ async fn handle_dev_token(state: Arc<DevIssuerState>, headers: HeaderMap, body: 
     };
     match form.get("grant_type").map(String::as_str) {
         Some("client_credentials") => {
-            let allowed = BTreeSet::from([
-                "grant_type",
-                "client_id",
-                "client_assertion_type",
-                "client_assertion",
-                "resource",
-                "scope",
-            ]);
-            if form.len() != allowed.len() || !form.keys().all(|key| allowed.contains(key.as_str()))
-            {
+            if !has_exact_form_keys(&form, CLIENT_CREDENTIALS_FORM_KEYS) {
                 return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
             }
             let Some(client) = authenticate_dev_client(&state, &form, now) else {
@@ -1324,8 +1384,8 @@ async fn handle_dev_token(state: Arc<DevIssuerState>, headers: HeaderMap, body: 
             let Some(client) = authenticate_dev_client(&state, &form, now) else {
                 return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
             };
-            let Some((subject, subject_exp)) =
-                verify_subject_token(subject_token, &issuer, &state.audience, now)
+            let Some(verified_subject) =
+                verify_subject_token(subject_token, &issuer, &state.audience, client, now)
             else {
                 return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant");
             };
@@ -1338,7 +1398,7 @@ async fn handle_dev_token(state: Arc<DevIssuerState>, headers: HeaderMap, body: 
             let expires = now
                 .saturating_add(TOKEN_LIFETIME_SECONDS)
                 .min(state.expires_at)
-                .min(subject_exp);
+                .min(verified_subject.exp);
             if expires <= now {
                 return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant");
             }
@@ -1355,7 +1415,8 @@ async fn handle_dev_token(state: Arc<DevIssuerState>, headers: HeaderMap, body: 
                 .sign_exchanged(
                     &state.input,
                     grant.product,
-                    &subject,
+                    &verified_subject.subject,
+                    &verified_subject.claims,
                     &client.client_id,
                     person_grant,
                     &scopes,
@@ -2056,8 +2117,7 @@ mod tests {
 
         let mut run_input = input(dev_plan);
         run_input.issuer_only = true;
-        run_input.breg_authority = None;
-        run_input.casework_principals.clear();
+        run_input.breg_authority.as_mut().unwrap().principal = "registry_principal".to_owned();
         let input = Arc::new(run_input);
         let issuer = Arc::new(Issuer::create(root.path()).unwrap());
         let now = clock().unwrap();
@@ -2171,6 +2231,7 @@ mod tests {
         assert_eq!(cc_claims["iss"], server.origin);
         assert_eq!(cc_claims["aud"], "urn:dev:breg");
         assert_eq!(cc_claims["sub"], "context-reader");
+        assert_eq!(cc_claims["registry_principal"], "context-reader");
         assert_eq!(cc_claims["client_id"], "context-reader-client");
         assert_eq!(cc_claims["scope"], "records:get");
         assert_eq!(cc_claims["registry_posture"], "development");
@@ -2214,6 +2275,7 @@ mod tests {
             assert_eq!(ex_claims["iss"], server.origin);
             assert_eq!(ex_claims["aud"], "urn:dev:breg");
             assert_eq!(ex_claims["sub"], "citizen-subject-42");
+            assert_eq!(ex_claims["registry_principal"], "citizen-subject-42");
             assert_eq!(ex_claims["client_id"], "context-reader-client");
             assert_eq!(ex_claims["registry_assertion_issuer"], server.origin);
             assert_eq!(ex_claims["registry_posture"], "development");
@@ -2379,5 +2441,553 @@ mod tests {
         bad_name.people.get_mut("producer").unwrap().client = "../escape".to_owned();
         let err = validate_issuer_clients(&bad_name).unwrap_err().to_string();
         assert!(err.contains("key filename"), "{err}");
+    }
+
+    #[test]
+    fn token_exchange_carries_subject_identity_claims_instead_of_exchanging_clients() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+        let root = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let mut dev_plan = plan();
+        dev_plan.issuer = origin.clone();
+        dev_plan
+            .people
+            .get_mut("producer")
+            .unwrap()
+            .grants
+            .get_mut(&Product::Casework)
+            .unwrap()
+            .claims = Map::from_iter([
+            ("casework_principal".to_owned(), json!("producer-principal")),
+            ("registry_actor_kind".to_owned(), json!("service")),
+        ]);
+        dev_plan.people.insert(
+            "staff".to_owned(),
+            TestPerson {
+                subject: "staff-subject".to_owned(),
+                display_name: None,
+                client: "staff-portal".to_owned(),
+                grants: BTreeMap::from([(
+                    Product::Casework,
+                    Grant {
+                        profile: "staff".to_owned(),
+                        scopes: vec!["casework:staff".to_owned()],
+                        claims: Map::from_iter([
+                            ("casework_principal".to_owned(), json!("staff-principal")),
+                            ("registry_actor_kind".to_owned(), json!("human")),
+                        ]),
+                    },
+                )]),
+                casework_context: false,
+            },
+        );
+        dev_plan.people.insert(
+            "minimal-staff".to_owned(),
+            TestPerson {
+                subject: "minimal-staff-subject".to_owned(),
+                display_name: None,
+                client: "minimal-staff-portal".to_owned(),
+                grants: BTreeMap::from([(
+                    Product::Casework,
+                    Grant {
+                        profile: "staff".to_owned(),
+                        scopes: vec!["casework:staff".to_owned()],
+                        claims: Map::new(),
+                    },
+                )]),
+                casework_context: false,
+            },
+        );
+
+        let mut run_input = input(dev_plan);
+        run_input.issuer_only = true;
+        run_input.casework_principals = BTreeMap::from([
+            ("producer".to_owned(), "casework_principal".to_owned()),
+            ("staff".to_owned(), "casework_principal".to_owned()),
+        ]);
+        let input = Arc::new(run_input);
+        let issuer = Arc::new(Issuer::create(root.path()).unwrap());
+        let run_expires = clock().unwrap() + 3600;
+        let server = DevelopmentIssuerServer::start(
+            listener,
+            root.path(),
+            input.clone(),
+            issuer.clone(),
+            run_expires,
+        )
+        .unwrap();
+
+        let key_path = PathBuf::from(
+            server.clients_report["review-producer-client"]["key_file"]
+                .as_str()
+                .unwrap(),
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = reqwest::Client::new();
+        let sign_assertion = || -> String {
+            let key_text = std::fs::read_to_string(&key_path).unwrap();
+            let private = PrivateJwk::parse(&key_text).unwrap();
+            let signer = LocalJwkSigner::new(private).unwrap();
+            let issued = clock().unwrap();
+            let claims = json!({
+                "iss": "review-producer-client",
+                "sub": "review-producer-client",
+                "aud": server.origin,
+                "iat": issued,
+                "exp": issued + 60,
+                "jti": uuid::Uuid::new_v4().to_string(),
+            });
+            runtime
+                .block_on(sign_compact_jws(
+                    json!({"typ": CLIENT_ASSERTION_TYP})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    &serde_json::to_vec(&claims).unwrap(),
+                    &signer,
+                ))
+                .unwrap()
+        };
+        let decode_payload = |jwt: &str| -> Value {
+            let payload = jwt.split('.').nth(1).unwrap();
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap()
+        };
+
+        // Service client exchanging a human staff token preserves the human's principal and actor kind.
+        let staff_token = issuer
+            .token(
+                &input,
+                &input.plan.people["staff"],
+                Product::Casework,
+                run_expires,
+            )
+            .unwrap();
+        let assertion = sign_assertion();
+        let response = runtime
+            .block_on(
+                client
+                    .post(&server.token_endpoint)
+                    .form(&[
+                        ("grant_type", TOKEN_EXCHANGE_GRANT_TYPE),
+                        ("client_id", "review-producer-client"),
+                        ("client_assertion_type", ASSERTION_TYPE),
+                        ("client_assertion", assertion.as_str()),
+                        ("subject_token", &*staff_token),
+                        ("subject_token_type", ACCESS_TOKEN_TYPE),
+                        ("resource", "urn:dev:casework"),
+                        ("scope", "casework:review:produce"),
+                    ])
+                    .send(),
+            )
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = runtime.block_on(response.json()).unwrap();
+        let claims = decode_payload(body["access_token"].as_str().unwrap());
+        assert_eq!(claims["sub"], "staff-subject");
+        assert_eq!(claims["casework_principal"], "staff-subject");
+        assert_eq!(claims["registry_actor_kind"], "human");
+        assert_eq!(claims["client_id"], "review-producer-client");
+        assert_eq!(claims["aud"], "urn:dev:casework");
+        assert_eq!(claims["scope"], "casework:review:produce");
+
+        // When the subject token omits those claims, the exchanging client's identity claims do not leak.
+        let minimal_token = issuer
+            .token(
+                &input,
+                &input.plan.people["minimal-staff"],
+                Product::Casework,
+                run_expires,
+            )
+            .unwrap();
+        let assertion = sign_assertion();
+        let response = runtime
+            .block_on(
+                client
+                    .post(&server.token_endpoint)
+                    .form(&[
+                        ("grant_type", TOKEN_EXCHANGE_GRANT_TYPE),
+                        ("client_id", "review-producer-client"),
+                        ("client_assertion_type", ASSERTION_TYPE),
+                        ("client_assertion", assertion.as_str()),
+                        ("subject_token", &*minimal_token),
+                        ("subject_token_type", ACCESS_TOKEN_TYPE),
+                        ("resource", "urn:dev:casework"),
+                        ("scope", "casework:review:produce"),
+                    ])
+                    .send(),
+            )
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = runtime.block_on(response.json()).unwrap();
+        let claims = decode_payload(body["access_token"].as_str().unwrap());
+        assert_eq!(claims["sub"], "minimal-staff-subject");
+        assert_eq!(claims["casework_principal"], "minimal-staff-subject");
+        assert!(
+            claims.get("registry_actor_kind").is_none(),
+            "exchanging client actor kind must not leak: {claims}"
+        );
+    }
+
+    #[test]
+    fn token_exchange_uses_declared_custom_principal_claim_not_name_pattern() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+        let root = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let mut dev_plan = plan();
+        dev_plan.issuer = origin.clone();
+        dev_plan
+            .people
+            .get_mut("producer")
+            .unwrap()
+            .grants
+            .get_mut(&Product::Casework)
+            .unwrap()
+            .claims = Map::from_iter([
+            ("human_subject".to_owned(), json!("producer-service")),
+            ("registry_actor_kind".to_owned(), json!("service")),
+            ("sponsor_principal".to_owned(), json!("org-sponsor")),
+        ]);
+        dev_plan
+            .people
+            .get_mut("context-reader")
+            .unwrap()
+            .grants
+            .get_mut(&Product::Breg)
+            .unwrap()
+            .claims = Map::from_iter([
+            ("actor_handle".to_owned(), json!("service-handle")),
+            ("registry_actor_kind".to_owned(), json!("service")),
+            ("tenant_principal".to_owned(), json!("tenant-org")),
+        ]);
+
+        let mut run_input = input(dev_plan);
+        run_input.issuer_only = true;
+        run_input.breg_authority.as_mut().unwrap().principal = "actor_handle".to_owned();
+        run_input.casework_principals =
+            BTreeMap::from([("producer".to_owned(), "human_subject".to_owned())]);
+        let input = Arc::new(run_input);
+        let issuer = Arc::new(Issuer::create(root.path()).unwrap());
+        let now = clock().unwrap();
+        let run_expires = now + 3600;
+        let server = DevelopmentIssuerServer::start(
+            listener,
+            root.path(),
+            input.clone(),
+            issuer.clone(),
+            run_expires,
+        )
+        .unwrap();
+
+        let issuer_key_text = std::fs::read_to_string(root.path().join("issuer-key")).unwrap();
+        let issuer_signer =
+            LocalJwkSigner::new(PrivateJwk::parse(&issuer_key_text).unwrap()).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = reqwest::Client::new();
+
+        let sign_assertion = |client_id: &str| -> String {
+            let key_path = PathBuf::from(
+                server.clients_report[client_id]["key_file"]
+                    .as_str()
+                    .unwrap(),
+            );
+            let key_text = std::fs::read_to_string(&key_path).unwrap();
+            let private = PrivateJwk::parse(&key_text).unwrap();
+            let signer = LocalJwkSigner::new(private).unwrap();
+            let issued = clock().unwrap();
+            let claims = json!({
+                "iss": client_id,
+                "sub": client_id,
+                "aud": server.origin,
+                "iat": issued,
+                "exp": issued + 60,
+                "jti": uuid::Uuid::new_v4().to_string(),
+            });
+            runtime
+                .block_on(sign_compact_jws(
+                    json!({"typ": CLIENT_ASSERTION_TYP})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    &serde_json::to_vec(&claims).unwrap(),
+                    &signer,
+                ))
+                .unwrap()
+        };
+        let sign_subject = |claims: Value| -> String {
+            runtime
+                .block_on(sign_compact_jws(
+                    json!({"typ": "at+jwt"}).as_object().unwrap().clone(),
+                    &serde_json::to_vec(&claims).unwrap(),
+                    &issuer_signer,
+                ))
+                .unwrap()
+        };
+        let decode_payload = |jwt: &str| -> Value {
+            let payload = jwt.split('.').nth(1).unwrap();
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap()
+        };
+        let exchange =
+            |client_id: &str, resource: &str, scope: &str, subject_token: &str| -> Value {
+                let assertion = sign_assertion(client_id);
+                let response = runtime
+                    .block_on(
+                        client
+                            .post(&server.token_endpoint)
+                            .form(&[
+                                ("grant_type", TOKEN_EXCHANGE_GRANT_TYPE),
+                                ("client_id", client_id),
+                                ("client_assertion_type", ASSERTION_TYPE),
+                                ("client_assertion", assertion.as_str()),
+                                ("subject_token", subject_token),
+                                ("subject_token_type", ACCESS_TOKEN_TYPE),
+                                ("resource", resource),
+                                ("scope", scope),
+                            ])
+                            .send(),
+                    )
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let body: Value = runtime.block_on(response.json()).unwrap();
+                decode_payload(body["access_token"].as_str().unwrap())
+            };
+
+        // 1. Custom Casework principalClaim (human_subject) carries the subject's value, not the client's,
+        //    preserves non-identity *_principal grant claims, and ignores undeclared *_principal subject claims.
+        let staff_subject = sign_subject(json!({
+            "iss": server.origin,
+            "aud": "urn:dev:casework",
+            "sub": "staff-subject",
+            "human_subject": "staff-human",
+            "other_principal": "undeclared-subject-claim",
+            "registry_actor_kind": "human",
+            "iat": now,
+            "exp": now + 300,
+        }));
+        let claims = exchange(
+            "review-producer-client",
+            "urn:dev:casework",
+            "casework:review:produce",
+            &staff_subject,
+        );
+        assert_eq!(claims["sub"], "staff-subject");
+        assert_eq!(claims["human_subject"], "staff-human");
+        assert_eq!(claims["registry_actor_kind"], "human");
+        assert_eq!(claims["sponsor_principal"], "org-sponsor");
+        assert!(claims.get("other_principal").is_none(), "{claims}");
+
+        // 2. When the subject token omits the custom principal claim, it defaults to sub, not the client's value.
+        let minimal_subject = sign_subject(json!({
+            "iss": server.origin,
+            "aud": "urn:dev:casework",
+            "sub": "minimal-staff-subject",
+            "iat": now,
+            "exp": now + 300,
+        }));
+        let claims = exchange(
+            "review-producer-client",
+            "urn:dev:casework",
+            "casework:review:produce",
+            &minimal_subject,
+        );
+        assert_eq!(claims["sub"], "minimal-staff-subject");
+        assert_eq!(claims["human_subject"], "minimal-staff-subject");
+        assert!(claims.get("registry_actor_kind").is_none(), "{claims}");
+        assert_eq!(claims["sponsor_principal"], "org-sponsor");
+
+        // 3. Custom BReg principalClaim (actor_handle) behaves identically.
+        let citizen_subject = sign_subject(json!({
+            "iss": server.origin,
+            "aud": "urn:dev:breg",
+            "sub": "citizen-42",
+            "actor_handle": "citizen-handle",
+            "registry_actor_kind": "human",
+            "iat": now,
+            "exp": now + 300,
+        }));
+        let claims = exchange(
+            "context-reader-client",
+            "urn:dev:breg",
+            "registry:proposal:review-status",
+            &citizen_subject,
+        );
+        assert_eq!(claims["sub"], "citizen-42");
+        assert_eq!(claims["actor_handle"], "citizen-handle");
+        assert_eq!(claims["registry_actor_kind"], "human");
+        assert_eq!(claims["tenant_principal"], "tenant-org");
+    }
+
+    #[test]
+    fn token_exchange_refuses_foreign_audience_expired_and_wrong_typ_subject_tokens() {
+        let root = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let mut dev_plan = plan();
+        dev_plan.issuer = origin.clone();
+        let mut run_input = input(dev_plan);
+        run_input.issuer_only = true;
+        run_input.breg_authority.as_mut().unwrap().principal = "registry_principal".to_owned();
+        let input = Arc::new(run_input);
+        let issuer = Arc::new(Issuer::create(root.path()).unwrap());
+        let now = clock().unwrap();
+        let run_expires = now + 3600;
+        let server = DevelopmentIssuerServer::start(
+            listener,
+            root.path(),
+            input.clone(),
+            issuer.clone(),
+            run_expires,
+        )
+        .unwrap();
+
+        let key_path = PathBuf::from(
+            server.clients_report["context-reader-client"]["key_file"]
+                .as_str()
+                .unwrap(),
+        );
+        let issuer_key_text = std::fs::read_to_string(root.path().join("issuer-key")).unwrap();
+        let issuer_signer =
+            LocalJwkSigner::new(PrivateJwk::parse(&issuer_key_text).unwrap()).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = reqwest::Client::new();
+        let sign_assertion = || -> String {
+            let key_text = std::fs::read_to_string(&key_path).unwrap();
+            let private = PrivateJwk::parse(&key_text).unwrap();
+            let signer = LocalJwkSigner::new(private).unwrap();
+            let issued = clock().unwrap();
+            let claims = json!({
+                "iss": "context-reader-client",
+                "sub": "context-reader-client",
+                "aud": server.origin,
+                "iat": issued,
+                "exp": issued + 60,
+                "jti": uuid::Uuid::new_v4().to_string(),
+            });
+            runtime
+                .block_on(sign_compact_jws(
+                    json!({"typ": CLIENT_ASSERTION_TYP})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    &serde_json::to_vec(&claims).unwrap(),
+                    &signer,
+                ))
+                .unwrap()
+        };
+        let exchange = |subject_token: &str| -> (StatusCode, Value) {
+            let assertion = sign_assertion();
+            let resp = runtime
+                .block_on(
+                    client
+                        .post(&server.token_endpoint)
+                        .form(&[
+                            ("grant_type", TOKEN_EXCHANGE_GRANT_TYPE),
+                            ("client_id", "context-reader-client"),
+                            ("client_assertion_type", ASSERTION_TYPE),
+                            ("client_assertion", assertion.as_str()),
+                            ("subject_token", subject_token),
+                            ("subject_token_type", ACCESS_TOKEN_TYPE),
+                            ("resource", "urn:dev:breg"),
+                            ("scope", "registry:proposal:review-status"),
+                        ])
+                        .send(),
+                )
+                .unwrap();
+            let status = resp.status();
+            let body: Value = runtime.block_on(resp.json()).unwrap();
+            (status, body)
+        };
+
+        // 1. Foreign audience: Casework token presented by a BReg-only client.
+        let foreign_aud = issuer
+            .token(
+                &input,
+                &input.plan.people["producer"],
+                Product::Casework,
+                run_expires,
+            )
+            .unwrap();
+        let (status, body) = exchange(&foreign_aud);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "foreign aud");
+        assert_eq!(body["error"], "invalid_grant");
+
+        // 2. Wrong typ: ID token (typ: JWT) addressed to the exchanging client.
+        let wrong_typ = issuer
+            .id_token(
+                &server.origin,
+                "context-reader-client",
+                "citizen-subject-42",
+                "nonce-1",
+                run_expires,
+            )
+            .unwrap();
+        let (status, body) = exchange(&wrong_typ);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "wrong typ");
+        assert_eq!(body["error"], "invalid_grant");
+
+        // 3. Expired subject token with valid typ and audience.
+        let expired = runtime
+            .block_on(sign_compact_jws(
+                json!({"typ": "at+jwt"}).as_object().unwrap().clone(),
+                &serde_json::to_vec(&json!({
+                    "iss": server.origin,
+                    "aud": "urn:dev:breg",
+                    "sub": "citizen-subject-42",
+                    "iat": now.saturating_sub(120),
+                    "exp": now.saturating_sub(10),
+                }))
+                .unwrap(),
+                &issuer_signer,
+            ))
+            .unwrap();
+        let (status, body) = exchange(&expired);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "expired");
+        assert_eq!(body["error"], "invalid_grant");
+
+        // 4. Subject token addressed to the exchanging client itself with typ: at+jwt succeeds.
+        let client_aud = runtime
+            .block_on(sign_compact_jws(
+                json!({"typ": "at+jwt"}).as_object().unwrap().clone(),
+                &serde_json::to_vec(&json!({
+                    "iss": server.origin,
+                    "aud": "context-reader-client",
+                    "sub": "citizen-subject-42",
+                    "iat": now,
+                    "exp": now + 120,
+                }))
+                .unwrap(),
+                &issuer_signer,
+            ))
+            .unwrap();
+        let (status, _) = exchange(&client_aud);
+        assert_eq!(status, StatusCode::OK, "client aud");
+    }
+
+    #[test]
+    fn spawned_server_records_error_when_listener_setup_fails() {
+        // A blocking std TcpListener causes tokio::net::TcpListener::from_std to fail.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let error = SpawnedServer::start("rstack-dev-test", listener, Router::new())
+            .err()
+            .expect("failed listener setup must return Err before reporting ready")
+            .to_string();
+        assert!(
+            error.contains("rstack-dev-test")
+                && (error.contains("server thread panicked")
+                    || error.contains("cannot adopt loopback listener")),
+            "{error}"
+        );
     }
 }

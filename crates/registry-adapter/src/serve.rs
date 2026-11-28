@@ -1268,10 +1268,7 @@ async fn run_facade(
     }
     let authenticator = authenticator(&loaded.runtime, &loaded.resolver)
         .await?
-        .with_peer_policy(match declared.posture {
-            registry_platform_config::Posture::Production => PeerPolicy::RefuseDevelopmentPeer,
-            registry_platform_config::Posture::Development => PeerPolicy::AcceptDevelopmentPeer,
-        });
+        .with_peer_policy(PeerPolicy::from_posture(declared.posture));
     // Every secret the runtime reads resolves before the listener binds.
     let codec = codec(&loaded.runtime, &loaded.resolver)?;
     if serves_fixed_write && codec.is_none() {

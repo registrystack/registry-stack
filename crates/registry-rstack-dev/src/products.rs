@@ -2443,8 +2443,18 @@ pub(super) fn inspect(
     plan: &Plan,
     terminate: &AtomicBool,
 ) -> Result<ProductInspection> {
-    let breg_authority = breg_authority(root, plan, terminate)?;
-    let casework_principals = casework_principals(root, plan, breg_authority.as_ref(), terminate)?;
+    inspect_with(root, plan, terminate, super::product_tool)
+}
+
+pub(super) fn inspect_with(
+    root: &Path,
+    plan: &Plan,
+    terminate: &AtomicBool,
+    tool: impl Fn(Product) -> Result<PathBuf>,
+) -> Result<ProductInspection> {
+    let breg_authority = breg_authority(root, plan, terminate, &tool)?;
+    let casework_principals =
+        casework_principals(root, plan, breg_authority.as_ref(), terminate, &tool)?;
     Ok(ProductInspection {
         breg_authority,
         casework_principals,
@@ -2502,11 +2512,12 @@ fn breg_authority(
     root: &Path,
     plan: &Plan,
     terminate: &AtomicBool,
+    resolve_tool: &impl Fn(Product) -> Result<PathBuf>,
 ) -> Result<Option<BregAuthority>> {
     let Some(project) = product_root(root, plan, Product::Breg)? else {
         return Ok(None);
     };
-    let tool = super::product_tool(Product::Breg).map_err(|_| {
+    let tool = resolve_tool(Product::Breg).map_err(|_| {
         InspectionUnavailable::new(
             &project.field,
             "The BReg project cannot be inspected because its owning tool is unavailable.",
@@ -2662,11 +2673,12 @@ fn casework_principals(
     plan: &Plan,
     breg: Option<&BregAuthority>,
     terminate: &AtomicBool,
+    resolve_tool: &impl Fn(Product) -> Result<PathBuf>,
 ) -> Result<BTreeMap<String, String>> {
     let Some(project) = product_root(root, plan, Product::Casework)? else {
         return Ok(BTreeMap::new());
     };
-    let tool = super::product_tool(Product::Casework).map_err(|_| {
+    let tool = resolve_tool(Product::Casework).map_err(|_| {
         InspectionUnavailable::new(
             &project.field,
             "The Casework project cannot be inspected because its owning tool is unavailable.",

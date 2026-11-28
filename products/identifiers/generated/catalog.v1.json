@@ -5058,29 +5058,11 @@
       "description": "Base Registry Engine tool-file JSON Schemas at version v1alpha1.",
       "source": {
         "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "0d573722da697acc15b6b74b4e86627d022f3e98f1a040ffc556816492aca83d"
+        "sha256": "7b301a42961b96b2ba696f0c6a412275ed7dc21fb03e18d42e66a57e7c05440a"
       },
       "artifact": {
         "path": "products/breg/generated/tools/backup-binding.v1alpha1.schema.json",
         "sha256": "f52ad0028a6479717062d38de052df5c1d8e1b0c8b63c478980a3897cc2675cd",
-        "mediaType": "application/schema+json"
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/schemas/breg/dev-clients/dev-clients.v1alpha1.schema.json",
-      "kind": "schema",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "breg",
-      "title": "Base Registry Engine development clients",
-      "description": "Base Registry Engine tool-file JSON Schemas at version v1alpha1.",
-      "source": {
-        "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "0d573722da697acc15b6b74b4e86627d022f3e98f1a040ffc556816492aca83d"
-      },
-      "artifact": {
-        "path": "products/breg/generated/tools/dev-clients.v1alpha1.schema.json",
-        "sha256": "5a33ba1fff063e73ac509b2fcde30902a6f06766d8479cc212a41dc4fb14bf9a",
         "mediaType": "application/schema+json"
       }
     },
@@ -5130,7 +5112,7 @@
       "description": "Base Registry Engine tool-file JSON Schemas at version v1alpha1.",
       "source": {
         "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "0d573722da697acc15b6b74b4e86627d022f3e98f1a040ffc556816492aca83d"
+        "sha256": "7b301a42961b96b2ba696f0c6a412275ed7dc21fb03e18d42e66a57e7c05440a"
       },
       "artifact": {
         "path": "products/breg/generated/tools/example-scenarios.v1alpha1.schema.json",
@@ -5148,7 +5130,7 @@
       "description": "Base Registry Engine tool-file JSON Schemas at version v1.",
       "source": {
         "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "0d573722da697acc15b6b74b4e86627d022f3e98f1a040ffc556816492aca83d"
+        "sha256": "7b301a42961b96b2ba696f0c6a412275ed7dc21fb03e18d42e66a57e7c05440a"
       },
       "artifact": {
         "path": "products/breg/generated/tools/journeys.v1.schema.json",
@@ -5202,7 +5184,7 @@
       "description": "Base Registry Engine tool-file JSON Schemas at version v1alpha1.",
       "source": {
         "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "0d573722da697acc15b6b74b4e86627d022f3e98f1a040ffc556816492aca83d"
+        "sha256": "7b301a42961b96b2ba696f0c6a412275ed7dc21fb03e18d42e66a57e7c05440a"
       },
       "artifact": {
         "path": "products/breg/generated/tools/migration-descriptor.v1alpha1.schema.json",
@@ -5238,7 +5220,7 @@
       "description": "Base Registry Engine tool-file JSON Schemas at version v1alpha1.",
       "source": {
         "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "0d573722da697acc15b6b74b4e86627d022f3e98f1a040ffc556816492aca83d"
+        "sha256": "7b301a42961b96b2ba696f0c6a412275ed7dc21fb03e18d42e66a57e7c05440a"
       },
       "artifact": {
         "path": "products/breg/generated/tools/model-selection.v1alpha1.schema.json",
@@ -5382,7 +5364,7 @@
       "description": "Base Registry Engine tool-file JSON Schemas at version v1.",
       "source": {
         "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "0d573722da697acc15b6b74b4e86627d022f3e98f1a040ffc556816492aca83d"
+        "sha256": "7b301a42961b96b2ba696f0c6a412275ed7dc21fb03e18d42e66a57e7c05440a"
       },
       "artifact": {
         "path": "products/breg/generated/tools/schema-test-credentials.v1.schema.json",
@@ -6246,7 +6228,7 @@
       "description": "rstack error report JSON Schema.",
       "source": {
         "path": "crates/registry-rstack/src/cli.rs",
-        "sha256": "1bc5772fdfb478e0791e09158c0400ff5f5b2930cd00596bd00ecc2f3dca474f"
+        "sha256": "25110c94a1d0c0a1e8cedbef36c52f9fbaa332d35d723784468be8ed9d1889a6"
       },
       "artifact": {
         "path": "products/platform/schemas/rstack-dev-error.v1.schema.json",

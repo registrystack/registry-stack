@@ -831,18 +831,34 @@ struct NarrowScopeState {
     issuer: String,
     authorization_endpoint: String,
     signing_key: registry_platform_crypto::PrivateJwk,
-    codes: Mutex<HashMap<String, NarrowScopeCode>>,
+    codes: Arc<Mutex<HashMap<String, NarrowScopeCode>>>,
     token_calls: Arc<AtomicU64>,
+    scope: &'static str,
+    development_id_token: bool,
 }
 
 pub struct NarrowScopeProvider {
     pub issuer: String,
+    codes: Arc<Mutex<HashMap<String, NarrowScopeCode>>>,
     token_calls: Arc<AtomicU64>,
 }
 
 impl NarrowScopeProvider {
     pub fn token_calls(&self) -> u64 {
         self.token_calls.load(Ordering::Acquire)
+    }
+
+    pub fn issue_code(&self, nonce: &str) -> String {
+        let code = uuid::Uuid::new_v4().to_string();
+        self.codes.lock().unwrap().insert(
+            code.clone(),
+            NarrowScopeCode {
+                subject: CITIZEN_A.to_owned(),
+                nonce: Some(nonce.to_owned()),
+                redirect_uri: String::new(),
+            },
+        );
+        code
     }
 }
 
@@ -864,18 +880,35 @@ pub async fn start_narrow_scope_provider() -> NarrowScopeProvider {
 pub async fn start_narrow_scope_provider_with_authorization(
     authorization_endpoint: Option<&str>,
 ) -> NarrowScopeProvider {
+    start_custom_provider(authorization_endpoint, "citizen:profile", false).await
+}
+
+pub async fn start_development_id_token_provider(
+    authorization_endpoint: Option<&str>,
+) -> NarrowScopeProvider {
+    start_custom_provider(authorization_endpoint, SCOPE, true).await
+}
+
+async fn start_custom_provider(
+    authorization_endpoint: Option<&str>,
+    scope: &'static str,
+    development_id_token: bool,
+) -> NarrowScopeProvider {
     let (signing_key, _) = fixtures::ed25519_pair();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let issuer = format!("http://{address}");
+    let codes = Arc::new(Mutex::new(HashMap::new()));
     let token_calls = Arc::new(AtomicU64::new(0));
     let state = Arc::new(NarrowScopeState {
         issuer: issuer.clone(),
         authorization_endpoint: authorization_endpoint
             .map_or_else(|| format!("{issuer}/authorize"), str::to_owned),
         signing_key,
-        codes: Mutex::new(HashMap::new()),
+        codes: Arc::clone(&codes),
         token_calls: Arc::clone(&token_calls),
+        scope,
+        development_id_token,
     });
     let app = Router::new()
         .route(
@@ -891,6 +924,7 @@ pub async fn start_narrow_scope_provider_with_authorization(
     });
     NarrowScopeProvider {
         issuer,
+        codes,
         token_calls,
     }
 }
@@ -985,6 +1019,12 @@ async fn narrow_scope_token(State(state): State<Arc<NarrowScopeState>>, body: By
     if let Some(nonce) = &pending.nonce {
         id_claims.insert("nonce".to_owned(), json!(nonce));
     }
+    if state.development_id_token {
+        id_claims.insert(
+            "registry_posture".to_owned(),
+            json!(registry_platform_config::DEVELOPMENT),
+        );
+    }
     let id_token = registry_platform_testing::sign_ed25519_compact_jwt_with_key(
         &state.signing_key,
         "JWT",
@@ -997,10 +1037,7 @@ async fn narrow_scope_token(State(state): State<Arc<NarrowScopeState>>, body: By
             "access_token": "narrow-scope-access-token",
             "token_type": "Bearer",
             "expires_in": 300,
-            // Deliberately narrower than the "address-correction:self" the
-            // request asked for: this response is the whole point of the
-            // provider, proving the sign-in client refuses it.
-            "scope": "citizen:profile",
+            "scope": state.scope,
             "id_token": id_token,
         }),
         &[],

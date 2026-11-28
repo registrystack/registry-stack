@@ -183,3 +183,26 @@ class OwnedCleanupTests(unittest.TestCase):
         with patch.object(native.subprocess, "run", return_value=SimpleNamespace(returncode=1, stdout=b"")):
             with self.assertRaisesRegex(AssertionError, "owned cleanup failed"):
                 journey.cleanup(True)
+
+    def test_docker_redacts_multiple_role_passwords_from_command_logs(self):
+        journey = native.Journey.__new__(native.Journey)
+        journey.env = {}
+        journey.log_index = 0
+        with tempfile.TemporaryDirectory() as directory:
+            journey.root = Path(directory)
+            fake = SimpleNamespace(
+                returncode=1,
+                stdout=b"migration=mig-secret-1\n",
+                stderr=b"ERROR near PASSWORD 'run-secret-2'\n",
+            )
+            with patch.object(native.subprocess, "run", return_value=fake):
+                with self.assertRaises(AssertionError):
+                    journey.docker(
+                        "exec", "-i", "db", "psql",
+                        stdin=b"CREATE ROLE ...",
+                        redact=("mig-secret-1", "run-secret-2"),
+                    )
+            log = (journey.root / "logs" / "command-001.txt").read_text(encoding="utf-8")
+            self.assertNotIn("mig-secret-1", log)
+            self.assertNotIn("run-secret-2", log)
+            self.assertEqual(log.count("<redacted>"), 2)
