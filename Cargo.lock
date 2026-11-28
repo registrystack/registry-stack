@@ -8629,6 +8629,7 @@ dependencies = [
  "registry-platform-httpsec",
  "registry-platform-httputil",
  "registry-platform-oidc",
+ "registry-platform-posture",
  "registry-platform-ratelimit",
  "registry-platform-testing",
  "registry-platform-yaml",

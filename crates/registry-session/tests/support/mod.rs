@@ -19,6 +19,8 @@ use axum::Router;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use registry_platform_crypto::PrivateJwk;
+use registry_platform_oidc::POSTURE_CLAIM;
+use registry_platform_posture::{DeclaredPosture, Posture, PostureSource};
 use registry_platform_testing::fixtures;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -105,6 +107,8 @@ pub enum Fault {
     UnknownKey,
     NoIdToken,
     NoExpiresIn,
+    DevelopmentIdToken,
+    DevelopmentAccessToken,
     /// The access token names another audience than the `resource` asked for.
     WrongAccessAudience,
     /// The access token is opaque: it has no readable audience.
@@ -404,29 +408,34 @@ async fn authorize(State(shared): State<Arc<Shared>>, RawQuery(query): RawQuery)
 }
 
 fn access_token(shared: &Shared, client: &str, subject: &str, resource: &str) -> String {
-    if *shared.fault.lock().expect("lock") == Some(Fault::OpaqueAccessToken) {
+    let fault = *shared.fault.lock().expect("lock");
+    if fault == Some(Fault::OpaqueAccessToken) {
         return random(24);
     }
     let now = unix_now();
-    let resource = if *shared.fault.lock().expect("lock") == Some(Fault::WrongAccessAudience) {
+    let resource = if fault == Some(Fault::WrongAccessAudience) {
         "https://other.example/api"
     } else {
         resource
     };
     let lifetime = i64::try_from(shared.access_lifetime.load(Ordering::Acquire)).expect("fits");
+    let mut claims = json!({
+        "iss": shared.origin,
+        "sub": subject,
+        "aud": resource,
+        "client_id": client,
+        "iat": now,
+        "exp": now + lifetime,
+        "jti": random(16),
+    });
+    if fault == Some(Fault::DevelopmentAccessToken) {
+        claims[POSTURE_CLAIM] = json!(Posture::Development.as_str());
+    }
     registry_platform_testing::sign_ed25519_compact_jwt_with_key(
         &shared.key,
         "at+jwt",
         "registry-platform-testing-ed25519-1",
-        json!({
-            "iss": shared.origin,
-            "sub": subject,
-            "aud": resource,
-            "client_id": client,
-            "iat": now,
-            "exp": now + lifetime,
-            "jti": random(16),
-        }),
+        claims,
     )
 }
 
@@ -462,6 +471,9 @@ fn id_token(shared: &Shared, client: &str, subject: &str, nonce: &str) -> String
         Some(Fault::Expired) => {
             claims["iat"] = json!(now - 7200);
             claims["exp"] = json!(now - 3600);
+        }
+        Some(Fault::DevelopmentIdToken) => {
+            claims[POSTURE_CLAIM] = json!(Posture::Development.as_str());
         }
         Some(Fault::AccessTokenType) => typ = "at+jwt",
         Some(Fault::UnknownKey) => kid = "an-unpublished-key",
@@ -616,11 +628,18 @@ async fn token(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
                 if let Some(refresh) = refresh {
                     answer["refresh_token"] = json!(refresh);
                 }
-                if *shared.fault.lock().expect("lock") == Some(Fault::NoExpiresIn) {
-                    answer
-                        .as_object_mut()
-                        .expect("an object")
-                        .remove("expires_in");
+                let fault = *shared.fault.lock().expect("lock");
+                match fault {
+                    Some(Fault::NoExpiresIn) => {
+                        answer
+                            .as_object_mut()
+                            .expect("an object")
+                            .remove("expires_in");
+                    }
+                    Some(Fault::DevelopmentIdToken) => {
+                        answer["id_token"] = json!(id_token(&shared, &client, &subject, ""));
+                    }
+                    _ => {}
                 }
                 answer
             };
@@ -764,6 +783,7 @@ pub struct Options {
     pub extra_document: String,
     /// The clock every expiry reads. The system clock when absent.
     pub clock: Option<Arc<dyn registry_session::clock::Clock>>,
+    pub posture: Posture,
 }
 
 impl Default for Options {
@@ -773,6 +793,7 @@ impl Default for Options {
             audit_sink: None,
             extra_document: String::new(),
             clock: None,
+            posture: Posture::Development,
         }
     }
 }
@@ -912,6 +933,12 @@ impl Harness {
     }
 
     pub async fn start_with(options: Options) -> Self {
+        use registry_session::config::RuntimeConfig;
+
+        let posture = DeclaredPosture {
+            posture: options.posture,
+            source: PostureSource::Flag,
+        };
         let public_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -921,10 +948,15 @@ impl Harness {
         let public_address = public_listener.local_addr().expect("address");
         let check_address = check_listener.local_addr().expect("address");
         let public = format!("http://{public_address}");
+        let public_origin = if posture.posture == Posture::Production {
+            format!("https://{public_address}")
+        } else {
+            public.clone()
+        };
         let citizen_secret = random(24);
         let staff_secret = random(24);
         let issuer = FakeIssuer::start(
-            &format!("{public}/session/callback"),
+            &format!("{public_origin}/session/callback"),
             &[
                 (CITIZEN_CLIENT, &citizen_secret),
                 (STAFF_CLIENT, &staff_secret),
@@ -953,19 +985,36 @@ impl Harness {
             &secrets,
             &audit_path,
         );
-        let text = format!("{}{}", (options.edit)(text), options.extra_document);
+        let mut text = format!("{}{}", (options.edit)(text), options.extra_document);
+        let loopback_issuer = (posture.posture == Posture::Production).then(|| {
+            // Validate the production file with HTTPS URLs. The in-process
+            // issuer uses HTTP so token policy can be exercised independently
+            // of TLS and the host trust store.
+            let transport_fixture = RuntimeConfig::loader(DeclaredPosture {
+                posture: Posture::Development,
+                source: PostureSource::Flag,
+            })
+            .parse_str::<RuntimeConfig>(&text, |_| None)
+            .expect("loopback fixture decodes");
+            text = text
+                .replace("development-loopback", "operator-controlled-upstream")
+                .replace("http://127.0.0.1:", "https://127.0.0.1:");
+            transport_fixture.config.issuer
+        });
         let config_path = root.join("runtime.yaml");
         std::fs::write(&config_path, text).expect("write document");
 
-        let config =
-            registry_session::config::RuntimeConfig::load(&config_path).expect("document loads");
+        let mut loaded = RuntimeConfig::load(&config_path, posture).expect("document loads");
+        if let Some(issuer) = loopback_issuer {
+            loaded.config.issuer = issuer;
+        }
         let writer = options.audit_sink.map(|sink| {
-            registry_platform_audit::AuditWriter::from_line_sink_without_posture(Box::new(sink))
+            registry_platform_audit::AuditWriter::from_line_sink(Box::new(sink), posture.posture)
         });
         let clock = options
             .clock
             .unwrap_or_else(|| Arc::new(registry_session::clock::SystemClock));
-        let service = registry_session::runtime::Service::build_with_clock(config, writer, clock)
+        let service = registry_session::runtime::Service::build_with_clock(loaded, writer, clock)
             .await
             .expect("service starts");
         let store = service.store.clone();
@@ -1057,7 +1106,9 @@ impl Harness {
     }
 
     pub async fn callback(&self, callback_url: &str, flow_cookie: Option<&str>) -> Page {
-        let mut request = self.http.get(callback_url);
+        // Reach the private listener as the TLS-terminating gateway would.
+        let callback = callback_url.replacen("https://127.0.0.1:", "http://127.0.0.1:", 1);
+        let mut request = self.http.get(callback);
         if let Some(cookie) = flow_cookie {
             request = request.header("cookie", cookie);
         }

@@ -22,6 +22,13 @@ starts two listeners. `listener.bind` serves the browser-facing
 The process stops both listeners on SIGINT or SIGTERM and lets requests in
 flight finish.
 
+The process defaults to production. Declare development with
+`--posture development` or `REGISTRY_STACK_POSTURE=development`. If both are
+set, they must agree. Production refuses development-only runtime settings.
+Development logs them at startup and warns during offline checks and gateway generation.
+Both listeners mark development responses with `Registry-Posture: development`.
+Audit records carry the process posture.
+
 The runtime file is a closed YAML document with
 `apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1`
 and `kind: PlatformSessionRuntimeConfig`. Its JSON Schema is
@@ -53,7 +60,9 @@ identifier. The temporary sign-in cookie is `__Host-registry-signin`.
 Both cookies carry `Secure`, `HttpOnly`, `SameSite=Lax` and `Path=/` in both
 postures. They are host-only because the service omits `Domain`.
 For local HTTP development, open the application's `http://127.0.0.1:<port>`
-URL in Chrome with `development-loopback`.
+URL in Chrome with `listener.tlsTermination` set to `development-loopback`
+and a process that declares development. A production process refuses ID and
+access tokens marked `registry_posture: development` on sign-in and renewal.
 
 ## Answers a page can recognise
 

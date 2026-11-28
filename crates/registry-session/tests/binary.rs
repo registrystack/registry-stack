@@ -39,19 +39,72 @@ fn receipt(directory: &std::path::Path, casework: &str) -> PathBuf {
     path
 }
 
-fn run(runtime: &std::path::Path, extra: &[&str]) -> (i32, String, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_registry-session"))
+fn runtime_command(runtime: &std::path::Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_registry-session"));
+    command
+        .env_remove("REGISTRY_STACK_POSTURE")
         .arg("--runtime-config")
-        .arg(runtime)
-        .arg("check")
-        .args(extra)
-        .output()
-        .expect("run the binary");
+        .arg(runtime);
+    command
+}
+
+fn run_command(command: &mut Command) -> (i32, String, String) {
+    let output = command.output().expect("run the binary");
     (
         output.status.code().expect("exit code"),
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
     )
+}
+
+fn run(runtime: &std::path::Path, extra: &[&str]) -> (i32, String, String) {
+    run_command(
+        runtime_command(runtime)
+            .env("REGISTRY_STACK_POSTURE", "development")
+            .arg("check")
+            .args(extra),
+    )
+}
+
+#[tokio::test]
+async fn the_runtime_file_requires_development_posture_for_loopback_http() {
+    let harness = Harness::start().await;
+    let runtime = runtime_file(&harness);
+    let finding = "platform.posture.session-development-loopback";
+
+    let (code, _, stderr) = run_command(runtime_command(&runtime).arg("check"));
+    assert_eq!(code, 1);
+    assert!(stderr.contains(finding), "{stderr}");
+    assert!(stderr.contains("/listener/tlsTermination"), "{stderr}");
+
+    let (code, _, stderr) =
+        run_command(runtime_command(&runtime).env("REGISTRY_STACK_POSTURE", "production"));
+    assert_eq!(code, 1);
+    assert!(stderr.contains(finding), "{stderr}");
+
+    let (code, stdout, stderr) = run_command(runtime_command(&runtime).args([
+        "--posture",
+        "development",
+        "check",
+        "--format",
+        "json",
+    ]));
+    assert_eq!(code, 0, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("json report");
+    assert_eq!(report["warnings"], 1);
+    assert!(stdout.contains(finding));
+
+    let (code, _, stderr) = run(&runtime, &["--deny-warnings"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains(finding), "{stderr}");
+
+    let (code, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .env("REGISTRY_STACK_POSTURE", "production")
+            .args(["--posture", "development", "check"]),
+    );
+    assert_eq!(code, 2);
+    assert!(stderr.contains("platform.posture.conflict"), "{stderr}");
 }
 
 #[tokio::test]
@@ -204,9 +257,7 @@ fn gateway_with_secrets(runtime_text: &str, extra: &[&str]) -> (i32, String, Str
     )
     .expect("runtime file");
     let out = root.join("out");
-    let output = Command::new(env!("CARGO_BIN_EXE_registry-session"))
-        .arg("--runtime-config")
-        .arg(&runtime)
+    let output = runtime_command(&runtime)
         .args(["gateway", "envoy", "--out"])
         .arg(&out)
         .args(extra)
@@ -228,6 +279,25 @@ fn gateway_with_secrets(runtime_text: &str, extra: &[&str]) -> (i32, String, Str
         String::from_utf8_lossy(&output.stderr)
     );
     (output.status.code().expect("exit code"), printed, written)
+}
+
+#[test]
+fn gateway_generation_checks_the_same_posture_as_the_service() {
+    let text = GATEWAY_FIXTURE
+        .replace("10.0.0.5", "127.0.0.1")
+        .replace("operator-controlled-upstream", "development-loopback")
+        .replace("https://app.example", "http://127.0.0.1:8120");
+    let finding = "platform.posture.session-development-loopback";
+
+    let (code, printed, written) = gateway_with_secrets(&text, &[]);
+    assert_eq!(code, 1, "{printed}");
+    assert!(printed.contains(finding), "{printed}");
+    assert!(written.is_empty());
+
+    let (code, printed, written) = gateway_with_secrets(&text, &["--posture", "development"]);
+    assert_eq!(code, 0, "{printed}");
+    assert!(printed.contains(finding), "{printed}");
+    assert!(written.contains("registry-session.check"));
 }
 
 #[test]

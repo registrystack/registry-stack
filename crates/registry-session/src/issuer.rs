@@ -15,10 +15,10 @@ use registry_platform_config::SecretResolver;
 use registry_platform_httputil::client::{
     ClientSecretClient, ClientSecretConfig, OAuthErrorCode, TokenError,
 };
-use registry_platform_httputil::BearerToken;
+use registry_platform_httputil::{BearerToken, PeerPolicy};
 use registry_platform_oidc::{
-    IssuerNetworkPolicy, JwksFetcher, JwksFetcherConfig, OidcError, TokenVerifier,
-    TokenVerifierConfig,
+    refuses_development_assertion, refuses_development_claim, IssuerNetworkPolicy, JwksFetcher,
+    JwksFetcherConfig, OidcError, TokenVerifier, TokenVerifierConfig, POSTURE_CLAIM,
 };
 use serde_json::{Map, Value};
 use url::Url;
@@ -48,6 +48,7 @@ struct KindClient {
 /// The token side of every kind of sign-in.
 pub struct HttpIssuer {
     kinds: HashMap<String, KindClient>,
+    peer_policy: PeerPolicy,
     /// Where refresh tokens the service will not keep go, so no refusal waits
     /// on the issuer to revoke them.
     ended: Option<EndedSessions>,
@@ -62,7 +63,11 @@ fn endpoint(text: &str) -> Result<Url, TokenError> {
 impl HttpIssuer {
     /// Build one client per kind from the runtime file and the resolved client
     /// secrets. No network call is made.
-    pub fn new(config: &RuntimeConfig, secrets: &SecretResolver) -> Result<Self, RuntimeError> {
+    pub fn new(
+        config: &RuntimeConfig,
+        secrets: &SecretResolver,
+        peer_policy: PeerPolicy,
+    ) -> Result<Self, RuntimeError> {
         let issuer = config.issuer.id.as_str();
         let network = IssuerNetworkPolicy::new(issuer, false)
             .map_err(|error| RuntimeError::Issuer(error.to_string()))?;
@@ -115,7 +120,11 @@ impl HttpIssuer {
                 KindClient { client, verifier },
             );
         }
-        Ok(Self { kinds, ended: None })
+        Ok(Self {
+            kinds,
+            peer_policy,
+            ended: None,
+        })
     }
 
     /// Hand the refresh tokens of refused responses to `ended`.
@@ -169,67 +178,74 @@ fn refusal_reason(error: &OidcError) -> &'static str {
     }
 }
 
-/// What an access token's `aud` says about the resource a hop asked for.
+/// Whether the token endpoint's access token is acceptable for the hop.
 #[derive(Debug, Eq, PartialEq)]
-enum AudienceCheck {
+enum AccessTokenCheck {
     Matches,
     Mismatch,
+    DevelopmentRefused,
     /// The token is not a JWT with a readable `aud`: only the issuer can say
     /// whom it is for.
     Unreadable,
 }
 
-/// Read the audience from the payload of `token`, a token the issuer's token
-/// endpoint returned over the authenticated connection. The signature is not
-/// checked: the check is a guard against an issuer that ignores the resource
-/// the request named, not a verification of the token.
-fn audience_check(token: &BearerToken, resource: &str) -> AudienceCheck {
-    let header = token.authorization_header_value();
-    let Some(text) = header
-        .to_str()
-        .ok()
-        .and_then(|value| value.strip_prefix("Bearer "))
-    else {
-        return AudienceCheck::Unreadable;
-    };
+/// Read the payload of a token from the configured endpoint for refusal
+/// checks. The resource server verifies the access token before using it.
+fn jwt_claims(text: &str) -> Option<Value> {
     let mut parts = text.split('.');
     let (Some(_), Some(payload), Some(_), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
-        return AudienceCheck::Unreadable;
+        return None;
     };
-    let Some(claims) = URL_SAFE_NO_PAD
+    URL_SAFE_NO_PAD
         .decode(payload)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+}
+
+fn access_token_check(token: &BearerToken, resource: &str, peer: PeerPolicy) -> AccessTokenCheck {
+    let header = token.authorization_header_value();
+    let Some(claims) = header
+        .to_str()
+        .ok()
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(jwt_claims)
     else {
-        return AudienceCheck::Unreadable;
+        return AccessTokenCheck::Unreadable;
     };
+    if refuses_development_claim(claims.get(POSTURE_CLAIM), peer) {
+        return AccessTokenCheck::DevelopmentRefused;
+    }
     match claims.get("aud") {
-        Some(Value::String(audience)) if audience == resource => AudienceCheck::Matches,
+        Some(Value::String(audience)) if audience == resource => AccessTokenCheck::Matches,
         Some(Value::Array(audiences))
             if audiences
                 .iter()
                 .any(|audience| audience.as_str() == Some(resource)) =>
         {
-            AudienceCheck::Matches
+            AccessTokenCheck::Matches
         }
-        Some(Value::String(_) | Value::Array(_)) => AudienceCheck::Mismatch,
-        _ => AudienceCheck::Unreadable,
+        Some(Value::String(_) | Value::Array(_)) => AccessTokenCheck::Mismatch,
+        _ => AccessTokenCheck::Unreadable,
     }
 }
 
 /// Whether the access token an issuer returned may be kept for `resource`.
 /// A token whose audience cannot be read is refused like a mismatch.
-fn audience_accepted(token: &BearerToken, resource: &str) -> bool {
-    match audience_check(token, resource) {
-        AudienceCheck::Matches => true,
-        AudienceCheck::Mismatch => {
+fn access_token_accepted(token: &BearerToken, resource: &str, peer: PeerPolicy) -> bool {
+    match access_token_check(token, resource, peer) {
+        AccessTokenCheck::Matches => true,
+        AccessTokenCheck::Mismatch => {
             tracing::warn!("the issuer returned an access token for another audience");
             false
         }
-        AudienceCheck::Unreadable => {
+        AccessTokenCheck::Unreadable => {
             tracing::warn!("an access token's audience could not be read, so it is refused");
+            false
+        }
+        AccessTokenCheck::DevelopmentRefused => {
+            tracing::warn!("the access token carries a development posture mark");
             false
         }
     }
@@ -279,6 +295,11 @@ impl Redeemer for HttpIssuer {
                 return Err(verification_failure(&error));
             }
         };
+        if refuses_development_assertion(&verified, self.peer_policy) {
+            tracing::warn!("the ID token carries a development posture mark");
+            self.discard(redemption.kind, parts.refresh_token);
+            return Err(GrantError::Refused);
+        }
         let nonce = verified
             .claims
             .extra
@@ -290,7 +311,7 @@ impl Redeemer for HttpIssuer {
             self.discard(redemption.kind, parts.refresh_token.clone());
             return Err(GrantError::Refused);
         }
-        if !audience_accepted(&parts.access_token, redemption.resource) {
+        if !access_token_accepted(&parts.access_token, redemption.resource, self.peer_policy) {
             self.discard(redemption.kind, parts.refresh_token.clone());
             return Err(GrantError::Refused);
         }
@@ -338,7 +359,21 @@ impl Grants for HttpIssuer {
             self.discard(kind_name, parts.refresh_token);
             return Err(GrantError::Refused);
         };
-        if !audience_accepted(&parts.access_token, resource) {
+        // A renewal uses only its access token. If the issuer also returns an
+        // ID token, a development mark still makes the answer unacceptable.
+        if parts
+            .id_token
+            .as_ref()
+            .and_then(|token| jwt_claims(token))
+            .is_some_and(|claims| {
+                refuses_development_claim(claims.get(POSTURE_CLAIM), self.peer_policy)
+            })
+        {
+            tracing::warn!("the renewed ID token carries a development posture mark");
+            self.discard(kind_name, parts.refresh_token);
+            return Err(GrantError::Refused);
+        }
+        if !access_token_accepted(&parts.access_token, resource, self.peer_policy) {
             self.discard(kind_name, parts.refresh_token);
             return Err(GrantError::Refused);
         }
@@ -367,6 +402,8 @@ mod tests {
 
     use super::*;
 
+    const PEER_POLICY: PeerPolicy = PeerPolicy::RefuseDevelopmentPeer;
+
     fn jwt(claims: &Value) -> BearerToken {
         let part = |value: &Value| URL_SAFE_NO_PAD.encode(value.to_string());
         BearerToken::new(format!(
@@ -380,38 +417,47 @@ mod tests {
     #[test]
     fn an_access_token_is_checked_against_the_resource_the_hop_asked_for() {
         let resource = "https://api.example/person";
-        let check = |claims: Value| audience_check(&jwt(&claims), resource);
-        assert_eq!(check(json!({"aud": resource})), AudienceCheck::Matches);
+        let check = |claims: Value| access_token_check(&jwt(&claims), resource, PEER_POLICY);
+        assert_eq!(check(json!({"aud": resource})), AccessTokenCheck::Matches);
         assert_eq!(
             check(json!({"aud": ["https://other.example", resource]})),
-            AudienceCheck::Matches
+            AccessTokenCheck::Matches
         );
         assert_eq!(
             check(json!({"aud": "https://other.example"})),
-            AudienceCheck::Mismatch
+            AccessTokenCheck::Mismatch
         );
         assert_eq!(
             check(json!({"aud": ["https://other.example"]})),
-            AudienceCheck::Mismatch
+            AccessTokenCheck::Mismatch
         );
         assert_eq!(
             check(json!({"aud": format!("{resource}/")})),
-            AudienceCheck::Mismatch,
+            AccessTokenCheck::Mismatch,
             "an audience is compared exactly"
         );
-        assert_eq!(check(json!({"sub": "x"})), AudienceCheck::Unreadable);
-        assert_eq!(check(json!({"aud": 7})), AudienceCheck::Unreadable);
+        assert_eq!(check(json!({"sub": "x"})), AccessTokenCheck::Unreadable);
+        assert_eq!(check(json!({"aud": 7})), AccessTokenCheck::Unreadable);
     }
 
     #[test]
     fn a_token_that_is_not_a_jwt_cannot_be_checked_and_is_refused() {
         let opaque = BearerToken::new("opaque-token-value").expect("token");
-        assert_eq!(audience_check(&opaque, "r"), AudienceCheck::Unreadable);
+        assert_eq!(
+            access_token_check(&opaque, "r", PEER_POLICY),
+            AccessTokenCheck::Unreadable
+        );
         let not_json = BearerToken::new("a.bm90IGpzb24.c").expect("token");
-        assert_eq!(audience_check(&not_json, "r"), AudienceCheck::Unreadable);
+        assert_eq!(
+            access_token_check(&not_json, "r", PEER_POLICY),
+            AccessTokenCheck::Unreadable
+        );
         let four_parts = BearerToken::new("a.e30.c.d").expect("token");
-        assert_eq!(audience_check(&four_parts, "r"), AudienceCheck::Unreadable);
-        assert!(!audience_accepted(&opaque, "r"));
+        assert_eq!(
+            access_token_check(&four_parts, "r", PEER_POLICY),
+            AccessTokenCheck::Unreadable
+        );
+        assert!(!access_token_accepted(&opaque, "r", PEER_POLICY));
     }
 
     #[test]

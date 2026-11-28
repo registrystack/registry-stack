@@ -311,6 +311,4 @@ pub fn render(version: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    include!("front_gateway_tests.rs");
-}
+mod tests;

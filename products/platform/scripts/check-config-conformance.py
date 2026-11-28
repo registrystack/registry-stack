@@ -656,6 +656,48 @@ ROWS: tuple[Row, ...] = (
         ),
     ),
     Row(
+        product="session",
+        loader_sources=("crates/registry-session/src",),
+        runtime_schema="products/platform/generated/session-runtime/session-runtime.schema.json",
+        shared_blocks=(
+            "AuditKeyCustody",
+            "EnvironmentSecretProviderConfig",
+            "ExternalId",
+            "FileSecretProviderConfig",
+            "ListenerBind",
+            "ListenerNetworkExposure",
+            "LocalId",
+            "PrivateListenerConfig",
+            "SecretProvidersConfig",
+            "SecretReference",
+            "TlsTermination",
+            "Url",
+        ),
+        reference_refusal=TestRef(
+            "crates/registry-session/src/config.rs",
+            "runtime_loader_refuses_environment_expressions_in_secret_references",
+        ),
+        authored_refusal=Exemption("the session service reads only runtime configuration"),
+        digest_mismatch=Exemption("the session service owns no installed package"),
+        rust_blocks=(
+            RustBlock(
+                "crates/registry-session/src/config.rs", "RuntimeConfig", "listener", "PrivateListenerConfig",
+            ),
+            RustBlock(
+                "crates/registry-session/src/config.rs", "RuntimeConfig", "check_listener", "ListenerBind",
+            ),
+            RustBlock(
+                "crates/registry-session/src/config.rs", "RuntimeConfig", "secret_providers", "SecretProvidersConfig",
+            ),
+            RustBlock(
+                "crates/registry-session/src/config.rs", "SignInConfig", "client_secret_ref", "SecretReference",
+            ),
+            RustBlock(
+                "crates/registry-session/src/config.rs", "AuditConfig", "key", "AuditKeyConfig",
+            ),
+        ),
+    ),
+    Row(
         product="evidence-oid4vci",
         loader_sources=("crates/registry-evidence-oid4vci/src",),
         runtime_schema="products/evidence/generated/oid4vci-runtime/oid4vci-runtime.schema.json",
@@ -690,7 +732,7 @@ ROWS: tuple[Row, ...] = (
 EXPECTED_PRODUCTS = frozenset(
     {"render", "discovery", "evidence", "breg", "casework", "scheduling",
      "messaging", "breg-mcp", "breg-review", "evidence-oid4vci", "coordinator",
-     "documents", "adapter"}
+     "documents", "adapter", "session"}
 )
 
 

@@ -30,7 +30,7 @@ It is held out of numbered releases.
 Use `registry-session --help` for its command tree.
 
 {/* Evidence: crates/registry-session/src/signin.rs authorization_location, complete;
-    crates/registry-session/src/issuer.rs audience_accepted, redeem;
+    crates/registry-session/src/issuer.rs access_token_accepted, redeem;
     crates/registry-session/Cargo.toml;
     release/scripts/release_roster.py SESSION_FIRST_RELEASE. */}
 
@@ -121,13 +121,18 @@ Keep `issuer.attemptTimeoutMilliseconds` below `gateway.checkTimeoutMilliseconds
     gateway_findings;
     crates/registry-session/src/runtime.rs Service. */}
 
-For a local HTTP gateway, set `listener.tlsTermination` to `development-loopback`.
+The session service defaults to production.
+For a local HTTP gateway, pass `--posture development` or set `REGISTRY_STACK_POSTURE=development` for each session command.
+Set `listener.tlsTermination` to `development-loopback`.
+The service refuses this setting in production and reports it as a warning in development.
 Open the app in Chrome at its `http://127.0.0.1:<port>` URL.
 `rstack dev` uses this numeric loopback form when it starts a local application.
 Set `publicOrigin` to the exact origin you open.
 Use the HTTPS configuration above for a browser that requires TLS for `Secure` cookies.
 
-{/* Evidence: crates/registry-session/src/config.rs loopback_origin;
+{/* Evidence: crates/registry-session/src/config.rs loopback_origin, DEVELOPMENT_LOOPBACK;
+    crates/registry-session/src/main.rs declared;
+    crates/registry-session/tests/binary.rs the_runtime_file_requires_development_posture_for_loopback_http;
     crates/registry-session/src/public.rs cookie;
     crates/registry-rstack-dev/src/products.rs prepare_application;
     crates/registry-session/tests/public.rs session_cookies_are_secure_and_host_only_in_both_postures. */}

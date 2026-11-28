@@ -36,8 +36,7 @@ enum Outcome {
 /// reads only this expression; Envoy itself checks it in the validation run.
 fn sign_in_text(regex: &str, path: &str) -> bool {
     assert_eq!(
-        regex,
-        "^/i18n/languages(/[^/]+/translations(/ns/[^/]+/keys/[^/]+)?/resolve)?$",
+        regex, "^/i18n/languages(/[^/]+/translations(/ns/[^/]+/keys/[^/]+)?/resolve)?$",
         "the test knows only this expression"
     );
     let Some(rest) = path.strip_prefix("/i18n/languages") else {
@@ -49,8 +48,7 @@ fn sign_in_text(regex: &str, path: &str) -> bool {
             && segments.iter().all(|segment| !segment.is_empty())
             && matches!(
                 segments.as_slice(),
-                [_, "translations", "resolve"]
-                    | [_, "translations", "ns", _, "keys", _, "resolve"]
+                [_, "translations", "resolve"] | [_, "translations", "ns", _, "keys", _, "resolve"]
             ))
 }
 
@@ -166,9 +164,12 @@ fn the_refusal_is_a_fixed_problem_answer() {
             Some("application/problem+json")
         );
         assert_eq!(header("cache-control").as_deref(), Some("no-store"));
-        let body: Value =
-            serde_json::from_str(route["direct_response"]["body"]["inline_string"].as_str().unwrap())
-                .unwrap();
+        let body: Value = serde_json::from_str(
+            route["direct_response"]["body"]["inline_string"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
         let kind = ProblemKind::ALL
             .into_iter()
             .find(|kind| body["type"] == kind.type_uri())
@@ -181,7 +182,11 @@ fn the_refusal_is_a_fixed_problem_answer() {
 
 #[test]
 fn method_override_headers_are_refused_on_every_path() {
-    for header in ["x-http-method-override", "x-method-override", "x-http-method"] {
+    for header in [
+        "x-http-method-override",
+        "x-method-override",
+        "x-http-method",
+    ] {
         for (method, path) in [
             ("POST", "/users/me"),
             ("GET", "/users/me"),
@@ -219,7 +224,10 @@ fn the_allow_list_forwards_matching_requests() {
         ("GET", "/design/resolve"),
         ("GET", "/i18n/languages"),
         ("GET", "/i18n/languages/en-US/translations/resolve"),
-        ("GET", "/i18n/languages/en-US/translations/ns/flows/keys/title/resolve"),
+        (
+            "GET",
+            "/i18n/languages/en-US/translations/ns/flows/keys/title/resolve",
+        ),
     ] {
         assert_eq!(
             outcome(method, path, &[]),
@@ -280,7 +288,10 @@ fn paths_are_normalised_and_escaped_slashes_refused() {
     let manager = connection_manager(&config);
     assert_eq!(manager["normalize_path"], true);
     assert_eq!(manager["merge_slashes"], true);
-    assert_eq!(manager["path_with_escaped_slashes_action"], "REJECT_REQUEST");
+    assert_eq!(
+        manager["path_with_escaped_slashes_action"],
+        "REJECT_REQUEST"
+    );
 }
 
 #[test]
@@ -290,8 +301,8 @@ fn the_gateway_listens_on_its_port_and_forwards_to_the_provider() {
     assert_eq!(listener["port_value"], u64::from(LISTEN_PORT));
     let clusters = config["static_resources"]["clusters"].as_array().unwrap();
     assert_eq!(clusters.len(), 1);
-    let endpoint = &clusters[0]["load_assignment"]["endpoints"][0]["lb_endpoints"][0]
-        ["endpoint"]["address"]["socket_address"];
+    let endpoint = &clusters[0]["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]
+        ["address"]["socket_address"];
     assert_eq!(endpoint["address"], PROVIDER_HOST);
     assert_eq!(endpoint["port_value"], u64::from(PROVIDER_PORT));
 }

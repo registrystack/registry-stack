@@ -9,7 +9,74 @@ mod support;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use support::{Fault, Harness, SESSION_COOKIE};
+use registry_platform_posture::Posture;
+use support::{Fault, Harness, Options, TestClock, SESSION_COOKIE};
+
+const DEVELOPMENT_TOKEN_MARKS: [Fault; 2] =
+    [Fault::DevelopmentIdToken, Fault::DevelopmentAccessToken];
+
+#[tokio::test]
+async fn production_refuses_each_development_marked_token_at_sign_in() {
+    let harness = Harness::start_with(Options {
+        posture: Posture::Production,
+        ..Options::default()
+    })
+    .await;
+    for fault in DEVELOPMENT_TOKEN_MARKS {
+        harness.issuer.set_fault(Some(fault));
+        let refused = harness.sign_in_attempt("/apply/", "citizen-a").await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{fault:?}");
+        assert!(refused.set_cookie(SESSION_COOKIE).is_none(), "{fault:?}");
+        assert_eq!(harness.store.session_count(), 0, "{fault:?}");
+        harness.issuer.wait_live_families(0).await;
+    }
+    harness.issuer.set_fault(None);
+    harness.sign_in("/apply/", "citizen-a").await;
+}
+
+#[tokio::test]
+async fn production_ends_the_session_if_either_renewed_token_is_development_marked() {
+    for fault in DEVELOPMENT_TOKEN_MARKS {
+        let clock = TestClock::new();
+        let harness = Harness::start_with(Options {
+            posture: Posture::Production,
+            clock: Some(clock.clone()),
+            ..Options::default()
+        })
+        .await;
+        let signed_in = harness.sign_in("/apply/", "citizen-a").await;
+        clock.advance(Duration::from_secs(570));
+        harness.issuer.set_fault(Some(fault));
+        let refused = harness
+            .check("GET", "/api/registry/records", Some(&signed_in.cookie))
+            .await;
+        assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{fault:?}");
+        assert!(refused.header("authorization").is_none(), "{fault:?}");
+        assert_eq!(harness.store.session_count(), 0, "{fault:?}");
+        harness.issuer.wait_live_families(0).await;
+    }
+}
+
+#[tokio::test]
+async fn development_accepts_each_marked_token_at_sign_in_and_renewal() {
+    for fault in DEVELOPMENT_TOKEN_MARKS {
+        let clock = TestClock::new();
+        let harness = Harness::start_with(Options {
+            clock: Some(clock.clone()),
+            ..Options::default()
+        })
+        .await;
+        harness.issuer.set_fault(Some(fault));
+        let signed_in = harness.sign_in("/apply/", "citizen-a").await;
+        clock.advance(Duration::from_secs(570));
+        let renewed = harness
+            .check("GET", "/api/registry/records", Some(&signed_in.cookie))
+            .await;
+        assert_eq!(renewed.status, StatusCode::OK, "{fault:?}");
+        assert!(renewed.header("authorization").is_some(), "{fault:?}");
+        assert_eq!(harness.issuer.refresh_calls(), 1, "{fault:?}");
+    }
+}
 
 /// The process-wide log buffer. A subscriber installed for the whole process
 /// keeps every callsite enabled, so what a test asserts on does not depend on

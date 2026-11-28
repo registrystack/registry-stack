@@ -8,6 +8,9 @@ use std::time::Duration;
 
 use axum::Router;
 use registry_platform_audit::{AuditProfile, AuditWriter};
+use registry_platform_config::LoadedRuntimeConfig;
+use registry_platform_httpsec::posture_mark;
+use registry_platform_httputil::PeerPolicy;
 use registry_platform_ratelimit::token_bucket::{TokenBucketConfig, TokenBucketLimiter};
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -62,25 +65,30 @@ impl Service {
     /// Resolve the secrets, open the audit journal and build both routers. A
     /// `writer` replaces the configured audit destination, for tests.
     pub async fn build(
-        config: RuntimeConfig,
+        loaded: LoadedRuntimeConfig<RuntimeConfig>,
         writer: Option<AuditWriter>,
     ) -> Result<Self, RuntimeError> {
-        Self::build_with_clock(config, writer, Arc::new(SystemClock)).await
+        Self::build_with_clock(loaded, writer, Arc::new(SystemClock)).await
     }
 
     /// [`Service::build`] with every expiry read from `clock`.
     pub async fn build_with_clock(
-        config: RuntimeConfig,
+        loaded: LoadedRuntimeConfig<RuntimeConfig>,
         writer: Option<AuditWriter>,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, RuntimeError> {
-        let secrets = config.secret_providers.resolver(None).map_err(|error| {
-            RuntimeError::Secret(describe_secret_failure(
-                "secretProviders",
-                "secret providers",
-                &error,
-            ))
-        })?;
+        let posture = loaded.posture.posture();
+        let config = loaded.config;
+        let secrets = config
+            .secret_providers
+            .resolver(loaded.development.as_ref())
+            .map_err(|error| {
+                RuntimeError::Secret(describe_secret_failure(
+                    "secretProviders",
+                    "secret providers",
+                    &error,
+                ))
+            })?;
         let audit_reference = config.audit.key.hash_key_ref.as_str();
         let audit_key = secrets.resolve(audit_reference).map_err(|error| {
             RuntimeError::Secret(describe_secret_failure(
@@ -95,16 +103,19 @@ impl Service {
         .map_err(|error| RuntimeError::Audit(error.to_string()))?;
         drop(audit_key);
         let (ended, revoker) = revoker::channel(revoker::QUEUE_CAPACITY);
-        let issuer =
-            Arc::new(HttpIssuer::new(&config, &secrets)?.with_ended_sessions(ended.clone()));
+        let issuer = Arc::new(
+            HttpIssuer::new(&config, &secrets, PeerPolicy::from_posture(posture))?
+                .with_ended_sessions(ended.clone()),
+        );
 
         let writer = match writer {
             Some(writer) => writer,
-            None => AuditWriter::open_without_posture(
+            None => AuditWriter::open(
                 config
                     .audit
                     .destination()
                     .map_err(|error| RuntimeError::Audit(error.to_string()))?,
+                posture,
             )
             .await
             .map_err(|error| RuntimeError::Audit(error.operator_description()))?,
@@ -154,8 +165,8 @@ impl Service {
             journal,
         });
         Ok(Self {
-            public: public::router(app),
-            check: check_router(checker),
+            public: public::router(app).layer(posture_mark(posture)),
+            check: check_router(checker).layer(posture_mark(posture)),
             store,
         })
     }
