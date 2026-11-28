@@ -24,7 +24,7 @@ use registry_platform_httputil::BearerToken;
 use tokio::sync::{OwnedMutexGuard, Semaphore};
 use zeroize::Zeroizing;
 
-use crate::config::{ModuleConfig, Route, RuntimeConfig};
+use crate::config::{ModuleConfig, Route, RuntimeConfig, SESSION_COOKIE};
 use crate::grants::{GrantError, Grants};
 use crate::journal::{Action, Journal, Outcome};
 use crate::store::{well_formed_token, Store};
@@ -240,7 +240,7 @@ impl<G: Grants> Checker<G> {
         if !allowed {
             return Decision::Refused;
         }
-        let cookie = session_cookie(headers, config.session_cookie());
+        let cookie = session_cookie(headers, SESSION_COOKIE);
         let live =
             cookie.and_then(|cookie| self.inner.store.live(cookie).map(|live| (cookie, live)));
         let Some((cookie, live)) = live else {
@@ -731,7 +731,7 @@ mod tests {
         }
 
         fn cookie_header(&self, cookie: &str) -> String {
-            format!("{}={cookie}", self.config.session_cookie())
+            format!("{SESSION_COOKIE}={cookie}")
         }
 
         /// The `Authorization` value the session holds for `audience`.
@@ -1159,7 +1159,7 @@ mod tests {
     async fn an_unknown_repeated_or_malformed_cookie_is_no_session() {
         let harness = Harness::new();
         let cookie = harness.sign_in("citizen");
-        let name = harness.config.session_cookie();
+        let name = SESSION_COOKIE;
         let good = format!("{name}={cookie}");
         let unknown = format!("{name}={}", random_token().expect("random"));
         let malformed = format!("{name}=<script>");
@@ -1205,14 +1205,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn development_cookies_use_the_development_name() {
+    async fn development_accepts_the_host_only_session_cookie() {
         let harness = Harness::with_document(&crate::config::tests::development());
         let cookie = harness.sign_in("citizen");
         let reply = harness
             .call(
                 "GET",
                 "/check/api/registry/records",
-                &[("cookie", &format!("registry-session={cookie}"))],
+                &[("cookie", &format!("__Host-registry-session={cookie}"))],
             )
             .await;
         assert_allowed(&reply);
@@ -1220,7 +1220,7 @@ mod tests {
             .call(
                 "GET",
                 "/check/api/registry/records",
-                &[("cookie", &format!("__Host-registry-session={cookie}"))],
+                &[("cookie", &format!("registry-session={cookie}"))],
             )
             .await;
         assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");

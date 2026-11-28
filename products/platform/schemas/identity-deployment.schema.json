@@ -58,7 +58,7 @@
           "uniqueItems": true
         },
         "userTypes": {
-          "description": "Extension user types (ids of `userTypes`) that may sign in, beside\nthe generated `RegistryPerson`.",
+          "description": "Extension user types (ids of `userTypes`) to list beside `RegistryPerson`\nin the generated application's `allowedUserTypes`. Sign-in is independent\nof this list.",
           "items": {
             "type": "string"
           },
@@ -310,7 +310,7 @@
           "uniqueItems": true
         },
         "userTypes": {
-          "description": "Extension user types (ids of `userTypes`) that may sign in, beside\nthe generated `RegistryPerson`.",
+          "description": "Extension user types (ids of `userTypes`) to list beside `RegistryPerson`\nin the generated application's `allowedUserTypes`. Sign-in is independent\nof this list.",
           "items": {
             "type": "string"
           },

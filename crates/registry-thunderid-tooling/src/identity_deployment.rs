@@ -158,8 +158,9 @@ pub struct BrowserApp {
     #[serde(deserialize_with = "set")]
     pub token_attributes: Vec<String>,
     pub grants: Vec<Grant>,
-    /// Extension user types (ids of `userTypes`) that may sign in, beside
-    /// the generated `RegistryPerson`.
+    /// Extension user types (ids of `userTypes`) to list beside `RegistryPerson`
+    /// in the generated application's `allowedUserTypes`. Sign-in is independent
+    /// of this list.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -204,8 +205,9 @@ pub struct SessionApp {
     #[serde(deserialize_with = "set")]
     pub token_attributes: Vec<String>,
     pub grants: Vec<Grant>,
-    /// Extension user types (ids of `userTypes`) that may sign in, beside
-    /// the generated `RegistryPerson`.
+    /// Extension user types (ids of `userTypes`) to list beside `RegistryPerson`
+    /// in the generated application's `allowedUserTypes`. Sign-in is independent
+    /// of this list.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",

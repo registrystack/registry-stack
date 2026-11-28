@@ -851,8 +851,7 @@ pub async fn page(response: reqwest::Response) -> Page {
     }
 }
 
-pub const SESSION_COOKIE: &str = registry_session::config::DEVELOPMENT_SESSION_COOKIE;
-pub const FLOW_COOKIE: &str = registry_session::config::DEVELOPMENT_FLOW_COOKIE;
+pub use registry_session::config::{FLOW_COOKIE, SESSION_COOKIE};
 
 /// How a sign-in ended.
 pub struct SignedIn {

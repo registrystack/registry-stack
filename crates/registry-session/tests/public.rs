@@ -66,6 +66,51 @@ async fn a_citizen_signs_in_in_one_hop() {
 }
 
 #[tokio::test]
+async fn session_cookies_are_secure_and_host_only_in_both_postures() {
+    let production = Harness::start_with(Options {
+        edit: Box::new(|document| {
+            document
+                .replace("development-loopback", "operator-controlled-upstream")
+                .replace("http://127.0.0.1:", "https://127.0.0.1:")
+        }),
+        ..Options::default()
+    })
+    .await;
+    let development = Harness::start().await;
+    assert!(development.public.starts_with("http://127.0.0.1:"));
+
+    let production_origin = production.public.replacen("http:", "https:", 1);
+    for (harness, origin) in [
+        (&production, production_origin.as_str()),
+        (&development, development.public.as_str()),
+    ] {
+        let start = harness.start_sign_in("/apply/").await;
+        assert_eq!(start.status, StatusCode::FOUND);
+        assert_host_cookie(&start, "__Host-registry-signin");
+
+        let out = harness.sign_out(None, &[("origin", origin)]).await;
+        assert_eq!(out.status, StatusCode::SEE_OTHER);
+        assert_host_cookie(&out, "__Host-registry-session");
+    }
+
+    let signed_in = development.sign_in("/apply/", "citizen-a").await;
+    assert_host_cookie(&signed_in.page, "__Host-registry-session");
+}
+
+fn assert_host_cookie(page: &support::Page, name: &str) {
+    let value = page
+        .set_cookie(name)
+        .unwrap_or_else(|| panic!("expected Set-Cookie to name {name}"));
+    let attributes: Vec<_> = value.split(';').skip(1).map(str::trim).collect();
+    for attribute in ["Secure", "HttpOnly", "SameSite=Lax", "Path=/"] {
+        assert!(attributes.contains(&attribute), "{name} needs {attribute}");
+    }
+    assert!(!attributes
+        .iter()
+        .any(|attribute| attribute.to_ascii_lowercase().starts_with("domain=")));
+}
+
+#[tokio::test]
 async fn the_authorization_request_carries_the_flow_the_service_promises() {
     let harness = Harness::start().await;
     let start = harness.start_sign_in("/apply/").await;
@@ -461,9 +506,10 @@ async fn the_browsers_cookie_header_stays_small() {
     let staff = harness.sign_in("/staff/", "staff-a").await;
     let another = harness.start_sign_in("/staff/").await;
     let flow = another.cookie_pair(FLOW_COOKIE).expect("a flow cookie");
-    // Both cookies travel on every call, names included.
+    // Both cookies travel on every call. The bound counts both host-only
+    // names, both 256-bit values in base64url and their separators.
     let header = format!("{}; {flow}", staff.cookie);
-    assert!(header.len() <= 130, "{} bytes", header.len());
+    assert!(header.len() <= 135, "{} bytes", header.len());
 }
 
 fn long_base64url_run(text: &str) -> bool {

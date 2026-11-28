@@ -6330,7 +6330,7 @@
       },
       "artifact": {
         "path": "products/platform/schemas/identity-deployment.schema.json",
-        "sha256": "0dc5f7cde548598924399af93e6bd72b59eb1fce07de5bc2519d5d156a61806f",
+        "sha256": "352e091d96564ff7b0a373f925803f45bcf0eef5dae115b798de6003ca429254",
         "mediaType": "application/schema+json"
       }
     },
@@ -6398,11 +6398,11 @@
       "description": "Registry Stack session service runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "f9ec89dbabaa96e49a1abbd076590d5935e007cbc35e4d5d042882ef00d39ee9"
+        "sha256": "9655664ceda8c6db40cdddccabd6eae9e5f221e87d35f8ac82e9ba07877561da"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
-        "sha256": "792105625285031b9a9253edb821451914145e07fd1d809302f7f1d768e2ba18",
+        "sha256": "4b76cc605dbd78565544a08c48add089ab683167b8908271d4a256dcbb10c2f5",
         "mediaType": "application/schema+json"
       }
     },

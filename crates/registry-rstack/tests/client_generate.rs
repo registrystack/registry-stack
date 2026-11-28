@@ -26,7 +26,7 @@ fn invoke(
     let bin = project.path().join("path-bin");
     fs::create_dir(&bin).unwrap();
     if node {
-        fs::copy("/bin/sh", bin.join("node")).unwrap();
+        symlink("/bin/sh", bin.join("node")).unwrap();
     }
     let decoy = bin.join("registry-generate");
     fs::write(&decoy, "#!/bin/sh\nexit 9").unwrap();

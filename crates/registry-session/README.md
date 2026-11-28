@@ -48,11 +48,12 @@ them byte for byte. `--verify-assembled /absolute/path/envoy.yaml` checks the
 assembled static gateway configuration against the runtime file.
 Regenerate, splice and verify after every runtime change.
 
-The production session cookie is `__Host-registry-session`: an opaque
-256-bit identifier with `Secure`, `HttpOnly`, `SameSite=Lax` and `Path=/`,
-without `Domain`. The temporary sign-in cookie is
-`__Host-registry-signin`. Under `development-loopback` the names become
-`registry-session` and `registry-signin`, without `Secure`.
+The session cookie is `__Host-registry-session` and holds an opaque 256-bit
+identifier. The temporary sign-in cookie is `__Host-registry-signin`.
+Both cookies carry `Secure`, `HttpOnly`, `SameSite=Lax` and `Path=/` in both
+postures. They are host-only because the service omits `Domain`.
+For local HTTP development, open the application's `http://127.0.0.1:<port>`
+URL in Chrome with `development-loopback`.
 
 ## Answers a page can recognise
 
@@ -89,6 +90,13 @@ matches it with `path_separated_prefix`. `/a/b` and `/a/b/` count as the same
 prefix, so one file may not hold both. A prefix and its `upstream.prefixRewrite`
 both end with `/` or neither does, so `/` rewrites only a prefix that ends with
 `/` (`platform.session-runtime.prefix-rewrite-slash-mismatch`).
+
+Page route names replace each inner slash with a hyphen. The runtime check
+refuses prefixes such as `/a/b/` and `/a-b/`, which both become `page-a-b`.
+
+| Finding | Meaning and recovery |
+| --- | --- |
+| `platform.session-runtime.route-name-collision` | Two prefixes derive the same gateway route name. The finding points at the second prefix and names both. Change one prefix so the names differ. |
 
 ## Build and test
 
@@ -135,8 +143,8 @@ absolute or idle lifetime. If the store is still full, the sign-in is refused wi
 503 `session.busy`. New sign-ins are refused rather than live sessions evicted.
 The trade-off is that a flood of sign-ins can keep new people out until sessions
 go idle, while nobody already signed in is signed out by the flood. Size
-`maximumSessions` for your population, watch for `session.busy`, and rate-limit
-sign-ins at the gateway.
+`maximumSessions` for your population and watch for `session.busy`. Rate-limit
+sign-ins per client address in a proxy in front of this gateway.
 
 ### Renewal and an unreachable issuer
 
@@ -196,9 +204,8 @@ mind.
 charged only once its return path is accepted. A callback is never charged, because it
 needs the pending sign-in a charged start created, so a person already at the issuer
 always comes back. The default (900 a minute, burst 300) is generous so a burst of real
-sign-ins is not refused. The service reads no peer address and no forwarded header, so
-it cannot tell one client from another: limit each address on `/session/sign-in` at the
-gateway.
+sign-ins is not refused. The service reads no peer address and no forwarded header.
+Limit `/session/sign-in` requests per client address in a proxy in front of this gateway.
 
 `rateLimits.perPerson` is one bucket per signed-in person, shared by their sessions. It
 covers the sign-in that names the person (once, when the first hop returns) and

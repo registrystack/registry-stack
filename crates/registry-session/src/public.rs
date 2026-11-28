@@ -17,7 +17,7 @@ use registry_platform_ratelimit::token_bucket::{TokenBucketError, TokenBucketLim
 use serde_json::{json, Value};
 
 use crate::check::{session_cookie, single_header};
-use crate::config::RuntimeConfig;
+use crate::config::{RuntimeConfig, SESSION_COOKIE};
 use crate::grants::{Grants, Redeemer};
 use crate::journal::{Action, Journal, Outcome};
 use crate::pages;
@@ -45,24 +45,6 @@ impl<G> App<G> {
         format!("{}/session/callback", self.config.origin())
     }
 
-    /// A `Set-Cookie` value for `name`: HttpOnly, `SameSite=Lax`, host-only,
-    /// and `Secure` except under development loopback.
-    pub(crate) fn cookie(&self, name: &str, value: &str, max_age: u64) -> HeaderValue {
-        let secure = if self.config.development() {
-            ""
-        } else {
-            "; Secure"
-        };
-        HeaderValue::from_str(&format!(
-            "{name}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax{secure}"
-        ))
-        .expect("cookie names, tokens and attributes are header-safe")
-    }
-
-    pub(crate) fn clear_cookie(&self, name: &str) -> HeaderValue {
-        self.cookie(name, "", 0)
-    }
-
     /// Admit one request against `limiter`, or the time to wait.
     pub(crate) async fn admit(limiter: &TokenBucketLimiter, key: &str) -> Result<(), Duration> {
         match limiter.check(key, 1).await {
@@ -80,6 +62,18 @@ impl<G> App<G> {
     pub(crate) async fn admit_sign_in(&self) -> Result<(), Duration> {
         Self::admit(&self.global_sign_in, GLOBAL_SIGN_IN_KEY).await
     }
+}
+
+/// A host-only, secure `Set-Cookie` header for either posture.
+pub(crate) fn cookie(name: &str, value: &str, max_age: u64) -> HeaderValue {
+    HeaderValue::from_str(&format!(
+        "{name}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax; Secure"
+    ))
+    .expect("cookie names, tokens and attributes are header-safe")
+}
+
+pub(crate) fn clear_cookie(name: &str) -> HeaderValue {
+    cookie(name, "", 0)
 }
 
 pub(crate) fn rate_limited(retry_after: Duration) -> Response {
@@ -159,7 +153,7 @@ pub(crate) fn html(status: StatusCode, body: String) -> Response {
 
 /// `GET /session/me`: the session behind the cookie, without renewing it.
 async fn me<G: Grants + Redeemer>(State(app): State<Arc<App<G>>>, headers: HeaderMap) -> Response {
-    let cookie = session_cookie(&headers, app.config.session_cookie());
+    let cookie = session_cookie(&headers, SESSION_COOKIE);
     let found = cookie.and_then(|cookie| {
         let live = app.store.live(cookie)?;
         let claims = app.store.claims(cookie)?;
@@ -217,8 +211,8 @@ async fn sign_out<G: Grants + Redeemer>(
     if !same_origin(&headers, &app.config.origin()) {
         return problem(ProblemKind::Refused, StatusCode::FORBIDDEN);
     }
-    let name = app.config.session_cookie();
-    let ended = session_cookie(&headers, name).and_then(|cookie| app.store.remove(cookie));
+    let ended =
+        session_cookie(&headers, SESSION_COOKIE).and_then(|cookie| app.store.remove(cookie));
     let mut response = match ended {
         Some(session) => {
             let person = app
@@ -249,7 +243,7 @@ async fn sign_out<G: Grants + Redeemer>(
     };
     response
         .headers_mut()
-        .append(header::SET_COOKIE, app.clear_cookie(name));
+        .append(header::SET_COOKIE, clear_cookie(SESSION_COOKIE));
     response
 }
 
