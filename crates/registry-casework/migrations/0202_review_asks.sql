@@ -23,7 +23,8 @@ CREATE TABLE casework_review_asks (
         REFERENCES casework_review_tasks(task_id, request_id, stage_index) ON DELETE CASCADE,
     CHECK ((state = 'answered') = (answered_at IS NOT NULL)),
     CHECK ((state IN ('expired','closed')) = (closed_at IS NOT NULL)),
-    CHECK (answered_at IS NULL OR answered_at >= asked_at)
+    CHECK (answered_at IS NULL OR answered_at >= asked_at),
+    CHECK (closed_at IS NULL OR closed_at >= asked_at)
 );
 -- One ask is open on a request at a time.
 CREATE UNIQUE INDEX casework_review_ask_open_idx

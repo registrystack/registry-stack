@@ -149,7 +149,7 @@ impl PostgresStore {
                 continue;
             }
             let record = load_request_by_id(&tx, request_id, false).await?;
-            if tx.execute("UPDATE casework_review_asks SET state='expired',closed_at=$2 WHERE ask_id=$1 AND state='open' AND due_at<$2", &[&ask_id,&now]).await? == 0 {
+            if tx.execute("UPDATE casework_review_asks SET state='expired',closed_at=GREATEST($2,asked_at) WHERE ask_id=$1 AND state='open' AND due_at<$2", &[&ask_id,&now]).await? == 0 {
                 continue;
             }
             tx.execute("UPDATE casework_review_tasks SET ask_marker='expired',revision=revision+1,updated_at=$2 WHERE task_id=$1 AND state IN ('open','claimed')", &[&task_id,&now]).await?;
@@ -454,7 +454,8 @@ impl PostgresStore {
     ) -> Result<ReviewAsk, ReviewRuntimeError> {
         let client = self.client().await?;
         let record = load_request_client(&client, producer, request_id).await?;
-        ensure_ask_retained(&record)?;
+        let db_now = database_now(&client).await?;
+        ensure_ask_retained(&record, db_now)?;
         let row = client
             .query_opt(
                 &format!(
@@ -493,7 +494,8 @@ impl PostgresStore {
         let request_hash = review_request_hash(&answer)?;
         // The retention window, the subject binding and the ask's own request
         // all hold before a stored response can be returned.
-        ensure_ask_retained(&record)?;
+        let db_now = database_now(&transaction).await?;
+        ensure_ask_retained(&record, db_now)?;
         if record.subject != answer.subject {
             return Err(ReviewRuntimeError::NotFound);
         }
@@ -672,17 +674,18 @@ pub(super) async fn close_open_asks(
     let now = stored_time(now);
     let closed = transaction
         .query(
-            "UPDATE casework_review_asks SET state='closed',closed_at=$2
+            "UPDATE casework_review_asks SET state='closed',closed_at=GREATEST($2,asked_at)
              WHERE request_id=$1 AND state='open'
                AND ($3::uuid IS NULL OR task_id=$3)
-             RETURNING ask_id",
+             RETURNING ask_id,closed_at",
             &[&record.request_id, &now, &task_id],
         )
         .await?;
     for row in closed {
         let ask_id = row.get(0);
-        insert_ask_event(transaction, record, ask_id, "closed", now).await?;
-        super::ask_clocks::resume(transaction, record.request_id, ask_id, now).await?;
+        let closed_at: DateTime<Utc> = row.get(1);
+        insert_ask_event(transaction, record, ask_id, "closed", closed_at).await?;
+        super::ask_clocks::resume(transaction, record.request_id, ask_id, closed_at).await?;
     }
     Ok(())
 }
@@ -722,12 +725,24 @@ async fn insert_ask_event(
     Ok(())
 }
 
+async fn database_now(client: &impl GenericClient) -> Result<DateTime<Utc>, ReviewRuntimeError> {
+    Ok(client
+        .query_one("SELECT transaction_timestamp()", &[])
+        .await?
+        .get(0))
+}
+
 /// The ask and its events leave with the request's retained result.
-fn ensure_ask_retained(record: &ReviewRequestRecord) -> Result<(), ReviewRuntimeError> {
+/// Compared on PostgreSQL's clock so `review_ask_feed`, `review_ask`, and
+/// `answer_review_ask` agree across replicas even when host clocks skew.
+fn ensure_ask_retained(
+    record: &ReviewRequestRecord,
+    db_now: DateTime<Utc>,
+) -> Result<(), ReviewRuntimeError> {
     if record.result_erased_at.is_some()
         || record
             .result_available_until
-            .is_some_and(|available_until| available_until <= Utc::now())
+            .is_some_and(|available_until| available_until <= db_now)
     {
         Err(ReviewRuntimeError::NotFound)
     } else {
