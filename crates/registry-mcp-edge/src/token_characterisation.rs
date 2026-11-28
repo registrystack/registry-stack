@@ -211,12 +211,27 @@ async fn observe(home: &std::path::Path, case: &FixtureCase) -> Outcome {
         )
         .await
         .expect("response");
+    let failed_check = response
+        .extensions()
+        .get::<registry_platform_authcommon::RefusalNote>()
+        .map(|note| note.check);
     let verdict = server.issuer_set().verify(token).await;
     match (response.status(), verdict) {
         (StatusCode::OK, Ok(_)) => Outcome::Admitted(None),
         (StatusCode::OK, Err(_)) => panic!("the edge admitted a token its verifier refused"),
         (_, Err(refusal)) => Outcome::refused_by(&refusal.error),
-        (StatusCode::FORBIDDEN, Ok(_)) => "refused/scope".parse().expect("result value"),
+        (StatusCode::FORBIDDEN, Ok(_)) => match failed_check {
+            Some(registry_platform_authcommon::FailedCheck::TokenClient) => {
+                "refused/client".parse().expect("result value")
+            }
+            Some(registry_platform_authcommon::FailedCheck::ActorKind) => {
+                "refused/actor-kind".parse().expect("result value")
+            }
+            Some(registry_platform_authcommon::FailedCheck::Scope) => {
+                "refused/scope".parse().expect("result value")
+            }
+            _ => "refused/claims".parse().expect("result value"),
+        },
         (StatusCode::UNAUTHORIZED, Ok(_)) => "refused/claims".parse().expect("result value"),
         (StatusCode::SERVICE_UNAVAILABLE, Ok(_)) => {
             "refused/unavailable".parse().expect("result value")

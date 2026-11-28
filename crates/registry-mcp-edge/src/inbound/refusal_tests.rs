@@ -1060,17 +1060,57 @@ fn every_failed_check_maps_through_refusal_class() {
     use registry_platform_authcommon::RefusalClass;
     for check in FailedCheck::ALL {
         let status = super::refusal_status_for_check(check);
-        let expected = match check.class() {
-            RefusalClass::Credential => StatusCode::UNAUTHORIZED,
-            RefusalClass::Admission => StatusCode::FORBIDDEN,
-            RefusalClass::Unavailable => {
-                if check == FailedCheck::RateLimit {
-                    StatusCode::TOO_MANY_REQUESTS
-                } else {
-                    StatusCode::SERVICE_UNAVAILABLE
+        let expected = if check == FailedCheck::HostOrigin {
+            StatusCode::FORBIDDEN
+        } else {
+            match check.class() {
+                RefusalClass::Credential => StatusCode::UNAUTHORIZED,
+                RefusalClass::Admission => StatusCode::FORBIDDEN,
+                RefusalClass::Unavailable => {
+                    if check == FailedCheck::RateLimit {
+                        StatusCode::TOO_MANY_REQUESTS
+                    } else {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    }
                 }
             }
         };
         assert_eq!(status, expected, "{check:?}");
     }
+}
+
+#[test]
+fn config_refused_key_sources_map_to_key_source_503() {
+    use registry_platform_oidc::{CallerRefusal, OidcEndpoint, OidcError, StaticJwksError};
+
+    let issuer = TestIssuer::new();
+    let (_, resource_server) = application(Arc::clone(&issuer.fetcher), 10, Posture::Production);
+    for error in [
+        OidcError::StaticKeySet(StaticJwksError::Empty),
+        OidcError::ConflictingEndpointConfiguration,
+        OidcError::InsecureHttpRequiresOptIn,
+        OidcError::EndpointRefused {
+            endpoint: OidcEndpoint::Issuer,
+            remedy: "review the issuer endpoint",
+        },
+        OidcError::HttpStatus(503),
+    ] {
+        let refusal = super::caller_refusal(CallerRefusal {
+            error,
+            remedy: None,
+        });
+        assert_eq!(refusal, super::Refusal::KeySource);
+        let response = resource_server.refuse(refusal);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(response.headers().get(header::WWW_AUTHENTICATE).is_none());
+    }
+
+    let dev = super::caller_refusal(CallerRefusal {
+        error: OidcError::DevelopmentAssertion,
+        remedy: None,
+    });
+    assert_eq!(dev, super::Refusal::DevelopmentAssertion);
+    let response = resource_server.refuse(dev);
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(response.headers().get(header::WWW_AUTHENTICATE).is_some());
 }

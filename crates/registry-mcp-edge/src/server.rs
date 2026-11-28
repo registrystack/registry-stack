@@ -188,7 +188,7 @@ async fn metadata(State(server): State<Arc<ResourceServer>>) -> Response {
 
 fn forbidden() -> Response {
     problem(
-        StatusCode::FORBIDDEN,
+        crate::inbound::refusal_status_for_check(FailedCheck::HostOrigin),
         "forbidden",
         "The request's host or origin is not accepted.",
     )
