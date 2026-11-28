@@ -71,49 +71,6 @@ fn live_runs(state: &std::path::Path) -> Vec<String> {
     }
 }
 
-/// Match the existing BReg dev-client normalizer, not a new issuer default.
-fn public_parity_client_claims(
-    client: &serde_json::Value,
-) -> serde_json::Map<String, serde_json::Value> {
-    let mut claims = client["claims"].as_object().unwrap().clone();
-    claims
-        .entry("registry_actor_kind".to_owned())
-        .or_insert_with(|| serde_json::json!("service"));
-    assert!(
-        client["allowHumanFixture"].as_bool().unwrap_or(false)
-            == (claims["registry_actor_kind"] == "human"),
-        "human fixtures require the existing authored opt-in"
-    );
-    claims
-}
-
-#[test]
-fn public_parity_clients_preserve_existing_machine_contract() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../products/breg/examples/minimal/dev-clients.yaml");
-    let clients = registry_platform_yaml::Reader::new(path.display().to_string())
-        .scan(&fs::read(&path).unwrap())
-        .unwrap()
-        .unwrap()
-        .to_json_value();
-    for client in clients["clients"].as_array().unwrap() {
-        let raw = client["claims"].as_object().unwrap();
-        assert!(!raw.contains_key("registry_actor_kind"));
-        let normalized = public_parity_client_claims(client);
-        assert!(normalized.len() == raw.len() + 1);
-        assert!(raw
-            .iter()
-            .all(|(key, value)| normalized.get(key) == Some(value)));
-        assert!(normalized["registry_actor_kind"] == "service");
-        for kind in ["agent", "service", "human"] {
-            let mut explicit = client.clone();
-            explicit["claims"]["registry_actor_kind"] = serde_json::json!(kind);
-            explicit["allowHumanFixture"] = serde_json::json!(kind == "human");
-            assert!(public_parity_client_claims(&explicit)["registry_actor_kind"] == kind);
-        }
-    }
-}
-
 /// A closed receipt, not a redacted copy of arbitrary native error text.
 fn public_parity_start_result(
     started: &serde_json::Value,
@@ -340,73 +297,6 @@ fn a_local_placeholder_project_runs_without_becoming_a_deployment_package() {
     )
     .unwrap();
 
-    // Derive identities and exact fixture-step assignments from the public
-    // project's existing authored clients and journeys, without widening them.
-    let yaml = |name: &str| -> serde_json::Value {
-        let path = project.join(name);
-        registry_platform_yaml::Reader::new(path.display().to_string())
-            .scan(&fs::read(&path).unwrap())
-            .unwrap()
-            .unwrap()
-            .to_json_value()
-    };
-    let clients = yaml("dev-clients.yaml");
-    let journeys = yaml("tests/journeys.yaml");
-    let mut people = serde_json::Map::new();
-    for client in clients["clients"].as_array().unwrap() {
-        let alias = client["id"].as_str().unwrap();
-        assert_eq!(client["accessProfiles"].as_array().unwrap().len(), 1);
-        let mut claims = public_parity_client_claims(client);
-        let subject = claims.remove("registry_principal").unwrap();
-        people.insert(alias.to_owned(), serde_json::json!({"subject":subject,"client":alias,
-            "grants":{"breg":{"profile":client["accessProfiles"][0],"scopes":client["scopes"],"claims":claims}}}));
-    }
-    let mut assignments = serde_json::Map::new();
-    for journey in journeys["journeys"].as_array().unwrap() {
-        let mut steps = serde_json::Map::new();
-        for step in journey["steps"].as_array().unwrap() {
-            let selected: Vec<_> = clients["clients"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|client| {
-                    client["claims"]["registry_principal"] == step["claims"]["principal"]
-                        && client["accessProfiles"][0] == step["accessProfile"]
-                        && client["scopes"] == step["claims"]["scopes"]
-                        && client["claims"]["registry_purpose"] == step["claims"]["purpose"]
-                })
-                .collect();
-            assert_eq!(
-                selected.len(),
-                1,
-                "one existing authored client must bind each fixture step"
-            );
-            steps.insert(
-                step["id"].as_str().unwrap().to_owned(),
-                selected[0]["id"].clone(),
-            );
-        }
-        assignments.insert(journey["id"].as_str().unwrap().to_owned(), steps.into());
-    }
-    fs::write(
-        project.join("dev.yaml"),
-        serde_json::to_vec_pretty(&serde_json::json!({
-            "apiVersion":"id.registrystack.org/formats/rstack/dev/v1alpha1","kind":"RStackDev",
-            "issuer":"https://issuer.example.invalid",
-            "products":[{"product":"breg","project":".","audience":"registry"}],
-            "people":people,"schemaTestPeople":assignments,
-            "scenarioFile":"scenarios.yaml"
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    // The BReg project is the development project root here, and `bregctl
-    // check` reads every YAML file under its tests/, so the scenario file
-    // stays outside tests/.
-    fs::write(project.join("scenarios.yaml"), serde_json::to_vec_pretty(&serde_json::json!({
-        "apiVersion":"id.registrystack.org/formats/rstack/scenarios/v1alpha1","kind":"RStackScenarios",
-        "scenarios":[{"id":"public-directory","steps":[{"id":"read-registry","product":"breg","as":"editor","method":"GET","path":"/v1/registry","expect":{"status":200}}]}]
-    })).unwrap()).unwrap();
     let original = snapshot(&project);
     let mut owned = OwnedRun {
         rstack: required("RSTACK_PARITY_RSTACK_BIN"),

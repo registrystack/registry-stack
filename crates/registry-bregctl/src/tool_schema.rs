@@ -13,7 +13,7 @@ use registry_breg::{fixtures, migration_plan};
 use registry_platform_yaml::{EnvelopeRule, FormatSpec, VersionStatus};
 use serde_json::{json, Map, Value};
 
-use crate::{dev_clients, examples, init_from_model, test_lifecycle};
+use crate::{examples, init_from_model, test_lifecycle};
 
 const SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
 const SCHEMA_ID_BASE: &str = "https://id.registrystack.org/schemas/";
@@ -50,13 +50,6 @@ fn tools() -> [Tool; 7] {
             title: "Base Registry Engine model selection",
             spec: init_from_model::SELECTION_FORMAT,
             members: init_from_model::selection_schema,
-        },
-        Tool {
-            namespace: "breg",
-            format: "dev-clients",
-            title: "Base Registry Engine development clients",
-            spec: dev_clients::DEV_CLIENTS_FORMAT,
-            members: dev_clients::clients_schema,
         },
         Tool {
             namespace: "breg",

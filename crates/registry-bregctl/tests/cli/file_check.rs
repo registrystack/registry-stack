@@ -118,7 +118,6 @@ fn every_registered_tool_example_checks_without_a_diagnostic() {
         "products/breg/examples/formats/reviewed-migrations/modules/asset-site-placement-core/migrations/read-maintenance-note/rehearsal.json",
         "products/breg/examples/formats/retire-legacy-field-binding.json",
         "crates/registry-linkml/publicschema/starters/household.yaml",
-        "products/breg/acceptance/facility/dev-clients.yaml",
         "crates/registry-bregctl/tests/fixtures/retained-native/example-catalog/examples/scenarios.json",
     ] {
         let output = check_file(&repository(example), &["--format", "json", "--deny-warnings"]);
@@ -398,79 +397,6 @@ fn usage_errors_exit_two_and_an_unreadable_file_exits_three() {
     );
 }
 
-/// CFG-CHECK-1: the check confirms a reference names a declared provider
-/// and never opens the secret. CFG-SEC-3: no output repeats a value.
-#[test]
-fn a_clients_check_reads_no_secret_and_repeats_no_value() {
-    let scratch = scratch();
-    let example = fs::read_to_string(repository(
-        "products/breg/acceptance/facility/dev-clients.yaml",
-    ))
-    .unwrap();
-    let clients = format!(
-        "{example}secretProviders:
-  file:
-    root: {}
-reviewAuthorities:
-  casework-a:
-    endpoint: http://127.0.0.1:18096/
-    profile: integration-requester
-    producerId: registry-producer
-    recoveryDays: 7
-    client: facility-operator
-    completion:
-      hmacSha256KeyRef: secret:file/completion-key
-      recipientBinding: registry-breg
-",
-        scratch.path().join("no-secrets-here").display()
-    );
-    let file = scratch.path().join("dev-clients.yaml");
-    fs::write(&file, &clients).unwrap();
-    let output = check_file(&file, &["--format", "json"]);
-    let report = json_report(&output);
-    assert_eq!(output.status.code(), Some(0), "{report}");
-    assert_eq!(report["diagnostics"], json!([]));
-    assert!(!scratch.path().join("no-secrets-here").exists());
-
-    for (planted, code) in [
-        (
-            clients.replace(
-                "secret:file/completion-key",
-                &format!("secret:vault/{MARKER}"),
-            ),
-            "config.invalid-value",
-        ),
-        (
-            clients.replace(
-                "secret:file/completion-key",
-                &format!("secret:env/{}", MARKER.replace('-', "_")),
-            ),
-            "breg.dev-clients.refused",
-        ),
-        (
-            clients.replace(
-                "endpoint: http://127.0.0.1:18096/",
-                &format!("endpoint: http://{MARKER}.invalid/"),
-            ),
-            "breg.dev-clients.refused",
-        ),
-    ] {
-        fs::write(&file, &planted).unwrap();
-        for arguments in [&["--format", "json"][..], &[][..]] {
-            let output = check_file(&file, arguments);
-            assert_eq!(output.status.code(), Some(1), "{planted}");
-            let rendered = format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(rendered.contains(code), "{rendered}");
-            assert!(!rendered.contains(MARKER), "{rendered}");
-            assert!(!rendered.contains("Q7ZK2W"), "{rendered}");
-        }
-    }
-}
-
 /// CFG-YAML-6: a file over the shared bound is refused by the shared reader,
 /// however far over it is.
 #[test]
@@ -528,7 +454,7 @@ fn an_expression_is_refused_in_a_file_read_as_written_and_kept_in_a_written_one(
     assert_eq!(fs::read_to_string(&checkpoint).unwrap(), literal);
 }
 
-/// An explicit native project with journeys and local clients for reader checks.
+/// An explicit native project with journeys for reader checks.
 fn generic_fixture() -> (TestProject, PathBuf) {
     let scratch = scratch();
     let project = scratch.path().join("project");
@@ -541,13 +467,6 @@ fn generic_fixture() -> (TestProject, PathBuf) {
     );
     fs::write(project.join("registry.yaml"), source).unwrap();
     fs::write(project.join("modules/record-notes/module.yaml"), module).unwrap();
-    fs::write(
-        project.join("dev-clients.yaml"),
-        include_bytes!(
-            "../../../../products/breg/fixtures/generic-operator-workflows/dev-clients.yaml"
-        ),
-    )
-    .unwrap();
     fs::write(
         project.join("tests/journeys.yaml"),
         include_bytes!(
@@ -569,50 +488,35 @@ fn diagnostics_about(report: &Value, file: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// CFG-CHECK-2: the project check reads the journeys and the development
-/// clients the project holds, and reports about each what `check --file`
-/// reports about it.
+/// CFG-CHECK-2: project and file checks agree on a malformed journey.
 #[test]
-fn a_project_check_reads_the_journeys_and_the_development_clients_it_holds() {
+fn a_project_check_reads_the_journeys_it_holds() {
     let (_scratch, project) = generic_fixture();
     let output = bregctl(&["check", path(&project)]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let human = String::from_utf8_lossy(&output.stdout);
-    assert!(human.contains("0 errors, 1 warning in 4 files"), "{human}");
+    assert!(human.contains("0 errors, 1 warning in 3 files"), "{human}");
 
-    for (relative, with_project) in [("tests/journeys.yaml", true), ("dev-clients.yaml", false)] {
-        let file = project.join(relative);
-        let written = fs::read_to_string(&file).unwrap();
-        fs::write(&file, format!("{written}unexpected: true\n")).unwrap();
+    let file = project.join("tests/journeys.yaml");
+    let written = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("{written}unexpected: true\n")).unwrap();
+    let alone = bregctl(&[
+        "check",
+        path(&project),
+        "--file",
+        path(&file),
+        "--format",
+        "json",
+    ]);
+    let expected = diagnostics_about(&json_report(&alone), &file);
+    assert_eq!(expected.len(), 1, "{expected:?}");
+    assert_eq!(expected[0]["code"], "config.unknown-key");
 
-        let alone = if with_project {
-            bregctl(&[
-                "check",
-                path(&project),
-                "--file",
-                path(&file),
-                "--format",
-                "json",
-            ])
-        } else {
-            check_file(&file, &["--format", "json"])
-        };
-        let expected = diagnostics_about(&json_report(&alone), &file);
-        assert_eq!(expected.len(), 1, "{relative}: {expected:?}");
-        assert_eq!(expected[0]["code"], "config.unknown-key", "{relative}");
-
-        let output = bregctl(&["check", path(&project), "--format", "json"]);
-        let report = json_report(&output);
-        assert_eq!(output.status.code(), Some(1), "{relative}: {report}");
-        assert_eq!(report["ok"], false, "{relative}");
-        assert_eq!(
-            diagnostics_about(&report, &file),
-            expected,
-            "{relative}: {report}"
-        );
-
-        fs::write(&file, written).unwrap();
-    }
+    let output = bregctl(&["check", path(&project), "--format", "json"]);
+    let report = json_report(&output);
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    assert_eq!(report["ok"], false, "{report}");
+    assert_eq!(diagnostics_about(&report, &file), expected, "{report}");
 }
 
 /// CFG-ID-4: a journey that names an access profile the project does not
@@ -667,7 +571,7 @@ fn a_project_check_reads_every_yaml_file_under_tests() {
     let output = bregctl(&["check", path(&project)]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let human = String::from_utf8_lossy(&output.stdout);
-    assert!(human.contains("0 errors, 1 warning in 5 files"), "{human}");
+    assert!(human.contains("0 errors, 1 warning in 4 files"), "{human}");
 
     let second = project.join("tests/more-journeys.yml");
     fs::write(&second, format!("{journeys}unexpected: true\n")).unwrap();
@@ -747,4 +651,26 @@ fn a_project_check_names_what_it_does_not_read_under_tests() {
     assert_eq!(found.len(), 1, "{report}");
     assert_eq!(found[0]["code"], "breg.check.directory-unreadable");
     assert_eq!(found[0]["severity"], "error");
+}
+
+#[test]
+fn project_check_refuses_retired_development_input() {
+    let (_scratch, project) = generic_fixture();
+    let retired = project.join("dev-clients.yaml");
+    fs::write(&retired, "unparseable: [").unwrap();
+    let output = bregctl(&["check", path(&project), "--format", "json"]);
+    let report = json_report(&output);
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    let diagnostics = diagnostics_about(&report, &retired);
+    assert_eq!(diagnostics.len(), 1, "{report}");
+    let direct = check_file(&retired, &["--format", "json"]);
+    assert_eq!(direct.status.code(), Some(1));
+    assert_eq!(
+        diagnostics_about(&json_report(&direct), &retired),
+        diagnostics
+    );
+    let diagnostic = diagnostics[0].to_string();
+    for expected in ["dev.yaml", "people", "bindings", "seeds"] {
+        assert!(diagnostic.contains(expected), "{diagnostic}");
+    }
 }

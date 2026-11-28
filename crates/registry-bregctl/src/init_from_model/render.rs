@@ -44,10 +44,6 @@ pub(crate) fn render(plan: &Plan, selection: &Selection) -> BTreeMap<String, Vec
             runtime_example(plan).into_bytes(),
         ),
         (
-            "dev-clients.yaml".to_owned(),
-            dev_clients(plan).into_bytes(),
-        ),
-        (
             FIXTURE_JOURNEYS_PATH.to_owned(),
             journeys(plan).into_bytes(),
         ),
@@ -728,42 +724,6 @@ fn runtime_example(plan: &Plan) -> String {
         .replace(RUNTIME_EXAMPLE_PLACEHOLDER, &plan.registry_id)
 }
 
-fn dev_clients(plan: &Plan) -> String {
-    let mut yaml = Yaml::default();
-    yaml.line(
-        0,
-        "# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/dev-clients/dev-clients.v1alpha1.schema.json",
-    );
-    yaml.comment(
-        0,
-        "Authoring inventory for the fixture clients in tests/journeys.yaml. \
-         Use these identities, scopes and purposes to author people and grants in \
-         dev.yaml. The rstack runner reads that plan; bregctl check can still verify \
-         this inventory offline.",
-    );
-    yaml.line(
-        0,
-        "apiVersion: id.registrystack.org/formats/breg/dev-clients/v1alpha1",
-    );
-    yaml.line(0, "kind: BRegDevClients");
-    yaml.line(0, "clients:");
-    yaml.entry(1, "- id", OPERATOR_PROFILE);
-    yaml.line(2, &format!("accessProfiles: [{OPERATOR_PROFILE}]"));
-    yaml.line(2, &format!("scopes: [{}]", scalar(&operate_scope(plan))));
-    yaml.line(2, "claims:");
-    yaml.entry(3, "registry_principal", &operator_principal(plan));
-    yaml.line(3, "registry_purpose: registry-operations");
-    if !reader_entities(plan).is_empty() {
-        yaml.entry(1, "- id", READER_PROFILE);
-        yaml.line(2, &format!("accessProfiles: [{READER_PROFILE}]"));
-        yaml.line(2, &format!("scopes: [{}]", scalar(&read_scope(plan))));
-        yaml.line(2, "claims:");
-        yaml.entry(3, "registry_principal", &reader_principal(plan));
-        yaml.line(3, "registry_purpose: registry-reporting");
-    }
-    yaml.finish()
-}
-
 /// The journeys `bregctl test` and `rstack dev` replay: one record per
 /// entity created by the operator, read back, and listed, then each
 /// non-restricted collection listed by the reader.
@@ -1367,7 +1327,7 @@ fn readme(plan: &Plan) -> String {
     );
     let _ = writeln!(
         out,
-        "| `dev-clients.yaml` | Fixture identities, scopes and purposes for authoring a development plan. |"
+        "| `dev.yaml` | Local callers, grants and the scenario file for `rstack dev`. |"
     );
     let _ = writeln!(
         out,
@@ -1707,7 +1667,6 @@ mod tests {
             files.keys().collect::<Vec<_>>(),
             vec![
                 "README.md",
-                "dev-clients.yaml",
                 "dev.yaml",
                 "dev/scenarios.yaml",
                 SELECTION_PATH,
@@ -2090,47 +2049,39 @@ mod tests {
     }
 
     #[test]
-    fn the_dev_clients_and_journeys_open_with_their_schema_modeline() {
+    fn the_plan_and_journeys_open_with_their_schema_modeline() {
         let (plan, selection) = starter_plan("household");
         let files = render(&plan, &selection);
         for (path, schema) in [
-            ("dev-clients.yaml", "dev-clients/dev-clients.v1alpha1"),
-            ("tests/journeys.yaml", "journeys/journeys.v1"),
+            ("dev.yaml", "rstack/dev/dev.v1alpha1"),
+            ("tests/journeys.yaml", "breg/journeys/journeys.v1"),
         ] {
             let text = String::from_utf8(files[path].clone()).expect("UTF-8");
             let expected = format!(
-                "# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/{schema}.schema.json"
+                "# yaml-language-server: $schema=https://id.registrystack.org/schemas/{schema}.schema.json"
             );
             assert_eq!(text.lines().next(), Some(expected.as_str()), "{path}");
         }
     }
 
     #[test]
-    fn the_dev_clients_bind_the_profiles_the_journeys_use() {
+    fn the_development_plan_binds_the_profiles_the_journeys_use() {
         let (plan, selection) = starter_plan("household");
         let files = render(&plan, &selection);
-        // The generated inventory directs readers to the runner plan.
-        let header = String::from_utf8(files["dev-clients.yaml"].clone()).expect("UTF-8");
-        assert!(header.contains("dev.yaml"), "{header}");
-        assert!(header.contains("verify"), "{header}");
-        let clients = yaml(&files, "dev-clients.yaml");
+        let development = yaml(&files, "dev.yaml");
+        let people = development["people"].as_object().expect("people");
+        assert_eq!(people.len(), 2);
+        let operator = &people[OPERATOR_PROFILE];
+        assert_eq!(operator["subject"], "household-registry-operator");
+        assert_eq!(operator["grants"]["breg"]["profile"], OPERATOR_PROFILE);
         assert_eq!(
-            clients["apiVersion"],
-            "id.registrystack.org/formats/breg/dev-clients/v1alpha1"
-        );
-        assert_eq!(clients["kind"], "BRegDevClients");
-        let clients = clients["clients"].as_array().expect("clients");
-        assert_eq!(clients.len(), 2);
-        assert_eq!(clients[0]["accessProfiles"][0], OPERATOR_PROFILE);
-        assert_eq!(
-            clients[0]["scopes"][0],
+            operator["grants"]["breg"]["scopes"][0],
             "registry:household-registry:operate"
         );
         assert_eq!(
-            clients[0]["claims"]["registry_principal"],
-            "household-registry-operator"
+            people[READER_PROFILE]["grants"]["breg"]["profile"],
+            READER_PROFILE
         );
-        assert_eq!(clients[1]["accessProfiles"][0], READER_PROFILE);
         let journeys = yaml(&files, FIXTURE_JOURNEYS_PATH);
         let steps = journeys["journeys"][0]["steps"].as_array().expect("steps");
         assert_eq!(steps[0]["id"], "create-person");
