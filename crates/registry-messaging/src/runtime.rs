@@ -450,7 +450,15 @@ pub async fn assemble(
         .await?;
     let authenticator = Arc::new(
         MessagingAuthenticator::new(sources, loaded.package.access_profiles().clone())
-            .map_err(|error| RuntimeConfigError::from_issuer_set(&error))?,
+            .map_err(|error| RuntimeConfigError::from_issuer_set(&error))?
+            .with_peer_policy(match config.posture_report().posture() {
+                registry_platform_config::Posture::Production => {
+                    registry_platform_oidc::PeerPolicy::RefuseDevelopmentPeer
+                }
+                registry_platform_config::Posture::Development => {
+                    registry_platform_oidc::PeerPolicy::AcceptDevelopmentPeer
+                }
+            }),
     );
 
     let audit_secret = resolve_audit_secret(&secrets, config.audit.key.hash_key_ref.as_str())?;

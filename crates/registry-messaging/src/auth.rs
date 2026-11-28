@@ -22,9 +22,9 @@ use registry_messaging_core::{
 };
 use registry_platform_authcommon::{validate_compact_access_token, DeclaredScope, FailedCheck};
 use registry_platform_oidc::{
-    CallerKind, CallerRefusal, ClaimNames, DeclaredKinds, IssuerEntry, IssuerSet, IssuerSetError,
-    JwksFetcher, OidcError, TokenVerifier, TokenVerifierConfig, VerifiedCaller,
-    ASSERTION_ISSUER_CLAIM,
+    refuses_development_assertion, CallerKind, CallerRefusal, ClaimNames, DeclaredKinds,
+    IssuerEntry, IssuerSet, IssuerSetError, JwksFetcher, OidcError, PeerPolicy, TokenVerifier,
+    TokenVerifierConfig, VerifiedCaller, ASSERTION_ISSUER_CLAIM,
 };
 use thiserror::Error;
 
@@ -69,6 +69,7 @@ pub struct MessagingAuthenticator {
     profiles: AccessProfiles,
     /// The settings of each entry, by issuer id.
     settings: BTreeMap<String, IssuerSettings>,
+    peer_policy: PeerPolicy,
 }
 
 impl MessagingAuthenticator {
@@ -98,7 +99,15 @@ impl MessagingAuthenticator {
             issuers: IssuerSet::new(entries, ClaimNames::default())?,
             profiles,
             settings,
+            peer_policy: PeerPolicy::RefuseDevelopmentPeer,
         })
+    }
+
+    /// Configures whether development-marked bearer tokens are accepted.
+    #[must_use]
+    pub const fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
+        self.peer_policy = peer_policy;
+        self
     }
 
     /// The issuer set's verdict on `token`, before any access profile is
@@ -128,6 +137,9 @@ impl MessagingAuthenticator {
             declared.remedy = refusal.remedy;
             declared
         })?;
+        if refuses_development_assertion(&verified.token, self.peer_policy) {
+            return Err(AuthenticationError::Claims(FailedCheck::TokenClaims).into());
+        }
         let settings = self
             .settings
             .get(&*verified.issuer_id)
@@ -1188,5 +1200,47 @@ pub(crate) mod tests {
                 .expect_err("the main entry admits only its own clients"),
             AuthenticationError::Refused(FailedCheck::TokenClient)
         );
+    }
+
+    #[tokio::test]
+    async fn production_refuses_development_marked_tokens() {
+        let authority = "https://authority.example.test";
+        let auth = MessagingAuthenticator::new(
+            vec![main_source(
+                verifier(&[]).with_assertion_issuers(BTreeMap::from([(
+                    SENDER_CLIENT.to_owned(),
+                    vec![authority.to_owned()],
+                )])),
+                DeclaredKinds::None,
+            )],
+            profiles(),
+        )
+        .unwrap();
+        let plain = token(sender_claims());
+        auth.authenticate(&plain).await.unwrap();
+
+        let marked = token(with(
+            sender_claims(),
+            "registry_posture",
+            json!("development"),
+        ));
+        assert_eq!(
+            auth.authenticate(&marked).await.unwrap_err(),
+            AuthenticationError::Claims(FailedCheck::TokenClaims)
+        );
+
+        let exchanged = token(with(
+            with(sender_claims(), ASSERTION_ISSUER_CLAIM, json!(authority)),
+            "registry_posture",
+            json!("development"),
+        ));
+        assert_eq!(
+            auth.authenticate(&exchanged).await.unwrap_err(),
+            AuthenticationError::Claims(FailedCheck::TokenClaims)
+        );
+
+        let dev = auth.with_peer_policy(PeerPolicy::AcceptDevelopmentPeer);
+        dev.authenticate(&marked).await.unwrap();
+        dev.authenticate(&exchanged).await.unwrap();
     }
 }
