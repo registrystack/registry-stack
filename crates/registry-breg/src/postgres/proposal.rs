@@ -615,6 +615,66 @@ impl PostgresRecordMutationService {
         }
     }
 
+    pub(crate) async fn proposal_visible(
+        &self,
+        id: Uuid,
+        authority: &ProposalAuthority,
+    ) -> Result<(), MutationError> {
+        let deadline = tokio::time::Instant::now() + self.action_timeout;
+        let client = tokio::time::timeout_at(deadline, self.pool.get())
+            .await
+            .map_err(|_| MutationError::Unavailable)?
+            .map_err(|_| MutationError::Unavailable)?;
+        let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
+        let result = tokio::time::timeout_at(deadline, async {
+            let guarded = begin_proposal_transaction(
+                guard.client(),
+                self.lock_key,
+                self.lock_timeout,
+                &self.expected,
+                authority,
+            )
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+            guarded
+                .set_statement_budget(
+                    deadline.saturating_duration_since(tokio::time::Instant::now()),
+                )
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
+            let document = proposal_store::load_document(
+                guarded.transaction(),
+                id,
+                proposal_store::DocumentLock::None,
+            )
+            .await?;
+            self.coordinator
+                .check_proposal_visibility(
+                    guarded.transaction(),
+                    &self.registry,
+                    &document,
+                    authority,
+                )
+                .await?;
+            guarded
+                .commit()
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
+            Ok(())
+        })
+        .await;
+        match result {
+            Ok(result) => {
+                guard.disarm();
+                result
+            }
+            Err(_) => {
+                guard.cancel_and_discard().await;
+                Err(MutationError::Unavailable)
+            }
+        }
+    }
+
     pub(crate) async fn proposal_mutation(
         &self,
         input: ProposalMutationInput<'_>,

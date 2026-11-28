@@ -89,10 +89,102 @@ async fn answering_requires_the_human_owner_operation_and_current_row_boundary()
         json!({"text":"unauthorized"}),
     )
     .await;
-    assert_eq!(refused.0, StatusCode::PRECONDITION_FAILED, "{}", refused.2);
-    assert_eq!(refused.2["code"], "precondition.failed");
+    assert_eq!(refused.0, StatusCode::NOT_FOUND, "{}", refused.2);
+    assert_eq!(refused.2["code"], "resource.not_found");
     let count: i64 = fixture.database.admin.query_one("SELECT count(*) FROM registry_internal.registry_proposal_review_ask_answers WHERE proposal_id=$1", &[&id]).await.unwrap().get(0);
     assert_eq!(count, 0);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn answer_conceals_unknown_non_owner_and_out_of_boundary_proposals_identically() {
+    use registry_platform_oidc::ActorKind;
+    let authority = Authority::start(false, true).await;
+    let (fixture, _, _) = agent_answer_fixture(&authority).await;
+    let id = submitted(&fixture, "answer-oracle-owner").await;
+    let binding = retained_binding(&fixture, id).await;
+    accept(&fixture, id, &binding).await;
+    let (ask, _) = announce(&authority, &binding);
+    worker(&fixture, &authority).await.unwrap();
+    let (_, _, before) = request(
+        &fixture,
+        "GET",
+        &format!("/v1/proposals/{id}"),
+        None,
+        None,
+        Value::Null,
+    )
+    .await;
+    let unknown = Uuid::new_v4();
+    let non_owner = fixture
+        .client_for(caller_claims("other-applicant", ActorKind::Human))
+        .await;
+    let client = reqwest::Client::new();
+    for (case, base, target_id) in [
+        ("unknown", &non_owner.base_url, unknown),
+        ("non-owner", &non_owner.base_url, id),
+    ] {
+        for (probe, content_type, key, etag, body) in [
+            ("missing-if-match", "application/json", Some("k1"), None, r#"{"text":"probe"}"#),
+            ("wrong-content-type", "text/plain", Some("k2"), Some("\"dummy\""), r#"{"text":"probe"}"#),
+            ("missing-key", "application/json", None, Some("\"dummy\""), r#"{"text":"probe"}"#),
+            ("malformed-json", "application/json", Some("k3"), Some("\"dummy\""), "{bad"),
+            ("well-formed", "application/json", Some("k4"), Some("\"dummy\""), r#"{"text":"probe"}"#),
+        ] {
+            let mut req = client
+                .post(format!(
+                    "{base}/v1/proposals/{target_id}/asks/{ask}/answer?accessProfile=clerk"
+                ))
+                .header("content-type", content_type);
+            if let Some(key) = key {
+                req = req.header("idempotency-key", key);
+            }
+            if let Some(etag) = etag {
+                req = req.header("if-match", etag);
+            }
+            let resp = req.body(body).send().await.unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{case} / {probe}");
+            let body: Value = resp.json().await.unwrap();
+            assert_eq!(body["code"], "resource.not_found", "{case} / {probe}");
+        }
+    }
+    let target = Uuid::parse_str(before["input"]["target"].as_str().unwrap()).unwrap();
+    let entity = &fixture.registry.entities()["target"];
+    fixture
+        .database
+        .admin
+        .execute(
+            &format!(
+                "UPDATE registry_data.\"{}\" SET \"{}\"=$2 WHERE record_id=$1",
+                entity.physical_table, entity.fields["jurisdiction"].physical_name
+            ),
+            &[&target, &"zone-b"],
+        )
+        .await
+        .unwrap();
+    for (probe, content_type, key, etag, body) in [
+        ("missing-if-match", "application/json", Some("b1"), None, r#"{"text":"probe"}"#),
+        ("wrong-content-type", "text/plain", Some("b2"), Some("\"dummy\""), r#"{"text":"probe"}"#),
+        ("well-formed", "application/json", Some("b3"), Some("\"dummy\""), r#"{"text":"probe"}"#),
+    ] {
+        let mut req = client
+            .post(format!(
+                "{}/v1/proposals/{id}/asks/{ask}/answer?accessProfile=clerk",
+                fixture.http.base_url
+            ))
+            .header("content-type", content_type);
+        if let Some(key) = key {
+            req = req.header("idempotency-key", key);
+        }
+        if let Some(etag) = etag {
+            req = req.header("if-match", etag);
+        }
+        let resp = req.body(body).send().await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "out-of-boundary / {probe}");
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["code"], "resource.not_found", "out-of-boundary / {probe}");
+    }
+    drop(non_owner);
     fixture.finish().await;
 }
 

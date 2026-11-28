@@ -63,6 +63,31 @@ pub(in crate::api) async fn answer(
             .await
         }
     };
+    if let Err(error) = mutations.proposal_visible(id, &authority).await {
+        return match error {
+            MutationError::AuthorizationRefused(check) => {
+                admitted_http_refusal(
+                    mutations,
+                    &authority,
+                    HttpMethod::Post,
+                    &correlation,
+                    concealed(check),
+                )
+                .await
+            }
+            MutationError::PreconditionFailed => {
+                admitted_http_refusal(
+                    mutations,
+                    &authority,
+                    HttpMethod::Post,
+                    &correlation,
+                    concealed(FailedCheck::Visibility),
+                )
+                .await
+            }
+            error => proposal_problem(error),
+        };
+    }
     let refusal = async {
         if !single_content_type(&headers, "application/json") {
             return Err(unsupported_media_type());
