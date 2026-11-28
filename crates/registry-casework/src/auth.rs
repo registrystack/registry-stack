@@ -7,9 +7,9 @@ use registry_casework_core::{
 };
 use registry_platform_authcommon::{validate_compact_access_token, DeclaredScope, FailedCheck};
 use registry_platform_oidc::{
-    caller_kind, ActorKind, CallerKind, CallerKindError, ClaimNames, DeclaredKinds, IssuerEntry,
-    IssuerSet, IssuerSetError, JwksFetcher, OidcError, TokenVerifier, TokenVerifierConfig,
-    VerifiedCaller,
+    caller_kind, refuses_development_assertion, ActorKind, CallerKind, CallerKindError, ClaimNames,
+    DeclaredKinds, IssuerEntry, IssuerSet, IssuerSetError, JwksFetcher, OidcError, PeerPolicy,
+    TokenVerifier, TokenVerifierConfig, VerifiedCaller,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -32,6 +32,7 @@ pub struct CaseworkAuthenticator {
     /// requests; they authenticate a person as strictly as reviewer profiles.
     initiator_profiles: BTreeSet<String>,
     delegated_staff_readers: BTreeMap<String, crate::DelegatedStaffReaderConfig>,
+    peer_policy: PeerPolicy,
 }
 
 /// One issuer entry's settings that the authenticator reads after the set
@@ -151,7 +152,15 @@ impl CaseworkAuthenticator {
                 .filter_map(|producer| producer.initiator_profile.clone())
                 .collect(),
             delegated_staff_readers: BTreeMap::new(),
+            peer_policy: PeerPolicy::RefuseDevelopmentPeer,
         })
+    }
+
+    /// Configures whether development-marked bearer tokens are accepted.
+    #[must_use]
+    pub const fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
+        self.peer_policy = peer_policy;
+        self
     }
 
     /// Source authentication shares existing issuer/key trust, never Casework
@@ -205,6 +214,9 @@ impl CaseworkAuthenticator {
             declare_caller_remedy(refusal.remedy);
             AuthenticationError::Refused(refusal.failed_check())
         })?;
+        if refuses_development_assertion(&caller.token, self.peer_policy) {
+            return Err(AuthenticationError::Refused(FailedCheck::TokenClaims));
+        }
         // The set and this map hold the same ids, so an entry that verified
         // a token always has its settings here.
         let facts = self
@@ -234,6 +246,9 @@ impl CaseworkAuthenticator {
             .verify(source)
             .await
             .map_err(|error| AuthenticationError::Refused(error.failed_check()))?;
+        if refuses_development_assertion(&secondary, self.peer_policy) {
+            return Err(AuthenticationError::Refused(FailedCheck::TokenClaims));
+        }
         // The source token comes from the same issuer, so its kind is
         // settled under the same declarations.
         let secondary_client = secondary
@@ -1624,5 +1639,106 @@ mod tests {
                 AuthenticationError::Profile(FailedCheck::Scope)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn production_refuses_development_marked_tokens() {
+        let authority = "https://authority.example.test";
+        let mut p = project();
+        p.access_profiles.push(AccessProfile {
+            id: "staff".into(),
+            label: None,
+            description: None,
+            principal_claim: "sub".into(),
+            required_scopes: vec!["casework:staff".into()],
+            acts_as: CaseworkActsAs::Staff,
+        });
+        let verifier = TokenVerifierConfig::access_token_profile(
+            ISSUER,
+            vec![AUDIENCE.to_owned()],
+            vec![Algorithm::HS256],
+            vec!["at+jwt".to_owned()],
+        )
+        .with_scope_claim("scope")
+        .with_allowed_clients(vec![CLIENT.to_owned()])
+        .with_assertion_issuers(BTreeMap::from([(
+            CLIENT.to_owned(),
+            vec![authority.to_owned()],
+        )]));
+        let auth = build(&p, verifier, keys());
+        let plain = token(json!({
+            "sub": "reviewer-1",
+            "azp": CLIENT,
+            "scope": "casework:staff",
+            "registry_actor_kind": "human"
+        }));
+        auth.authenticate(&plain, "staff").await.unwrap();
+
+        let marked = token(json!({
+            "sub": "reviewer-1",
+            "azp": CLIENT,
+            "scope": "casework:staff",
+            "registry_actor_kind": "human",
+            "registry_posture": "development"
+        }));
+        assert_eq!(
+            auth.authenticate(&marked, "staff").await.unwrap_err(),
+            AuthenticationError::Refused(FailedCheck::TokenClaims)
+        );
+
+        let exchanged = token(json!({
+            "sub": "reviewer-1",
+            "azp": CLIENT,
+            "scope": "casework:staff",
+            "registry_actor_kind": "human",
+            "registry_assertion_issuer": authority,
+            "registry_posture": "development"
+        }));
+        assert_eq!(
+            auth.authenticate(&exchanged, "staff").await.unwrap_err(),
+            AuthenticationError::Refused(FailedCheck::TokenClaims)
+        );
+
+        let dev = auth.with_peer_policy(PeerPolicy::AcceptDevelopmentPeer);
+        dev.authenticate(&marked, "staff").await.unwrap();
+        dev.authenticate(&exchanged, "staff").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn production_refuses_development_marked_human_source_pair() {
+        let verifier = TokenVerifierConfig::access_token_profile(
+            ISSUER,
+            vec![AUDIENCE.to_owned()],
+            vec![Algorithm::HS256],
+            vec!["at+jwt".to_owned()],
+        )
+        .with_allowed_clients(vec![CLIENT.to_owned()]);
+        let auth = build(&project(), verifier, keys()).with_human_source_audiences(BTreeMap::from(
+            [("registry".into(), "urn:breg:source".into())],
+        ));
+        let primary = token(json!({
+            "sub": "reviewer-1",
+            "azp": CLIENT,
+            "scope": "casework:staff",
+            "registry_actor_kind": "human"
+        }));
+        let marked_source = token(json!({
+            "sub": "reviewer-1",
+            "aud": "urn:breg:source",
+            "azp": CLIENT,
+            "scope": "records:read",
+            "registry_actor_kind": "human",
+            "registry_posture": "development"
+        }));
+        assert_eq!(
+            auth.verify_human_source_pair(&primary, &marked_source, "registry")
+                .await
+                .unwrap_err(),
+            AuthenticationError::Refused(FailedCheck::TokenClaims)
+        );
+        let dev = auth.with_peer_policy(PeerPolicy::AcceptDevelopmentPeer);
+        dev.verify_human_source_pair(&primary, &marked_source, "registry")
+            .await
+            .unwrap();
     }
 }
