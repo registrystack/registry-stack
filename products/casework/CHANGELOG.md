@@ -108,11 +108,11 @@
   producer reads `GET /v1/review-asks` and
   `GET /v1/review-requests/{request_id}/asks/{ask_id}`, and reports the answer
   with `POST /v1/review-requests/{request_id}/asks/{ask_id}/answer`, which
-  carries no text. Tasks carry a `marker` (`waiting` or `answered`), the task
+  carries no text. Tasks carry a `marker` (`waiting`, `answered` or `expired`), the task
   context lists the request's `asks`, and `GET /v1/review-tasks` takes a
   `marker` filter. A migration adds the ask tables and the task marker. New
   problem codes: `review.ask-already-open`, `review.ask-answer-time-invalid`,
-  `review.ask-not-offered`, `review.ask-not-open`,
+  `review.ask-limit-reached`, `review.ask-not-offered`, `review.ask-not-open`,
   `review.ask-producer-unsupported` and `review.ask-task-inactive`. A policy
   without `asks` keeps its bytes and digest.
 

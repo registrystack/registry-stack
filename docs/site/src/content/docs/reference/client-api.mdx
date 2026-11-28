@@ -1167,7 +1167,7 @@ Own-decisions and supervision lists still require current source disclosure.
     crates/registry-casework/tests/review_postgres.rs,
     decided_review_state_stays_readable_after_the_source_conceals_context */}
 
-`ReviewStaffingQuery` supports queue, ownership, the task `marker` (`waiting` or `answered`), visible reference, and either all five exact
+`ReviewStaffingQuery` supports queue, ownership, the task `marker` (`waiting`, `answered`, or `expired`), visible reference, and either all five exact
 subject selectors or none. Sort by `due`, `subject`, or `reference`. `next_review_task` is
 due-ordered and returns one task or no task; holdings return a bounded page.
 Caseload and clock apply calls send the reviewed preview ID and caller's key. The runtime

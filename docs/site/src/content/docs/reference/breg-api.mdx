@@ -595,7 +595,7 @@ progress. Once its result window has lapsed and no application receipt remains, 
 `POST /v1/proposals/{proposal_id}/asks/{ask_id}/answer` requires the selected profile's `answer` authority, `If-Match`, `Idempotency-Key` and an `application/json` body with optional `text` and `additions` members.
 The ask's wants determine which members are required. Unknown members are refused.
 A 200 response carries the updated caller-filtered Proposal and ETag.
-Get authority controls the optional `asks` member on Proposal reads and command responses.
+Serving the optional `asks` member on Proposal reads and command responses requires both `Get` and human-only `Answer` authority on that Proposal.
 Follow each ask's `links.answer`, including its typed availability and recovery.
 See [Answer a reviewer's ask](../../configure/breg-proposals/#answer-a-reviewers-ask) for limits, delivery and disclosure.
 
