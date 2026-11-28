@@ -3732,9 +3732,9 @@ fn check_reads_a_runtime_configuration_beside_the_project() {
         rendered.starts_with("Authoring check passed; registry revision sha256:"),
         "{rendered}"
     );
-    // The project, local clients, journeys and separately checked runtime.
+    // The project, journeys and separately checked runtime.
     assert!(
-        rendered.ends_with("\n0 errors, 0 warnings in 4 files\n"),
+        rendered.ends_with("\n0 errors, 0 warnings in 3 files\n"),
         "{rendered}"
     );
 
@@ -3798,7 +3798,7 @@ fn check_refuses_a_runtime_configuration_in_the_reader_words() {
         "{rendered}"
     );
     assert!(
-        rendered.ends_with("\n1 error, 0 warnings in 4 files\n"),
+        rendered.ends_with("\n1 error, 0 warnings in 3 files\n"),
         "{rendered}"
     );
 }
@@ -5408,7 +5408,7 @@ fn init_from_publicschema_reports_the_derived_project_in_the_report_shape() {
     let stdout = String::from_utf8(output.stdout).expect("init stdout is UTF-8");
     assert!(
         stdout.starts_with(
-            "Initialized a registry project. 8 artifacts written.\n  revision  sha256:"
+            "Initialized a registry project. 7 artifacts written.\n  revision  sha256:"
         ),
         "a derived project opens with the report lead sentence: {stdout}"
     );
