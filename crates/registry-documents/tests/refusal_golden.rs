@@ -560,15 +560,12 @@ async fn the_served_router_names_the_failed_check_in_development_alone() {
 #[tokio::test]
 async fn with_declared_posture_updates_development_token_enforcement() {
     let world = world().await;
-    let marked = token_with(json!({
-        "iss": TEST_ISSUER,
-        "aud": TEST_AUDIENCE,
-        "sub": CITIZEN,
-        "azp": "citizen-portal",
-        "scope": "documents:read",
-        "registry_actor_kind": "human",
-        registry_platform_oidc::POSTURE_CLAIM: "development",
-    }));
+    let marked = token_with(
+        CITIZEN,
+        json!({
+            registry_platform_oidc::POSTURE_CLAIM: "development",
+        }),
+    );
     let request = || {
         Request::builder()
             .uri("/v1/documents")

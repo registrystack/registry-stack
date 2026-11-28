@@ -3339,30 +3339,33 @@ mod tests {
         );
         let auth_header = format!("Bearer {marked}").into_bytes();
 
-        let (_, _, prod_service) = load_service(
-            &runtime_path,
-            DeclaredPosture {
-                posture: Posture::Production,
-                source: PostureSource::Flag,
-            },
-        )
-        .await
-        .expect("load production service");
-        let prod_metrics = Arc::new(Metrics::default());
-        let prod_response = refusal_stack(Arc::clone(&prod_service), &prod_metrics)
-            .oneshot(bearer_request(
-                Method::GET,
-                "/v1/document-types",
-                std::slice::from_ref(&auth_header),
-            ))
+        {
+            let (_, _, prod_service) = load_service(
+                &runtime_path,
+                DeclaredPosture {
+                    posture: Posture::Production,
+                    source: PostureSource::Flag,
+                },
+            )
             .await
-            .expect("router");
-        assert_eq!(prod_response.status(), StatusCode::UNAUTHORIZED);
-        let metrics_text = scraped(&prod_service, &prod_metrics).await;
-        assert!(
-            metrics_text.contains("render_request_refusals_total{check=\"task-grant-claims\"} 1"),
-            "{metrics_text}"
-        );
+            .expect("load production service");
+            let prod_metrics = Arc::new(Metrics::default());
+            let prod_response = refusal_stack(Arc::clone(&prod_service), &prod_metrics)
+                .oneshot(bearer_request(
+                    Method::GET,
+                    "/v1/document-types",
+                    std::slice::from_ref(&auth_header),
+                ))
+                .await
+                .expect("router");
+            assert_eq!(prod_response.status(), StatusCode::UNAUTHORIZED);
+            let metrics_text = scraped(&prod_service, &prod_metrics).await;
+            assert!(
+                metrics_text
+                    .contains("render_request_refusals_total{check=\"task-grant-claims\"} 1"),
+                "{metrics_text}"
+            );
+        }
 
         let (_, _, dev_service) = load_service(
             &runtime_path,

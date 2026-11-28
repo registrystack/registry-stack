@@ -501,8 +501,8 @@ async fn production_payment_router_refuses_a_development_marked_token_and_develo
         "at+jwt",
         "canary-resource-key",
         json!({
-            "iss": "https://issuer.example.test",
-            "aud": "payments-api",
+            "iss": ISSUER,
+            "aud": AUDIENCE,
             "client_id": "coordinator",
             "sub": "payment-caller",
             "iat": now,
@@ -516,6 +516,28 @@ async fn production_payment_router_refuses_a_development_marked_token_and_develo
     let auth_header = format!("Bearer {marked}");
     let body = json!({"billId": Uuid::new_v4(), "billVersion": 1});
 
+    let development = registry_platform_config::RuntimeConfigLoader::new(
+        registry_platform_config::RuntimeEnvelope {
+            api_version: API_VERSION,
+            kind: KIND,
+        },
+        registry_platform_config::DeclaredPosture {
+            posture: Posture::Development,
+            source: registry_platform_config::PostureSource::Flag,
+        },
+    )
+    .parse_str::<PaymentsConfig>(
+        &format!("apiVersion: {API_VERSION}\nkind: {KIND}\nconnections: []\n"),
+        |_| None,
+    )
+    .expect("the test runtime decodes")
+    .development;
+    let counter = |check: &str| {
+        crate::metrics::refusal_recorder()
+            .counter()
+            .get(&[check])
+            .expect("every check is declared")
+    };
     for posture in [Posture::Production, Posture::Development] {
         let peer_policy = super::payment_peer_policy(posture);
         let authenticator = crate::serve::authenticator(&runtime(), &resolver)
@@ -525,7 +547,8 @@ async fn production_payment_router_refuses_a_development_marked_token_and_develo
         let deployment = format!("payment-posture-{}", Uuid::new_v4());
         let service = PaymentService::new(
             payments(),
-            PaymentStore::new(pool.clone(), deployment.clone(), Posture::Production),
+            PaymentStore::new(pool.clone(), deployment.clone(), Posture::Development)
+                .with_development(development),
             Arc::new(BregBridge::new(resolver.clone(), peer_policy)),
             Arc::new(SyntheticProvider::new(resolver.clone(), None)),
         )
