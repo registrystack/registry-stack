@@ -13,6 +13,7 @@
 //! intents a deployment's dispatcher has stopped carrying.
 
 pub mod activation;
+mod identity_facts;
 pub mod intents;
 mod project;
 mod provision;
@@ -88,6 +89,8 @@ enum Command {
     Records(RecordsArgs),
     /// List delivery intents a deployment's dispatcher has stopped carrying.
     Intents(IntentsArgs),
+    /// Generate artifacts derived from Scheduling's runtime configuration.
+    Generate(GenerateArgs),
 }
 
 #[derive(Debug, Args)]
@@ -262,6 +265,37 @@ struct IntentsArgs {
     limit: i64,
 }
 
+#[derive(Debug, Args)]
+struct GenerateArgs {
+    #[command(subcommand)]
+    command: GenerateCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum GenerateCommand {
+    /// Write the identity facts this Scheduling deployment states for one issuer entry.
+    IdentityFacts(GenerateIdentityFactsArgs),
+}
+
+#[derive(Debug, Args)]
+struct GenerateIdentityFactsArgs {
+    #[arg(
+        long = "posture",
+        value_name = "POSTURE",
+        help = "Declared posture: development or production. Unset means production."
+    )]
+    posture: Option<String>,
+    /// Runtime configuration file.
+    #[arg(long = "runtime-config", value_name = "FILE")]
+    runtime_config: PathBuf,
+    /// The id under authentication.oidc.issuers to describe; optional when one entry is configured.
+    #[arg(long, value_name = "ISSUER_ID")]
+    issuer: Option<String>,
+    /// New YAML file to write; refuses to overwrite an existing file.
+    #[arg(long, value_name = "FILE")]
+    output: PathBuf,
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
 enum OutputFormat {
     #[default]
@@ -387,6 +421,9 @@ where
             RecordsCommand::Apply(args) => (Some(&args.posture), false),
         },
         Command::Intents(args) => (Some(&args.posture), false),
+        Command::Generate(args) => match &args.command {
+            GenerateCommand::IdentityFacts(args) => (Some(&args.posture), false),
+        },
         _ => (None, false),
     };
     let posture = if let Some(flag) = flag {
@@ -557,6 +594,9 @@ fn command_path(command: &Command) -> &'static str {
             command: RecordsCommand::Apply(_),
         }) => "records apply",
         Command::Intents(_) => "intents",
+        Command::Generate(GenerateArgs {
+            command: GenerateCommand::IdentityFacts(_),
+        }) => "generate identity-facts",
     }
 }
 
@@ -629,6 +669,14 @@ fn run(cli: Cli, declared: DeclaredPosture) -> Result<Value> {
             RecordsCommand::Apply(apply) => records::apply(&apply.config, &apply.records, declared),
         },
         Command::Intents(args) => intents::undelivered(&args.config, args.limit, declared),
+        Command::Generate(args) => match args.command {
+            GenerateCommand::IdentityFacts(args) => identity_facts::generate(
+                &args.runtime_config,
+                args.issuer.as_deref(),
+                &args.output,
+                declared,
+            ),
+        },
     }
 }
 
@@ -937,6 +985,27 @@ fn write_check_verdict(command: &str, stderr: &mut dyn io::Write) {
 }
 
 fn classify_failure(error: &anyhow::Error) -> (u8, Value) {
+    if let Some(facts) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<identity_facts::FactsError>())
+    {
+        let exit = if facts.is_operational() {
+            OPERATIONAL_FAILURE_EXIT
+        } else {
+            DOMAIN_REFUSAL_EXIT
+        };
+        return (
+            exit,
+            json!({
+                "severity": "error",
+                "code": facts.code(),
+                "artifact": facts.artifact(),
+                "path": facts.path(),
+                "message": facts.to_string(),
+                "suggestedAction": facts.suggested_action(),
+            }),
+        );
+    }
     let io_failure = error.chain().any(|cause| cause.is::<std::io::Error>());
     // An apply that committed and then lost its response audit entry is not
     // a refusal: the activation stands, and the operator restores the audit
@@ -1173,6 +1242,7 @@ fn human_lead(report: &Value) -> String {
         "status" => "Activation status read.".to_owned(),
         "records apply" => "Environment records applied.".to_owned(),
         "intents" => "Undelivered delivery intents listed.".to_owned(),
+        "generate identity-facts" => "Identity facts written.".to_owned(),
         _ => format!("{command} succeeded."),
     }
 }

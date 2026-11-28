@@ -201,6 +201,10 @@ async fn observe(package_root: PathBuf, case: FixtureCase) -> Outcome {
             ..
         }) => refusal("unavailable"),
         Err(AuthenticationFailure {
+            error: AuthenticationError::AmbiguousProfile(_),
+            ..
+        }) => unreachable!("authenticate_read checks readsScope only"),
+        Err(AuthenticationFailure {
             error: error @ (AuthenticationError::Refused(_) | AuthenticationError::Profile(_)),
             ..
         }) => match verdict {
