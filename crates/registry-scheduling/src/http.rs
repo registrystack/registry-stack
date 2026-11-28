@@ -35,8 +35,8 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use registry_platform_authcommon::{
-    parse_bearer_token, record_refusal, BearerParseError, DeclaredScope, FailedCheck, RefusalNote,
-    RefusalRecorder,
+    parse_bearer_token, record_refusal, BearerParseError, DeclaredScope, FailedCheck, RefusalClass,
+    RefusalNote, RefusalRecorder,
 };
 use registry_platform_httpsec::refusal_detail::name_failed_check;
 use registry_platform_httpsec::{
@@ -963,16 +963,19 @@ fn authentication_problem(failure: AuthenticationFailure) -> HttpError {
 
 fn authentication_error_problem(error: AuthenticationError) -> HttpError {
     match error {
-        AuthenticationError::Refused(check) | AuthenticationError::Claims(check) => {
-            HttpError::refused(RefusalCode::AuthenticationRefused, check)
-        }
+        AuthenticationError::Refused(check)
+        | AuthenticationError::Claims(check)
+        | AuthenticationError::Profile(check) => match check.class() {
+            RefusalClass::Credential => {
+                HttpError::refused(RefusalCode::AuthenticationRefused, check)
+            }
+            RefusalClass::Admission => HttpError::refused(RefusalCode::ProfileNotAuthorized, check),
+            RefusalClass::Unavailable => HttpError::unavailable(check),
+        },
         AuthenticationError::DevelopmentAssertion => HttpError::refused(
             RefusalCode::DevelopmentAssertion,
             FailedCheck::TaskGrantClaims,
         ),
-        AuthenticationError::Profile(check) => {
-            HttpError::refused(RefusalCode::ProfileNotAuthorized, check)
-        }
         AuthenticationError::AmbiguousProfile(access_profiles) => {
             HttpError::ambiguous_profile(access_profiles)
         }
@@ -1470,6 +1473,18 @@ mod tests {
             "token-signature" => authentication_error_problem(AuthenticationError::Refused(
                 FailedCheck::TokenSignature,
             )),
+            "token-client" => {
+                authentication_error_problem(AuthenticationError::Refused(FailedCheck::TokenClient))
+            }
+            "actor-kind" => {
+                authentication_error_problem(AuthenticationError::Refused(FailedCheck::ActorKind))
+            }
+            "task-grant-claims" => authentication_error_problem(AuthenticationError::Claims(
+                FailedCheck::TaskGrantClaims,
+            )),
+            "task-grant-expired" => authentication_error_problem(AuthenticationError::Claims(
+                FailedCheck::TaskGrantExpired,
+            )),
             "scope" => {
                 authentication_error_problem(AuthenticationError::Profile(FailedCheck::Scope))
                     .with_scope_remedy()
@@ -1529,10 +1544,14 @@ mod tests {
             .collect()
     }
 
-    const REFUSAL_CASES: [&str; 8] = [
+    const REFUSAL_CASES: [&str; 12] = [
         "credential-missing",
         "credential-malformed",
         "token-signature",
+        "token-client",
+        "actor-kind",
+        "task-grant-claims",
+        "task-grant-expired",
         "scope",
         "operation",
         "task-grant-missing",
@@ -2036,6 +2055,50 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[tokio::test]
+    async fn unlisted_token_client_answers_403_without_bearer_challenge() {
+        for error in [
+            AuthenticationError::Refused(FailedCheck::TokenClient),
+            AuthenticationError::Claims(FailedCheck::TokenClient),
+        ] {
+            let response = authentication_error_problem(error).into_response();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert!(response.headers().get(WWW_AUTHENTICATE).is_none());
+            assert_eq!(body_json(response).await["code"], "profile.not-authorized");
+        }
+    }
+
+    #[tokio::test]
+    async fn actor_kind_refusal_answers_403_without_bearer_challenge() {
+        let response =
+            authentication_error_problem(AuthenticationError::Refused(FailedCheck::ActorKind))
+                .into_response();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get(WWW_AUTHENTICATE).is_none());
+        assert_eq!(body_json(response).await["code"], "profile.not-authorized");
+    }
+
+    #[tokio::test]
+    async fn malformed_task_grant_claims_answers_403_without_bearer_challenge() {
+        let response =
+            authentication_error_problem(AuthenticationError::Claims(FailedCheck::TaskGrantClaims))
+                .into_response();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get(WWW_AUTHENTICATE).is_none());
+        assert_eq!(body_json(response).await["code"], "profile.not-authorized");
+    }
+
+    #[tokio::test]
+    async fn expired_task_grant_answers_403_without_bearer_challenge() {
+        let response = authentication_error_problem(AuthenticationError::Claims(
+            FailedCheck::TaskGrantExpired,
+        ))
+        .into_response();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get(WWW_AUTHENTICATE).is_none());
+        assert_eq!(body_json(response).await["code"], "profile.not-authorized");
     }
 
     fn stored_refusal(problem: ProblemCode) -> Value {

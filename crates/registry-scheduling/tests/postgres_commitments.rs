@@ -1640,23 +1640,23 @@ async fn a_booking_stays_observable_by_reference_after_its_grant_expires() {
     let (status, problem) = fx
         .post("/v1/appointments", &lapsed, "orchestrated-booking", body)
         .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{problem}");
     assert_eq!(
-        problem["code"], "authentication.refused",
+        problem["code"], "profile.not-authorized",
         "a replay needs a live grant"
     );
     let (status, problem) = fx.get(&reference_uri, &lapsed).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{problem}");
     assert_eq!(
-        problem["code"], "authentication.refused",
+        problem["code"], "profile.not-authorized",
         "an expired grant refuses the whole token, its read scope included"
     );
     let (status, problem) = fx
         .get(&format!("/v1/appointments/{appointment_id}"), &lapsed)
         .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{problem}");
     assert_eq!(
-        problem["code"], "authentication.refused",
+        problem["code"], "profile.not-authorized",
         "an expired grant refuses a read by identifier too"
     );
 
@@ -3966,7 +3966,12 @@ async fn a_grant_token_with_no_scope_and_a_claimed_kind_is_refused_at_a_commitme
         Some(admission(&fx, OFFERING, start)),
     )
     .await;
-    assert_eq!(response.0, StatusCode::UNAUTHORIZED, "{}", response.1);
+    assert_eq!(response.0, StatusCode::FORBIDDEN, "{}", response.1);
+    assert_eq!(
+        response.1["code"], "profile.not-authorized",
+        "{}",
+        response.1
+    );
     assert_eq!(response.1["failedCheck"], "actor-kind", "{}", response.1);
 }
 
@@ -3999,7 +4004,12 @@ async fn a_grant_token_with_only_openid_scopes_and_a_claimed_kind_is_refused_at_
         Some(admission(&fx, OFFERING, start)),
     )
     .await;
-    assert_eq!(response.0, StatusCode::UNAUTHORIZED, "{}", response.1);
+    assert_eq!(response.0, StatusCode::FORBIDDEN, "{}", response.1);
+    assert_eq!(
+        response.1["code"], "profile.not-authorized",
+        "{}",
+        response.1
+    );
     assert_eq!(response.1["failedCheck"], "actor-kind", "{}", response.1);
 }
 
@@ -13242,5 +13252,79 @@ mod queue_depth {
             backoff_age, 0,
             "expected future back-off intent to be excluded despite application clock ahead:\n{backoff_text}"
         );
+    }
+}
+
+/// Valid tokens that fail admission checks (unlisted client, kind conflict,
+/// partial task grant, expired task grant) answer 403 `profile.not-authorized`
+/// with no `WWW-Authenticate` header, and production bodies gain no fields.
+#[tokio::test]
+async fn admission_class_refusals_answer_403_without_bearer_challenge() {
+    let fx = fixture().await;
+    let http = fx.http_declared(registry_platform_config::Posture::Production);
+
+    // 1. Unlisted client -> TokenClient
+    let unlisted_client = token(json!({
+        "sub": "principal-1",
+        "azp": "unlisted-client",
+        "registry_scopes": "scheduling-read",
+        "registry_actor_kind": "service",
+    }));
+    // 2. Kind conflict -> ActorKind (issuer declares service, token claims human)
+    let declared_service = router(HttpState {
+        posture: registry_platform_config::PostureReport::new(
+            registry_platform_config::DeclaredPosture {
+                posture: registry_platform_config::Posture::Production,
+                source: registry_platform_config::PostureSource::Flag,
+            },
+        ),
+        service: fx.service.clone(),
+        authenticator: Arc::new(authenticator_declaring(
+            BTreeMap::new(),
+            DeclaredKinds::Issuer(registry_platform_oidc::ActorKind::Service),
+        )),
+    });
+    let kind_conflict = token(json!({
+        "sub": "principal-1",
+        "azp": CLIENT,
+        "registry_scopes": "scheduling-read",
+        "registry_actor_kind": "human",
+    }));
+    // 3. Partial task grant -> TaskGrantClaims
+    let partial_grant = token(json!({
+        "sub": "principal-1",
+        "azp": CLIENT,
+        "registry_scopes": "scheduling-read",
+        "registry_actor_kind": "agent",
+        "registry_grant_id": "11111111-1111-4111-8111-111111111111",
+    }));
+    // 4. Expired task grant -> TaskGrantExpired
+    let mut expired_grant_claims = grant_claims();
+    let expired_obj = expired_grant_claims.as_object_mut().unwrap();
+    expired_obj.insert("sub".to_owned(), json!("principal-1"));
+    expired_obj.insert("azp".to_owned(), json!(CLIENT));
+    expired_obj.insert("registry_scopes".to_owned(), json!("scheduling-read"));
+    expired_obj.insert("registry_grant_exp".to_owned(), json!(1_000_000_000));
+    let expired_grant = token(expired_grant_claims);
+
+    for (label, app, credential) in [
+        ("token-client", http.clone(), unlisted_client),
+        ("actor-kind-conflict", declared_service, kind_conflict),
+        ("task-grant-claims", http.clone(), partial_grant),
+        ("task-grant-expired", http, expired_grant),
+    ] {
+        let response = get_as(app, "/v1/services", &credential).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{label}");
+        assert!(
+            response.headers().get("www-authenticate").is_none(),
+            "{label} must not send WWW-Authenticate"
+        );
+        let body = problem_members(response).await;
+        assert_eq!(
+            body.get("code"),
+            Some(&json!("profile.not-authorized")),
+            "{label}: {body:?}"
+        );
+        assert!(!body.contains_key("failedCheck"), "{label}: {body:?}");
     }
 }
