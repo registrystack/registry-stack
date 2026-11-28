@@ -156,8 +156,97 @@ async fn additions_refuse_an_owner_outside_the_row_boundary() {
         "outside-row-add",
     )
     .await;
-    assert_eq!(refused.status(), 412);
+    assert_eq!(refused.status(), 404);
+    assert_eq!(
+        refused.json::<Value>().await.unwrap()["code"],
+        "resource.not_found"
+    );
     assert_eq!(count(&fixture).await, 0);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn additions_conceal_unknown_non_owner_and_out_of_boundary_proposals_identically() {
+    let fixture = fixture().await;
+    let proposal = submitted_addition_proposal(&fixture, "oracle-add").await;
+    let unknown = uuid::Uuid::new_v4().to_string();
+    let other = fixture.client_for(claims("other-author", "zone-a")).await;
+    let client = reqwest::Client::new();
+    let oversized = vec![b'x'; 2048];
+    for (case, base, target_id) in [
+        ("unknown", &other.base_url, unknown.as_str()),
+        ("non-owner", &other.base_url, proposal.id()),
+    ] {
+        for (probe, key, etag_val, content_type, body) in [
+            ("missing-key", None, Some("\"dummy\""), "text/plain", b"probe".as_slice()),
+            ("missing-if-match", Some("k1"), None, "text/plain", b"probe".as_slice()),
+            ("wrong-media-type", Some("k2"), Some("\"dummy\""), "application/pdf", b"probe".as_slice()),
+            ("oversized", Some("k3"), Some("\"dummy\""), "text/plain", oversized.as_slice()),
+            ("well-formed", Some("k4"), Some("\"dummy\""), "text/plain", b"probe".as_slice()),
+        ] {
+            let mut req = client
+                .post(format!(
+                    "{base}/v1/proposals/{target_id}/additions/other?accessProfile=clerk"
+                ))
+                .header("content-type", content_type);
+            if let Some(key) = key {
+                req = req.header("idempotency-key", key);
+            }
+            if let Some(etag_val) = etag_val {
+                req = req.header("if-match", etag_val);
+            }
+            let resp = req.body(body.to_vec()).send().await.unwrap();
+            assert_eq!(resp.status(), 404, "{case} / {probe}");
+            assert_eq!(
+                resp.json::<Value>().await.unwrap()["code"],
+                "resource.not_found",
+                "{case} / {probe}"
+            );
+        }
+    }
+    let target =
+        uuid::Uuid::parse_str(proposal.input().unwrap()["target"].as_str().unwrap()).unwrap();
+    let entity = &fixture.registry.entities()["target"];
+    fixture
+        .database
+        .admin
+        .execute(
+            &format!(
+                "UPDATE registry_data.\"{}\" SET \"{}\"=$2 WHERE record_id=$1",
+                entity.physical_table, entity.fields["jurisdiction"].physical_name
+            ),
+            &[&target, &"zone-b"],
+        )
+        .await
+        .unwrap();
+    for (probe, key, etag_val, content_type, body) in [
+        ("missing-if-match", Some("b1"), None, "text/plain", b"probe".as_slice()),
+        ("wrong-media-type", Some("b2"), Some("\"dummy\""), "application/pdf", b"probe".as_slice()),
+        ("well-formed", Some("b3"), Some("\"dummy\""), "text/plain", b"probe".as_slice()),
+    ] {
+        let mut req = client
+            .post(format!(
+                "{}/v1/proposals/{}/additions/other?accessProfile=clerk",
+                fixture.http.base_url,
+                proposal.id()
+            ))
+            .header("content-type", content_type);
+        if let Some(key) = key {
+            req = req.header("idempotency-key", key);
+        }
+        if let Some(etag_val) = etag_val {
+            req = req.header("if-match", etag_val);
+        }
+        let resp = req.body(body.to_vec()).send().await.unwrap();
+        assert_eq!(resp.status(), 404, "out-of-boundary / {probe}");
+        assert_eq!(
+            resp.json::<Value>().await.unwrap()["code"],
+            "resource.not_found",
+            "out-of-boundary / {probe}"
+        );
+    }
+    assert_eq!(count(&fixture).await, 0);
+    drop(other);
     fixture.finish().await;
 }
 

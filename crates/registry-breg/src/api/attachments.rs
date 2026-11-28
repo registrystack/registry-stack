@@ -255,6 +255,41 @@ async fn mutate(
         Ok(value) => value,
         Err(response) => return response,
     };
+    if let Err(error) = mutations.proposal_visible(id, &authority).await {
+        return match error {
+            MutationError::AuthorizationRefused(check) => {
+                super::proposals::admitted_http_refusal(
+                    mutations,
+                    &authority,
+                    mutation_method(removal, addition),
+                    &correlation,
+                    concealed(check),
+                )
+                .await
+            }
+            MutationError::PreconditionFailed if addition => {
+                super::proposals::admitted_http_refusal(
+                    mutations,
+                    &authority,
+                    mutation_method(removal, addition),
+                    &correlation,
+                    concealed(FailedCheck::Visibility),
+                )
+                .await
+            }
+            MutationError::PreconditionFailed => {
+                super::proposals::admitted_http_refusal(
+                    mutations,
+                    &authority,
+                    mutation_method(removal, addition),
+                    &correlation,
+                    precondition_failed(),
+                )
+                .await
+            }
+            error => super::proposals::proposal_problem(error),
+        };
+    }
     let Some(key) =
         single_header(&headers, "idempotency-key").filter(|key| valid_idempotency_key(key))
     else {

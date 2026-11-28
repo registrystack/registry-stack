@@ -879,6 +879,17 @@ impl MutationTransaction {
             .await
     }
 
+    pub(crate) async fn check_proposal_visibility(
+        &self,
+        tx: &Transaction<'_>,
+        registry: &CompiledRegistry,
+        document: &ProposalDocument,
+        authority: &ProposalAuthority,
+    ) -> Result<(), MutationError> {
+        self.check_proposal_document(tx, registry, document, authority, false)
+            .await
+    }
+
     async fn check_proposal_document(
         &self,
         tx: &Transaction<'_>,
@@ -1284,8 +1295,25 @@ impl MutationTransaction {
         let existing = if let Some(id) = input.proposal_id {
             let document =
                 proposal_store::load_document(tx, id, proposal_store::DocumentLock::Update).await?;
-            self.authorize_proposal_document(tx, registry, &document, input.authority)
-                .await?;
+            if let Err(error) = self
+                .authorize_proposal_document(tx, registry, &document, input.authority)
+                .await
+            {
+                if matches!(
+                    (&error, input.operation),
+                    (
+                        MutationError::PreconditionFailed,
+                        ProposalAuthorityOperation::Lifecycle(
+                            ProposalOperation::Answer | ProposalOperation::Add
+                        )
+                    )
+                ) {
+                    return Err(MutationError::AuthorizationRefused(
+                        registry_platform_authcommon::FailedCheck::Visibility,
+                    ));
+                }
+                return Err(error);
+            }
             Some(document)
         } else {
             None
