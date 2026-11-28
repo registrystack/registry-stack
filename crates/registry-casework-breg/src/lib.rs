@@ -186,7 +186,7 @@ impl BregContextProvider {
     ) -> Result<BRegProposalReviewDocument, ReviewContextError> {
         self.validate_identity(identity)?;
         let binding = self.read_binding(client, profile, display).await?;
-        self.read_bound(client, identity, &binding, display, display)
+        self.read_bound(client, identity, &binding, display, false)
             .await
     }
 
@@ -1015,5 +1015,220 @@ mod version_tests {
         assert!(provider
             .task_projection_schema(&["ignored".into()])
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn delegated_display_never_requests_include_answers_over_the_wire() {
+        use registry_platform_config::sha256_uri;
+        use registry_platform_testing::{
+            fixtures, ExchangeProfile, TestActorKind, TestAuthorizationServer, TestClient,
+        };
+        use serde_json::json;
+        use std::{collections::BTreeMap, time::SystemTime};
+        use wiremock::{
+            matchers::{method, path, query_param},
+            Mock, MockServer, ResponseTemplate,
+        };
+
+        const ID: &str = "00000000-0000-4000-8000-000000000001";
+        const DIGEST: &str =
+            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const CASEWORK_RESOURCE: &str = "urn:casework:test";
+        const BREG_RESOURCE: &str = "urn:breg:test";
+        const SOURCE_CLIENT: &str = "casework-source-reader";
+        const SOURCE_ACTOR: &str = "00000000-0000-4000-8000-0000000000c7";
+
+        let (source_key, source_public) = fixtures::ed25519_pair();
+        let idp = TestAuthorizationServer::builder()
+            .exchange_profile(ExchangeProfile::IssuerQualifiedActor)
+            .client(
+                TestClient::new("casework-gateway")
+                    .with_resource(CASEWORK_RESOURCE)
+                    .with_actor_kind(TestActorKind::Human),
+            )
+            .client(
+                TestClient::new(SOURCE_CLIENT)
+                    .with_public_jwk(source_public)
+                    .with_resource(BREG_RESOURCE)
+                    .with_service_subject(SOURCE_ACTOR)
+                    .with_exchange_subject_claim("registry_principal")
+                    .with_exchange_subject_resource(CASEWORK_RESOURCE)
+                    .with_exchange_scope_grant(
+                        "casework:staff:delegated-read",
+                        "registry:proposal:review",
+                    ),
+            )
+            .start()
+            .await;
+        let expires_at = i64::try_from(
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        )
+        .unwrap()
+            + 60;
+        let subject = idp.issue_access_token_with_claims(
+            "casework-gateway",
+            "staff-subject",
+            CASEWORK_RESOURCE,
+            "casework:staff:delegated-read",
+            expires_at,
+            BTreeMap::from([("registry_principal".into(), json!("staff-subject"))]),
+        );
+
+        let breg = MockServer::start().await;
+        let mut schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:registry:breg:review-context:source:correct-address:address",
+            "x-registry-review-context": {
+                "registryId": "registry",
+                "sourceNamespace": "source",
+                "actionId": "correct-address",
+                "contextId": "address"
+            },
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["reference"],
+            "properties": {"reference": {"type": "string", "maxLength": 128}}
+        });
+        let revision =
+            sha256_uri(&registry_platform_canonical_json::canonicalize_json(&schema).unwrap());
+        schema["x-registry-definition-revision"] = json!(revision);
+        let schema_bytes = serde_json::to_string(&schema).unwrap();
+        let contract = ReviewContextContract {
+            id: "urn:registry:breg:review-context:source:correct-address:address".into(),
+            revision: ContentDigest::parse(&revision).unwrap(),
+            schema_digest: ContentDigest::parse(&sha256_uri(schema_bytes.as_bytes())).unwrap(),
+        };
+        let export = BregContextExport {
+            api_version: DESCRIPTION_API_VERSION.into(),
+            kind: DESCRIPTION_KIND.into(),
+            source_namespace: "source".into(),
+            action_id: "correct-address".into(),
+            context_id: "address".into(),
+            contract: contract.clone(),
+            schema,
+            schema_bytes,
+        };
+        let reply = |value: serde_json::Value| {
+            ResponseTemplate::new(200)
+                .insert_header(
+                    "registry-engine-version",
+                    registry_platform_buildinfo::DISPLAY_VERSION,
+                )
+                .insert_header(
+                    "traceparent",
+                    "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+                )
+                .insert_header("cache-control", "no-store")
+                .insert_header("vary", "authorization, accept")
+                .set_body_json(value)
+        };
+        Mock::given(method("GET"))
+            .and(path("/v1/registry"))
+            .and(query_param("accessProfile", "reviewer"))
+            .respond_with(reply(json!({
+                "metadataVersion": "2",
+                "id": "registry",
+                "version": "1",
+                "revision": DIGEST,
+                "recordTypes": [],
+                "operations": [],
+                "proposals": {
+                    "method": "GET",
+                    "path": "/v1/proposals",
+                    "accessProfiles": [],
+                    "get": {"method": "GET", "path": "/v1/proposals/{proposal_id}", "accessProfiles": []},
+                    "actions": [{
+                        "actionId": "correct-address",
+                        "accessProfile": "reviewer",
+                        "operations": ["get-review-context"],
+                        "readableInputs": []
+                    }]
+                }
+            })))
+            .mount(&breg)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/proposals/{ID}/review-context")))
+            .and(query_param("accessProfile", "reviewer"))
+            .respond_with(reply(json!({
+                "id": ID,
+                "actionId": "correct-address",
+                "actionRevision": DIGEST,
+                "submissionVersion": 1,
+                "revision": 1,
+                "effectDigest": DIGEST,
+                "subject": {
+                    "source": "source",
+                    "subjectType": "proposal",
+                    "id": ID,
+                    "version": "1",
+                    "digest": DIGEST
+                },
+                "context": {
+                    "reference": "native-proposal",
+                    "contract": contract,
+                    "fields": {"reference": "REF-42"}
+                },
+                "reviewable": true
+            })))
+            .mount(&breg)
+            .await;
+        let exchange = DelegatedDisplayExchange::new(
+            idp.token_endpoint().parse().unwrap(),
+            SOURCE_CLIENT.into(),
+            source_key,
+            idp.issuer(),
+            BREG_RESOURCE.into(),
+            vec!["registry:proposal:review".into()],
+            "test-generation".into(),
+        )
+        .unwrap();
+        let client = BaseRegistryClient::new(
+            registry_breg_client::BaseRegistryClientConfig::new_without_peer_policy(
+                breg.uri().parse().unwrap(),
+            ),
+        )
+        .unwrap();
+        let provider = BregContextProvider::new("provider".into(), export, client, "status".into())
+            .unwrap()
+            .with_delegated_display_exchange(exchange);
+        let identity = ReviewContextIdentity {
+            subject: SubjectBinding {
+                source: "source".into(),
+                subject_type: "proposal".into(),
+                id: ID.into(),
+                version: "1".into(),
+                digest: ContentDigest::parse(DIGEST).unwrap(),
+            },
+            contract,
+        };
+        let observed = provider
+            .delegated_display(DelegatedDisplayRequest {
+                identity: &identity,
+                source_profile_id: "reviewer",
+                credential: EphemeralCredential::new(&subject),
+                credential_context: &DelegatedCredentialContext::verified(
+                    idp.issuer(),
+                    "staff-subject".into(),
+                    CASEWORK_RESOURCE.into(),
+                    expires_at,
+                ),
+            })
+            .await
+            .expect("delegated display succeeds");
+        assert!(observed.answers.is_empty());
+        let requests = breg.received_requests().await.unwrap();
+        let context_req = requests
+            .iter()
+            .find(|r| r.url.path().ends_with("/review-context"))
+            .expect("review-context request");
+        assert!(
+            !context_req.url.query_pairs().any(|(key, _)| key == "include"),
+            "delegated_display must never send include=answers on the wire: {}",
+            context_req.url
+        );
     }
 }
