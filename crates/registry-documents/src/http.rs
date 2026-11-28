@@ -308,14 +308,11 @@ const fn refusal_error_for_check(check: FailedCheck) -> ServiceError {
 /// How authentication's refusal answers: every check maps through the shared
 /// [`RefusalClass`], except a production refusal of a development-marked
 /// assertion (which answers 401 `authentication.refused` while recording
-/// `task-grant-claims`) and a key source refused by verifier policy.
+/// `task-grant-claims`).
 fn authentication_refusal(error: AuthenticationError) -> ServiceError {
     match error {
         AuthenticationError::DevelopmentAssertion => {
             ServiceError::unauthenticated(FailedCheck::TaskGrantClaims)
-        }
-        AuthenticationError::Refused(FailedCheck::KeySourceUnavailable) => {
-            ServiceError::unauthenticated(FailedCheck::KeySourceUnavailable)
         }
         other => refusal_error_for_check(other.failed_check()),
     }
@@ -1391,6 +1388,18 @@ mod tests {
             .unwrap();
         let headers = expect_problem(concealed, ProblemCode::ResourceNotFound).await;
         assert!(headers.get(WWW_AUTHENTICATE).is_none());
+    }
+
+    #[test]
+    fn config_refused_key_sources_answer_503_service_unavailable() {
+        let error = authentication_refusal(AuthenticationError::Refused(
+            FailedCheck::KeySourceUnavailable,
+        ));
+        assert_eq!(error.problem(), ProblemCode::ServiceUnavailable);
+        assert_eq!(
+            authentication_refusal(AuthenticationError::Unavailable).problem(),
+            ProblemCode::ServiceUnavailable
+        );
     }
 
     #[test]
