@@ -18,9 +18,10 @@ use registry_platform_config::{
     SecretResolver,
 };
 use registry_platform_oidc::{
-    fetch_discovery_for_issuer, parse_static_jwks, AccessTokenAlgorithm, ClaimNames, DeclaredKinds,
-    IssuerEntry, IssuerNetworkPolicy, IssuerSet, JwksFetcher, JwksFetcherConfig,
-    OidcDiscoveryConfig, OidcError, TokenVerifier, TokenVerifierConfig, ASSERTION_ISSUER_CLAIM,
+    fetch_discovery_for_issuer, parse_static_jwks, refuses_development_assertion,
+    AccessTokenAlgorithm, ClaimNames, DeclaredKinds, IssuerEntry, IssuerNetworkPolicy, IssuerSet,
+    JwksFetcher, JwksFetcherConfig, OidcDiscoveryConfig, OidcError, PeerPolicy, TokenVerifier,
+    TokenVerifierConfig, ASSERTION_ISSUER_CLAIM,
 };
 use registry_platform_yaml::SecretReference;
 use thiserror::Error;
@@ -106,9 +107,16 @@ const MAXIMUM_SUBJECT_BYTES: usize = 256;
 pub struct Authenticator {
     issuers: IssuerSet,
     scope_claims: HashMap<Arc<str>, Arc<str>>,
+    peer_policy: PeerPolicy,
 }
 
 impl Authenticator {
+    /// Configures whether development-marked bearer tokens are accepted.
+    #[must_use]
+    pub const fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
+        self.peer_policy = peer_policy;
+        self
+    }
     /// The journal keeps the original subject for a single issuer. With
     /// multiple issuers the digest binds the verified issuer and subject.
     pub(crate) fn journal_reference(&self, caller: &Caller) -> String {
@@ -152,6 +160,9 @@ impl Authenticator {
                 }
             })?;
         let verified = caller.token;
+        if refuses_development_assertion(&verified, self.peer_policy) {
+            return Err(CallerRefusal::unauthenticated(FailedCheck::TokenClaims));
+        }
         // An exchanged token names the authority whose assertion produced
         // it. This runtime declares no assertion authority, so it admits
         // no exchanged token.
@@ -238,6 +249,7 @@ pub(crate) async fn authenticator(
     Ok(Authenticator {
         issuers,
         scope_claims,
+        peer_policy: PeerPolicy::RefuseDevelopmentPeer,
     })
 }
 
@@ -1254,7 +1266,12 @@ async fn run_facade(
             ));
         }
     }
-    let authenticator = authenticator(&loaded.runtime, &loaded.resolver).await?;
+    let authenticator = authenticator(&loaded.runtime, &loaded.resolver)
+        .await?
+        .with_peer_policy(match declared.posture {
+            registry_platform_config::Posture::Production => PeerPolicy::RefuseDevelopmentPeer,
+            registry_platform_config::Posture::Development => PeerPolicy::AcceptDevelopmentPeer,
+        });
     // Every secret the runtime reads resolves before the listener binds.
     let codec = codec(&loaded.runtime, &loaded.resolver)?;
     if serves_fixed_write && codec.is_none() {
@@ -2057,6 +2074,31 @@ audit: {retentionDays: 90}
             auth.issuers.verify(&token).await.expect("verified").kind,
             registry_platform_oidc::CallerKind::Unspecified,
         );
+    }
+
+    #[tokio::test]
+    async fn production_refuses_development_marked_tokens() {
+        use serde_json::json;
+        let (auth, staff, _) = issuer_fixture(json!({}), false).await;
+        let plain = issuer_token(&staff, "at+jwt", STAFF_ISSUER, json!({}));
+        auth.authenticate(&plain).await.unwrap();
+
+        let marked = issuer_token(
+            &staff,
+            "at+jwt",
+            STAFF_ISSUER,
+            json!({"registry_posture": "development"}),
+        );
+        let refusal = auth
+            .authenticate(&marked)
+            .await
+            .err()
+            .expect("production refuses marked token");
+        assert!(matches!(refusal, CallerRefusal::Unauthenticated(_)));
+        assert_eq!(refusal.failed_check(), FailedCheck::TokenClaims);
+
+        let dev = auth.with_peer_policy(PeerPolicy::AcceptDevelopmentPeer);
+        dev.authenticate(&marked).await.unwrap();
     }
 
     fn static_key_runtime() -> AdapterRuntimeConfig {

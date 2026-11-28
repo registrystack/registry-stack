@@ -367,7 +367,9 @@ impl PreparedPayments {
                     .map_err(|_| refused("a payment credential was refused"))?;
             }
         }
-        let authenticator = crate::serve::authenticator(runtime, &resolver).await?;
+        let authenticator = crate::serve::authenticator(runtime, &resolver)
+            .await?
+            .with_peer_policy(peer_policy);
         // Transit signer and verifier setup reads no database, so a wrong
         // socket, mount or key refuses here, before any grant.
         let g2p_provider_bindings = config
