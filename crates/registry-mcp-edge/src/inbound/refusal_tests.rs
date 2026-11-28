@@ -638,3 +638,105 @@ fn production_constructor_refuses_development_resource_server_options() {
         assert_eq!(result.err(), Some(expected));
     }
 }
+
+#[tokio::test]
+async fn production_refuses_development_marked_tokens() {
+    use registry_platform_config::Posture;
+    let key = registry_platform_testing::access_token_test_key(
+        AccessTokenAlgorithm::ES256.to_jsonwebtoken(),
+    );
+    let jwks = registry_platform_oidc::parse_static_jwks(
+        registry_platform_testing::jwks_from_private_jwk(&key)
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    let https_issuer = "https://issuer.example.test";
+    let https_options = ResourceServerOptions {
+        resource: RESOURCE.to_owned(),
+        issuer: https_issuer.to_owned(),
+        allow_insecure_http: false,
+        algorithms: vec![AccessTokenAlgorithm::ES256],
+        allowed_clients: vec![CLIENT.to_owned()],
+        required_scopes: vec![SCOPE.to_owned()],
+        scope_claim: "scope".to_owned(),
+        maximum_token_lifetime: Duration::from_secs(300),
+        resource_name: "Test".to_owned(),
+        principal_audit_namespace: "test-principal-v1".to_owned(),
+        client_audit_namespace: "test-client-v1".to_owned(),
+    };
+    let sign = |extra: serde_json::Value| {
+        let mut claims = json!({
+            "iss": https_issuer,
+            "aud": RESOURCE,
+            "sub": "citizen-1",
+            "client_id": CLIENT,
+            "scope": SCOPE,
+            "iat": now(),
+            "exp": now() + 300,
+        });
+        claims
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let kid = key.kid.as_deref().unwrap();
+        registry_platform_testing::sign_compact_jwt_with_key(&key, "at+jwt", kid, claims)
+    };
+    let plain_https = sign(json!({}));
+    let marked_https = sign(json!({"registry_posture": "development"}));
+    for (posture, expected_unauth) in [(Posture::Production, true), (Posture::Development, false)] {
+        let fetcher = Arc::new(JwksFetcher::new_static(
+            jwks.clone(),
+            JwksFetcherConfig::defaults(),
+        ));
+        let profile =
+            AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![8; 32])).unwrap();
+        let bucket = TokenBucketOptions {
+            requests_per_minute: 10,
+            burst: 10,
+        };
+        let server = Arc::new(
+            ResourceServer::new_with_posture(
+                &https_options,
+                token_verifier(&https_options, fetcher),
+                profile.key_hasher(),
+                RateLimitOptions {
+                    per_principal: bucket,
+                    per_client: bucket,
+                },
+                posture,
+            )
+            .expect("resource server"),
+        );
+        let app = router(
+            gateway_core(),
+            server,
+            &ServerOptions {
+                resource: Url::parse(RESOURCE).unwrap(),
+                maximum_request_bytes: 4096,
+                hsts: false,
+                posture: registry_platform_config::PostureReport::new(
+                    registry_platform_config::DeclaredPosture {
+                        posture,
+                        source: registry_platform_config::PostureSource::Flag,
+                    },
+                ),
+            },
+        );
+        let plain_response = app
+            .clone()
+            .oneshot(request(bearer(&plain_https)))
+            .await
+            .expect("plain response");
+        assert_ne!(plain_response.status(), StatusCode::UNAUTHORIZED);
+        let response = app
+            .oneshot(request(bearer(&marked_https)))
+            .await
+            .expect("response");
+        if expected_unauth {
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        } else {
+            assert_ne!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+    }
+}

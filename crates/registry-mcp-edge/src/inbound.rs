@@ -22,7 +22,8 @@ use registry_platform_authcommon::{
 use registry_platform_httputil::loopback::loopback_host;
 pub use registry_platform_oidc::AccessTokenAlgorithm;
 use registry_platform_oidc::{
-    access_token_typ_set, JwksFetcher, OidcError, TokenVerifier, TokenVerifierConfig, VerifiedToken,
+    access_token_typ_set, refuses_development_assertion, JwksFetcher, OidcError, PeerPolicy,
+    TokenVerifier, TokenVerifierConfig, VerifiedToken,
 };
 use registry_platform_ratelimit::token_bucket::{
     TokenBucketConfig, TokenBucketError, TokenBucketLimiter,
@@ -273,6 +274,7 @@ pub struct ResourceServer {
     admit_fault_logged: Mutex<AdmitFaultLog>,
     /// The configured claim and scopes a scope refusal line names.
     declared_scope: DeclaredScope,
+    peer_policy: PeerPolicy,
 }
 
 #[derive(Default)]
@@ -321,7 +323,11 @@ impl ResourceServer {
         posture: registry_platform_config::Posture,
     ) -> Result<Self, ResourceServerError> {
         options.validate_with_posture(posture)?;
-        Self::build(options, verifier, hasher, limits)
+        let peer_policy = match posture {
+            registry_platform_config::Posture::Production => PeerPolicy::RefuseDevelopmentPeer,
+            registry_platform_config::Posture::Development => PeerPolicy::AcceptDevelopmentPeer,
+        };
+        Self::build(options, verifier, hasher, limits, peer_policy)
     }
 
     fn build(
@@ -329,6 +335,7 @@ impl ResourceServer {
         verifier: TokenVerifier,
         hasher: AuditKeyHasher,
         limits: RateLimitOptions,
+        peer_policy: PeerPolicy,
     ) -> Result<Self, ResourceServerError> {
         let resource = Url::parse(&options.resource).map_err(|_| ResourceServerError::Resource)?;
         let metadata_url = metadata_url(&resource).ok_or(ResourceServerError::Resource)?;
@@ -366,6 +373,7 @@ impl ResourceServer {
             admit_fault_logged: Mutex::new(AdmitFaultLog::default()),
             declared_scope: DeclaredScope::new(&options.scope_claim)
                 .with_required_scope(options.required_scopes.join(" ")),
+            peer_policy,
         })
     }
 
@@ -404,6 +412,9 @@ impl ResourceServer {
     }
 
     fn caller(&self, verified: &VerifiedToken, token: &str) -> Result<VerifiedCaller, Refusal> {
+        if refuses_development_assertion(verified, self.peer_policy) {
+            return Err(Refusal::InvalidToken(FailedCheck::TokenClaims));
+        }
         let claims = &verified.claims;
         if claims.extra.contains_key("act") || claims.extra.contains_key("may_act") {
             return Err(Refusal::InvalidToken(FailedCheck::Delegation));
