@@ -565,9 +565,13 @@ async fn require_bearer(
                 AuthenticationError::Forbidden {
                     caller_fingerprint,
                     scope_claim,
+                    remedy,
                     ..
                 } => {
-                    declared_claim = Some(scope_claim);
+                    if let Some(remedy) = remedy {
+                        note = note.with_remedy(remedy);
+                    }
+                    declared_claim = scope_claim;
                     (refusal_problem_kind(check), caller_fingerprint)
                 }
                 AuthenticationError::Unavailable => {
@@ -575,8 +579,13 @@ async fn require_bearer(
                 }
             };
             let mut problem = RenderProblem::new(kind, "Render access could not be authorized");
-            if problem.kind == ProblemKind::Forbidden && route == Route::Seal {
-                problem = problem.with_public_detail(seal_scope_guidance(&service));
+            if problem.kind == ProblemKind::Forbidden && check == FailedCheck::Scope {
+                problem = problem.with_public_detail(match route {
+                    Route::Render => {
+                        "Obtain a Render resource credential with the render:render scope."
+                    }
+                    Route::Seal => seal_scope_guidance(&service),
+                });
             }
             let (path, headers) = (request.uri().path(), request.headers());
             let mut response =
@@ -883,7 +892,7 @@ fn problem_answer(problem: &RenderProblem, trace: Option<&str>) -> Response {
         status: problem.kind.http_status(),
         detail: problem.public_detail().unwrap_or(match problem.kind {
             ProblemKind::Unauthorized => "Present a valid bearer credential for this Render resource.",
-            ProblemKind::Forbidden => "Obtain a Render resource credential with the render:render scope.",
+            ProblemKind::Forbidden => "The verified credential is not admitted for this Render resource.",
             ProblemKind::AuthenticationUnavailable => "Credential verification is unavailable; retry when the issuer keys are available.",
             ProblemKind::NotFound => "Use a route exposed by this Render adapter.",
             ProblemKind::InvalidArgument => "Check the request method, Content-Length, JSON body, and document type.",
@@ -3300,18 +3309,22 @@ mod tests {
 
     #[tokio::test]
     async fn admission_refusals_answer_403_while_anonymous_keeps_401() {
-        let service = refusal_service(Mode::Oidc).await;
+        let lines = AuditLines::new(None);
+        let mut service = service(&lines, 1);
+        Arc::get_mut(&mut service).unwrap().oidc = Some(crate::auth::tests::test_callers());
         let metrics = Arc::new(Metrics::default());
 
-        // Identity-only token -> 403 render.forbidden without Bearer challenge.
-        let identity_only = token_header(serde_json::json!({"scope": "openid profile"}))
-            .unwrap()
-            .into_bytes();
+        // Identity-only token -> 403 render.forbidden without Bearer challenge,
+        // accurate non-scope detail, audited caller fingerprint, and refusal metrics.
+        let identity_header = token_header(serde_json::json!({"scope": "openid profile"})).unwrap();
+        let identity_fp = registry_platform_authcommon::fingerprint_api_key(
+            identity_header.strip_prefix("Bearer ").unwrap(),
+        );
         let response = refusal_stack(Arc::clone(&service), &metrics)
             .oneshot(bearer_request(
-                Method::GET,
-                "/v1/documents",
-                &[identity_only],
+                Method::POST,
+                "/v1/render/receipt",
+                &[identity_header.into_bytes()],
             ))
             .await
             .expect("router");
@@ -3322,13 +3335,23 @@ mod tests {
             .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["code"], "render.forbidden");
+        assert_eq!(
+            body["detail"],
+            "The verified credential is not admitted for this Render resource."
+        );
 
-        // Unlisted client -> 403 render.forbidden without Bearer challenge.
-        let unlisted = token_header(serde_json::json!({"client_id": "other"}))
-            .unwrap()
-            .into_bytes();
+        // Unlisted client -> 403 render.forbidden without Bearer challenge,
+        // accurate non-scope detail, and audited caller fingerprint.
+        let unlisted_header = token_header(serde_json::json!({"client_id": "other"})).unwrap();
+        let unlisted_fp = registry_platform_authcommon::fingerprint_api_key(
+            unlisted_header.strip_prefix("Bearer ").unwrap(),
+        );
         let response = refusal_stack(Arc::clone(&service), &metrics)
-            .oneshot(bearer_request(Method::GET, "/v1/documents", &[unlisted]))
+            .oneshot(bearer_request(
+                Method::GET,
+                "/v1/document-types",
+                &[unlisted_header.into_bytes()],
+            ))
             .await
             .expect("router");
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -3338,20 +3361,32 @@ mod tests {
             .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["code"], "render.forbidden");
+        assert_eq!(
+            body["detail"],
+            "The verified credential is not admitted for this Render resource."
+        );
 
-        // Kind conflict against declared issuer kind -> 403 render.forbidden.
-        let mut declared_service = refusal_service(Mode::Oidc).await;
+        // Kind conflict against declared issuer kind -> 403 render.forbidden,
+        // accurate non-scope detail, and audited caller fingerprint.
+        let conflict_lines = AuditLines::new(None);
+        let mut declared_service = self::service(&conflict_lines, 1);
         Arc::get_mut(&mut declared_service).unwrap().oidc =
             Some(crate::auth::tests::test_callers_with_declared(
                 registry_platform_oidc::DeclaredKinds::Issuer(
                     registry_platform_oidc::ActorKind::Service,
                 ),
             ));
-        let conflict = token_header(serde_json::json!({"registry_actor_kind": "human"}))
-            .unwrap()
-            .into_bytes();
+        let conflict_header =
+            token_header(serde_json::json!({"registry_actor_kind": "human"})).unwrap();
+        let conflict_fp = registry_platform_authcommon::fingerprint_api_key(
+            conflict_header.strip_prefix("Bearer ").unwrap(),
+        );
         let response = refusal_stack(declared_service, &metrics)
-            .oneshot(bearer_request(Method::GET, "/v1/documents", &[conflict]))
+            .oneshot(bearer_request(
+                Method::GET,
+                "/v1/document-types",
+                &[conflict_header.into_bytes()],
+            ))
             .await
             .expect("router");
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -3361,10 +3396,15 @@ mod tests {
             .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["code"], "render.forbidden");
+        assert_eq!(
+            body["detail"],
+            "The verified credential is not admitted for this Render resource."
+        );
 
-        // Anonymous request still answers 401 render.unauthorized with Bearer challenge.
-        let response = refusal_stack(service, &metrics)
-            .oneshot(bearer_request(Method::GET, "/v1/documents", &[]))
+        // Anonymous request still answers 401 render.unauthorized with Bearer challenge
+        // and audits caller as "unknown".
+        let response = refusal_stack(Arc::clone(&service), &metrics)
+            .oneshot(bearer_request(Method::POST, "/v1/render/receipt", &[]))
             .await
             .expect("router");
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
@@ -3380,6 +3420,56 @@ mod tests {
             .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["code"], "render.unauthorized");
+
+        // Verify audited caller fingerprints on 403 admission vs "unknown" on 401.
+        let main_audit = lines.accepted();
+        assert_eq!(main_audit.len(), 3);
+        assert_eq!(main_audit[0]["record"]["caller"], identity_fp);
+        assert_eq!(main_audit[1]["record"]["caller"], unlisted_fp);
+        assert_eq!(main_audit[2]["record"]["caller"], "unknown");
+        let conflict_audit = conflict_lines.accepted();
+        assert_eq!(conflict_audit.len(), 1);
+        assert_eq!(conflict_audit[0]["record"]["caller"], conflict_fp);
+
+        // Verify both 401 and 403 refusals are reflected in metrics.
+        let rendered = scraped(&service, &metrics).await;
+        assert!(
+            rendered.contains("render_documents_total{operation=\"render\",result=\"refused\"} 2"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("render_request_refusals_total{check=\"actor-kind\"} 2"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("render_request_refusals_total{check=\"token-client\"} 1"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("render_request_refusals_total{check=\"credential-missing\"} 1"),
+            "{rendered}"
+        );
+
+        // Verify OpenAPI documents 401, 403, and 503 on GET /v1/document-types and
+        // non-scope-only 403 descriptions on /v1/render/{type} and /v1/seal/{type}.
+        let openapi: serde_json::Value =
+            serde_json::from_str(crate::openapi::OPENAPI_JSON).unwrap();
+        let documents_responses = &openapi["paths"]["/v1/document-types"]["get"]["responses"];
+        assert!(documents_responses.get("401").is_some());
+        assert!(documents_responses.get("403").is_some());
+        assert!(documents_responses.get("503").is_some());
+        assert!(
+            openapi["paths"]["/v1/render/{type}"]["post"]["responses"]["403"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("admitted")
+        );
+        assert!(
+            openapi["paths"]["/v1/seal/{type}"]["post"]["responses"]["403"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("admitted")
+        );
     }
 
     #[test]

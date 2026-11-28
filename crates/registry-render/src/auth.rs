@@ -203,11 +203,15 @@ impl Callers {
     ) -> Result<Authenticated, AuthenticationError> {
         registry_platform_authcommon::validate_compact_access_token(token)
             .map_err(|_| AuthenticationError::refused(FailedCheck::CredentialMalformed))?;
-        let caller = self.issuers.verify(token).await.map_err(verifier_failure)?;
+        let caller_fingerprint = registry_platform_authcommon::fingerprint_api_key(token);
+        let caller = self
+            .issuers
+            .verify(token)
+            .await
+            .map_err(|refusal| verifier_failure(refusal, &caller_fingerprint))?;
         // The entry's verifier owns resource membership and the configured
         // client binding. Unrelated task-grant claims confer no Render
         // authority.
-        let caller_fingerprint = registry_platform_authcommon::fingerprint_api_key(token);
         let verified = &caller.token;
         if !verified
             .scopes
@@ -217,11 +221,13 @@ impl Callers {
             return Err(AuthenticationError::Forbidden {
                 caller_fingerprint,
                 check: FailedCheck::Scope,
-                scope_claim: self
-                    .scope_claims
-                    .get(&*caller.issuer_id)
-                    .cloned()
-                    .unwrap_or_default(),
+                scope_claim: Some(
+                    self.scope_claims
+                        .get(&*caller.issuer_id)
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
+                remedy: None,
             });
         }
         // With an allowlist the verifier has bound the client and records which
@@ -235,7 +241,14 @@ impl Callers {
                 .clone()
                 .or_else(|| verified.claims.client_id.clone())
                 .filter(|client| !client.is_empty()),
-            Err(_) => return Err(AuthenticationError::refused(FailedCheck::TokenClient)),
+            Err(_) => {
+                return Err(AuthenticationError::Forbidden {
+                    caller_fingerprint,
+                    check: FailedCheck::TokenClient,
+                    scope_claim: None,
+                    remedy: None,
+                })
+            }
         };
         // A client another issuer lists is not this issuer's to name.
         let client_id = named.filter(|client| {
@@ -309,8 +322,9 @@ pub(crate) enum AuthenticationError {
     Forbidden {
         caller_fingerprint: String,
         check: FailedCheck,
-        /// The claim the verifying entry reads scopes from.
-        scope_claim: String,
+        /// The claim the verifying entry reads scopes from, set on a scope refusal.
+        scope_claim: Option<String>,
+        remedy: Option<&'static str>,
     },
     Unavailable,
     /// A production runtime refused a token marked for development.
@@ -343,16 +357,24 @@ impl AuthenticationError {
     }
 }
 
-fn verifier_failure(refusal: CallerRefusal) -> AuthenticationError {
-    if refusal.error.is_key_source_unavailable() {
-        AuthenticationError::Unavailable
-    } else if matches!(refusal.error, OidcError::DevelopmentAssertion) {
-        AuthenticationError::DevelopmentAssertion
-    } else {
-        AuthenticationError::Refused {
-            check: refusal.failed_check(),
+fn verifier_failure(refusal: CallerRefusal, caller_fingerprint: &str) -> AuthenticationError {
+    use registry_platform_authcommon::RefusalClass;
+    if matches!(refusal.error, OidcError::DevelopmentAssertion) {
+        return AuthenticationError::DevelopmentAssertion;
+    }
+    let check = refusal.failed_check();
+    match check.class() {
+        RefusalClass::Unavailable => AuthenticationError::Unavailable,
+        RefusalClass::Admission => AuthenticationError::Forbidden {
+            caller_fingerprint: caller_fingerprint.to_owned(),
+            check,
+            scope_claim: None,
             remedy: refusal.remedy,
-        }
+        },
+        RefusalClass::Credential => AuthenticationError::Refused {
+            check,
+            remedy: refusal.remedy,
+        },
     }
 }
 
@@ -818,8 +840,36 @@ pub(crate) mod tests {
         result: Result<Authenticated, AuthenticationError>,
     ) -> (FailedCheck, Option<&'static str>) {
         match result {
-            Err(AuthenticationError::Refused { check, remedy }) => (check, remedy),
+            Err(
+                AuthenticationError::Refused { check, remedy }
+                | AuthenticationError::Forbidden { check, remedy, .. },
+            ) => (check, remedy),
             other => panic!("expected a refusal, found {other:?}"),
+        }
+    }
+
+    #[test]
+    fn config_refused_key_sources_map_to_unavailable() {
+        use registry_platform_oidc::{OidcEndpoint, StaticJwksError};
+        for error in [
+            OidcError::StaticKeySet(StaticJwksError::Empty),
+            OidcError::ConflictingEndpointConfiguration,
+            OidcError::InsecureHttpRequiresOptIn,
+            OidcError::EndpointRefused {
+                endpoint: OidcEndpoint::Issuer,
+                remedy: "review the issuer endpoint",
+            },
+        ] {
+            assert_eq!(
+                verifier_failure(
+                    CallerRefusal {
+                        error,
+                        remedy: None
+                    },
+                    "sha256:test"
+                ),
+                AuthenticationError::Unavailable
+            );
         }
     }
 
@@ -1017,7 +1067,8 @@ pub(crate) mod tests {
         {
             Err(AuthenticationError::Forbidden { scope_claim, .. }) => {
                 assert_eq!(
-                    scope_claim, "scp",
+                    scope_claim.as_deref(),
+                    Some("scp"),
                     "the refusal names the entry's own claim"
                 );
             }
@@ -1199,7 +1250,7 @@ pub(crate) mod tests {
                 .authenticate(&marked, Route::Render)
                 .await
                 .unwrap_err(),
-            AuthenticationError::refused(FailedCheck::TaskGrantClaims)
+            AuthenticationError::DevelopmentAssertion
         );
 
         let exchanged = token(json!({
@@ -1211,7 +1262,7 @@ pub(crate) mod tests {
                 .authenticate(&exchanged, Route::Render)
                 .await
                 .unwrap_err(),
-            AuthenticationError::refused(FailedCheck::TaskGrantClaims)
+            AuthenticationError::DevelopmentAssertion
         );
 
         let dev = callers.with_peer_policy(PeerPolicy::AcceptDevelopmentPeer);

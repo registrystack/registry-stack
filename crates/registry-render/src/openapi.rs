@@ -55,7 +55,12 @@ pub const OPENAPI_JSON: &str = r##"{
       "get": {
         "summary": "List document types in the verified package",
         "security": [{ "bearerAuth": [] }],
-        "responses": { "200": { "description": "document type inventory; a document type the seal route takes carries its seal id as seal", "content": { "application/json": { "schema": { "type": "object", "required": ["documentTypes", "projectVersion", "bundleHash", "rendererVersion", "typstPin"], "properties": { "documentTypes": { "type": "array", "items": { "type": "object", "required": ["id", "version"], "properties": { "id": { "type": "string" }, "version": { "type": "integer", "minimum": 1 }, "seal": { "type": "string" } } } }, "projectVersion": { "type": "string" }, "bundleHash": { "type": "string" }, "rendererVersion": { "type": "string" }, "typstPin": { "type": "string" } } } } } } }
+        "responses": {
+          "200": { "description": "document type inventory; a document type the seal route takes carries its seal id as seal", "content": { "application/json": { "schema": { "type": "object", "required": ["documentTypes", "projectVersion", "bundleHash", "rendererVersion", "typstPin"], "properties": { "documentTypes": { "type": "array", "items": { "type": "object", "required": ["id", "version"], "properties": { "id": { "type": "string" }, "version": { "type": "integer", "minimum": 1 }, "seal": { "type": "string" } } } }, "projectVersion": { "type": "string" }, "bundleHash": { "type": "string" }, "rendererVersion": { "type": "string" }, "typstPin": { "type": "string" } } } } } },
+          "401": { "description": "Missing or invalid bearer credential; Bearer challenge" },
+          "403": { "description": "Verified credential is not admitted (client, actor kind, or missing render:render scope)" },
+          "503": { "description": "Audit failure or credential verifier unavailable without usable cached keys" }
+        }
       }
     },
     "/v1/render/{type}": {
@@ -130,7 +135,7 @@ pub const OPENAPI_JSON: &str = r##"{
           },
           "400": { "description": "Invalid request, data, or assets (problem+json with JSON pointers)" },
           "401": { "description": "Missing or invalid bearer credential; Bearer challenge" },
-          "403": { "description": "Verified credential lacks render:render scope" },
+          "403": { "description": "Verified credential is not admitted (client, actor kind, or missing render:render scope)" },
           "422": { "description": "Compile failure, strict warnings, or oversized output" },
           "413": { "description": "Request body over the configured limit (problem+json; audited, after authentication)" },
           "500": { "description": "Render panicked" },
@@ -261,7 +266,7 @@ pub const OPENAPI_JSON: &str = r##"{
           },
           "400": { "description": "Invalid request, data, or assets; or document-not-sealable, a document type that names no seal" },
           "401": { "description": "Missing or invalid bearer credential; Bearer challenge" },
-          "403": { "description": "forbidden: the credential lacks the render:seal scope, or is the legacy API key; seal-client-not-allowed: the verified client is not in the seal's allowedClients" },
+          "403": { "description": "forbidden: the verified credential is not admitted (client, actor kind, or missing render:seal scope), or is the legacy API key; seal-client-not-allowed: the verified client is not in the seal's allowedClients" },
           "413": { "description": "Request body over the configured limit (problem+json; audited, after authentication)" },
           "422": { "description": "Compile failure, strict warnings, or oversized output" },
           "429": { "description": "rate-limited: as many seals as render slots are already in flight; refused, not queued; retry later" },
