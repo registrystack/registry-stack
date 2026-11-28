@@ -557,6 +557,56 @@ async fn the_served_router_names_the_failed_check_in_development_alone() {
     assert!(production.get("failedCheck").is_none(), "{production}");
 }
 
+#[tokio::test]
+async fn with_declared_posture_updates_development_token_enforcement() {
+    let world = world().await;
+    let marked = token_with(json!({
+        "iss": TEST_ISSUER,
+        "aud": TEST_AUDIENCE,
+        "sub": CITIZEN,
+        "azp": "citizen-portal",
+        "scope": "documents:read",
+        "registry_actor_kind": "human",
+        registry_platform_oidc::POSTURE_CLAIM: "development",
+    }));
+    let request = || {
+        Request::builder()
+            .uri("/v1/documents")
+            .header("authorization", format!("Bearer {marked}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    // Started in development posture via prepare_with_verifier: marked token is admitted.
+    let development = world.api.call(request()).await;
+    assert_eq!(development.status, 200);
+
+    // Switched to production posture: both posture metadata and authenticator agree.
+    let production = world
+        .prepared
+        .with_declared_posture(registry_documents::config::DEFAULT_POSTURE);
+    let before = counted(&production, FailedCheck::TaskGrantClaims).await;
+    let answer = Api::new(&production).call(request()).await;
+    assert_eq!(answer.status, 401);
+    assert_eq!(
+        answer
+            .headers
+            .get("www-authenticate")
+            .and_then(|value| value.to_str().ok()),
+        Some("Bearer")
+    );
+    let body: Value = serde_json::from_slice(&answer.body).unwrap();
+    assert_eq!(body["code"], "authentication.refused");
+    assert!(
+        body.get("failedCheck").is_none(),
+        "production body must not gain failedCheck: {body}"
+    );
+    assert_eq!(
+        counted(&production, FailedCheck::TaskGrantClaims).await - before,
+        1
+    );
+}
+
 /// The count `documents_request_refusals_total` holds for `check`.
 async fn counted(prepared: &Prepared, check: FailedCheck) -> u64 {
     let response = prepared
