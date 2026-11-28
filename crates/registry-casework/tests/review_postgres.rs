@@ -15658,3 +15658,69 @@ async fn superseding_a_request_closes_its_open_ask() {
         ["opened", "closed"]
     );
 }
+
+#[tokio::test]
+async fn closing_an_open_ask_clamps_closed_at_when_clock_lags_asked_at() {
+    let fixture = fixture().await;
+    let service = asks_service(&fixture, true, true);
+    let (request_id, task, _) = claimed_for_asks(&fixture, &service, "ask-clock-lag").await;
+    let asked = service
+        .ask_applicant(
+            &fixture.reviewer_a,
+            task,
+            ask_request("Why?"),
+            None,
+            "",
+            2,
+            "ask",
+        )
+        .await
+        .expect("ask");
+    // Simulate a replica whose clock was 5 seconds ahead when opening the ask.
+    let future_asked_at = asked.ask.asked_at + chrono::Duration::seconds(5);
+    fixture
+        .database
+        .execute(
+            "UPDATE casework_review_asks SET asked_at=$2 WHERE ask_id=$1",
+            &[&asked.ask.ask_id, &future_asked_at],
+        )
+        .await
+        .expect("advance asked_at");
+    service
+        .decide_review_task(
+            &fixture.reviewer_a,
+            task,
+            ReviewTaskDecisionRequest {
+                decision: DecisionKind::Approve {
+                    outcome: "approved".into(),
+                    public_reason: None,
+                },
+            },
+            None,
+            "",
+            3,
+            "decide-close-ask",
+        )
+        .await
+        .expect("decide closes open ask");
+    let closed = service
+        .review_ask(&fixture.producer, request_id, asked.ask.ask_id)
+        .await
+        .expect("closed ask remains valid and readable");
+    assert_eq!(closed.state, registry_casework_core::ReviewAskState::Closed);
+    assert!(
+        closed.closed_at.expect("closed_at") >= closed.asked_at,
+        "closed_at must never precede asked_at"
+    );
+    let violated = fixture
+        .database
+        .execute(
+            "UPDATE casework_review_asks SET closed_at=asked_at - interval '1 second' WHERE ask_id=$1",
+            &[&asked.ask.ask_id],
+        )
+        .await;
+    assert!(
+        violated.is_err(),
+        "database constraint must forbid closed_at < asked_at"
+    );
+}
