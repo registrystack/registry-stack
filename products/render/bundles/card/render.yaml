@@ -1,0 +1,13 @@
+apiVersion: id.registrystack.org/formats/render/project/v1alpha1
+kind: RenderProject
+project:
+  id: render
+  version: '1'
+documentTypes:
+- id: beneficiary-card
+  version: 1
+  entryFile: templates/card.typ
+  schemaFile: schemas/card.schema.json
+  labels:
+  - ar
+  - fr

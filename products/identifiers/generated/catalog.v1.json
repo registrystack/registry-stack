@@ -6443,38 +6443,38 @@
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/render/bundle/bundle.v1alpha1.schema.json",
-      "kind": "schema",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "render",
-      "title": "Registry Render bundle manifest",
-      "description": "Registry Render bundle manifest, label table, and runtime configuration JSON Schema.",
-      "source": {
-        "path": "crates/registry-render/src/schema.rs",
-        "sha256": "41e2f06c15f3a703d89c7e04551a25f6e725cbc55c58f63cfef81d708243f8ca"
-      },
-      "artifact": {
-        "path": "products/render/schemas/bundle.schema.json",
-        "sha256": "cdc74748bb3e149abc012ed32d5f3518867e70465a51a88628df99903bd9df5f",
-        "mediaType": "application/schema+json"
-      }
-    },
-    {
       "uri": "https://id.registrystack.org/schemas/render/labels/labels.v1alpha1.schema.json",
       "kind": "schema",
       "status": "active",
       "compatibilityLine": "v1alpha1",
       "owner": "render",
       "title": "Registry Render label table",
-      "description": "Registry Render bundle manifest, label table, and runtime configuration JSON Schema.",
+      "description": "Registry Render project, label table, and runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-render/src/schema.rs",
-        "sha256": "41e2f06c15f3a703d89c7e04551a25f6e725cbc55c58f63cfef81d708243f8ca"
+        "sha256": "1ecb5e7d842e79f05a2419c3c8ee772d30ec8d6b75b510cb1f5e4dc263c04fd3"
       },
       "artifact": {
         "path": "products/render/schemas/labels.schema.json",
         "sha256": "f511f546980251198954678790b986a5aa2cb4f037bd463f20531b8c9736d28b",
+        "mediaType": "application/schema+json"
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/schemas/render/project/project.v1alpha1.schema.json",
+      "kind": "schema",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "render",
+      "title": "Registry Render project",
+      "description": "Registry Render project, label table, and runtime configuration JSON Schema.",
+      "source": {
+        "path": "crates/registry-render/src/schema.rs",
+        "sha256": "1ecb5e7d842e79f05a2419c3c8ee772d30ec8d6b75b510cb1f5e4dc263c04fd3"
+      },
+      "artifact": {
+        "path": "products/render/schemas/project.schema.json",
+        "sha256": "4fa267291f742eab477f9874ec79ce4f8a9cf2cb7455fc5f1cdafc3f169e782b",
         "mediaType": "application/schema+json"
       }
     },
@@ -6485,10 +6485,10 @@
       "compatibilityLine": "v1alpha1",
       "owner": "render",
       "title": "Registry Render runtime configuration",
-      "description": "Registry Render bundle manifest, label table, and runtime configuration JSON Schema.",
+      "description": "Registry Render project, label table, and runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-render/src/schema.rs",
-        "sha256": "41e2f06c15f3a703d89c7e04551a25f6e725cbc55c58f63cfef81d708243f8ca"
+        "sha256": "1ecb5e7d842e79f05a2419c3c8ee772d30ec8d6b75b510cb1f5e4dc263c04fd3"
       },
       "artifact": {
         "path": "products/render/schemas/runtime.schema.json",

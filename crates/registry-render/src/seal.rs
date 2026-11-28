@@ -485,7 +485,7 @@ impl UnsealableDocument {
     /// The manifest member the finding is placed at: the document type's
     /// `seal`.
     pub fn pointer(&self) -> String {
-        format!("/documents/{}/seal", self.index)
+        format!("/documentTypes/{}/seal", self.index)
     }
 
     pub fn message(&self) -> String {
@@ -510,7 +510,7 @@ pub fn unsealable_documents(
     capacity: impl Fn(&str) -> Option<usize>,
 ) -> Vec<UnsealableDocument> {
     let mut found = Vec::new();
-    for (index, document) in manifest.documents.iter().enumerate() {
+    for (index, document) in manifest.document_types.iter().enumerate() {
         let Some(seal_id) = &document.seal else {
             continue;
         };
@@ -1856,10 +1856,10 @@ mod tests {
     fn a_document_type_is_unsealable_when_its_standard_cannot_hold_the_reserved_space() {
         let manifest = crate::manifest::Manifest::parse(
             concat!(
-                "apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1\n",
-                "kind: RenderBundle\n",
-                "bundleVersion: 1\n",
-                "documents:\n",
+                "apiVersion: id.registrystack.org/formats/render/project/v1alpha1\n",
+                "kind: RenderProject\n",
+                "project:\n  id: render\n  version: '1'\n",
+                "documentTypes:\n",
                 "  - {id: plain, version: 1, entryFile: templates/plain.typ, seal: ministry}\n",
                 "  - {id: archive2, version: 1, entryFile: templates/archive2.typ, pdfStandard: a-2b, seal: ministry}\n",
                 "  - {id: archive1, version: 1, entryFile: templates/archive1.typ, pdfStandard: a-1b, seal: ministry}\n",
@@ -1877,7 +1877,7 @@ mod tests {
         let found = unsealable_documents(&manifest, reserving(40_000));
         assert_eq!(found.len(), 1, "{found:?}");
         let archive2 = &found[0];
-        assert_eq!(archive2.pointer(), "/documents/1/seal");
+        assert_eq!(archive2.pointer(), "/documentTypes/1/seal");
         assert_eq!(archive2.document_id, "archive2");
         assert_eq!(archive2.seal_id, "ministry");
         assert!(
@@ -1895,6 +1895,6 @@ mod tests {
 
         let found = unsealable_documents(&manifest, reserving(70_000));
         let pointers: Vec<_> = found.iter().map(UnsealableDocument::pointer).collect();
-        assert_eq!(pointers, ["/documents/1/seal", "/documents/2/seal"]);
+        assert_eq!(pointers, ["/documentTypes/1/seal", "/documentTypes/2/seal"]);
     }
 }

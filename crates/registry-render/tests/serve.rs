@@ -351,8 +351,8 @@ fn serve_health_and_ready() {
     let body: serde_json::Value = serde_json::from_slice(&health.body).expect("health json");
     assert_eq!(body["status"], "ok");
     assert_eq!(
-        body["bundleVersion"], 1,
-        "health reports the served bundle version: {body}"
+        body["projectVersion"], "1",
+        "health reports the served project version: {body}"
     );
     assert!(
         body["rendererVersion"]
@@ -367,6 +367,22 @@ fn serve_health_and_ready() {
     );
     let ready = request(server.port, "GET", "/ready", &[], None);
     assert_eq!(ready.status, 200);
+    let inventory = request(
+        server.port,
+        "GET",
+        "/v1/document-types",
+        &[("Authorization", &format!("Bearer {API_KEY}"))],
+        None,
+    );
+    assert_eq!(inventory.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&inventory.body).unwrap();
+    assert_eq!(body["documentTypes"][0]["id"], "receipt");
+    assert_eq!(body["projectVersion"], "1");
+    assert!(body.get("documents").is_none());
+    assert_eq!(
+        request(server.port, "GET", "/v1/documents", &[], None).status,
+        404
+    );
     drop(server);
     let _ = home;
 }
@@ -957,8 +973,8 @@ fn the_openapi_document_declares_what_the_render_route_answers() {
 #[test]
 fn a_render_with_warnings_reports_the_same_count_in_pdf_and_json() {
     let (_scratch, bundle) = physical_tempdir();
-    std::fs::write(bundle.join("manifest.yaml"),
-        "apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1\nkind: RenderBundle\nbundleVersion: 1\ndocuments:\n  - id: warning\n    version: 1\n    entryFile: warning.typ\n").unwrap();
+    std::fs::write(bundle.join("render.yaml"),
+        "apiVersion: id.registrystack.org/formats/render/project/v1alpha1\nkind: RenderProject\nproject:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: warning\n    version: 1\n    entryFile: warning.typ\n").unwrap();
     std::fs::write(
         bundle.join("warning.typ"),
         "#set text(font: \"canary nonexistent font\")\nA document with a rendering warning.\n",
@@ -1137,7 +1153,7 @@ fn a_render_writes_a_request_entry_then_a_response_entry_sharing_correlation() {
         for field in [
             "documentId",
             "documentVersion",
-            "bundleVersion",
+            "projectVersion",
             "bundleHash",
             "caller",
         ] {
@@ -1569,8 +1585,8 @@ fn pathological_renders_are_bounded_and_the_service_recovers() {
     // leave the service ready to spawn a fresh worker for the next request.
     let (_heavy, bundle) = physical_tempdir();
     std::fs::write(
-        bundle.join("manifest.yaml"),
-        "apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1\nkind: RenderBundle\nbundleVersion: 1\ndocuments:\n  - id: heavy\n    version: 1\n    entryFile: templates/heavy.typ\n  - id: healthy\n    version: 1\n    entryFile: templates/healthy.typ\n",
+        bundle.join("render.yaml"),
+        "apiVersion: id.registrystack.org/formats/render/project/v1alpha1\nkind: RenderProject\nproject:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: heavy\n    version: 1\n    entryFile: templates/heavy.typ\n  - id: healthy\n    version: 1\n    entryFile: templates/healthy.typ\n",
     )
     .unwrap();
     std::fs::create_dir_all(bundle.join("templates")).unwrap();
@@ -1683,8 +1699,8 @@ fn shutdown_is_bounded_by_grace_even_with_renders_in_flight() {
     // killed. Waiting for the render itself would take tens of seconds.
     let (_heavy, bundle) = physical_tempdir();
     std::fs::write(
-        bundle.join("manifest.yaml"),
-        "apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1\nkind: RenderBundle\nbundleVersion: 1\ndocuments:\n  - id: heavy\n    version: 1\n    entryFile: templates/heavy.typ\n",
+        bundle.join("render.yaml"),
+        "apiVersion: id.registrystack.org/formats/render/project/v1alpha1\nkind: RenderProject\nproject:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: heavy\n    version: 1\n    entryFile: templates/heavy.typ\n",
     )
     .unwrap();
     std::fs::create_dir_all(bundle.join("templates")).unwrap();

@@ -1,8 +1,15 @@
 {
   "$defs": {
+    "DisplayText": {
+      "description": "Human-readable display text. Bidirectional embedding, override, and isolate controls, byte-order marks, line and paragraph separators, and Unicode noncharacters are refused; multilingual joiners and direction marks remain valid.",
+      "not": {
+        "pattern": "[  ‪-‮⁦-⁩﻿﷐-﷯￾￿]|🿾|🿿|𯿾|𯿿|𿿾|𿿿|񏿾|񏿿|񟿾|񟿿|񯿾|񯿿|񿿾|񿿿|򏿾|򏿿|򟿾|򟿿|򯿾|򯿿|򿿾|򿿿|󏿾|󏿿|󟿾|󟿿|󯿾|󯿿|󿿾|󿿿|􏿾|􏿿"
+      },
+      "type": "string"
+    },
     "DocumentFile": {
       "additionalProperties": false,
-      "description": "One document type as `manifest.yaml` writes it.",
+      "description": "One document type as `render.yaml` writes it.",
       "properties": {
         "entryFile": {
           "description": "Entry point relative to the bundle root: a `.typ` file inside the\nbundle.",
@@ -83,25 +90,59 @@
         "ua-1"
       ],
       "type": "string"
+    },
+    "ProjectIdentity": {
+      "additionalProperties": false,
+      "description": "The members that name a project (CFG-ENV-6): a project's `project` block\nholds these, and may add project-wide members of the product's own.\n`id` and `version` are required. `label` and `description` are optional\ndisplay text for people. Neither changes a product's behavior or stable\nidentity. A product whose digest covers the whole authored document, such\nas Scheduling, still sees them, so a relabel changes that digest. An absent\nmember is omitted when the block is serialized, so a project that sets\nneither compiles to the same bytes.\nSchema name `ProjectIdentity`.",
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DisplayText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "An optional explanation of the project for readers."
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The project identifier."
+        },
+        "label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DisplayText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "An optional human label for the project."
+        },
+        "version": {
+          "description": "The project version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version"
+      ],
+      "type": "object"
     }
   },
-  "$id": "https://id.registrystack.org/schemas/render/bundle/bundle.v1alpha1.schema.json",
+  "$id": "https://id.registrystack.org/schemas/render/project/project.v1alpha1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "`manifest.yaml`: the document types a bundle declares.",
+  "description": "`render.yaml`: the document types a bundle declares.",
   "properties": {
     "apiVersion": {
-      "const": "id.registrystack.org/formats/render/bundle/v1alpha1",
+      "const": "id.registrystack.org/formats/render/project/v1alpha1",
       "type": "string"
     },
-    "bundleVersion": {
-      "description": "Author-defined bundle version, monotonic per bundle.",
-      "format": "uint32",
-      "maximum": 4294967295,
-      "minimum": 1,
-      "type": "integer"
-    },
-    "documents": {
+    "documentTypes": {
       "description": "The document types, each with an id unique in the bundle.",
       "items": {
         "$ref": "#/$defs/DocumentFile"
@@ -109,15 +150,19 @@
       "type": "array"
     },
     "kind": {
-      "const": "RenderBundle",
+      "const": "RenderProject",
       "type": "string"
+    },
+    "project": {
+      "$ref": "#/$defs/ProjectIdentity",
+      "description": "The authored project identity."
     }
   },
   "required": [
     "apiVersion",
     "kind",
-    "bundleVersion"
+    "project"
   ],
-  "title": "Registry Render bundle manifest",
+  "title": "Registry Render project",
   "type": "object"
 }

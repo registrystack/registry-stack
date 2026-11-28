@@ -44,7 +44,7 @@ pub struct Rendered {
     pub envelope_bytes: Vec<u8>,
     pub document_id: String,
     pub document_version: u32,
-    pub bundle_version: u32,
+    pub project_version: String,
     pub bundle_hash: String,
     /// The virtual file closure this render consumed.
     pub deps: Vec<String>,
@@ -395,7 +395,7 @@ fn render_envelope(
         envelope_bytes,
         document_id: document.spec.id.clone(),
         document_version: document.spec.version,
-        bundle_version: bundle.manifest.bundle_version,
+        project_version: bundle.manifest.project.version.clone(),
         bundle_hash: bundle.bundle_hash.clone(),
         deps: world.closure(),
         warnings,

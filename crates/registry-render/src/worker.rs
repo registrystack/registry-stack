@@ -114,7 +114,7 @@ pub struct WorkerRendered {
     pub pdf_sha256: String,
     pub data_sha256: String,
     pub document_version: u32,
-    pub bundle_version: u32,
+    pub project_version: String,
     pub bundle_hash: String,
     #[serde(default)]
     pub deps: Vec<String>,
@@ -360,7 +360,7 @@ fn render_in_worker(request: &WorkerRequest) -> WorkerResponse {
             pdf_sha256: rendered.pdf_sha256,
             data_sha256: rendered.data_sha256,
             document_version: rendered.document_version,
-            bundle_version: rendered.bundle_version,
+            project_version: rendered.project_version,
             bundle_hash: rendered.bundle_hash,
             deps: rendered.deps,
             warnings: rendered.warnings,

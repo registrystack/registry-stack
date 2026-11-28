@@ -249,7 +249,7 @@ recipe() {
 	render)
 		PERSON=reader
 		CALL_METHOD=GET
-		CALL_PATH=/v1/documents
+		CALL_PATH=/v1/document-types
 		;;
 	discovery)
 		PERSON=''

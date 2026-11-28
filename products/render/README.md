@@ -44,7 +44,7 @@ Set `HEADERS` to the header file path before calling curl.
 
 ```sh
 rstack dev token "$RUN" --as reader
-curl --fail --header @"$HEADERS" "$ORIGIN/v1/documents"
+curl --fail --header @"$HEADERS" "$ORIGIN/v1/document-types"
 rstack dev stop "$RUN"
 ```
 
@@ -70,7 +70,7 @@ Latin font set. Scripts beyond Latin (Arabic, Hebrew, …) need a bundle font
 - [What a Render template receives](https://docs.registrystack.org/reference/render-payload/): the
   envelope every template author needs.
 - [Registry Render configuration reference](https://docs.registrystack.org/reference/render-configuration/):
-  every manifest, label and runtime key, and the
+  every project, label and runtime key, and the
   [exit codes](https://docs.registrystack.org/reference/render-configuration/#exit-codes).
 - [Registry Render overview](https://docs.registrystack.org/start/registry-render/): the
   byte-stability, path-safety, resource-bound and audit guarantees.
@@ -81,7 +81,7 @@ Latin font set. Scripts beyond Latin (Arabic, Hebrew, …) need a bundle font
   run on these bundles. Use them with `check`, `compile`,
   or `serve`; start editable source with `registry-render init`.
 - `integrations/`: the OpenFn job wiring.
-- `schemas/`: JSON Schemas for `manifest.yaml`, `labels/<locale>.yaml`, and the `serve` runtime file,
+- `schemas/`: JSON Schemas for `render.yaml`, `labels/<locale>.yaml`, and the `serve` runtime file,
   generated from the types Render reads. Regenerate them with
   `cargo run -p registry-render --features schema --example render-schema -- --output products/render/schemas`;
   `examples/runtime.yaml` is a minimal runtime file they accept.

@@ -8,5 +8,5 @@ scenarios:
         product: render
         as: reader
         method: GET
-        path: /v1/documents
+        path: /v1/document-types
         expect: {status: 200}

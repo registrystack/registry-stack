@@ -24,7 +24,8 @@ import reference from '../../../data/generated/render-configuration.json';
 
 This grammar is not frozen.
 
-`manifest.yaml` declares the bundle's document types: each one's template, data schema, label
+`render.yaml` names the project with `project.id` and a text `project.version`. Its `documentTypes`
+list declares each type's template, data schema, label
 locales, version, and PDF standard. Each `labels/<locale>.yaml` holds one label table, and every
 table must carry the same keys. `runtime.yaml` is what `registry-render serve` reads: listener,
 package, secret providers, API key, limits, and audit.
@@ -180,7 +181,7 @@ Pass `--posture development` or set `REGISTRY_STACK_POSTURE=development` to test
 | `render.runtime.seal-certificate-purpose` | warning | The certificate's extended key usage names none of document signing (RFC 9336 or Microsoft's), Adobe Authentic Documents, email protection or anyExtendedKeyUsage; validators such as Acrobat flag its seals. `serve` logs it at startup too. |
 
 Each sealed document type is checked against its `pdfStandard`, at its `seal` member in
-`manifest.yaml`:
+`render.yaml`:
 
 | Code | Severity | Meaning |
 |---|---|---|
@@ -207,7 +208,7 @@ from the URL).
 A seal that cannot load refuses `serve` at startup as `runtime-invalid` (exit code 20), whichever
 piece failed, with each error at its member's line in the runtime file, or, for
 `render.bundle.seal-space-exceeds-standard`, at the document type's `seal` member in the
-package's `manifest.yaml`. `seal-certificate-invalid` (27) and `signing-unavailable` (26) answer
+package's `render.yaml`. `seal-certificate-invalid` (27) and `signing-unavailable` (26) answer
 seal requests only.
 
 ### The seal route
@@ -215,7 +216,7 @@ seal requests only.
 `POST /v1/seal/{type}` takes the render route's request body and returns the document sealed. It
 requires the `render:seal` scope, which `render:render` does not imply, from a client the seal's
 `allowedClients` names. The legacy API key never seals. The signing time is the server's clock,
-truncated to seconds. `GET /v1/documents` names the seal of each document type this route takes
+truncated to seconds. `GET /v1/document-types` names the seal of each document type this route takes
 as `seal`; a document type without it is refused here with `document-not-sealable`.
 
 The default answer is `application/pdf` with these headers. Every digest is labelled,
@@ -239,7 +240,7 @@ With `Accept: application/json` the body is `pdfBase64`, `documentDigest`, `sign
 `dataDigest`, `documentVersion`, `packageDigest`, `warnings`, and `seal` (`id`, `level`,
 `certificateDigest`, `timestampedAt` for B-T, and `testOnly: true` for a test-only seal). A
 client granted only `render:seal` pins the package from `packageDigest` without reading
-`/v1/documents`. There is no `pdfDigest`. Because the payload carries the `signing` member, a
+`/v1/document-types`. There is no `pdfDigest`. Because the payload carries the `signing` member, a
 sealed render's `dataDigest` differs from a plain render of the same request.
 
 The problems specific to this route, from a closed vocabulary shared with the render route:

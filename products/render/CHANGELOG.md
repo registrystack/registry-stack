@@ -3,6 +3,7 @@
 ## Unreleased
 
 - BREAKING: Production refuses verified bearer tokens marked with `registry_posture: development`; development posture accepts them. Migration: run local development services under `REGISTRY_STACK_POSTURE=development` when presenting `rstack dev` tokens.
+- BREAKING: Render reads a RenderProject with project identity and documentTypes in render.yaml and lists document types at /v1/document-types. Migration: rename manifest.yaml to render.yaml, RenderBundle to RenderProject, render/bundle to render/project, bundleVersion to project.version as text, documents to documentTypes, and /v1/documents to /v1/document-types.
 - The Node and Python clients accept development peers by default and offer a configuration option to reject them.
 
 - BREAKING: Rust client configurations take a peer policy in `RenderClient::new`. Migration: pass `PeerPolicy::AcceptDevelopmentPeer` in application code and the runtime's policy in runtimes.

@@ -11,7 +11,7 @@ const defaultDocsRoot = resolve(scriptDir, '..');
 const defaultRepoRoot = resolve(defaultDocsRoot, '../..');
 
 export const CONTRACTS = [
-  { id: 'bundle', title: 'manifest.yaml', file: 'bundle.schema.json' },
+  { id: 'project', title: 'render.yaml', file: 'project.schema.json' },
   { id: 'labels', title: 'labels/*.yaml', file: 'labels.schema.json' },
   { id: 'runtime', title: 'runtime.yaml', file: 'runtime.schema.json' },
 ].map((contract) => ({

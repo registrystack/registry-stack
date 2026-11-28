@@ -21,10 +21,10 @@ pub(super) fn spec(product: ProductKind) -> Option<ProductSpec> {
             MANIFEST,
         ),
         ProductKind::Render => (
-            "manifest.yaml",
+            "render.yaml",
             "apiVersion",
-            "id.registrystack.org/formats/render/bundle/",
-            "RenderBundle",
+            "id.registrystack.org/formats/render/project/",
+            "RenderProject",
             RENDER,
         ),
         // Delivery has no product discriminator. It requires explicit editor setup so an ordinary
@@ -221,13 +221,13 @@ const MANIFEST: &[DocumentRules] = &[DocumentRules {
 // manifests, and neither Typst includes nor external assets are executed or fetched by the editor.
 const RENDER: &[DocumentRules] = &[DocumentRules {
     pattern: "@document",
-    declarations: &[NameRule::global("documents/*/id", "document")],
+    declarations: &[NameRule::global("documentTypes/*/id", "document")],
     references: &[],
     files: &[
-        FileRule::root("documents/*/entryFile", false),
-        FileRule::root("documents/*/schemaFile", false),
+        FileRule::root("documentTypes/*/entryFile", false),
+        FileRule::root("documentTypes/*/schemaFile", false),
         FileRule {
-            path: "documents/*/labels/*",
+            path: "documentTypes/*/labels/*",
             prefix: "labels/",
             suffix: ".yaml",
             relative_to_document: false,

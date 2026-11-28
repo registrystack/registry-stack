@@ -38,7 +38,7 @@ pub const OPENAPI_JSON: &str = r##"{
   "paths": {
     "/health": {
       "get": {
-        "summary": "Liveness (value-free: status, bundle version and hash, renderer version, Typst pin)",
+        "summary": "Liveness (value-free: status, project version and package hash, renderer version, Typst pin)",
         "responses": { "200": { "description": "ok" } }
       }
     },
@@ -51,11 +51,11 @@ pub const OPENAPI_JSON: &str = r##"{
         }
       }
     },
-    "/v1/documents": {
+    "/v1/document-types": {
       "get": {
         "summary": "List document types in the verified package",
         "security": [{ "bearerAuth": [] }],
-        "responses": { "200": { "description": "document inventory; a document type the seal route takes carries its seal id as seal" } }
+        "responses": { "200": { "description": "document type inventory; a document type the seal route takes carries its seal id as seal", "content": { "application/json": { "schema": { "type": "object", "required": ["documentTypes", "projectVersion", "bundleHash", "rendererVersion", "typstPin"], "properties": { "documentTypes": { "type": "array", "items": { "type": "object", "required": ["id", "version"], "properties": { "id": { "type": "string" }, "version": { "type": "integer", "minimum": 1 }, "seal": { "type": "string" } } } }, "projectVersion": { "type": "string" }, "bundleHash": { "type": "string" }, "rendererVersion": { "type": "string" }, "typstPin": { "type": "string" } } } } } } }
       }
     },
     "/v1/render/{type}": {

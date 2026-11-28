@@ -24,7 +24,7 @@ matches the paper in the folder, and a retry of a plain render never yields a di
 
 ## What you define
 
-A bundle. Its `manifest.yaml` declares each document type with a version and a Typst entry file. A
+A project. Its `render.yaml` declares each document type with a version and a Typst entry file. A
 document type can also declare a JSON Schema for its data and the label locales it uses. Label
 tables hold the words a template prints in each language, and every table carries the same keys. A
 template uses the fonts built into the binary and any fonts the bundle ships.
@@ -126,7 +126,7 @@ Compare packages, not source directories: the hash of an unpackaged source direc
 digest. [Deploy Registry Render](../../operate/registry-render/#upgrade) says what it covers.
 
 {/* Evidence: crates/registry-render/src/bundle.rs, bundle_hash (authored bundle: sha256 of the
-    manifest.yaml bytes); crates/registry-render/src/server.rs, health;
+    render.yaml bytes); crates/registry-render/src/server.rs, health;
     products/render/integrations/openfn/README.md. */}
 
 ## Where to start

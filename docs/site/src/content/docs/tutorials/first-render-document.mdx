@@ -59,7 +59,7 @@ Scaffold a bundle:
 registry-render init render-work/bundle
 ```
 
-The bundle holds `manifest.yaml`, which declares one document type, `letter`; its Typst template;
+The bundle holds `render.yaml`, which declares one document type, `letter`; its Typst template;
 a JSON Schema for its data; an English label table; fonts; and a fixture. `init` also prints a
 first-render command; this one gives paths relative to this directory and the issuance time the
 rest of the tutorial uses:
@@ -155,7 +155,7 @@ curl -s http://127.0.0.1:64123/health
 ```
 
 ```text test-expect
-{"bundleHash":"<package-digest>","bundleVersion":1,"rendererVersion":"<version> (typst 0.15.1)","status":"ok","typstPin":"0.15.1"}
+{"bundleHash":"<package-digest>","projectVersion":"1","rendererVersion":"<version> (typst 0.15.1)","status":"ok","typstPin":"0.15.1"}
 ```
 
 `bundleHash` is the package digest without `sha256:`, so you can tell which package is live.

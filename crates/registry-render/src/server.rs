@@ -427,7 +427,7 @@ pub(crate) fn router(service: Arc<Service>) -> Router {
     // the tower stream limit as the backstop for chunked or under-declared
     // bodies). Health, ready, and the OpenAPI document stay anonymous.
     let api = Router::new()
-        .route("/v1/documents", get(documents))
+        .route("/v1/document-types", get(document_types))
         // `any`, not `post`: a wrong method must answer with the problem
         // vocabulary (and an audit event), not axum's bare 405.
         .route("/v1/render/{type}", any(render_route))
@@ -829,7 +829,7 @@ fn route_template(path: &str) -> &'static str {
         "/health" => "/health",
         "/ready" => "/ready",
         "/openapi.json" => "/openapi.json",
-        "/v1/documents" => "/v1/documents",
+        "/v1/document-types" => "/v1/document-types",
         p if p.starts_with("/v1/render/") => "/v1/render/{type}",
         p if p.starts_with("/v1/seal/") => "/v1/seal/{type}",
         _ => "other",
@@ -924,7 +924,7 @@ async fn health(State(service): State<Arc<Service>>) -> Response {
     // Versions operators reconcile against, value-free.
     let body = serde_json::json!({
         "status": "ok",
-        "bundleVersion": service.bundle.manifest.bundle_version,
+        "projectVersion": service.bundle.manifest.project.version,
         "bundleHash": service.bundle.bundle_hash,
         "rendererVersion": crate::display_version(),
         "typstPin": crate::TYPST_PIN,
@@ -1022,8 +1022,8 @@ async fn openapi(State(service): State<Arc<Service>>) -> Response {
         .into_response()
 }
 
-async fn documents(State(service): State<Arc<Service>>) -> Response {
-    let documents: Vec<serde_json::Value> = service
+async fn document_types(State(service): State<Arc<Service>>) -> Response {
+    let document_types: Vec<serde_json::Value> = service
         .bundle
         .documents
         .values()
@@ -1050,8 +1050,8 @@ async fn documents(State(service): State<Arc<Service>>) -> Response {
         })
         .collect();
     let body = serde_json::json!({
-        "documents": documents,
-        "bundleVersion": service.bundle.manifest.bundle_version,
+        "documentTypes": document_types,
+        "projectVersion": service.bundle.manifest.project.version,
         "bundleHash": service.bundle.bundle_hash,
         "rendererVersion": crate::display_version(),
         "typstPin": crate::TYPST_PIN,
@@ -1226,7 +1226,7 @@ async fn render_route(
     let started = RenderAuditEvent::started(
         &document_type,
         document_version,
-        service.bundle.manifest.bundle_version,
+        &service.bundle.manifest.project.version,
         &service.bundle.bundle_hash,
         &caller,
         correlation.as_deref(),
@@ -1247,7 +1247,7 @@ async fn render_route(
             let event = RenderAuditEvent {
                 document_id: document_type.clone(),
                 document_version: rendered.document_version,
-                bundle_version: rendered.bundle_version,
+                project_version: rendered.project_version.clone(),
                 bundle_hash: rendered.bundle_hash.clone(),
                 outcome: Some("rendered"),
                 problem: None,
@@ -1452,7 +1452,7 @@ async fn seal_route(
     let started = RenderAuditEvent::started(
         &call.document_type,
         document_version,
-        service.bundle.manifest.bundle_version,
+        &service.bundle.manifest.project.version,
         &service.bundle.bundle_hash,
         &call.caller,
         call.correlation.as_deref(),
@@ -1471,7 +1471,7 @@ async fn seal_route(
         .map(|(rendered, sealed)| {
             let event = RenderAuditEvent {
                 document_version: rendered.document_version,
-                bundle_version: rendered.bundle_version,
+                project_version: rendered.project_version.clone(),
                 bundle_hash: rendered.bundle_hash.clone(),
                 outcome: Some("sealed"),
                 data_digest: Some(sha256_label(&rendered.data_sha256)),
@@ -1528,7 +1528,7 @@ async fn seal_route(
 struct SealedRender {
     document_id: String,
     document_version: u32,
-    bundle_version: u32,
+    project_version: String,
     bundle_hash: String,
     data_sha256: String,
     warnings: Vec<String>,
@@ -1575,7 +1575,7 @@ async fn run_seal(
     let rendered = SealedRender {
         document_id: answer.document_id,
         document_version: answer.document_version,
-        bundle_version: answer.bundle_version,
+        project_version: answer.project_version,
         bundle_hash: answer.bundle_hash,
         data_sha256: answer.data_sha256,
         warnings: answer.warnings,
@@ -1628,7 +1628,7 @@ fn first_revision(pdf_base64: &str, limit: usize) -> Result<Vec<u8>, RenderProbl
 /// has two, `documentDigest` over the first revision and `signedFileDigest`
 /// over the whole file. Both carry the package's `packageDigest`, in the form
 /// `package.expectedDigest` takes, so a client granted only `render:seal` can
-/// pin the package without reading `/v1/documents`, and both say when the
+/// pin the package without reading `/v1/document-types`, and both say when the
 /// seal is test-only, whether or not the template prints it.
 fn respond_sealed(
     headers: &HeaderMap,
@@ -2012,7 +2012,7 @@ mod tests {
                 pdf_sha256: "a".repeat(64),
                 data_sha256: "b".repeat(64),
                 document_version: 1,
-                bundle_version: 1,
+                project_version: "1".to_owned(),
                 bundle_hash: "c".repeat(64),
                 deps: vec![],
                 warnings,
@@ -2033,7 +2033,7 @@ mod tests {
             pdf_sha256: "a".repeat(64),
             data_sha256: "b".repeat(64),
             document_version: 1,
-            bundle_version: 1,
+            project_version: "1".to_owned(),
             bundle_hash: "c".repeat(64),
             deps: vec![],
             warnings: vec![],
@@ -2171,7 +2171,7 @@ mod tests {
         ] {
             let app = router(Arc::clone(&service)).layer(axum::middleware::from_fn(lifecycle_log));
             let request = axum::http::Request::builder()
-                .uri("/v1/documents")
+                .uri("/v1/document-types")
                 .header(
                     header::AUTHORIZATION,
                     format!("Bearer {}", crate::auth::tests::token(overrides)),
@@ -2290,7 +2290,7 @@ mod tests {
         ] {
             available.store(keys_available, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(2)).await;
-            for route in ["/ready", "/v1/documents"] {
+            for route in ["/ready", "/v1/document-types"] {
                 let request = axum::http::Request::builder()
                     .uri(route)
                     .header(header::AUTHORIZATION, format!("Bearer {credential}"))
@@ -2302,7 +2302,7 @@ mod tests {
                     status,
                     "{route}, keys available: {keys_available}"
                 );
-                if route == "/v1/documents" && status == StatusCode::SERVICE_UNAVAILABLE {
+                if route == "/v1/document-types" && status == StatusCode::SERVICE_UNAVAILABLE {
                     assert!(!response.headers().contains_key(header::WWW_AUTHENTICATE));
                     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
                     let bytes = to_bytes(response.into_body(), 16384).await.unwrap();
@@ -2397,7 +2397,7 @@ mod tests {
             let response = router(Arc::clone(&service))
                 .oneshot(
                     axum::http::Request::builder()
-                        .uri("/v1/documents")
+                        .uri("/v1/document-types")
                         .header(header::AUTHORIZATION, format!("Bearer {token}"))
                         .body(axum::body::Body::empty())
                         .unwrap(),
@@ -2505,8 +2505,8 @@ mod tests {
         assert_eq!(record["documentId"], "receipt");
         assert_eq!(record["documentVersion"], 3);
         assert_eq!(
-            record["bundleVersion"],
-            service.bundle.manifest.bundle_version
+            record["projectVersion"],
+            service.bundle.manifest.project.version
         );
         assert_eq!(record["bundleHash"], service.bundle.bundle_hash.as_str());
         assert_eq!(record["caller"], "caller-fingerprint");
@@ -2756,8 +2756,8 @@ mod tests {
         assert_eq!(record["documentId"], "receipt");
         assert_eq!(record["documentVersion"], 3);
         assert_eq!(
-            record["bundleVersion"],
-            service.bundle.manifest.bundle_version
+            record["projectVersion"],
+            service.bundle.manifest.project.version
         );
         assert_eq!(record["bundleHash"], service.bundle.bundle_hash.as_str());
     }
@@ -3029,7 +3029,7 @@ mod tests {
                 "no-authorization-header",
                 Mode::Legacy,
                 Method::GET,
-                "/v1/documents",
+                "/v1/document-types",
                 None,
                 "credential-missing",
             ),
@@ -3037,7 +3037,7 @@ mod tests {
                 "scheme-not-bearer",
                 Mode::Legacy,
                 Method::GET,
-                "/v1/documents",
+                "/v1/document-types",
                 Some("Basic dXNlcjpwYXNz".to_owned()),
                 "credential-missing",
             ),
@@ -3045,7 +3045,7 @@ mod tests {
                 "empty-bearer-token",
                 Mode::Legacy,
                 Method::GET,
-                "/v1/documents",
+                "/v1/document-types",
                 Some("Bearer ".to_owned()),
                 "credential-malformed",
             ),
@@ -3053,7 +3053,7 @@ mod tests {
                 "value-shorter-than-the-scheme",
                 Mode::Legacy,
                 Method::GET,
-                "/v1/documents",
+                "/v1/document-types",
                 Some("Basic".to_owned()),
                 "credential-malformed",
             ),
@@ -3061,7 +3061,7 @@ mod tests {
                 "repeated-authorization-header",
                 Mode::Legacy,
                 Method::GET,
-                "/v1/documents",
+                "/v1/document-types",
                 None,
                 "credential-malformed",
             )
@@ -3070,7 +3070,7 @@ mod tests {
                 "non-ascii-authorization-header",
                 Mode::Legacy,
                 Method::GET,
-                "/v1/documents",
+                "/v1/document-types",
                 None,
                 "credential-malformed",
             )
@@ -3079,7 +3079,7 @@ mod tests {
                 "legacy-key-mismatch",
                 Mode::Legacy,
                 Method::GET,
-                "/v1/documents",
+                "/v1/document-types",
                 legacy("canary-wrong-key-0123456789abcdef0123456789"),
                 "shared-secret",
             ),
@@ -3087,7 +3087,7 @@ mod tests {
                 "compact-token-shape",
                 Mode::Oidc,
                 Method::GET,
-                "/v1/documents",
+                "/v1/document-types",
                 Some("Bearer canary-invalid-token".to_owned()),
                 "credential-malformed",
             ),
@@ -3095,7 +3095,7 @@ mod tests {
                 "token-audience",
                 Mode::Oidc,
                 Method::GET,
-                "/v1/documents",
+                "/v1/document-types",
                 token_header(serde_json::json!({"aud":"urn:other"})),
                 "token-audience",
             ),
@@ -3103,7 +3103,7 @@ mod tests {
                 "token-expired",
                 Mode::Oidc,
                 Method::GET,
-                "/v1/documents",
+                "/v1/document-types",
                 token_header(serde_json::json!({"exp":1})),
                 "token-time",
             ),
@@ -3111,7 +3111,7 @@ mod tests {
                 "token-client",
                 Mode::Oidc,
                 Method::GET,
-                "/v1/documents",
+                "/v1/document-types",
                 token_header(serde_json::json!({"client_id":"other"})),
                 "token-client",
             ),
@@ -3119,7 +3119,7 @@ mod tests {
                 "token-client-canary",
                 Mode::Oidc,
                 Method::GET,
-                "/v1/documents",
+                "/v1/document-types",
                 token_header(serde_json::json!({"client_id":CANARY_CLIENT})),
                 "token-client",
             ),
@@ -3127,7 +3127,7 @@ mod tests {
                 "scope-on-render-route",
                 Mode::Oidc,
                 Method::GET,
-                "/v1/documents",
+                "/v1/document-types",
                 token_header(serde_json::json!({"scope":"canary-token-scope"})),
                 "scope",
             ),
@@ -3151,7 +3151,7 @@ mod tests {
                 "key-source-unavailable",
                 Mode::Outage,
                 Method::GET,
-                "/v1/documents",
+                "/v1/document-types",
                 token_header(serde_json::json!({})),
                 "key-source-unavailable",
             ),
@@ -3392,7 +3392,7 @@ mod tests {
             Posture::Development,
             Mode::Oidc,
             Method::GET,
-            "/v1/documents",
+            "/v1/document-types",
             wrong_scope(),
         )
         .await;
@@ -3402,7 +3402,7 @@ mod tests {
             Posture::Production,
             Mode::Oidc,
             Method::GET,
-            "/v1/documents",
+            "/v1/document-types",
             wrong_scope(),
         )
         .await;
@@ -3441,7 +3441,7 @@ mod tests {
         for (method, uri, scope, expected) in [
             (
                 Method::GET,
-                "/v1/documents",
+                "/v1/document-types",
                 "render:render",
                 StatusCode::OK,
             ),
@@ -3540,7 +3540,7 @@ mod tests {
             registry_platform_config::Posture::Production,
             Mode::Oidc,
             Method::GET,
-            "/v1/documents",
+            "/v1/document-types",
             Some(format!("Bearer {jwt_typed}")),
         )
         .with_subscriber(dispatch)

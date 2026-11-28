@@ -163,10 +163,12 @@ fn manifest_navigation_and_completion_respect_dataset_and_entity_scope() {
         .is_empty());
 }
 
-const RENDER: &str = r#"apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1
-kind: RenderBundle
-bundleVersion: 1
-documents:
+const RENDER: &str = r#"apiVersion: id.registrystack.org/formats/render/project/v1alpha1
+kind: RenderProject
+project:
+  id: render
+  version: '1'
+documentTypes:
   - id: <|document|>receipt
     version: 1
     entryFile: <|entry|>templates/receipt.typ
@@ -175,7 +177,7 @@ documents:
 "#;
 fn render_project() -> Project {
     Project::new(&[
-        file("manifest.yaml", RENDER),
+        file("render.yaml", RENDER),
         file("templates/receipt.typ", "#text(\"Receipt\")"),
         file("schemas/receipt.json", "{\"type\":\"object\"}"),
         file("labels/en.yaml", "title: Receipt\n"),
@@ -193,14 +195,14 @@ fn render_navigates_templates_schemas_and_transformed_locale_paths() {
         ("label", "labels/en.yaml"),
     ] {
         let definitions = index.definitions_at(
-            &project.path("manifest.yaml"),
-            project.cursor("manifest.yaml", cursor),
+            &project.path("render.yaml"),
+            project.cursor("render.yaml", cursor),
         );
         assert_eq!(definitions.len(), 1, "{cursor}");
         assert_eq!(definitions[0].path, project.path(target));
         let completions = index.completions_at(
-            &project.path("manifest.yaml"),
-            project.cursor("manifest.yaml", cursor),
+            &project.path("render.yaml"),
+            project.cursor("render.yaml", cursor),
         );
         assert!(completions
             .iter()
@@ -400,7 +402,7 @@ async fn every_supporting_product_is_discovered_and_exposes_symbols_over_the_pro
     )]);
     for (project, document, expected) in [
         (&manifest, "metadata.yaml", "snapshot"),
-        (&render, "manifest.yaml", "receipt"),
+        (&render, "render.yaml", "receipt"),
         (&delivery, "config/wallet.yaml", "tokenClient"),
         (&verifier, "config/verifier.yaml", "clientIdentifiers"),
         (&discovery, "origins.yaml", "example-evidence"),
@@ -431,12 +433,12 @@ async fn every_supporting_product_is_discovered_and_exposes_symbols_over_the_pro
 #[tokio::test]
 async fn render_unsaved_reference_and_external_file_changes_refresh_navigation() {
     let project = render_project();
-    let path = project.path("manifest.yaml");
+    let path = project.path("render.yaml");
     let mut session = LspSession::start();
     session.initialize(project.root()).await;
     let original = fs::read_to_string(&path).unwrap();
     session.open(&path, &original, 1).await;
-    let request = json!({"textDocument":{"uri":uri(&path)},"position":project.cursor("manifest.yaml", "entry")});
+    let request = json!({"textDocument":{"uri":uri(&path)},"position":project.cursor("render.yaml", "entry")});
     let initial = session
         .request("textDocument/definition", request.clone())
         .await;

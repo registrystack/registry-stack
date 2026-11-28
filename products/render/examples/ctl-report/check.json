@@ -8,11 +8,11 @@
   "errors": 0,
   "warnings": 0,
   "bundle": {
-    "bundleVersion": 1,
-    "bundleHash": "e8cb42fe6b0aff240d3968d9022ae7968fa5e35f10c667835af15d37ab47c164",
+    "projectVersion": "1",
+    "bundleHash": "82a22129030e29db6a1ffa9da54b0c6f63db14798284ca6dd571be3560768b9c",
     "fonts": 21,
     "governedFiles": 17,
-    "documents": [
+    "documentTypes": [
       {
         "id": "receipt",
         "version": 3,

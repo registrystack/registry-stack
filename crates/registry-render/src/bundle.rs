@@ -1,5 +1,5 @@
 //! Bundle loading and package binding. An authored bundle is a directory with
-//! one `manifest.yaml` plus the templates, labels, schemas, fonts, and
+//! one `render.yaml` plus the templates, labels, schemas, fonts, and
 //! vendored Typst packages it governs. A deployment package adds the shared
 //! `SHA256SUMS` envelope. Runtime loads bind the exact captured bytes back to
 //! that verified envelope before parsing or rendering any product content.
@@ -41,7 +41,7 @@ pub struct Bundle {
     /// expose. Rendering never reopens this directory.
     pub root: PathBuf,
     pub manifest: Manifest,
-    /// Exact bytes of the loaded `manifest.yaml`.
+    /// Exact bytes of the loaded `render.yaml`.
     pub manifest_bytes: Vec<u8>,
     /// Hex SHA-256 identity. For a deployment package this is the shared
     /// package digest without its `sha256:` label; raw authoring loads use the
@@ -512,7 +512,7 @@ impl Bundle {
         let mut tables: BTreeMap<String, Option<Value>> = BTreeMap::new();
         let mut label_documents = BTreeMap::new();
         let mut documents = BTreeMap::new();
-        for (index, spec) in manifest.documents.iter().enumerate() {
+        for (index, spec) in manifest.document_types.iter().enumerate() {
             let mut labels = BTreeMap::new();
             for (position, locale) in spec.labels.iter().enumerate() {
                 let rel = labels_path(locale);
@@ -538,7 +538,7 @@ impl Bundle {
                         findings.manifest.push(error_at(
                             &manifest_document,
                             "render.bundle.missing-labels",
-                            &format!("/documents/{index}/labels/{position}"),
+                            &format!("/documentTypes/{index}/labels/{position}"),
                             &format!("the bundle has no label table {rel}"),
                             &format!("Write {rel} with the RenderLabels envelope, or remove the locale from the document."),
                         ));
@@ -549,7 +549,7 @@ impl Bundle {
             let schema = match &spec.schema {
                 None => None,
                 Some(rel) => {
-                    let pointer = format!("/documents/{index}/schemaFile");
+                    let pointer = format!("/documentTypes/{index}/schemaFile");
                     match bundle_key(rel)
                         .and_then(|key| snapshot.get(&key).map(|bytes| (key, bytes)))
                     {
@@ -587,7 +587,7 @@ impl Bundle {
                 findings.manifest.push(error_at(
                     &manifest_document,
                     "render.bundle.missing-entry-file",
-                    &format!("/documents/{index}/entryFile"),
+                    &format!("/documentTypes/{index}/entryFile"),
                     "the entry file is not in the bundle",
                     "Add the .typ file at this path inside the bundle, or correct the path.",
                 ));
@@ -892,7 +892,7 @@ mod tests {
         }
         std::fs::write(
             root.join(MANIFEST_FILE),
-            "apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1\nkind: RenderBundle\nbundleVersion: 1\ndocuments:\n  - id: notice\n    version: 1\n    entryFile: templates/notice.typ\n    schemaFile: schemas/notice.schema.json\n    labels: [en, fr, sw]\n",
+            "apiVersion: id.registrystack.org/formats/render/project/v1alpha1\nkind: RenderProject\nproject:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: notice\n    version: 1\n    entryFile: templates/notice.typ\n    schemaFile: schemas/notice.schema.json\n    labels: [en, fr, sw]\n",
         )
         .unwrap();
         std::fs::write(root.join("labels/en.yaml"), LABELS_CAPTURED).unwrap();
@@ -907,15 +907,15 @@ mod tests {
             [
                 (
                     "render.bundle.missing-labels",
-                    "/documents/0/labels/2",
-                    Some(9),
+                    "/documentTypes/0/labels/2",
+                    Some(11),
                     Some(22)
                 ),
                 ("render.bundle.invalid-schema", "", Some(3), Some(1)),
                 (
                     "render.bundle.missing-entry-file",
-                    "/documents/0/entryFile",
-                    Some(7),
+                    "/documentTypes/0/entryFile",
+                    Some(9),
                     Some(16)
                 ),
                 ("config.missing-envelope", "", Some(1), Some(1)),
@@ -983,12 +983,12 @@ mod tests {
         std::fs::write(root.join(MANIFEST_FILE), "not: [valid").unwrap();
         let malformed = Bundle::load(root).unwrap_err();
         assert_eq!(malformed.kind, ProblemKind::ManifestInvalid);
-        assert!(malformed.detail.contains("manifest.yaml was refused"));
+        assert!(malformed.detail.contains("render.yaml was refused"));
         assert_eq!(malformed.diagnostics[0].code, "yaml.unexpected-end");
 
         std::fs::write(
             root.join(MANIFEST_FILE),
-            "apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1\nkind: RenderBundle\nbundleVersion: 1\ndocuments: []\n",
+            "apiVersion: id.registrystack.org/formats/render/project/v1alpha1\nkind: RenderProject\nproject:\n  id: render\n  version: '1'\ndocumentTypes: []\n",
         )
         .unwrap();
         let unsafe_entry = Bundle::load(root).unwrap_err();
@@ -1006,7 +1006,7 @@ mod tests {
         }
         std::fs::write(
             root.join(MANIFEST_FILE),
-            "apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1\nkind: RenderBundle\nbundleVersion: 1\ndocuments:\n  - id: notice\n    version: 1\n    entryFile: templates/notice.typ\n    schemaFile: schemas/notice.schema.json\n    labels: [en]\n",
+            "apiVersion: id.registrystack.org/formats/render/project/v1alpha1\nkind: RenderProject\nproject:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: notice\n    version: 1\n    entryFile: templates/notice.typ\n    schemaFile: schemas/notice.schema.json\n    labels: [en]\n",
         )
         .unwrap();
         let entry = root.join("templates/notice.typ");
@@ -1059,7 +1059,7 @@ mod tests {
         std::fs::create_dir_all(root.join("schemas")).unwrap();
         std::fs::write(
             root.join(MANIFEST_FILE),
-            "apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1\nkind: RenderBundle\nbundleVersion: 1\ndocuments:\n  - id: notice\n    version: 1\n    entryFile: ./templates//notice.typ\n    schemaFile: schemas//./notice.schema.json\n",
+            "apiVersion: id.registrystack.org/formats/render/project/v1alpha1\nkind: RenderProject\nproject:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: notice\n    version: 1\n    entryFile: ./templates//notice.typ\n    schemaFile: schemas//./notice.schema.json\n",
         )
         .unwrap();
         std::fs::write(root.join("templates/notice.typ"), "= Notice").unwrap();
@@ -1088,7 +1088,7 @@ mod tests {
         std::fs::create_dir(source.path().join("templates")).unwrap();
         std::fs::write(
             source.path().join(MANIFEST_FILE),
-            "apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1\nkind: RenderBundle\nbundleVersion: 1\ndocuments:\n  - id: notice\n    version: 1\n    entryFile: templates/notice.typ\n",
+            "apiVersion: id.registrystack.org/formats/render/project/v1alpha1\nkind: RenderProject\nproject:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: notice\n    version: 1\n    entryFile: templates/notice.typ\n",
         )
         .unwrap();
         std::fs::write(source.path().join("templates/notice.typ"), "= Accepted").unwrap();

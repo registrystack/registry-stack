@@ -247,7 +247,7 @@ impl RenderRuntime {
     #[must_use]
     pub fn seal_for(&self, manifest: &Manifest, document_id: &str) -> Option<&SealRuntime> {
         let document = manifest
-            .documents
+            .document_types
             .iter()
             .find(|document| document.id == document_id)?;
         self.seal(document.seal.as_deref()?)
@@ -1867,7 +1867,7 @@ pub(crate) fn record_seal_binding_posture(
         return Vec::new();
     }
     let documents: Vec<_> = manifest
-        .documents
+        .document_types
         .iter()
         .filter(|document| document.seal.is_some())
         .map(|document| document.id.as_str())
@@ -1905,7 +1905,7 @@ fn seal_binding_findings(runtime: &RenderRuntime, manifest: &Manifest) -> Vec<Bi
     let mut findings = Vec::new();
     let mut unbound: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut used = BTreeSet::new();
-    for document in &manifest.documents {
+    for document in &manifest.document_types {
         let Some(seal) = document.seal.as_deref() else {
             continue;
         };
@@ -1928,7 +1928,7 @@ fn seal_binding_findings(runtime: &RenderRuntime, manifest: &Manifest) -> Vec<Bi
                 ),
                 action: format!(
                     "Declare signing.seals.{seal} in the runtime file, or correct the `seal` \
-                     member of the document type in manifest.yaml."
+                     member of the document type in render.yaml."
                 ),
             },
         });
@@ -1945,7 +1945,7 @@ fn seal_binding_findings(runtime: &RenderRuntime, manifest: &Manifest) -> Vec<Bi
                         "signing.seals.{id} is bound to no document type of the bundle"
                     ),
                     action: "Name the seal in the `seal` member of a document type in \
-                             manifest.yaml, or remove it from the runtime file."
+                             render.yaml, or remove it from the runtime file."
                         .to_owned(),
                 },
             });
@@ -3669,7 +3669,7 @@ mod tests {
 
     fn signing_manifest(documents: &[(&str, Option<&str>)]) -> Manifest {
         let mut text = String::from(
-            "apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1\nkind: RenderBundle\nbundleVersion: 1\ndocuments:\n",
+            "apiVersion: id.registrystack.org/formats/render/project/v1alpha1\nkind: RenderProject\nproject:\n  id: render\n  version: '1'\ndocumentTypes:\n",
         );
         for (id, seal) in documents {
             text.push_str(&format!(

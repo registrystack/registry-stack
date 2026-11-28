@@ -5,10 +5,12 @@
 # signature space; each other `archive-<level>` is the same notice under
 # PDF/A-<level>, so the fixture covers every PDF/A level `pdfStandard`
 # accepts; `accessible` is the same notice as PDF/UA-1.
-apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1
-kind: RenderBundle
-bundleVersion: 1
-documents:
+apiVersion: id.registrystack.org/formats/render/project/v1alpha1
+kind: RenderProject
+project:
+  id: render
+  version: '1'
+documentTypes:
   - id: notice
     version: 2
     entryFile: templates/notice.typ

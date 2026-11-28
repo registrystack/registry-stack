@@ -182,9 +182,7 @@ It names the project in a top-level `project` block holding the shared
 the optional `label` and `description` (display text, CFG-VAL-11), which never
 change a product's stable identity or behavior revision; the block may add
 project-wide members of the product's own. A top-level `label` or `description`
-is not a project member. A product whose
-top-level authored file is a bundle of files rather than a project (Render)
-names it `<Prefix>Bundle`, format `bundle`.
+is not a project member.
 *Why:* a person who has written one product's project file knows how the next
 one opens, and "package" stays the name of the built artifact.
 *Enforced by:* the format registry lint (a `project` format's kind ends in

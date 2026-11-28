@@ -22,7 +22,7 @@ use crate::runtime::{RenderRuntime, RUNTIME_API_VERSION, RUNTIME_KIND};
 
 /// The `$id` of the bundle manifest schema.
 pub const BUNDLE_SCHEMA_ID: &str =
-    "https://id.registrystack.org/schemas/render/bundle/bundle.v1alpha1.schema.json";
+    "https://id.registrystack.org/schemas/render/project/project.v1alpha1.schema.json";
 /// The `$id` of the label table schema.
 pub const LABELS_SCHEMA_ID: &str =
     "https://id.registrystack.org/schemas/render/labels/labels.v1alpha1.schema.json";
@@ -30,7 +30,7 @@ pub const LABELS_SCHEMA_ID: &str =
 pub const RUNTIME_SCHEMA_ID: &str =
     "https://id.registrystack.org/schemas/render/runtime/runtime.v1alpha1.schema.json";
 
-pub const BUNDLE_SCHEMA_FILE: &str = "bundle.schema.json";
+pub const BUNDLE_SCHEMA_FILE: &str = "project.schema.json";
 pub const LABELS_SCHEMA_FILE: &str = "labels.schema.json";
 pub const RUNTIME_SCHEMA_FILE: &str = "runtime.schema.json";
 
@@ -47,7 +47,7 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
     Ok([
         (
             BUNDLE_SCHEMA_FILE,
-            render(bundle, BUNDLE_SCHEMA_ID, "Registry Render bundle manifest")?,
+            render(bundle, BUNDLE_SCHEMA_ID, "Registry Render project")?,
         ),
         (
             LABELS_SCHEMA_FILE,
@@ -562,10 +562,10 @@ mod tests {
         let mut checked = 0;
         for entry in std::fs::read_dir(Path::new(PRODUCT).join("bundles")).unwrap() {
             let root = entry.unwrap().path();
-            let manifest = std::fs::read(root.join("manifest.yaml")).unwrap();
-            read_manifest("manifest.yaml", &manifest).expect("the reader accepts the manifest");
+            let manifest = std::fs::read(root.join("render.yaml")).unwrap();
+            read_manifest("render.yaml", &manifest).expect("the reader accepts the manifest");
             assert!(
-                bundle.is_valid(&as_json("manifest.yaml", &manifest)),
+                bundle.is_valid(&as_json("render.yaml", &manifest)),
                 "{}",
                 root.display()
             );
@@ -600,8 +600,8 @@ mod tests {
             json!({
                 "apiVersion": MANIFEST_API_VERSION,
                 "kind": MANIFEST_KIND,
-                "bundleVersion": 1,
-                "documents": [{"id": "letter", "version": 1, "entryFile": "templates/letter.typ",
+                "project": {"id": "render", "version": "1"},
+                "documentTypes": [{"id": "letter", "version": 1, "entryFile": "templates/letter.typ",
                     member: path}]
             })
         };
@@ -620,7 +620,7 @@ mod tests {
             let document = manifest(member, path);
             let text = serde_json::to_string(&document).unwrap();
             assert_eq!(
-                read_manifest("manifest.yaml", text.as_bytes()).is_ok(),
+                read_manifest("render.yaml", text.as_bytes()).is_ok(),
                 accepted,
                 "reader, {member}: {path}"
             );
@@ -635,31 +635,31 @@ mod tests {
     #[test]
     fn versions_are_judged_alike_by_schema_and_reader() {
         let validator = validator(BUNDLE_SCHEMA_FILE);
-        for (bundle_version, version, accepted) in [
-            (json!(1), json!(1), true),
-            (json!(u32::MAX), json!(u32::MAX), true),
+        for (project_version, version, accepted) in [
+            (json!("2026.1"), json!(1), true),
+            (json!("0"), json!(u32::MAX), true),
             (json!(0), json!(1), false),
-            (json!(1), json!(0), false),
-            (json!(u64::from(u32::MAX) + 1), json!(1), false),
-            (json!(1), json!("1"), false),
+            (json!("1"), json!(0), false),
+            (json!("1"), json!(u64::from(u32::MAX) + 1), false),
+            (json!("1"), json!("1"), false),
         ] {
             let document = json!({
                 "apiVersion": MANIFEST_API_VERSION,
                 "kind": MANIFEST_KIND,
-                "bundleVersion": bundle_version,
-                "documents": [{"id": "letter", "version": version,
+                "project": {"id": "render", "version": project_version},
+                "documentTypes": [{"id": "letter", "version": version,
                     "entryFile": "templates/letter.typ"}]
             });
             let text = serde_json::to_string(&document).unwrap();
             assert_eq!(
-                read_manifest("manifest.yaml", text.as_bytes()).is_ok(),
+                read_manifest("render.yaml", text.as_bytes()).is_ok(),
                 accepted,
-                "reader: {bundle_version}, {version}"
+                "reader: {project_version}, {version}"
             );
             assert_eq!(
                 validator.is_valid(&document),
                 accepted,
-                "schema: {bundle_version}, {version}"
+                "schema: {project_version}, {version}"
             );
         }
     }
@@ -1257,13 +1257,13 @@ mod tests {
             let document = json!({
                 "apiVersion": MANIFEST_API_VERSION,
                 "kind": MANIFEST_KIND,
-                "bundleVersion": 1,
-                "documents": [{"id": "licence", "version": 1,
+                "project": {"id": "render", "version": "1"},
+                "documentTypes": [{"id": "licence", "version": 1,
                     "entryFile": "templates/licence.typ", "seal": seal}]
             });
             let text = serde_json::to_string(&document).unwrap();
             assert_eq!(
-                read_manifest("manifest.yaml", text.as_bytes()).is_ok(),
+                read_manifest("render.yaml", text.as_bytes()).is_ok(),
                 accepted,
                 "reader: {seal}"
             );

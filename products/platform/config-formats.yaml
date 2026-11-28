@@ -2311,26 +2311,26 @@ formats:
     restrictingMembers: []
 
   # render
-  - id: render/bundle
+  - id: render/project
     product: render
-    title: Render bundle manifest
-    files: [manifest.yaml]
+    title: Render project
+    files: [render.yaml]
     syntax: yaml
     audience: authored
     stability: experimental
-    topLevel: bundle
+    topLevel: project
     current:
-      apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1
-      kind: RenderBundle
+      apiVersion: id.registrystack.org/formats/render/project/v1alpha1
+      kind: RenderProject
       checkedBy:
         file: crates/registry-render/src/manifest.rs
         symbol: MANIFEST_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1
-      kind: RenderBundle
+      apiVersion: id.registrystack.org/formats/render/project/v1alpha1
+      kind: RenderProject
     schema:
-      path: products/render/schemas/bundle.schema.json
-      id: https://id.registrystack.org/schemas/render/bundle/bundle.v1alpha1.schema.json
+      path: products/render/schemas/project.schema.json
+      id: https://id.registrystack.org/schemas/render/project/project.v1alpha1.schema.json
       origin: generated
       generator: cargo run -p registry-render --features schema --example render-schema -- --output products/render/schemas
       driftCheck: crates/registry-render/src/schema.rs
@@ -2341,15 +2341,15 @@ formats:
       function: read_manifest
       type: ManifestFile
     check: registry-render check --bundle {project}
-    example: products/render/bundles/receipt/manifest.yaml
+    example: products/render/bundles/receipt/render.yaml
     conformance:
-      requiredText: none
+      requiredText: /project/version
       optionalText: none
-      integer: /documents/0/version
+      integer: /documentTypes/0/version
       boolean: none
-      idList: /documents
-      set: /documents/0/labels
-      relativePath: /documents/0/entryFile
+      idList: /documentTypes
+      set: /documentTypes/0/labels
+      relativePath: /documentTypes/0/entryFile
     securityMembers: []
     restrictingMembers: []
   - id: render/labels

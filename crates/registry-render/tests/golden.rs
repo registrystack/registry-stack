@@ -374,8 +374,8 @@ fn verified_template_and_typst_package_bytes_are_bound_to_the_loaded_snapshot() 
         std::fs::create_dir_all(bundle_dir.join(sub)).unwrap();
     }
     std::fs::write(
-        bundle_dir.join("manifest.yaml"),
-        "apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1\nkind: RenderBundle\nbundleVersion: 1\ndocuments:\n  - id: notice\n    version: 1\n    entryFile: templates/notice.typ\n",
+        bundle_dir.join("render.yaml"),
+        "apiVersion: id.registrystack.org/formats/render/project/v1alpha1\nkind: RenderProject\nproject:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: notice\n    version: 1\n    entryFile: templates/notice.typ\n",
     )
     .unwrap();
     let template = "#import \"@preview/notice:0.1.0\": message\n#message #read(\"value.txt\")\n";
@@ -570,8 +570,8 @@ fn data_paths_cannot_escape_the_bundle() {
     // must still be contained: path safety is world-enforced.
     let (_dir, bundle) = physical_tempdir();
     std::fs::write(
-        bundle.join("manifest.yaml"),
-        "apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1\nkind: RenderBundle\nbundleVersion: 1\ndocuments:\n  - id: leak\n    version: 1\n    entryFile: templates/leak.typ\n",
+        bundle.join("render.yaml"),
+        "apiVersion: id.registrystack.org/formats/render/project/v1alpha1\nkind: RenderProject\nproject:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: leak\n    version: 1\n    entryFile: templates/leak.typ\n",
     )
     .unwrap();
     std::fs::create_dir_all(bundle.join("templates")).unwrap();
@@ -612,8 +612,8 @@ fn data_paths_cannot_escape_the_bundle() {
 fn unvendored_package_import_fails_without_network() {
     let (_dir, bundle) = physical_tempdir();
     std::fs::write(
-        bundle.join("manifest.yaml"),
-        "apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1\nkind: RenderBundle\nbundleVersion: 1\ndocuments:\n  - id: x\n    version: 1\n    entryFile: templates/x.typ\n",
+        bundle.join("render.yaml"),
+        "apiVersion: id.registrystack.org/formats/render/project/v1alpha1\nkind: RenderProject\nproject:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: x\n    version: 1\n    entryFile: templates/x.typ\n",
     )
     .unwrap();
     std::fs::create_dir_all(bundle.join("templates")).unwrap();
@@ -646,8 +646,8 @@ fn compile_diagnostics_report_virtual_paths_only() {
     // that never belongs in a caller-visible problem document.
     let (_dir, bundle) = physical_tempdir();
     std::fs::write(
-        bundle.join("manifest.yaml"),
-        "apiVersion: id.registrystack.org/formats/render/bundle/v1alpha1\nkind: RenderBundle\nbundleVersion: 1\ndocuments:\n  - id: missing\n    version: 1\n    entryFile: templates/missing.typ\n",
+        bundle.join("render.yaml"),
+        "apiVersion: id.registrystack.org/formats/render/project/v1alpha1\nkind: RenderProject\nproject:\n  id: render\n  version: '1'\ndocumentTypes:\n  - id: missing\n    version: 1\n    entryFile: templates/missing.typ\n",
     )
     .unwrap();
     for sub in ["templates", "fonts", "labels", "packages/preview"] {

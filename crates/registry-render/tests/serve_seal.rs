@@ -1287,14 +1287,14 @@ fn the_plain_route_returns_identical_bytes_with_and_without_signing() {
     );
 }
 
-/// The seal ids `/v1/documents` lists, by document type: a type that names
+/// The seal ids `/v1/document-types` lists, by document type: a type that names
 /// no seal has no `seal` member.
 fn listed_seals(fixture: &Fixture, server: &Server) -> BTreeMap<String, Option<String>> {
     let bearer = format!("Bearer {}", fixture.token("render:render", OTHER_CLIENT));
     let reply = request(
         server.port,
         "GET",
-        "/v1/documents",
+        "/v1/document-types",
         &[("Authorization", bearer.as_str())],
         None,
     );
@@ -1304,7 +1304,7 @@ fn listed_seals(fixture: &Fixture, server: &Server) -> BTreeMap<String, Option<S
         "{}",
         String::from_utf8_lossy(&reply.body)
     );
-    reply.json()["documents"]
+    reply.json()["documentTypes"]
         .as_array()
         .expect("documents")
         .iter()
@@ -1320,7 +1320,7 @@ fn listed_seals(fixture: &Fixture, server: &Server) -> BTreeMap<String, Option<S
 }
 
 /// A caller learns which document types the seal route takes from
-/// `/v1/documents`, and only where the deployment serves seals.
+/// `/v1/document-types`, and only where the deployment serves seals.
 #[test]
 fn the_document_list_names_each_served_seal() {
     let fixture = sealed(None);
@@ -3299,8 +3299,8 @@ fn a_seal_too_large_for_a_document_pdf_standard_refuses_startup() {
         stderr.contains("render.bundle.seal-space-exceeds-standard"),
         "{stderr}"
     );
-    assert!(stderr.contains("/documents/2/seal"), "{stderr}");
-    let manifest = fixture.home.join("package/manifest.yaml");
+    assert!(stderr.contains("/documentTypes/2/seal"), "{stderr}");
+    let manifest = fixture.home.join("package/render.yaml");
     assert!(
         stderr.contains(&position_in(&manifest, "- id: archive", "seal:")),
         "{stderr}"
@@ -3310,7 +3310,7 @@ fn a_seal_too_large_for_a_document_pdf_standard_refuses_startup() {
         "{stderr}"
     );
     assert!(
-        !stderr.contains("/documents/0/seal"),
+        !stderr.contains("/documentTypes/0/seal"),
         "the plain notice keeps its seal: {stderr}"
     );
 }

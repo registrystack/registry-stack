@@ -85,11 +85,11 @@ struct BundleCheck {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BundleSummary {
-    bundle_version: u32,
+    project_version: String,
     bundle_hash: String,
     fonts: usize,
     governed_files: usize,
-    documents: Vec<DocumentSummary>,
+    document_types: Vec<DocumentSummary>,
 }
 
 #[derive(Debug, Serialize)]
@@ -368,7 +368,7 @@ pub fn run(request: &CheckRequest<'_>, stdout: &mut dyn Write, stderr: &mut dyn 
 /// One line per document, then one for the bundle.
 fn human_summary(dir: &Path, summary: &BundleSummary) -> String {
     let mut text = String::new();
-    for document in &summary.documents {
+    for document in &summary.document_types {
         text.push_str(&format!(
             "document {:<16} v{}  entry {}  labels [{}]  pdf {}{}\n",
             document.id,
@@ -385,10 +385,10 @@ fn human_summary(dir: &Path, summary: &BundleSummary) -> String {
     text.push_str(&format!(
         "bundle {} v{} hash {} ({} fonts, {} documents, {} governed files)\n",
         dir.display(),
-        summary.bundle_version,
+        summary.project_version,
         &summary.bundle_hash[..16.min(summary.bundle_hash.len())],
         summary.fonts,
-        summary.documents.len(),
+        summary.document_types.len(),
         summary.governed_files,
     ));
     text
@@ -447,11 +447,11 @@ fn check_bundle(dir: &Path) -> BundleCheck {
         .collect::<BTreeSet<_>>()
         .len();
     let summary = BundleSummary {
-        bundle_version: bundle.manifest.bundle_version,
+        project_version: bundle.manifest.project.version.clone(),
         bundle_hash: bundle.bundle_hash.clone(),
         fonts: bundle.fonts.len(),
         governed_files: bundle.package_inputs().len(),
-        documents: bundle
+        document_types: bundle
             .documents
             .values()
             .map(|document| DocumentSummary {
@@ -486,8 +486,8 @@ fn unreadable(dir: &Path) -> Option<Diagnostic> {
     } else if fs::File::open(dir.join(MANIFEST_FILE)).is_err() {
         (
             bundle_file_name(dir, MANIFEST_FILE),
-            "the bundle has no manifest.yaml this user may read",
-            "Name the directory that holds the bundle's manifest.yaml with --bundle, or check \
+            "the bundle has no render.yaml this user may read",
+            "Name the directory that holds the bundle's render.yaml with --bundle, or check \
              that this user may read it.",
         )
     } else {
@@ -515,7 +515,7 @@ fn linked_members(dir: &Path) -> Vec<Diagnostic> {
         return Vec::new();
     };
     let mut diagnostics = Vec::new();
-    for (index, spec) in read.manifest.documents.iter().enumerate() {
+    for (index, spec) in read.manifest.document_types.iter().enumerate() {
         let members = [
             ("entryFile", Some(&spec.entry)),
             ("schemaFile", spec.schema.as_ref()),
@@ -525,7 +525,7 @@ fn linked_members(dir: &Path) -> Vec<Diagnostic> {
                 diagnostics.push(error_at(
                     &read.document,
                     "render.bundle.refused-entry",
-                    &format!("/documents/{index}/{member}"),
+                    &format!("/documentTypes/{index}/{member}"),
                     "the path leads through a link, and a bundle holds only regular files",
                     "Replace the link with the file it points to, inside the bundle.",
                 ));
