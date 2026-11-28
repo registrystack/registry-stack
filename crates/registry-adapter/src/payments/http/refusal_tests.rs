@@ -459,3 +459,126 @@ async fn the_development_body_names_the_failed_check_and_production_does_not() {
         server.abort();
     }
 }
+
+#[tokio::test]
+async fn production_payment_router_refuses_a_development_marked_token_and_development_admits_it() {
+    use registry_platform_config::Posture;
+    use registry_platform_oidc::POSTURE_CLAIM;
+
+    let signing_key = access_token_test_key(jsonwebtoken::Algorithm::ES256);
+    let directory = tempfile::tempdir().expect("a scratch directory");
+    let root = directory.path().canonicalize().expect("physical directory");
+    let key_file = root.join("issuer-keys.json");
+    std::fs::write(&key_file, jwks_from_private_jwk(&signing_key).to_string())
+        .expect("write the key set");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))
+            .expect("owner-only key file");
+    }
+    let resolver = Arc::new(SecretResolver::new([SecretProvider::File], root).expect("resolver"));
+    let url = std::env::var("ADAPTER_TEST_DATABASE_URL")
+        .expect("postgres-test requires ADAPTER_TEST_DATABASE_URL");
+    let manager = deadpool_postgres::Manager::new(
+        url.parse().expect("a database url"),
+        tokio_postgres::NoTls,
+    );
+    let pool = deadpool_postgres::Pool::builder(manager)
+        .max_size(4)
+        .build()
+        .expect("a pool");
+    {
+        let mut client = pool.get().await.expect("a connection");
+        migrate(&mut client).await.expect("the payment tables");
+    }
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("epoch")
+        .as_secs();
+    let marked = registry_platform_testing::sign_compact_jwt_with_key(
+        &signing_key,
+        "at+jwt",
+        "canary-resource-key",
+        json!({
+            "iss": "https://issuer.example.test",
+            "aud": "payments-api",
+            "client_id": "coordinator",
+            "sub": "payment-caller",
+            "iat": now,
+            "nbf": now,
+            "exp": now + 300,
+            "scope": "payments:collections",
+            "jti": "payment-posture-check",
+            POSTURE_CLAIM: "development",
+        }),
+    );
+    let auth_header = format!("Bearer {marked}");
+    let body = json!({"billId": Uuid::new_v4(), "billVersion": 1});
+
+    for posture in [Posture::Production, Posture::Development] {
+        let peer_policy = super::payment_peer_policy(posture);
+        let authenticator = crate::serve::authenticator(&runtime(), &resolver)
+            .await
+            .expect("authenticator")
+            .with_peer_policy(peer_policy);
+        let deployment = format!("payment-posture-{}", Uuid::new_v4());
+        let service = PaymentService::new(
+            payments(),
+            PaymentStore::new(pool.clone(), deployment.clone(), Posture::Production),
+            Arc::new(BregBridge::new(resolver.clone(), peer_policy)),
+            Arc::new(SyntheticProvider::new(resolver.clone(), None)),
+        )
+        .expect("payment service");
+        let g2p = G2pService::new(
+            G2pStore::new(pool.clone(), deployment, Posture::Production),
+            Arc::new(BregG2pBridge::new(resolver.clone(), peer_policy)),
+            Arc::new(HttpG2pProvider::new(resolver.clone())),
+        );
+        let state = Arc::new(HttpState {
+            authenticator,
+            service,
+            g2p,
+            disbursements: Vec::new(),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("port").port();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                payment_router(state)
+                    .layer(registry_platform_httpsec::refusal_detail::name_failed_check(posture))
+                    .layer(registry_platform_httpsec::posture_mark(posture)),
+            )
+            .await
+            .expect("serve");
+        });
+        let before = counter("task-grant-claims");
+        let (status, head, answer) = send(
+            port,
+            "POST",
+            "/v1/payments/nowhere/collections",
+            &[&auth_header],
+            Some(&body),
+        )
+        .await;
+        match posture {
+            Posture::Production => {
+                assert_eq!(status, 401, "{answer}");
+                assert_eq!(header(&head, "www-authenticate"), Some("Bearer"));
+                assert_eq!(answer["code"], "adapter.payment.authentication-required");
+                assert!(answer.get("failedCheck").is_none(), "{answer}");
+                assert_eq!(counter("task-grant-claims") - before, 1);
+            }
+            Posture::Development => {
+                assert_eq!(
+                    status, 404,
+                    "development posture admits the token past auth to visibility check: {answer}"
+                );
+            }
+        }
+        server.abort();
+    }
+}

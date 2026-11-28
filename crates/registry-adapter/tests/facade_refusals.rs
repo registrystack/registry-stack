@@ -373,6 +373,32 @@ async fn the_same_token_is_admitted_in_both_postures() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn served_production_refuses_a_development_marked_token_and_development_admits_it() {
+    let upstream = UpstreamDouble::start();
+    let (status, body) = capture("get-found");
+    upstream.respond_with(vec![Response::json(status, &body)]);
+    let key = registry_platform_testing::access_token_test_key(jsonwebtoken::Algorithm::ES256);
+    let production = Served::start_in_posture_with_key(&upstream.url(""), None, key.clone()).await;
+    let development =
+        Served::start_in_posture_with_key(&upstream.url(""), Some("development"), key).await;
+    let marked = production.token_with(
+        "subject",
+        "records.read",
+        json!({registry_platform_oidc::POSTURE_CLAIM: "development"}),
+    );
+    let path = "/v1/records/person/EeBJ3Sn9uLg";
+    let (prod_status, prod_head, prod_body) = production.get(path, Some(&marked));
+    assert_eq!(prod_status, 401, "{prod_body}");
+    assert_eq!(header(&prod_head, "www-authenticate"), Some("Bearer"));
+    assert!(
+        prod_body.get("failedCheck").is_none(),
+        "production body must not gain failedCheck: {prod_body}"
+    );
+    let (dev_status, _, dev_body) = development.get(path, Some(&marked));
+    assert_eq!(dev_status, 200, "{dev_body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_cross_signed_token_names_the_signature_check() {
     let upstream = UpstreamDouble::start();
     let partner = registry_platform_testing::access_token_test_key(jsonwebtoken::Algorithm::ES256);
