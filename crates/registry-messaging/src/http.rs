@@ -999,8 +999,17 @@ fn bearer_token(headers: &HeaderMap) -> Result<&str, FailedCheck> {
 
 /// Map any failed check to its HTTP refusal problem through the shared
 /// [`RefusalClass`], so a new check cannot get a status without a class.
+///
+/// Provider webhook callbacks are not OAuth Bearer callers and answer the
+/// closed 403 `callback.unverified` contract with no `Bearer` challenge.
 #[deny(clippy::wildcard_enum_match_arm)]
-const fn refusal_problem_for_check(check: FailedCheck) -> ProblemCode {
+pub(crate) const fn refusal_problem_for_check(check: FailedCheck) -> ProblemCode {
+    if matches!(
+        check,
+        FailedCheck::DeliveryBinding | FailedCheck::DeliverySignature | FailedCheck::SharedSecret
+    ) {
+        return ProblemCode::CallbackUnverified;
+    }
     match check.class() {
         RefusalClass::Credential => ProblemCode::AuthenticationRefused,
         RefusalClass::Admission => ProblemCode::ProfileNotAuthorized,
@@ -3851,6 +3860,16 @@ mod tests {
     fn every_failed_check_maps_through_refusal_class() {
         for check in FailedCheck::ALL {
             let problem = refusal_problem_for_check(check);
+            if matches!(
+                check,
+                FailedCheck::DeliveryBinding
+                    | FailedCheck::DeliverySignature
+                    | FailedCheck::SharedSecret
+            ) {
+                assert_eq!(problem, ProblemCode::CallbackUnverified, "{check:?}");
+                assert_eq!(problem.http_status(), 403);
+                continue;
+            }
             match check.class() {
                 RefusalClass::Credential => {
                     assert_eq!(problem, ProblemCode::AuthenticationRefused, "{check:?}");
@@ -3871,5 +3890,61 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn refusal_metrics_match_the_mapped_http_status() {
+        let message = "/v1/messages/0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+
+        // Unlisted client -> 403 profile.not-authorized and reason="profile".
+        let state = state_with(authenticator(), true);
+        let metrics = Arc::clone(&state.metrics);
+        let mut unlisted = sender_claims();
+        unlisted["azp"] = json!("unrelated-app");
+        let response = call(router(state), "GET", message, Some(&token(unlisted))).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let rendered = metrics.render(None);
+        assert!(
+            rendered.contains("messaging_authentication_refusals_total{reason=\"profile\"} 1"),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains("messaging_authentication_refusals_total{reason=\"refused\"}"),
+            "{rendered}"
+        );
+
+        // Undeclared assertion_issuer -> 401 authentication.refused and reason="refused".
+        let state = state_with(authenticator(), true);
+        let metrics = Arc::clone(&state.metrics);
+        let mut exchanged = sender_claims();
+        exchanged[registry_platform_oidc::ASSERTION_ISSUER_CLAIM] =
+            json!("https://federated.example.test");
+        let response = call(router(state), "GET", message, Some(&token(exchanged))).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let rendered = metrics.render(None);
+        assert!(
+            rendered.contains("messaging_authentication_refusals_total{reason=\"refused\"} 1"),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains("messaging_authentication_refusals_total{reason=\"profile\"}"),
+            "{rendered}"
+        );
+
+        // Config-refused KeySourceUnavailable -> 503 service.unavailable and reason="unavailable".
+        let metrics = Metrics::default();
+        let error = AuthenticationError::Refused(FailedCheck::KeySourceUnavailable);
+        metrics.record_authentication_refusal(error);
+        let response = authentication_problem(error).into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let rendered = metrics.render(None);
+        assert!(
+            rendered.contains("messaging_authentication_refusals_total{reason=\"unavailable\"} 1"),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains("messaging_authentication_refusals_total{reason=\"refused\"}"),
+            "{rendered}"
+        );
     }
 }

@@ -313,15 +313,19 @@ impl Metrics {
         &self.request_refusals
     }
 
-    /// Count one authentication refusal by its outcome.
+    /// Count one authentication refusal by its mapped outcome class.
     pub fn record_authentication_refusal(&self, error: AuthenticationError) {
+        use registry_platform_authcommon::RefusalClass;
         let reason = match error {
-            AuthenticationError::Refused(_) | AuthenticationError::DevelopmentAssertion => {
-                "refused"
+            AuthenticationError::DevelopmentAssertion => "refused",
+            AuthenticationError::Claims(check) if check.class() == RefusalClass::Credential => {
+                "claims"
             }
-            AuthenticationError::Claims(_) => "claims",
-            AuthenticationError::Profile(_) => "profile",
-            AuthenticationError::Unavailable => "unavailable",
+            other => match other.failed_check().class() {
+                RefusalClass::Credential => "refused",
+                RefusalClass::Admission => "profile",
+                RefusalClass::Unavailable => "unavailable",
+            },
         };
         count(&self.refusals, &[reason]);
     }

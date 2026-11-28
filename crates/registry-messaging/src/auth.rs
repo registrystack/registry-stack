@@ -267,33 +267,22 @@ impl AuthenticationError {
     }
 }
 
-/// Separate a verifier outage from a bad credential.
+/// Separate a verifier outage from a bearer-token refusal.
 ///
-/// A 401 tells a caller its credential is the problem, so it is reserved for
-/// credentials. When the issuer's discovery document or key set cannot be
-/// fetched, read, parsed, or used, nothing has been learned about the
-/// credential; a deployment whose own OIDC settings contradict each other is
-/// the same kind of failure.
+/// A 401/403 tells a caller its credential or admission is the problem. When
+/// the issuer's discovery document or key set cannot be fetched, read, parsed,
+/// or used (including a configuration-refused key source), nothing has been
+/// learned about the credential and the check's class is `Unavailable` (503).
 fn verifier_failure(error: &OidcError) -> AuthenticationError {
-    match error {
-        OidcError::DevelopmentAssertion => AuthenticationError::DevelopmentAssertion,
-        OidcError::Transport(_)
-        | OidcError::BoundedRead(_)
-        | OidcError::FetchUrl(_)
-        | OidcError::HttpStatus(_)
-        | OidcError::InvalidUrl
-        | OidcError::Parse
-        | OidcError::InvalidJwk
-        | OidcError::EmptyKeySet
-        | OidcError::MissingIssuer
-        | OidcError::ConflictingEndpointConfiguration => AuthenticationError::Unavailable,
-        // Every other outcome is a judgement about the credential, including
-        // an unknown `kid`: a key the issuer never published is a forgery
-        // signal, and answering 503 there would let a caller probe the key
-        // set. A variant the platform adds later reads as a refusal until it
-        // is classified here, so a new outcome can never widen the door.
-        _ => AuthenticationError::Refused(error.failed_check()),
+    use registry_platform_authcommon::RefusalClass;
+    if matches!(error, OidcError::DevelopmentAssertion) {
+        return AuthenticationError::DevelopmentAssertion;
     }
+    let check = error.failed_check();
+    if check.class() == RefusalClass::Unavailable {
+        return AuthenticationError::Unavailable;
+    }
+    AuthenticationError::Refused(check)
 }
 
 /// The kind the verifier settled, as the access profiles read it. An
@@ -820,6 +809,12 @@ pub(crate) mod tests {
             OidcError::EmptyKeySet,
             OidcError::MissingIssuer,
             OidcError::ConflictingEndpointConfiguration,
+            OidcError::StaticKeySet(registry_platform_oidc::StaticJwksError::Empty),
+            OidcError::InsecureHttpRequiresOptIn,
+            OidcError::EndpointRefused {
+                endpoint: registry_platform_oidc::OidcEndpoint::Issuer,
+                remedy: "review the issuer endpoint",
+            },
         ] {
             assert_eq!(
                 verifier_failure(&outage),
