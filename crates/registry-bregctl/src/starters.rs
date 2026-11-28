@@ -53,10 +53,6 @@ const STARTERS: &[Starter] = &[
                 include_bytes!("../../../products/breg/examples/minimal/runtime.example.yaml"),
             ),
             (
-                "dev-clients.yaml",
-                include_bytes!("../../../products/breg/examples/minimal/dev-clients.yaml"),
-            ),
-            (
                 "tests/journeys.yaml",
                 include_bytes!("../../../products/breg/examples/minimal/tests/journeys.yaml"),
             ),
@@ -104,10 +100,6 @@ const STARTERS: &[Starter] = &[
             (
                 "README.md",
                 include_bytes!("../../../products/breg/examples/facility/README.md"),
-            ),
-            (
-                "dev-clients.yaml",
-                include_bytes!("../../../products/breg/examples/facility/dev-clients.yaml"),
             ),
             (
                 "tests/journeys.yaml",

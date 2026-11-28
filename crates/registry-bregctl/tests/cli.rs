@@ -2769,7 +2769,6 @@ fn init_creates_the_complete_canonical_minimal_project_that_checks_immediately()
     assert!(output.status.success(), "{output:?}");
     let files = [
         ("README.md", "text/markdown"),
-        ("dev-clients.yaml", "text/yaml"),
         ("dev.yaml", "text/yaml"),
         ("dev/scenarios.yaml", "text/yaml"),
         ("examples/inputs/contact.json", "application/json"),
@@ -4844,7 +4843,6 @@ fn init_from_publicschema_starter_writes_a_derived_project_that_checks_immediate
         artifacts,
         [
             "README.md",
-            "dev-clients.yaml",
             "dev.yaml",
             "dev/scenarios.yaml",
             "model/selection.yaml",

@@ -1016,7 +1016,7 @@ fn attempts(directory: &Path) -> Result<Vec<Attempt>> {
         if attempt.version != 1
             || attempt.id.is_nil()
             || attempt.from_attempt.is_some_and(|id| id.is_nil())
-            || !crate::dev_clients::identifier(&attempt.scenario)
+            || !identifier(&attempt.scenario)
             || entry.file_name().to_str() != Some(&format!("{}.json", attempt.id))
             || attempt.captures.len() > 100
             || attempt.proposals.len() > 100
@@ -1024,17 +1024,15 @@ fn attempts(directory: &Path) -> Result<Vec<Attempt>> {
         {
             bail!("retained example attempt is incompatible or malformed");
         }
-        if attempt.captures.iter().any(|(k, v)| {
-            !crate::dev_clients::identifier(k)
-                || !crate::dev_clients::identifier(&v.entity)
-                || v.id.is_nil()
-        }) {
+        if attempt
+            .captures
+            .iter()
+            .any(|(k, v)| !identifier(k) || !identifier(&v.entity) || v.id.is_nil())
+        {
             bail!("retained example capture is malformed");
         }
         if attempt.proposals.iter().any(|(alias, capture)| {
-            !crate::dev_clients::identifier(alias)
-                || !crate::dev_clients::identifier(&capture.action)
-                || capture.id.is_nil()
+            !identifier(alias) || !identifier(&capture.action) || capture.id.is_nil()
         }) {
             bail!("retained Proposal capture is malformed");
         }
@@ -1739,6 +1737,14 @@ fn validate_scenario_input(scenario: &Scenario, input: &Value) -> Result<()> {
 }
 fn shell_path(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
+}
+
+fn identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
 #[cfg(test)]

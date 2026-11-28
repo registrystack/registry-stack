@@ -46,7 +46,6 @@ mod apply_lifecycle;
 mod check;
 mod consent_module;
 mod data_lifecycle;
-mod dev_clients;
 mod doctor;
 mod examples;
 mod explain_report;
@@ -605,7 +604,7 @@ struct CheckArgs {
 
     /// One tool file to check on its own, read by its kind: journeys, schema-test
     /// credentials or receipt, a data checkpoint or import state, a migration descriptor,
-    /// rehearsal receipt or backup binding, a model selection, or a development clients,
+    /// rehearsal receipt or backup binding, a model selection,
     /// example scenarios, session state or source preparation file. No secret, database,
     /// or network is read. With PROJECT, journeys are checked against that project.
     #[arg(long, value_name = "FILE", conflicts_with_all = ["production", "runtime_config"])]

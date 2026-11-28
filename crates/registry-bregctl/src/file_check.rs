@@ -23,9 +23,11 @@ use registry_platform_yaml::{
 use serde::Serialize;
 
 use crate::{
-    data_lifecycle, dev_clients, examples, init_from_model, test_lifecycle, write_ctl_report,
-    OutputFormat, DOMAIN_REFUSAL_EXIT, OPERATIONAL_FAILURE_EXIT,
+    data_lifecycle, examples, init_from_model, test_lifecycle, write_ctl_report, OutputFormat,
+    DOMAIN_REFUSAL_EXIT, OPERATIONAL_FAILURE_EXIT,
 };
+
+pub(crate) const RETIRED_DEVELOPMENT_FILE: &str = "dev-clients.yaml";
 
 /// What `bregctl check --file` was asked to check.
 pub(crate) struct Request<'a> {
@@ -156,11 +158,6 @@ const CHECKS: [(FormatSpec<'static>, Option<&str>, Check); 13] = [
         |input| init_from_model::check_selection(input.document),
     ),
     (
-        dev_clients::DEV_CLIENTS_FORMAT,
-        Some(WRITE_THE_VALUE_OR_A_SECRET_REFERENCE),
-        |input| Ok(dev_clients::check(input.document)?),
-    ),
-    (
         examples::EXAMPLE_SCENARIOS_FORMAT,
         Some(WRITE_THE_VALUE),
         |input| Ok(examples::check(input.document)?),
@@ -259,6 +256,20 @@ pub(crate) fn check_project_file(file: &Path, registry: Option<&CompiledRegistry
 }
 
 fn check(file: &Path, label: &str, against: &Against<'_>) -> Result<Report, Failure> {
+    if file
+        .file_name()
+        .is_some_and(|name| name == RETIRED_DEVELOPMENT_FILE)
+    {
+        let diagnostic = Diagnostic::error(
+            "breg.check.retired-development-file",
+            "",
+            "dev-clients.yaml has been retired",
+            "Move its people, bindings and seeds to dev.yaml and remove the retired file.",
+        );
+        let mut report = Report::new(vec![in_file(diagnostic, label)]);
+        report.set_files_checked(1);
+        return Err(Failure::Refused(report));
+    }
     let bytes = read(file, label)?;
     let formats: Vec<FormatSpec<'static>> = CHECKS.iter().map(|(format, ..)| *format).collect();
     // Whether the file may hold a substitution expression depends on its

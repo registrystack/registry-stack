@@ -12,7 +12,7 @@
 //! pointer, line, and column of the document it names.
 //!
 //! The project check then reads the tool files the project holds beside its
-//! sources, `dev-clients.yaml` and every YAML file directly under `tests/`,
+//! sources and every YAML file directly under `tests/`,
 //! each as `bregctl check --file` checks it (CFG-CHECK-2).
 
 use std::io::{Read, Write};
@@ -678,7 +678,7 @@ fn check_project(
 
 /// The tool files a project holds beside its sources, each identified by its
 /// envelope and checked as `bregctl check --file` checks it (CFG-CHECK-2):
-/// `dev-clients.yaml`, and every `.yaml` and `.yml` file directly under
+/// every `.yaml` and `.yml` file directly under
 /// `tests/`. A file whose kind is no BReg tool file's is refused by the
 /// reader, never skipped, and a directory under `tests/` is named as unread.
 /// The journeys are held to `registry` when the project compiled.
@@ -691,9 +691,9 @@ fn check_tool_files(project: &Path, registry: Option<&CompiledRegistry>, outcome
         return;
     }
     let mut files = Vec::new();
-    let clients = project.join("dev-clients.yaml");
-    if clients.symlink_metadata().is_ok() {
-        files.push(clients);
+    let retired = project.join(file_check::RETIRED_DEVELOPMENT_FILE);
+    if retired.symlink_metadata().is_ok() {
+        files.push(retired);
     }
     let tests = project.join("tests");
     match SafeDir::resolve(&tests).map(|directory| directory.read_entries()) {

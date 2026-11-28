@@ -28,10 +28,6 @@ const EXAMPLES: &[(&str, &str)] = &[
         "crates/registry-linkml/publicschema/starters/household.yaml",
     ),
     (
-        "dev-clients.v1alpha1.schema.json",
-        "products/breg/acceptance/facility/dev-clients.yaml",
-    ),
-    (
         "example-scenarios.v1alpha1.schema.json",
         "products/breg/examples/minimal/examples/scenarios.json",
     ),
@@ -165,12 +161,6 @@ fn every_committed_journeys_file_and_example_catalogue_satisfies_its_schema() {
             1,
         ),
         (
-            "dev-clients.v1alpha1.schema.json",
-            "products/breg",
-            "dev-clients.yaml",
-            5,
-        ),
-        (
             "example-scenarios.v1alpha1.schema.json",
             "products/breg/examples",
             "scenarios.json",
@@ -182,15 +172,6 @@ fn every_committed_journeys_file_and_example_catalogue_satisfies_its_schema() {
         assert!(paths.len() >= least, "{name}: found {}", paths.len());
         for path in paths {
             let instance = example(&path);
-            if file == "dev-clients.v1alpha1.schema.json"
-                && instance.get("reviewExecutors").is_some()
-            {
-                assert!(
-                    !schema.is_valid(&instance),
-                    "retired external review workers were accepted: {path}"
-                );
-                continue;
-            }
             let problems: Vec<String> = match schema.validate(&instance) {
                 Ok(()) => Vec::new(),
                 Err(errors) => errors
@@ -401,9 +382,8 @@ fn a_wrong_header_a_missing_header_and_an_explicit_null_are_refused() {
 }
 
 /// The identifiers the catalog records, in file-name order.
-const IDENTIFIERS: [&str; 7] = [
+const IDENTIFIERS: [&str; 6] = [
     "https://id.registrystack.org/schemas/breg/backup-binding/backup-binding.v1alpha1.schema.json",
-    "https://id.registrystack.org/schemas/breg/dev-clients/dev-clients.v1alpha1.schema.json",
     "https://id.registrystack.org/schemas/breg/example-scenarios/example-scenarios.v1alpha1.schema.json",
     "https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json",
     "https://id.registrystack.org/schemas/breg/migration-descriptor/migration-descriptor.v1alpha1.schema.json",
@@ -424,22 +404,6 @@ fn each_identifier_names_the_format_and_its_version() {
             value["$schema"],
             "https://json-schema.org/draft/2020-12/schema"
         );
-    }
-}
-
-#[test]
-fn the_dev_clients_schema_refuses_an_unknown_member_and_a_retired_key() {
-    let documents = documents().expect("the tool schemas generate");
-    let schema = compile(&documents["dev-clients.v1alpha1.schema.json"]);
-    let valid = example("products/breg/acceptance/facility/dev-clients.yaml");
-    assert!(schema.is_valid(&valid));
-    for (member, value) in [
-        ("unknownMember", Value::from(true)),
-        ("version", Value::from(1)),
-    ] {
-        let mut changed = valid.clone();
-        changed[member] = value;
-        assert!(!schema.is_valid(&changed), "{member} was accepted");
     }
 }
 
