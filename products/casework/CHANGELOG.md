@@ -190,8 +190,11 @@
   line parser accept the posture member.
 - BREAKING: Development HTTP responses carry `Registry-Posture: development`.
   Migration: Point production runtimes at production peers.
-- BREAKING: Development task assertions carry `registry_posture`. Migration:
-  No change for development consumers.
+- BREAKING: Development task assertions carry `registry_posture: "development"`.
+  Production Casework refuses access tokens carrying that mark, including on task-client,
+  delegated-staff and human source paths. The refusal is `401 authentication.refused`.
+  A single-target source read conceals a refused source bearer with `404 request.not_found`.
+  Use production-issued tokens for production Casework. Development Casework accepts marked tokens.
 - `--posture` is available on `casework` and on `caseworkctl` commands that
   read runtime files. JSON reports from `check`, `generate identity-facts`,
   `provider add`, `doctor`, `plan`, `apply` and `status` carry the resolved

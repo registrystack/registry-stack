@@ -6,10 +6,11 @@ use registry_casework_core::{
     AccessProfile, ActorContext, CaseworkActsAs, CaseworkProject, IssuerPrincipal,
 };
 use registry_platform_authcommon::{validate_compact_access_token, DeclaredScope, FailedCheck};
+use registry_platform_httputil::PeerPolicy;
 use registry_platform_oidc::{
-    caller_kind, refuse_identity_only, refuses_development_assertion, ActorKind, CallerKind, CallerKindError, ClaimNames,
-    DeclaredKinds, IssuerEntry, IssuerSet, IssuerSetError, JwksFetcher, OidcError, PeerPolicy,
-    TokenVerifier, TokenVerifierConfig, VerifiedCaller,
+    caller_kind, refuse_identity_only, refuses_development_assertion, ActorKind, CallerKind,
+    CallerKindError, ClaimNames, DeclaredKinds, IssuerEntry, IssuerSet, IssuerSetError,
+    JwksFetcher, OidcError, TokenVerifier, TokenVerifierConfig, VerifiedCaller, VerifiedToken,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -22,6 +23,7 @@ pub struct CaseworkAuthenticator {
     /// The issuers a token may come from. A token is verified only by the
     /// entry whose issuer it names.
     issuers: IssuerSet,
+    peer_policy: PeerPolicy,
     /// What each entry configures beyond its verifier, by issuer id.
     entries: BTreeMap<Arc<str>, IssuerFacts>,
     /// The verifier of a human source token, by context provider and then by
@@ -138,6 +140,7 @@ impl CaseworkAuthenticator {
         }
         Ok(Self {
             issuers: IssuerSet::new(issuer_entries, ClaimNames::default())?,
+            peer_policy: PeerPolicy::RefuseDevelopmentPeer,
             entries,
             source_verifiers: BTreeMap::new(),
             profiles: project
@@ -156,9 +159,8 @@ impl CaseworkAuthenticator {
         })
     }
 
-    /// Configures whether development-marked bearer tokens are accepted.
     #[must_use]
-    pub const fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
+    pub(crate) fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
         self.peer_policy = peer_policy;
         self
     }
@@ -216,9 +218,7 @@ impl CaseworkAuthenticator {
             declare_caller_remedy(refusal.remedy);
             AuthenticationError::Refused(refusal.failed_check())
         })?;
-        if refuses_development_assertion(&caller.token, self.peer_policy) {
-            return Err(AuthenticationError::Refused(FailedCheck::TokenClaims));
-        }
+        self.check_peer_posture(&caller.token)?;
         // The set and this map hold the same ids, so an entry that verified
         // a token always has its settings here.
         let facts = self
@@ -226,6 +226,13 @@ impl CaseworkAuthenticator {
             .get(&caller.issuer_id)
             .ok_or(AuthenticationError::Refused(FailedCheck::TokenIssuer))?;
         Ok((caller, facts))
+    }
+
+    fn check_peer_posture(&self, token: &VerifiedToken) -> Result<(), AuthenticationError> {
+        if refuses_development_assertion(token, self.peer_policy) {
+            return Err(AuthenticationError::Refused(FailedCheck::TaskGrantClaims));
+        }
+        Ok(())
     }
 
     pub(crate) async fn verify_human_source_pair(
@@ -248,9 +255,7 @@ impl CaseworkAuthenticator {
             .verify(source)
             .await
             .map_err(|error| AuthenticationError::Refused(error.failed_check()))?;
-        if refuses_development_assertion(&secondary, self.peer_policy) {
-            return Err(AuthenticationError::Refused(FailedCheck::TokenClaims));
-        }
+        self.check_peer_posture(&secondary)?;
         // The source token comes from the same issuer, so its kind is
         // settled under the same declarations.
         let secondary_client = secondary
@@ -1278,6 +1283,81 @@ mod tests {
         }));
         object.retain(|_, value| !value.is_null());
         token(claims)
+    }
+
+    async fn access_token_results(
+        auth: &CaseworkAuthenticator,
+        mark: &serde_json::Map<String, Value>,
+    ) -> [Result<(), AuthenticationError>; 5] {
+        fn marked(mut claims: Value, mark: &serde_json::Map<String, Value>) -> Value {
+            claims.as_object_mut().unwrap().extend(mark.clone());
+            claims
+        }
+
+        let primary = json!({
+            "sub": "officer-7", "client_id": CLIENT,
+            "scope": "casework:staff", "registry_actor_kind": "human"
+        });
+        let source = json!({
+            "aud": "urn:breg:source", "sub": "officer-7", "client_id": "source-client",
+            "scope": "breg:review", "registry_actor_kind": "human"
+        });
+        let marked_primary = token(marked(primary.clone(), mark));
+        let marked_source = token(marked(source.clone(), mark));
+        let task_client = token(marked(
+            json!({"client_id": CLIENT, "scope": "task-grant", "registry_actor_kind": "service"}),
+            mark,
+        ));
+        let delegated = delegated_token(marked(json!({}), mark));
+        [
+            auth.authenticate(&marked_primary, "staff").await.map(drop),
+            auth.verify_human_source_pair(&marked_primary, &token(source), "registry")
+                .await,
+            auth.verify_human_source_pair(&token(primary), &marked_source, "registry")
+                .await,
+            auth.authenticate_task_client(&task_client, "task-grant", ActorKind::Service)
+                .await
+                .map(drop),
+            auth.authenticate_staff_read(&delegated, "staff-mcp", Some("review-agent"))
+                .await
+                .map(drop),
+        ]
+    }
+
+    fn posture_test_authenticator() -> CaseworkAuthenticator {
+        delegated_authenticator().with_human_source_audiences(BTreeMap::from([(
+            "registry".into(),
+            "urn:breg:source".into(),
+        )]))
+    }
+
+    fn development_mark() -> serde_json::Map<String, Value> {
+        serde_json::Map::from_iter([(
+            registry_platform_oidc::POSTURE_CLAIM.to_owned(),
+            json!("development"),
+        )])
+    }
+
+    #[tokio::test]
+    async fn production_refuses_development_access_tokens_on_every_oidc_path() {
+        let auth = posture_test_authenticator();
+        assert_eq!(
+            access_token_results(&auth, &Default::default()).await,
+            [Ok(()); 5]
+        );
+        assert_eq!(
+            access_token_results(&auth, &development_mark()).await,
+            [Err(AuthenticationError::Refused(FailedCheck::TaskGrantClaims)); 5]
+        );
+    }
+
+    #[tokio::test]
+    async fn development_accepts_development_access_tokens_on_every_oidc_path() {
+        let auth = posture_test_authenticator().with_peer_policy(PeerPolicy::AcceptDevelopmentPeer);
+        assert_eq!(
+            access_token_results(&auth, &development_mark()).await,
+            [Ok(()); 5]
+        );
     }
 
     #[tokio::test]

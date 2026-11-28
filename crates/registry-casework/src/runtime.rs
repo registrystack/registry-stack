@@ -15,7 +15,7 @@ use registry_platform_crypto::delivery_signature::{self, DeliveryKey, DeliveryKe
 #[cfg(feature = "postgres-test")]
 use registry_platform_dispatch::postgres::DispatchOutcome;
 use registry_platform_dispatch::postgres::{DispatchWorker, Disposition, WorkerConfig};
-use registry_platform_httputil::OutboundClientBuilder;
+use registry_platform_httputil::{OutboundClientBuilder, PeerPolicy};
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -631,12 +631,14 @@ pub async fn serve_from_path(
     let verifiers = config
         .issuer_verifiers(&secrets, loaded.development.as_ref())
         .await?;
+    let peer_policy = match declared.posture {
+        Posture::Production => PeerPolicy::RefuseDevelopmentPeer,
+        Posture::Development => PeerPolicy::AcceptDevelopmentPeer,
+    };
     let authenticator = Arc::new(
         CaseworkAuthenticator::new(project, verifiers)
             .map_err(RuntimeError::IssuerSet)?
-            .with_peer_policy(registry_platform_oidc::PeerPolicy::from_posture(
-                declared.posture,
-            ))
+            .with_peer_policy(peer_policy)
             .with_human_source_audiences(config.human_source_audiences(project))
             .with_delegated_staff_readers(
                 config
