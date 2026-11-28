@@ -248,13 +248,9 @@ async fn production_caller_refusals_match_the_golden() {
             assertion.expose(),
             unauthorized,
         ),
-        (
-            "client-without-policy",
-            unknown_client.expose(),
-            unauthorized,
-        ),
+        ("client-without-policy", unknown_client.expose(), forbidden),
         ("subject-without-policy", wrong_subject.expose(), forbidden),
-        ("delegated-token", act.expose(), forbidden),
+        ("delegated-token", act.expose(), unauthorized),
         ("missing-scope", missing_scope.expose(), forbidden),
         ("action-without-policy", good.expose(), forbidden),
     ] {

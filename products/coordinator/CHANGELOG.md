@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `coordinatorctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
+- BREAKING: A valid token whose caller is not admitted (its actor kind or its client) answers HTTP 403 `operation.not-authorized` instead of HTTP 401 `authentication.refused`, and a delegated token answers HTTP 401 `authentication.refused` with a `Bearer` challenge instead of HTTP 403 `operation.not-authorized`. Migration: Treat HTTP 403 on valid tokens as caller admission failure and HTTP 401 on delegated tokens as credential refusal.
 - BREAKING: Production runtimes refuse bearer tokens carrying `registry_posture: development` on every route with HTTP 401 `authentication.refused`. Development runtimes accept them. Migration: Point production Coordinator deployments at production token issuers.
 
 - The `reviewed-notice` tutorial session runs on released tools only using `rstack dev issuer` instead of building a Cargo issuer fixture.

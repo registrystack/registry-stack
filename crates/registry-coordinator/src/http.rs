@@ -256,20 +256,48 @@ async fn route_not_found() -> Response {
 async fn method_not_allowed() -> Response {
     problem_response(ProblemCode::RequestMethodNotAllowed)
 }
+/// Map any failed check to its HTTP refusal problem through the shared
+/// [`RefusalClass`], so a new check cannot get a status without a class.
+#[deny(clippy::wildcard_enum_match_arm)]
+const fn refusal_problem_for_check(check: FailedCheck) -> ProblemCode {
+    use registry_platform_authcommon::RefusalClass;
+    match check.class() {
+        RefusalClass::Credential => ProblemCode::AuthenticationRefused,
+        RefusalClass::Admission => ProblemCode::OperationNotAuthorized,
+        RefusalClass::Unavailable => ProblemCode::ServiceUnavailable,
+    }
+}
+
 /// Answer an internal refusal as the public problem it maps to. A server-side
 /// problem is logged by its internal code, a fixed category that carries no
 /// request value, and by the trace its response carries; an internal code with
 /// no problem is a defect and answers `runtime.failure`.
 pub(crate) fn problem(error: CoordinatorError) -> Response {
     let trace = current_trace();
-    let problem = for_error(&error.code).unwrap_or_else(|| {
-        tracing::error!(
-            code = %error.code,
-            trace_id = %trace.trace_id,
-            "an HTTP refusal has no problem code; answering runtime.failure"
-        );
-        ProblemCode::RuntimeFailure
-    });
+    let problem = if matches!(
+        error.code.as_str(),
+        "access.unauthenticated" | "access.denied" | "access.unavailable"
+    ) {
+        if error.development_assertion
+            || (error.code == "access.unauthenticated"
+                && error.check == Some(FailedCheck::KeySourceUnavailable))
+        {
+            ProblemCode::AuthenticationRefused
+        } else if let Some(check) = error.check {
+            refusal_problem_for_check(check)
+        } else {
+            for_error(&error.code).unwrap_or(ProblemCode::RuntimeFailure)
+        }
+    } else {
+        for_error(&error.code).unwrap_or_else(|| {
+            tracing::error!(
+                code = %error.code,
+                trace_id = %trace.trace_id,
+                "an HTTP refusal has no problem code; answering runtime.failure"
+            );
+            ProblemCode::RuntimeFailure
+        })
+    };
     if problem.http_status() >= 500 {
         tracing::warn!(
             code = %error.code,
@@ -722,6 +750,165 @@ mod problem_tests {
         assert_eq!(trace.len(), 32);
         assert!(traceparent.contains(trace));
         assert!(!body.to_string().contains("canary"));
+    }
+
+    #[tokio::test]
+    async fn admission_refusals_answer_403_while_anonymous_and_concealed_keep_their_status() {
+        use crate::access::{Action, Authenticator, ClientPolicy};
+        use base64::Engine as _;
+        use jsonwebtoken::{Algorithm, EncodingKey, Header};
+        use registry_platform_oidc::{
+            access_token_typ_set, ActorKind, DeclaredKinds, IssuerEntry, JwksFetcher,
+            JwksFetcherConfig, TokenVerifier, TokenVerifierConfig,
+        };
+        use std::collections::BTreeMap;
+
+        const ISSUER: &str = "https://issuer.example.test";
+        const AUDIENCE: &str = "urn:coordinator:test";
+        const CLIENT: &str = "coordinator-client";
+        const SUBJECT: &str = "coordinator-subject";
+        const SECRET: &[u8] = b"01234567890123456789012345678901";
+
+        let keys = Arc::new(JwksFetcher::new_static(
+            serde_json::from_value(json!({"keys": [{
+                "kty": "oct",
+                "kid": "test",
+                "alg": "HS256",
+                "use": "sig",
+                "k": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(SECRET),
+            }]}))
+            .unwrap(),
+            JwksFetcherConfig::defaults(),
+        ));
+        let build = |declared: DeclaredKinds| {
+            let verifier = TokenVerifierConfig::access_token_profile(
+                ISSUER,
+                vec![AUDIENCE.to_owned()],
+                vec![Algorithm::HS256],
+                access_token_typ_set("at+jwt"),
+            )
+            .with_allowed_clients(vec![CLIENT.to_owned()]);
+            let entry = IssuerEntry::new(
+                "main",
+                TokenVerifier::new(verifier, Arc::clone(&keys)),
+                declared,
+            );
+            let policy = ClientPolicy {
+                subjects: vec![SUBJECT.to_owned()],
+                required_scopes: vec!["coordinator:operate".to_owned()],
+                workflows: vec!["follow-up".to_owned()],
+                actions: vec![Action::Status],
+                operator: false,
+            };
+            Authenticator::new(
+                vec![(entry, "scope".to_owned(), false)],
+                BTreeMap::from([(CLIENT.to_owned(), policy)]),
+            )
+            .expect("authenticator")
+        };
+        let sign = |overrides: Value| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let mut claims = json!({
+                "iss": ISSUER,
+                "aud": AUDIENCE,
+                "sub": SUBJECT,
+                "client_id": CLIENT,
+                "scope": "coordinator:operate",
+                "iat": now,
+                "exp": now + 300,
+            });
+            claims
+                .as_object_mut()
+                .unwrap()
+                .extend(overrides.as_object().unwrap().clone());
+            let mut header = Header::new(Algorithm::HS256);
+            header.kid = Some("test".to_owned());
+            header.typ = Some("at+jwt".to_owned());
+            jsonwebtoken::encode(&header, &claims, &EncodingKey::from_secret(SECRET)).unwrap()
+        };
+
+        let auth = build(DeclaredKinds::None);
+
+        // Identity-only token -> 403 operation.not-authorized without Bearer challenge.
+        let err = auth
+            .authenticate(&sign(json!({"scope": "openid profile"})))
+            .await
+            .err()
+            .unwrap();
+        let response = problem(err);
+        assert_problem(&response, StatusCode::FORBIDDEN);
+        assert!(response
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .is_none());
+        assert_eq!(document(response).await["code"], "operation.not-authorized");
+
+        // Unlisted client -> 403 operation.not-authorized without Bearer challenge.
+        let err = auth
+            .authenticate(&sign(json!({"client_id": "unlisted-client"})))
+            .await
+            .err()
+            .unwrap();
+        let response = problem(err);
+        assert_problem(&response, StatusCode::FORBIDDEN);
+        assert!(response
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .is_none());
+        assert_eq!(document(response).await["code"], "operation.not-authorized");
+
+        // Kind conflict against declared issuer kind -> 403 operation.not-authorized.
+        let declared_auth = build(DeclaredKinds::Issuer(ActorKind::Service));
+        let err = declared_auth
+            .authenticate(&sign(json!({"registry_actor_kind": "human"})))
+            .await
+            .err()
+            .unwrap();
+        let response = problem(err);
+        assert_problem(&response, StatusCode::FORBIDDEN);
+        assert!(response
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .is_none());
+        assert_eq!(document(response).await["code"], "operation.not-authorized");
+
+        // Anonymous request still answers 401 with Bearer challenge.
+        let err = bearer_token(&HeaderMap::new())
+            .map_err(crate::access::unauthenticated)
+            .unwrap_err();
+        let response = problem(err);
+        assert_problem(&response, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response.headers()[axum::http::header::WWW_AUTHENTICATE],
+            "Bearer"
+        );
+        assert_eq!(document(response).await["code"], "authentication.refused");
+
+        // Concealed run still answers 404 run.not-visible.
+        let response = problem(CoordinatorError::new("run-absent", "synthetic"));
+        assert_problem(&response, StatusCode::NOT_FOUND);
+        assert!(response
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .is_none());
+        assert_eq!(document(response).await["code"], "run.not-visible");
+    }
+
+    #[test]
+    fn every_failed_check_maps_through_refusal_class() {
+        use registry_platform_authcommon::RefusalClass;
+        for check in FailedCheck::ALL {
+            let code = refusal_problem_for_check(check);
+            let expected = match check.class() {
+                RefusalClass::Credential => ProblemCode::AuthenticationRefused,
+                RefusalClass::Admission => ProblemCode::OperationNotAuthorized,
+                RefusalClass::Unavailable => ProblemCode::ServiceUnavailable,
+            };
+            assert_eq!(code, expected, "{check:?}");
+        }
     }
 
     #[tokio::test]

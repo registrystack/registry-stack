@@ -652,6 +652,10 @@ fn verification_error(refusal: registry_platform_oidc::CallerRefusal) -> Coordin
             "the configured verifier cannot answer",
         )
         .failing(FailedCheck::KeySourceUnavailable)
+    } else if matches!(refusal.error, OidcError::DevelopmentAssertion) {
+        unauthenticated(FailedCheck::TaskGrantClaims)
+            .for_development_assertion()
+            .with_remedy(refusal.remedy)
     } else {
         unauthenticated(refusal.failed_check()).with_remedy(refusal.remedy)
     }

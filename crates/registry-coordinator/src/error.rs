@@ -22,6 +22,8 @@ pub struct CoordinatorError {
     pub check: Option<FailedCheck>,
     /// Operator log detail for a refusal.
     pub(crate) refusal_detail: Option<Box<RefusalDetail>>,
+    /// Whether this refusal rejected a development-marked token in production.
+    pub(crate) development_assertion: bool,
 }
 
 #[derive(Debug)]
@@ -45,6 +47,7 @@ impl CoordinatorError {
             },
             check: None,
             refusal_detail: None,
+            development_assertion: false,
         }
     }
     /// Preserve all shared-reader findings and their authored positions.
@@ -79,12 +82,19 @@ impl CoordinatorError {
             },
             check: None,
             refusal_detail: None,
+            development_assertion: false,
         }
     }
     /// Name the check that refused the caller.
     #[must_use]
     pub(crate) fn failing(mut self, check: FailedCheck) -> Self {
         self.check = Some(check);
+        self
+    }
+    /// Mark this refusal as a production rejection of a development-marked token.
+    #[must_use]
+    pub(crate) fn for_development_assertion(mut self) -> Self {
+        self.development_assertion = true;
         self
     }
     /// Attach the declared values of a scope refusal.
