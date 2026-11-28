@@ -192,8 +192,12 @@ fn root_context(
         .ok_or(FailedCheck::AccessProfile)?;
     let mut options = QueryOptions::default();
     options.parsed.access_profile = access_profile;
-    let authorised = authorize_route_with_reason(service, route, claims, &options)
-        .map_err(|refusal| refusal.check)?;
+    let authorised = authorize_route_with_reason(service, route, claims, &options).map_err(
+        |error| match error {
+            RouteAdmissionError::Refused(refusal) => refusal.check,
+            RouteAdmissionError::Ambiguous(_) => FailedCheck::AccessProfile,
+        },
+    )?;
     let mut context = authorised.context;
     context
         .bind_access_attribution(authorised.response_entity, headers)

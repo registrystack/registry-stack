@@ -3267,27 +3267,30 @@ fn a_map_key_is_read_as_the_identifier_its_member_names() {
     // them a control character. The shared reader refuses a control
     // character in any mapping key before the member is decoded.
     let long = "c".repeat(513);
-    for (key, refusal) in [
-        ("\"gateway\\u0001client\"", "yaml.control-character"),
-        (long.as_str(), "config.invalid-value"),
+    for (raw, member) in [
+        (
+            with_actors("\"gateway\\u0001client\""),
+            "/authentication/authorityClaims/trustedActors",
+        ),
+        (
+            with_issuers("\"gateway\\u0001client\""),
+            "/authentication/oidc/issuers/primary/assertionIssuers",
+        ),
     ] {
-        for (raw, member) in [
-            (
-                with_actors(key),
-                "/authentication/authorityClaims/trustedActors",
-            ),
-            (
-                with_issuers(key),
-                "/authentication/oidc/issuers/primary/assertionIssuers",
-            ),
-        ] {
-            let error = parse_runtime_config_with_env(&raw, env_lookup, PRODUCTION_POSTURE)
-                .expect_err("a client key that is not an external identifier is refused");
-            let (code, pointer) = reader_refusal(&error);
-            assert_eq!(code, refusal, "{member}");
-            assert!(pointer.starts_with(member), "{member}");
-        }
+        let error = parse_runtime_config_with_env(&raw, env_lookup, PRODUCTION_POSTURE)
+            .expect_err("a client key with a control character is refused");
+        let (code, pointer) = reader_refusal(&error);
+        assert_eq!(code, "yaml.control-character", "{member}");
+        assert!(pointer.starts_with(member), "{member}");
     }
+    let error = parse_runtime_config_with_env(&with_actors(&long), env_lookup, PRODUCTION_POSTURE)
+        .expect_err("an over-long trustedActors client key is refused");
+    let (code, pointer) = reader_refusal(&error);
+    assert_eq!(code, "config.invalid-value");
+    assert!(pointer.starts_with("/authentication/authorityClaims/trustedActors"));
+    let error = parse_runtime_config_with_env(&with_issuers(&long), env_lookup, PRODUCTION_POSTURE)
+        .expect_err("an over-long assertionIssuers client key is refused");
+    assert_eq!(refusal(error), Refusal::Runtime(invalid_oidc_in_primary()));
 }
 
 #[test]
@@ -3811,7 +3814,7 @@ fn invalid_assertion_issuer_shapes_are_refused() {
                 "          \"\":\n",
                 "            - https://issuer-a.example\n",
             )),
-            READER,
+            Refusal::Runtime(invalid_oidc_in_primary()),
         ),
         (
             "over-long client key",
@@ -3819,7 +3822,7 @@ fn invalid_assertion_issuer_shapes_are_refused() {
                 "        assertionIssuers:\n          {}:\n            - https://issuer-a.example\n",
                 "c".repeat(513)
             )),
-            READER,
+            Refusal::Runtime(invalid_oidc_in_primary()),
         ),
         (
             "over-long issuer value",

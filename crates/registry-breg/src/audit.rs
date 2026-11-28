@@ -178,7 +178,8 @@ const INGESTION_PRINCIPAL_CLASSES: (&str, &str) = (
 /// changes the principal and actor pseudonyms of every caller, as rotating
 /// the audit hash key does. Going back to one entry restores the one-entry
 /// form.
-pub(crate) fn principal_pseudonym(
+#[doc(hidden)]
+pub fn principal_pseudonym(
     hasher: &AuditKeyHasher,
     scope: &str,
     principal: &str,

@@ -580,7 +580,7 @@ async fn action_handlers_compute_refuse_retry_recover_and_preserve_compiled_auth
         )
         .await
         .0,
-        StatusCode::NOT_FOUND
+        StatusCode::FORBIDDEN
     );
     let invalid = call(simple, "invalid-pattern", input("112345678901x")).await;
     assert_eq!(invalid.0, StatusCode::CONFLICT, "{}", invalid.1);

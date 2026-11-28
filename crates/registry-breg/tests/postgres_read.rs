@@ -2061,8 +2061,8 @@ async fn concealed_read_audit_distinguishes_profile_admission_and_select_overrea
             Some(claims),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        assert_eq!(body_json(response).await["code"], "resource.not_found");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(body_json(response).await["code"], "profile.not-authorized");
         let entries = database.audit_entries();
         let entry = entries.last().unwrap();
         assert_eq!(entry["record"]["refusalReason"], reason);

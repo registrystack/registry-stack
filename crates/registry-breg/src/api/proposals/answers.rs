@@ -62,7 +62,10 @@ pub(in crate::api) async fn answer(
         Some(id),
     ) {
         Ok(authority) => authority,
-        Err(check) => {
+        Err(ProposalAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(ProposalAdmissionError::Refused(check)) => {
             return known_action_refusal(
                 mutations,
                 action,

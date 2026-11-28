@@ -3416,8 +3416,8 @@ async fn discovery_surfaces_share_caller_filtered_routes_and_fields() {
     assert_eq!(
         public_metadata["recordTypes"][0]["operations"],
         json!([
-            {"operation": "get", "accessProfile": "public"},
-            {"operation": "list", "accessProfile": "public"}
+            {"operation": "get", "accessProfile": "public", "accessProfiles": ["public"]},
+            {"operation": "list", "accessProfile": "public", "accessProfiles": ["public"]}
         ])
     );
 
@@ -4071,6 +4071,7 @@ fn metadata_response_from_inventory(
         "operations": operations.into_iter().map(|(operation, access_profile)| json!({
             "operation": operation_name(operation),
             "accessProfile": access_profile,
+            "accessProfiles": [access_profile],
         })).collect::<Vec<_>>(),
         "readableFields": readable_fields.expect("access profile has metadata entries"),
         "schema": metadata_entity.schema_path,

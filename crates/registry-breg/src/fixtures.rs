@@ -5311,6 +5311,14 @@ fn problem_contract(
     match (status, code?) {
         (400, "query.invalid") => Some(("Bad Request", &["The query request is invalid."])),
         (400, "request.invalid") => Some(("Bad Request", &["The request is invalid."])),
+        (400, "access-profile.ambiguous") => Some((
+            "Bad Request",
+            &["Multiple access profiles admit this request on this route; select one with accessProfile."],
+        )),
+        (403, "profile.not-authorized") => Some((
+            "Forbidden",
+            &["No access profile admits this caller for this request."],
+        )),
         (503, "action.evidence_failed") => Some((
             "Service Unavailable",
             &["The declared Evidence dependency could not be accepted."],
@@ -8099,40 +8107,40 @@ journeys:
 
         let refusal = &suite.journeys[0].steps[5];
         let extra_refusal = json!({
-            "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found",
-            "title": "Not Found",
-            "status": 404,
-            "detail": "The requested resource was not found.",
-            "code": "resource.not_found",
+            "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized",
+            "title": "Forbidden",
+            "status": 403,
+            "detail": "No access profile admits this caller for this request.",
+            "code": "profile.not-authorized",
             "traceId": "11111111111111111111111111111111",
             "canaryDetail": "protected"
         });
         assert_eq!(
-            assert_response(refusal, StatusCode::NOT_FOUND, &extra_refusal),
+            assert_response(refusal, StatusCode::FORBIDDEN, &extra_refusal),
             Err(FixtureError::ResponseShapeRefused)
         );
         let changed_detail = json!({
-            "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found",
-            "title": "Not Found",
-            "status": 404,
+            "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized",
+            "title": "Forbidden",
+            "status": 403,
             "detail": "protected canary",
-            "code": "resource.not_found",
+            "code": "profile.not-authorized",
             "traceId": "11111111111111111111111111111111"
         });
         assert_eq!(
-            assert_response(refusal, StatusCode::NOT_FOUND, &changed_detail),
+            assert_response(refusal, StatusCode::FORBIDDEN, &changed_detail),
             Err(FixtureError::ExpectationMismatch)
         );
         let correlated_refusal = json!({
-            "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found",
-            "title": "Not Found",
-            "status": 404,
-            "detail": "The requested resource was not found.",
-            "code": "resource.not_found",
+            "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized",
+            "title": "Forbidden",
+            "status": 403,
+            "detail": "No access profile admits this caller for this request.",
+            "code": "profile.not-authorized",
             "traceId": "11111111111111111111111111111111"
         });
         let mismatched_trace = Response::builder()
-            .status(StatusCode::NOT_FOUND)
+            .status(StatusCode::FORBIDDEN)
             .header(
                 "traceparent",
                 "00-22222222222222222222222222222222-3333333333333333-01",
@@ -8148,23 +8156,23 @@ journeys:
             "the fixture executor refuses disagreement between body and header trace IDs"
         );
         let development_refusal = json!({
-            "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found",
-            "title": "Not Found",
-            "status": 404,
-            "detail": "The requested resource was not found.",
-            "code": "resource.not_found",
+            "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized",
+            "title": "Forbidden",
+            "status": 403,
+            "detail": "No access profile admits this caller for this request.",
+            "code": "profile.not-authorized",
             "traceId": "11111111111111111111111111111111",
-            "failedCheck": "visibility"
+            "failedCheck": "purpose"
         });
         assert_eq!(
-            assert_response(refusal, StatusCode::NOT_FOUND, &development_refusal),
+            assert_response(refusal, StatusCode::FORBIDDEN, &development_refusal),
             Err(FixtureError::ResponseShapeRefused),
             "production refusal assertions reject development failedCheck"
         );
         assert_eq!(
             assert_response_with_observations_for_posture(
                 refusal,
-                StatusCode::NOT_FOUND,
+                StatusCode::FORBIDDEN,
                 &development_refusal,
                 &BTreeMap::new(),
                 true,
@@ -8173,18 +8181,18 @@ journeys:
             "development refusal assertions accept a closed FailedCheck label"
         );
         let invalid_failed_check = json!({
-            "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found",
-            "title": "Not Found",
-            "status": 404,
-            "detail": "The requested resource was not found.",
-            "code": "resource.not_found",
+            "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized",
+            "title": "Forbidden",
+            "status": 403,
+            "detail": "No access profile admits this caller for this request.",
+            "code": "profile.not-authorized",
             "traceId": "11111111111111111111111111111111",
             "failedCheck": "not-a-registered-check"
         });
         assert_eq!(
             assert_response_with_observations_for_posture(
                 refusal,
-                StatusCode::NOT_FOUND,
+                StatusCode::FORBIDDEN,
                 &invalid_failed_check,
                 &BTreeMap::new(),
                 true,
@@ -8527,6 +8535,8 @@ journeys:
         for (status, code) in [
             (400, "query.invalid"),
             (400, "request.invalid"),
+            (400, "access-profile.ambiguous"),
+            (403, "profile.not-authorized"),
             (404, "resource.not_found"),
             (404, "lookup.unresolved"),
             (409, "mutation.conflict"),
@@ -9071,16 +9081,16 @@ journeys:
                 None,
             ),
             5 => (
-                404,
+                403,
                 json!({
-                    "type":"https://id.registrystack.org/problems/registry-breg/resource/not_found",
-                    "title":"Not Found",
-                    "status":404,
-                    "detail":"The requested resource was not found.",
+                    "type":"https://id.registrystack.org/problems/registry-breg/profile/not-authorized",
+                    "title":"Forbidden",
+                    "status":403,
+                    "detail":"No access profile admits this caller for this request.",
                     "code": if matches!(mode, ScriptMode::PartialFailure) {
                         "query.invalid"
                     } else {
-                        "resource.not_found"
+                        "profile.not-authorized"
                     },
                     "traceId":"11111111111111111111111111111111"
                 }),

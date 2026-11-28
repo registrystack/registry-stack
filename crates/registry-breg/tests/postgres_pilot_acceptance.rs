@@ -187,7 +187,7 @@ async fn asset_site_placement_journey(harness: &PilotHarness) {
             Vec::new(),
         )
         .await;
-    assert_eq!(wrong_purpose.status(), StatusCode::NOT_FOUND);
+    assert_eq!(wrong_purpose.status(), StatusCode::FORBIDDEN);
 
     let overlap = harness
         .send_json(

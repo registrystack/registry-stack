@@ -2141,6 +2141,9 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
     use BRegProblemCode as Code;
 
     match code {
+        Code::AccessProfileAmbiguous => {
+            "Multiple access profiles admit this request on this route; select one with accessProfile."
+        }
         Code::ActionEvidenceFailed => "The declared Evidence dependency could not be accepted.",
         Code::ActionGuardFailed => "The action guard was not satisfied.",
         Code::ActionHandlerFailed => "The action handler could not produce an accepted result.",
@@ -2183,6 +2186,7 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
         }
         Code::PreconditionFailed => "The mutation precondition failed.",
         Code::PreconditionRequired => "The mutation precondition is required.",
+        Code::ProfileNotAuthorized => "No access profile admits this caller for this request.",
         Code::ProposalRejected => {
             "The review rejected this Proposal, and a rejection is final. A review result of changes-requested is what lets a Proposal be revised for another attempt."
         }

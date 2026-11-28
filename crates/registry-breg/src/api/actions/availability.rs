@@ -208,7 +208,8 @@ pub(in crate::api) async fn observe_target(
     };
     let mut options = QueryOptions::default();
     options.parsed.access_profile = Some(selected_profile.to_owned());
-    let Ok(mut surface) = authorize_direct_route(service, route, claims, &options) else {
+    let Ok(mut surface) = authorize_direct_route_mode(service, route, claims, &options, false)
+    else {
         return Ok(None);
     };
     if !fields.is_subset(&surface.readable_fields) {

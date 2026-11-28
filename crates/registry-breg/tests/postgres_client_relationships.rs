@@ -259,10 +259,10 @@ async fn read_path_answers_when_the_profile_has_no_entry_for_its_target_entity()
         )
         .await
         .expect_err("a profile without the path grant is refused");
-    assert_eq!(undeclared.status(), Some(404));
+    assert_eq!(undeclared.status(), Some(403));
     assert_eq!(
         undeclared.problem_code(),
-        Some(BRegProblemCode::ResourceNotFound)
+        Some(BRegProblemCode::ProfileNotAuthorized)
     );
     let unknown = client
         .list_relationship_records(
@@ -273,8 +273,11 @@ async fn read_path_answers_when_the_profile_has_no_entry_for_its_target_entity()
         )
         .await
         .expect_err("an unknown path is refused");
-    assert_eq!(unknown.status(), undeclared.status());
-    assert_eq!(unknown.problem_code(), undeclared.problem_code());
+    assert_eq!(unknown.status(), Some(404));
+    assert_eq!(
+        unknown.problem_code(),
+        Some(BRegProblemCode::ResourceNotFound)
+    );
     fixture.finish().await;
 }
 

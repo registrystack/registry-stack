@@ -173,7 +173,7 @@ async fn automatic_external_apply_requires_verified_human_even_when_profile_omit
         if label == "agent" {
             assert_eq!(
                 status,
-                StatusCode::NOT_FOUND,
+                StatusCode::FORBIDDEN,
                 "standing agents remain draft-only: {observed}"
             );
         } else {
@@ -198,7 +198,7 @@ async fn automatic_external_apply_requires_verified_human_even_when_profile_omit
         .await;
         assert_eq!(
             status,
-            StatusCode::NOT_FOUND,
+            StatusCode::FORBIDDEN,
             "{label} borrowed human recovery: {refused}"
         );
         assert_record(&fixture, &target, "Before", 1).await;
@@ -378,7 +378,7 @@ async fn automatic_retry_requires_human_and_preserves_the_exact_job_and_budget()
         if label == "agent" {
             assert_eq!(
                 status,
-                StatusCode::NOT_FOUND,
+                StatusCode::FORBIDDEN,
                 "standing agent gained observation: {observed}"
             );
         } else {
@@ -403,7 +403,7 @@ async fn automatic_retry_requires_human_and_preserves_the_exact_job_and_budget()
         .await;
         assert_eq!(
             status,
-            StatusCode::NOT_FOUND,
+            StatusCode::FORBIDDEN,
             "{label} borrowed human Retry: {refused}"
         );
         assert_eq!(

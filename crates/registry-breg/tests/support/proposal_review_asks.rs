@@ -2347,8 +2347,8 @@ async fn asks_reach_only_a_human_caller_who_may_answer_this_proposal() {
         json!({"text":"service answer"}),
     )
     .await;
-    assert_eq!(refused.0, StatusCode::NOT_FOUND, "{}", refused.2);
-    assert_eq!(refused.2["code"], "resource.not_found");
+    assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.2);
+    assert_eq!(refused.2["code"], "profile.not-authorized");
 
     let standing = fixture
         .client_for(
@@ -2398,10 +2398,10 @@ async fn asks_reach_only_a_human_caller_who_may_answer_this_proposal() {
         .send()
         .await
         .unwrap();
-    assert_eq!(answered.status().as_u16(), 404);
+    assert_eq!(answered.status().as_u16(), 403);
     assert_eq!(
         answered.json::<Value>().await.unwrap()["code"],
-        "resource.not_found"
+        "profile.not-authorized"
     );
 
     let (_, headers, _) = request_as(

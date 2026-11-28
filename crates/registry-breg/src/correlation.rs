@@ -40,6 +40,10 @@ impl DeclaredScopeSlot {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(declared);
     }
 
+    pub(crate) fn clear(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     fn get(&self) -> Option<DeclaredScope> {
         self.0
             .lock()
@@ -122,6 +126,9 @@ pub(crate) struct PublicProblem {
     statistical_detail: Option<(&'static str, &'static str)>,
     /// The acceptable search criteria of a refused list, as API field names.
     required_filters: Option<Vec<Vec<String>>>,
+    /// The sorted access profile identifiers that admitted the token on an
+    /// ambiguous route.
+    access_profiles: Option<Vec<String>>,
 }
 
 /// Build one value-free public problem. The boundary replaces this provisional
@@ -151,6 +158,7 @@ pub(crate) fn problem_response(
         timer_window_fields: None,
         statistical_detail: None,
         required_filters: None,
+        access_profiles: None,
     };
     let mut response = Problem::new(&type_uri, title, status)
         .detail(detail)
@@ -202,6 +210,7 @@ pub(crate) fn problem_response_with_field_path(
         timer_window_fields: None,
         statistical_detail: None,
         required_filters: None,
+        access_profiles: None,
     };
     let mut response = Problem::new(&type_uri, title, status)
         .detail(detail)
@@ -362,6 +371,25 @@ pub(crate) fn filter_required_response(alternatives: Vec<Vec<String>>) -> Respon
     response
 }
 
+/// Answer 400 `access-profile.ambiguous` when multiple profiles admit the
+/// caller's token on a route and none is the route default. Not counted as an
+/// authority refusal.
+pub(crate) fn ambiguous_access_profile_response(access_profiles: Vec<String>) -> Response {
+    let code = crate::problem::ProblemCode::AccessProfileAmbiguous;
+    let mut response = problem_response(
+        StatusCode::BAD_REQUEST,
+        code.title(),
+        code.description(),
+        code.code(),
+    );
+    response
+        .extensions_mut()
+        .get_mut::<PublicProblem>()
+        .expect("problem response carries public metadata")
+        .access_profiles = Some(access_profiles);
+    response
+}
+
 /// Observe a router that is not already owned by an outer correlation layer.
 /// Nested use is deliberately idempotent so the production timeout wrapper
 /// and focused test routers share one request ID and emit one log record.
@@ -474,6 +502,12 @@ pub(crate) fn finish_response(
             object.insert(
                 "requiredFilters".to_owned(),
                 serde_json::json!(alternatives),
+            );
+        }
+        if let Some(access_profiles) = &problem.access_profiles {
+            object.insert(
+                "accessProfiles".to_owned(),
+                serde_json::json!(access_profiles),
             );
         }
         if let Some((at_field, not_after_field)) = &problem.timer_window_fields {

@@ -230,14 +230,14 @@ async fn real_postgres_revision_http_is_bounded_authorized_atomic_and_audit_gate
         Some(history_claims("other-purpose", ["zone-a"])),
     )
     .await;
-    assert_eq!(wrong_purpose.status(), StatusCode::NOT_FOUND);
+    assert_eq!(wrong_purpose.status(), StatusCode::FORBIDDEN);
     let unknown_profile = send(
         &app,
         &format!("/v1/records/widgets/{RECORD_ID}/revisions?accessProfile=unknown"),
         Some(history_claims("case-review", ["zone-a"])),
     )
     .await;
-    assert_eq!(unknown_profile.status(), StatusCode::NOT_FOUND);
+    assert_eq!(unknown_profile.status(), StatusCode::FORBIDDEN);
     let extra_query = send(
         &app,
         &format!("/v1/records/widgets/{RECORD_ID}/revisions?pageSize=1"),
@@ -500,7 +500,7 @@ async fn event_record_history_is_caller_bounded() {
     let unavailable_bytes = body_bytes(unavailable).await;
     assert_eq!(
         unavailable_status,
-        StatusCode::NOT_FOUND,
+        StatusCode::FORBIDDEN,
         "history without revision access is unavailable"
     );
     assert!(!String::from_utf8(unavailable_bytes)

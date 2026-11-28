@@ -429,7 +429,7 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
         Vec::new(),
     )
     .await;
-    assert_eq!(reader_entity.status(), StatusCode::NOT_FOUND);
+    assert_eq!(reader_entity.status(), StatusCode::FORBIDDEN);
     let reader_live = send(
         &app,
         Method::GET,
@@ -439,7 +439,7 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
         Vec::new(),
     )
     .await;
-    assert_eq!(reader_live.status(), StatusCode::NOT_FOUND);
+    assert_eq!(reader_live.status(), StatusCode::FORBIDDEN);
     for uri in [
         "/v1/statistics/records-by-category:live?accessProfile=reader&unknown=value",
         "/v1/statistics/records-by-category:live?accessProfile=reader&from=2026-01&from=2026-02",
@@ -453,7 +453,7 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
             Vec::new(),
         )
         .await;
-        assert_eq!(concealed.status(), StatusCode::NOT_FOUND);
+        assert_eq!(concealed.status(), StatusCode::FORBIDDEN);
     }
 
     let publisher = claims("publisher", false);
@@ -666,7 +666,7 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
         reader.clone(),
     )
     .await;
-    assert_eq!(unauthorized_publish.status(), StatusCode::NOT_FOUND);
+    assert_eq!(unauthorized_publish.status(), StatusCode::FORBIDDEN);
 
     let withdrawn = withdraw(&app, &prior_period, 1, "withdraw-one", publisher.clone()).await;
     assert_eq!(withdrawn.status(), StatusCode::OK);
@@ -3403,8 +3403,8 @@ async fn caller_filtered_openapi_hides_an_inaccessible_statistical_default() {
         Vec::new(),
     )
     .await;
-    let omitted = validate_openapi_json_response(&openapi, path, "get", omitted, 404).await;
-    assert_eq!(omitted["code"], "resource.not_found");
+    let omitted = validate_openapi_json_response(&openapi, path, "get", omitted, 200).await;
+    assert_eq!(omitted["live"]["accessProfile"], "analyst-wide");
 
     let explicit = send(
         &app,
@@ -4434,7 +4434,7 @@ async fn a_dry_run_is_unavailable_to_a_reader_and_a_live_analyst() {
         dry_run_fixture(statistics_registry_source(), "package-statistics-dry-run-3").await;
     for profile in ["reader", "analyst"] {
         let refused = dry_run(&app, &period, profile, claims(profile, false)).await;
-        assert_eq!(refused.status(), StatusCode::NOT_FOUND, "{profile}");
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{profile}");
     }
     database.cleanup().await;
 }
@@ -4813,8 +4813,8 @@ async fn exercise_statistical_profile_admission(releases: bool) {
         ] {
             let before = database.audit_records().len();
             let response = send(&app, Method::GET, path, Some(refused), &[], Vec::new()).await;
-            assert_eq!(response.status(), StatusCode::NOT_FOUND);
-            assert_eq!(body_json(response).await["code"], "resource.not_found");
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert_eq!(body_json(response).await["code"], "profile.not-authorized");
             let records = database.audit_records();
             assert_eq!(records.len(), before + 1);
             let refusal = &records[before];
@@ -4826,10 +4826,22 @@ async fn exercise_statistical_profile_admission(releases: bool) {
             );
         }
     }
-    for path in [
-        "/v1/statistics/records-by-category:live?accessProfile=canary-unknown-profile",
-        "/v1/statistics/records-by-category:live?accessProfile=reader",
-        "/v1/statistics/canary-unknown-dataset:live?accessProfile=canary-unknown-profile",
+    for (path, expected_status, expected_code) in [
+        (
+            "/v1/statistics/records-by-category:live?accessProfile=canary-unknown-profile",
+            StatusCode::FORBIDDEN,
+            "profile.not-authorized",
+        ),
+        (
+            "/v1/statistics/records-by-category:live?accessProfile=reader",
+            StatusCode::FORBIDDEN,
+            "profile.not-authorized",
+        ),
+        (
+            "/v1/statistics/canary-unknown-dataset:live?accessProfile=canary-unknown-profile",
+            StatusCode::NOT_FOUND,
+            "resource.not_found",
+        ),
     ] {
         let before = database.audit_records().len();
         let response = send(
@@ -4841,8 +4853,8 @@ async fn exercise_statistical_profile_admission(releases: bool) {
             Vec::new(),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        assert_eq!(body_json(response).await["code"], "resource.not_found");
+        assert_eq!(response.status(), expected_status);
+        assert_eq!(body_json(response).await["code"], expected_code);
         let records = database.audit_records();
         assert_eq!(records.len(), before + 1);
         assert_ne!(

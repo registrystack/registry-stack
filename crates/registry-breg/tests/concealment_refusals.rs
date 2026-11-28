@@ -464,9 +464,11 @@ async fn every_concealed_read_refusal_is_counted_logged_and_unchanged_on_the_wir
             "missing-scope",
             "scope",
             // The token carries another scope, so the line can be seen to name
-            // the declared one and not the presented one.
+            // the declared one and not the presented one. Select `reader`
+            // explicitly so selection by fit does not route the caller to
+            // `client-bound`, which requires no scope.
             read_request(
-                &record,
+                &format!("{record}?accessProfile=reader"),
                 Some(&token(with(
                     service_claims(),
                     "scope",

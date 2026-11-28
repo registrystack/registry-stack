@@ -87,10 +87,10 @@ async fn additions_require_add_even_when_the_caller_holds_edit_or_get() {
             profile,
         )
         .await;
-        assert_eq!(refused.status(), 404, "{profile}");
+        assert_eq!(refused.status(), 403, "{profile}");
         assert_eq!(
             refused.json::<Value>().await.unwrap()["code"],
-            "resource.not_found"
+            "profile.not-authorized"
         );
     }
     assert_eq!(count(&fixture).await, 0);
@@ -323,7 +323,7 @@ async fn additions_refuse_a_standing_agent() {
         "standing-agent-add",
     )
     .await;
-    assert_eq!(refused.status(), 404);
+    assert_eq!(refused.status(), 403);
     assert_eq!(count(&fixture).await, 0);
     drop(agent);
     fixture.finish().await;

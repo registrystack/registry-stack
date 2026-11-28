@@ -1458,6 +1458,73 @@ async fn committed_action_audit_precedes_lost_response_fault() {
     database.cleanup().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn action_admission_failure_is_byte_identical_for_existing_and_unknown_target_ids() {
+    let (database, registry, identity) = setup().await;
+    let mut app = app(&database, registry.clone(), identity, None);
+    let unpermitted = VerifiedRequestClaims::authenticated(
+        "registry_principal",
+        "unauthorized-caller",
+        BTreeSet::from(["unrelated:scope".to_owned()]),
+        None,
+        BTreeMap::from([(
+            "zone".to_owned(),
+            VerifiedClaimValue::direct_string("zone-a").unwrap(),
+        )]),
+    )
+    .unwrap();
+
+    let call = |parent_id: &str, key: &str| {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/actions/register-child")
+            .header("content-type", "application/json")
+            .header("idempotency-key", key)
+            .body(Body::from(
+                serde_json::to_vec(&json!({
+                    "input": {"parentId": parent_id, "label": "synthetic"}
+                }))
+                .unwrap(),
+            ))
+            .unwrap();
+        request.extensions_mut().insert(unpermitted.clone());
+        request
+    };
+
+    let existing = app.call(call(ID, "admit-existing")).await.unwrap();
+    assert_eq!(existing.status(), StatusCode::FORBIDDEN);
+    let existing_bytes = to_bytes(existing.into_body(), 64 * 1024).await.unwrap();
+
+    let unknown = app.call(call(OTHER_ID, "admit-unknown")).await.unwrap();
+    assert_eq!(unknown.status(), StatusCode::FORBIDDEN);
+    let unknown_bytes = to_bytes(unknown.into_body(), 64 * 1024).await.unwrap();
+
+    let mut existing_problem: Value = serde_json::from_slice(&existing_bytes).unwrap();
+    let mut unknown_problem: Value = serde_json::from_slice(&unknown_bytes).unwrap();
+    assert!(existing_problem["traceId"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+    assert!(unknown_problem["traceId"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+    existing_problem.as_object_mut().unwrap().remove("traceId");
+    unknown_problem.as_object_mut().unwrap().remove("traceId");
+    assert_eq!(
+        serde_json::to_vec(&existing_problem).unwrap(),
+        serde_json::to_vec(&unknown_problem).unwrap(),
+        "Action admission refusal must not distinguish existing and unknown target record ids"
+    );
+    assert_eq!(existing_problem["code"], "profile.not-authorized");
+    assert!(
+        counts(&database, &registry)
+            .await
+            .iter()
+            .all(|count| *count == 0),
+        "refused Action must not mutate the database"
+    );
+    database.cleanup().await;
+}
+
 fn q(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }

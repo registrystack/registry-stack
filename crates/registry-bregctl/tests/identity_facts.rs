@@ -873,3 +873,50 @@ fn a_single_unrestricted_entry_does_not_list_a_named_requester_client() {
     assert!(!ok, "{stdout}\n{stderr}");
     assert!(!output.exists());
 }
+
+#[test]
+fn two_issuer_entries_reaching_different_profiles_state_different_facts() {
+    let scratch = tempfile::tempdir().unwrap();
+    let runtime = two_issuer_runtime(scratch.path());
+    let text = std::fs::read_to_string(&runtime).unwrap();
+    let updated = text
+        .replace(
+            "        allowedClients: [generic-registry-client]\n",
+            "        allowedClients: [generic-registry-client]\n        accessProfiles: [operator]\n",
+        )
+        .replace(
+            "        allowedClients: [partner-client]\n",
+            "        allowedClients: [partner-client]\n        accessProfiles: [record-reader]\n",
+        );
+    assert!(updated.contains("accessProfiles: [operator]"));
+    assert!(updated.contains("accessProfiles: [record-reader]"));
+    std::fs::write(&runtime, updated).unwrap();
+
+    let primary_out = runtime.parent().unwrap().join("primary-facts.yaml");
+    let (ok, stdout, stderr) =
+        generate_with(&fixture(), &runtime, &primary_out, &["--issuer", "primary"]);
+    assert!(ok, "{stdout}\n{stderr}");
+    let primary_facts = read_facts(&primary_out);
+    let primary_ids: Vec<&str> = primary_facts
+        .access_profiles
+        .iter()
+        .map(|profile| profile.id.as_str())
+        .collect();
+    assert_eq!(primary_ids, ["operator"]);
+
+    let partners_out = runtime.parent().unwrap().join("partners-facts.yaml");
+    let (ok, stdout, stderr) = generate_with(
+        &fixture(),
+        &runtime,
+        &partners_out,
+        &["--issuer", "partners"],
+    );
+    assert!(ok, "{stdout}\n{stderr}");
+    let partners_facts = read_facts(&partners_out);
+    let partners_ids: Vec<&str> = partners_facts
+        .access_profiles
+        .iter()
+        .map(|profile| profile.id.as_str())
+        .collect();
+    assert_eq!(partners_ids, ["record-reader"]);
+}

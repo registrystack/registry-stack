@@ -87,6 +87,7 @@ pub struct VerifiedRequestClaims {
     recipients: BTreeSet<String>,
     scope_declaration: Option<ScopeDeclaration>,
     caller_issuer: Option<String>,
+    reachable_profiles: Option<BTreeSet<String>>,
 }
 
 /// Where a scope refusal records the values the operator declared: the name of
@@ -167,6 +168,14 @@ impl VerifiedRequestClaims {
         declaration.slot.set(declared);
     }
 
+    /// Clear any provisional scope refusal left by probing non-matching
+    /// candidate access profiles.
+    pub(crate) fn clear_declared_scope(&self) {
+        if let Some(declaration) = &self.scope_declaration {
+            declaration.slot.clear();
+        }
+    }
+
     pub fn authenticated(
         principal_claim: impl Into<String>,
         principal: impl Into<String>,
@@ -195,7 +204,24 @@ impl VerifiedRequestClaims {
             recipients: BTreeSet::new(),
             scope_declaration: None,
             caller_issuer: None,
+            reachable_profiles: None,
         })
+    }
+
+    /// Restrict the access profiles this caller may reach to those named on the
+    /// verifying issuer entry. `None` reaches every profile in the package.
+    #[must_use]
+    pub(crate) fn with_reachable_profiles(mut self, profiles: Option<BTreeSet<String>>) -> Self {
+        self.reachable_profiles = profiles;
+        self
+    }
+
+    /// True when the verifying issuer entry may reach `profile_id`.
+    #[must_use]
+    pub(crate) fn reaches_profile(&self, profile_id: &str) -> bool {
+        self.reachable_profiles
+            .as_ref()
+            .is_none_or(|profiles| profiles.contains(profile_id))
     }
 
     /// Name the issuer the caller is recorded under: the issuer of the entry

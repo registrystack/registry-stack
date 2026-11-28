@@ -312,7 +312,7 @@ async fn an_exact_read_refuses_what_it_does_not_serve() {
     assert_eq!(before_first.status(), StatusCode::BAD_REQUEST);
     assert_eq!(body_json(before_first).await["code"], "query.invalid");
 
-    // A profile that holds read-live and not read-exact sees no such route.
+    // A profile that holds read-live and not read-exact is refused on admission.
     let live_only = get(
         &app,
         "/v1/statistics/records-by-category:exact?accessProfile=live-reader&from=2025-03&to=2025-03",
@@ -320,7 +320,7 @@ async fn an_exact_read_refuses_what_it_does_not_serve() {
         None,
     )
     .await;
-    assert_eq!(live_only.status(), StatusCode::NOT_FOUND);
+    assert_eq!(live_only.status(), StatusCode::FORBIDDEN);
     let anchor = get(
         &app,
         "/v1/statistics/records-by-category:exact?accessProfile=analyst&from=2025-03&to=2025-03",
@@ -328,7 +328,7 @@ async fn an_exact_read_refuses_what_it_does_not_serve() {
         None,
     )
     .await;
-    assert_eq!(anchor.status(), StatusCode::NOT_FOUND);
+    assert_eq!(anchor.status(), StatusCode::FORBIDDEN);
 
     let unauthenticated = get(
         &app,

@@ -152,7 +152,12 @@ async fn authorize(
         Some(id),
     ) {
         Ok(authority) => authority,
-        Err(check) => {
+        Err(super::proposals::ProposalAdmissionError::Ambiguous(profiles)) => {
+            return Err(crate::correlation::ambiguous_access_profile_response(
+                profiles,
+            ));
+        }
+        Err(super::proposals::ProposalAdmissionError::Refused(check)) => {
             return Err(super::proposals::known_action_refusal(
                 mutations,
                 action,

@@ -106,7 +106,7 @@ The people in `dev.yaml` describe the callers that `rstack dev` can mint local t
 still decides what each token can read or change. In production, configure an issuer you trust to
 assert the claim.
 
-{/* Evidence: crates/registry-breg/src/api/mod.rs, authorize_direct_route(), authorize_profile_claims(),
+{/* Evidence: crates/registry-breg/src/api/mod.rs, authorize_direct_route_mode(), authorize_profile_claims(),
     concealed() and audited_read_concealment(); crates/registry-breg/src/compiler.rs, route_default_profile();
     crates/registry-breg/src/runtime_config.rs, OIDC issuer, allowed_clients and RawAuthorityClaimsConfig;
     products/breg/examples/facility/registry.yaml; products/breg/examples/facility/dev.yaml. */}
@@ -188,7 +188,7 @@ standing agents, and `bregctl check` reports `breg.access-profile.task-grant-row
 {/* Evidence: crates/registry-breg/src/auth.rs;
     crates/registry-breg/tests/http_auth.rs, task_grant_is_exactly_bound_and_cannot_fall_back_to_standing_authority;
     crates/registry-breg/tests/task_grant_row_findings.rs; crates/registry-breg/src/access.rs, breg.access.profile-row-boundary-not-writable and
-    breg.access.profile-writable-row-boundary; crates/registry-breg/src/api/mod.rs, authorize_direct_route();
+    breg.access.profile-writable-row-boundary; crates/registry-breg/src/api/mod.rs, authorize_direct_route_mode();
     crates/registry-breg/src/compiler.rs, breg.access-profile.standing-agent-direct-mutation-forbidden and
     breg.access-profile.task-grant-direct-mutation-forbidden;
     products/breg/fixtures/multi-reference-array-claim/dev.yaml;
@@ -269,7 +269,7 @@ The key gives no profile any access.
 
 {/* Evidence: crates/registry-breg/src/access.rs, breg.access.profile-related-disclosure and
     breg.access.requirements-read-path-row-boundary-unsupported; crates/registry-breg/src/api/mod.rs,
-    authorize_read_path_route(); crates/registry-bregctl/src/lib.rs, --deny-warnings;
+    authorize_read_path_route_mode(); crates/registry-bregctl/src/lib.rs, --deny-warnings;
     crates/registry-bregctl/src/starters.rs, facility-registry replacements;
     products/breg/examples/facility/registry.yaml. */}
 

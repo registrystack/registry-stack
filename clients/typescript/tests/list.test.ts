@@ -304,13 +304,14 @@ test('read refuses a private profile locally and preserves a 404 refusal', async
     return new Response(JSON.stringify({ type: 'https://id.registrystack.org/problems/registry-breg/resource/not_found', title: 'Not Found', status: 404, code: 'resource.not_found', detail: 'The requested resource was not found.', traceId: '11111111111111111111111111111111' }),
       { status: 404, headers: { 'Content-Type': 'application/problem+json' } })
   } })
-  await assert.rejects(client.read('facility', holderId),
-    { name: 'TypeError', message: 'Reading facility needs an access profile.' })
   await assert.rejects(client.read('facility', holderId, { accessProfile: 'private' } as never),
     { name: 'TypeError', message: 'Unknown access profile for reading facility.' })
   assert.equal(calls.length, 0)
+  await assert.rejects(client.read('facility', holderId), { kind: 'refused', status: 404 })
+  assert.equal(new URL(calls[0]!).searchParams.get('accessProfile'), null)
   await assert.rejects(client.read('facility', holderId, { accessProfile: 'facility-reader' }), { kind: 'refused', status: 404 })
-  assert.equal(calls.length, 1)
+  assert.equal(new URL(calls[1]!).searchParams.get('accessProfile'), 'facility-reader')
+  assert.equal(calls.length, 2)
 })
 
 function readTypeChecks(client: FacilityClient, licence: Client) {

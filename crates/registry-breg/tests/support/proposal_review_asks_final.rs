@@ -20,21 +20,27 @@ async fn answering_requires_the_human_owner_operation_and_current_row_boundary()
         Value::Null,
     )
     .await;
-    for (key, profile, caller) in [
+    for (key, profile, caller, expected_status, expected_code) in [
         (
             "wrong-grant",
             "staff",
             caller_claims("author-canary", ActorKind::Human),
+            StatusCode::FORBIDDEN,
+            "profile.not-authorized",
         ),
         (
             "non-owner",
             "clerk",
             caller_claims("other-applicant", ActorKind::Human),
+            StatusCode::NOT_FOUND,
+            "resource.not_found",
         ),
         (
             "agent",
             "clerk",
             caller_claims("author-canary", ActorKind::Agent),
+            StatusCode::FORBIDDEN,
+            "profile.not-authorized",
         ),
     ] {
         let refused = request_as(
@@ -47,8 +53,8 @@ async fn answering_requires_the_human_owner_operation_and_current_row_boundary()
             json!({"text":"unauthorized"}),
         )
         .await;
-        assert_eq!(refused.0, StatusCode::NOT_FOUND, "{key}: {}", refused.2);
-        assert_eq!(refused.2["code"], "resource.not_found", "{key}");
+        assert_eq!(refused.0, expected_status, "{key}: {}", refused.2);
+        assert_eq!(refused.2["code"], expected_code, "{key}");
     }
     let other = submitted(&fixture, "another-ask-owner").await;
     let other_binding = retained_binding(&fixture, other).await;
@@ -290,8 +296,8 @@ async fn a_stale_task_grant_cannot_answer_even_when_its_profile_lists_answer() {
         json!({"text":"unauthorized"}),
     )
     .await;
-    assert_eq!(refused.0, StatusCode::NOT_FOUND, "{}", refused.2);
-    assert_eq!(refused.2["code"], "resource.not_found");
+    assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.2);
+    assert_eq!(refused.2["code"], "profile.not-authorized");
     assert_eq!(fixture.database.admin.query_one("SELECT count(*) FROM registry_internal.registry_proposal_review_ask_answers WHERE proposal_id=$1", &[&id]).await.unwrap().get::<_,i64>(0), 0);
     fixture.finish().await;
 }

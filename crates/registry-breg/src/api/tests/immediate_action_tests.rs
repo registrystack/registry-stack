@@ -172,8 +172,16 @@ async fn task_granted_invoke_uses_exact_action_scope_and_frozen_subjects() {
         surface.context.task_grant().unwrap().subjects()["grantRegion"],
         "north"
     );
+    assert_eq!(
+        authorize_action(&service, route, &claims, &QueryOptions::default())
+            .expect("selection by fit chooses the sole admitting task-invoker profile")
+            .context
+            .selected_profile(),
+        "task-invoker"
+    );
+    let ordinary = QueryOptions::parse(Some("accessProfile=registrar"), false).unwrap();
     assert!(
-        authorize_action(&service, route, &claims, &QueryOptions::default()).is_none(),
+        authorize_action(&service, route, &claims, &ordinary).is_none(),
         "ordinary profile cannot accept task authority"
     );
     for (collection, operation) in [
@@ -1082,7 +1090,15 @@ fn action_authority_has_no_crud_requirement_or_profile_fallback() {
         Some("case-management"),
         false,
     );
-    assert!(authorize_action(&service, route, &supervisor, &QueryOptions::default()).is_none());
+    assert_eq!(
+        authorize_action(&service, route, &supervisor, &QueryOptions::default())
+            .expect("selection by fit chooses the sole admitting supervisor profile")
+            .context
+            .selected_profile(),
+        "supervisor"
+    );
+    let registrar = QueryOptions::parse(Some("accessProfile=registrar"), false).unwrap();
+    assert!(authorize_action(&service, route, &supervisor, &registrar).is_none());
     let explicit = QueryOptions::parse(Some("accessProfile=supervisor"), false).unwrap();
     assert!(authorize_action(&service, route, &supervisor, &explicit)
         .unwrap()
@@ -1594,7 +1610,7 @@ impl RecordReadService for NoopRecords {
 }
 
 #[test]
-fn action_without_default_requires_explicit_profile_even_when_token_has_authority() {
+fn action_without_default_selects_by_fit_and_refuses_ambiguity() {
     let source = PROJECT.replace("    default: true\n", "");
     let project = parse_project_yaml(source.as_bytes()).unwrap();
     let registry = Arc::new(compile_project(&project, &[], CompileProfile::Authoring).unwrap());
@@ -1612,7 +1628,14 @@ fn action_without_default_requires_explicit_profile_even_when_token_has_authorit
         Some("case-management"),
         true,
     );
-    assert!(authorize_action(&service, route, &authorized, &QueryOptions::default()).is_none());
+    // Only `registrar` is granted on this action, or if multiple profiles admit
+    // without a default, ambiguity names them.
+    let result = authorize_action_checked(&service, route, &authorized, &QueryOptions::default());
+    match result {
+        Ok(surface) => assert_eq!(surface.context.selected_profile(), "registrar"),
+        Err(ActionAdmissionError::Ambiguous(profiles)) => assert!(profiles.len() >= 2),
+        Err(other) => panic!("unexpected action admission error: {other:?}"),
+    }
     let explicit = QueryOptions::parse(Some("accessProfile=registrar"), false).unwrap();
     assert_eq!(
         authorize_action(&service, route, &authorized, &explicit)
@@ -2073,7 +2096,10 @@ async fn task_statistics_reads_bind_the_grant_to_the_request_principal_and_purpo
     };
     for (case, claims) in [("principal", &other_principal), ("purpose", &other_purpose)] {
         assert_eq!(
-            read(claims).err().map(|refusal| refusal.reason),
+            read(claims).err().and_then(|err| match err {
+                RouteAdmissionError::Refused(refusal) => Some(refusal.reason),
+                RouteAdmissionError::Ambiguous(_) => None,
+            }),
             Some(ReadRefusalReason::ProfileAdmission),
             "a grant for another {case} cannot read released statistics"
         );

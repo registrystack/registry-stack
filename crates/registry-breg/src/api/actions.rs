@@ -16,6 +16,13 @@ pub(super) struct AuthorizedActionSurface<'a> {
     pub route: &'a CompiledActionRoute,
     pub action: &'a CompiledAction,
     pub context: AuthorizedActionContext,
+    pub admitted_profiles: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum ActionAdmissionError {
+    Refused(FailedCheck),
+    Ambiguous(Vec<String>),
 }
 
 pub(super) fn visible_actions<'a>(
@@ -28,7 +35,7 @@ pub(super) fn visible_actions<'a>(
         .actions()
         .routes
         .iter()
-        .filter_map(|route| authorize_action(service, route, claims, options))
+        .filter_map(|route| authorize_action_mode(service, route, claims, options, true).ok())
         .collect()
 }
 
@@ -96,15 +103,23 @@ pub(super) fn metadata(surfaces: &[AuthorizedActionSurface<'_>]) -> Value {
             .iter()
             .filter(|surface| surface.route.kind == ActionRouteKind::Invoke)
             .map(|surface| {
-                crate::artifacts::public_action_metadata_entry(
+                let mut entry = crate::artifacts::public_action_metadata_entry(
                     surface.action,
                     Some(surface.context.selected_profile()),
-                )
+                );
+                if let Some(object) = entry.as_object_mut() {
+                    object.insert(
+                        "accessProfiles".to_owned(),
+                        json!(surface.admitted_profiles),
+                    );
+                }
+                entry
             })
             .collect(),
     )
 }
 
+#[cfg(test)]
 fn authorize_action<'a>(
     service: &'a HttpService,
     route: &'a CompiledActionRoute,
@@ -115,15 +130,26 @@ fn authorize_action<'a>(
 }
 
 /// The admission of one Action route. The refusal names the first check that
-/// failed, for the operator only.
+/// failed, for the operator only; multiple admitting profiles without a default
+/// return [`ActionAdmissionError::Ambiguous`].
 fn authorize_action_checked<'a>(
     service: &'a HttpService,
     route: &'a CompiledActionRoute,
     claims: &VerifiedRequestClaims,
     options: &QueryOptions,
-) -> Result<AuthorizedActionSurface<'a>, FailedCheck> {
+) -> Result<AuthorizedActionSurface<'a>, ActionAdmissionError> {
+    authorize_action_mode(service, route, claims, options, false)
+}
+
+fn authorize_action_mode<'a>(
+    service: &'a HttpService,
+    route: &'a CompiledActionRoute,
+    claims: &VerifiedRequestClaims,
+    options: &QueryOptions,
+    discovery: bool,
+) -> Result<AuthorizedActionSurface<'a>, ActionAdmissionError> {
     if service.mutations.is_none() {
-        return Err(FailedCheck::Visibility);
+        return Err(ActionAdmissionError::Refused(FailedCheck::Visibility));
     }
     let inventory = service.registry.actions();
     // A caller cannot construct an alternate path, operation or action under a
@@ -131,7 +157,7 @@ fn authorize_action_checked<'a>(
     if !inventory.routes.contains(route)
         || !matches!(route.operation, Operation::Invoke | Operation::Start)
     {
-        return Err(FailedCheck::Operation);
+        return Err(ActionAdmissionError::Refused(FailedCheck::Operation));
     }
     let access = inventory
         .access
@@ -141,133 +167,208 @@ fn authorize_action_checked<'a>(
                 && entry.action_id == route.action_id
                 && entry.operation == route.operation
         })
-        .ok_or(FailedCheck::AccessProfile)?;
-    let selected = options
-        .access_profile()
-        .map(String::as_str)
-        .or(access.default_profile_id.as_deref())
-        .ok_or(FailedCheck::AccessProfile)?;
-    if !access.profile_ids.contains(selected)
-        || !route.access_profiles.iter().any(|id| id == selected)
-    {
-        return Err(FailedCheck::AccessProfile);
-    }
+        .ok_or(ActionAdmissionError::Refused(FailedCheck::AccessProfile))?;
     let action = inventory
         .actions
         .iter()
         .find(|action| action.id == route.action_id)
-        .ok_or(FailedCheck::Operation)?;
-    if route.operation == Operation::Start {
-        proposals::authorize_checked(
-            &service.registry,
-            action,
-            claims,
-            Some(selected),
-            crate::postgres::ProposalAuthorityOperation::Start,
-            None,
-        )?;
-    } else if claims.grant().is_none()
-        && (claims.actor_subject().is_some()
-            || claims.actor_kind() == Some(registry_platform_oidc::ActorKind::Agent))
-    {
-        return Err(FailedCheck::TaskGrantMissing);
-    }
-    let grant = action
-        .permissions
+        .ok_or(ActionAdmissionError::Refused(FailedCheck::Operation))?;
+    let mut candidates = route
+        .access_profiles
         .iter()
-        .find(|grant| grant.profile_id == selected)
-        .ok_or(FailedCheck::AccessProfile)?;
-    if !grant.operations.contains(&route.operation) {
-        return Err(FailedCheck::Operation);
-    }
-    if grant.principal_claim.as_deref() != claims.principal_claim() {
-        return Err(FailedCheck::TokenClaims);
-    }
-    if !grant
-        .required_scopes
-        .iter()
-        .all(|scope| claims.has_scope(scope))
-    {
-        claims.declare_scope_refusal(&grant.required_scopes, Some(&grant.profile_id));
-        return Err(FailedCheck::Scope);
-    }
-    if !grant.required_purposes.is_empty()
-        && !claims
-            .purpose()
-            .is_some_and(|purpose| grant.required_purposes.contains(purpose))
-    {
-        return Err(FailedCheck::Purpose);
-    }
-    if let Some(expected) = grant.actor_kind {
-        let actual = claims.actor_kind().ok_or(FailedCheck::ActorKind)?;
-        if !matches!(
-            (expected, actual),
-            (
-                crate::contract::ActorKindSource::Human,
-                registry_platform_oidc::ActorKind::Human
-            ) | (
-                crate::contract::ActorKindSource::Agent,
-                registry_platform_oidc::ActorKind::Agent
-            ) | (
-                crate::contract::ActorKindSource::Service,
-                registry_platform_oidc::ActorKind::Service
+        .filter(|id| access.profile_ids.contains(id.as_str()) && claims.reaches_profile(id))
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    candidates.sort_unstable();
+    candidates.dedup();
+
+    let try_profile = |selected: &str| -> Result<AuthorizedActionSurface<'a>, FailedCheck> {
+        if route.operation == Operation::Start {
+            proposals::authorize_checked(
+                &service.registry,
+                action,
+                claims,
+                Some(selected),
+                crate::postgres::ProposalAuthorityOperation::Start,
+                None,
             )
-        ) {
-            return Err(FailedCheck::ActorKind);
-        }
-        if route.operation == Operation::Invoke
-            && expected == crate::contract::ActorKindSource::Agent
-            && claims.actor_subject().is_none()
-            && claims.grant().is_none()
+            .map_err(|err| match err {
+                proposals::ProposalAdmissionError::Refused(check) => check,
+                proposals::ProposalAdmissionError::Ambiguous(_) => FailedCheck::AccessProfile,
+            })?;
+        } else if claims.grant().is_none()
+            && (claims.actor_subject().is_some()
+                || claims.actor_kind() == Some(registry_platform_oidc::ActorKind::Agent))
         {
             return Err(FailedCheck::TaskGrantMissing);
         }
-    }
-    // A delegated token acts for its principal; only a grant written for
-    // agents may admit it, never one that accepts every kind.
-    if claims.actor_subject().is_some()
-        && grant.actor_kind != Some(crate::contract::ActorKindSource::Agent)
-    {
-        return Err(FailedCheck::Delegation);
-    }
-    if !grant.requester_clients.is_empty()
-        && !claims
-            .requester_client()
-            .is_some_and(|client| grant.requester_clients.contains(client))
-    {
-        return Err(FailedCheck::RequesterClient);
-    }
-    let principal = claims.principal().ok_or(FailedCheck::TokenClaims)?;
-    let task_grant = if route.operation == Operation::Invoke {
-        action_task_grant_binding(action, grant, claims)?
-    } else {
-        None
-    };
-    let target_authority = grant
-        .targets
-        .iter()
-        .map(|target| {
-            Some((
-                target.entity_id.clone(),
-                verified_row_boundaries_from_sources(&target.row_boundaries, claims)?,
-            ))
+        let grant = action
+            .permissions
+            .iter()
+            .find(|grant| grant.profile_id == selected)
+            .ok_or(FailedCheck::AccessProfile)?;
+        if !grant.operations.contains(&route.operation) {
+            return Err(FailedCheck::Operation);
+        }
+        if grant.principal_claim.as_deref() != claims.principal_claim() {
+            return Err(FailedCheck::TokenClaims);
+        }
+        if !grant
+            .required_scopes
+            .iter()
+            .all(|scope| claims.has_scope(scope))
+        {
+            claims.declare_scope_refusal(&grant.required_scopes, Some(&grant.profile_id));
+            return Err(FailedCheck::Scope);
+        }
+        if !grant.required_purposes.is_empty()
+            && !claims
+                .purpose()
+                .is_some_and(|purpose| grant.required_purposes.contains(purpose))
+        {
+            return Err(FailedCheck::Purpose);
+        }
+        if let Some(expected) = grant.actor_kind {
+            let actual = claims.actor_kind().ok_or(FailedCheck::ActorKind)?;
+            if !matches!(
+                (expected, actual),
+                (
+                    crate::contract::ActorKindSource::Human,
+                    registry_platform_oidc::ActorKind::Human
+                ) | (
+                    crate::contract::ActorKindSource::Agent,
+                    registry_platform_oidc::ActorKind::Agent
+                ) | (
+                    crate::contract::ActorKindSource::Service,
+                    registry_platform_oidc::ActorKind::Service
+                )
+            ) {
+                return Err(FailedCheck::ActorKind);
+            }
+            if route.operation == Operation::Invoke
+                && expected == crate::contract::ActorKindSource::Agent
+                && claims.actor_subject().is_none()
+                && claims.grant().is_none()
+            {
+                return Err(FailedCheck::TaskGrantMissing);
+            }
+        }
+        // A delegated token acts for its principal; only a grant written for
+        // agents may admit it, never one that accepts every kind.
+        if claims.actor_subject().is_some()
+            && grant.actor_kind != Some(crate::contract::ActorKindSource::Agent)
+        {
+            return Err(FailedCheck::Delegation);
+        }
+        if !grant.requester_clients.is_empty()
+            && !claims
+                .requester_client()
+                .is_some_and(|client| grant.requester_clients.contains(client))
+        {
+            return Err(FailedCheck::RequesterClient);
+        }
+        let principal = claims.principal().ok_or(FailedCheck::TokenClaims)?;
+        let task_grant = if route.operation == Operation::Invoke {
+            action_task_grant_binding(action, grant, claims)?
+        } else {
+            None
+        };
+        let target_authority = grant
+            .targets
+            .iter()
+            .map(|target| {
+                Some((
+                    target.entity_id.clone(),
+                    verified_row_boundaries_from_sources(&target.row_boundaries, claims)?,
+                ))
+            })
+            .collect::<Option<BTreeMap<_, _>>>()
+            .ok_or(FailedCheck::RowBoundary)?;
+        Ok(AuthorizedActionSurface {
+            route,
+            action,
+            context: AuthorizedActionContext::new(
+                action.id.clone(),
+                principal.to_owned(),
+                claims.purpose().map(str::to_owned),
+                selected.to_owned(),
+                target_authority,
+                grant.results.clone(),
+            )
+            .with_audit_context(claims)
+            .with_task_grant(task_grant),
+            admitted_profiles: vec![selected.to_owned()],
         })
-        .collect::<Option<BTreeMap<_, _>>>()
-        .ok_or(FailedCheck::RowBoundary)?;
-    Ok(AuthorizedActionSurface {
-        route,
-        action,
-        context: AuthorizedActionContext::new(
-            action.id.clone(),
-            principal.to_owned(),
-            claims.purpose().map(str::to_owned),
-            selected.to_owned(),
-            target_authority,
-            grant.results.clone(),
-        )
-        .with_audit_context(claims)
-        .with_task_grant(task_grant),
-    })
+    };
+
+    if let Some(selected) = options.access_profile().map(String::as_str) {
+        if !candidates.contains(&selected) {
+            return Err(ActionAdmissionError::Refused(FailedCheck::AccessProfile));
+        }
+        return try_profile(selected).map_err(ActionAdmissionError::Refused);
+    }
+
+    let mut admitted = Vec::new();
+    let mut default_refusal = None;
+    let mut first_refusal = None;
+    for &candidate in &candidates {
+        match try_profile(candidate) {
+            Ok(surface) => admitted.push(surface),
+            Err(check) => {
+                if access.default_profile_id.as_deref() == Some(candidate) {
+                    default_refusal = Some((candidate, check));
+                }
+                if first_refusal.is_none() {
+                    first_refusal = Some((candidate, check));
+                }
+            }
+        }
+    }
+    if admitted.is_empty() {
+        let (chosen_id, check) = default_refusal
+            .or(first_refusal)
+            .map(|(id, c)| (Some(id), c))
+            .unwrap_or((None, FailedCheck::AccessProfile));
+        if check == FailedCheck::Scope {
+            if let Some(grant) = chosen_id.and_then(|id| {
+                action
+                    .permissions
+                    .iter()
+                    .find(|grant| grant.profile_id == id)
+            }) {
+                claims.declare_scope_refusal(&grant.required_scopes, Some(&grant.profile_id));
+            }
+        } else {
+            claims.clear_declared_scope();
+        }
+        return Err(ActionAdmissionError::Refused(check));
+    }
+    claims.clear_declared_scope();
+    let admitted_ids = admitted
+        .iter()
+        .map(|surface| surface.context.selected_profile().to_owned())
+        .collect::<Vec<_>>();
+    if admitted.len() == 1 {
+        let mut surface = admitted.remove(0);
+        surface.admitted_profiles = admitted_ids;
+        return Ok(surface);
+    }
+    if let Some(default_id) = access.default_profile_id.as_deref() {
+        if let Some(position) = admitted
+            .iter()
+            .position(|surface| surface.context.selected_profile() == default_id)
+        {
+            let mut surface = admitted.remove(position);
+            surface.admitted_profiles = admitted_ids;
+            return Ok(surface);
+        }
+    }
+    if discovery {
+        let mut surface = admitted.remove(0);
+        surface.admitted_profiles = admitted_ids;
+        return Ok(surface);
+    }
+    Err(ActionAdmissionError::Ambiguous(admitted_ids))
 }
 
 fn action_task_grant_binding(
@@ -329,7 +430,12 @@ pub(super) async fn dispatch(
     }
     let surface = match authorize_action_checked(&service, &route, &claims, &options) {
         Ok(surface) => surface,
-        Err(check) => return refusal(profile_not_authorized(check)).await,
+        Err(ActionAdmissionError::Ambiguous(profiles)) => {
+            return crate::correlation::ambiguous_access_profile_response(profiles);
+        }
+        Err(ActionAdmissionError::Refused(check)) => {
+            return refusal(profile_not_authorized(check)).await;
+        }
     };
     if !single_content_type(&headers, "application/json") {
         return refusal(unsupported_media_type()).await;

@@ -68,6 +68,7 @@ fn operation(
         "sourceRecordType": surface.entity.id,
         "responseRecordType": surface.response_entity.id,
         "accessProfile": surface.context.selected_profile(),
+        "accessProfiles": surface.admitted_profiles,
         "requiredCapabilities": required_capabilities(surface.route.operation),
         "recordTypeLabel": entity_label(service, surface),
         "identifier": {"apiName": "id", "location": "envelope"},

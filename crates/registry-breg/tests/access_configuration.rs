@@ -860,7 +860,7 @@ fn default_profile_refusals_name_the_entity_the_operation_and_the_profiles() {
             .iter()
             .find(|parameter| parameter["name"] == "accessProfile")
             .unwrap();
-        assert_eq!(selector["required"], true);
+        assert_eq!(selector["required"], false);
     }
 
     let mut two_defaults = without_default.clone();

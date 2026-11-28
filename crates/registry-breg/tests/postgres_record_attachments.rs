@@ -986,29 +986,47 @@ async fn profiles_without_the_grant_or_outside_the_row_boundary_cannot_read() {
     );
     assert!(!String::from_utf8_lossy(&viewed.body).contains("evidence"));
     let refusals = [
-        download(&fixture, viewer(), &record, "evidence", Some("viewer")).await,
-        download(&fixture, clerk("zone-b"), &record, "evidence", None).await,
-        download(&fixture, clerk("zone-a"), &record, "missing", None).await,
-        download(
-            &fixture,
-            clerk("zone-a"),
-            &Uuid::new_v4().to_string(),
-            "evidence",
-            None,
-        )
-        .await,
-        download(&fixture, clerk("zone-a"), "not-a-record", "evidence", None).await,
-        download(
-            &fixture,
-            claims("viewer", "zone-a", "application:view"),
-            &record,
-            "evidence",
-            Some("auditor"),
-        )
-        .await,
+        (
+            download(&fixture, viewer(), &record, "evidence", Some("viewer")).await,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            download(&fixture, clerk("zone-b"), &record, "evidence", None).await,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            download(&fixture, clerk("zone-a"), &record, "missing", None).await,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            download(
+                &fixture,
+                clerk("zone-a"),
+                &Uuid::new_v4().to_string(),
+                "evidence",
+                None,
+            )
+            .await,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            download(&fixture, clerk("zone-a"), "not-a-record", "evidence", None).await,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            download(
+                &fixture,
+                claims("viewer", "zone-a", "application:view"),
+                &record,
+                "evidence",
+                Some("auditor"),
+            )
+            .await,
+            StatusCode::FORBIDDEN,
+        ),
     ];
-    for refusal in refusals {
-        assert_eq!(refusal.status, StatusCode::NOT_FOUND);
+    for (refusal, expected_status) in refusals {
+        assert_eq!(refusal.status, expected_status);
         assert!(!refusal.body.windows(EVIDENCE.len()).any(|w| w == EVIDENCE));
         assert!(refusal.headers.get("repr-digest").is_none());
     }
@@ -1047,7 +1065,7 @@ async fn early_download_refusals_audit_the_attachment_operation_without_caller_v
             record.to_string(),
             "evidence",
             "",
-            StatusCode::NOT_FOUND,
+            StatusCode::FORBIDDEN,
             DOWNLOAD_OPERATION,
         ),
         (

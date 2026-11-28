@@ -2995,7 +2995,7 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
         (
             "unauthorized",
             Some(api_claims("wrong-purpose", Some("zone-a"))),
-            StatusCode::NOT_FOUND,
+            StatusCode::FORBIDDEN,
         ),
     ] {
         let response = send(
@@ -3200,7 +3200,7 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
             br#"{"data":{"jurisdiction":"zone-a","label":"blocked","quantity":1}}"#.to_vec(),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{label}");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{label}");
         assert_refusal_counted(&counted_before, expected_check, label).await;
         assert_eq!(
             durable_counts(&database, &table).await.current,
@@ -4015,8 +4015,8 @@ async fn refusal_audit_records_only_compiled_access_profiles() {
         br#"{"data":{"jurisdiction":"zone-a","label":"unreleased","quantity":1}}"#.to_vec(),
     )
     .await;
-    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
-    assert_eq!(body_json(unknown).await["code"], "resource.not_found");
+    assert_eq!(unknown.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body_json(unknown).await["code"], "profile.not-authorized");
 
     // A compiled profile the route grants is the profile the refusal was
     // evaluated under, so the audit keeps it.
@@ -4032,7 +4032,7 @@ async fn refusal_audit_records_only_compiled_access_profiles() {
         br#"{"data":{"jurisdiction":"zone-a","label":"unreleased","quantity":1}}"#.to_vec(),
     )
     .await;
-    assert_eq!(compiled_profile.status(), StatusCode::NOT_FOUND);
+    assert_eq!(compiled_profile.status(), StatusCode::FORBIDDEN);
 
     // Without a caller-supplied profile the route default is recorded.
     let defaulted = send(
@@ -4047,7 +4047,7 @@ async fn refusal_audit_records_only_compiled_access_profiles() {
         br#"{"data":{"jurisdiction":"zone-a","label":"unreleased","quantity":1}}"#.to_vec(),
     )
     .await;
-    assert_eq!(defaulted.status(), StatusCode::NOT_FOUND);
+    assert_eq!(defaulted.status(), StatusCode::FORBIDDEN);
 
     let refusals = refusal_audit_envelopes(&database).await;
     assert_eq!(refusals.len(), 3);
