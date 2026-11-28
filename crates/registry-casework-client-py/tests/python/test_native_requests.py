@@ -30,8 +30,13 @@ class _Handler(BaseHTTPRequestHandler):
     review_feed_responses: list[dict] = []
 
     def do_GET(self) -> None:  # noqa: N802
+        parts = urlsplit(self.path)
+        query = parse_qs(parts.query)
         self.observations.append({
             "path": self.path,
+            "route": parts.path,
+            "access_profile": query.get("accessProfile", [""])[0] if "accessProfile" in query else "",
+            "has_access_profile": "accessProfile" in query,
             "authorization": self.headers.get("authorization", ""),
             "profile": self.headers.get("registry-casework-profile", ""),
             "review_profile": self.headers.get("registry-review-profile", ""),
@@ -45,10 +50,10 @@ class _Handler(BaseHTTPRequestHandler):
                 "This cursor has expired. Start again without a cursor and deduplicate entries by eventId.",
             )
             return
-        if self.path.startswith("/tenant/v1/review-results?"):
+        if parts.path == "/tenant/v1/review-results":
             self.respond(self.review_feed_responses.pop(0))
             return
-        if self.path == f"/tenant/v1/review-requests/{ITEM_ID}/result":
+        if parts.path == f"/tenant/v1/review-requests/{ITEM_ID}/result":
             self.respond({
                 "resultId": "00000000-0000-4000-8000-000000000099",
                 "requestId": ITEM_ID,
@@ -72,7 +77,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "availableUntil": "2026-10-19T00:00:00Z",
             })
             return
-        if self.path == f"/tenant/v1/review-tasks/{ITEM_ID}":
+        if parts.path == f"/tenant/v1/review-tasks/{ITEM_ID}":
             self.respond({
                 "taskId": OTHER_ITEM_ID,
                 "requestId": ITEM_ID,
@@ -84,7 +89,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "state": "open",
             })
             return
-        if self.path.startswith("/tenant/v1/review-tasks/own-decisions?"):
+        if parts.path == "/tenant/v1/review-tasks/own-decisions":
             self.respond({
                 "items": [{
                     "taskId": ITEM_ID, "requestId": OTHER_ITEM_ID,
@@ -97,10 +102,12 @@ class _Handler(BaseHTTPRequestHandler):
                 }], "status": "complete",
             })
             return
-        if self.path in (
-            f"/tenant/v1/review-tasks/supervision?queue=reviews&requestId={request_id}"
-            f"&cursor={SUPERVISORY_CURSOR}&limit=10"
-            for request_id in (OTHER_ITEM_ID, ITEM_ID)
+        if (
+            parts.path == "/tenant/v1/review-tasks/supervision"
+            and query.get("queue") == ["reviews"]
+            and query.get("requestId") in ([OTHER_ITEM_ID], [ITEM_ID])
+            and query.get("cursor") == [SUPERVISORY_CURSOR]
+            and query.get("limit") == ["10"]
         ):
             self.respond({
                 "items": [{
@@ -114,7 +121,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "status": "complete",
             })
             return
-        if self.path == f"/tenant/v1/review-tasks/{ITEM_ID}/context":
+        if parts.path == f"/tenant/v1/review-tasks/{ITEM_ID}/context":
             self.respond({
                 "taskId": ITEM_ID,
                 "requestId": "10000000-0000-4000-8000-000000000001",
@@ -175,13 +182,13 @@ class _Handler(BaseHTTPRequestHandler):
                 },
             })
             return
-        if self.path == "/tenant/v1/directory/holidays/statutory/revisions/7":
+        if parts.path == "/tenant/v1/directory/holidays/statutory/revisions/7":
             self.respond({
                 "holidaySet": "statutory",
                 "revision": 7,
                 "dates": ["2026-09-11"],
             })
-        elif self.path.startswith(f"/tenant/v1/review-requests/{ITEM_ID}/history?"):
+        elif parts.path == f"/tenant/v1/review-requests/{ITEM_ID}/history":
             # Review history pages bind a present cursor to the final
             # returned event, so the fixture serves the entry it names.
             self.respond({
@@ -194,9 +201,9 @@ class _Handler(BaseHTTPRequestHandler):
                 }],
                 "nextCursor": EXPIRED_CURSOR,
             })
-        elif self.path == f"/tenant/v1/review-requests/{ITEM_ID}/clocks":
+        elif parts.path == f"/tenant/v1/review-requests/{ITEM_ID}/clocks":
             self.respond([])
-        elif self.path.startswith("/tenant/v1/directory/targets?"):
+        elif parts.path == "/tenant/v1/directory/targets":
             self.respond({
                 "items": [{
                     "issuer": "https://id.example",
@@ -206,9 +213,9 @@ class _Handler(BaseHTTPRequestHandler):
                 "nextCursor": "target-next",
                 "status": "complete",
             })
-        elif urlsplit(self.path).path == "/tenant/v1/review-tasks":
+        elif parts.path == "/tenant/v1/review-tasks":
             self.respond({"items": [], "nextCursor": None, "status": "complete"})
-        elif self.path.startswith("/tenant/v1/directory/absences?"):
+        elif parts.path == "/tenant/v1/directory/absences":
             self.respond({
                 "directoryRevision": 12,
                 "items": [],
@@ -229,10 +236,16 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("content-length", "0"))
         body = json.loads(self.rfile.read(length))
+        parts = urlsplit(self.path)
+        query = parse_qs(parts.query)
         self.observations.append({
             "path": self.path,
+            "route": parts.path,
+            "access_profile": query.get("accessProfile", [""])[0] if "accessProfile" in query else "",
+            "has_access_profile": "accessProfile" in query,
             "authorization": self.headers.get("authorization", ""),
             "profile": self.headers.get("registry-casework-profile", ""),
+            "review_profile": self.headers.get("registry-review-profile", ""),
             "source_profile": self.headers.get("registry-source-profile", ""),
             "idempotency_key": self.headers.get("idempotency-key", ""),
             "body": json.dumps(body, sort_keys=True),
@@ -247,10 +260,10 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get("idempotency-key") == "undeclared-outcome-key":
             self.respond_outcome_refusal()
             return
-        if self.path == "/tenant/v1/directory/holidays":
+        if parts.path == "/tenant/v1/directory/holidays":
             self.respond(body["document"], status=201)
             return
-        if self.path == "/tenant/v1/directory/clocks/recompute/preview":
+        if parts.path == "/tenant/v1/directory/clocks/recompute/preview":
             self.respond({
                 "previewId": PREVIEW_ID,
                 "clockId": body["clockId"],
@@ -266,16 +279,16 @@ class _Handler(BaseHTTPRequestHandler):
                 }],
             })
             return
-        if self.path == "/tenant/v1/directory/clocks/recompute/apply":
+        if parts.path == "/tenant/v1/directory/clocks/recompute/apply":
             self.respond({
                 "previewId": body["previewId"],
                 "appliedOccurrences": [CLOCK_OCCURRENCE_ID],
             })
             return
-        if self.path.startswith("/tenant/v1/directory/caseload/preview"):
+        if parts.path == "/tenant/v1/directory/caseload/preview":
             self.respond({"items": [], "status": "complete"})
             return
-        if self.path == f"/tenant/v1/review-requests/{ITEM_ID}/notes":
+        if parts.path == f"/tenant/v1/review-requests/{ITEM_ID}/notes":
             self.respond({
                 "eventId": EXPIRED_CURSOR,
                 "requestId": ITEM_ID,
@@ -289,10 +302,16 @@ class _Handler(BaseHTTPRequestHandler):
     def do_PUT(self) -> None:  # noqa: N802
         length = int(self.headers.get("content-length", "0"))
         body = json.loads(self.rfile.read(length))
+        parts = urlsplit(self.path)
+        query = parse_qs(parts.query)
         self.observations.append({
             "path": self.path,
+            "route": parts.path,
+            "access_profile": query.get("accessProfile", [""])[0] if "accessProfile" in query else "",
+            "has_access_profile": "accessProfile" in query,
             "authorization": self.headers.get("authorization", ""),
             "profile": self.headers.get("registry-casework-profile", ""),
+            "review_profile": self.headers.get("registry-review-profile", ""),
             "source_profile": self.headers.get("registry-source-profile", ""),
             "if_match": self.headers.get("if-match", ""),
             "idempotency_key": self.headers.get("idempotency-key", ""),
@@ -401,6 +420,26 @@ class NativeRequestTests(unittest.TestCase):
     def test_description_ignores_additive_response_members(self) -> None:
         description = self.client.description("staff-token", "staff")
         self.assertEqual(description["value"]["projectId"], "fixture")
+        self.assertEqual(_Handler.observations[0]["access_profile"], "staff")
+        self.assertEqual(_Handler.observations[0]["profile"], "")
+        self.assertEqual(_Handler.observations[0]["review_profile"], "")
+
+    def test_omitted_profile_sends_no_access_profile_query_or_header(self) -> None:
+        description = self.client.description("staff-token")
+        self.assertEqual(description["value"]["projectId"], "fixture")
+        observation = _Handler.observations[0]
+        self.assertEqual(observation["path"], "/tenant/v1/casework")
+        self.assertFalse(observation["has_access_profile"])
+        self.assertEqual(observation["profile"], "")
+        self.assertEqual(observation["review_profile"], "")
+
+        absences = self.client.absences("staff-token", None, "source-one", {"limit": 10})
+        self.assertEqual(absences["value"]["directoryRevision"], 12)
+        second = _Handler.observations[1]
+        self.assertEqual(parse_qs(urlsplit(second["path"]).query), {"limit": ["10"]})
+        self.assertFalse(second["has_access_profile"])
+        self.assertEqual(second["profile"], "")
+        self.assertEqual(second["review_profile"], "")
 
     def test_review_result_feed_preserves_distinct_ids_and_refuses_nil_correlations(self) -> None:
         entry = {
@@ -434,11 +473,17 @@ class NativeRequestTests(unittest.TestCase):
         self.assertEqual(len(_Handler.observations), 3)
         self.assertEqual(_Handler.review_feed_responses, [])
         for observation in _Handler.observations:
+            self.assertEqual(observation["route"], "/tenant/v1/review-results")
             self.assertEqual(
-                observation["path"],
-                f"/tenant/v1/review-results?cursor={CLOCK_OCCURRENCE_ID}&limit=1",
+                parse_qs(urlsplit(observation["path"]).query),
+                {
+                    "cursor": [CLOCK_OCCURRENCE_ID],
+                    "limit": ["1"],
+                    "accessProfile": ["requester"],
+                },
             )
-            self.assertEqual(observation["review_profile"], "requester")
+            self.assertEqual(observation["review_profile"], "")
+            self.assertEqual(observation["profile"], "")
 
 
     def test_review_task_context_uses_exact_route_and_source_profile(self) -> None:
@@ -453,10 +498,12 @@ class NativeRequestTests(unittest.TestCase):
         self.assertEqual(context["value"]["asks"][0]["answer"], {'text': 'source answer from BReg', 'documents': [], 'answeredAt': '2026-11-27T01:00:00Z'})
         observation = _Handler.observations[0]
         self.assertEqual(
-            observation["path"], f"/tenant/v1/review-tasks/{ITEM_ID}/context"
+            observation["route"], f"/tenant/v1/review-tasks/{ITEM_ID}/context"
         )
+        self.assertEqual(observation["access_profile"], "staff")
         self.assertEqual(observation["authorization"], "Bearer staff-token")
-        self.assertEqual(observation["profile"], "staff")
+        self.assertEqual(observation["profile"], "")
+        self.assertEqual(observation["review_profile"], "")
         self.assertEqual(observation["source_profile"], "source-one")
 
     def test_supervisory_review_tasks_use_exact_route_and_bounded_row(self) -> None:
@@ -472,12 +519,19 @@ class NativeRequestTests(unittest.TestCase):
             CLOCK_OCCURRENCE_ID,
         )
         observation = _Handler.observations[0]
+        self.assertEqual(observation["route"], "/tenant/v1/review-tasks/supervision")
         self.assertEqual(
-            observation["path"],
-            f"/tenant/v1/review-tasks/supervision?queue=reviews&requestId={OTHER_ITEM_ID}"
-            f"&cursor={SUPERVISORY_CURSOR}&limit=10",
+            parse_qs(urlsplit(observation["path"]).query),
+            {
+                "queue": ["reviews"],
+                "requestId": [OTHER_ITEM_ID],
+                "cursor": [SUPERVISORY_CURSOR],
+                "limit": ["10"],
+                "accessProfile": ["supervisor"],
+            },
         )
-        self.assertEqual(observation["profile"], "supervisor")
+        self.assertEqual(observation["profile"], "")
+        self.assertEqual(observation["review_profile"], "")
         self.assertEqual(observation["source_profile"], "source-one")
 
     def test_own_decisions_preserve_reference_and_pinned_receipt(self) -> None:
@@ -490,8 +544,18 @@ class NativeRequestTests(unittest.TestCase):
         self.assertEqual(row["decisionReceipt"]["outcome"], "confirm")
         self.assertEqual(row["decisionReceipt"]["outcomeLabel"], "Confirm")
         observation = _Handler.observations[0]
-        self.assertEqual(observation["path"], f"/tenant/v1/review-tasks/own-decisions?queue=reviews&cursor={SUPERVISORY_CURSOR}&limit=10")
-        self.assertEqual(observation["profile"], "staff")
+        self.assertEqual(observation["route"], "/tenant/v1/review-tasks/own-decisions")
+        self.assertEqual(
+            parse_qs(urlsplit(observation["path"]).query),
+            {
+                "queue": ["reviews"],
+                "cursor": [SUPERVISORY_CURSOR],
+                "limit": ["10"],
+                "accessProfile": ["staff"],
+            },
+        )
+        self.assertEqual(observation["profile"], "")
+        self.assertEqual(observation["review_profile"], "")
         self.assertEqual(observation["source_profile"], "source-one")
         with self.assertRaises(CaseworkClientError) as raised:
             self.client.own_review_decisions("staff-token", "staff", {"queue": "another"})
@@ -675,8 +739,12 @@ class NativeRequestTests(unittest.TestCase):
         )
         self.assertEqual(review_page["value"]["nextCursor"], EXPIRED_CURSOR)
         self.assertEqual(
-            _Handler.observations[0]["path"],
-            f"/tenant/v1/review-requests/{ITEM_ID}/history?limit=25",
+            _Handler.observations[0]["route"],
+            f"/tenant/v1/review-requests/{ITEM_ID}/history",
+        )
+        self.assertEqual(
+            parse_qs(urlsplit(_Handler.observations[0]["path"]).query),
+            {"limit": ["25"], "accessProfile": ["staff"]},
         )
         self.assertEqual(_Handler.observations[0]["source_profile"], "source-one")
 
@@ -690,9 +758,10 @@ class NativeRequestTests(unittest.TestCase):
         )
         self.assertEqual(note["value"]["kind"], "note")
         self.assertEqual(
-            _Handler.observations[1]["path"],
+            _Handler.observations[1]["route"],
             f"/tenant/v1/review-requests/{ITEM_ID}/notes",
         )
+        self.assertEqual(_Handler.observations[1]["access_profile"], "staff")
         self.assertEqual(_Handler.observations[1]["source_profile"], "source-one")
         self.assertEqual(_Handler.observations[1]["idempotency_key"], "note-1")
 
@@ -704,9 +773,10 @@ class NativeRequestTests(unittest.TestCase):
         )
         self.assertEqual(clocks["value"], [])
         self.assertEqual(
-            _Handler.observations[2]["path"],
+            _Handler.observations[2]["route"],
             f"/tenant/v1/review-requests/{ITEM_ID}/clocks",
         )
+        self.assertEqual(_Handler.observations[2]["access_profile"], "staff")
         self.assertEqual(_Handler.observations[2]["source_profile"], "source-one")
 
 
@@ -743,9 +813,11 @@ class NativeRequestTests(unittest.TestCase):
                 "personSubject": ["absent-officer"],
                 "cursor": ["opaque-target-cursor"],
                 "limit": ["25"],
+                "accessProfile": ["supervisor"],
             },
         )
-        self.assertEqual(observation["profile"], "supervisor")
+        self.assertEqual(observation["profile"], "")
+        self.assertEqual(observation["review_profile"], "")
         self.assertEqual(observation["source_profile"], "")
 
     def test_absence_list_carries_pagination_after_source_profile(self) -> None:
@@ -764,7 +836,7 @@ class NativeRequestTests(unittest.TestCase):
         observation = _Handler.observations[0]
         self.assertEqual(
             parse_qs(urlsplit(observation["path"]).query),
-            {"cursor": ["opaque-absence-cursor"], "limit": ["1000"]},
+            {"cursor": ["opaque-absence-cursor"], "limit": ["1000"], "accessProfile": ["staff"]},
         )
         self.assertEqual(observation["source_profile"], "source-one")
 
@@ -789,9 +861,11 @@ class NativeRequestTests(unittest.TestCase):
         self.assertEqual(updated["value"]["teams"][0]["members"][0]["displayName"], "Staff One")
         self.assertEqual(len(_Handler.observations), 1)
         observation = _Handler.observations[0]
-        self.assertEqual(observation["path"], "/tenant/v1/directory/teams/intake")
+        self.assertEqual(observation["route"], "/tenant/v1/directory/teams/intake")
+        self.assertEqual(observation["access_profile"], "administrator")
         self.assertEqual(observation["authorization"], "Bearer administrator-token")
-        self.assertEqual(observation["profile"], "administrator")
+        self.assertEqual(observation["profile"], "")
+        self.assertEqual(observation["review_profile"], "")
         self.assertEqual(observation["source_profile"], "")
         self.assertEqual(observation["if_match"], '"3"')
         self.assertEqual(observation["idempotency_key"], "exact-team-update-key")

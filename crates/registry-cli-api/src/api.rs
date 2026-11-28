@@ -103,6 +103,7 @@ pub struct LocalConnection {
     headers: HeaderMap,
     trusted_root_certificates: Option<Zeroizing<Vec<u8>>>,
     access_profile: Option<String>,
+    access_profile_query_param: Option<String>,
     reserved_headers: Vec<HeaderName>,
 }
 
@@ -172,6 +173,7 @@ impl LocalConnection {
             headers: HeaderMap::new(),
             trusted_root_certificates: None,
             access_profile: None,
+            access_profile_query_param: None,
             reserved_headers: Vec::new(),
         })
     }
@@ -179,6 +181,23 @@ impl LocalConnection {
     pub(crate) fn with_access_profile(mut self, profile: Option<String>) -> Self {
         self.access_profile = profile;
         self
+    }
+
+    fn apply_access_profile_query_param(mut self, param_name: &str) -> Result<Self, ApiError> {
+        if self.access_profile.is_none() {
+            return Ok(self);
+        }
+        if param_name.is_empty()
+            || !param_name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            return Err(ApiError::Configuration(
+                "a product adapter supplied an invalid access-profile query parameter".to_owned(),
+            ));
+        }
+        self.access_profile_query_param = Some(param_name.to_owned());
+        Ok(self)
     }
 
     fn apply_access_profile(mut self, header_names: &[&str]) -> Result<Self, ApiError> {
@@ -246,6 +265,21 @@ pub fn run_api_with_profile_headers(
     runtime.block_on(execute(args, connection))
 }
 
+/// Execute one request, applying a saved caller profile as the adapter-owned query parameter.
+pub fn run_api_with_profile_query_param(
+    product: &str,
+    args: ApiArgs,
+    param_name: &str,
+) -> Result<(), ApiError> {
+    let connection =
+        resolve_connection(product, &args)?.apply_access_profile_query_param(param_name)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| ApiError::Exchange)?;
+    runtime.block_on(execute(args, connection))
+}
+
 fn resolve_connection(product: &str, args: &ApiArgs) -> Result<LocalConnection, ApiError> {
     if let Some(url) = &args.url {
         let connection = match &args.token_file {
@@ -259,7 +293,18 @@ fn resolve_connection(product: &str, args: &ApiArgs) -> Result<LocalConnection, 
 
 async fn execute(args: ApiArgs, connection: LocalConnection) -> Result<(), ApiError> {
     let method = request_method(&args)?;
-    let url = request_url(&connection.base_url, &args.path)?;
+    let mut url = request_url(&connection.base_url, &args.path)?;
+    if let (Some(param_name), Some(profile)) = (
+        connection.access_profile_query_param.as_deref(),
+        connection.access_profile.as_deref(),
+    ) {
+        if url.query_pairs().any(|(key, _)| key == param_name) {
+            return Err(ApiError::Usage(format!(
+                "PATH must not set {param_name} when the saved connection already selects an access profile"
+            )));
+        }
+        url.query_pairs_mut().append_pair(param_name, profile);
+    }
     let mut client_builder = OutboundClientBuilder::new()
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(10))

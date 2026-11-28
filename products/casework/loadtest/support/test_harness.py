@@ -36,11 +36,7 @@ seed = importlib.util.module_from_spec(SEED_SPEC)
 SEED_SPEC.loader.exec_module(seed)
 
 EXAMPLE = REPOSITORY / "products/casework/examples/standalone-decision"
-HEADER = (
-    "Authorization: Bearer header.payload.signature\n"
-    "Registry-Casework-Profile: staff\n"
-    "Registry-Review-Profile: staff\n"
-)
+HEADER = "Authorization: Bearer header.payload.signature\n"
 RUN_ID = "0123456789abcdef0123456789abcdef"
 
 
@@ -60,20 +56,21 @@ class LifecycleStub:
                 parts = urllib.parse.urlsplit(self.path)
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length) if length else b""
+                query = urllib.parse.parse_qs(parts.query)
                 with stub.lock:
                     stub.requests.append(
                         {
                             "method": self.command,
                             "path": parts.path,
-                            "query": urllib.parse.parse_qs(parts.query),
-                            "profile": self.headers.get("Registry-Casework-Profile"),
+                            "query": query,
+                            "profile": (query.get("accessProfile") or [None])[0],
                             "ifMatch": self.headers.get("If-Match"),
                             "idempotencyKey": self.headers.get("Idempotency-Key"),
                             "authorization": self.headers.get("Authorization"),
                             "bodyLength": len(body),
                         }
                     )
-                return parts.path, urllib.parse.parse_qs(parts.query)
+                return parts.path, query
 
             def _send(self, status: int, document: object | None = None) -> None:
                 payload = json.dumps(document).encode() if document is not None else b""

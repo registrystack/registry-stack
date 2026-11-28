@@ -190,11 +190,10 @@ fn execute_step(
     let path = expand_text(&step.path, lookup)?;
     let mut url = request_url(&urls[&step.product], &path)?;
     let person = step.person.as_ref().map(|alias| &input.plan.people[alias]);
-    if step.product == Product::Breg {
-        select_access_profile(
-            &mut url,
-            &person.expect("validated BReg step").grants[&step.product].profile,
-        )?;
+    if matches!(step.product, Product::Breg | Product::Casework) {
+        if let Some(person) = person {
+            select_access_profile(&mut url, &person.grants[&step.product].profile)?;
+        }
     }
 
     let headers = step
@@ -237,10 +236,6 @@ fn execute_step(
             let token = issuer.startup_token(input, person, step.product)?;
             request = request.bearer_auth(&*token);
             if step.product == Product::Casework {
-                let profile = &person.grants[&step.product].profile;
-                request = request
-                    .header("Registry-Casework-Profile", profile)
-                    .header("Registry-Review-Profile", profile);
                 let sends_source_profile = headers
                     .iter()
                     .any(|(name, _)| name.eq_ignore_ascii_case("Registry-Source-Profile"));
@@ -1436,12 +1431,19 @@ mod tests {
         assert_eq!(report.result, "passed", "{:?}", report.steps[0].reason);
 
         let raw = captured.join().unwrap();
+        let request_line = raw.lines().next().unwrap_or("");
+        assert!(
+            request_line.starts_with("GET /v1/review-tasks?accessProfile=staff HTTP/"),
+            "unexpected request line: {request_line}"
+        );
         let mut headers = BTreeMap::new();
         for line in raw.lines().skip(1) {
             if let Some((name, value)) = line.split_once(':') {
                 headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
             }
         }
+        assert!(!headers.contains_key("registry-casework-profile"));
+        assert!(!headers.contains_key("registry-review-profile"));
         let decode_aud = |header_name: &str| {
             let value = headers
                 .get(header_name)

@@ -395,13 +395,15 @@ fn review_result_complete<'py>(
 
 fn auth<'a>(
     token: &'a BearerToken,
-    profile: &'a str,
+    profile: Option<&'a str>,
     source_profile: Option<&'a str>,
     source: Option<&'a (BearerToken, String)>,
 ) -> CaseworkAuth<'a> {
     let auth = match source_profile {
-        Some(source) => CaseworkAuth::new(token, profile).with_source_profile(source),
-        None => CaseworkAuth::new(token, profile),
+        Some(source) => {
+            CaseworkAuth::with_optional_profile(token, profile).with_source_profile(source)
+        }
+        None => CaseworkAuth::with_optional_profile(token, profile),
     };
     match source {
         Some((token, profile)) => auth.with_source_credential(
@@ -547,11 +549,12 @@ impl CaseworkClient {
         Ok(Self { inner, runtime })
     }
 
+    #[pyo3(signature = (token, profile=None))]
     fn description<'py>(
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
         complete(
@@ -568,7 +571,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         idempotency_key: &str,
         request: &Bound<'_, PyAny>,
         expected_submission_digest: &str,
@@ -596,7 +599,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         request_id: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
@@ -616,7 +619,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         accepted: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let accepted = accepted_input(py, accepted)?;
@@ -632,12 +635,12 @@ impl CaseworkClient {
         )
     }
 
-    #[pyo3(signature = (token, profile, query=None))]
+    #[pyo3(signature = (token, profile=None, query=None))]
     fn review_results<'py>(
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         query: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
@@ -658,7 +661,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         accepted: &Bound<'_, PyAny>,
         idempotency_key: &str,
         request: &Bound<'_, PyAny>,
@@ -679,11 +682,12 @@ impl CaseworkClient {
         )
     }
 
+    #[pyo3(signature = (token, profile=None))]
     fn review_policies<'py>(
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
         complete(
@@ -701,7 +705,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         policy_id: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
@@ -716,12 +720,12 @@ impl CaseworkClient {
         )
     }
 
-    #[pyo3(signature = (token, profile, query=None, source_profile=None, source_credential=None))]
+    #[pyo3(signature = (token, profile=None, query=None, source_profile=None, source_credential=None))]
     fn own_review_decisions<'py>(
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         query: Option<&Bound<'py, PyAny>>,
         source_profile: Option<&str>,
         source_credential: Option<&Bound<'_, PyAny>>,
@@ -740,12 +744,12 @@ impl CaseworkClient {
         )
     }
 
-    #[pyo3(signature = (token, profile, query=None, source_profile=None, source_credential=None))]
+    #[pyo3(signature = (token, profile=None, query=None, source_profile=None, source_credential=None))]
     fn review_tasks<'py>(
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         query: Option<&Bound<'_, PyAny>>,
         source_profile: Option<&str>,
         source_credential: Option<&Bound<'_, PyAny>>,
@@ -764,12 +768,12 @@ impl CaseworkClient {
         )
     }
 
-    #[pyo3(signature = (token, profile, query=None, source_profile=None, source_credential=None))]
+    #[pyo3(signature = (token, profile=None, query=None, source_profile=None, source_credential=None))]
     fn next_review_task<'py>(
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         query: Option<&Bound<'_, PyAny>>,
         source_profile: Option<&str>,
         source_credential: Option<&Bound<'_, PyAny>>,
@@ -788,12 +792,12 @@ impl CaseworkClient {
         )
     }
 
-    #[pyo3(signature = (token, profile, query=None, source_profile=None, source_credential=None))]
+    #[pyo3(signature = (token, profile=None, query=None, source_profile=None, source_credential=None))]
     fn review_task_holdings<'py>(
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         query: Option<&Bound<'_, PyAny>>,
         source_profile: Option<&str>,
         source_credential: Option<&Bound<'_, PyAny>>,
@@ -817,7 +821,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         task_id: &str,
         source_profile: Option<&str>,
         source_credential: Option<&Bound<'_, PyAny>>,
@@ -836,12 +840,12 @@ impl CaseworkClient {
         )
     }
 
-    #[pyo3(signature = (token, profile, query=None, source_profile=None, source_credential=None))]
+    #[pyo3(signature = (token, profile=None, query=None, source_profile=None, source_credential=None))]
     fn supervisory_review_tasks<'py>(
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         query: Option<&Bound<'_, PyAny>>,
         source_profile: Option<&str>,
         source_credential: Option<&Bound<'_, PyAny>>,
@@ -865,7 +869,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         task_id: &str,
         source_profile: Option<&str>,
         source_credential: Option<&Bound<'_, PyAny>>,
@@ -889,7 +893,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         task_id: &str,
         source_profile: Option<&str>,
         source_credential: Option<&Bound<'_, PyAny>>,
@@ -914,7 +918,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         task_id: &str,
         source_profile: Option<&str>,
         source_credential: Option<&Bound<'_, PyAny>>,
@@ -939,7 +943,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         task_id: &str,
         expected_revision: i64,
         idempotency_key: &str,
@@ -969,7 +973,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         task_id: &str,
         grant_id: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
@@ -994,7 +998,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         task_id: &str,
         expected_revision: i64,
         idempotency_key: &str,
@@ -1022,7 +1026,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         task_id: &str,
         expected_revision: i64,
         idempotency_key: &str,
@@ -1048,7 +1052,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         task_id: &str,
         expected_revision: i64,
         idempotency_key: &str,
@@ -1080,7 +1084,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         task_id: &str,
         expected_revision: i64,
         idempotency_key: &str,
@@ -1111,7 +1115,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         task_id: &str,
         source_profile: Option<&str>,
         source_credential: Option<&Bound<'_, PyAny>>,
@@ -1136,7 +1140,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         task_id: &str,
         expected_revision: i64,
         idempotency_key: &str,
@@ -1168,7 +1172,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         task_id: &str,
         expected_revision: i64,
         idempotency_key: &str,
@@ -1197,7 +1201,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         task_id: &str,
         expected_revision: i64,
         idempotency_key: &str,
@@ -1229,7 +1233,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         task_id: &str,
         expected_revision: i64,
         idempotency_key: &str,
@@ -1262,7 +1266,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         request_id: &str,
         query: Option<&Bound<'_, PyAny>>,
         source_profile: Option<&str>,
@@ -1290,7 +1294,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         request_id: &str,
         idempotency_key: &str,
         note: &Bound<'_, PyAny>,
@@ -1319,7 +1323,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         request_id: &str,
         source_profile: Option<&str>,
         source_credential: Option<&Bound<'_, PyAny>>,
@@ -1342,7 +1346,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         event_id: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
@@ -1397,11 +1401,12 @@ impl CaseworkClient {
         )
     }
 
+    #[pyo3(signature = (token, profile=None))]
     fn directory<'py>(
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
         complete(
@@ -1417,7 +1422,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         query: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let query: DirectoryTargetsQuery = input(py, query)?;
@@ -1438,7 +1443,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         expected_revision: i64,
         idempotency_key: &str,
         request: &Bound<'_, PyAny>,
@@ -1463,7 +1468,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         team_id: &str,
         expected_directory_revision: i64,
         idempotency_key: &str,
@@ -1485,12 +1490,12 @@ impl CaseworkClient {
         )
     }
 
-    #[pyo3(signature = (token, profile, source_profile=None, query=None))]
+    #[pyo3(signature = (token, profile=None, source_profile=None, query=None))]
     fn absences<'py>(
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         source_profile: Option<&str>,
         query: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
@@ -1513,7 +1518,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         expected_directory_revision: i64,
         idempotency_key: &str,
         absence: &Bound<'_, PyAny>,
@@ -1540,7 +1545,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         absence_id: &str,
         expected_directory_revision: i64,
         idempotency_key: &str,
@@ -1570,7 +1575,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         absence_id: &str,
         expected_directory_revision: i64,
         idempotency_key: &str,
@@ -1597,7 +1602,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         movement: &Bound<'_, PyAny>,
         source_profile: Option<&str>,
         source_credential: Option<&Bound<'_, PyAny>>,
@@ -1622,7 +1627,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         idempotency_key: &str,
         request: &Bound<'_, PyAny>,
         source_profile: Option<&str>,
@@ -1647,7 +1652,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         holiday_set: &str,
         revision: u64,
     ) -> PyResult<Bound<'py, PyAny>> {
@@ -1668,7 +1673,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         idempotency_key: &str,
         request: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
@@ -1691,7 +1696,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         request: &Bound<'_, PyAny>,
         source_credential: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
@@ -1714,7 +1719,7 @@ impl CaseworkClient {
         &self,
         py: Python<'py>,
         token: &str,
-        profile: &str,
+        profile: Option<&str>,
         idempotency_key: &str,
         request: &Bound<'_, PyAny>,
         source_credential: Option<&Bound<'_, PyAny>>,

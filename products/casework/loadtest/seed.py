@@ -89,14 +89,11 @@ class DevTokenSource:
             lines = path.read_text(encoding="ascii").strip().split("\n")
         except (OSError, subprocess.SubprocessError, UnicodeError) as error:
             raise SeedError("could not acquire a fresh rstack dev token") from error
-        # The bearer line comes first; the Casework and review profiles follow.
         value = lines[0]
         if (
             not value.startswith("Authorization: Bearer ")
             or value.count(".") != 2
-            or len(lines) > 3
-            or len(lines) > 1 and not lines[1].startswith("Registry-Casework-Profile: ")
-            or len(lines) > 2 and not lines[2].startswith("Registry-Review-Profile: ")
+            or len(lines) != 1
         ):
             raise SeedError("rstack dev token header is malformed")
         self._authorization = value.split(": ", 1)[1]
@@ -183,10 +180,9 @@ def create_requests(
         nonlocal done
         status, document = client.request(
             "POST",
-            "/v1/review-requests",
+            "/v1/review-requests?accessProfile=requester",
             {
                 "Authorization": tokens.authorization(),
-                "Registry-Casework-Profile": "requester",
                 "Content-Type": "application/json",
                 "Idempotency-Key": f"lt-seed-{nonce}-{index:07d}",
             },
@@ -217,13 +213,13 @@ def staff_tasks(client: Client, tokens: DevTokenSource, wanted: set[str]) -> lis
     cursor: str | None = None
     pages = 0
     while True:
-        path = f"/v1/review-tasks?queue=decisions&limit={LIST_LIMIT}"
+        path = f"/v1/review-tasks?queue=decisions&limit={LIST_LIMIT}&accessProfile=staff"
         if cursor:
             path += f"&cursor={cursor}"
         status, document = client.request(
             "GET",
             path,
-            {"Authorization": tokens.authorization(), "Registry-Casework-Profile": "staff"},
+            {"Authorization": tokens.authorization()},
             None,
             "list review tasks",
         )

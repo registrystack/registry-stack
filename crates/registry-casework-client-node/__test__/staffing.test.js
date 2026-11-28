@@ -32,16 +32,21 @@ test('next and holdings preserve exact binding/reference selectors and disclosed
     assert.equal(url.searchParams.get('subjectDigest'), subject.digest);
     assert.equal(url.searchParams.get('reference'), 'REF-7');
     assert.equal(url.searchParams.get('sort'), 'reference');
-    assert.equal(request.headers['registry-casework-profile'], 'staff');
+    assert.equal(url.searchParams.get('accessProfile'), 'staff');
+    assert.equal(request.headers['registry-casework-profile'], undefined);
+    assert.equal(request.headers['registry-review-profile'], undefined);
     assert.equal(request.headers['registry-source-profile'], undefined);
   }
 });
 test('caseload and clock application send only the reviewed preview ID and caller key', async t => {
   const selected = { taskId: id, revision: 3 };
   const clock = { ...selected, deadlineAt: task.deadlineAt };
-  const { client, requests } = await fixture(t, path => path.includes('caseload')
-    ? path.endsWith('preview') ? { previewId, directoryRevision: 4, tasks: [selected], expiresAt: '2026-10-14T01:00:00Z' } : { moved: [selected] }
-    : path.endsWith('preview') ? { previewId, directoryRevision: 4, tasks: [clock], expiresAt: '2026-10-14T01:00:00Z' } : { tasks: [clock] });
+  const { client, requests } = await fixture(t, path => {
+    const pathname = new URL(path, 'http://fixture').pathname;
+    return pathname.includes('caseload')
+      ? pathname.endsWith('preview') ? { previewId, directoryRevision: 4, tasks: [selected], expiresAt: '2026-10-14T01:00:00Z' } : { moved: [selected] }
+      : pathname.endsWith('preview') ? { previewId, directoryRevision: 4, tasks: [clock], expiresAt: '2026-10-14T01:00:00Z' } : { tasks: [clock] };
+  });
   const movement = { from: { issuer: 'https://issuer.example', subject: 'staff-1' }, to: { issuer: 'https://issuer.example', subject: 'staff-2' }, reason: 'Cover' };
   const preview = await client.previewCaseloadMove('staff-token', 'staff', movement);
   assert.deepEqual((await client.applyCaseloadMove('staff-token', 'staff', 'move-7', { previewId: preview.value.previewId })).value, { moved: [selected] });
@@ -73,7 +78,7 @@ test('askApplicant sends the ask under the revision and checks the waiting task'
   const asked = await client.askApplicant('staff-token', 'staff', id, 2, 'ask-1', body);
   assert.equal(asked.value.task.marker, 'waiting');
   assert.equal(asked.value.ask.state, 'open');
-  assert.equal(requests[0].path, `/tenant/v1/review-tasks/${id}/asks`);
+  assert.equal(requests[0].path, `/tenant/v1/review-tasks/${id}/asks?accessProfile=staff`);
   assert.equal(requests[0].headers['if-match'], '"2"');
   assert.equal(requests[0].headers['idempotency-key'], 'ask-1');
   assert.deepEqual(requests[0].body, body);

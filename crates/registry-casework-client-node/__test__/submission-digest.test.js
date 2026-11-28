@@ -73,7 +73,7 @@ test(`computed digest composes with ${pinned ? 'pinned' : 'current'} policy admi
   assert.deepEqual((await submit(digest)).value, accepted);
   await assert.rejects(() => submit(`sha256:${'c'.repeat(64)}`), (error) => error instanceof CaseworkClientError && error.kind === 'protocol');
   assert.equal(seen.length, 3, 'admission never silently retries');
-  assert.equal(seen[0].path, '/tenant/v1/review-requests');
+  assert.equal(seen[0].path, '/tenant/v1/review-requests?accessProfile=requester');
   assert.equal(seen[0].key, 'retained-submission-key');
   assert.deepEqual(JSON.parse(seen[0].body), request);
   assert.deepEqual(seen[1], seen[0]);

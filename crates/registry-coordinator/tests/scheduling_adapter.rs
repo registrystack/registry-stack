@@ -876,6 +876,7 @@ async fn each_attempt_reacquires_exact_task_authority_and_never_retries_in_the_c
     let grants = authority.received_requests().await.unwrap();
     assert_eq!(grants.len(), 2);
     assert!(grants.iter().all(|request| request.body.is_empty()
+        && request.url.query_pairs().all(|(k, _)| k != "accessProfile")
         && request.headers.get("registry-casework-profile").is_none()));
     assert_eq!(product.received_requests().await.unwrap().len(), 2);
     assert_eq!(

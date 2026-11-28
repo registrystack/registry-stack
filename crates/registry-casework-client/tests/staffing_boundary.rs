@@ -211,8 +211,10 @@ async fn staffing_selectors_and_preview_ids_cross_the_exact_public_routes() {
     assert_eq!(calls.len(), 8);
     for (path, headers, _) in calls.iter() {
         assert!(path.starts_with("/tenant/v1/"));
+        assert!(path.contains("accessProfile=staff"), "{path}");
         assert_eq!(headers["authorization"], "Bearer staff-token");
-        assert_eq!(headers["registry-casework-profile"], "staff");
+        assert!(headers.get("registry-casework-profile").is_none());
+        assert!(headers.get("registry-review-profile").is_none());
         assert!(!headers.contains_key("registry-source-profile"));
     }
     assert!(calls[0].0.contains("subjectVersion=3"));

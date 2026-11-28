@@ -4,8 +4,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{HoldingSummary, IssuerPrincipal, Page, TeamRecord};
 
-pub const CASEWORK_PROFILE_HEADER: &str = "registry-casework-profile";
-pub const ACCESS_PROFILE_QUERY_PARAM: &str = "accessProfile";
 pub const SOURCE_PROFILE_HEADER: &str = "registry-source-profile";
 /// A separate, invocation-local human credential for the pinned source provider.
 pub const SOURCE_AUTHORIZATION_HEADER: &str = "registry-source-authorization";

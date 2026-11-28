@@ -4,13 +4,13 @@ use registry_platform_httputil::client::BearerToken;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// Authentication and explicit profile selection for exactly one call.
+/// Authentication and optional profile selection for exactly one call.
 ///
 /// The client borrows the token, attaches it to one request, and never retains
 /// it in client state or a recovery object.
 pub struct CaseworkAuth<'a> {
     pub token: &'a BearerToken,
-    pub profile: &'a str,
+    pub profile: Option<&'a str>,
     pub source_profile: Option<&'a str>,
     pub source_credential: Option<HumanSourceCredential<'a>>,
 }
@@ -43,6 +43,26 @@ impl<'a> CaseworkAuth<'a> {
     pub fn new(token: &'a BearerToken, profile: &'a str) -> Self {
         Self {
             token,
+            profile: Some(profile),
+            source_profile: None,
+            source_credential: None,
+        }
+    }
+
+    #[must_use]
+    pub fn without_profile(token: &'a BearerToken) -> Self {
+        Self {
+            token,
+            profile: None,
+            source_profile: None,
+            source_credential: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_optional_profile(token: &'a BearerToken, profile: Option<&'a str>) -> Self {
+        Self {
+            token,
             profile,
             source_profile: None,
             source_credential: None,
@@ -67,7 +87,7 @@ impl fmt::Debug for CaseworkAuth<'_> {
         formatter
             .debug_struct("CaseworkAuth")
             .field("token", &"<redacted>")
-            .field("profile", &"<selected>")
+            .field("profile", &self.profile.map(|_| "<selected>"))
             .field("source_profile", &self.source_profile.map(|_| "<selected>"))
             .field("source_credential", &self.source_credential)
             .finish()

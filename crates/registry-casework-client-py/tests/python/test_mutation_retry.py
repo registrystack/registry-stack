@@ -114,7 +114,7 @@ class MutationRetryTests(unittest.TestCase):
         self.assertEqual(outcome["value"], RECORD)
         self.assertEqual(len(_Scripted.observations), 2)
         first, resend = _Scripted.observations
-        self.assertEqual(first["path"], "/tenant/v1/directory/absences")
+        self.assertEqual(first["path"], "/tenant/v1/directory/absences?accessProfile=administrator")
         self.assertEqual(first["idempotency_key"], KEY)
         self.assertEqual(first["if_match"], '"2"')
         self.assertEqual(resend, first)

@@ -12,7 +12,7 @@ use std::{
 
 use fs2::FileExt as _;
 use registry_cli_api::{
-    run_api, run_api_with_profile_headers, run_connection, AddConnectionArgs, ApiArgs,
+    run_api, run_api_with_profile_query_param, run_connection, AddConnectionArgs, ApiArgs,
     CheckConnectionArgs, ConnectionCommand, ListConnectionArgs, ShowConnectionArgs,
     UseConnectionArgs,
 };
@@ -436,27 +436,21 @@ fn saved_connections_add_show_use_reread_credentials_and_acquire_private_key_jwt
     let missing_headers = run_api("casework", profiled.clone())
         .expect_err("a saved profile requires adapter-owned header names");
     assert_eq!(missing_headers.exit_code(), 1);
-    run_api_with_profile_headers(
-        "casework",
-        profiled.clone(),
-        &["Registry-Casework-Profile", "Registry-Review-Profile"],
-    )
-    .unwrap();
-    let casework_request = String::from_utf8(casework_requests.recv().unwrap())
-        .unwrap()
-        .to_ascii_lowercase();
-    assert!(casework_request.contains("authorization: bearer replacement-token\r\n"));
-    assert!(casework_request.contains("registry-casework-profile: staff\r\n"));
-    assert!(casework_request.contains("registry-review-profile: staff\r\n"));
+    run_api_with_profile_query_param("casework", profiled.clone(), "accessProfile").unwrap();
+    let casework_request = String::from_utf8(casework_requests.recv().unwrap()).unwrap();
+    let casework_request_lower = casework_request.to_ascii_lowercase();
+    assert!(
+        casework_request.starts_with("GET /prefix/v1/status?accessProfile=staff HTTP/"),
+        "{casework_request}"
+    );
+    assert!(casework_request_lower.contains("authorization: bearer replacement-token\r\n"));
+    assert!(!casework_request_lower.contains("registry-casework-profile"));
+    assert!(!casework_request_lower.contains("registry-review-profile"));
 
     let mut overriding = profiled;
-    overriding.header = vec!["Registry-Casework-Profile: attacker-profile".to_owned()];
-    let error = run_api_with_profile_headers(
-        "casework",
-        overriding,
-        &["Registry-Casework-Profile", "Registry-Review-Profile"],
-    )
-    .expect_err("a CLI header must not override a saved connection profile header");
+    overriding.path = "v1/status?accessProfile=attacker-profile".to_owned();
+    let error = run_api_with_profile_query_param("casework", overriding, "accessProfile")
+        .expect_err("a CLI query parameter must not override a saved connection access profile");
     assert_eq!(error.exit_code(), 2);
 
     let saved = fs::read_to_string(

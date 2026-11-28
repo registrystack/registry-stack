@@ -154,9 +154,9 @@ async fn create_posts_once_with_caller_auth_and_stable_idempotency_key() {
     assert_eq!(observations.len(), 1);
     let (method, path, headers) = &observations[0];
     assert_eq!(method, Method::POST);
-    assert_eq!(path, "/v1/review-requests");
+    assert_eq!(path, "/v1/review-requests?accessProfile=producer");
     assert_eq!(headers["authorization"], "Bearer one-call-secret");
-    assert_eq!(headers["registry-review-profile"], "producer");
+    assert!(headers.get("registry-review-profile").is_none());
     assert!(headers.get("registry-casework-profile").is_none());
     assert_eq!(headers["idempotency-key"], "submission-7");
     assert_eq!(headers["accept"], "application/json");
@@ -411,22 +411,23 @@ async fn request_feed_and_cancel_use_the_product_neutral_routes() {
     let observations = observations.lock().expect("observations");
     assert_eq!(observations.len(), 3);
     for (_, _, headers) in observations.iter() {
-        assert_eq!(headers["registry-review-profile"], "producer");
+        assert!(headers.get("registry-review-profile").is_none());
+        assert!(headers.get("registry-casework-profile").is_none());
     }
     assert_eq!(observations[0].0, Method::GET);
     assert_eq!(
         observations[0].1,
-        format!("/v1/review-requests/{request_id}")
+        format!("/v1/review-requests/{request_id}?accessProfile=producer")
     );
     assert_eq!(observations[1].0, Method::GET);
     assert_eq!(
         observations[1].1,
-        "/v1/review-results?cursor=00000000-0000-0000-0000-000000000008&limit=25"
+        "/v1/review-results?cursor=00000000-0000-0000-0000-000000000008&limit=25&accessProfile=producer"
     );
     assert_eq!(observations[2].0, Method::POST);
     assert_eq!(
         observations[2].1,
-        format!("/v1/review-requests/{request_id}/cancel")
+        format!("/v1/review-requests/{request_id}/cancel?accessProfile=producer")
     );
     assert_eq!(observations[2].2["idempotency-key"], "cancel-7");
     server.abort();
@@ -459,9 +460,10 @@ async fn request_progress_gets_once_with_the_explicit_option_and_exact_binding()
     assert_eq!(observations[0].0, Method::GET);
     assert_eq!(
         observations[0].1,
-        format!("/v1/review-requests/{request_id}?include=progress")
+        format!("/v1/review-requests/{request_id}?include=progress&accessProfile=producer")
     );
-    assert_eq!(observations[0].2["registry-review-profile"], "producer");
+    assert!(observations[0].2.get("registry-review-profile").is_none());
+    assert!(observations[0].2.get("registry-casework-profile").is_none());
     server.abort();
 }
 
@@ -490,7 +492,7 @@ async fn plain_request_refuses_an_unsolicited_progress_projection() {
     assert_eq!(observations.len(), 1);
     assert_eq!(
         observations[0].1,
-        "/v1/review-requests/00000000-0000-0000-0000-000000000007"
+        "/v1/review-requests/00000000-0000-0000-0000-000000000007?accessProfile=producer"
     );
     server.abort();
 }
@@ -711,14 +713,17 @@ async fn result_feed_preserves_independent_identifiers_and_caller_controlled_pag
     assert!(empty.next_cursor.is_none());
     let observations = observations.lock().expect("observations");
     assert_eq!(observations.len(), 3);
-    assert_eq!(observations[0].1, "/v1/review-results?limit=1");
+    assert_eq!(
+        observations[0].1,
+        "/v1/review-results?limit=1&accessProfile=producer"
+    );
     assert_eq!(
         observations[1].1,
-        "/v1/review-results?cursor=00000000-0000-0000-0000-000000000008&limit=1"
+        "/v1/review-results?cursor=00000000-0000-0000-0000-000000000008&limit=1&accessProfile=producer"
     );
     assert_eq!(
         observations[2].1,
-        "/v1/review-results?cursor=00000000-0000-0000-0000-000000000009&limit=1"
+        "/v1/review-results?cursor=00000000-0000-0000-0000-000000000009&limit=1&accessProfile=producer"
     );
     assert!(responses.lock().expect("responses").is_empty());
     server.abort();
@@ -1847,23 +1852,24 @@ async fn ask_calls_use_the_review_routes_with_the_producer_credential() {
     let observations = observations.lock().expect("observations");
     assert_eq!(observations.len(), 3);
     for (_, _, headers) in observations.iter() {
-        assert_eq!(headers["registry-review-profile"], "producer");
+        assert!(headers.get("registry-review-profile").is_none());
+        assert!(headers.get("registry-casework-profile").is_none());
         assert_eq!(headers["authorization"], "Bearer one-call-secret");
     }
     assert_eq!(observations[0].0, Method::GET);
     assert_eq!(
         observations[0].1,
-        "/v1/review-asks?cursor=00000000-0000-0000-0000-000000000004&limit=25"
+        "/v1/review-asks?cursor=00000000-0000-0000-0000-000000000004&limit=25&accessProfile=producer"
     );
     assert_eq!(observations[1].0, Method::GET);
     assert_eq!(
         observations[1].1,
-        format!("/v1/review-requests/{request_id}/asks/{ask_id}")
+        format!("/v1/review-requests/{request_id}/asks/{ask_id}?accessProfile=producer")
     );
     assert_eq!(observations[2].0, Method::POST);
     assert_eq!(
         observations[2].1,
-        format!("/v1/review-requests/{request_id}/asks/{ask_id}/answer")
+        format!("/v1/review-requests/{request_id}/asks/{ask_id}/answer?accessProfile=producer")
     );
     assert_eq!(observations[2].2["idempotency-key"], "answer-5");
     server.abort();
@@ -2539,5 +2545,35 @@ async fn ask_calls_refuse_wrong_media_types_and_oversize_bodies() {
             .await,
         Err(ReviewClientError::Transport { .. })
     ));
+    server.abort();
+}
+
+#[tokio::test]
+async fn omitted_profile_sends_no_access_profile_query_or_header() {
+    let observations = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .route("/v1/review-requests", post(capture_create))
+        .with_state(observations.clone());
+    let (client, server) = serve(app).await;
+    let token = BearerToken::new("one-call-secret").expect("fixture token");
+
+    let accepted = client
+        .create_or_recover_request(
+            ReviewAuth::without_profile(&token),
+            "submission-omitted",
+            &create_request(),
+            &expected_submission_digest(),
+        )
+        .await
+        .expect("accepted request");
+
+    assert_eq!(accepted.value.request_id, Uuid::from_u128(7));
+    let observations = observations.lock().expect("observations");
+    assert_eq!(observations.len(), 1);
+    let (method, path, headers) = &observations[0];
+    assert_eq!(method, Method::POST);
+    assert_eq!(path, "/v1/review-requests");
+    assert!(headers.get("registry-review-profile").is_none());
+    assert!(headers.get("registry-casework-profile").is_none());
     server.abort();
 }

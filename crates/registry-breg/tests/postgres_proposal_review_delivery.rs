@@ -247,12 +247,19 @@ fn policy() -> PolicyBinding {
     )
     .unwrap()
 }
-fn authenticated(headers: &HeaderMap) {
+fn authenticated(headers: &HeaderMap, query: &BTreeMap<String, String>) {
     assert_eq!(
         headers.get("authorization").unwrap(),
         format!("Bearer {OUTGOING_TOKEN}").as_str()
     );
-    assert_eq!(headers.get("registry-review-profile").unwrap(), "producer");
+    assert!(headers.get("registry-review-profile").is_none());
+    assert!(headers.get("registry-casework-profile").is_none());
+    assert_eq!(
+        query
+            .get(registry_review_protocol::ACCESS_PROFILE_QUERY_PARAM)
+            .map(String::as_str),
+        Some("producer")
+    );
     assert!(headers.contains_key("idempotency-key"));
 }
 fn response(status: StatusCode, body: Value) -> Response {
@@ -260,10 +267,11 @@ fn response(status: StatusCode, body: Value) -> Response {
 }
 async fn create_review(
     State(state): State<Arc<AuthorityState>>,
+    axum::extract::Query(query): axum::extract::Query<BTreeMap<String, String>>,
     headers: HeaderMap,
     Json(request): Json<ReviewCreateRequest>,
 ) -> Response {
-    authenticated(&headers);
+    authenticated(&headers, &query);
     request.check().unwrap();
     assert!(
         request.policy.matches(&policy()),
@@ -302,10 +310,11 @@ async fn create_review(
 }
 async fn cancel_review(
     State(state): State<Arc<AuthorityState>>,
+    axum::extract::Query(query): axum::extract::Query<BTreeMap<String, String>>,
     headers: HeaderMap,
     Json(request): Json<ReviewCancelRequest>,
 ) -> Response {
-    authenticated(&headers);
+    authenticated(&headers, &query);
     request.check().unwrap();
     let accepted = state.accepted.lock().unwrap().clone().unwrap();
     assert_eq!(request.subject, accepted.subject);
@@ -332,13 +341,21 @@ async fn cancel_review(
 async fn lookup_result(
     State(state): State<Arc<AuthorityState>>,
     AxumPath(id): AxumPath<Uuid>,
+    axum::extract::Query(query): axum::extract::Query<BTreeMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
     assert_eq!(
         headers.get("authorization").unwrap(),
         format!("Bearer {OUTGOING_TOKEN}").as_str()
     );
-    assert_eq!(headers.get("registry-review-profile").unwrap(), "producer");
+    assert!(headers.get("registry-review-profile").is_none());
+    assert!(headers.get("registry-casework-profile").is_none());
+    assert_eq!(
+        query
+            .get(registry_review_protocol::ACCESS_PROFILE_QUERY_PARAM)
+            .map(String::as_str),
+        Some("producer")
+    );
     let accepted = state.accepted.lock().unwrap().clone().unwrap();
     assert_eq!(id, accepted.request_id);
     let call = state.requests.fetch_add(1, Ordering::SeqCst);

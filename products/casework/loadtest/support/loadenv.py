@@ -209,15 +209,12 @@ def fresh_header(rstack: Path, run_id: str, state_dir: Path, person: str) -> Pat
     _owner_only_regular(reported, "authorization header")
     value = reported.read_text(encoding="ascii")
     lines = value.split("\n")
-    # The file carries the bearer line, the Casework profile, and then the
-    # review profile.
+    # The file carries only the bearer line; profiles are passed in accessProfile.
     if (
         not value.endswith("\n")
-        or len(lines) != 4
+        or len(lines) != 2
         or not lines[0].startswith("Authorization: Bearer ")
         or lines[0].count(".") != 2
-        or not lines[1].startswith("Registry-Casework-Profile: ")
-        or not lines[2].startswith("Registry-Review-Profile: ")
     ):
         raise LoadtestError("rstack dev token returned a malformed authorization header")
     return reported

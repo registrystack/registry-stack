@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 use wiremock::{
-    matchers::{body_json, header, method, path},
+    matchers::{body_json, header, method, path, query_param},
     Mock, MockServer, ResponseTemplate,
 };
 
@@ -130,8 +130,8 @@ impl Harness {
     async fn submit_response(&self, value: Value) {
         Mock::given(method("POST"))
             .and(path("/v1/review-requests"))
+            .and(query_param("accessProfile", "coordinator-producer"))
             .and(header("authorization", "Bearer fixture-token"))
-            .and(header("registry-review-profile", "coordinator-producer"))
             .and(body_json(input()))
             .respond_with(answer(201, value))
             .expect(1)
@@ -141,8 +141,8 @@ impl Harness {
     async fn observation(&self, response: ResponseTemplate) {
         Mock::given(method("GET"))
             .and(path(format!("/v1/review-requests/{REQUEST}/result")))
+            .and(query_param("accessProfile", "coordinator-producer"))
             .and(header("authorization", "Bearer fixture-token"))
-            .and(header("registry-review-profile", "coordinator-producer"))
             .respond_with(response)
             .mount(&self.casework)
             .await;
@@ -271,8 +271,8 @@ async fn withdrawal_reports_already_terminal_races_under_its_own_current_authori
         let cancellation = json!({"outcome":outcome,"result":result(status)});
         Mock::given(method("POST"))
             .and(path(format!("/v1/review-requests/{REQUEST}/cancel")))
+            .and(query_param("accessProfile", "coordinator-producer"))
             .and(header("authorization", "Bearer fixture-token"))
-            .and(header("registry-review-profile", "coordinator-producer"))
             .respond_with(answer(200, cancellation.clone()))
             .expect(1)
             .mount(&h.casework)

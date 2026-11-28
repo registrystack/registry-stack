@@ -63,14 +63,14 @@ binding. `explain` keeps that closure in `dependencies` and reports narrower
 usage separately; it also lists all project clocks, calendars, and trusted
 producers at project level.
 
-Each protected API call authenticates with `Authorization: Bearer ...` and selects
-one declared profile. Shared producer Review routes use `Registry-Review-Profile`;
-Casework policy inspection, human and administrative routes use
-`Registry-Casework-Profile`. The development header file includes both so the same
-registered caller can use its permitted routes. The producer's Requester profile is
-separate from the human Staff or Supervisor profile. Bootstrap a team serving
-the policy's queue through the authenticated Directory API before expecting
-reviewers to see work.
+Each protected API call authenticates with `Authorization: Bearer ...` and
+resolves one declared access profile. Callers may omit the selector when one
+profile admits the token on that route (or when a `default: true` profile is
+among those that admit); otherwise pass `?accessProfile=<id>` to select one
+explicitly, or Casework answers 400 `access-profile.ambiguous` naming the
+admitting profiles. The producer's Requester profile is separate from the human
+Staff or Supervisor profile. Bootstrap a team serving the policy's queue through
+the authenticated Directory API before expecting reviewers to see work.
 
 The producer normally submits `policy: {"id":"decision"}`. Casework selects
 and freezes its current compiled policy at first acceptance. This delegates

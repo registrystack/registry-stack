@@ -2029,12 +2029,7 @@ fn token_from_report(root: &Path, run_id: &str, person: &str, report: &Value) ->
             product.name(),
             Uuid::new_v4().simple()
         ));
-        let headers = match product {
-            Product::Breg => format!("Authorization: Bearer {}\n", &*token),
-            Product::Casework => format!("Authorization: Bearer {}\nRegistry-Casework-Profile: {}\nRegistry-Review-Profile: {}\n",
-                &*token, grant.profile, grant.profile),
-            _ => format!("Authorization: Bearer {}\n", &*token),
-        };
+        let headers = format!("Authorization: Bearer {}\n", &*token);
         write_private(&path, Zeroizing::new(headers).as_bytes())?;
         credentials
             .push(json!({"product": product, "profile": grant.profile, "header_file": path}));

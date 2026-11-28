@@ -6,8 +6,9 @@ requests, reads their bindings, retrieves terminal results, pages the
 requester result feed, cancels unfinished requests, and pages, reads and
 answers reviewer asks.
 
-The producer selects an explicitly granted provider profile with
-`Registry-Review-Profile`. Failures accept bounded, well-formed opaque provider problem URIs and
+The producer may name an explicitly granted provider profile with the optional
+`accessProfile` query parameter, or omit it when the provider selects a unique
+admitting profile by fit. Failures accept bounded, well-formed opaque provider problem URIs and
 bounded Review validation headers. Provider task APIs and policy evaluators
 remain outside this client.
 

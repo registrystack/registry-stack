@@ -24,13 +24,14 @@ class Handler(BaseHTTPRequestHandler):
         self.seen.append({"path":self.path,"headers":{k.lower():v for k,v in self.headers.items()},"body":json.loads(raw) if raw else None})
         selected={"taskId":ID,"revision":3}
         clock={**selected,"deadlineAt":TASK["deadlineAt"]}
-        if self.staffing_notice and "/review-tasks" in self.path:
-            value={"taskId":ID,"requestId":PREVIEW,"queue":"review","revision":3,"state":"open","staffingDiagnostic":"no-cover-available"} if "/supervision" in self.path else {**TASK,"state":"open","staffingDiagnostic":"no-cover-available"}
+        route_path = urlsplit(self.path).path
+        if self.staffing_notice and "/review-tasks" in route_path:
+            value={"taskId":ID,"requestId":PREVIEW,"queue":"review","revision":3,"state":"open","staffingDiagnostic":"no-cover-available"} if "/supervision" in route_path else {**TASK,"state":"open","staffingDiagnostic":"no-cover-available"}
             value={"items":[value],"status":"complete"}
-        elif "/review-tasks/next" in self.path: value=TASK
-        elif "/review-tasks/holdings" in self.path: value={"items":[TASK],"status":"complete"}
-        elif "caseload" in self.path: value={"previewId":PREVIEW,"directoryRevision":4,"tasks":[selected],"expiresAt":"2026-10-14T01:00:00Z"} if self.path.endswith("preview") else {"moved":[selected]}
-        else: value={"previewId":PREVIEW,"directoryRevision":4,"tasks":[clock],"expiresAt":"2026-10-14T01:00:00Z"} if self.path.endswith("preview") else {"tasks":[clock]}
+        elif "/review-tasks/next" in route_path: value=TASK
+        elif "/review-tasks/holdings" in route_path: value={"items":[TASK],"status":"complete"}
+        elif "caseload" in route_path: value={"previewId":PREVIEW,"directoryRevision":4,"tasks":[selected],"expiresAt":"2026-10-14T01:00:00Z"} if route_path.endswith("preview") else {"moved":[selected]}
+        else: value={"previewId":PREVIEW,"directoryRevision":4,"tasks":[clock],"expiresAt":"2026-10-14T01:00:00Z"} if route_path.endswith("preview") else {"tasks":[clock]}
         payload=json.dumps(value).encode();self.send_response(200);self.send_header("content-type","application/json");self.send_header("traceparent","00-0123456789abcdef0123456789abcdef-0123456789abcdef-01");self.end_headers();self.wfile.write(payload)
 
 class StaffingTests(unittest.TestCase):
@@ -42,7 +43,7 @@ class StaffingTests(unittest.TestCase):
         self.assertEqual(self.client.next_review_task("staff-token","staff",query)["value"],TASK)
         self.assertEqual(self.client.review_task_holdings("staff-token","staff",query)["value"]["items"],[TASK])
         for call in Handler.seen:
-            parameters=parse_qs(urlsplit(call["path"]).query);self.assertEqual(parameters["subjectDigest"],[SUBJECT["digest"]]);self.assertEqual(parameters["sort"],["reference"]);self.assertEqual(call["headers"]["registry-casework-profile"],"staff");self.assertNotIn("registry-source-profile",call["headers"])
+            parameters=parse_qs(urlsplit(call["path"]).query);self.assertEqual(parameters["subjectDigest"],[SUBJECT["digest"]]);self.assertEqual(parameters["sort"],["reference"]);self.assertEqual(parameters["accessProfile"],["staff"]);self.assertNotIn("registry-casework-profile",call["headers"]);self.assertNotIn("registry-review-profile",call["headers"]);self.assertNotIn("registry-source-profile",call["headers"])
     def test_caseload_and_clock_apply_only_reviewed_preview(self):
         movement={"from":{"issuer":"https://issuer.example","subject":"staff-1"},"to":{"issuer":"https://issuer.example","subject":"staff-2"},"reason":"Cover"}
         preview=self.client.preview_caseload_move("staff-token","staff",movement)["value"]

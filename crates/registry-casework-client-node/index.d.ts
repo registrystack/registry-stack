@@ -12,55 +12,55 @@ export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-was
 export declare class CaseworkClient {
   humanSourceCredentialContract(): string
   constructor(config: CaseworkClientConfig)
-  description(token: string, profile: string): Promise<CaseworkOutcome>
-  createOrRecoverReviewRequest(token: string, profile: string, idempotencyKey: string, request: any, expectedSubmissionDigest: string): Promise<CaseworkOutcome>
-  reviewRequest(token: string, profile: string, requestId: string): Promise<CaseworkOutcome>
-  reviewResult(token: string, profile: string, accepted: any): Promise<CaseworkOutcome>
-  reviewResults(token: string, profile: string, query?: any | undefined | null): Promise<CaseworkOutcome>
-  cancelReviewRequest(token: string, profile: string, accepted: any, idempotencyKey: string, request: any): Promise<CaseworkOutcome>
-  reviewPolicies(token: string, profile: string): Promise<CaseworkOutcome>
-  reviewPolicy(token: string, profile: string, policyId: string): Promise<CaseworkOutcome>
-  reviewTasks(token: string, profile: string, query?: any | undefined | null, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  nextReviewTask(token: string, profile: string, query?: any | undefined | null, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  reviewTaskHoldings(token: string, profile: string, query?: any | undefined | null, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  reviewTask(token: string, profile: string, taskId: string, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  ownReviewDecisions(token: string, profile: string, query?: any | undefined | null, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  supervisoryReviewTasks(token: string, profile: string, query?: any | undefined | null, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  reviewTaskContext(token: string, profile: string, taskId: string, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  previewReviewTaskTemplates(token: string, profile: string, options: ReviewTaskGrantReadOptions): Promise<CaseworkOutcome>
-  listReviewTaskGrants(token: string, profile: string, options: ReviewTaskGrantReadOptions): Promise<CaseworkOutcome>
-  approveReviewTaskGrant(token: string, profile: string, taskId: string, expectedRevision: number, idempotencyKey: string, approval: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  revokeReviewTaskGrant(token: string, profile: string, taskId: string, grantId: string): Promise<CaseworkOutcome>
-  claimReviewTask(token: string, profile: string, taskId: string, expectedRevision: number, idempotencyKey: string, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  releaseReviewTask(token: string, profile: string, taskId: string, expectedRevision: number, idempotencyKey: string): Promise<CaseworkOutcome>
-  assignReviewTask(token: string, profile: string, taskId: string, expectedRevision: number, idempotencyKey: string, request: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  delegateReviewTask(token: string, profile: string, taskId: string, expectedRevision: number, idempotencyKey: string, request: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  reviewTaskDraft(token: string, profile: string, taskId: string, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  saveReviewTaskDraft(token: string, profile: string, taskId: string, expectedRevision: number, idempotencyKey: string, draft: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  deleteReviewTaskDraft(token: string, profile: string, taskId: string, expectedRevision: number, idempotencyKey: string, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  askApplicant(token: string, profile: string, taskId: string, expectedRevision: number, idempotencyKey: string, ask: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  decideReviewTask(token: string, profile: string, taskId: string, expectedRevision: number, idempotencyKey: string, decision: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  reviewHistory(token: string, profile: string, requestId: string, query?: any | undefined | null, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  addReviewNote(token: string, profile: string, requestId: string, idempotencyKey: string, note: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  reviewClocks(token: string, profile: string, requestId: string, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  reviewAccountability(token: string, profile: string, eventId: string): Promise<CaseworkOutcome>
+  description(token: string, profile?: string | undefined | null): Promise<CaseworkOutcome>
+  createOrRecoverReviewRequest(token: string, profile: string | undefined | null, idempotencyKey: string, request: any, expectedSubmissionDigest: string): Promise<CaseworkOutcome>
+  reviewRequest(token: string, profile: string | undefined | null, requestId: string): Promise<CaseworkOutcome>
+  reviewResult(token: string, profile: string | undefined | null, accepted: any): Promise<CaseworkOutcome>
+  reviewResults(token: string, profile?: string | undefined | null, query?: any | undefined | null): Promise<CaseworkOutcome>
+  cancelReviewRequest(token: string, profile: string | undefined | null, accepted: any, idempotencyKey: string, request: any): Promise<CaseworkOutcome>
+  reviewPolicies(token: string, profile?: string | undefined | null): Promise<CaseworkOutcome>
+  reviewPolicy(token: string, profile: string | undefined | null, policyId: string): Promise<CaseworkOutcome>
+  reviewTasks(token: string, profile?: string | undefined | null, query?: any | undefined | null, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  nextReviewTask(token: string, profile?: string | undefined | null, query?: any | undefined | null, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  reviewTaskHoldings(token: string, profile?: string | undefined | null, query?: any | undefined | null, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  reviewTask(token: string, profile: string | undefined | null, taskId: string, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  ownReviewDecisions(token: string, profile?: string | undefined | null, query?: any | undefined | null, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  supervisoryReviewTasks(token: string, profile?: string | undefined | null, query?: any | undefined | null, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  reviewTaskContext(token: string, profile: string | undefined | null, taskId: string, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  previewReviewTaskTemplates(token: string, profile: string | undefined | null, options: ReviewTaskGrantReadOptions): Promise<CaseworkOutcome>
+  listReviewTaskGrants(token: string, profile: string | undefined | null, options: ReviewTaskGrantReadOptions): Promise<CaseworkOutcome>
+  approveReviewTaskGrant(token: string, profile: string | undefined | null, taskId: string, expectedRevision: number, idempotencyKey: string, approval: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  revokeReviewTaskGrant(token: string, profile: string | undefined | null, taskId: string, grantId: string): Promise<CaseworkOutcome>
+  claimReviewTask(token: string, profile: string | undefined | null, taskId: string, expectedRevision: number, idempotencyKey: string, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  releaseReviewTask(token: string, profile: string | undefined | null, taskId: string, expectedRevision: number, idempotencyKey: string): Promise<CaseworkOutcome>
+  assignReviewTask(token: string, profile: string | undefined | null, taskId: string, expectedRevision: number, idempotencyKey: string, request: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  delegateReviewTask(token: string, profile: string | undefined | null, taskId: string, expectedRevision: number, idempotencyKey: string, request: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  reviewTaskDraft(token: string, profile: string | undefined | null, taskId: string, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  saveReviewTaskDraft(token: string, profile: string | undefined | null, taskId: string, expectedRevision: number, idempotencyKey: string, draft: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  deleteReviewTaskDraft(token: string, profile: string | undefined | null, taskId: string, expectedRevision: number, idempotencyKey: string, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  askApplicant(token: string, profile: string | undefined | null, taskId: string, expectedRevision: number, idempotencyKey: string, ask: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  decideReviewTask(token: string, profile: string | undefined | null, taskId: string, expectedRevision: number, idempotencyKey: string, decision: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  reviewHistory(token: string, profile: string | undefined | null, requestId: string, query?: any | undefined | null, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  addReviewNote(token: string, profile: string | undefined | null, requestId: string, idempotencyKey: string, note: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  reviewClocks(token: string, profile: string | undefined | null, requestId: string, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  reviewAccountability(token: string, profile: string | undefined | null, eventId: string): Promise<CaseworkOutcome>
   taskAssertion(token: string, grantId: string): Promise<CaseworkOutcome>
   taskAssertionEndpoint(grantId: string): string
   taskGrantStatus(token: string, grantId: string): Promise<CaseworkOutcome>
-  directory(token: string, profile: string): Promise<CaseworkOutcome>
-  directoryTargets(token: string, profile: string, query: any): Promise<CaseworkOutcome>
-  bootstrapDirectory(token: string, profile: string, expectedRevision: number, idempotencyKey: string, bootstrap: any): Promise<CaseworkOutcome>
-  absences(token: string, profile: string, query?: any | undefined | null): Promise<CaseworkOutcome>
-  createAbsence(token: string, profile: string, expectedRevision: number, idempotencyKey: string, request: any): Promise<CaseworkOutcome>
-  updateAbsence(token: string, profile: string, absenceId: string, expectedRevision: number, idempotencyKey: string, request: any): Promise<CaseworkOutcome>
-  deleteAbsence(token: string, profile: string, absenceId: string, expectedRevision: number, idempotencyKey: string): Promise<CaseworkOutcome>
-  previewCaseloadMove(token: string, profile: string, movement: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  applyCaseloadMove(token: string, profile: string, idempotencyKey: string, request: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  updateDirectoryTeam(token: string, profile: string, teamId: string, expectedRevision: number, idempotencyKey: string, request: any): Promise<CaseworkOutcome>
-  holidayRevision(token: string, profile: string, holidaySet: string, revision: number): Promise<CaseworkOutcome>
-  createHolidayRevision(token: string, profile: string, idempotencyKey: string, request: any): Promise<CaseworkOutcome>
-  previewClockRecompute(token: string, profile: string, request: any, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
-  applyClockRecompute(token: string, profile: string, idempotencyKey: string, request: any, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  directory(token: string, profile?: string | undefined | null): Promise<CaseworkOutcome>
+  directoryTargets(token: string, profile: string | undefined | null, query: any): Promise<CaseworkOutcome>
+  bootstrapDirectory(token: string, profile: string | undefined | null, expectedRevision: number, idempotencyKey: string, bootstrap: any): Promise<CaseworkOutcome>
+  absences(token: string, profile?: string | undefined | null, query?: any | undefined | null): Promise<CaseworkOutcome>
+  createAbsence(token: string, profile: string | undefined | null, expectedRevision: number, idempotencyKey: string, request: any): Promise<CaseworkOutcome>
+  updateAbsence(token: string, profile: string | undefined | null, absenceId: string, expectedRevision: number, idempotencyKey: string, request: any): Promise<CaseworkOutcome>
+  deleteAbsence(token: string, profile: string | undefined | null, absenceId: string, expectedRevision: number, idempotencyKey: string): Promise<CaseworkOutcome>
+  previewCaseloadMove(token: string, profile: string | undefined | null, movement: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  applyCaseloadMove(token: string, profile: string | undefined | null, idempotencyKey: string, request: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  updateDirectoryTeam(token: string, profile: string | undefined | null, teamId: string, expectedRevision: number, idempotencyKey: string, request: any): Promise<CaseworkOutcome>
+  holidayRevision(token: string, profile: string | undefined | null, holidaySet: string, revision: number): Promise<CaseworkOutcome>
+  createHolidayRevision(token: string, profile: string | undefined | null, idempotencyKey: string, request: any): Promise<CaseworkOutcome>
+  previewClockRecompute(token: string, profile: string | undefined | null, request: any, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  applyClockRecompute(token: string, profile: string | undefined | null, idempotencyKey: string, request: any, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
 }
 
 export interface CaseworkClientConfig {
