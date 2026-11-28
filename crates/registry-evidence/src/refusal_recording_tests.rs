@@ -203,7 +203,7 @@ fn scenarios() -> Vec<Scenario> {
                 json!({"client_id": CLIENT_CANARY}),
             ))),
             adult(),
-            unauthorized,
+            forbidden,
             FailedCheck::TokenClient,
         ),
         evidence(
@@ -223,7 +223,7 @@ fn scenarios() -> Vec<Scenario> {
                 json!({"registry_actor_kind": "not-a-kind"}),
             ))),
             adult(),
-            unauthorized,
+            forbidden,
             FailedCheck::ActorKind,
         ),
         evidence(
@@ -554,7 +554,7 @@ fn a_scope_refusal_logs_the_declared_values_and_none_of_the_tokens() {
         "token-lacks-the-required-scope",
         Credential::Token(access_token(Some(json!({"scope": SCOPE_CANARY})))),
         adult_request(),
-        StatusCode::UNAUTHORIZED,
+        StatusCode::FORBIDDEN,
         FailedCheck::Scope,
     );
     let answered: Arc<Mutex<Option<StatusCode>>> = Arc::new(Mutex::new(None));
@@ -575,7 +575,7 @@ fn a_scope_refusal_logs_the_declared_values_and_none_of_the_tokens() {
     });
     assert_eq!(
         answered.lock().expect("status slot").take(),
-        Some(StatusCode::UNAUTHORIZED)
+        Some(StatusCode::FORBIDDEN)
     );
     let refused: Vec<&Value> = emitted
         .iter()
@@ -779,5 +779,103 @@ async fn an_unauthorized_caller_cannot_distinguish_a_hidden_requirement_in_devel
             restricted_error, unknown_error,
             "actor_kind={actor_kind:?} must not reveal hidden requirement ceiling or purposes"
         );
+    }
+}
+
+#[tokio::test]
+async fn admission_refusals_answer_403_while_anonymous_keeps_401() {
+    let build_from_config = |actor_kind: Option<&'static str>| async move {
+        let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
+        let key = PrivateJwk::parse(AUTH_PRIVATE_JWK).unwrap();
+        Mock::given(method("GET"))
+            .and(path("/.well-known/jwks.json"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"keys": [key.public()]})))
+            .mount(&prepared.server)
+            .await;
+        let mut bundle = crate::bundle::Bundle::load(&prepared.bundle_root).unwrap();
+        bundle.config.edit_primary_issuer(|issuer| {
+            issuer.core.provider.jwks_source = registry_platform_config::JwksSource::Uri {
+                uri: registry_platform_yaml::Url::new(format!(
+                    "{}/.well-known/jwks.json",
+                    prepared.server.uri(),
+                ))
+                .unwrap(),
+            };
+            if let Some(kind) = actor_kind {
+                issuer.core.actor_kind = Some(serde_json::from_value(json!(kind)).unwrap());
+            }
+        });
+        let configured =
+            Authenticator::from_config(&bundle.config.authentication, Default::default()).unwrap();
+        let fixture = initialize_acceptance(prepared, configured).await;
+        let http = TestServer::new(build_app(Arc::clone(&fixture.runtime)));
+        (fixture, http)
+    };
+
+    let (_fixture, http) = build_from_config(None).await;
+
+    // Identity-only token -> 403 evidence.denied without WWW-Authenticate.
+    let identity_only =
+        signed_access_token(claims_without(&[], json!({"scope": "openid profile"})));
+    let response = http
+        .get("/v1/evidence-definitions")
+        .add_header("authorization", format!("Bearer {identity_only}"))
+        .await;
+    assert_eq!(response.status_code(), StatusCode::FORBIDDEN);
+    assert!(response.maybe_header("www-authenticate").is_none());
+    let body: Value = response.json();
+    assert_eq!(body["code"], json!("evidence.denied"));
+
+    // Unlisted client -> 403 evidence.denied without WWW-Authenticate.
+    let unlisted = signed_access_token(claims_without(&[], json!({"client_id": CLIENT_CANARY})));
+    let response = http
+        .get("/v1/evidence-definitions")
+        .add_header("authorization", format!("Bearer {unlisted}"))
+        .await;
+    assert_eq!(response.status_code(), StatusCode::FORBIDDEN);
+    assert!(response.maybe_header("www-authenticate").is_none());
+    let body: Value = response.json();
+    assert_eq!(body["code"], json!("evidence.denied"));
+
+    // Kind conflict against declared issuer kind -> 403 evidence.denied.
+    let (_declared_fixture, declared_http) = build_from_config(Some("human")).await;
+    let conflict = signed_access_token(claims_without(
+        &[],
+        json!({"registry_actor_kind": "service"}),
+    ));
+    let response = declared_http
+        .get("/v1/evidence-definitions")
+        .add_header("authorization", format!("Bearer {conflict}"))
+        .await;
+    assert_eq!(response.status_code(), StatusCode::FORBIDDEN);
+    assert!(response.maybe_header("www-authenticate").is_none());
+    let body: Value = response.json();
+    assert_eq!(body["code"], json!("evidence.denied"));
+
+    // Anonymous request still answers 401 auth.invalid-credential with WWW-Authenticate.
+    let response = http.get("/v1/evidence-definitions").await;
+    assert_eq!(response.status_code(), StatusCode::UNAUTHORIZED);
+    assert!(response.maybe_header("www-authenticate").is_some());
+    let body: Value = response.json();
+    assert_eq!(body["code"], json!("auth.invalid-credential"));
+}
+
+#[test]
+fn every_failed_check_maps_through_refusal_class() {
+    use registry_platform_authcommon::RefusalClass;
+    for check in FailedCheck::ALL {
+        let problem = crate::runtime::refusal_problem_for_check(check);
+        let expected = match check.class() {
+            RefusalClass::Credential => ProblemCode::AuthenticationFailed,
+            RefusalClass::Admission => ProblemCode::NotAuthorized,
+            RefusalClass::Unavailable => {
+                if check == FailedCheck::RateLimit {
+                    ProblemCode::RateLimited
+                } else {
+                    ProblemCode::ServiceUnavailable
+                }
+            }
+        };
+        assert_eq!(problem, expected, "{check:?}");
     }
 }
