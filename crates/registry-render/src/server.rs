@@ -143,7 +143,16 @@ pub(crate) async fn load_service(
         )
         .with_diagnostics(diagnostics)
     })?;
-    let oidc = crate::auth::callers(&runtime).await?;
+    let oidc = crate::auth::callers(&runtime).await?.map(|callers| {
+        callers.with_peer_policy(match loaded.posture.posture() {
+            registry_platform_config::Posture::Production => {
+                registry_platform_oidc::PeerPolicy::RefuseDevelopmentPeer
+            }
+            registry_platform_config::Posture::Development => {
+                registry_platform_oidc::PeerPolicy::AcceptDevelopmentPeer
+            }
+        })
+    });
     let api_key = if oidc.is_none() {
         normalize_api_key(runtime::resolve_secret(
             &runtime,
