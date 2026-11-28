@@ -648,7 +648,11 @@ fn append_problem_codes(operation: &mut Value, codes: &[ProblemCode]) {
             .expect("responses")
             .entry(status.clone())
             .or_insert_with(|| json!({"description":"Problem response"}));
-        response["headers"] = json!({"traceparent":traceparent_header("Trace context for this problem response."),"Cache-Control":no_store_header()});
+        let mut headers = json!({"traceparent":traceparent_header("Trace context for this problem response."),"Cache-Control":no_store_header()});
+        if code.status() == 401 {
+            headers["WWW-Authenticate"] = crate::artifacts::bearer_challenge_header();
+        }
+        response["headers"] = headers;
         let content = response
             .as_object_mut()
             .expect("response")

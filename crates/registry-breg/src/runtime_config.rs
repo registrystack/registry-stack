@@ -474,6 +474,15 @@ pub enum RuntimeConfigError {
         /// The `leewayMilliseconds` member of the refused issuer entry.
         pointer: String,
     },
+    /// `refusal`, raised by the members of one issuer entry without naming
+    /// the member, located at that entry. It has the code, message and
+    /// remedy of `refusal`.
+    #[error("{refusal}")]
+    IssuerEntry {
+        /// The refused issuer entry, `/authentication/oidc/issuers/<id>`.
+        pointer: String,
+        refusal: Box<RuntimeConfigError>,
+    },
     /// The issuer set breaks a rule that spans its entries, such as two
     /// entries naming one issuer. Each diagnostic names the member to correct
     /// and never repeats a value.
@@ -562,6 +571,7 @@ impl RuntimeConfigError {
             Self::UnsafePackageRoot => "breg.runtime.unsafe-package-root",
             Self::InvalidOidc | Self::InvalidStaticJwks(_) => "breg.runtime.invalid-oidc",
             Self::InvalidOidcLeeway { .. } => "breg.runtime.invalid-oidc-leeway",
+            Self::IssuerEntry { refusal, .. } => refusal.code(),
             Self::IssuerSet(problems) => problems
                 .first()
                 .map_or("breg.runtime.invalid-oidc", |problem| problem.code.as_str()),
@@ -614,7 +624,7 @@ impl RuntimeConfigError {
             Self::InvalidPackage => "/package",
             Self::PackageRootUnavailable | Self::UnsafePackageRoot => "/package/root",
             Self::InvalidOidc | Self::InvalidStaticJwks(_) => ISSUERS_POINTER,
-            Self::InvalidOidcLeeway { pointer } => pointer,
+            Self::InvalidOidcLeeway { pointer } | Self::IssuerEntry { pointer, .. } => pointer,
             Self::IssuerSet(problems) => problems
                 .first()
                 .map_or(ISSUERS_POINTER, |problem| problem.path.as_str()),
@@ -681,10 +691,11 @@ impl RuntimeConfigError {
             }
             Self::UnsafePackageRoot => "Point package.root at a path with no symbolic link in it.",
             Self::InvalidOidc => {
-                "Correct each authentication.oidc.issuers entry and authentication.authorityClaims: use an https issuer, loopback http, or set allowInsecureHttp: true on the entry of a declared non-loopback http issuer; keep values bounded without whitespace, list entries distinct, and claim names non-repeating."
+                "Correct each authentication.oidc.issuers entry and authentication.authorityClaims: use an https issuer, loopback http, or (in development only) set allowInsecureHttp: true on the entry of a declared non-loopback http issuer; keep values bounded without whitespace, list entries distinct, and claim names non-repeating."
             }
             // The remedy is the cause's own text, which `diagnostics` states.
             Self::InvalidStaticJwks(_) => "",
+            Self::IssuerEntry { refusal, .. } => refusal.suggested_action(),
             Self::InvalidOidcLeeway { .. } => {
                 "Set leewayMilliseconds on the issuer entry to a multiple of 1000 no greater than 300000."
             }
@@ -763,6 +774,10 @@ impl RuntimeConfigError {
         let action = match self {
             Self::InvalidMetricsListener(cause) => cause.remedy(METRICS_NETWORK_EXPOSURE_KEY),
             Self::InvalidStaticJwks(cause) => cause.to_string(),
+            Self::IssuerEntry { refusal, .. } => match refusal.as_ref() {
+                Self::InvalidStaticJwks(cause) => cause.to_string(),
+                other => other.suggested_action().to_owned(),
+            },
             other => other.suggested_action().to_owned(),
         };
         let message = match self {
@@ -1114,11 +1129,22 @@ pub fn check_runtime_config(
         explicit_settings = loaded.posture.explicit_settings().to_vec();
         // The issuer set's own rules, positioned in the file. Startup runs
         // the same rules, so its refusal of them is not reported twice.
-        diagnostics.extend(loaded.config.authentication.oidc.issuers.check_file(
-            ISSUERS_POINTER,
-            &check,
-            RUNTIME_CONFIG_KIND,
-        ));
+        let issuers = &loaded.config.authentication.oidc.issuers;
+        let mut issuer_set_problems =
+            issuers.check_file(ISSUERS_POINTER, &check, RUNTIME_CONFIG_KIND);
+        if !loaded.config.task_grant_status.is_empty() {
+            issuer_set_problems.extend(issuers.check_one_audience_file(
+                ISSUERS_POINTER,
+                TASK_GRANT_STATUS_KEY,
+                &check,
+                RUNTIME_CONFIG_KIND,
+            ));
+        }
+        let issuer_set_reported = issuer_set_problems
+            .iter()
+            .map(|problem| (problem.code.clone(), problem.path.clone()))
+            .collect::<std::collections::BTreeSet<_>>();
+        diagnostics.extend(issuer_set_problems);
         // A metrics bind that passes the address rules alone can only fail the
         // overlap rule, which reads the listener bind. While that bind is an
         // expression the overlap is judged against a stand-in, so it defers.
@@ -1132,8 +1158,16 @@ pub fn check_runtime_config(
                         .is_ok()
                 });
         match RuntimeConfig::from_raw(loaded) {
-            Err(RuntimeConfigError::IssuerSet(_)) => {
-                // `check_file` above reported the issuer set's problems.
+            Err(RuntimeConfigError::IssuerSet(problems)) => {
+                // `check_file` above reported the issuer set's problems. One
+                // it skipped compared stand-ins, so its refusal says nothing
+                // about the file, but the rules after the issuer set did not
+                // run, and the check says so.
+                if problems.iter().any(|problem| {
+                    !issuer_set_reported.contains(&(problem.code.clone(), problem.path.clone()))
+                }) {
+                    diagnostics.push(check_stopped_at(&check, ISSUERS_POINTER));
+                }
             }
             Err(error) => {
                 for refusal in error.diagnostics(None) {
@@ -1147,15 +1181,7 @@ pub fn check_runtime_config(
                         // The rule read a stand-in, so its refusal says
                         // nothing about the file; the rules after it did
                         // not run, and the check says so.
-                        let mut warning = check.error_at(
-                            RUNTIME_CONFIG_KIND,
-                            registry_platform_config::INCOMPLETE_CODE,
-                            &refusal.path,
-                            "The check does not fill an expression this block holds, and a rule about the block needs its value; the check stopped here, and the rules after it were not checked.",
-                            "Check the file again with --environment, where the variable the expression names is set.",
-                        );
-                        warning.severity = Severity::Warning;
-                        warning
+                        check_stopped_at(&check, &refusal.path)
                     } else {
                         check.error_at(
                             RUNTIME_CONFIG_KIND,
@@ -1336,6 +1362,24 @@ fn authentication_refusal_site(error: AuthenticationConfigError) -> (&'static st
             "breg.runtime.invalid-authority-claims",
         ),
     }
+}
+
+/// The warning an offline check gives where a rule about the block at
+/// `pointer` read a stand-in for an expression: the check stopped there, and
+/// the rules after it were not checked.
+fn check_stopped_at(
+    check: &registry_platform_config::RuntimeFileCheck<RawRuntimeConfig>,
+    pointer: &str,
+) -> Diagnostic {
+    let mut warning = check.error_at(
+        RUNTIME_CONFIG_KIND,
+        registry_platform_config::INCOMPLETE_CODE,
+        pointer,
+        "The check does not fill an expression this block holds, and a rule about the block needs its value; the check stopped here, and the rules after it were not checked.",
+        "Check the file again with --environment, where the variable the expression names is set.",
+    );
+    warning.severity = Severity::Warning;
+    warning
 }
 
 /// A value that satisfies the member at `pointer`, so a deferred expression
@@ -1527,9 +1571,14 @@ impl RuntimeConfig {
         )
         .map_err(|_| RuntimeConfigError::InvalidFieldEncryption)?;
         let package = PackageConfig::from_raw(raw.package)?;
+        let one_audience = one_audience_problems(&raw.authentication, &raw.task_grant_status);
         let authentication = AuthenticationConfig::from_raw(raw.authentication)?;
-        // Task-grant status is read with the audience of the first issuer
-        // entry in issuer id order.
+        if !one_audience.is_empty() {
+            return Err(RuntimeConfigError::IssuerSet(one_audience));
+        }
+        // Task-grant status is read with one audience, which every issuer
+        // entry names once `one_audience_problems` finds nothing, so the
+        // first entry's audience is the set's.
         crate::task_grant::TaskGrantStatusRegistry::validate_configuration(
             &raw.task_grant_status,
             authentication.oidc.first().audience(),
@@ -1598,6 +1647,8 @@ impl RuntimeConfig {
         &self,
         compiled: &CompiledRegistry,
     ) -> Result<Arc<crate::task_grant::TaskGrantStatusRegistry>> {
+        // Every issuer entry names this audience where task-grant status is
+        // configured: loading refuses entries with different audiences.
         let status = crate::task_grant::TaskGrantStatusRegistry::activate(
             &self.task_grant_status,
             self.authentication.oidc.first().audience(),
@@ -1900,9 +1951,12 @@ impl RuntimeConfig {
         &self.retention
     }
 
-    /// The idempotency policy every write path of this runtime spends keys
-    /// under: caller keys are scoped under the issuer of the first issuer
-    /// entry in issuer id order.
+    /// The idempotency policy of this runtime. Its issuer is the one a write
+    /// no token verified, such as one the engine starts itself, is recorded
+    /// under: the issuer of the first issuer entry in issuer id order. With
+    /// one entry every caller is recorded under it too. With more than one,
+    /// each caller is recorded under the issuer of the entry that verified
+    /// its token.
     pub fn idempotency_policy(&self) -> Result<crate::idempotency::IdempotencyPolicy> {
         crate::idempotency::IdempotencyPolicy::new(
             self.authentication.oidc.first().issuer(),
@@ -1922,7 +1976,21 @@ impl RuntimeConfig {
         let resolver = self.secret_resolver()?;
         let mut issuers = Vec::new();
         for entry in self.authentication.oidc.issuers() {
-            issuers.push(entry.authenticator_issuer(entry.key_source(&resolver).await?));
+            let key_source =
+                entry
+                    .key_source(&resolver)
+                    .await
+                    .map_err(|refusal| match refusal {
+                        RuntimeConfigError::InvalidOidc
+                        | RuntimeConfigError::InvalidStaticJwks(_) => {
+                            RuntimeConfigError::IssuerEntry {
+                                pointer: entry_pointer(&entry.id),
+                                refusal: Box::new(refusal),
+                            }
+                        }
+                        other => other,
+                    })?;
+            issuers.push(entry.authenticator_issuer(key_source));
         }
         Ok(issuers)
     }
@@ -2696,6 +2764,34 @@ impl fmt::Debug for AuthenticationConfig {
 /// The JSON pointer of the issuer set in the runtime file.
 const ISSUERS_POINTER: &str = "/authentication/oidc/issuers";
 
+/// The member that configures task-grant status, which reads tokens with one
+/// audience.
+const TASK_GRANT_STATUS_KEY: &str = "taskGrantStatus";
+
+/// Where task-grant status is configured, the problems of issuer entries that
+/// do not all name one audience: the status registry reads every token with
+/// one. Nothing where it is not configured.
+fn one_audience_problems(
+    authentication: &RawAuthenticationConfig,
+    task_grant_status: &[TaskGrantStatusConfig],
+) -> Vec<Diagnostic> {
+    if task_grant_status.is_empty() {
+        return Vec::new();
+    }
+    authentication
+        .oidc
+        .issuers
+        .check_one_audience(ISSUERS_POINTER, TASK_GRANT_STATUS_KEY)
+}
+
+/// The JSON pointer of the issuer entry `id` in the runtime file.
+fn entry_pointer(id: &str) -> String {
+    format!(
+        "{ISSUERS_POINTER}/{}",
+        registry_platform_yaml::escape_pointer_segment(id)
+    )
+}
+
 /// The issuers this registry accepts access tokens from, in issuer id order.
 /// It holds at least one.
 #[derive(Clone, Debug)]
@@ -2714,7 +2810,18 @@ impl OidcConfig {
         let issuers = raw
             .issuers
             .iter()
-            .map(|(id, entry)| OidcVerifierConfig::from_raw(id.as_str(), entry))
+            .map(|(id, entry)| {
+                OidcVerifierConfig::from_raw(id.as_str(), entry).map_err(|refusal| match refusal {
+                    // Located at the entry, so a refusal in one entry is
+                    // found, and an expression in another entry does not
+                    // defer it in an offline check.
+                    RuntimeConfigError::InvalidOidc => RuntimeConfigError::IssuerEntry {
+                        pointer: entry_pointer(id.as_str()),
+                        refusal: Box::new(refusal),
+                    },
+                    other => other,
+                })
+            })
             .collect::<Result<Vec<_>>>()?;
         if issuers.is_empty() {
             return Err(RuntimeConfigError::InvalidOidc);
@@ -2809,10 +2916,7 @@ impl OidcVerifierConfig {
 
     /// The JSON pointer of this entry in the runtime file.
     fn pointer(&self) -> String {
-        format!(
-            "{ISSUERS_POINTER}/{}",
-            registry_platform_yaml::escape_pointer_segment(&self.id)
-        )
+        entry_pointer(&self.id)
     }
 
     fn from_raw(id: &str, raw: &RawOidcVerifierConfig) -> Result<Self> {

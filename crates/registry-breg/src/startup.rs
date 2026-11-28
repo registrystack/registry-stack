@@ -167,7 +167,7 @@ pub enum StartupError {
     /// lists in `allowedClients`. `unrestricted` lists none.
     #[error(
         "the project names clients that no authentication.oidc.issuers entry lists in \
-         allowedClients; list each client named in requesterClients, trusted actors, or consent \
+         allowedClients. List each client named in requesterClients, trusted actors, or consent \
          recipients in the allowedClients of the entry whose issuer signs its tokens"
     )]
     AuthenticationClientsUnlisted,
@@ -915,7 +915,7 @@ impl StartupError {
             Self::Oidc | Self::StaticKeySet(_) => "the Registry OIDC key source was refused",
             Self::Authentication => "the Registry authentication profile was refused",
             Self::AuthenticationClientsUnlisted => {
-                "the project names clients that no authentication.oidc.issuers entry lists in allowedClients; list each client named in requesterClients, trusted actors, or consent recipients in the allowedClients of the entry whose issuer signs its tokens"
+                "the project names clients that no authentication.oidc.issuers entry lists in allowedClients. List each client named in requesterClients, trusted actors, or consent recipients in the allowedClients of the entry whose issuer signs its tokens"
             }
             Self::AttachmentStorage => {
                 "the Registry attachment storage or verification binding was refused"
@@ -2081,8 +2081,10 @@ async fn finish_prepared_server(
             .map_err(|_| StartupError::RuntimeConfig(RuntimeConfigError::InvalidWasmExecution))?,
     );
     let hook_handlers = Arc::new(hook_handlers);
-    // Every write path spends idempotency keys under the one verified issuer
-    // and holds responses for the configured receipt horizon.
+    // A caller spends idempotency keys under the issuer of the entry that
+    // verified its token. A write no token verified, such as one the engine
+    // starts itself, spends them under the issuer of the first entry in
+    // issuer id order. Responses are held for the configured receipt horizon.
     let idempotency = config
         .idempotency_policy()
         .map_err(StartupError::RuntimeConfig)?;
@@ -2469,6 +2471,7 @@ pub fn map_runtime_config_error(error: RuntimeConfigError) -> StartupError {
         RuntimeConfigError::InvalidCursor => StartupError::Cursor,
         RuntimeConfigError::InvalidOidc => StartupError::Oidc,
         RuntimeConfigError::InvalidStaticJwks(cause) => StartupError::StaticKeySet(cause),
+        RuntimeConfigError::IssuerEntry { refusal, .. } => map_runtime_config_error(*refusal),
         other => StartupError::RuntimeConfig(other),
     }
 }

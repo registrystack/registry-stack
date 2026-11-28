@@ -17,9 +17,14 @@ OIDC discovery, JWKS caching, and JWT verification for registry services.
   exact `iss` and verified only with that entry's verifier. `caller_kind`
   settles the kind of caller from the kind the operator declared for the client
   or issuer, else the kind claim, else `Unspecified`, and refuses a claim that
-  contradicts the declaration. `refuse_identity_only` refuses a token that has
-  no kind and no scope. A verifier whose access-token type set holds `JWT`
-  refuses a token that carries an ID-token marker.
+  contradicts the declaration. `refuse_identity_only` refuses a scopeless token
+  unless the operator declared its kind (a kind the token claims itself does not
+  lift that rule). `IssuerSet::verify_with_delegation` lets a product supply a
+  delegation predicate evaluated only after the matching entry verifies the
+  token, settling matching delegated tokens as a declared `Agent` regardless of
+  copied or declared kind and exempting them from `refuse_identity_only` while
+  leaving `IssuerSet::verify` unchanged. A verifier whose access-token type set
+  holds `JWT` refuses a token that carries an ID-token marker.
 - Typed exact task-grant status bindings and operator-pinned status clients
   for any task authority; the consuming product supplies each authority's
   status route, scope, and resource. `TaskGrantStatusRegistry::validate_configuration`

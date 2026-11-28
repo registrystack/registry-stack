@@ -6202,6 +6202,80 @@ fn create_only_operation_conflict_fails_before_artifact_generation() {
 }
 
 #[test]
+fn every_proposal_and_statistics_bearer_401_declares_www_authenticate() {
+    let facility_project = parse_project_yaml(include_bytes!(
+        "../../../products/breg/examples/facility/registry.yaml"
+    ))
+    .expect("facility project parses");
+    let facility_assets = [registry_breg::contract::ModuleAssetSource {
+        module: None,
+        path: "plans/correct-address.rhai".to_owned(),
+        bytes: include_bytes!(
+            "../../../products/breg/examples/facility/plans/correct-address.rhai"
+        )
+        .to_vec(),
+    }];
+    let facility_compiled = compile_project_with_assets(
+        &facility_project,
+        &[],
+        &facility_assets,
+        CompileProfile::Authoring,
+    )
+    .expect("facility project compiles");
+    let stats_project = parse_project_yaml(include_bytes!(
+        "../../../products/breg/fixtures/authoring-display/registry.yaml"
+    ))
+    .expect("authoring-display project parses");
+    let stats_compiled = compile_project(&stats_project, &[], CompileProfile::Authoring)
+        .expect("authoring-display project compiles");
+
+    let mut proposal_refusals = 0usize;
+    let mut statistical_refusals = 0usize;
+    for compiled in [&facility_compiled, &stats_compiled] {
+        let openapi = compiled
+            .artifacts()
+            .get("generated/openapi.json")
+            .expect("OpenAPI is generated");
+        let value = parse_json_strict(&openapi.bytes).expect("OpenAPI is strict JSON");
+        let paths = value["paths"].as_object().expect("paths is an object");
+
+        for (path, entry) in paths {
+            if path == "/v1/review-completions" {
+                continue;
+            }
+            for (method, operation) in entry.as_object().expect("path item is an object") {
+                let Some(refusal) = operation["responses"].get("401") else {
+                    continue;
+                };
+                let header = &refusal["headers"]["WWW-Authenticate"];
+                assert_eq!(
+                    header["schema"]["const"], "Bearer",
+                    "{method} {path} 401 must declare WWW-Authenticate: Bearer: {refusal}"
+                );
+                assert!(
+                    header["description"].is_string(),
+                    "{method} {path} 401 WWW-Authenticate must carry its description: {header}"
+                );
+                if path.starts_with("/v1/proposals") || path.ends_with("/proposals") {
+                    proposal_refusals += 1;
+                }
+                if path.starts_with("/v1/statistics") {
+                    statistical_refusals += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        proposal_refusals > 0,
+        "facility fixture must exercise proposal 401 responses"
+    );
+    assert!(
+        statistical_refusals > 0,
+        "authoring-display fixture must exercise statistical 401 responses"
+    );
+}
+
+#[test]
 fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
     let compiled = compile_project(&asset_project(), &[], CompileProfile::Authoring)
         .expect("asset fixture compiles");
@@ -6249,6 +6323,22 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
         r#"Registry-Signature scheme="standard-webhooks", version="v1""#
     );
     assert!(review_completion["responses"].get("413").is_some());
+    // Every other 401 is a bearer refusal and names its challenge.
+    let bearer_refusals = value["paths"]
+        .as_object()
+        .expect("paths is an object")
+        .iter()
+        .filter(|(path, _)| path.as_str() != "/v1/review-completions")
+        .flat_map(|(_, entry)| entry.as_object().expect("path item is an object").values())
+        .filter_map(|operation| operation["responses"].get("401"))
+        .collect::<Vec<_>>();
+    assert!(!bearer_refusals.is_empty());
+    for refusal in bearer_refusals {
+        assert_eq!(
+            refusal["headers"]["WWW-Authenticate"]["schema"]["const"], "Bearer",
+            "{refusal}"
+        );
+    }
     assert!(review_completion.get("x-registry-recordType").is_none());
     assert_eq!(
         value["components"]["securitySchemes"]["bearerAuth"],

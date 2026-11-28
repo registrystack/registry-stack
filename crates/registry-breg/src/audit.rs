@@ -131,7 +131,12 @@ impl RegistryAudit {
 #[derive(Clone, Eq, PartialEq)]
 pub(crate) struct RequestAuditContext {
     client: String,
-    authorization: Option<(registry_platform_oidc::ActorKind, AuditedAuthority)>,
+    /// The caller's kind, `None` when no rule settled it, beside the grant or
+    /// delegated authority it acted under.
+    authorization: Option<(Option<registry_platform_oidc::ActorKind>, AuditedAuthority)>,
+    /// The issuer the caller is recorded under, absent where the registry
+    /// has one issuer entry. See [`principal_pseudonym`].
+    caller_issuer: Option<String>,
 }
 #[derive(Clone, Eq, PartialEq)]
 enum AuditedAuthority {
@@ -144,6 +149,84 @@ enum AuditedAuthority {
         actor: String,
     },
 }
+/// The kind an authorization audit event records for a caller no rule gave a
+/// kind.
+const UNSPECIFIED_ACTOR_KIND: &str = "unspecified";
+
+/// The audit classes of a principal: recorded under no issuer, then under an
+/// issuer.
+const PRINCIPAL_CLASSES: (&str, &str) = ("breg-principal-v1", "breg-issuer-principal-v1");
+/// The audit classes of an agent acting for a principal, as
+/// [`PRINCIPAL_CLASSES`].
+const ACTOR_CLASSES: (&str, &str) = ("breg-actor-v1", "breg-issuer-actor-v1");
+/// The audit classes of an ingestion caller, as [`PRINCIPAL_CLASSES`].
+const INGESTION_PRINCIPAL_CLASSES: (&str, &str) = (
+    "breg-ingestion-principal-v1",
+    "breg-issuer-ingestion-principal-v1",
+);
+
+/// The keyed audit pseudonym of `principal` under `scope`.
+///
+/// A principal recorded under no issuer (a caller where the registry has one
+/// issuer entry, or a context no token produced) is referenced over the
+/// principal alone, so one issuer entry keeps every pseudonym it always
+/// wrote. With more than one entry, every caller is recorded under the issuer
+/// of the entry that verified its token, whatever the entry ids, and is
+/// referenced over the issuer and the principal in a class of its own. One
+/// subject from two issuers is then two pseudonyms, and neither matches a
+/// principal recorded under no issuer. Going from one issuer entry to more
+/// changes the principal and actor pseudonyms of every caller, as rotating
+/// the audit hash key does. Going back to one entry restores the one-entry
+/// form.
+pub(crate) fn principal_pseudonym(
+    hasher: &AuditKeyHasher,
+    scope: &str,
+    principal: &str,
+    caller_issuer: Option<&str>,
+) -> Result<String, RegistryAuditError> {
+    caller_pseudonym(hasher, PRINCIPAL_CLASSES, scope, principal, caller_issuer)
+}
+
+/// The keyed audit pseudonym of an ingestion caller under `scope` (the
+/// database id), matching [`principal_pseudonym`]'s single- vs multi-issuer
+/// rule under the ingestion principal classes.
+pub(crate) fn ingestion_principal_pseudonym(
+    hasher: &AuditKeyHasher,
+    scope: &str,
+    principal: &str,
+    caller_issuer: Option<&str>,
+) -> Result<String, RegistryAuditError> {
+    caller_pseudonym(
+        hasher,
+        INGESTION_PRINCIPAL_CLASSES,
+        scope,
+        principal,
+        caller_issuer,
+    )
+}
+
+fn caller_pseudonym(
+    hasher: &AuditKeyHasher,
+    (class, issuer_class): (&str, &str),
+    scope: &str,
+    subject: &str,
+    caller_issuer: Option<&str>,
+) -> Result<String, RegistryAuditError> {
+    let reference = match caller_issuer {
+        None => hasher.audit_reference_hash(class, scope, subject),
+        Some(issuer) => {
+            let canonical = registry_platform_canonical_json::canonicalize_json(
+                &json!({"issuer": issuer, "subject": subject}),
+            )
+            .map_err(|_| RegistryAuditError::InvalidContext)?;
+            let canonical =
+                std::str::from_utf8(&canonical).map_err(|_| RegistryAuditError::InvalidContext)?;
+            hasher.audit_reference_hash(issuer_class, scope, canonical)
+        }
+    };
+    reference.map_err(|_| RegistryAuditError::InvalidContext)
+}
+
 impl std::fmt::Debug for RequestAuditContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("RequestAuditContext(<redacted>)")
@@ -166,7 +249,8 @@ impl RequestAuditContext {
         };
         Some(Self {
             client,
-            authorization: claims.actor_kind().zip(authority),
+            authorization: authority.map(|authority| (claims.actor_kind(), authority)),
+            caller_issuer: claims.caller_issuer().map(str::to_owned),
         })
     }
 
@@ -174,6 +258,7 @@ impl RequestAuditContext {
         Self {
             client: client.to_owned(),
             authorization: None,
+            caller_issuer: None,
         }
     }
 
@@ -209,10 +294,11 @@ impl RequestAuditContext {
                 (principal.as_str(), None, Some(actor.as_str()))
             }
         };
+        let caller_issuer = context.caller_issuer.as_deref();
         // BREG records purpose presence, never the purpose value.
         let event = AuthorizationAuditEvent::without_purpose(
-            actor_kind.as_str(),
-            pseudonym("breg-principal-v1", principal)?,
+            actor_kind.map_or(UNSPECIFIED_ACTOR_KIND, |kind| kind.as_str()),
+            principal_pseudonym(&hasher, scope, principal, caller_issuer)?,
             client_reference,
             grant
                 .map(|grant| pseudonym("breg-grant-v1", grant.id()))
@@ -241,7 +327,13 @@ impl RequestAuditContext {
         }
         // The verified caller acting for the principal, never its raw subject.
         if let Some(actor) = actor {
-            value["actorPseudonym"] = json!(pseudonym("breg-actor-v1", actor)?);
+            value["actorPseudonym"] = json!(caller_pseudonym(
+                &hasher,
+                ACTOR_CLASSES,
+                scope,
+                actor,
+                caller_issuer
+            )?);
         }
         fields.insert("authorization".to_owned(), value);
         Ok(fields)
@@ -340,6 +432,9 @@ pub(crate) struct HttpRefusalAudit<'a> {
     pub target_record: Option<&'a str>,
     pub action_id: Option<&'a str>,
     pub principal: Option<&'a str>,
+    /// The issuer `principal` is recorded under, absent where the registry
+    /// has one issuer entry.
+    pub caller_issuer: Option<&'a str>,
     pub selected_access_profile: Option<&'a str>,
     pub purpose_present: bool,
     pub correlation: &'a RequestCorrelation,
@@ -443,14 +538,14 @@ pub(crate) async fn begin_statistics_pre_io_audit(
     let principal_reference = context
         .principal()
         .map(|principal| {
-            audit.profile().key_hasher().audit_reference_hash(
-                "breg-principal-v1",
+            principal_pseudonym(
+                &audit.profile().key_hasher(),
                 &expected.activation_id,
                 principal,
+                context.caller_issuer(),
             )
         })
-        .transpose()
-        .map_err(|_| RegistryAuditError::InvalidContext)?;
+        .transpose()?;
     let mut record = json!({
         "phase":"attempt", "method":method_name(event.method),
         "operationId":event.operation_id,
@@ -552,10 +647,14 @@ fn pre_io_record(
     let principal_reference = claims
         .principal()
         .map(|principal| {
-            key_hasher.audit_reference_hash("breg-principal-v1", &expected.activation_id, principal)
+            principal_pseudonym(
+                &key_hasher,
+                &expected.activation_id,
+                principal,
+                claims.caller_issuer(),
+            )
         })
-        .transpose()
-        .map_err(|_| RegistryAuditError::InvalidContext)?;
+        .transpose()?;
     let record_reference = event
         .target_record
         .map(|record| {
@@ -710,13 +809,12 @@ fn action_resource_pre_io_record(
         .validate()
         .map_err(|_| RegistryAuditError::InvalidContext)?;
     let key_hasher = profile.key_hasher();
-    let principal_reference = key_hasher
-        .audit_reference_hash(
-            "breg-principal-v1",
-            &expected.activation_id,
-            claims.principal(),
-        )
-        .map_err(|_| RegistryAuditError::InvalidContext)?;
+    let principal_reference = principal_pseudonym(
+        &key_hasher,
+        &expected.activation_id,
+        claims.principal(),
+        claims.caller_issuer(),
+    )?;
     let mut record = json!({
         "phase": pre_io_phase_name(event.kind),
         "method": method_name(event.method),
@@ -853,10 +951,14 @@ async fn record_http_refusal_audit_inner(
     let principal_reference = event
         .principal
         .map(|principal| {
-            key_hasher.audit_reference_hash("breg-principal-v1", &expected.activation_id, principal)
+            principal_pseudonym(
+                &key_hasher,
+                &expected.activation_id,
+                principal,
+                event.caller_issuer,
+            )
         })
-        .transpose()
-        .map_err(|_| RegistryAuditError::InvalidContext)?;
+        .transpose()?;
     let record_reference = event
         .target_record
         .map(|record| {
@@ -1717,5 +1819,129 @@ mod delegated_actor_audit_tests {
         )
         .expect("terminal record");
         assert!(!record.contains_key("clientReference"));
+    }
+
+    /// The authorization member of a committed terminal record for a
+    /// delegated caller recorded under `issuer`.
+    fn delegated_authorization(issuer: Option<&str>) -> Value {
+        let claims = match issuer {
+            Some(issuer) => claims(Some(ACTOR))
+                .with_caller_issuer(issuer)
+                .expect("the test issuer is bounded"),
+            None => claims(Some(ACTOR)),
+        };
+        let context = RequestAuditContext::from_claims(&claims).expect("a delegated caller");
+        terminal_record(
+            terminal(Some(context), TerminalAuditOutcome::Committed),
+            &profile(),
+        )
+        .expect("delegated terminal record")["authorization"]
+            .clone()
+    }
+
+    /// One entry records its callers under no issuer. Two entries record
+    /// each caller under its own issuer, so one subject is two pseudonyms,
+    /// and neither is the one-entry pseudonym.
+    #[test]
+    fn one_subject_from_two_issuers_is_two_audit_pseudonyms() {
+        let one_entry = delegated_authorization(None);
+        let staff = delegated_authorization(Some("https://staff.example"));
+        let partner = delegated_authorization(Some("https://partner.example"));
+        for member in ["principalPseudonym", "actorPseudonym"] {
+            assert_ne!(one_entry[member], staff[member], "{member}");
+            assert_ne!(one_entry[member], partner[member], "{member}");
+            assert_ne!(staff[member], partner[member], "{member}");
+        }
+        let hasher = profile().key_hasher();
+        assert_eq!(
+            staff["principalPseudonym"],
+            principal_pseudonym(
+                &hasher,
+                REVISION,
+                "citizen-subject",
+                Some("https://staff.example")
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_caller_of_the_only_issuer_entry_keeps_the_pseudonyms_it_always_had() {
+        let hasher = profile().key_hasher();
+        let authorization = delegated_authorization(None);
+        assert_eq!(
+            authorization["principalPseudonym"],
+            hasher
+                .audit_reference_hash("breg-principal-v1", REVISION, "citizen-subject")
+                .unwrap()
+        );
+        assert_eq!(
+            authorization["actorPseudonym"],
+            hasher
+                .audit_reference_hash("breg-actor-v1", REVISION, ACTOR)
+                .unwrap()
+        );
+        assert_eq!(
+            principal_pseudonym(&hasher, REVISION, "citizen-subject", None).unwrap(),
+            hasher
+                .audit_reference_hash("breg-principal-v1", REVISION, "citizen-subject")
+                .unwrap()
+        );
+    }
+
+    /// A principal recorded under an issuer is referenced over the canonical
+    /// issuer and subject, in a class no principal recorded under no issuer
+    /// shares.
+    #[test]
+    fn a_principal_under_an_issuer_is_referenced_over_the_issuer_and_the_subject() {
+        let hasher = profile().key_hasher();
+        assert_eq!(
+            principal_pseudonym(
+                &hasher,
+                REVISION,
+                "citizen-subject",
+                Some("https://partner.example")
+            )
+            .unwrap(),
+            hasher
+                .audit_reference_hash(
+                    "breg-issuer-principal-v1",
+                    REVISION,
+                    r#"{"issuer":"https://partner.example","subject":"citizen-subject"}"#,
+                )
+                .unwrap()
+        );
+    }
+
+    /// The audit context keeps the authority a caller acted under when no
+    /// rule gave the caller a kind, and records it under kind unspecified,
+    /// rather than dropping the authorization member.
+    #[test]
+    fn a_caller_of_unspecified_kind_keeps_its_authority_in_the_audit_record() {
+        let claims = claims(Some(ACTOR))
+            .with_contextual_authority(
+                None,
+                Some("agent-client".to_owned()),
+                Some(ACTOR.to_owned()),
+                None,
+                BTreeMap::new(),
+            )
+            .unwrap();
+        let context = RequestAuditContext::from_claims(&claims).expect("a delegated caller");
+        let record = terminal_record(
+            terminal(Some(context), TerminalAuditOutcome::Refused),
+            &profile(),
+        )
+        .expect("terminal record");
+        let authorization = &record["authorization"];
+        assert_eq!(authorization["actorKind"], "unspecified", "{record:?}");
+        assert_eq!(authorization["outcome"], "denied");
+        assert_eq!(
+            authorization["actorPseudonym"],
+            profile()
+                .key_hasher()
+                .audit_reference_hash("breg-actor-v1", REVISION, ACTOR)
+                .unwrap()
+        );
     }
 }

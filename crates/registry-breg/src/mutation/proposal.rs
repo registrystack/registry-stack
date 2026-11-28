@@ -16,7 +16,8 @@ use crate::model::{
     CompiledActionExecution, CompiledProposalReview, ProposalOperation, ProposalOwnership,
 };
 use crate::postgres::{
-    begin_proposal_transaction, ProposalAuthority, ProposalAuthorityOperation, ProposalTargetPhase,
+    begin_proposal_transaction, ActionClaimContext, ProposalAuthority, ProposalAuthorityOperation,
+    ProposalTargetPhase,
 };
 use crate::proposal_prepare::{self, ProposalTargetSnapshot};
 use crate::proposal_store::{self, ProposalDocument};
@@ -348,7 +349,12 @@ impl MutationTransaction {
         if matches!(transition, "rejected" | "asked" | "ask-state-changed") {
             let previous = i64::try_from(workflow.workflow_revision().get())
                 .map_err(|_| MutationError::Unavailable)?;
-            let actor = self.proposal_actor(&format!("review-authority:{authority}"))?;
+            // A review authority is no token caller: it is named under the
+            // issuer of writes no token verified.
+            let actor = self.proposal_actor(
+                self.caller_issuer(None),
+                &format!("review-authority:{authority}"),
+            )?;
             workflow = if transition == "ask-state-changed" {
                 workflow.record_ask_change(transition_context(&actor)?)
             } else if transition == "asked" {
@@ -602,7 +608,7 @@ impl MutationTransaction {
                 package_revision: self.expected.activation_id.clone(),
                 selected_access_profile: authority.common.access_profile().to_owned(),
                 purpose_present: authority.common.purpose().is_some(),
-                principal_reference: Some(self.proposal_actor(authority.common.principal())?),
+                principal_reference: Some(self.proposal_actor_of(&authority.common)?),
                 record_reference: reference,
                 record_revision: document.map(|document| document.header.workflow_revision),
                 result_count: Some(count),
@@ -776,11 +782,15 @@ impl MutationTransaction {
         )?)
     }
 
-    pub(crate) fn proposal_actor(&self, principal: &str) -> Result<String, MutationError> {
-        let bytes = canonicalize_json(
-            &json!({"issuer":self.idempotency.caller_issuer(),"principal":principal}),
-        )
-        .map_err(|_| MutationError::Unavailable)?;
+    /// The keyed, database-scoped reference audit events carry for the
+    /// caller `principal` verified by `issuer`.
+    pub(crate) fn proposal_actor(
+        &self,
+        issuer: &str,
+        principal: &str,
+    ) -> Result<String, MutationError> {
+        let bytes = canonicalize_json(&json!({"issuer":issuer,"principal":principal}))
+            .map_err(|_| MutationError::Unavailable)?;
         self.audit
             .profile()
             .key_hasher()
@@ -800,14 +810,29 @@ impl MutationTransaction {
     /// knows the first two can confirm a subject by hashing guesses, and
     /// subject spaces such as national identifiers are small enough to
     /// enumerate. A projected owner commitment needs its own keyed derivation.
-    pub(crate) fn proposal_owner_reference(&self, principal: &str) -> String {
+    pub(crate) fn proposal_owner_reference(&self, issuer: &str, principal: &str) -> String {
         crate::idempotency::sha256_reference(
             "breg-proposal-owner-v1",
-            &[
-                &self.expected.database_id,
-                self.idempotency.caller_issuer(),
-                principal,
-            ],
+            &[&self.expected.database_id, issuer, principal],
+        )
+    }
+
+    /// The owner reference of the caller `authority` names.
+    pub(crate) fn proposal_owner_of(&self, authority: &ActionClaimContext) -> String {
+        self.proposal_owner_reference(
+            self.caller_issuer(authority.caller_issuer()),
+            authority.principal(),
+        )
+    }
+
+    /// The actor reference of the caller `authority` names.
+    pub(crate) fn proposal_actor_of(
+        &self,
+        authority: &ActionClaimContext,
+    ) -> Result<String, MutationError> {
+        self.proposal_actor(
+            self.caller_issuer(authority.caller_issuer()),
+            authority.principal(),
         )
     }
 
@@ -847,13 +872,16 @@ impl MutationTransaction {
         document: &ProposalDocument,
         authority: &ProposalAuthority,
     ) -> Result<String, MutationError> {
-        let payload = json!({"action":document.action_id,"actionRevision":document.action_revision,
+        let mut payload = json!({"action":document.action_id,"actionRevision":document.action_revision,
             "proposal":document.proposal_id,"version":document.header.submission_version,
             "revision":document.header.workflow_revision,"profile":authority.common.access_profile(),
             "principal":authority.common.principal(),"purpose":authority.common.purpose(),
             "targets":authority.targets.iter().map(|(entity,boundaries)|json!({"entity":entity,
                 "boundaries":boundaries.iter().map(|b|json!({"field":b.field(),"operator":b.operator().as_str(),"values":b.values()})).collect::<Vec<_>>()
             })).collect::<Vec<_>>()});
+        if let Some(issuer) = authority.common.caller_issuer() {
+            payload["callerIssuer"] = json!(issuer);
+        }
         let canonical = canonicalize_json(&payload).map_err(|_| MutationError::Unavailable)?;
         let digest = self
             .audit
@@ -906,7 +934,7 @@ impl MutationTransaction {
             document.proposal_id,
             authority.ownership,
             &document.header.owner_reference,
-            || self.proposal_owner_reference(authority.common.principal()),
+            || self.proposal_owner_of(&authority.common),
         ) {
             return Err(MutationError::AuthorizationRefused(check));
         }
@@ -1366,7 +1394,7 @@ impl MutationTransaction {
                 replayed: true,
             });
         }
-        let actor = self.proposal_actor(input.authority.common.principal())?;
+        let actor = self.proposal_actor_of(&input.authority.common)?;
         let mut result_count = 0u16;
         let mut changed_inputs = Vec::new();
         let mut terminal_error = None;
@@ -1386,7 +1414,7 @@ impl MutationTransaction {
                     tx,
                     &action.id,
                     id,
-                    &self.proposal_owner_reference(input.authority.common.principal()),
+                    &self.proposal_owner_of(&input.authority.common),
                 )
                 .await?;
                 proposal_store::save_draft_input(
@@ -4912,69 +4940,230 @@ mod disclosure_tests {
     }
     #[test]
     fn proposal_actor_is_keyed_database_and_issuer_scoped_but_stable_across_activation() {
+        const ISSUER: &str = "https://issuer.example";
         let first = "00000000-0000-4000-8000-000000000001";
         let second = "00000000-0000-4000-8000-000000000002";
-        let actor = coordinator("database-a", first, 1, "https://issuer.example")
-            .proposal_actor("principal-canary")
+        let actor = coordinator("database-a", first, 1, ISSUER)
+            .proposal_actor(ISSUER, "principal-canary")
             .unwrap();
         assert_eq!(
             actor,
-            coordinator("database-a", second, 1, "https://issuer.example")
-                .proposal_actor("principal-canary")
+            coordinator("database-a", second, 1, ISSUER)
+                .proposal_actor(ISSUER, "principal-canary")
                 .unwrap()
         );
         assert_ne!(
             actor,
-            coordinator("database-b", first, 1, "https://issuer.example")
-                .proposal_actor("principal-canary")
+            coordinator("database-b", first, 1, ISSUER)
+                .proposal_actor(ISSUER, "principal-canary")
                 .unwrap()
         );
         assert_ne!(
             actor,
-            coordinator("database-a", first, 2, "https://issuer.example")
-                .proposal_actor("principal-canary")
+            coordinator("database-a", first, 2, ISSUER)
+                .proposal_actor(ISSUER, "principal-canary")
                 .unwrap()
         );
         assert_ne!(
             actor,
-            coordinator("database-a", first, 1, "https://other-issuer.example")
-                .proposal_actor("principal-canary")
+            coordinator("database-a", first, 1, ISSUER)
+                .proposal_actor("https://other-issuer.example", "principal-canary")
                 .unwrap()
         );
         assert_ne!(
             actor,
-            coordinator("database-a", first, 1, "https://issuer.example")
-                .proposal_actor("other-principal")
+            coordinator("database-a", first, 1, ISSUER)
+                .proposal_actor(ISSUER, "other-principal")
                 .unwrap()
         );
         assert!(!actor.contains("principal-canary"));
     }
     #[test]
     fn proposal_owner_is_database_scoped_and_survives_audit_key_rotation() {
+        const ISSUER: &str = "https://issuer.example";
         let activation = "00000000-0000-4000-8000-000000000001";
-        let owner = coordinator("database-a", activation, 1, "https://issuer.example")
-            .proposal_owner_reference("principal-canary");
+        let owner = coordinator("database-a", activation, 1, ISSUER)
+            .proposal_owner_reference(ISSUER, "principal-canary");
         assert_eq!(
             owner,
-            coordinator("database-a", activation, 2, "https://issuer.example")
-                .proposal_owner_reference("principal-canary")
+            coordinator("database-a", activation, 2, ISSUER)
+                .proposal_owner_reference(ISSUER, "principal-canary")
         );
         assert_ne!(
             owner,
-            coordinator("database-b", activation, 1, "https://issuer.example")
-                .proposal_owner_reference("principal-canary")
+            coordinator("database-b", activation, 1, ISSUER)
+                .proposal_owner_reference(ISSUER, "principal-canary")
         );
         assert_ne!(
             owner,
-            coordinator("database-a", activation, 1, "https://other-issuer.example")
-                .proposal_owner_reference("principal-canary")
+            coordinator("database-a", activation, 1, ISSUER)
+                .proposal_owner_reference("https://other-issuer.example", "principal-canary")
         );
         assert_ne!(
             owner,
-            coordinator("database-a", activation, 1, "https://issuer.example")
-                .proposal_owner_reference("other-principal")
+            coordinator("database-a", activation, 1, ISSUER)
+                .proposal_owner_reference(ISSUER, "other-principal")
         );
         assert!(!owner.contains("principal-canary"));
+    }
+    /// A proposal's owner and actor are named under the issuer that verified
+    /// the caller. A caller no token verified is named under the policy's
+    /// issuer.
+    #[test]
+    fn a_proposal_owner_and_actor_are_named_under_the_issuer_that_verified_the_caller() {
+        let activation = "00000000-0000-4000-8000-000000000001";
+        let coordinator = coordinator("database-a", activation, 1, "https://issuer.example");
+        let other = "https://other-issuer.example";
+        assert_ne!(
+            coordinator.proposal_owner_reference("https://issuer.example", "principal-canary"),
+            coordinator.proposal_owner_reference(other, "principal-canary")
+        );
+        assert_ne!(
+            coordinator
+                .proposal_actor("https://issuer.example", "principal-canary")
+                .unwrap(),
+            coordinator
+                .proposal_actor(other, "principal-canary")
+                .unwrap()
+        );
+        let caller = || {
+            crate::postgres::ActionClaimContext::new(
+                "rename".into(),
+                "principal-canary".into(),
+                "clerk".into(),
+                None,
+                BTreeSet::new(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            coordinator.caller_issuer(caller().with_caller_issuer(other).unwrap().caller_issuer()),
+            other
+        );
+        assert_eq!(
+            coordinator.caller_issuer(caller().caller_issuer()),
+            "https://issuer.example"
+        );
+    }
+
+    /// The writes the registry starts itself build their contexts without a
+    /// caller issuer, so they are recorded under the policy's issuer: a record
+    /// timer and a proposal a hook declares for a principal.
+    #[test]
+    fn a_timer_or_hook_declared_write_is_recorded_under_the_policy_issuer() {
+        let activation = "00000000-0000-4000-8000-000000000001";
+        let coordinator = coordinator("database-a", activation, 1, "https://policy.example");
+        for (principal, profile) in [
+            (
+                crate::mutation::TIMER_PRINCIPAL.to_owned(),
+                crate::mutation::TIMER_ACCESS_PROFILE.to_owned(),
+            ),
+            (
+                "hook:principal-canary".to_owned(),
+                "principal-canary".to_owned(),
+            ),
+        ] {
+            let context = crate::postgres::ActionClaimContext::new(
+                "rename".into(),
+                principal.clone(),
+                profile,
+                None,
+                BTreeSet::new(),
+            )
+            .unwrap();
+            assert_eq!(context.caller_issuer(), None, "{principal}");
+            assert_eq!(
+                coordinator.caller_issuer(context.caller_issuer()),
+                "https://policy.example",
+                "{principal}"
+            );
+        }
+    }
+
+    /// One issuer entry names a proposal's owner and actor as it always has.
+    #[test]
+    fn one_issuer_keeps_the_proposal_owner_and_actor_it_always_named() {
+        let activation = "00000000-0000-4000-8000-000000000001";
+        let coordinator = coordinator("database-a", activation, 1, "https://issuer.example");
+        assert_eq!(
+            coordinator.proposal_owner_reference("https://issuer.example", "principal-canary"),
+            "sha256:83c7d0c24ad53e616cb9c24d1e89d53aa0c280c27ec7b8ec263e608179803c7c"
+        );
+        assert_eq!(
+            coordinator
+                .proposal_actor("https://issuer.example", "principal-canary")
+                .unwrap(),
+            "hmac-sha256:25744cb5f2d9d3a1b2ec31ee62028c9a13f4345efb704c10c0d2b3c72bce8e98"
+        );
+    }
+
+    #[test]
+    fn proposal_etag_separates_callers_across_issuers_and_preserves_single_issuer() {
+        let project = crate::contract::parse_project_yaml(include_bytes!(
+            "../../../../products/breg/examples/minimal/registry.yaml"
+        ))
+        .expect("minimal project parses");
+        let compiled = crate::compiler::compile_project(
+            &project,
+            &[],
+            crate::compiler::CompileProfile::Authoring,
+        )
+        .expect("project compiles");
+        let activation = "00000000-0000-4000-8000-000000000001";
+        let coordinator = coordinator("database-a", activation, 1, "https://staff.example");
+        let document = ProposalDocument {
+            action_id: "register-contact".to_owned(),
+            proposal_id: Uuid::nil(),
+            action_revision: "sha256:action-rev".to_owned(),
+            action_title: None,
+            input: None,
+            input_targets: Vec::new(),
+            blocked_reason: None,
+            ask_open: false,
+            created_at: "2026-10-14T00:00:00Z".to_owned(),
+            header: crate::proposal_store::ProposalWorkflowHeader {
+                owner_reference: "owner".to_owned(),
+                state: "draft".to_owned(),
+                submission_version: 0,
+                workflow_revision: 1,
+                current_proposal_erased: false,
+                applier_reference: None,
+                application_reason_present: false,
+            },
+        };
+        let authority_for = |issuer: Option<&str>| {
+            let mut authority = ProposalAuthority::for_compiled(
+                &compiled,
+                "register-contact",
+                ProposalAuthorityOperation::Lifecycle(ProposalOperation::Get),
+                "alice",
+                "directory-editor",
+                Some("directory-administration"),
+                BTreeMap::from([(
+                    "contact".to_owned(),
+                    vec![crate::postgres::RowBoundaryContext::Equals {
+                        field: "jurisdiction".to_owned(),
+                        value: "north".to_owned(),
+                    }],
+                )]),
+            )
+            .unwrap();
+            if let Some(issuer) = issuer {
+                authority.common = authority.common.with_caller_issuer(issuer).unwrap();
+            }
+            authority
+        };
+        let single = coordinator
+            .proposal_etag(&document, &authority_for(None))
+            .unwrap();
+        let staff = coordinator
+            .proposal_etag(&document, &authority_for(Some("https://staff.example")))
+            .unwrap();
+        let partner = coordinator
+            .proposal_etag(&document, &authority_for(Some("https://partner.example")))
+            .unwrap();
+        assert_ne!(staff, partner);
+        assert_ne!(staff, single);
     }
     #[test]
     fn public_application_projection_omits_actor_without_disclosure_and_internal_reason() {

@@ -358,6 +358,7 @@ async fn refusal_for_operation(
             target_record: None,
             action_id: None,
             principal: claims.principal(),
+            caller_issuer: claims.caller_issuer(),
             selected_access_profile: selected,
             purpose_present: claims.purpose().is_some(),
             correlation,
@@ -500,7 +501,12 @@ async fn dispatch(
     let principal = context
         .principal()
         .map(|p| {
-            hasher.audit_reference_hash("breg-principal-v1", &backend.expected().activation_id, p)
+            crate::audit::principal_pseudonym(
+                &hasher,
+                &backend.expected().activation_id,
+                p,
+                context.caller_issuer(),
+            )
         })
         .transpose();
     let Ok(principal) = principal else {

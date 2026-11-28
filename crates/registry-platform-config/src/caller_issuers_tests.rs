@@ -718,3 +718,42 @@ fn the_file_check_skips_an_audience_it_did_not_fill() {
         .check_one_audience_file(FIELD, "taskGrantStatus", &file, "ExampleRuntimeConfig")
         .is_empty());
 }
+
+#[test]
+fn the_file_check_reports_concrete_audience_mismatches_when_first_entry_is_unfilled() {
+    let alpha = staff("")
+        .replace("      staff:\n", "      alpha:\n")
+        .replace("https://staff.example", "https://alpha.example")
+        .replace("audience: registry-api", "audience: ${ALPHA_AUDIENCE}")
+        .replace("[staff-ui]", "[alpha-ui]");
+    let beta = staff("")
+        .replace("      staff:\n", "      beta:\n")
+        .replace("https://staff.example", "https://beta.example")
+        .replace("audience: registry-api", "audience: urn:breg:one")
+        .replace("[staff-ui]", "[beta-ui]");
+    let gamma = partners("")
+        .replace("      partners:\n", "      gamma:\n")
+        .replace("https://partners.example", "https://gamma.example")
+        .replace("audience: api://registry", "audience: urn:breg:two")
+        .replace("[partner-batch]", "[gamma-ui]");
+    let text = document(&format!("{alpha}{beta}{gamma}"));
+    let file = check_offline(&text, |_| crate::DEFAULT_STAND_IN);
+    let config = &file.loaded.as_ref().expect("loads").config;
+    let diagnostics = config.authentication.oidc.set.check_one_audience_file(
+        FIELD,
+        "taskGrantStatus",
+        &file,
+        "ExampleRuntimeConfig",
+    );
+    assert_eq!(
+        codes(&diagnostics),
+        [(
+            "platform.oidc.audiences-differ",
+            "/authentication/oidc/issuers/gamma/audience"
+        )]
+    );
+    assert_eq!(
+        diagnostics[0].related[0].path,
+        "/authentication/oidc/issuers/beta/audience"
+    );
+}

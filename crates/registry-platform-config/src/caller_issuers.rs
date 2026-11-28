@@ -640,13 +640,13 @@ impl<E: CallerIssuerEntry> CallerIssuers<E> {
     /// it passes, any entry's audience is the set's audience.
     #[must_use]
     pub fn check_one_audience(&self, field: &str, needed_by: &str) -> Vec<Diagnostic> {
-        report(self.audience_findings(field, needed_by))
+        report(self.audience_findings(field, needed_by, |_| true))
     }
 
     /// [`Self::check_one_audience`] for an offline check of `file`, in the
-    /// form of [`Self::check_file`]: positioned, with the first entry's
-    /// audience in `related`, and skipped where either audience holds an
-    /// expression the check did not fill.
+    /// form of [`Self::check_file`]: positioned, with the first concrete
+    /// entry's audience in `related`, and skipping entries whose audience holds
+    /// an expression the check did not fill.
     #[must_use]
     pub fn check_one_audience_file<T>(
         &self,
@@ -655,13 +655,25 @@ impl<E: CallerIssuerEntry> CallerIssuers<E> {
         file: &RuntimeFileCheck<T>,
         artifact: &str,
     ) -> Vec<Diagnostic> {
-        report_file(self.audience_findings(field, needed_by), file, artifact)
+        report_file(
+            self.audience_findings(field, needed_by, |pointer| !file.defers_within(pointer)),
+            file,
+            artifact,
+        )
     }
 
-    fn audience_findings(&self, field: &str, needed_by: &str) -> Vec<Finding> {
+    fn audience_findings(
+        &self,
+        field: &str,
+        needed_by: &str,
+        include: impl Fn(&str) -> bool,
+    ) -> Vec<Finding> {
         let audience_of =
             |id: &LocalId| format!("{field}/{}/audience", escape_pointer_segment(id.as_str()));
-        let mut entries = self.issuers.iter();
+        let mut entries = self
+            .issuers
+            .iter()
+            .filter(|(id, _)| include(&audience_of(id)));
         let Some((first_id, first)) = entries.next() else {
             return Vec::new();
         };

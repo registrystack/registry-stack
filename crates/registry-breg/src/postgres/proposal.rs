@@ -1565,10 +1565,8 @@ impl PostgresRecordMutationService {
         let owner_references = authorities
             .iter()
             .map(|authority| {
-                (authority.ownership == Some(crate::model::ProposalOwnership::Caller)).then(|| {
-                    self.coordinator
-                        .proposal_owner_reference(authority.common.principal())
-                })
+                (authority.ownership == Some(crate::model::ProposalOwnership::Caller))
+                    .then(|| self.coordinator.proposal_owner_of(&authority.common))
             })
             .collect::<Vec<_>>();
         let mut after = query.after;
@@ -1674,9 +1672,7 @@ impl PostgresRecordMutationService {
                         .is_none_or(|state| *state == document.header.state)
                     && (query.owner.is_none()
                         || document.header.owner_reference
-                            == self
-                                .coordinator
-                                .proposal_owner_reference(authority.common.principal()))
+                            == self.coordinator.proposal_owner_of(&authority.common))
                     && query.target.is_none_or(|target| {
                         document.input_targets.iter().any(|(_, id)| *id == target)
                     });

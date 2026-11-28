@@ -6550,6 +6550,137 @@ async fn audit_key_rotation_preserves_stable_ownership_and_exact_replay_but_not_
     fixture.finish().await;
 }
 
+/// A proposal is owned under the issuer that verified its author. The same
+/// subject verified by another issuer neither lists nor reads it, and the
+/// draft it starts is its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_proposal_owned_under_one_issuer_is_not_owned_by_the_same_subject_under_another() {
+    const FIRST_ISSUER: &str = "https://first-issuer.example";
+    const SECOND_ISSUER: &str = "https://second-issuer.example";
+    let under = |issuer: &str| {
+        claims("author", "zone-a")
+            .with_caller_issuer(issuer)
+            .unwrap()
+    };
+    let fixture =
+        client_http::ClientFixture::start(compile(registry_source(false)), under(FIRST_ISSUER))
+            .await;
+    let first_draft = start(&fixture, "Under the first issuer", "first-issuer-start").await;
+    let second = client_with_audit_key(
+        &fixture,
+        (*fixture.registry).clone(),
+        fixture.identity.clone(),
+        0x61,
+        under(SECOND_ISSUER),
+    )
+    .await;
+    async fn listed(client: &registry_breg_client::BaseRegistryClient) -> Vec<String> {
+        let metadata = client.registry_contract(Some("clerk")).await.unwrap();
+        let collection = metadata.value.select_proposals("clerk").unwrap();
+        client
+            .list_proposals(&collection, &BRegProposalQuery::default())
+            .await
+            .unwrap()
+            .value
+            .items
+            .iter()
+            .map(|proposal| proposal.id().to_owned())
+            .collect()
+    }
+    assert!(listed(&second.client).await.is_empty());
+    let read = reqwest::get(format!(
+        "{}/v1/proposals/{}?accessProfile=clerk",
+        second.base_url,
+        first_draft.id()
+    ))
+    .await
+    .unwrap();
+    assert_eq!(read.status(), reqwest::StatusCode::NOT_FOUND);
+
+    let second_draft = start_action_as(
+        &second.client,
+        "correct-name",
+        "Under the second issuer",
+        "second-issuer-start",
+    )
+    .await;
+    assert_eq!(listed(&second.client).await, [second_draft.id()]);
+    assert_eq!(listed(&fixture.http.client).await, [first_draft.id()]);
+    let owners = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT count(DISTINCT owner_reference)::bigint
+               FROM registry_internal.registry_proposal_state",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(owners.get::<_, i64>(0), 2);
+    let audit = fixture.audit_capture.entries();
+    let start_attempt = audit
+        .iter()
+        .find(|entry| {
+            entry["record"]["phase"] == "attempt"
+                && entry["record"]["operationId"] == "proposals.correct-name.start"
+        })
+        .expect("first issuer start attempt is audited");
+    let start_terminal = audit
+        .iter()
+        .find(|entry| {
+            entry["record"]["phase"] == "terminal"
+                && entry["record"]["operationId"] == "proposals.correct-name.start"
+        })
+        .expect("first issuer start terminal is audited");
+    let hasher =
+        registry_platform_audit::AuditProfile::production_from_secret_bytes(vec![0x61; 32].into())
+            .unwrap()
+            .key_hasher();
+    let action_revision = &fixture.registry.actions().actions[0].definition_revision;
+    let first_issuer_subject = format!(r#"{{"issuer":"{FIRST_ISSUER}","subject":"author"}}"#);
+    let second_issuer_subject = format!(r#"{{"issuer":"{SECOND_ISSUER}","subject":"author"}}"#);
+    assert_eq!(
+        start_attempt["record"]["principalReference"],
+        hasher
+            .audit_reference_hash(
+                "breg-issuer-principal-v1",
+                &fixture.identity.activation_id,
+                &first_issuer_subject,
+            )
+            .unwrap(),
+        "proposal start attempt principalReference must be issuer-qualified"
+    );
+    assert_eq!(
+        start_terminal["record"]["principalReference"],
+        hasher
+            .audit_reference_hash(
+                "breg-issuer-principal-v1",
+                action_revision,
+                &first_issuer_subject,
+            )
+            .unwrap(),
+        "proposal start terminal principalReference must be issuer-qualified"
+    );
+    assert_ne!(
+        start_terminal["record"]["principalReference"],
+        hasher
+            .audit_reference_hash("breg-principal-v1", action_revision, "author")
+            .unwrap(),
+    );
+    assert_ne!(
+        start_terminal["record"]["principalReference"],
+        hasher
+            .audit_reference_hash(
+                "breg-issuer-principal-v1",
+                action_revision,
+                &second_issuer_subject,
+            )
+            .unwrap(),
+    );
+    drop(second);
+    fixture.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[cfg(feature = "tooling")]
 async fn compatible_verified_activation_keeps_the_frozen_submission_applicable() {

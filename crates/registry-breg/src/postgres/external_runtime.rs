@@ -1039,7 +1039,15 @@ impl PostgresExternalViewService {
         };
         let principal_reference = context
             .principal()
-            .map(|principal| reference("breg-principal-v1", principal))
+            .map(|principal| {
+                crate::audit::principal_pseudonym(
+                    &self.audit.profile().key_hasher(),
+                    &self.expected.activation_id,
+                    principal,
+                    context.caller_issuer(),
+                )
+                .map_err(|_| ExternalViewError::Unavailable)
+            })
             .transpose()?;
         let record_reference = root
             .map(|root| reference("breg-record-v1", &root.to_string()))

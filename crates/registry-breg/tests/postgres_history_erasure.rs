@@ -50,6 +50,10 @@ mod postgres {
         pub(crate) fn purpose(&self) -> Option<&str> {
             self.purpose.as_deref()
         }
+
+        pub(crate) fn caller_issuer(&self) -> Option<&str> {
+            None
+        }
     }
 }
 #[path = "support/client_http.rs"]

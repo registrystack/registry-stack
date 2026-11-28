@@ -216,7 +216,7 @@ schema cannot tell you:
 
 Three optional sections matter only for some projects. `taskGrantStatus` pins, per task-grant
 issuer such as Casework or a chat assistant's task authority, the endpoint and the registry's own credentials it uses to check that a task grant is still
-current. `wasmExecution` sets the backend and the module and guest-memory ceilings for WASM
+current. When `taskGrantStatus` is configured with multiple entries under `authentication.oidc.issuers`, every issuer entry must share one `audience` (differing audiences are refused with `platform.oidc.audiences-differ`). `wasmExecution` sets the backend and the module and guest-memory ceilings for WASM
 handlers. `authentication.oidc.issuers.ISSUER_ID.assertionIssuers` lists, per client, the assertion authorities
 that client may exchange a subject token from; once written, a client it does not list may
 exchange from none. Webhook destinations are bound in [Bind webhook receivers](../breg-webhooks/), field

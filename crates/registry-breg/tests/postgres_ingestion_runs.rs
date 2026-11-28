@@ -584,6 +584,93 @@ async fn run_access_is_creator_scoped_and_possession_grants_nothing() {
     assert_ne!(reader.status(), StatusCode::CREATED);
 }
 
+/// A run records its creator under the issuer that verified the creator's
+/// token. The same subject verified by another issuer neither reads, lists,
+/// continues nor cancels it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_records_its_creator_under_the_issuer_that_verified_it() {
+    const FIRST_ISSUER: &str = "https://first-issuer.example";
+    const SECOND_ISSUER: &str = "https://second-issuer.example";
+    let harness = IngestionHarness::create().await;
+    let under_first = operator_claims(PRINCIPAL, "zone-a")
+        .with_caller_issuer(FIRST_ISSUER)
+        .expect("the issuer is bounded");
+    let under_second = operator_claims(PRINCIPAL, "zone-a")
+        .with_caller_issuer(SECOND_ISSUER)
+        .expect("the issuer is bounded");
+    let chunks = plan_chunks(&announce_items("issuer-scoped", 1), 1);
+    let run_id = harness.create_run(&under_first, &chunks).await;
+    let run_path = format!("/v1/records/widgets/ingestion-runs/{run_id}");
+
+    let foreign_read = harness.get_json(&run_path, &under_second).await;
+    assert_eq!(foreign_read.status(), StatusCode::NOT_FOUND);
+    let foreign_chunk = harness
+        .post_json(
+            &format!("{run_path}/chunks"),
+            &under_second,
+            chunk_body(&chunks, 0),
+        )
+        .await;
+    assert_eq!(foreign_chunk.status(), StatusCode::NOT_FOUND);
+    let foreign_cancel = harness
+        .post_empty(&format!("{run_path}/cancel"), &under_second)
+        .await;
+    assert_eq!(foreign_cancel.status(), StatusCode::NOT_FOUND);
+    let foreign_list = harness
+        .get_json("/v1/records/widgets/ingestion-runs", &under_second)
+        .await;
+    assert_eq!(foreign_list.status(), StatusCode::OK);
+    let foreign_list = body_json(foreign_list).await;
+    assert_eq!(foreign_list["runs"].as_array().expect("runs").len(), 0);
+
+    let own_read = harness.get_json(&run_path, &under_first).await;
+    assert_eq!(own_read.status(), StatusCode::OK);
+    let own_list = harness
+        .get_json("/v1/records/widgets/ingestion-runs", &under_first)
+        .await;
+    let own_list = body_json(own_list).await;
+    let runs = own_list["runs"].as_array().expect("runs");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["runId"], run_id.as_str());
+
+    let second_chunks = plan_chunks(&announce_items("issuer-scoped-second", 1), 1);
+    let second_run_id = harness.create_run(&under_second, &second_chunks).await;
+    assert_ne!(run_id, second_run_id);
+
+    let stored = harness
+        .database
+        .admin
+        .query(
+            "SELECT created_issuer, created_subject, created_principal_reference
+               FROM registry_internal.registry_ingestion_runs
+              ORDER BY created_issuer",
+            &[],
+        )
+        .await
+        .expect("administrator can inspect the runs");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].get::<_, String>(0), FIRST_ISSUER);
+    assert_eq!(stored[0].get::<_, String>(1), PRINCIPAL);
+    assert_eq!(stored[1].get::<_, String>(0), SECOND_ISSUER);
+    assert_eq!(stored[1].get::<_, String>(1), PRINCIPAL);
+    let first_ref = stored[0].get::<_, String>(2);
+    let second_ref = stored[1].get::<_, String>(2);
+    assert_ne!(
+        first_ref, second_ref,
+        "same subject from two issuers must get distinct created_principal_reference"
+    );
+
+    let create_audit = harness
+        .database
+        .audit_records()
+        .into_iter()
+        .filter(|record| record["kind"] == "ingestionRun" && record["outcome"] == "created")
+        .collect::<Vec<_>>();
+    assert_eq!(create_audit.len(), 2);
+    assert_eq!(create_audit[0]["principalReference"], first_ref);
+    assert_eq!(create_audit[1]["principalReference"], second_ref);
+}
+
 /// Rotating `audit.hashKeyRef` changes the pseudonym later audit entries
 /// carry and nothing about who owns a run: the creator still lists, reads,
 /// continues, completes, and cancels the runs opened under the old key, and

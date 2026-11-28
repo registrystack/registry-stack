@@ -59,6 +59,7 @@ pub(crate) struct ActionClaimContext {
     result_effects: BTreeSet<String>,
     audit_context: Option<crate::audit::RequestAuditContext>,
     task_grant: Option<crate::task_grant::TaskGrantBinding>,
+    caller_issuer: Option<String>,
 }
 
 impl ActionClaimContext {
@@ -77,9 +78,33 @@ impl ActionClaimContext {
             result_effects,
             audit_context: None,
             task_grant: None,
+            caller_issuer: None,
         };
         context.validate()?;
         Ok(context)
+    }
+
+    /// Name the issuer that verified the caller. Its keys and proposals are
+    /// recorded under it. An issuer in the engine's reserved namespace is
+    /// refused.
+    pub(crate) fn with_caller_issuer(mut self, issuer: impl Into<String>) -> Result<Self> {
+        self.caller_issuer = Some(validate_caller_issuer(issuer.into())?);
+        Ok(self)
+    }
+
+    /// [`Self::with_caller_issuer`] when the caller was verified, the context
+    /// unchanged otherwise.
+    pub(crate) fn with_verified_issuer(self, issuer: Option<&str>) -> Result<Self> {
+        match issuer {
+            Some(issuer) => self.with_caller_issuer(issuer),
+            None => Ok(self),
+        }
+    }
+
+    /// The issuer that verified the caller, absent for a write the engine
+    /// starts itself.
+    pub(crate) fn caller_issuer(&self) -> Option<&str> {
+        self.caller_issuer.as_deref()
     }
 
     pub(crate) fn with_audit_context(
@@ -293,6 +318,7 @@ pub struct ClaimContext {
     human_identity: Option<registry_review_client::HumanIdentity>,
     recipients: BTreeSet<String>,
     write_attribution: Option<crate::subject_access_log::WriteAttribution>,
+    caller_issuer: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -341,6 +367,30 @@ impl ClaimContext {
 
     pub(crate) fn write_attribution(&self) -> Option<&crate::subject_access_log::WriteAttribution> {
         self.write_attribution.as_ref()
+    }
+
+    /// Name the issuer that verified the caller. Its idempotency keys and
+    /// ingestion runs are recorded under it. An issuer in the engine's
+    /// reserved namespace is refused.
+    pub fn with_caller_issuer(mut self, issuer: impl Into<String>) -> Result<Self> {
+        self.caller_issuer = Some(validate_caller_issuer(issuer.into())?);
+        Ok(self)
+    }
+
+    /// [`Self::with_caller_issuer`] when the caller was verified, the context
+    /// unchanged otherwise.
+    pub(crate) fn with_verified_issuer(self, issuer: Option<&str>) -> Result<Self> {
+        match issuer {
+            Some(issuer) => self.with_caller_issuer(issuer),
+            None => Ok(self),
+        }
+    }
+
+    /// The issuer that verified the caller, absent for a context no token
+    /// produced.
+    #[must_use]
+    pub fn caller_issuer(&self) -> Option<&str> {
+        self.caller_issuer.as_deref()
     }
 
     pub(crate) fn with_human_identity(
@@ -457,6 +507,7 @@ impl ClaimContext {
             human_identity: None,
             recipients: BTreeSet::new(),
             write_attribution: None,
+            caller_issuer: None,
         })
     }
 
@@ -492,6 +543,7 @@ impl ClaimContext {
             human_identity: None,
             recipients: BTreeSet::new(),
             write_attribution: None,
+            caller_issuer: None,
         })
     }
 
@@ -1729,6 +1781,14 @@ fn validate_boundary(boundary: &RowBoundaryContext) -> Result<()> {
         return Err(invalid_context());
     }
     Ok(())
+}
+
+fn validate_caller_issuer(issuer: String) -> Result<String> {
+    validate_required_context_value(&issuer)?;
+    if crate::idempotency::is_reserved_issuer(&issuer) {
+        return Err(invalid_context());
+    }
+    Ok(issuer)
 }
 
 fn validate_required_context_value(value: &str) -> Result<()> {
@@ -3115,5 +3175,131 @@ mod tests {
         .expect("timer Create context project parses");
         compile_project(&project, &[], CompileProfile::Authoring)
             .expect("timer Create context project compiles")
+    }
+}
+
+/// A caller's idempotency keys are spent in the namespace of the issuer that
+/// verified it, and one issuer keeps the references it always spent.
+#[cfg(all(test, feature = "postgres-test"))]
+mod caller_issuer_tests {
+    use super::{ActionClaimContext, ClaimContext};
+    use crate::idempotency::{
+        resolve_action_binding, resolve_binding, ActionIdempotencyBinding, IdempotencyBinding,
+        IdempotencyKeyDomain, IdempotencyPolicy, DEFAULT_RECEIPT_RETENTION_DAYS,
+        EMBEDDED_CALLER_ISSUER,
+    };
+    use crate::model::HttpMethod;
+    use registry_platform_audit::AuditProfile;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    const ISSUER: &str = "https://issuer.example.test";
+
+    fn record_context() -> ClaimContext {
+        ClaimContext::kernel_for_test(
+            "subject".into(),
+            "operator".into(),
+            Some("review".into()),
+            "north".into(),
+        )
+        .unwrap()
+    }
+
+    fn record_key_reference(context: &ClaimContext) -> String {
+        let fields = BTreeSet::from(["status".to_owned()]);
+        resolve_binding(
+            &AuditProfile::unkeyed_dev_only(),
+            &IdempotencyPolicy::new(ISSUER, DEFAULT_RECEIPT_RETENTION_DAYS).unwrap(),
+            &IdempotencyBinding {
+                key: "same-key",
+                context,
+                method: HttpMethod::Post,
+                route: "/requests",
+                target_record: None,
+                package_revision: "package",
+                response_fields: &fields,
+                canonical_request_digest: [1; 32],
+                key_domain: IdempotencyKeyDomain::Caller,
+            },
+        )
+        .unwrap()
+        .key_reference
+    }
+
+    fn action_context() -> ActionClaimContext {
+        ActionClaimContext::new(
+            "rename".into(),
+            "subject".into(),
+            "operator".into(),
+            None,
+            BTreeSet::new(),
+        )
+        .unwrap()
+    }
+
+    fn action_key_reference(context: &ActionClaimContext) -> String {
+        let targets = BTreeMap::new();
+        let effects = BTreeSet::new();
+        resolve_action_binding(
+            &AuditProfile::unkeyed_dev_only(),
+            &IdempotencyPolicy::new(ISSUER, DEFAULT_RECEIPT_RETENTION_DAYS).unwrap(),
+            &ActionIdempotencyBinding {
+                key: "same-key",
+                context,
+                method: HttpMethod::Post,
+                route: "/actions/rename",
+                package_revision: "package",
+                action_contract_fingerprint: "contract",
+                target_authority: &targets,
+                result_effects: &effects,
+                canonical_request_digest: [1; 32],
+                answer_digest: None,
+            },
+        )
+        .unwrap()
+        .key_reference
+    }
+
+    /// A key is spent in the namespace of the issuer that verified the caller,
+    /// so the same subject under another issuer spends its own keys. A write
+    /// no token verified is recorded under the policy's issuer.
+    #[test]
+    fn a_subject_spends_keys_in_the_namespace_of_the_issuer_that_verified_it() {
+        const OTHER: &str = "https://other-issuer.example.test";
+        let record = |issuer: &str| {
+            record_key_reference(&record_context().with_caller_issuer(issuer).unwrap())
+        };
+        assert_ne!(record(ISSUER), record(OTHER));
+        assert_eq!(record(ISSUER), record_key_reference(&record_context()));
+        let action = |issuer: &str| {
+            action_key_reference(&action_context().with_caller_issuer(issuer).unwrap())
+        };
+        assert_ne!(action(ISSUER), action(OTHER));
+        assert_eq!(action(ISSUER), action_key_reference(&action_context()));
+    }
+
+    #[test]
+    fn a_caller_issuer_in_the_reserved_namespace_is_refused() {
+        for reserved in [
+            EMBEDDED_CALLER_ISSUER,
+            "urn:registry-breg:hook-delivery",
+            "",
+        ] {
+            assert!(record_context().with_caller_issuer(reserved).is_err());
+            assert!(action_context().with_caller_issuer(reserved).is_err());
+        }
+    }
+
+    /// One issuer entry spends every key under the reference it always had.
+    #[test]
+    fn one_issuer_keeps_the_key_references_it_always_spent() {
+        assert_eq!(
+            record_key_reference(&record_context()),
+            "sha256:ad150d5ebc5f55fed87c38ef2ba803eb13d1d9fc5f44e00a777a94964d6f8bb4"
+        );
+        // A record write and an action share one key scope.
+        assert_eq!(
+            action_key_reference(&action_context()),
+            "sha256:ad150d5ebc5f55fed87c38ef2ba803eb13d1d9fc5f44e00a777a94964d6f8bb4"
+        );
     }
 }

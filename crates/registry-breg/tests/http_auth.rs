@@ -944,6 +944,31 @@ async fn an_identity_only_token_is_refused_without_a_declared_kind() {
     assert_eq!(harness.records.calls.load(Ordering::SeqCst), 0);
 }
 
+/// A kind the token claims does not lift the identity-only rule: only a kind
+/// the operator declares does. A scopeless token that claims its own kind,
+/// and is not delegated, is refused.
+#[tokio::test]
+async fn a_scopeless_token_that_claims_a_kind_is_identity_only_without_a_declared_kind() {
+    let harness = contextual_harness().await;
+    for kind in ["human", "agent", "service"] {
+        let mut claims = kindless_human_profile_claims();
+        let members = claims.as_object_mut().expect("claims are an object");
+        members.remove("scope");
+        members.insert("registry_actor_kind".to_owned(), json!(kind));
+        let token = harness.idp.mint_token(claims);
+        let response = harness
+            .send(&standing_human_path(), &[bearer(&token)], None)
+            .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{kind}");
+        assert_eq!(
+            refusal_note(&response).check,
+            registry_platform_authcommon::FailedCheck::ActorKind,
+            "{kind}"
+        );
+    }
+    assert_eq!(harness.records.calls.load(Ordering::SeqCst), 0);
+}
+
 #[tokio::test]
 async fn task_grant_is_exactly_bound_and_cannot_fall_back_to_standing_authority() {
     let harness = contextual_harness().await;
@@ -1311,7 +1336,6 @@ async fn standing_citizen_agent_requires_the_registered_client_actor_pair() {
     let harness = contextual_harness().await;
     let claims = json!({
         "aud": AUDIENCE,
-        "scope": "registry.read",
         "sub": PRINCIPAL,
         "azp": "agent-client",
         "registry_actor_kind": "agent",
@@ -1328,6 +1352,7 @@ async fn standing_citizen_agent_requires_the_registered_client_actor_pair() {
     assert_eq!(accepted.status(), StatusCode::OK);
 
     let mut wrong_actor = claims;
+    wrong_actor["scope"] = json!("registry.read");
     wrong_actor["act"] = json!({"sub":"00000000-0000-4000-8000-0000000000cc"});
     let refused = harness
         .send(
@@ -1337,12 +1362,18 @@ async fn standing_citizen_agent_requires_the_registered_client_actor_pair() {
         )
         .await;
     assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        refusal_note(&refused).check,
+        registry_platform_authcommon::FailedCheck::Delegation
+    );
 }
 
+/// A delegated token as a token exchange issues it: no scope, the person's
+/// claims, and the actor. Its trusted actor makes it an agent, so it is not
+/// identity only.
 fn standing_agent_claims(act: Value) -> Value {
     json!({
         "aud": AUDIENCE,
-        "scope": "registry.read",
         "sub": PRINCIPAL,
         "azp": "agent-client",
         "registry_actor_kind": "agent",
@@ -1388,16 +1419,17 @@ async fn standing_agent_actor_may_name_only_the_verified_token_issuer() {
         ),
         ("an issuer without a subject", json!({"iss": issuer})),
     ] {
+        let mut claims = standing_agent_claims(act);
+        claims["scope"] = json!("registry.read");
         let refused = harness
-            .send(
-                &path,
-                &[bearer(
-                    &harness.signed_token(standing_agent_claims(act), "JWT"),
-                )],
-                None,
-            )
+            .send(&path, &[bearer(&harness.signed_token(claims, "JWT"))], None)
             .await;
         assert_eq!(refused.status(), StatusCode::UNAUTHORIZED, "{case}");
+        assert_eq!(
+            refusal_note(&refused).check,
+            registry_platform_authcommon::FailedCheck::Delegation,
+            "{case}"
+        );
     }
     assert_eq!(harness.records.calls.load(Ordering::SeqCst), 1);
 }
@@ -1448,12 +1480,14 @@ async fn trusted_actor_makes_the_token_an_agent_whatever_kind_it_carries() {
     assert_ne!(refused.status(), StatusCode::OK);
     assert_eq!(harness.records.calls.load(Ordering::SeqCst), 2);
 
-    // Without an actor, a claimed agent kind still needs the trusted actor.
+    // Without an actor, a claimed agent kind with a scope authenticates as an
+    // unbound agent and is still refused by the standing-agent profile.
     let mut unbound = standing_agent_claims(Value::Null);
-    unbound
+    let members = unbound
         .as_object_mut()
-        .expect("fixture claims are an object")
-        .remove("act");
+        .expect("fixture claims are an object");
+    members.remove("act");
+    members.insert("scope".to_owned(), json!("registry.read"));
     let refused = harness
         .send(
             &agent_path,
@@ -1462,7 +1496,88 @@ async fn trusted_actor_makes_the_token_an_agent_whatever_kind_it_carries() {
         )
         .await;
     assert_ne!(refused.status(), StatusCode::OK);
+    assert_ne!(
+        refused.status(),
+        StatusCode::UNAUTHORIZED,
+        "a scoped unbound agent reaches profile admission instead of failing as identity-only"
+    );
     assert_eq!(harness.records.calls.load(Ordering::SeqCst), 2);
+}
+
+/// A token exchange copies the person's kind into the delegated token. Its
+/// trusted actor settles it as an agent before the issuer entry's declared
+/// kinds, so declaring the agent client's kind, or the issuer's, does not
+/// refuse every delegated call.
+#[tokio::test]
+async fn a_delegated_token_is_an_agent_whatever_kind_its_issuer_entry_declares() {
+    let agent_path = format!("/v1/records/cases/{RECORD_ID}?accessProfile=standing-agent");
+    for declared in [
+        DeclaredKinds::Clients(BTreeMap::from([(
+            "agent-client".to_owned(),
+            registry_platform_oidc::ActorKind::Agent,
+        )])),
+        DeclaredKinds::Issuer(registry_platform_oidc::ActorKind::Agent),
+        DeclaredKinds::Issuer(registry_platform_oidc::ActorKind::Service),
+    ] {
+        let harness = contextual_harness_declaring(
+            CONTEXTUAL_PROJECT,
+            AuthorityClaimConfig::new("sub", Some("registry_purpose".to_owned())),
+            None,
+            declared.clone(),
+        )
+        .await;
+        let mut copied_kind =
+            standing_agent_claims(json!({"sub": ACTOR_ID, "iss": harness.idp.issuer()}));
+        copied_kind["registry_actor_kind"] = json!("human");
+        let response = harness
+            .send(
+                &agent_path,
+                &[bearer(&harness.signed_token(copied_kind, "JWT"))],
+                None,
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "{declared:?}");
+        assert_eq!(
+            harness.records.calls.load(Ordering::SeqCst),
+            1,
+            "{declared:?}"
+        );
+    }
+}
+
+/// A delegated token from an exchange that grants no scope, or only sign-in
+/// scopes, is an agent through its trusted actor, so it is not identity only,
+/// whatever kind it copies or none.
+#[tokio::test]
+async fn a_delegated_token_without_a_scope_is_served_as_an_agent() {
+    let harness = contextual_harness().await;
+    let agent_path = format!("/v1/records/cases/{RECORD_ID}?accessProfile=standing-agent");
+    let mut served = 0;
+    for scope in [Value::Null, json!("openid profile email")] {
+        for copied_kind in [Value::Null, json!("human"), json!("agent")] {
+            let mut claims = standing_agent_claims(json!({"sub": ACTOR_ID}));
+            let members = claims
+                .as_object_mut()
+                .expect("fixture claims are an object");
+            for (member, value) in [("scope", &scope), ("registry_actor_kind", &copied_kind)] {
+                if value.is_null() {
+                    members.remove(member);
+                } else {
+                    members.insert(member.to_owned(), value.clone());
+                }
+            }
+            let response = harness
+                .send(
+                    &agent_path,
+                    &[bearer(&harness.signed_token(claims, "JWT"))],
+                    None,
+                )
+                .await;
+            assert_eq!(response.status(), StatusCode::OK, "{scope} {copied_kind}");
+            served += 1;
+            assert_eq!(harness.records.calls.load(Ordering::SeqCst), served);
+        }
+    }
 }
 
 #[test]
@@ -3364,6 +3479,12 @@ struct TwoIssuers {
 
 impl TwoIssuers {
     async fn new() -> Self {
+        Self::with_ids("first", "partner").await
+    }
+
+    /// The two entries under the ids `first_id` and `partner_id`, given to
+    /// the authenticator in id order, as the runtime file lists them.
+    async fn with_ids(first_id: &str, partner_id: &str) -> Self {
         let project = parse_project_yaml(PROJECT.as_bytes()).expect("project parses");
         let registry = Arc::new(
             compile_project(&project, &[], CompileProfile::Authoring).expect("project compiles"),
@@ -3376,10 +3497,16 @@ impl TwoIssuers {
         partner_verifier.allowed_typ = access_token_typ_set("at+jwt");
         let authenticator = RegistryAuthenticator::with_issuers(
             &registry,
-            vec![
-                AuthenticatorIssuer::new("first", verifier_config(&first), key_source(&first)),
-                AuthenticatorIssuer::new("partner", partner_verifier, key_source(&partner)),
-            ],
+            {
+                let mut entries = vec![
+                    AuthenticatorIssuer::new(first_id, verifier_config(&first), key_source(&first)),
+                    AuthenticatorIssuer::new(partner_id, partner_verifier, key_source(&partner)),
+                ];
+                if partner_id < first_id {
+                    entries.reverse();
+                }
+                entries
+            },
             authority_claims(),
         )
         .expect("two issuer entries build one authenticator");
@@ -3477,6 +3604,70 @@ async fn a_token_from_each_configured_issuer_is_verified_under_its_own_rules() {
         assert_eq!(body_json(response).await["code"], "authentication.refused");
     }
     assert_eq!(harness.reads(), 2, "a refused token reads nothing");
+}
+
+/// With more than one issuer entry, the request a handler serves names the
+/// issuer of the entry that verified its token, whichever entry it is, so
+/// each caller's keys, proposals, runs and audit pseudonyms are recorded
+/// under its own issuer. The entry ids and their order do not change it.
+/// With one entry no request names an issuer (see the single-entry tests,
+/// which compare against claims built without one).
+#[tokio::test]
+async fn with_two_issuer_entries_each_caller_carries_its_own_issuer_into_the_request() {
+    for (first_id, partner_id) in [("first", "partner"), ("zeta", "alpha")] {
+        let harness = TwoIssuers::with_ids(first_id, partner_id).await;
+        let first = harness.read(&first_token(&harness, AUDIENCE, "JWT")).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let partner = harness
+            .read(&partner_token(&harness, PARTNER_AUDIENCE, "at+jwt"))
+            .await;
+        assert_eq!(partner.status(), StatusCode::OK);
+        let requests = harness.records.requests.lock().expect("record requests");
+        let issuers = requests
+            .iter()
+            .map(|request| request.context.caller_issuer().map(str::to_owned))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            issuers,
+            [
+                Some(harness.first.issuer().to_owned()),
+                Some(harness.partner.issuer().to_owned())
+            ],
+            "entry ids {first_id} and {partner_id}"
+        );
+        assert_ne!(harness.first.issuer(), harness.partner.issuer());
+    }
+}
+
+/// Two issuers with one id would leave one of them checked under the
+/// other's rules, so the authenticator refuses them.
+#[tokio::test]
+async fn two_issuers_with_one_id_are_refused() {
+    let project = parse_project_yaml(PROJECT.as_bytes()).expect("project parses");
+    let registry =
+        compile_project(&project, &[], CompileProfile::Authoring).expect("project compiles");
+    let first = MockIdp::start().await;
+    let partner = MockIdp::start().await;
+    let refused = RegistryAuthenticator::with_issuers(
+        &registry,
+        vec![
+            AuthenticatorIssuer::new("first", verifier_config(&first), key_source(&first)),
+            AuthenticatorIssuer::new(
+                "first",
+                oidc_verifier_config(partner.issuer(), vec![PARTNER_AUDIENCE.to_owned()]),
+                key_source(&partner),
+            ),
+        ],
+        authority_claims(),
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(AuthenticationConfigError::InvalidVerifierProfile)
+        ),
+        "{:?}",
+        refused.err()
+    );
 }
 
 #[tokio::test]
@@ -3790,37 +3981,51 @@ async fn a_jwt_typed_token_is_admitted_when_the_issuer_states_it() {
 #[tokio::test]
 async fn an_id_token_is_refused_whether_or_not_jwt_is_admitted() {
     let harness = TwoIssuers::new().await;
-    for (token, admits_jwt) in [
-        (
-            issued_token_with(
-                &harness.first.issuer(),
-                AUDIENCE,
-                "JWT",
-                fixtures::ED25519_PRIVATE_JWK,
-                FIRST_KID,
-                json!({"nonce": "n-0S6_WzA2Mj"}),
-            ),
-            true,
-        ),
-        (
-            issued_token_with(
-                &harness.partner.issuer(),
-                PARTNER_AUDIENCE,
-                "JWT",
-                fixtures::ED25519_ROTATED_PRIVATE_JWK,
-                PARTNER_KID,
-                json!({"nonce": "n-0S6_WzA2Mj"}),
-            ),
-            false,
-        ),
+    // Every ID-token marker the platform names, so a BReg path that skipped
+    // the platform check would fail here.
+    for marker in [
+        json!({"nonce": "n-0S6_WzA2Mj"}),
+        json!({"at_hash": "77QmUPtjPfzWtF2AnpK9RQ"}),
+        json!({"c_hash": "LDktKdoQak3Pk0cnXxCltA"}),
+        json!({"s_hash": "R2hEp0BHGXXcpfMGh3lVfQ"}),
+        json!({"typ": "ID"}),
     ] {
-        let response = harness.read(&token).await;
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{admits_jwt}");
-        assert_eq!(
-            refusal_note(&response).check,
-            registry_platform_authcommon::FailedCheck::TokenType,
-            "{admits_jwt}"
-        );
+        for (token, admits_jwt) in [
+            (
+                issued_token_with(
+                    &harness.first.issuer(),
+                    AUDIENCE,
+                    "JWT",
+                    fixtures::ED25519_PRIVATE_JWK,
+                    FIRST_KID,
+                    marker.clone(),
+                ),
+                true,
+            ),
+            (
+                issued_token_with(
+                    &harness.partner.issuer(),
+                    PARTNER_AUDIENCE,
+                    "JWT",
+                    fixtures::ED25519_ROTATED_PRIVATE_JWK,
+                    PARTNER_KID,
+                    marker.clone(),
+                ),
+                false,
+            ),
+        ] {
+            let response = harness.read(&token).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{marker} {admits_jwt}"
+            );
+            assert_eq!(
+                refusal_note(&response).check,
+                registry_platform_authcommon::FailedCheck::TokenType,
+                "{marker} {admits_jwt}"
+            );
+        }
     }
     assert_eq!(harness.reads(), 0);
 }

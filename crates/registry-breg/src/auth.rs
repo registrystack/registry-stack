@@ -126,7 +126,7 @@ pub enum AuthenticationConfigError {
     InvalidClaimMapping,
     #[error(
         "the project names clients in requesterClients, trusted actors, or consent recipients \
-         that no authentication.oidc.issuers entry lists in allowedClients; list each of them \
+         that no authentication.oidc.issuers entry lists in allowedClients. List each of them \
          in the allowedClients of the entry whose issuer signs its tokens, because the keyword \
          unrestricted lists none"
     )]
@@ -262,6 +262,14 @@ impl fmt::Debug for AuthenticatorIssuer {
 /// token.
 struct IssuerRules {
     issuer: String,
+    /// The issuer a caller of this entry is recorded under, or `None` where
+    /// the authenticator has one entry. One entry's callers carry no issuer
+    /// and are recorded under the registry's own issuer, which is that
+    /// entry's, so one entry keeps every stored key, owner and audit
+    /// pseudonym. With more than one entry, every entry's callers carry its
+    /// issuer, whatever the entry ids, so the same subject from two entries
+    /// is two principals.
+    namespace: Option<String>,
     audience: String,
     scope_claim: String,
     /// The clock leeway the verifier applies to `exp` and `nbf`, reused as
@@ -311,7 +319,9 @@ impl RegistryAuthenticator {
     /// Bind the issuers a token may come from, each with its own exact
     /// verifier profile, and one exact authority mapping to the immutable
     /// compiled Registry served by this process. A token is verified only by
-    /// the issuer its `iss` names.
+    /// the issuer its `iss` names. With more than one issuer, each caller is
+    /// recorded under the issuer that verified its token. Two issuers with
+    /// one id are refused.
     pub fn with_issuers(
         registry: &CompiledRegistry,
         issuers: Vec<AuthenticatorIssuer>,
@@ -327,6 +337,9 @@ impl RegistryAuthenticator {
         let direct_claims = validate_claim_mapping(registry, &profiles, &claims)?;
         let mut rules = BTreeMap::new();
         let mut entries = Vec::with_capacity(issuers.len());
+        // Decided by the number of entries, never by an entry's id or place,
+        // so renaming entries changes no caller's namespace.
+        let several = issuers.len() > 1;
         for issuer in issuers {
             let AuthenticatorIssuer {
                 id,
@@ -334,15 +347,22 @@ impl RegistryAuthenticator {
                 key_source,
                 declared,
             } = issuer;
-            rules.insert(
-                id.clone(),
-                IssuerRules {
-                    issuer: verifier.issuer.clone(),
-                    audience: verifier.audiences[0].clone(),
-                    scope_claim: verifier.scope_claim.clone(),
-                    leeway: verifier.leeway,
-                },
-            );
+            let namespace = several.then(|| verifier.issuer.clone());
+            let repeated = rules
+                .insert(
+                    id.clone(),
+                    IssuerRules {
+                        issuer: verifier.issuer.clone(),
+                        namespace,
+                        audience: verifier.audiences[0].clone(),
+                        scope_claim: verifier.scope_claim.clone(),
+                        leeway: verifier.leeway,
+                    },
+                )
+                .is_some();
+            if repeated {
+                return Err(AuthenticationConfigError::InvalidVerifierProfile);
+            }
             entries.push(IssuerEntry::new(
                 id,
                 TokenVerifier::new(verifier, key_source),
@@ -392,19 +412,37 @@ impl RegistryAuthenticator {
             .map_err(|refusal| refusal.error)
     }
 
-    /// Verify `token` with the issuer its `iss` names, without mapping its
-    /// claims. A schema test compares the scopes it carries with the mapped
-    /// claims.
+    /// Verify `token` with the issuer its `iss` names, settling a delegated
+    /// token as [`Self::authenticate`] does, without mapping its claims. A
+    /// schema test compares the scopes it carries with the mapped claims.
     #[cfg(feature = "tooling")]
     pub(crate) async fn verify_token(
         &self,
         token: &str,
     ) -> Result<registry_platform_oidc::VerifiedToken, OidcError> {
         self.issuers
-            .verify(token)
+            .verify_with_delegation(token, &|verified| self.is_delegated(verified))
             .await
             .map(|caller| caller.token)
             .map_err(|refusal| refusal.error)
+    }
+
+    /// True when `token`, verified by its entry, is delegated: its `act`
+    /// names the trusted actor of the client it came from. The issuer set
+    /// settles such a token as an agent before the entry's kind rules, since a
+    /// token exchange copies the person's kind claim into it. Any other `act`
+    /// is not delegated here, and the checks after verification refuse it.
+    fn is_delegated(&self, token: &registry_platform_oidc::VerifiedToken) -> bool {
+        let Some(issuer) = token.claims.iss.as_deref() else {
+            return false;
+        };
+        let Ok(Some(actor)) = optional_actor_subject(token.claims.extra.get("act"), issuer) else {
+            return false;
+        };
+        let Ok(Some(client)) = token.matched_client_id() else {
+            return false;
+        };
+        self.trusted_actors.get(client) == Some(&actor)
     }
 
     /// [`Self::authenticate`], with the check that refused the token. A
@@ -417,7 +455,11 @@ impl RegistryAuthenticator {
         validate_compact_access_token(token).map_err(|_| {
             AuthenticationError::MalformedCredential.because(FailedCheck::CredentialMalformed)
         })?;
-        let caller = self.issuers.verify(token).await.map_err(|refusal| {
+        let caller = self
+            .issuers
+            .verify_with_delegation(token, &|verified| self.is_delegated(verified))
+            .await
+            .map_err(|refusal| {
             // UnknownKid precedes signature verification and also covers denied
             // keys. It cannot establish rotation, regardless of the key source.
             if matches!(refusal.error, OidcError::UnknownKid)
@@ -508,10 +550,12 @@ impl RegistryAuthenticator {
         }
         // A token exchange copies the subject's claims, so a kind claim on a
         // delegated token describes the person, not the caller. The trusted
-        // actor verified above is the caller, and it is always an agent.
-        // Otherwise the kind is the one the issuer set settled, and a token
-        // that states none and has none declared is an unspecified caller: a
-        // profile that pins a kind refuses it.
+        // actor verified above is the caller, and it is always an agent: the
+        // issuer set settled it so through `is_delegated`, before the entry's
+        // declared kinds and the identity-only rule. Otherwise the kind is the
+        // one the issuer set settled, and a token that states none and has
+        // none declared is an unspecified caller: a profile that pins a kind
+        // refuses it.
         let actor_kind = if actor_subject.is_some() {
             Some(registry_platform_oidc::ActorKind::Agent)
         } else {
@@ -596,6 +640,10 @@ impl RegistryAuthenticator {
         })
         .and_then(|claims| claims.with_human_identity(human_identity))
         .and_then(|claims| claims.with_consent_claims(recipients, &self.consent_decisions))
+        .and_then(|claims| match &rules.namespace {
+            Some(issuer) => claims.with_caller_issuer(issuer.clone()),
+            None => Ok(claims),
+        })
         .map(|claims| (claims, rules.scope_claim.as_str()))
         .map_err(|_| invalid_claims(FailedCheck::TokenClaims))
     }
