@@ -138,6 +138,7 @@ impl std::fmt::Debug for BRegConstraintViolation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BRegProblemCode {
+    AccessProfileAmbiguous,
     ActionEvidenceFailed,
     ActionGuardFailed,
     ActionHandlerFailed,
@@ -164,6 +165,7 @@ pub enum BRegProblemCode {
     DevelopmentTaskAssertion,
     PreconditionFailed,
     PreconditionRequired,
+    ProfileNotAuthorized,
     ProposalRejected,
     ProposalReviewResultMismatch,
     ProposalSubmissionExpired,
@@ -187,7 +189,8 @@ pub enum BRegProblemCode {
 }
 
 impl BRegProblemCode {
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 48] = [
+        Self::AccessProfileAmbiguous,
         Self::ActionEvidenceFailed,
         Self::ActionGuardFailed,
         Self::ActionHandlerFailed,
@@ -214,6 +217,7 @@ impl BRegProblemCode {
         Self::DevelopmentTaskAssertion,
         Self::PreconditionFailed,
         Self::PreconditionRequired,
+        Self::ProfileNotAuthorized,
         Self::ProposalRejected,
         Self::ProposalReviewResultMismatch,
         Self::ProposalSubmissionExpired,
@@ -239,6 +243,7 @@ impl BRegProblemCode {
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
+            Self::AccessProfileAmbiguous => "access-profile.ambiguous",
             Self::ActionEvidenceFailed => "action.evidence_failed",
             Self::ActionGuardFailed => "action.guard_failed",
             Self::ActionHandlerFailed => "action.handler_failed",
@@ -265,6 +270,7 @@ impl BRegProblemCode {
             Self::DevelopmentTaskAssertion => "platform.task-grant.development-assertion",
             Self::PreconditionFailed => "precondition.failed",
             Self::PreconditionRequired => "precondition.required",
+            Self::ProfileNotAuthorized => "profile.not-authorized",
             Self::ProposalRejected => "proposal.rejected",
             Self::ProposalReviewResultMismatch => "proposal.review_result_mismatch",
             Self::ProposalSubmissionExpired => "proposal.submission_expired",
@@ -291,7 +297,8 @@ impl BRegProblemCode {
     #[must_use]
     pub const fn status(self) -> u16 {
         match self {
-            Self::QueryCursorInvalid
+            Self::AccessProfileAmbiguous
+            | Self::QueryCursorInvalid
             | Self::QueryFilterRequired
             | Self::QueryInvalid
             | Self::RequestAccessReasonRequired
@@ -300,7 +307,9 @@ impl BRegProblemCode {
             Self::ActionHandlerFailed => 500,
             Self::AuthenticationRefused | Self::DevelopmentTaskAssertion => 401,
             Self::LookupUnresolved | Self::ResourceNotFound => 404,
-            Self::IngestionProfileMismatch | Self::WriteOutsideBoundary => 403,
+            Self::IngestionProfileMismatch
+            | Self::ProfileNotAuthorized
+            | Self::WriteOutsideBoundary => 403,
             Self::AttachmentSlotWriteOnce
             | Self::AttachmentLimitReached
             | Self::AttachmentVerificationPending
@@ -376,6 +385,9 @@ impl BRegProblemCode {
     #[must_use]
     pub const fn detail(self) -> &'static str {
         match self {
+            Self::AccessProfileAmbiguous => {
+                "Multiple access profiles admit this request on this route; select one with accessProfile."
+            }
             Self::ActionEvidenceFailed => "The declared Evidence dependency could not be accepted.",
             Self::ActionGuardFailed => "The action guard was not satisfied.",
             Self::ActionHandlerFailed => "The action handler could not produce an accepted result.",
@@ -419,6 +431,7 @@ impl BRegProblemCode {
             Self::PreconditionFailed => "The mutation precondition failed.",
             Self::ProposalReviewResultMismatch => "The current review result does not match the retained approval.",
             Self::PreconditionRequired => "The mutation precondition is required.",
+            Self::ProfileNotAuthorized => "No access profile admits this caller for this request.",
             Self::ProposalRejected => {
                 "The review rejected this Proposal, and a rejection is final. A review result of changes-requested is what lets a Proposal be revised for another attempt."
             }

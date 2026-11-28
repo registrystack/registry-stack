@@ -22,6 +22,7 @@ pub fn type_uri(code: &str) -> String {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 #[non_exhaustive]
 pub enum ProblemCode {
+    AccessProfileAmbiguous,
     ActionEvidenceFailed,
     ActionGuardFailed,
     ActionHandlerFailed,
@@ -48,6 +49,7 @@ pub enum ProblemCode {
     DevelopmentTaskAssertion,
     PreconditionFailed,
     PreconditionRequired,
+    ProfileNotAuthorized,
     ProposalRejected,
     ProposalReviewResultMismatch,
     ProposalSubmissionExpired,
@@ -73,6 +75,7 @@ pub enum ProblemCode {
 impl ProblemCode {
     /// Every registered code, ordered by its code string.
     pub const ALL: &'static [Self] = &[
+        Self::AccessProfileAmbiguous,
         Self::ActionEvidenceFailed,
         Self::ActionGuardFailed,
         Self::ActionHandlerFailed,
@@ -99,6 +102,7 @@ impl ProblemCode {
         Self::DevelopmentTaskAssertion,
         Self::PreconditionFailed,
         Self::PreconditionRequired,
+        Self::ProfileNotAuthorized,
         Self::ProposalRejected,
         Self::ProposalReviewResultMismatch,
         Self::ProposalSubmissionExpired,
@@ -129,6 +133,7 @@ impl ProblemCode {
     /// shared task-grant refusal belongs to authentication, outside the
     /// generated package operation catalogue.
     pub const DOCUMENTED: &'static [Self] = &[
+        Self::AccessProfileAmbiguous,
         Self::ActionEvidenceFailed,
         Self::ActionGuardFailed,
         Self::ActionHandlerFailed,
@@ -153,6 +158,7 @@ impl ProblemCode {
         Self::MutationConflict,
         Self::PreconditionFailed,
         Self::PreconditionRequired,
+        Self::ProfileNotAuthorized,
         Self::ProposalRejected,
         Self::ProposalReviewResultMismatch,
         Self::ProposalSubmissionExpired,
@@ -177,6 +183,7 @@ impl ProblemCode {
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
+            Self::AccessProfileAmbiguous => "access-profile.ambiguous",
             Self::ActionEvidenceFailed => "action.evidence_failed",
             Self::ActionGuardFailed => "action.guard_failed",
             Self::ActionHandlerFailed => "action.handler_failed",
@@ -203,6 +210,7 @@ impl ProblemCode {
             Self::DevelopmentTaskAssertion => "platform.task-grant.development-assertion",
             Self::PreconditionFailed => "precondition.failed",
             Self::PreconditionRequired => "precondition.required",
+            Self::ProfileNotAuthorized => "profile.not-authorized",
             Self::ProposalRejected => "proposal.rejected",
             Self::ProposalReviewResultMismatch => "proposal.review_result_mismatch",
             Self::ProposalSubmissionExpired => "proposal.submission_expired",
@@ -230,13 +238,16 @@ impl ProblemCode {
     #[must_use]
     pub const fn status(self) -> u16 {
         match self {
-            Self::QueryCursorInvalid
+            Self::AccessProfileAmbiguous
+            | Self::QueryCursorInvalid
             | Self::QueryFilterRequired
             | Self::QueryInvalid
             | Self::RequestAccessReasonRequired
             | Self::RequestInvalid => 400,
             Self::AuthenticationRefused | Self::DevelopmentTaskAssertion => 401,
-            Self::IngestionProfileMismatch | Self::WriteOutsideBoundary => 403,
+            Self::IngestionProfileMismatch
+            | Self::ProfileNotAuthorized
+            | Self::WriteOutsideBoundary => 403,
             Self::LookupUnresolved | Self::ResourceNotFound => 404,
             Self::AttachmentSlotWriteOnce
             | Self::AttachmentLimitReached
@@ -306,6 +317,9 @@ impl ProblemCode {
     #[must_use]
     pub const fn description(self) -> &'static str {
         match self {
+            Self::AccessProfileAmbiguous => {
+                "Multiple access profiles admit this request on this route; select one with accessProfile."
+            }
             Self::ActionEvidenceFailed => "The declared Evidence dependency could not be accepted.",
             Self::ActionGuardFailed => "The action guard was not satisfied.",
             Self::ActionHandlerFailed => "The action handler could not produce an accepted result.",
@@ -347,6 +361,7 @@ impl ProblemCode {
             Self::PreconditionFailed => "The mutation precondition failed.",
             Self::ProposalReviewResultMismatch => "The current review result does not match the retained approval.",
             Self::PreconditionRequired => "The mutation precondition is required.",
+            Self::ProfileNotAuthorized => "No access profile admits this caller for this request.",
             Self::ProposalRejected => {
                 "The review rejected this Proposal, and a rejection is final. A review result of changes-requested is what lets a Proposal be revised for another attempt."
             }

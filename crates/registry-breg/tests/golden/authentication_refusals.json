@@ -29,31 +29,31 @@
   },
   "actor-kind-is-not-a-string": {
     "body": {
-      "code": "authentication.refused",
-      "detail": "The bearer token or delivery signature was not accepted.",
-      "status": 401,
-      "title": "Unauthorized",
-      "type": "https://id.registrystack.org/problems/registry-breg/authentication/refused"
+      "code": "profile.not-authorized",
+      "detail": "No access profile admits this caller for this request.",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
     "retryAfter": null,
-    "status": 401,
-    "wwwAuthenticate": "Bearer"
+    "status": 403,
+    "wwwAuthenticate": null
   },
   "actor-without-a-matched-client": {
     "body": {
-      "code": "authentication.refused",
-      "detail": "The bearer token or delivery signature was not accepted.",
-      "status": 401,
-      "title": "Unauthorized",
-      "type": "https://id.registrystack.org/problems/registry-breg/authentication/refused"
+      "code": "profile.not-authorized",
+      "detail": "No access profile admits this caller for this request.",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
     "retryAfter": null,
-    "status": 401,
-    "wwwAuthenticate": "Bearer"
+    "status": 403,
+    "wwwAuthenticate": null
   },
   "basic-scheme": {
     "body": {
@@ -113,31 +113,31 @@
   },
   "identity-only-token": {
     "body": {
-      "code": "authentication.refused",
-      "detail": "The bearer token or delivery signature was not accepted.",
-      "status": 401,
-      "title": "Unauthorized",
-      "type": "https://id.registrystack.org/problems/registry-breg/authentication/refused"
+      "code": "profile.not-authorized",
+      "detail": "No access profile admits this caller for this request.",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
     "retryAfter": null,
-    "status": 401,
-    "wwwAuthenticate": "Bearer"
+    "status": 403,
+    "wwwAuthenticate": null
   },
   "key-source-unreachable": {
     "body": {
-      "code": "authentication.refused",
-      "detail": "The bearer token or delivery signature was not accepted.",
-      "status": 401,
-      "title": "Unauthorized",
-      "type": "https://id.registrystack.org/problems/registry-breg/authentication/refused"
+      "code": "service.unavailable",
+      "detail": "The Registry mutation service is unavailable.",
+      "status": 503,
+      "title": "Service Unavailable",
+      "type": "https://id.registrystack.org/problems/registry-breg/service/unavailable"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
     "retryAfter": null,
-    "status": 401,
-    "wwwAuthenticate": "Bearer"
+    "status": 503,
+    "wwwAuthenticate": null
   },
   "no-authorization-header": {
     "body": {
@@ -295,87 +295,87 @@
   },
   "task-grant-bound-to-another-client": {
     "body": {
-      "code": "authentication.refused",
-      "detail": "The bearer token or delivery signature was not accepted.",
-      "status": 401,
-      "title": "Unauthorized",
-      "type": "https://id.registrystack.org/problems/registry-breg/authentication/refused"
+      "code": "profile.not-authorized",
+      "detail": "No access profile admits this caller for this request.",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
     "retryAfter": null,
-    "status": 401,
-    "wwwAuthenticate": "Bearer"
+    "status": 403,
+    "wwwAuthenticate": null
   },
   "task-grant-bound-to-another-resource": {
     "body": {
-      "code": "authentication.refused",
-      "detail": "The bearer token or delivery signature was not accepted.",
-      "status": 401,
-      "title": "Unauthorized",
-      "type": "https://id.registrystack.org/problems/registry-breg/authentication/refused"
+      "code": "profile.not-authorized",
+      "detail": "No access profile admits this caller for this request.",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
     "retryAfter": null,
-    "status": 401,
-    "wwwAuthenticate": "Bearer"
+    "status": 403,
+    "wwwAuthenticate": null
   },
   "task-grant-claims-malformed": {
     "body": {
-      "code": "authentication.refused",
-      "detail": "The bearer token or delivery signature was not accepted.",
-      "status": 401,
-      "title": "Unauthorized",
-      "type": "https://id.registrystack.org/problems/registry-breg/authentication/refused"
+      "code": "profile.not-authorized",
+      "detail": "No access profile admits this caller for this request.",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
     "retryAfter": null,
-    "status": 401,
-    "wwwAuthenticate": "Bearer"
+    "status": 403,
+    "wwwAuthenticate": null
   },
   "task-grant-expired": {
     "body": {
-      "code": "authentication.refused",
-      "detail": "The bearer token or delivery signature was not accepted.",
-      "status": 401,
-      "title": "Unauthorized",
-      "type": "https://id.registrystack.org/problems/registry-breg/authentication/refused"
+      "code": "profile.not-authorized",
+      "detail": "No access profile admits this caller for this request.",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
     "retryAfter": null,
-    "status": 401,
-    "wwwAuthenticate": "Bearer"
+    "status": 403,
+    "wwwAuthenticate": null
   },
   "task-grant-token-issued-for-too-long": {
     "body": {
-      "code": "authentication.refused",
-      "detail": "The bearer token or delivery signature was not accepted.",
-      "status": 401,
-      "title": "Unauthorized",
-      "type": "https://id.registrystack.org/problems/registry-breg/authentication/refused"
+      "code": "profile.not-authorized",
+      "detail": "No access profile admits this caller for this request.",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
     "retryAfter": null,
-    "status": 401,
-    "wwwAuthenticate": "Bearer"
+    "status": 403,
+    "wwwAuthenticate": null
   },
   "task-grant-token-issued-in-the-future": {
     "body": {
-      "code": "authentication.refused",
-      "detail": "The bearer token or delivery signature was not accepted.",
-      "status": 401,
-      "title": "Unauthorized",
-      "type": "https://id.registrystack.org/problems/registry-breg/authentication/refused"
+      "code": "profile.not-authorized",
+      "detail": "No access profile admits this caller for this request.",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
     "retryAfter": null,
-    "status": 401,
-    "wwwAuthenticate": "Bearer"
+    "status": 403,
+    "wwwAuthenticate": null
   },
   "token-not-compact": {
     "body": {

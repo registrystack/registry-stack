@@ -1,41 +1,41 @@
 {
   "actor-kind-mismatch": {
     "body": {
-      "code": "resource.not_found",
-      "detail": "The requested resource was not found.",
-      "status": 404,
-      "title": "Not Found",
-      "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found"
+      "code": "profile.not-authorized",
+      "detail": "No access profile admits this caller for this request.",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
-    "status": 404,
+    "status": 403,
     "wwwAuthenticate": null
   },
   "missing-scope": {
     "body": {
-      "code": "resource.not_found",
-      "detail": "The requested resource was not found.",
-      "status": 404,
-      "title": "Not Found",
-      "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found"
+      "code": "profile.not-authorized",
+      "detail": "No access profile admits this caller for this request.",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
-    "status": 404,
+    "status": 403,
     "wwwAuthenticate": null
   },
   "purpose-not-declared": {
     "body": {
-      "code": "resource.not_found",
-      "detail": "The requested resource was not found.",
-      "status": 404,
-      "title": "Not Found",
-      "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found"
+      "code": "profile.not-authorized",
+      "detail": "No access profile admits this caller for this request.",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
-    "status": 404,
+    "status": 403,
     "wwwAuthenticate": null
   },
   "record-id-is-not-a-uuid": {
@@ -66,28 +66,28 @@
   },
   "requester-client-not-admitted": {
     "body": {
-      "code": "resource.not_found",
-      "detail": "The requested resource was not found.",
-      "status": 404,
-      "title": "Not Found",
-      "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found"
+      "code": "profile.not-authorized",
+      "detail": "No access profile admits this caller for this request.",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
-    "status": 404,
+    "status": 403,
     "wwwAuthenticate": null
   },
   "row-claim-missing": {
     "body": {
-      "code": "resource.not_found",
-      "detail": "The requested resource was not found.",
-      "status": 404,
-      "title": "Not Found",
-      "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found"
+      "code": "profile.not-authorized",
+      "detail": "No access profile admits this caller for this request.",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
-    "status": 404,
+    "status": 403,
     "wwwAuthenticate": null
   },
   "schema-of-a-record-type-the-caller-cannot-read": {
@@ -105,67 +105,67 @@
   },
   "select-beyond-the-readable-fields": {
     "body": {
-      "code": "resource.not_found",
-      "detail": "The requested resource was not found.",
-      "status": 404,
-      "title": "Not Found",
-      "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found"
+      "code": "profile.not-authorized",
+      "detail": "No access profile admits this caller for this request.",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
-    "status": 404,
+    "status": 403,
     "wwwAuthenticate": null
   },
   "task-grant-bounds-do-not-cover-the-profile": {
     "body": {
-      "code": "resource.not_found",
-      "detail": "The requested resource was not found.",
-      "status": 404,
-      "title": "Not Found",
-      "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found"
+      "code": "profile.not-authorized",
+      "detail": "No access profile admits this caller for this request.",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
-    "status": 404,
+    "status": 403,
     "wwwAuthenticate": null
   },
   "task-grant-from-another-issuer": {
     "body": {
-      "code": "resource.not_found",
-      "detail": "The requested resource was not found.",
-      "status": 404,
-      "title": "Not Found",
-      "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found"
+      "code": "profile.not-authorized",
+      "detail": "No access profile admits this caller for this request.",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
-    "status": 404,
+    "status": 403,
     "wwwAuthenticate": null
   },
   "task-grant-missing": {
     "body": {
-      "code": "resource.not_found",
-      "detail": "The requested resource was not found.",
-      "status": 404,
-      "title": "Not Found",
-      "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found"
+      "code": "profile.not-authorized",
+      "detail": "No access profile admits this caller for this request.",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
-    "status": 404,
+    "status": 403,
     "wwwAuthenticate": null
   },
   "unknown-access-profile": {
     "body": {
-      "code": "resource.not_found",
-      "detail": "The requested resource was not found.",
-      "status": 404,
-      "title": "Not Found",
-      "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found"
+      "code": "profile.not-authorized",
+      "detail": "No access profile admits this caller for this request.",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
-    "status": 404,
+    "status": 403,
     "wwwAuthenticate": null
   }
 }

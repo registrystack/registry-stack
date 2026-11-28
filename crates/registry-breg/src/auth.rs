@@ -1243,9 +1243,11 @@ fn grant_context_check(error: GrantContextError) -> Refusal {
 }
 
 impl Refusal {
-    /// The 401 for this refusal: its own code for a task grant issued in
-    /// development, the uniform authentication refusal otherwise. Both name
-    /// the `Bearer` scheme in `WWW-Authenticate`.
+    /// The HTTP answer for this refusal, mapped from its shared
+    /// [`registry_platform_authcommon::RefusalClass`]: a failed credential
+    /// answers 401 with the `Bearer` challenge, a valid credential whose
+    /// caller is not admitted answers 403 `profile.not-authorized`, and an
+    /// unavailable key source answers 503 `service.unavailable`.
     fn response(self) -> Response {
         if self.development_assertion {
             let mut response = crate::correlation::problem_response(
@@ -1260,7 +1262,20 @@ impl Refusal {
             );
             return crate::correlation::attach_refusal_note(response, self.note());
         }
-        authentication_refused(self.note())
+        match self.check.class() {
+            registry_platform_authcommon::RefusalClass::Credential => {
+                authentication_refused(self.note())
+            }
+            registry_platform_authcommon::RefusalClass::Admission => {
+                crate::api::profile_not_authorized_with_note(self.note())
+            }
+            registry_platform_authcommon::RefusalClass::Unavailable => {
+                crate::api::refusal_problem_with_note(
+                    crate::problem::ProblemCode::ServiceUnavailable,
+                    self.note(),
+                )
+            }
+        }
     }
 }
 

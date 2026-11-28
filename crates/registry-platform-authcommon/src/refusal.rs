@@ -3,6 +3,21 @@
 //!
 //! The check is operator-side only. It is never written to a response body.
 
+/// The refusal class of a [`FailedCheck`], deciding how an HTTP surface
+/// classifies the failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RefusalClass {
+    /// No credential or a credential that failed verification (HTTP 401 with
+    /// the Bearer challenge).
+    Credential,
+    /// A valid credential whose caller or request is not admitted (HTTP 403,
+    /// or 404 where resource concealment applies).
+    Admission,
+    /// Transient dependency or capacity unavailability (HTTP 503, or 429 on
+    /// rate-limited surfaces).
+    Unavailable,
+}
+
 /// Declares [`FailedCheck`], [`FailedCheck::ALL`] and [`FailedCheck::as_str`]
 /// from one list, so a member cannot exist without its label and its place in
 /// `ALL`.
@@ -123,6 +138,60 @@ failed_checks! {
     ActionGuard => "action-guard",
     /// An identity-keyed or route-keyed request budget is spent.
     RateLimit => "rate-limit",
+}
+
+impl FailedCheck {
+    /// The refusal class of this check. Exhaustive, so a new member cannot
+    /// compile without a class.
+    #[must_use]
+    pub const fn class(self) -> RefusalClass {
+        match self {
+            Self::CredentialMissing
+            | Self::CredentialMalformed
+            | Self::TokenAlgorithm
+            | Self::TokenType
+            | Self::TokenKey
+            | Self::TokenSignature
+            | Self::TokenIssuer
+            | Self::TokenAudience
+            | Self::TokenTime
+            | Self::TokenClaims
+            | Self::TokenAssertionIssuer
+            | Self::Delegation
+            | Self::SenderConstraint
+            | Self::SharedSecret
+            | Self::OneTimeCredential
+            | Self::DeliverySignature
+            | Self::DeliveryFreshness
+            | Self::DeliveryBinding
+            | Self::HostOrigin => RefusalClass::Credential,
+            Self::TokenClient
+            | Self::ActorKind
+            | Self::Scope
+            | Self::AccessProfile
+            | Self::RequesterClient
+            | Self::Purpose
+            | Self::Operation
+            | Self::Disclosure
+            | Self::SubjectSelector
+            | Self::RevisionPin
+            | Self::AcquisitionChannel
+            | Self::SourceAuthority
+            | Self::SeparationOfDuties
+            | Self::TaskGrantMissing
+            | Self::TaskGrantClaims
+            | Self::TaskGrantExpired
+            | Self::TaskGrantBinding
+            | Self::TaskGrantScope
+            | Self::TaskGrantLifetime
+            | Self::TaskGrantStatus
+            | Self::RowBoundary
+            | Self::Ownership
+            | Self::Visibility
+            | Self::ActionGuard => RefusalClass::Admission,
+            Self::KeySourceUnavailable | Self::RateLimit => RefusalClass::Unavailable,
+        }
+    }
 }
 
 /// A trace id that `record_refusal!` may write on a refusal line.
@@ -544,6 +613,64 @@ mod tests {
             .map(|(member, label)| ((*member).to_string(), *label))
             .collect();
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn every_member_has_its_published_refusal_class() {
+        use RefusalClass::{Admission, Credential, Unavailable};
+        let table = [
+            (FailedCheck::CredentialMissing, Credential),
+            (FailedCheck::CredentialMalformed, Credential),
+            (FailedCheck::TokenAlgorithm, Credential),
+            (FailedCheck::TokenType, Credential),
+            (FailedCheck::TokenKey, Credential),
+            (FailedCheck::TokenSignature, Credential),
+            (FailedCheck::TokenIssuer, Credential),
+            (FailedCheck::TokenAudience, Credential),
+            (FailedCheck::TokenTime, Credential),
+            (FailedCheck::TokenClient, Admission),
+            (FailedCheck::TokenAssertionIssuer, Credential),
+            (FailedCheck::TokenClaims, Credential),
+            (FailedCheck::ActorKind, Admission),
+            (FailedCheck::Delegation, Credential),
+            (FailedCheck::SenderConstraint, Credential),
+            (FailedCheck::KeySourceUnavailable, Unavailable),
+            (FailedCheck::SharedSecret, Credential),
+            (FailedCheck::OneTimeCredential, Credential),
+            (FailedCheck::DeliverySignature, Credential),
+            (FailedCheck::DeliveryFreshness, Credential),
+            (FailedCheck::DeliveryBinding, Credential),
+            (FailedCheck::HostOrigin, Credential),
+            (FailedCheck::Scope, Admission),
+            (FailedCheck::AccessProfile, Admission),
+            (FailedCheck::RequesterClient, Admission),
+            (FailedCheck::Purpose, Admission),
+            (FailedCheck::Operation, Admission),
+            (FailedCheck::Disclosure, Admission),
+            (FailedCheck::SubjectSelector, Admission),
+            (FailedCheck::RevisionPin, Admission),
+            (FailedCheck::AcquisitionChannel, Admission),
+            (FailedCheck::SourceAuthority, Admission),
+            (FailedCheck::SeparationOfDuties, Admission),
+            (FailedCheck::TaskGrantMissing, Admission),
+            (FailedCheck::TaskGrantClaims, Admission),
+            (FailedCheck::TaskGrantExpired, Admission),
+            (FailedCheck::TaskGrantBinding, Admission),
+            (FailedCheck::TaskGrantScope, Admission),
+            (FailedCheck::TaskGrantLifetime, Admission),
+            (FailedCheck::TaskGrantStatus, Admission),
+            (FailedCheck::RowBoundary, Admission),
+            (FailedCheck::Ownership, Admission),
+            (FailedCheck::Visibility, Admission),
+            (FailedCheck::ActionGuard, Admission),
+            (FailedCheck::RateLimit, Unavailable),
+        ];
+        assert_eq!(table.len(), FailedCheck::COUNT);
+        let listed: Vec<FailedCheck> = table.iter().map(|(check, _)| *check).collect();
+        assert_eq!(listed.as_slice(), FailedCheck::ALL.as_slice());
+        for (check, expected) in table {
+            assert_eq!(check.class(), expected, "{}", check.as_str());
+        }
     }
 }
 

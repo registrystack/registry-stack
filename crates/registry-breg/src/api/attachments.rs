@@ -118,6 +118,16 @@ async fn authorize(
         .mutations
         .as_ref()
         .ok_or_else(|| concealed(FailedCheck::Visibility))?;
+    super::proposals::ensure_proposal_route_admitted(
+        service,
+        mutations,
+        claims,
+        selected,
+        operation,
+        method,
+        correlation,
+    )
+    .await?;
     let action_id = mutations
         .proposal_action_id(id)
         .await

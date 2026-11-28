@@ -1027,7 +1027,7 @@ async fn read_dispatch(
                         &route,
                         &surface,
                         Some(record_id),
-                        concealed(FailedCheck::Disclosure),
+                        profile_not_authorized(FailedCheck::Disclosure),
                         &correlation,
                         Some(ReadRefusalReason::SelectOverreach),
                     )
@@ -1040,7 +1040,7 @@ async fn read_dispatch(
                     &route,
                     &surface,
                     Some(record_id),
-                    concealed(FailedCheck::Disclosure),
+                    profile_not_authorized(FailedCheck::Disclosure),
                     &correlation,
                 )
                 .await;
@@ -1145,7 +1145,7 @@ async fn read_dispatch(
                     &route,
                     &surface,
                     path.get("record_id"),
-                    concealed(FailedCheck::Disclosure),
+                    profile_not_authorized(FailedCheck::Disclosure),
                     &correlation,
                 )
                 .await;
@@ -1156,7 +1156,7 @@ async fn read_dispatch(
                     &route,
                     &surface,
                     path.get("record_id"),
-                    concealed(FailedCheck::Disclosure),
+                    profile_not_authorized(FailedCheck::Disclosure),
                     &correlation,
                 )
                 .await;
@@ -1286,7 +1286,7 @@ async fn lookup_dispatch(
                 &route,
                 &surface,
                 None,
-                concealed(FailedCheck::Disclosure),
+                profile_not_authorized(FailedCheck::Disclosure),
                 &correlation,
                 Some(ReadRefusalReason::SelectOverreach),
             )
@@ -1371,7 +1371,7 @@ async fn lookup_dispatch(
             &route,
             &surface,
             None,
-            concealed(FailedCheck::Disclosure),
+            profile_not_authorized(FailedCheck::Disclosure),
             &correlation,
         )
         .await;
@@ -1398,7 +1398,7 @@ async fn lookup_dispatch(
             &route,
             &surface,
             None,
-            concealed(FailedCheck::Disclosure),
+            profile_not_authorized(FailedCheck::Disclosure),
             &correlation,
         )
         .await;
@@ -1828,7 +1828,7 @@ async fn audited_revision_concealment(
         })
         .await
     {
-        Ok(()) => concealed(refusal.check),
+        Ok(()) => profile_not_authorized(refusal.check),
         Err(_) => unavailable(),
     }
 }
@@ -1950,7 +1950,7 @@ async fn audited_read_concealment(
         )
         .await
     {
-        Ok(()) => concealed(refusal.check),
+        Ok(()) => profile_not_authorized(refusal.check),
         Err(_) => unavailable(),
     }
 }
@@ -1982,7 +1982,7 @@ async fn create_dispatch(
     let mut surface = match authorize_route_with_reason(&service, &route, &claims, &options) {
         Ok(surface) => surface,
         Err(refusal) => {
-            return audited_mutation_concealment(
+            return audited_mutation_admission_refusal(
                 mutations,
                 &route,
                 &options,
@@ -2121,7 +2121,7 @@ async fn patch_dispatch(
     let mut surface = match authorize_route_with_reason(&service, &route, &claims, &options) {
         Ok(surface) => surface,
         Err(refusal) => {
-            return audited_mutation_concealment(
+            return audited_mutation_admission_refusal(
                 mutations,
                 &route,
                 &options,
@@ -2292,7 +2292,7 @@ async fn batch_dispatch(
     let mut surface = match authorize_route_with_reason(&service, &route, &claims, &options) {
         Ok(surface) => surface,
         Err(refusal) => {
-            return audited_mutation_concealment(
+            return audited_mutation_admission_refusal(
                 mutations,
                 &route,
                 &options,
@@ -2447,7 +2447,7 @@ async fn tombstone_dispatch(
     let mut surface = match authorize_route_with_reason(&service, &route, &claims, &options) {
         Ok(surface) => surface,
         Err(refusal) => {
-            return audited_mutation_concealment(
+            return audited_mutation_admission_refusal(
                 mutations,
                 &route,
                 &options,
@@ -2601,6 +2601,48 @@ async fn audited_mutation_concealment(
     correlation: &RequestCorrelation,
     check: FailedCheck,
 ) -> Response {
+    audited_mutation_refusal_response(
+        mutations,
+        route,
+        options,
+        claims,
+        target_record,
+        correlation,
+        concealed(check),
+    )
+    .await
+}
+
+async fn audited_mutation_admission_refusal(
+    mutations: &crate::postgres::PostgresRecordMutationService,
+    route: &CompiledRoute,
+    options: &QueryOptions,
+    claims: &VerifiedRequestClaims,
+    target_record: Option<&str>,
+    correlation: &RequestCorrelation,
+    check: FailedCheck,
+) -> Response {
+    audited_mutation_refusal_response(
+        mutations,
+        route,
+        options,
+        claims,
+        target_record,
+        correlation,
+        profile_not_authorized(check),
+    )
+    .await
+}
+
+async fn audited_mutation_refusal_response(
+    mutations: &crate::postgres::PostgresRecordMutationService,
+    route: &CompiledRoute,
+    options: &QueryOptions,
+    claims: &VerifiedRequestClaims,
+    target_record: Option<&str>,
+    correlation: &RequestCorrelation,
+    response: Response,
+) -> Response {
     // Only a profile the compiled route grants may reach the journal, so an
     // unknown caller-supplied value is recorded as absent.
     let selected_profile = match options.access_profile() {
@@ -2627,7 +2669,7 @@ async fn audited_mutation_concealment(
         })
         .await
     {
-        Ok(()) => concealed(check),
+        Ok(()) => response,
         Err(_) => mutation_problem(MutationError::Unavailable),
     }
 }
@@ -5192,6 +5234,20 @@ fn method_name(method: crate::model::HttpMethod) -> &'static str {
 /// The check names, for the operator only, which rule refused.
 fn concealed(check: FailedCheck) -> Response {
     refusal_problem(ProblemCode::ResourceNotFound, check)
+}
+
+/// The 403 for a verified token whose caller no access profile admits on this
+/// route or operation.
+pub(crate) fn profile_not_authorized(check: FailedCheck) -> Response {
+    refusal_problem(ProblemCode::ProfileNotAuthorized, check)
+}
+
+/// [`profile_not_authorized`] with a whole note, so a remedy reaches the
+/// operator log line.
+pub(crate) fn profile_not_authorized_with_note(
+    note: registry_platform_authcommon::RefusalNote,
+) -> Response {
+    refusal_problem_with_note(ProblemCode::ProfileNotAuthorized, note)
 }
 
 /// The 404 of a path or method the service does not serve. No check refused

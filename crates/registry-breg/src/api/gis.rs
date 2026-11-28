@@ -19,9 +19,10 @@ use serde_json::{json, Map, Value};
 
 use super::{
     audited_read_concealment, audited_read_refusal, authorize_route_with_reason, concealed,
-    data_field_type, exact_non_record_no_store, invalid_query, percent_decode, read_query,
-    unavailable, Authenticated, AuthorizedSurface, HttpService, QueryOptions, QueryParseError,
-    ReadQueryError, RecordReadKind, RecordReadRequest, VerifiedRequestClaims, MAX_RAW_QUERY_BYTES,
+    data_field_type, exact_non_record_no_store, invalid_query, percent_decode,
+    profile_not_authorized, read_query, unavailable, Authenticated, AuthorizedSurface, HttpService,
+    QueryOptions, QueryParseError, ReadQueryError, RecordReadKind, RecordReadRequest,
+    VerifiedRequestClaims, MAX_RAW_QUERY_BYTES,
 };
 use crate::audit::ReadRefusalReason;
 use crate::contract::{FieldTypeSource, Operation};
@@ -250,7 +251,7 @@ async fn collection(
 ) -> Response {
     let collection = match authorize_gis_collection_with_reason(&service, &claims, &collection) {
         Some(Ok(collection)) => collection,
-        Some(Err(refusal)) => return concealed(refusal.refusal.check),
+        Some(Err(refusal)) => return profile_not_authorized(refusal.refusal.check),
         None => return concealed(FailedCheck::Visibility),
     };
     if parse_metadata_query(raw_query.as_deref()).is_err() {
@@ -285,7 +286,7 @@ async fn items(
             )
             .await;
         }
-        Some(Err(refusal)) => return concealed(refusal.refusal.check),
+        Some(Err(refusal)) => return profile_not_authorized(refusal.refusal.check),
         None => return concealed(FailedCheck::Visibility),
     };
     if let Err(binding) = authorized
