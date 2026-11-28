@@ -31,18 +31,17 @@
   },
   "client-not-allowed": {
     "body": {
-      "code": "invalid-token",
-      "detail": "The access token is not valid for this resource.",
-      "status": 401,
-      "title": "Unauthorized",
+      "code": "forbidden",
+      "detail": "The caller is not authorized for this resource.",
+      "status": 403,
+      "title": "Forbidden",
       "type": "about:blank"
     },
     "headers": {
       "cache-control": "no-store",
-      "content-type": "application/problem+json",
-      "www-authenticate": "Bearer error=\"invalid_token\", resource_metadata=\"https://gateway.example.test/.well-known/oauth-protected-resource/mcp\""
+      "content-type": "application/problem+json"
     },
-    "status": 401
+    "status": 403
   },
   "empty-subject": {
     "body": {

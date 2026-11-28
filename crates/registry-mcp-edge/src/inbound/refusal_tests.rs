@@ -1054,3 +1054,23 @@ async fn production_refuses_development_marked_tokens() {
         }
     }
 }
+
+#[test]
+fn every_failed_check_maps_through_refusal_class() {
+    use registry_platform_authcommon::RefusalClass;
+    for check in FailedCheck::ALL {
+        let status = super::refusal_status_for_check(check);
+        let expected = match check.class() {
+            RefusalClass::Credential => StatusCode::UNAUTHORIZED,
+            RefusalClass::Admission => StatusCode::FORBIDDEN,
+            RefusalClass::Unavailable => {
+                if check == FailedCheck::RateLimit {
+                    StatusCode::TOO_MANY_REQUESTS
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            }
+        };
+        assert_eq!(status, expected, "{check:?}");
+    }
+}

@@ -290,7 +290,7 @@ async fn a_client_that_is_not_admitted_is_refused() {
         call(&router_for(&auth, 10, 10), Some(&token))
             .await
             .status(),
-        StatusCode::UNAUTHORIZED
+        StatusCode::FORBIDDEN
     );
 }
 
