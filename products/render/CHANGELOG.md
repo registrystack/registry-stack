@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- BREAKING: Production refuses verified bearer tokens marked with `registry_posture: development`; development posture accepts them. Migration: run local development services under `REGISTRY_STACK_POSTURE=development` when presenting `rstack dev` tokens.
+- BREAKING: Production runtimes refuse bearer tokens carrying `registry_posture: development` on every route with HTTP 401 `render.unauthorized`. Development runtimes accept them. Migration: Point production Render deployments at production token issuers.
+
 - BREAKING: Render reads a RenderProject with project identity and documentTypes in render.yaml and lists document types at /v1/document-types. Migration: rename manifest.yaml to render.yaml, RenderBundle to RenderProject, render/bundle to render/project, bundleVersion to project.version as text, documents to documentTypes, and /v1/documents to /v1/document-types.
 - The Node and Python clients accept development peers by default and offer a configuration option to reject them.
 

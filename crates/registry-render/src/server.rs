@@ -143,11 +143,8 @@ pub(crate) async fn load_service(
         )
         .with_diagnostics(diagnostics)
     })?;
-    let oidc = crate::auth::callers(&runtime, loaded.development.as_ref())
-        .await?
-        .map(|callers| {
-            callers.with_peer_policy(PeerPolicy::from_posture(loaded.posture.posture()))
-        });
+    let oidc =
+        crate::auth::callers(&runtime, loaded.development.as_ref(), peer_policy(declared)).await?;
     let api_key = if oidc.is_none() {
         normalize_api_key(runtime::resolve_secret(
             &runtime,
@@ -3203,6 +3200,189 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&path).expect("golden file"))
                 .expect("golden json");
         assert_eq!(actual, expected);
+    }
+
+    #[tokio::test]
+    async fn production_refuses_a_development_marked_token_and_development_admits_it() {
+        let marked = token_header(serde_json::json!({
+            registry_platform_oidc::POSTURE_CLAIM: "development"
+        }))
+        .expect("marked token")
+        .into_bytes();
+
+        let mut prod_service = refusal_service(Mode::Oidc).await;
+        {
+            let inner = Arc::get_mut(&mut prod_service).expect("fixture owns service");
+            inner.posture = registry_platform_config::PostureReport::new(
+                registry_platform_config::DeclaredPosture {
+                    posture: registry_platform_config::Posture::Production,
+                    source: registry_platform_config::PostureSource::Flag,
+                },
+            );
+            inner.oidc = Some(
+                crate::auth::tests::test_callers()
+                    .with_peer_policy(PeerPolicy::RefuseDevelopmentPeer),
+            );
+        }
+        let prod_metrics = Arc::new(Metrics::default());
+        let prod_response = refusal_stack(Arc::clone(&prod_service), &prod_metrics)
+            .oneshot(bearer_request(
+                Method::GET,
+                "/v1/document-types",
+                std::slice::from_ref(&marked),
+            ))
+            .await
+            .expect("router");
+        assert_eq!(prod_response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            prod_response
+                .headers()
+                .get(header::WWW_AUTHENTICATE)
+                .and_then(|value| value.to_str().ok()),
+            Some("Bearer")
+        );
+        let prod_bytes = axum::body::to_bytes(prod_response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let prod_body: serde_json::Value = serde_json::from_slice(&prod_bytes).expect("json");
+        assert_eq!(prod_body["code"], "render.unauthorized");
+        assert!(
+            prod_body.get("failedCheck").is_none(),
+            "production body must not gain failedCheck: {prod_body}"
+        );
+        let metrics_text = scraped(&prod_service, &prod_metrics).await;
+        assert!(
+            metrics_text.contains("render_request_refusals_total{check=\"task-grant-claims\"} 1"),
+            "{metrics_text}"
+        );
+
+        let mut dev_service = refusal_service(Mode::Oidc).await;
+        {
+            let inner = Arc::get_mut(&mut dev_service).expect("fixture owns service");
+            inner.posture = registry_platform_config::PostureReport::new(
+                registry_platform_config::DeclaredPosture {
+                    posture: registry_platform_config::Posture::Development,
+                    source: registry_platform_config::PostureSource::Flag,
+                },
+            );
+            inner.oidc = Some(
+                crate::auth::tests::test_callers()
+                    .with_peer_policy(PeerPolicy::AcceptDevelopmentPeer),
+            );
+        }
+        let dev_metrics = Arc::new(Metrics::default());
+        let dev_response = refusal_stack(dev_service, &dev_metrics)
+            .oneshot(bearer_request(Method::GET, "/v1/document-types", &[marked]))
+            .await
+            .expect("router");
+        assert_eq!(dev_response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn load_service_wires_declared_posture_into_oidc_callers() {
+        use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+        use registry_platform_oidc::POSTURE_CLAIM;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical tempdir");
+        let secrets_dir = root.join("secrets");
+        std::fs::create_dir(&secrets_dir).expect("secrets dir");
+        std::fs::set_permissions(&secrets_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("private secrets dir");
+        let key = registry_platform_testing::access_token_test_key(jsonwebtoken::Algorithm::ES256);
+        let jwks_path = secrets_dir.join("jwks.json");
+        std::fs::write(
+            &jwks_path,
+            registry_platform_testing::jwks_from_private_jwk(&key).to_string(),
+        )
+        .expect("write jwks");
+        std::fs::set_permissions(&jwks_path, std::fs::Permissions::from_mode(0o600))
+            .expect("private jwks");
+        let audit_dir = root.join("audit");
+        std::fs::create_dir(&audit_dir).expect("audit dir");
+        std::fs::set_permissions(&audit_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("private audit dir");
+        let package = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/render/bundles/receipt")
+            .canonicalize()
+            .expect("receipt bundle");
+        let runtime_path = root.join("runtime.yaml");
+        std::fs::write(
+            &runtime_path,
+            format!(
+                "apiVersion: {}\nkind: {}\nlistener:\n  bind: 127.0.0.1:0\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  oidc:\n    issuers:\n      main:\n        issuer: https://issuer.example.test\n        audience: urn:render:test\n        allowedClients: [portal]\n        jwksSource:\n          type: static\n          documentRef: secret:file/jwks.json\naudit:\n  path: {}\n",
+                crate::runtime::RUNTIME_API_VERSION,
+                crate::runtime::RUNTIME_KIND,
+                package.display(),
+                secrets_dir.display(),
+                audit_dir.join("render.jsonl").display(),
+            ),
+        )
+        .expect("write runtime");
+
+        let now = chrono::Utc::now().timestamp();
+        let marked = registry_platform_testing::sign_compact_jwt_with_key(
+            &key,
+            "at+jwt",
+            "canary-resource-key",
+            serde_json::json!({
+                "iss": "https://issuer.example.test",
+                "aud": "urn:render:test",
+                "client_id": "portal",
+                "sub": "render-caller",
+                "scope": "render:render",
+                "iat": now,
+                "exp": now + 300,
+                POSTURE_CLAIM: "development",
+            }),
+        );
+        let auth_header = format!("Bearer {marked}").into_bytes();
+
+        let (_, _, prod_service) = load_service(
+            &runtime_path,
+            DeclaredPosture {
+                posture: Posture::Production,
+                source: PostureSource::Flag,
+            },
+        )
+        .await
+        .expect("load production service");
+        let prod_metrics = Arc::new(Metrics::default());
+        let prod_response = refusal_stack(Arc::clone(&prod_service), &prod_metrics)
+            .oneshot(bearer_request(
+                Method::GET,
+                "/v1/document-types",
+                std::slice::from_ref(&auth_header),
+            ))
+            .await
+            .expect("router");
+        assert_eq!(prod_response.status(), StatusCode::UNAUTHORIZED);
+        let metrics_text = scraped(&prod_service, &prod_metrics).await;
+        assert!(
+            metrics_text.contains("render_request_refusals_total{check=\"task-grant-claims\"} 1"),
+            "{metrics_text}"
+        );
+
+        let (_, _, dev_service) = load_service(
+            &runtime_path,
+            DeclaredPosture {
+                posture: Posture::Development,
+                source: PostureSource::Flag,
+            },
+        )
+        .await
+        .expect("load development service");
+        let dev_metrics = Arc::new(Metrics::default());
+        let dev_response = refusal_stack(dev_service, &dev_metrics)
+            .oneshot(bearer_request(
+                Method::GET,
+                "/v1/document-types",
+                &[auth_header],
+            ))
+            .await
+            .expect("router");
+        assert_eq!(dev_response.status(), StatusCode::OK);
     }
 
     /// The stack `serve` builds around the router, for the refusal tests.
