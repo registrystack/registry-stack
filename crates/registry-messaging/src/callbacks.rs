@@ -112,7 +112,7 @@ type Refusal = (CallbackOutcome, HttpError);
 fn unverified(check: FailedCheck) -> Refusal {
     (
         CallbackOutcome::Unverified,
-        HttpError::refused(ProblemCode::CallbackUnverified, check),
+        HttpError::refused(crate::http::refusal_problem_for_check(check), check),
     )
 }
 
