@@ -121,8 +121,6 @@ formats:
     init: {command: "bregctl init {directory}", file: registry.yaml, association: native-kind}
   breg/runtime:
     init: {command: "bregctl init {directory}", file: runtime.example.yaml}
-  breg/dev-clients:
-    init: {command: "bregctl init {directory}", file: dev-clients.yaml}
   casework/project:
     init: {command: "caseworkctl init --template standalone-decision {directory}", file: casework.yaml}
   scheduling/records:

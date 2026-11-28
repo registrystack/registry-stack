@@ -685,42 +685,6 @@ formats:
       boolean: none
     securityMembers: []
     restrictingMembers: []
-  - id: breg/dev-clients
-    product: breg
-    title: Development clients
-    files: [dev-clients.yaml]
-    syntax: yaml
-    audience: operator
-    stability: unpromised
-    current:
-      apiVersion: id.registrystack.org/formats/breg/dev-clients/v1alpha1
-      kind: BRegDevClients
-      checkedBy:
-        file: crates/registry-bregctl/src/dev_clients.rs
-        symbol: API_VERSION
-    target:
-      apiVersion: id.registrystack.org/formats/breg/dev-clients/v1alpha1
-      kind: BRegDevClients
-    schema:
-      path: products/breg/generated/tools/dev-clients.v1alpha1.schema.json
-      id: https://id.registrystack.org/schemas/breg/dev-clients/dev-clients.v1alpha1.schema.json
-      origin: generated
-      generator: cargo run -p registry-bregctl --features schema --example tool-schema -- --output products/breg/generated/tools
-      driftCheck: products/breg/scripts/check-tool-schemas.sh
-    reader:
-      crate: registry-bregctl
-      file: crates/registry-bregctl/src/dev_clients.rs
-      function: check
-      type: Clients
-    check: bregctl check --file {file}
-    example: products/breg/acceptance/facility/dev-clients.yaml
-    conformance:
-      requiredText: /clients/0/id
-      optionalText: none
-      integer: none
-      boolean: none
-    securityMembers: []
-    restrictingMembers: []
   - id: rstack/dev
     product: rstack
     title: Registry Stack development plan
