@@ -1316,7 +1316,7 @@ impl VerifiedToken {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct TokenVerifier {
     config: TokenVerifierConfig,
     fetcher: Arc<JwksFetcher>,
@@ -1955,6 +1955,10 @@ pub enum OidcError {
     /// operator declared no actor kind for its client or issuer.
     #[error("token grants no scope and its actor kind is not declared")]
     IdentityOnly,
+    /// The token carries the development posture mark and the verifying peer
+    /// policy refuses development assertions.
+    #[error("token was issued in the development posture")]
+    DevelopmentAssertion,
     #[error("issuer must not be empty when an endpoint override is configured")]
     MissingIssuer,
     #[error("OIDC discovery and JWKS endpoint overrides are mutually exclusive")]

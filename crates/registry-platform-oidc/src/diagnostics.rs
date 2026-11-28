@@ -2,9 +2,18 @@
 
 use registry_platform_authcommon::FailedCheck;
 
-use crate::OidcError;
+use crate::{OidcError, DEVELOPMENT_ASSERTION_CODE};
 
 impl OidcError {
+    /// The machine-readable code of a refusal that has one.
+    #[must_use]
+    pub const fn code(&self) -> Option<&'static str> {
+        match self {
+            Self::DevelopmentAssertion => Some(DEVELOPMENT_ASSERTION_CODE),
+            _ => None,
+        }
+    }
+
     /// The check a verification failure maps to. Never format the underlying
     /// error to diagnose a public authentication failure.
     pub fn failed_check(&self) -> FailedCheck {
@@ -18,6 +27,7 @@ impl OidcError {
             Self::ActorKindConflict | Self::ActorKindMalformed | Self::IdentityOnly => {
                 FailedCheck::ActorKind
             }
+            Self::DevelopmentAssertion => FailedCheck::TaskGrantClaims,
             Self::AudienceMismatch => FailedCheck::TokenAudience,
             Self::SubjectMismatch => FailedCheck::TokenClaims,
             Self::TokenExpired | Self::TokenNotYetValid | Self::InvalidTimeClaims => {
@@ -183,6 +193,10 @@ mod failed_check_tests {
             (OidcError::ActorKindConflict, FailedCheck::ActorKind),
             (OidcError::ActorKindMalformed, FailedCheck::ActorKind),
             (OidcError::IdentityOnly, FailedCheck::ActorKind),
+            (
+                OidcError::DevelopmentAssertion,
+                FailedCheck::TaskGrantClaims,
+            ),
             (OidcError::MissingIssuer, FailedCheck::KeySourceUnavailable),
             (
                 OidcError::ConflictingEndpointConfiguration,
@@ -302,9 +316,15 @@ mod failed_check_tests {
             OidcError::AudienceMismatch,
             OidcError::ClientNotAllowed,
             OidcError::UnknownKid,
+            OidcError::DevelopmentAssertion,
         ] {
             assert_eq!(error.remedy(true), None, "{error:?}");
             assert_eq!(error.remedy(false), None, "{error:?}");
         }
+        assert_eq!(
+            OidcError::DevelopmentAssertion.code(),
+            Some(crate::DEVELOPMENT_ASSERTION_CODE)
+        );
+        assert_eq!(OidcError::SignatureInvalid.code(), None);
     }
 }

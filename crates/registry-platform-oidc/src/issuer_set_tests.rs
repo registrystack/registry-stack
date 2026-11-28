@@ -1027,3 +1027,209 @@ async fn a_delegated_token_with_an_unreadable_kind_claim_is_refused_as_malformed
         .unwrap_err();
     assert!(matches!(refused.error, OidcError::ActorKindMalformed));
 }
+
+#[tokio::test]
+async fn peer_policy_controls_development_marked_tokens_across_entries_and_exchanges() {
+    use crate::{ASSERTION_ISSUER_CLAIM, DEVELOPMENT_ASSERTION_CODE, POSTURE_CLAIM};
+    use std::collections::BTreeMap;
+
+    const ASSERTION_AUTHORITY: &str = "https://idp.example.org";
+
+    async fn two_entries_with_assertion_issuer() -> IssuerSet {
+        let uri_a = serve_jwks("a-key", SECRET_A).await;
+        let fetcher_a = Arc::new(JwksFetcher::new_with_fetch_url_policy(
+            uri_a,
+            fetcher_config(),
+            FetchUrlPolicy::https_or_loopback(),
+        ));
+        let config_a = TokenVerifierConfig::access_token_profile(
+            ISSUER_A,
+            vec!["registry-api".to_owned()],
+            vec![Algorithm::HS256],
+            crate::access_token_typ_set("at+jwt"),
+        )
+        .with_allowed_clients(vec!["case-portal".to_owned(), "assistant".to_owned()])
+        .with_assertion_issuers(BTreeMap::from([(
+            "case-portal".to_owned(),
+            vec![ASSERTION_AUTHORITY.to_owned()],
+        )]));
+        let entry_a = IssuerEntry::new(
+            "a",
+            TokenVerifier::new(config_a, fetcher_a),
+            DeclaredKinds::None,
+        );
+        let entry_b = IssuerEntry::new(
+            "b",
+            verifier(
+                ISSUER_B,
+                "b-key",
+                SECRET_B,
+                "at+jwt",
+                vec!["partner-app".to_owned()],
+            )
+            .await,
+            DeclaredKinds::None,
+        );
+        IssuerSet::new(vec![entry_a, entry_b], ClaimNames::default()).expect("two entries")
+    }
+
+    let unmarked_a = sign(
+        "a-key",
+        SECRET_A,
+        Some("at+jwt"),
+        claims(ISSUER_A, json!({"client_id": "case-portal"})),
+    );
+    let marked_a = sign(
+        "a-key",
+        SECRET_A,
+        Some("at+jwt"),
+        claims(
+            ISSUER_A,
+            json!({"client_id": "case-portal", POSTURE_CLAIM: "development"}),
+        ),
+    );
+    let unmarked_b = sign(
+        "b-key",
+        SECRET_B,
+        Some("at+jwt"),
+        claims(ISSUER_B, json!({"client_id": "partner-app"})),
+    );
+    let marked_b = sign(
+        "b-key",
+        SECRET_B,
+        Some("at+jwt"),
+        claims(
+            ISSUER_B,
+            json!({"client_id": "partner-app", POSTURE_CLAIM: "development"}),
+        ),
+    );
+    let unmarked_exchanged = sign(
+        "a-key",
+        SECRET_A,
+        Some("at+jwt"),
+        claims(
+            ISSUER_A,
+            json!({
+                "client_id": "case-portal",
+                ASSERTION_ISSUER_CLAIM: ASSERTION_AUTHORITY,
+            }),
+        ),
+    );
+    let marked_exchanged = sign(
+        "a-key",
+        SECRET_A,
+        Some("at+jwt"),
+        claims(
+            ISSUER_A,
+            json!({
+                "client_id": "case-portal",
+                ASSERTION_ISSUER_CLAIM: ASSERTION_AUTHORITY,
+                POSTURE_CLAIM: "development",
+            }),
+        ),
+    );
+    let marked_delegated = sign(
+        "a-key",
+        SECRET_A,
+        Some("at+jwt"),
+        claims(
+            ISSUER_A,
+            json!({
+                "client_id": "assistant",
+                "act": {"sub": "assistant-actor"},
+                POSTURE_CLAIM: "development",
+            }),
+        ),
+    );
+
+    // Refusing policy: every marked token is refused; every unmarked token is admitted.
+    let refusing = two_entries_with_assertion_issuer()
+        .await
+        .with_peer_policy(PeerPolicy::RefuseDevelopmentPeer);
+    for (label, token) in [
+        ("entry a", &marked_a),
+        ("entry b", &marked_b),
+        ("exchanged", &marked_exchanged),
+    ] {
+        let refused = refusing
+            .verify(token)
+            .await
+            .expect_err(&format!("{label} must be refused"));
+        assert!(
+            matches!(refused.error, OidcError::DevelopmentAssertion),
+            "{label}: {:?}",
+            refused.error
+        );
+        assert_eq!(refused.failed_check(), FailedCheck::TaskGrantClaims);
+        assert_eq!(refused.error.code(), Some(DEVELOPMENT_ASSERTION_CODE));
+        assert_eq!(refused.remedy, None);
+    }
+    let delegated_asked = std::sync::atomic::AtomicUsize::new(0);
+    let refused_delegated = refusing
+        .verify_with_delegation(&marked_delegated, &|token| {
+            delegated_asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            names_its_actor(token)
+        })
+        .await
+        .expect_err("marked delegated token must be refused");
+    assert!(matches!(
+        refused_delegated.error,
+        OidcError::DevelopmentAssertion
+    ));
+    assert_eq!(
+        refused_delegated.failed_check(),
+        FailedCheck::TaskGrantClaims
+    );
+    assert_eq!(
+        delegated_asked.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a refused development token never reaches the delegation predicate"
+    );
+    for (label, token) in [
+        ("entry a", &unmarked_a),
+        ("entry b", &unmarked_b),
+        ("exchanged", &unmarked_exchanged),
+    ] {
+        refusing
+            .verify(token)
+            .await
+            .unwrap_or_else(|error| panic!("{label} unmarked token refused: {error:?}"));
+    }
+
+    // Accepting policy: marked tokens are admitted.
+    let accepting = two_entries_with_assertion_issuer()
+        .await
+        .with_peer_policy(PeerPolicy::AcceptDevelopmentPeer);
+    for (label, token) in [
+        ("entry a", &marked_a),
+        ("entry b", &marked_b),
+        ("exchanged", &marked_exchanged),
+    ] {
+        accepting
+            .verify(token)
+            .await
+            .unwrap_or_else(|error| panic!("{label} accepting policy refused: {error:?}"));
+    }
+    accepting
+        .verify_with_delegation(&marked_delegated, &names_its_actor)
+        .await
+        .expect("accepting policy admits marked delegated token");
+
+    // Without opting in: existing behavior preserved (marked tokens admitted).
+    let default_set = two_entries_with_assertion_issuer().await;
+    assert_eq!(default_set.peer_policy(), None);
+    for (label, token) in [
+        ("entry a", &marked_a),
+        ("entry b", &marked_b),
+        ("exchanged", &marked_exchanged),
+    ] {
+        default_set
+            .verify(token)
+            .await
+            .unwrap_or_else(|error| panic!("{label} default set refused: {error:?}"));
+    }
+    default_set
+        .verify_with_delegation(&marked_delegated, &names_its_actor)
+        .await
+        .expect("default set admits marked delegated token");
+}
