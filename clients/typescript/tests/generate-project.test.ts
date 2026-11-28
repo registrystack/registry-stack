@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const { name, version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { name: string; version: string }
 const fixture = fileURLToPath(new URL('./fixtures/breg-list.openapi.json', import.meta.url))
 
-for (const scenario of ['success', 'two registers', 'missing bregctl', 'failed compile', 'inside package', 'duplicate', 'incompatible package', 'compatible patch',
+for (const scenario of ['renamed writable registry', 'two registers', 'missing bregctl', 'failed compile', 'inside package', 'duplicate', 'incompatible package', 'compatible patch',
   'old Node', 'missing package', 'invalid author profile', 'blocked register', 'different compiler patch', 'older compiler minor', 'newer compiler minor', 'browser import map'] as const) {
   test('project generator: ' + scenario, t => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-project-')))
@@ -47,9 +47,16 @@ for (const scenario of ['success', 'two registers', 'missing bregctl', 'failed c
     const products = scenario === 'browser import map' ? 'documents,casework,evidence' : 'casework'
     const args = ['--register', 'licences=' + project, '--products', products, '--output', output]
     if (scenario === 'browser import map') args.push('--author-profile', 'licences=facility-correction-author')
-    const openapi = scenario === 'browser import map'
+    let openapi = scenario === 'browser import map'
       ? fileURLToPath(new URL('../../../products/breg/generated/facility/generated/openapi.json', import.meta.url))
       : fixture
+    if (scenario === 'renamed writable registry') {
+      const source = JSON.parse(readFileSync(new URL('../../../products/breg/generated/minimal/generated/openapi.json', import.meta.url), 'utf8'))
+      source.info.title = 'my-registry'
+      openapi = join(dir, 'my-registry.openapi.json')
+      writeFileSync(openapi, JSON.stringify(source))
+      args.push('--author-profile', 'licences=directory-editor')
+    }
     if (scenario === 'two registers') args.push('--register', 'other=' + second, '--route-prefix', 'other=/other')
     if (scenario === 'duplicate') args.push('--register', 'licences=' + second)
     if (scenario === 'invalid author profile') args.push('--author-profile', 'licences=x')
@@ -122,7 +129,7 @@ assert.equal(typeof client.documents.upload, 'function')
       assert.equal(run.status, 0, run.stdout + run.stderr)
       return
     }
-    if (scenario === 'success' || scenario === 'two registers' || scenario === 'compatible patch' || scenario === 'different compiler patch') {
+    if (scenario === 'renamed writable registry' || scenario === 'two registers' || scenario === 'compatible patch' || scenario === 'different compiler patch') {
       assert.equal(result.status, 0, result.stderr)
       const service = readFileSync(output, 'utf8')
       assert.match(service, /licences: member0/u)
@@ -137,7 +144,10 @@ assert.equal(typeof client.documents.upload, 'function')
       assert.deepEqual(new Set(registerImports.map(line => line.split(' from ')[1])),
         new Set([JSON.stringify(name + '/core'), JSON.stringify(name + '/schema')]))
       assert.ok(service.includes('from ' + JSON.stringify(name + '/products/casework')))
-      if (scenario === 'success' || scenario === 'two registers') {
+      if (scenario === 'renamed writable registry') {
+        assert.match(register, /"records\.contact\.patch": \{ input: .*"value"\?: JsonValue/u)
+      }
+      if (scenario === 'renamed writable registry' || scenario === 'two registers') {
         const tsc = join(root, 'node_modules/typescript/bin/tsc')
         const installed = join(dir, 'node_modules', name)
         mkdirSync(installed, { recursive: true })
