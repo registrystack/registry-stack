@@ -479,12 +479,18 @@ identifiers.
 Development Casework marks HTTP responses with `Registry-Posture: development`,
 audit lines with `posture`, and signed task assertions with `registry_posture`.
 Production peers refuse development responses or assertions when they check
-the corresponding mark. Run the stack in one posture. A stack that signs
+the corresponding mark. Production Casework refuses access tokens carrying the development mark.
+It checks the main bearer on every OIDC path and the separate bearer on human source reads.
+The refusal is `401 authentication.refused`. A single-target source read conceals a refused source
+credential with `404 request.not_found`.
+Run the stack in one posture. A stack that signs
 Evidence or Render output with a local key file runs in development.
 Production signing uses Transit.
 
 {/* Evidence: crates/registry-casework/src/http.rs security_headers;
     crates/registry-casework/src/runtime.rs open_audit;
+    crates/registry-casework/src/auth.rs check_peer_posture, production_refuses_development_access_tokens_on_every_oidc_path;
+    crates/registry-casework/src/service.rs verify_and_wrap;
     crates/registry-casework/src/task_grants.rs POSTURE_CLAIM;
     crates/registry-platform-httputil/src/lib.rs RefuseDevelopmentPeer */}
 
