@@ -3669,11 +3669,11 @@ fn refusal_response(profile: Problems<'_>, refusal: CallerRefusal, request_id: &
         CallerRefusal::DevelopmentAssertion => {
             (ErrorClass::FacadeUnauthenticated, StatusCode::UNAUTHORIZED)
         }
-        CallerRefusal::Unauthenticated(note) if note.check == FailedCheck::KeySourceUnavailable => {
-            (ErrorClass::FacadeUnauthenticated, StatusCode::UNAUTHORIZED)
-        }
-        CallerRefusal::Unavailable if profile.profile.is_govstack_consultation() => {
-            return noted(consultation_unavailable(request_id), refusal.failed_check());
+        other
+            if other.failed_check() == FailedCheck::KeySourceUnavailable
+                && profile.profile.is_govstack_consultation() =>
+        {
+            return noted(consultation_unavailable(request_id), other.failed_check());
         }
         other => facade_refusal_status(other.failed_check()),
     };
@@ -6408,6 +6408,24 @@ mod tests {
             first,
             write_request_digest("sha256:revision-b", "person", "p-1", br#"{"name":"A"}"#)
         );
+    }
+
+    #[test]
+    fn config_refused_key_sources_answer_503() {
+        let profile = crate::govstack::consultation::built_in_profile();
+        let envelope = CompiledEnvelope::compile(profile.problem_envelope.text(), &BTreeMap::new())
+            .expect("problem envelope compiles");
+        let problems = Problems {
+            profile: &profile,
+            envelope: &envelope,
+        };
+        let response = refusal_response(
+            problems,
+            CallerRefusal::unauthenticated(FailedCheck::KeySourceUnavailable),
+            "00000000000000000000000000000001",
+        );
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(response.headers().get(header::WWW_AUTHENTICATE).is_none());
     }
 
     #[tokio::test]
