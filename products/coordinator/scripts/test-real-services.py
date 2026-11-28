@@ -461,6 +461,9 @@ def prepare_native(destination, environment=None):
 
 
 class Journey:
+    dev_issuer_run = None
+    issuer_fixture = None
+
     def __init__(self, root, binaries, wait_seconds, build_manifest=None, authority_preflight=False,
                  required_binaries=None, require_reviewed_notice_starter=True, use_dev_issuer=False):
         self.root = root

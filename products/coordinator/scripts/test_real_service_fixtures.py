@@ -142,6 +142,25 @@ class OwnedCleanupTests(unittest.TestCase):
             ("rstack", "dev", "stop", "owned-run", "--clean"),
         ])
 
+    def test_dev_issuer_run_stops_without_clean_flag(self):
+        journey = native.Journey.__new__(native.Journey)
+        journey.proxies, journey.children, journey.containers = [], [], []
+        journey.rstack_runs = ["issuer-run"]
+        journey.dev_issuer_run = "issuer-run"
+        journey.issuer_root = journey.root = Path("/synthetic/owned")
+        calls = []
+
+        def ctl(*args, **kwargs):
+            calls.append(args)
+            return int(len(calls) == 1)
+
+        journey.ctl = ctl
+        journey.cleanup(True)
+        self.assertEqual(calls, [
+            ("rstack", "dev", "stop", "issuer-run"),
+            ("rstack", "dev", "stop", "issuer-run", "--recover"),
+        ])
+
     def test_an_auto_removed_owned_image_container_is_already_clean(self):
         journey = native.Journey.__new__(native.Journey)
         journey.proxies, journey.children = [], []
