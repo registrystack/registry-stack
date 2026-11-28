@@ -9708,7 +9708,9 @@ async fn the_ambiguity_answer_is_the_same_for_a_persisted_existing_and_a_missing
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-tasks/{existing_task}?accessProfile=staff"))
+                .uri(format!(
+                    "/v1/review-tasks/{existing_task}?accessProfile=staff"
+                ))
                 .header("authorization", format!("Bearer {multi_token}"))
                 .body(Body::empty())
                 .unwrap(),
@@ -9720,7 +9722,9 @@ async fn the_ambiguity_answer_is_the_same_for_a_persisted_existing_and_a_missing
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/review-tasks/{missing_task}?accessProfile=staff"))
+                .uri(format!(
+                    "/v1/review-tasks/{missing_task}?accessProfile=staff"
+                ))
                 .header("authorization", format!("Bearer {multi_token}"))
                 .body(Body::empty())
                 .unwrap(),

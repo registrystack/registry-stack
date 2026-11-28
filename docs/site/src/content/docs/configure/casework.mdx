@@ -326,9 +326,8 @@ This whole-project staffing closure means adding an otherwise unused queue or te
 It also lists all project clocks, calendars and trusted producers at project level.
 It reports the queues a policy uses, including clock reassignment queues, the union of its deciding profiles, and every Staff or Supervisor profile eligible to be selected.
 
-Each protected API call authenticates with `Authorization: Bearer ...` and selects one declared profile.
-Shared producer Review routes use `Registry-Review-Profile`; Casework policy inspection, human and administrative routes use `Registry-Casework-Profile`.
-The development header file includes both, so the same registered caller can use its permitted routes.
+Each protected API call authenticates with `Authorization: Bearer ...`.
+Omit `accessProfile` to let Casework choose the sole admitting profile for the route (or the `default: true` profile), or pass the `accessProfile` query parameter when several profiles admit the token.
 The producer's Requester profile is separate from the human Staff or Supervisor profile.
 Bootstrap a team serving the policy's queue through the authenticated Directory API before you expect reviewers to see work.
 

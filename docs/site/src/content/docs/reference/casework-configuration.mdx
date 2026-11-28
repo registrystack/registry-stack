@@ -313,7 +313,7 @@ The issuer, rather than tool arguments, supplies the subject, purpose and jurisd
 ### Routes
 
 The dedicated routes are `GET /v1/delegated-staff/review-tasks` and `GET /v1/delegated-staff/review-tasks/{taskId}/context`.
-A client selects the map entry with `registry-casework-delegated-reader`; it does not send `registry-casework-profile`.
+A client selects the map entry with `registry-casework-delegated-reader`; it does not send `accessProfile`.
 The list is always due-ordered work assigned to the represented Staff principal.
 The context route checks the current holder and revision before source I/O and again before release.
 Neither route offers a mutation, unclaimed-work, supervisor, administrator or general human operation.

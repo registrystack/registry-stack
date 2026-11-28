@@ -380,7 +380,7 @@ write_keep() {
 		# shellcheck disable=SC2034 # issue_token sets it by name
 		local requestertoken=''
 		issue_token keep "$run" "$KEEP_PERSON" requestertoken
-		options=(--bearer requestertoken "${options[@]:2}" --header 'Registry-Casework-Profile: requester' --header 'Registry-Review-Profile: requester')
+		options=(--bearer requestertoken "${options[@]:2}")
 		path=/v1/review-requests
 		body='{"policy":{"id":"decision"},"subject":{"source":"standalone","type":"batch","id":"synthetic-batch-0043","version":"1","digest":"sha256:54cb59dbbbc61ee50ade6b89a3e961156b6a2ff1a584b485ede786b1becfc7c3"},"requesterReference":"synthetic-batch-0043","context":{"mode":"submitted","snapshot":{"summary":"Confirm the prepared synthetic batch","reference":"synthetic-batch-0042"}}}'
 		field='.requestId'
@@ -419,9 +419,10 @@ write_keep() {
 	esac
 	local saved_id
 	printf '%s\n' "$body" | journey_write_file "$work/keep-body.json"
-	local step=keep
+	local step=keep write_path=$path
 	[[ "$product" != breg ]] || step=hook
-	journey_http "$step" "${options[@]}" --data-file "$work/keep-body.json" --capture "$field" saved_id "$method" "$url$path" || unexpected_answer "$step"
+	[[ "$product" != casework ]] || write_path="$path?accessProfile=requester"
+	journey_http "$step" "${options[@]}" --data-file "$work/keep-body.json" --capture "$field" saved_id "$method" "$url$write_path" || unexpected_answer "$step"
 	case "$product" in
 	breg | documents | coordinator) KEEP_PATH=$path/$saved_id ;;
 	casework) KEEP_PATH=$path/$saved_id ;;
@@ -582,7 +583,7 @@ walk_product() {
 	[[ -z "$PERSON" ]] || call_options+=(--bearer token)
 	case "$product" in
 	coordinator) call_options+=(--capture '.workflowRevision' workflow_revision) ;;
-	casework) call_options+=(--header 'Registry-Casework-Profile: staff') ;;
+	casework) CALL_PATH+='?accessProfile=staff' ;;
 	esac
 	if [[ -n "$CALL_BODY" ]]; then
 		printf '%s\n' "$CALL_BODY" | journey_write_file "$work/call-body.json"
@@ -636,7 +637,7 @@ walk_product() {
 		local -a keep_options=(--bearer token2)
 		local method=GET
 		if [[ "$product" == casework ]]; then
-			keep_options+=(--header 'Registry-Casework-Profile: requester' --header 'Registry-Review-Profile: requester')
+			KEEP_PATH+='?accessProfile=requester'
 		fi
 		if [[ "$product" == adapter ]]; then
 			# The sole write route returns its retained response for the

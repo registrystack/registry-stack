@@ -10646,6 +10646,15 @@
                   "environment": null
                 },
                 {
+                  "display": "--issuer <ID>",
+                  "description": "Issuer id under authentication.oidc.issuers to describe; required when several entries are configured",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
                   "display": "--output <FILE>",
                   "description": "New file for the facts; an existing file is never overwritten",
                   "always_required": true,

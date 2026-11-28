@@ -648,13 +648,12 @@ class ReservationJourney(native.Journey):
         child = self.spawn("casework", runtime, "reservation-review-casework")
         self.ready(child, url)
         administrator = self.token("administrator")
-        headers = {"Registry-Casework-Profile": "administrator"}
         directory = native.http(
-            "GET", url + "/v1/directory", administrator, headers=headers
+            "GET", url + "/v1/directory?accessProfile=administrator", administrator
         )
         native.http(
             "POST",
-            url + "/v1/directory/bootstrap",
+            url + "/v1/directory/bootstrap?accessProfile=administrator",
             administrator,
             {
                 "teamId": "reviewers",
@@ -668,7 +667,6 @@ class ReservationJourney(native.Journey):
                 ],
             },
             {
-                **headers,
                 "If-Match": f'"{directory["revision"]}"',
                 "Idempotency-Key": str(uuid.uuid4()),
             },
@@ -865,23 +863,20 @@ class ReservationJourney(native.Journey):
         grant_request["subject"]["type"] = "reservation-capacity-authorization"
         grant_request["requesterReference"] = "capacity:" + identifier
         request = casework_request(
-            casework_url + "/v1/review-requests",
+            casework_url + "/v1/review-requests?accessProfile=coordinator-producer",
             producer,
             grant_request,
             {
-                "Registry-Review-Profile": "coordinator-producer",
                 "Idempotency-Key": "native-grant-review-" + identifier,
             },
         )
         staff = self.token("staff")
-        headers = {"Registry-Casework-Profile": "staff"}
         deadline = time.monotonic() + 30
         while True:
             page = native.http(
                 "GET",
-                casework_url + "/v1/review-tasks?queue=applications&limit=100",
+                casework_url + "/v1/review-tasks?queue=applications&limit=100&accessProfile=staff",
                 staff,
-                headers=headers,
             )
             task = next(
                 (
@@ -898,22 +893,20 @@ class ReservationJourney(native.Journey):
         url = casework_url + "/v1/review-tasks/" + task["taskId"]
         native.http(
             "POST",
-            url + "/claim",
+            url + "/claim?accessProfile=staff",
             staff,
             headers={
-                **headers,
                 "If-Match": f'"{task["revision"]}"',
                 "Idempotency-Key": "native-claim-grant-" + identifier,
             },
         )
-        current = native.http("GET", url, staff, headers=headers)
+        current = native.http("GET", url + "?accessProfile=staff", staff)
         grant = native.http(
             "POST",
-            url + "/task-grants",
+            url + "/task-grants?accessProfile=staff",
             staff,
             {"templateId": "reservation-capacity", "templateVersion": "1"},
             {
-                **headers,
                 "If-Match": f'"{current["revision"]}"',
                 "Idempotency-Key": "native-capacity-grant-" + identifier,
             },
@@ -957,14 +950,12 @@ class ReservationJourney(native.Journey):
         decision: str,
     ) -> None:
         staff = self.token("staff")
-        headers = {"Registry-Casework-Profile": "staff"}
         deadline = time.monotonic() + 60
         while True:
             page = native.http(
                 "GET",
-                casework_url + "/v1/review-tasks?queue=applications&limit=100",
+                casework_url + "/v1/review-tasks?queue=applications&limit=100&accessProfile=staff",
                 staff,
-                headers=headers,
             )
             task = next(
                 (
@@ -985,15 +976,14 @@ class ReservationJourney(native.Journey):
         url = casework_url + "/v1/review-tasks/" + task["taskId"]
         native.http(
             "POST",
-            url + "/claim",
+            url + "/claim?accessProfile=staff",
             staff,
             headers={
-                **headers,
                 "If-Match": f'"{task["revision"]}"',
                 "Idempotency-Key": "native-claim-workflow-" + identifier,
             },
         )
-        current = native.http("GET", url, staff, headers=headers)
+        current = native.http("GET", url + "?accessProfile=staff", staff)
         body = (
             {"decision": {"type": "approve", "outcome": "approved"}}
             if decision == "approved"
@@ -1001,11 +991,10 @@ class ReservationJourney(native.Journey):
         )
         native.http(
             "POST",
-            url + "/decisions",
+            url + "/decisions?accessProfile=staff",
             staff,
             body,
             {
-                **headers,
                 "If-Match": f'"{current["revision"]}"',
                 "Idempotency-Key": "native-decision-" + identifier,
             },

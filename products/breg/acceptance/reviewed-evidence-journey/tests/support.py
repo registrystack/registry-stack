@@ -14,7 +14,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, quote
 from urllib.request import ProxyHandler, Request, build_opener
 
 import yaml
@@ -96,8 +96,8 @@ class Harness:
         if token:
             request_headers["Authorization"] = "Bearer " + token
         if profile:
-            request_headers["Registry-Casework-Profile"] = profile
-            request_headers["Registry-Review-Profile"] = profile
+            separator = "&" if "?" in path else "?"
+            path = f"{path}{separator}accessProfile={quote(profile, safe='')}"
         if body is not None:
             request_headers.setdefault("Content-Type", "application/json")
         call = Request(

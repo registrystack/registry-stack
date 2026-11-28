@@ -818,8 +818,8 @@ async fn producer_route_fit_excludes_non_matching_requester_profiles() {
 }
 
 #[tokio::test]
-async fn source_paired_request_routes_exclude_requester_from_implicit_fit_and_keep_explicit_refusal()
-{
+async fn source_paired_request_routes_exclude_requester_from_implicit_fit_and_keep_explicit_refusal(
+) {
     let idp = MockIdp::start().await;
     let root = tempfile::tempdir().expect("tempdir");
     let recorder = Arc::new(RefusalRecorder::new("casework").expect("recorder"));
@@ -954,11 +954,7 @@ async fn source_paired_request_routes_exclude_requester_from_implicit_fit_and_ke
         ],
     )
     .await;
-    assert_eq!(
-        explicit_status,
-        StatusCode::BAD_REQUEST,
-        "{explicit_body}"
-    );
+    assert_eq!(explicit_status, StatusCode::BAD_REQUEST, "{explicit_body}");
     assert_eq!(explicit_body["code"], "source-profile.not-applicable");
     idp.stop().await;
 }
