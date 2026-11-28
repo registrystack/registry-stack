@@ -194,6 +194,7 @@
   Production Casework refuses access tokens carrying that mark, including on task-client,
   delegated-staff and human source paths. The refusal is `401 authentication.refused`.
   A single-target source read conceals a refused source bearer with `404 request.not_found`.
+  Submitted-context and terminal metadata reads ignore `Registry-Source-Authorization`, so only the primary bearer governs them.
   Use production-issued tokens for production Casework. Development Casework accepts marked tokens.
 - `--posture` is available on `casework` and on `caseworkctl` commands that
   read runtime files. JSON reports from `check`, `generate identity-facts`,
