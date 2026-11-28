@@ -16,9 +16,6 @@ Crypto primitives shared by registry services.
 - Public JWK thumbprints through `PublicJwk::jkt`.
 - DID validation for allowed `did:web` and `did:key` inputs.
 - JSON Canonicalization Scheme style byte output for `serde_json::Value`.
-- Version 1 hook delivery signing and receiver verification, including input
-  bounds, signature-version checks, constant-time comparison, and
-  receiver-selected delivery-time skew.
 - Standard Webhooks symmetric delivery signing and verification with exact
   key bytes, key rotation, and a two-sided freshness window.
 - HMAC-SHA256 tags and legacy-interoperability HMAC-SHA1 verification in
@@ -271,10 +268,6 @@ interoperability and security policy.
 - `mac::verify_hmac_sha1` exists only to verify schemes a provider already
   signs with HMAC-SHA1; a scheme a registry product defines uses HMAC-SHA256.
   A `MacMismatch` refusal carries no tag, key, or message.
-- The delivery signature helper preserves the exact length-prefixed Version 1
-  wire input. Receivers pass the HTTP method, request target, content type,
-  delivery headers, and body exactly as received, and choose a bounded accepted
-  delivery-time skew for their deployment.
 
 ## Standard Webhooks delivery signatures
 

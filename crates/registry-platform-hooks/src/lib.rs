@@ -50,8 +50,7 @@
 //! diagnostic before any product-specific rule runs.
 //!
 //! The opt-in `receiver` feature verifies Standard Webhooks deliveries
-//! through `receiver::verify_hook_delivery` and Version 1 deliveries through
-//! `receiver::verify_delivery`.
+//! through `receiver::verify_hook_delivery`.
 
 mod capability;
 mod declaration;

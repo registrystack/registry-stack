@@ -27,7 +27,7 @@ postgres = [
     "dep:tokio-postgres",
     "dep:url",
 ]
-receiver = ["dep:base64", "dep:registry-platform-crypto", "time/parsing"]
+receiver = ["dep:registry-platform-crypto", "time/parsing"]
 # The Rhai hook program engine: the hook Rhai profile, its compile check, and
 # its run path. Products that run no Rhai hook program leave it off and
 # compile no Rhai executor.
@@ -39,7 +39,6 @@ wasm = ["dep:registry-platform-script", "registry-platform-script/wasm"]
 
 [dependencies]
 async-trait = { workspace = true, optional = true }
-base64 = { workspace = true, optional = true }
 registry-platform-activation = { workspace = true, optional = true }
 registry-platform-audit = { workspace = true, optional = true }
 registry-platform-canonical-json.workspace = true

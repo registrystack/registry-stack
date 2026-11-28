@@ -7953,7 +7953,6 @@ name = "registry-platform-hooks"
 version = "0.49.0"
 dependencies = [
  "async-trait",
- "base64 0.23.1",
  "registry-platform-activation",
  "registry-platform-audit",
  "registry-platform-canonical-json",

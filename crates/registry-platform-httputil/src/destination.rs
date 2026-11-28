@@ -1788,7 +1788,6 @@ enum HeaderTemplateInput<'a> {
 enum RequestTemplateKind {
     General(DestinationMethod),
     OAuth2ClientCredentials(OAuth2ClientCredentialsBodyFormat),
-    EventDelivery,
     SignedEventDelivery,
 }
 
@@ -1855,23 +1854,6 @@ pub type CredentialDestinationRequestTemplate =
 /// Closed event-delivery request template.
 pub type EventDestinationRequestTemplate = BoundedDestinationRequestTemplate<EventDestination>;
 
-/// Values for the closed CloudEvents HTTP binary event-delivery header set.
-///
-/// The product owns the signature and retry policy. This transport only binds
-/// the supplied values to fixed header names and preserves their exact bytes.
-pub struct EventDeliveryHeaders<'a> {
-    pub id: &'a [u8],
-    pub source: &'a [u8],
-    pub event_type: &'a [u8],
-    pub time: &'a [u8],
-    pub dataschema: &'a [u8],
-    pub generation: &'a [u8],
-    pub attempt: &'a [u8],
-    pub delivery_time: &'a [u8],
-    pub idempotency_key: &'a [u8],
-    pub signature: &'a [u8],
-}
-
 /// Caller-supplied Standard Webhooks header values.
 pub struct SignedEventHeaders<'a> {
     pub id: &'a [u8],
@@ -1884,23 +1866,6 @@ impl fmt::Debug for SignedEventHeaders<'_> {
         formatter.write_str("SignedEventHeaders([REDACTED])")
     }
 }
-
-impl fmt::Debug for EventDeliveryHeaders<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("EventDeliveryHeaders([REDACTED])")
-    }
-}
-
-const MAX_EVENT_ID_HEADER_BYTES: usize = 128;
-const MAX_EVENT_SOURCE_HEADER_BYTES: usize = 2_048;
-const MAX_EVENT_TYPE_HEADER_BYTES: usize = 256;
-const MAX_EVENT_TIME_HEADER_BYTES: usize = 64;
-const MAX_EVENT_DATASCHEMA_HEADER_BYTES: usize = 2_048;
-const MAX_EVENT_GENERATION_HEADER_BYTES: usize = 32;
-const MAX_EVENT_ATTEMPT_HEADER_BYTES: usize = 32;
-const MAX_EVENT_DELIVERY_TIME_HEADER_BYTES: usize = 64;
-const MAX_EVENT_IDEMPOTENCY_KEY_HEADER_BYTES: usize = 256;
-const MAX_EVENT_SIGNATURE_HEADER_BYTES: usize = MAX_DESTINATION_HEADER_VALUE_BYTES;
 
 /// Closed OAuth 2.0 client-credentials request-body encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2013,83 +1978,6 @@ impl BoundedDestinationRequestTemplate<CredentialDestination> {
 }
 
 impl BoundedDestinationRequestTemplate<EventDestination> {
-    /// Compile the sole event-destination request shape.
-    ///
-    /// The path is fixed and the request has no query or authorization slot.
-    /// Header names, JSON content type, and their maximum sizes are closed by
-    /// this constructor. The body must already be strict canonical JSON.
-    pub fn event_delivery(
-        fixed_path: &str,
-        max_body_bytes: usize,
-        max_request_bytes: usize,
-    ) -> Result<Self, DestinationRequestError> {
-        let headers = [
-            HeaderTemplateInput::Exact {
-                name: "accept",
-                value: b"application/json",
-            },
-            HeaderTemplateInput::Exact {
-                name: "content-type",
-                value: b"application/json",
-            },
-            HeaderTemplateInput::Exact {
-                name: "ce-specversion",
-                value: b"1.0",
-            },
-            HeaderTemplateInput::Dynamic {
-                name: "ce-id",
-                max_value_bytes: MAX_EVENT_ID_HEADER_BYTES,
-            },
-            HeaderTemplateInput::Dynamic {
-                name: "ce-source",
-                max_value_bytes: MAX_EVENT_SOURCE_HEADER_BYTES,
-            },
-            HeaderTemplateInput::Dynamic {
-                name: "ce-type",
-                max_value_bytes: MAX_EVENT_TYPE_HEADER_BYTES,
-            },
-            HeaderTemplateInput::Dynamic {
-                name: "ce-time",
-                max_value_bytes: MAX_EVENT_TIME_HEADER_BYTES,
-            },
-            HeaderTemplateInput::Dynamic {
-                name: "ce-dataschema",
-                max_value_bytes: MAX_EVENT_DATASCHEMA_HEADER_BYTES,
-            },
-            HeaderTemplateInput::Dynamic {
-                name: "x-registry-event-generation",
-                max_value_bytes: MAX_EVENT_GENERATION_HEADER_BYTES,
-            },
-            HeaderTemplateInput::Dynamic {
-                name: "x-registry-delivery-attempt",
-                max_value_bytes: MAX_EVENT_ATTEMPT_HEADER_BYTES,
-            },
-            HeaderTemplateInput::Dynamic {
-                name: "x-registry-delivery-time",
-                max_value_bytes: MAX_EVENT_DELIVERY_TIME_HEADER_BYTES,
-            },
-            HeaderTemplateInput::Dynamic {
-                name: "idempotency-key",
-                max_value_bytes: MAX_EVENT_IDEMPOTENCY_KEY_HEADER_BYTES,
-            },
-            HeaderTemplateInput::Dynamic {
-                name: "x-registry-signature",
-                max_value_bytes: MAX_EVENT_SIGNATURE_HEADER_BYTES,
-            },
-        ];
-        Self::new_with_headers(
-            RequestTemplateKind::EventDelivery,
-            fixed_path,
-            &[],
-            &headers,
-            DestinationAuthorizationTemplate::Forbidden,
-            DestinationBodyTemplate::Required {
-                max_bytes: max_body_bytes,
-            },
-            max_request_bytes,
-        )
-    }
-
     /// Compile a fixed JSON POST with the Standard Webhooks headers.
     pub fn signed_event_delivery(
         fixed_path: &str,
@@ -2127,40 +2015,6 @@ impl BoundedDestinationRequestTemplate<EventDestination> {
         self.render_zeroizing(
             &[],
             &[headers.id, headers.timestamp, headers.signature],
-            None,
-            Some(body),
-        )
-    }
-
-    /// Render caller-owned event metadata and already-canonical JSON bytes.
-    pub fn render_event(
-        &self,
-        headers: EventDeliveryHeaders<'_>,
-        body: Vec<u8>,
-    ) -> Result<EventDestinationRequest, DestinationRequestError> {
-        self.render_event_zeroizing(headers, Zeroizing::new(body))
-    }
-
-    /// Render an event while retaining its body in caller-provided zeroizing storage.
-    pub fn render_event_zeroizing(
-        &self,
-        headers: EventDeliveryHeaders<'_>,
-        body: Zeroizing<Vec<u8>>,
-    ) -> Result<EventDestinationRequest, DestinationRequestError> {
-        self.render_zeroizing(
-            &[],
-            &[
-                headers.id,
-                headers.source,
-                headers.event_type,
-                headers.time,
-                headers.dataschema,
-                headers.generation,
-                headers.attempt,
-                headers.delivery_time,
-                headers.idempotency_key,
-                headers.signature,
-            ],
             None,
             Some(body),
         )
@@ -2746,9 +2600,7 @@ impl<S: DestinationSlot> BoundedDestinationRequestTemplate<S> {
             RequestTemplateKind::OAuth2ClientCredentials(format) => {
                 (DestinationMethod::OAuth2ClientCredentialsPost, Some(format))
             }
-            RequestTemplateKind::EventDelivery | RequestTemplateKind::SignedEventDelivery => {
-                (DestinationMethod::EventPost, None)
-            }
+            RequestTemplateKind::SignedEventDelivery => (DestinationMethod::EventPost, None),
         };
         validate_fixed_destination_path(fixed_path)?;
         if query.len() > MAX_DESTINATION_REQUEST_QUERY_COMPONENTS {
@@ -2769,13 +2621,7 @@ impl<S: DestinationSlot> BoundedDestinationRequestTemplate<S> {
             return Err(DestinationRequestError::MethodSlotMismatch);
         }
         if method == DestinationMethod::EventPost
-            && (!query.is_empty()
-                || !match kind {
-                    RequestTemplateKind::SignedEventDelivery => {
-                        closed_signed_event_headers(headers)
-                    }
-                    _ => closed_event_headers(headers),
-                })
+            && (!query.is_empty() || !closed_signed_event_headers(headers))
         {
             return Err(DestinationRequestError::MethodSlotMismatch);
         }
@@ -3127,62 +2973,6 @@ fn closed_oauth_headers(
         }
     }
     accept && content_type
-}
-
-fn closed_event_headers(headers: &[HeaderTemplateInput<'_>]) -> bool {
-    const EXACT: [(&str, usize, Option<&[u8]>); 13] = [
-        ("accept", 0, Some(b"application/json")),
-        ("content-type", 0, Some(b"application/json")),
-        ("ce-specversion", 0, Some(b"1.0")),
-        ("ce-id", MAX_EVENT_ID_HEADER_BYTES, None),
-        ("ce-source", MAX_EVENT_SOURCE_HEADER_BYTES, None),
-        ("ce-type", MAX_EVENT_TYPE_HEADER_BYTES, None),
-        ("ce-time", MAX_EVENT_TIME_HEADER_BYTES, None),
-        ("ce-dataschema", MAX_EVENT_DATASCHEMA_HEADER_BYTES, None),
-        (
-            "x-registry-event-generation",
-            MAX_EVENT_GENERATION_HEADER_BYTES,
-            None,
-        ),
-        (
-            "x-registry-delivery-attempt",
-            MAX_EVENT_ATTEMPT_HEADER_BYTES,
-            None,
-        ),
-        (
-            "x-registry-delivery-time",
-            MAX_EVENT_DELIVERY_TIME_HEADER_BYTES,
-            None,
-        ),
-        (
-            "idempotency-key",
-            MAX_EVENT_IDEMPOTENCY_KEY_HEADER_BYTES,
-            None,
-        ),
-        (
-            "x-registry-signature",
-            MAX_EVENT_SIGNATURE_HEADER_BYTES,
-            None,
-        ),
-    ];
-    headers.len() == EXACT.len()
-        && headers
-            .iter()
-            .zip(EXACT)
-            .all(|(header, expected)| match (header, expected) {
-                (
-                    HeaderTemplateInput::Exact { name, value },
-                    (expected_name, _, Some(expected_value)),
-                ) => *name == expected_name && *value == expected_value,
-                (
-                    HeaderTemplateInput::Dynamic {
-                        name,
-                        max_value_bytes,
-                    },
-                    (expected_name, expected_max, None),
-                ) => *name == expected_name && *max_value_bytes == expected_max,
-                _ => false,
-            })
 }
 
 const SIGNED_EVENT_HEADERS: [HeaderTemplateInput<'static>; 5] = [
@@ -5352,19 +5142,11 @@ mod tests {
         .expect("production policy validates")
     }
 
-    fn event_headers<'a>() -> EventDeliveryHeaders<'a> {
-        EventDeliveryHeaders {
+    fn signed_event_headers<'a>() -> SignedEventHeaders<'a> {
+        SignedEventHeaders {
             id: b"018f1f47-a922-7e31-8000-000000000001",
-            source: b"urn:registry:example-registry:example-instance",
-            event_type: b"case-approved-v1",
-            time: b"2026-08-30T02:03:04Z",
-            dataschema:
-                b"urn:registry:schema:example-registry:case-approved-v1:sha256:0123456789abcdef",
-            generation: b"42",
-            attempt: b"1",
-            delivery_time: b"2026-08-30T02:03:05Z",
-            idempotency_key: b"delivery-018f1f47-a922-7e31-8000-000000000001",
-            signature: b"v1=caller-owned-signature",
+            timestamp: b"1788055385",
+            signature: b"v1,caller-owned-signature",
         }
     }
 
@@ -5817,7 +5599,7 @@ mod tests {
     /// dialling, and a data selection to the same literal is refused at send.
     #[tokio::test]
     async fn a_frozen_https_loopback_event_selection_delivers_over_tls_to_loopback() {
-        let template = EventDestinationRequestTemplate::event_delivery(
+        let template = EventDestinationRequestTemplate::signed_event_delivery(
             "/hooks/registry",
             1_024,
             MAX_TEST_EVENT_REQUEST_BYTES,
@@ -5837,7 +5619,7 @@ mod tests {
             let response = policy
                 .send_with_resolver(
                     template
-                        .render_event(event_headers(), expected.to_vec())
+                        .render_signed_event(signed_event_headers(), expected.to_vec())
                         .expect("event request renders"),
                     Duration::from_secs(2),
                     &resolver,
@@ -5872,7 +5654,7 @@ mod tests {
         let refused = policy
             .send_with_resolver(
                 template
-                    .render_event(event_headers(), expected.to_vec())
+                    .render_signed_event(signed_event_headers(), expected.to_vec())
                     .expect("event request renders"),
                 Duration::from_secs(2),
                 &resolver,
@@ -8357,22 +8139,20 @@ mod tests {
     #[test]
     fn event_post_is_confined_to_its_closed_slot_and_canonical_shape() {
         let canonical = br#"{"event":"widget.tombstoned","generation":42}"#;
-        let template = EventDestinationRequestTemplate::event_delivery(
+        let template = EventDestinationRequestTemplate::signed_event_delivery(
             "/hooks/registry",
             256,
             MAX_TEST_EVENT_REQUEST_BYTES,
         )
         .expect("closed event template");
         let request = template
-            .render_event(event_headers(), canonical.to_vec())
+            .render_signed_event(signed_event_headers(), canonical.to_vec())
             .expect("canonical event renders");
-        let diagnostic = format!("{template:?} {request:?} {:?}", event_headers());
+        let diagnostic = format!("{template:?} {request:?} {:?}", signed_event_headers());
         for canary in [
             "hooks/registry",
-            "case-approved-v1",
-            "example-instance",
-            "0123456789abcdef",
-            "delivery-018f1f47",
+            "018f1f47",
+            "1788055385",
             "caller-owned-signature",
             "generation\":42",
         ] {
@@ -8430,30 +8210,30 @@ mod tests {
 
         assert_eq!(
             template
-                .render_event(event_headers(), br#"{ "generation": 42 }"#.to_vec())
+                .render_signed_event(signed_event_headers(), br#"{ "generation": 42 }"#.to_vec())
                 .unwrap_err(),
             DestinationRequestError::InvalidEventBody
         );
-        let mut unsafe_headers = event_headers();
-        unsafe_headers.signature = b"v1=secret\r\nx-injected: yes";
+        let mut unsafe_headers = signed_event_headers();
+        unsafe_headers.signature = b"v1,secret\r\nx-injected: yes";
         assert_eq!(
             template
-                .render_event(unsafe_headers, canonical.to_vec())
+                .render_signed_event(unsafe_headers, canonical.to_vec())
                 .unwrap_err(),
             DestinationRequestError::InvalidHeaderValue
         );
-        let oversized_source = vec![b's'; MAX_EVENT_SOURCE_HEADER_BYTES + 1];
-        let mut oversized_headers = event_headers();
-        oversized_headers.source = &oversized_source;
+        let oversized_id = vec![b's'; 257];
+        let mut oversized_headers = signed_event_headers();
+        oversized_headers.id = &oversized_id;
         assert_eq!(
             template
-                .render_event(oversized_headers, canonical.to_vec())
+                .render_signed_event(oversized_headers, canonical.to_vec())
                 .unwrap_err(),
             DestinationRequestError::TemplateBoundsExceeded
         );
         assert_eq!(
             template
-                .render_event(event_headers(), vec![b'x'; 257])
+                .render_signed_event(signed_event_headers(), vec![b'x'; 257])
                 .unwrap_err(),
             DestinationRequestError::TemplateBoundsExceeded
         );
@@ -8495,17 +8275,9 @@ mod tests {
                         let names = [
                             "accept",
                             "content-type",
-                            "ce-specversion",
-                            "ce-id",
-                            "ce-source",
-                            "ce-type",
-                            "ce-time",
-                            "ce-dataschema",
-                            "x-registry-event-generation",
-                            "x-registry-delivery-attempt",
-                            "x-registry-delivery-time",
-                            "idempotency-key",
-                            "x-registry-signature",
+                            "webhook-id",
+                            "webhook-timestamp",
+                            "webhook-signature",
                         ];
                         let exact = uri
                             .path_and_query()
@@ -8522,54 +8294,19 @@ mod tests {
                                 .and_then(|value| value.to_str().ok())
                                 == Some("application/json")
                             && headers
-                                .get("ce-specversion")
-                                .and_then(|value| value.to_str().ok())
-                                == Some("1.0")
-                            && headers
-                                .get("ce-id")
+                                .get("webhook-id")
                                 .and_then(|value| value.to_str().ok())
                                 == Some("018f1f47-a922-7e31-8000-000000000001")
                             && headers
-                                .get("ce-source")
+                                .get("webhook-timestamp")
                                 .and_then(|value| value.to_str().ok())
-                                == Some("urn:registry:example-registry:example-instance")
+                                == Some("1788055385")
                             && headers
-                                .get("ce-type")
+                                .get("webhook-signature")
                                 .and_then(|value| value.to_str().ok())
-                                == Some("case-approved-v1")
-                            && headers
-                                .get("ce-time")
-                                .and_then(|value| value.to_str().ok())
-                                == Some("2026-08-30T02:03:04Z")
-                            && headers
-                                .get("ce-dataschema")
-                                .and_then(|value| value.to_str().ok())
-                                == Some(
-                                    "urn:registry:schema:example-registry:case-approved-v1:sha256:0123456789abcdef",
-                                )
-                            && headers
-                                .get("x-registry-event-generation")
-                                .and_then(|value| value.to_str().ok())
-                                == Some("42")
-                            && headers
-                                .get("x-registry-delivery-attempt")
-                                .and_then(|value| value.to_str().ok())
-                                == Some("1")
-                            && headers
-                                .get("x-registry-delivery-time")
-                                .and_then(|value| value.to_str().ok())
-                                == Some("2026-08-30T02:03:05Z")
-                            && headers
-                                .get("idempotency-key")
-                                .and_then(|value| value.to_str().ok())
-                                == Some("delivery-018f1f47-a922-7e31-8000-000000000001")
-                            && headers
-                                .get("x-registry-signature")
-                                .and_then(|value| value.to_str().ok())
-                                == Some("v1=caller-owned-signature")
-                            && !headers.contains_key("x-registry-event-id")
-                            && !headers.contains_key("x-registry-event-type")
-                            && !headers.contains_key("x-registry-event-timestamp")
+                                == Some("v1,caller-owned-signature")
+                            && !headers.contains_key("ce-specversion")
+                            && !headers.contains_key("idempotency-key")
                             && !headers.contains_key(AUTHORIZATION);
                         *route_captured.lock().expect("capture lock") =
                             Some((exact, body.to_vec()));
@@ -8595,7 +8332,7 @@ mod tests {
             &[],
         )
         .expect("development event policy");
-        let template = EventDestinationRequestTemplate::event_delivery(
+        let template = EventDestinationRequestTemplate::signed_event_delivery(
             "/hooks/registry",
             1_024,
             MAX_TEST_EVENT_REQUEST_BYTES,
@@ -8603,7 +8340,7 @@ mod tests {
         .expect("closed event template");
         let expected = br#"{"event":"widget.tombstoned","generation":42}"#;
         let request = template
-            .render_event(event_headers(), expected.to_vec())
+            .render_signed_event(signed_event_headers(), expected.to_vec())
             .expect("event request renders");
         let resolver = FakeResolver {
             answers: vec![address],
@@ -8705,13 +8442,13 @@ mod tests {
         };
         let body = br#"{"event":"widget.tombstoned"}"#;
 
-        let redirect_request = EventDestinationRequestTemplate::event_delivery(
+        let redirect_request = EventDestinationRequestTemplate::signed_event_delivery(
             "/hooks/redirect",
             256,
             MAX_TEST_EVENT_REQUEST_BYTES,
         )
         .expect("redirect event template")
-        .render_event(event_headers(), body.to_vec())
+        .render_signed_event(signed_event_headers(), body.to_vec())
         .expect("redirect event request");
         let redirect_response = policy
             .send_with_resolver(
@@ -8725,13 +8462,13 @@ mod tests {
         assert_eq!(redirect_response.status(), StatusCode::FOUND);
         assert_eq!(redirected.load(Ordering::SeqCst), 0);
 
-        let large_request = EventDestinationRequestTemplate::event_delivery(
+        let large_request = EventDestinationRequestTemplate::signed_event_delivery(
             "/hooks/large",
             256,
             MAX_TEST_EVENT_REQUEST_BYTES,
         )
         .expect("large-response event template")
-        .render_event(event_headers(), body.to_vec())
+        .render_signed_event(signed_event_headers(), body.to_vec())
         .expect("large-response event request");
         let large_response = policy
             .send_with_resolver(
