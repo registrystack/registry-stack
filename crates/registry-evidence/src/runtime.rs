@@ -4283,7 +4283,9 @@ fn failure(problem: ProblemCode, category: &'static str) -> RuntimeFailure {
 /// failed.
 fn refusal(problem: ProblemCode, category: &'static str, check: FailedCheck) -> RuntimeFailure {
     debug_assert!(
-        crate::observability::is_refusal_code(problem),
+        crate::observability::is_refusal_code(problem)
+            || (problem == ProblemCode::ServiceUnavailable
+                && check == FailedCheck::KeySourceUnavailable),
         "`refusal` builds only the refusal codes"
     );
     RuntimeFailure {
@@ -4295,15 +4297,31 @@ fn refusal(problem: ProblemCode, category: &'static str, check: FailedCheck) -> 
     }
 }
 
+/// Map any failed check to its HTTP refusal problem through the shared
+/// [`RefusalClass`], so a new check cannot get a status without a class.
+#[deny(clippy::wildcard_enum_match_arm)]
+pub(crate) const fn refusal_problem_for_check(check: FailedCheck) -> ProblemCode {
+    use registry_platform_authcommon::RefusalClass;
+    match check.class() {
+        RefusalClass::Credential => ProblemCode::AuthenticationFailed,
+        RefusalClass::Admission => ProblemCode::NotAuthorized,
+        RefusalClass::Unavailable => {
+            if matches!(check, FailedCheck::RateLimit) {
+                ProblemCode::RateLimited
+            } else {
+                ProblemCode::ServiceUnavailable
+            }
+        }
+    }
+}
+
 fn authentication_refusal(error: &AuthenticationError) -> RuntimeFailure {
-    let mut failure = refusal(
-        match error {
-            AuthenticationError::DevelopmentAssertion => ProblemCode::DevelopmentAssertion,
-            _ => ProblemCode::AuthenticationFailed,
-        },
-        "authentication",
-        error.failed_check(),
-    );
+    let check = error.failed_check();
+    let problem = match error {
+        AuthenticationError::DevelopmentAssertion => ProblemCode::DevelopmentAssertion,
+        _ => refusal_problem_for_check(check),
+    };
+    let mut failure = refusal(problem, "authentication", check);
     match error {
         AuthenticationError::CallerRefusal(note) => failure.remedy = note.remedy,
         AuthenticationError::Scope(scope) => failure.declared_scope = Some(scope.clone()),

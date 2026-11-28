@@ -19,21 +19,21 @@
   },
   "client-not-admitted": {
     "body": {
-      "code": "auth.invalid-credential",
-      "detail": "bearer access token validation failed",
-      "status": 401,
-      "title": "Bearer access token is invalid",
+      "code": "evidence.denied",
+      "detail": "the Evidence request is not permitted",
+      "status": 403,
+      "title": "Evidence request is not permitted",
       "traceId": "<trace>",
-      "type": "https://id.registrystack.org/problems/registry-evidence/auth/invalid-credential"
+      "type": "https://id.registrystack.org/problems/registry-evidence/evidence/denied"
     },
     "headers": {
       "cache-control": "no-store",
       "content-type": "application/problem+json",
       "retry-after": null,
       "vary": "Accept",
-      "www-authenticate": "Bearer realm=\"registry-evidence\", resource_metadata=\"https://evidence.invalid/.well-known/oauth-protected-resource\""
+      "www-authenticate": null
     },
-    "status": 401
+    "status": 403
   },
   "discovery-with-wrong-issuer": {
     "body": {
@@ -361,21 +361,21 @@
   },
   "unknown-actor-kind": {
     "body": {
-      "code": "auth.invalid-credential",
-      "detail": "bearer access token validation failed",
-      "status": 401,
-      "title": "Bearer access token is invalid",
+      "code": "evidence.denied",
+      "detail": "the Evidence request is not permitted",
+      "status": 403,
+      "title": "Evidence request is not permitted",
       "traceId": "<trace>",
-      "type": "https://id.registrystack.org/problems/registry-evidence/auth/invalid-credential"
+      "type": "https://id.registrystack.org/problems/registry-evidence/evidence/denied"
     },
     "headers": {
       "cache-control": "no-store",
       "content-type": "application/problem+json",
       "retry-after": null,
       "vary": "Accept",
-      "www-authenticate": "Bearer realm=\"registry-evidence\", resource_metadata=\"https://evidence.invalid/.well-known/oauth-protected-resource\""
+      "www-authenticate": null
     },
-    "status": 401
+    "status": 403
   },
   "unknown-key": {
     "body": {

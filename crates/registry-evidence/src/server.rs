@@ -1281,7 +1281,9 @@ fn refusal_response(
     operation: &OperationId,
 ) -> Response {
     debug_assert!(
-        observability::is_refusal_code(code),
+        observability::is_refusal_code(code)
+            || (code == ProblemCode::ServiceUnavailable
+                && check == FailedCheck::KeySourceUnavailable),
         "`refusal_response` answers only the refusal codes"
     );
     answer(code, category, Some(check), operation)

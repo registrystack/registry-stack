@@ -79,11 +79,33 @@ fn row_config(case: &FixtureCase, jwks_uri: &str) -> AuthenticationConfig {
         (_, Some(client)) => json!([client]),
         (_, None) => json!("unrestricted"),
     };
+    let jwt_typed = case
+        .fixture
+        .header
+        .as_ref()
+        .and_then(|header| header.typ.as_deref())
+        .is_some_and(|typ| typ.eq_ignore_ascii_case("JWT"));
+    let access_token_type = if case.configuration == Configuration::JwtAccepted
+        || (case.configuration == Configuration::Recipe && jwt_typed)
+    {
+        "JWT"
+    } else {
+        "at+jwt"
+    };
+    let scope_claim = if case.configuration == Configuration::Recipe
+        && case.fixture.claims.contains_key("scp")
+        && !case.fixture.claims.contains_key("scope")
+    {
+        "scp"
+    } else {
+        "scope"
+    };
     let mut issuer = json!({
         "issuer": case.issuer,
         "audience": case.audience,
         "jwksSource": {"type": "uri", "uri": jwks_uri},
-        "accessTokenType": if case.configuration == Configuration::JwtAccepted { "JWT" } else { "at+jwt" },
+        "accessTokenType": access_token_type,
+        "scopeClaim": scope_claim,
         "algorithms": [configured_algorithm(case)],
         "maximumTokenLifetimeSeconds": 86_400,
         "allowedClients": clients,

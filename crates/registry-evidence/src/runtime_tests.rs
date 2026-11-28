@@ -3547,7 +3547,7 @@ async fn authorized_runtime_forwards_verified_requester_and_purpose_only_to_opte
 
 #[tokio::test]
 async fn missing_principal_never_falls_back_to_client_id_or_azp() {
-    let fixture = acceptance_runtime().await;
+    let fixture = acceptance_runtime_with(authenticator_with_client_admission(None, None)).await;
     let now = Utc::now().timestamp();
     let token = signed_access_token(json!({
         "iss": TOKEN_ISSUER,
@@ -15788,14 +15788,11 @@ async fn empty_azp_or_client_id_on_an_unrestricted_issuer_is_a_401_refusal_not_5
             .await;
         assert_eq!(
             response.status_code(),
-            axum::http::StatusCode::UNAUTHORIZED,
-            "extra={extra} must be 401 refusal, got {} {}",
+            axum::http::StatusCode::FORBIDDEN,
+            "extra={extra} must be 403 refusal, got {} {}",
             response.status_code(),
             response.text()
         );
-        assert_eq!(
-            response.json::<Value>()["code"],
-            json!("auth.invalid-credential")
-        );
+        assert_eq!(response.json::<Value>()["code"], json!("evidence.denied"));
     }
 }

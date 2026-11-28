@@ -1599,6 +1599,11 @@ fn openapi_document(
                             "headers": response_headers(Some(("WWW-Authenticate", authentication_challenge_header()))),
                             "content": problem_content(&["auth.invalid-credential", "platform.task-grant.development-assertion"])
                         },
+                        "403": {
+                            "description": "Caller is not permitted",
+                            "headers": response_headers(None),
+                            "content": problem_content(&["evidence.denied"])
+                        },
                         "429": {
                             "description": "Request rate exceeded",
                             "headers": response_headers(Some(("Retry-After", json!({
