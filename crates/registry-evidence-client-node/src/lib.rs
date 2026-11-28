@@ -716,17 +716,15 @@ impl EvidenceClient {
         catch_panic(
             "constructing the client from a profile and exchange",
             || {
-                let exchange = exchange_from_authorization_json(&authorization)
+                let policy = peer_policy(refuse_development_peer.unwrap_or(false));
+                let exchange = exchange_from_authorization_json(&authorization, policy)
                     .map_err(|error| to_napi_error(map_config_error(&error)))?;
                 let profile =
                     registry_evidence_client::EvidenceClientProfile::from_file(PathBuf::from(path))
                         .map_err(|error| to_napi_error(map_client_error(&error)))?;
-                let client = RealEvidenceClient::from_profile_with_authorization(
-                    profile,
-                    exchange,
-                    peer_policy(refuse_development_peer.unwrap_or(false)),
-                )
-                .map_err(|error| to_napi_error(map_client_error(&error)))?;
+                let client =
+                    RealEvidenceClient::from_profile_with_authorization(profile, exchange, policy)
+                        .map_err(|error| to_napi_error(map_client_error(&error)))?;
                 Ok(Self {
                     inner: Arc::new(client),
                 })

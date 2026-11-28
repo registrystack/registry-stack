@@ -259,6 +259,7 @@ pub struct RemoteAssertionSource {
     endpoint: ServiceBaseUrl,
     bootstrap: PrivateKeyJwt,
     http: reqwest::Client,
+    peer_policy: crate::PeerPolicy,
 }
 
 #[derive(Deserialize)]
@@ -276,6 +277,7 @@ impl RemoteAssertionSource {
         expected_bootstrap_resource: &str,
         expected_bootstrap_scope: &str,
         options: OutboundOptions<'_>,
+        peer_policy: crate::PeerPolicy,
     ) -> Result<Self, TokenError> {
         let endpoint = ServiceBaseUrl::new(endpoint).map_err(|_| TokenError::Configuration {
             reason: "the remote assertion endpoint is not a protected fixed destination",
@@ -298,6 +300,7 @@ impl RemoteAssertionSource {
             endpoint,
             bootstrap,
             http,
+            peer_policy,
         })
     }
 }
@@ -324,14 +327,9 @@ impl ExchangeAssertionSource for RemoteAssertionSource {
             })?;
         let status = response.status().as_u16();
         // This calls the deployment's grant-assertion authority (Casework's task-grant
-        // assertion route), which Registry Stack does not control. A development-marked
-        // answer is refused for every caller, bindings included.
-        if crate::validate_response_headers(
-            response.headers(),
-            crate::PeerPolicy::RefuseDevelopmentPeer,
-        )
-        .is_err()
-        {
+        // assertion route). Apply the calling process's peer policy so a production
+        // caller refuses a development-marked answer while a development caller accepts it.
+        if crate::validate_response_headers(response.headers(), self.peer_policy).is_err() {
             return Err(TokenError::Protocol { status });
         }
         if status != 200 {
@@ -2034,5 +2032,80 @@ mod tests {
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 1);
         assert!(!form(&requests[0]).contains_key("subject_token"));
+    }
+
+    #[tokio::test]
+    async fn remote_assertion_source_follows_the_callers_peer_policy() {
+        let server = MockServer::start().await;
+        let deadline = now_seconds().unwrap() + 120;
+        let expires_at = now_seconds().unwrap() + 60;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "bootstrap-token",
+                "token_type": "Bearer",
+                "expires_in": 300
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/task-grants/grant-1/assertion"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("Registry-Posture", "development")
+                    .set_body_json(json!({
+                        "assertion": "header.payload.signature",
+                        "expiresAt": expires_at,
+                        "grantExpiresAt": deadline
+                    })),
+            )
+            .mount(&server)
+            .await;
+
+        let assertion_url: Url = format!("{}/v1/task-grants/grant-1/assertion", server.uri())
+            .parse()
+            .unwrap();
+        let grant_context = ExchangeContext::grant(
+            "https://casework.example",
+            "agent-1",
+            "https://issuer.example",
+            "grant-generation-1",
+            deadline,
+            "grant-1",
+        )
+        .unwrap();
+        let options = OutboundOptions {
+            request_timeout: Duration::from_secs(5),
+            connect_timeout: Duration::from_secs(5),
+            user_agent: None,
+            trusted_root_certificates: None,
+        };
+        let development = RemoteAssertionSource::new(
+            assertion_url.clone(),
+            exchange(&server, "urn:casework", &["casework:grants:assert"]),
+            "urn:casework",
+            "casework:grants:assert",
+            options,
+            crate::PeerPolicy::AcceptDevelopmentPeer,
+        )
+        .unwrap();
+        development
+            .assertion(&grant_context)
+            .await
+            .expect("development caller accepts a development-marked assertion response");
+
+        let production = RemoteAssertionSource::new(
+            assertion_url,
+            exchange(&server, "urn:casework", &["casework:grants:assert"]),
+            "urn:casework",
+            "casework:grants:assert",
+            options,
+            crate::PeerPolicy::RefuseDevelopmentPeer,
+        )
+        .unwrap();
+        assert!(matches!(
+            production.assertion(&grant_context).await,
+            Err(TokenError::Protocol { status: 200 })
+        ));
     }
 }

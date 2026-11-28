@@ -481,6 +481,7 @@ fn require_exchange_client_audiences(exchange: &Value) -> Result<(), ConversionE
 fn authorization_provider(
     value: &Value,
     roots: Option<Vec<u8>>,
+    peer_policy: breg_client_sdk::PeerPolicy,
 ) -> Result<Option<Arc<dyn TokenProvider>>, ConfigError> {
     match value {
         Value::Null => Ok(None),
@@ -499,7 +500,8 @@ fn authorization_provider(
             if let Some(value) = value.get("exchange") {
                 require_exchange_client_audiences(value)?;
                 return Ok(Some(Arc::new(
-                    exchange_authorization_from_json(value).map_err(ConfigError::Token)?,
+                    exchange_authorization_from_json(value, peer_policy)
+                        .map_err(ConfigError::Token)?,
                 )));
             }
             Err(ConversionError::new(
@@ -529,7 +531,7 @@ pub fn config_from_parts(
     let base_url =
         Url::parse(base_url).map_err(|_| ConversionError::new("base_url must be a valid URL"))?;
     let mut config = BaseRegistryClientConfig::new(base_url, peer_policy);
-    if let Some(provider) = authorization_provider(authorization, roots)? {
+    if let Some(provider) = authorization_provider(authorization, roots, peer_policy)? {
         config = config.with_token_provider(provider);
     }
     if let Some(value) = request_timeout {
