@@ -64,7 +64,15 @@ async fn execute(cli: Cli, declared: registry_platform_config::DeclaredPosture) 
     let authenticator = Arc::new(
         d.authentication
             .authenticator(&runtime.secret_providers)
-            .await?,
+            .await?
+            .with_peer_policy(match declared.posture {
+                registry_platform_config::Posture::Production => {
+                    registry_platform_oidc::PeerPolicy::RefuseDevelopmentPeer
+                }
+                registry_platform_config::Posture::Development => {
+                    registry_platform_oidc::PeerPolicy::AcceptDevelopmentPeer
+                }
+            }),
     );
     let store = deployment::open(&runtime, false).await?;
     // One worker serves every workflow: start it with each pinned definition
