@@ -427,7 +427,7 @@ async fn pruning_a_receipt_then_resetting_the_cursor_never_refetches_or_duplicat
         1,
         "a pruned receipt and 410 must not fetch its stored ask again"
     );
-    fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_review_asks SET last_feed_changed_at_wire=NULL WHERE proposal_id=$1", &[&id]).await.unwrap();
+    fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_review_asks SET last_feed_changed_at_wire=NULL,last_feed_event_id=NULL WHERE proposal_id=$1", &[&id]).await.unwrap();
     authority.state.asks.lock().unwrap().gone_once = true;
     worker(&fixture, &authority).await.unwrap();
     worker(&fixture, &authority).await.unwrap();
@@ -435,6 +435,222 @@ async fn pruning_a_receipt_then_resetting_the_cursor_never_refetches_or_duplicat
         authority.state.asks.lock().unwrap().reads.len(),
         1,
         "a legacy open mirror uses its original askedAt to skip the opening event"
+    );
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn same_microsecond_and_earlier_clock_ask_transitions_are_not_dropped() {
+    let authority = Authority::start(false, true).await;
+    let fixture = answer_fixture(&authority).await;
+    let id = submitted(&fixture, "same-microsecond-ask").await;
+    let binding = retained_binding(&fixture, id).await;
+    accept(&fixture, id, &binding).await;
+
+    let same_ts = chrono::DateTime::parse_from_rfc3339("2026-11-27T10:00:00.500000Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let ask_same = Uuid::new_v4();
+    let open_same = Uuid::new_v4();
+    {
+        let mut state = authority.state.asks.lock().unwrap();
+        state.entries.push(json!({
+            "eventId": open_same,
+            "requestId": binding.request_id,
+            "askId": ask_same,
+            "changedAt": same_ts
+        }));
+        state.replies.insert(
+            ask_same,
+            (
+                StatusCode::OK,
+                json!({
+                    "askId": ask_same,
+                    "requestId": binding.request_id,
+                    "subject": binding.subject,
+                    "text": "Same-microsecond ask",
+                    "wants": [{"kind": "answer"}],
+                    "askedAt": same_ts,
+                    "state": "open"
+                }),
+            ),
+        );
+    }
+    worker(&fixture, &authority).await.unwrap();
+    let opened = read_applicant(&fixture, &format!("/v1/proposals/{id}")).await;
+    assert_eq!(opened["asks"][0]["state"], "open");
+
+    let close_same = Uuid::new_v4();
+    {
+        let mut state = authority.state.asks.lock().unwrap();
+        state.entries.push(json!({
+            "eventId": close_same,
+            "requestId": binding.request_id,
+            "askId": ask_same,
+            "changedAt": same_ts
+        }));
+        state.replies.insert(
+            ask_same,
+            (
+                StatusCode::OK,
+                json!({
+                    "askId": ask_same,
+                    "requestId": binding.request_id,
+                    "subject": binding.subject,
+                    "text": "Same-microsecond ask",
+                    "wants": [{"kind": "answer"}],
+                    "askedAt": same_ts,
+                    "state": "closed",
+                    "closedAt": same_ts
+                }),
+            ),
+        );
+    }
+    worker(&fixture, &authority).await.unwrap();
+    let after_same = read_applicant(&fixture, &format!("/v1/proposals/{id}")).await;
+    assert_eq!(
+        after_same["asks"][0]["state"], "closed",
+        "same-microsecond close event must transition mirrored ask"
+    );
+
+    let skew_open_ts = chrono::DateTime::parse_from_rfc3339("2026-11-27T10:01:00.500000Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let skew_close_ts = skew_open_ts - chrono::Duration::milliseconds(50);
+    let ask_skew = Uuid::new_v4();
+    let open_skew = Uuid::new_v4();
+    {
+        let mut state = authority.state.asks.lock().unwrap();
+        state.entries.push(json!({
+            "eventId": open_skew,
+            "requestId": binding.request_id,
+            "askId": ask_skew,
+            "changedAt": skew_open_ts
+        }));
+        state.replies.insert(
+            ask_skew,
+            (
+                StatusCode::OK,
+                json!({
+                    "askId": ask_skew,
+                    "requestId": binding.request_id,
+                    "subject": binding.subject,
+                    "text": "Clock-skew ask",
+                    "wants": [{"kind": "answer"}],
+                    "askedAt": skew_open_ts,
+                    "state": "open"
+                }),
+            ),
+        );
+    }
+    worker(&fixture, &authority).await.unwrap();
+    let close_skew = Uuid::new_v4();
+    {
+        let mut state = authority.state.asks.lock().unwrap();
+        state.entries.push(json!({
+            "eventId": close_skew,
+            "requestId": binding.request_id,
+            "askId": ask_skew,
+            "changedAt": skew_close_ts
+        }));
+        state.replies.insert(
+            ask_skew,
+            (
+                StatusCode::OK,
+                json!({
+                    "askId": ask_skew,
+                    "requestId": binding.request_id,
+                    "subject": binding.subject,
+                    "text": "Clock-skew ask",
+                    "wants": [{"kind": "answer"}],
+                    "askedAt": skew_open_ts,
+                    "state": "closed",
+                    "closedAt": skew_open_ts
+                }),
+            ),
+        );
+    }
+    worker(&fixture, &authority).await.unwrap();
+    let after_skew = read_applicant(&fixture, &format!("/v1/proposals/{id}")).await;
+    let found = after_skew["asks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == ask_skew.to_string())
+        .unwrap();
+    assert_eq!(
+        found["state"], "closed",
+        "earlier-clock close event must transition mirrored ask"
+    );
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn asks_order_newest_first_across_whole_second_and_fractional_timestamps() {
+    let authority = Authority::start(false, true).await;
+    let fixture = answer_fixture(&authority).await;
+    let id = submitted(&fixture, "ask-sort-order").await;
+    let binding = retained_binding(&fixture, id).await;
+    accept(&fixture, id, &binding).await;
+
+    let whole = chrono::DateTime::parse_from_rfc3339("2026-11-27T10:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let fractional = chrono::DateTime::parse_from_rfc3339("2026-11-27T10:00:00.500000Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let older = Uuid::new_v4();
+    let newer = Uuid::new_v4();
+    {
+        let mut state = authority.state.asks.lock().unwrap();
+        for (ask, ts, text) in [(older, whole, "Older whole-second"), (newer, fractional, "Newer fractional")] {
+            state.entries.push(json!({
+                "eventId": Uuid::new_v4(),
+                "requestId": binding.request_id,
+                "askId": ask,
+                "changedAt": ts
+            }));
+            state.replies.insert(
+                ask,
+                (
+                    StatusCode::OK,
+                    json!({
+                        "askId": ask,
+                        "requestId": binding.request_id,
+                        "subject": binding.subject,
+                        "text": text,
+                        "wants": [{"kind": "answer"}],
+                        "askedAt": ts,
+                        "state": "open"
+                    }),
+                ),
+            );
+        }
+    }
+    worker(&fixture, &authority).await.unwrap();
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_review_asks
+             SET asked_at_wire = CASE WHEN ask_id = $1 THEN '2026-11-27T10:00:00Z'
+                                      ELSE '2026-11-27T10:00:00.500000Z' END
+             WHERE proposal_id = $2",
+            &[&older, &id],
+        )
+        .await
+        .unwrap();
+    let document = read_applicant(&fixture, &format!("/v1/proposals/{id}")).await;
+    let ids: Vec<&str> = document["asks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|ask| ask["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![newer.to_string(), older.to_string()],
+        "asks must be ordered newest-first by timestamp, not RFC 3339 text"
     );
     fixture.finish().await;
 }

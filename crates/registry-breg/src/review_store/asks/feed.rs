@@ -81,13 +81,25 @@ pub(crate) async fn consume_feed(
         if client.query_opt("SELECT 1 FROM registry_internal.registry_proposal_review_ask_feed_events WHERE authority=$1 AND event_id=$2",&[&authority.authority,&entry.event_id]).await.map_err(|_|MutationError::Unavailable)?.is_some() {
             continue;
         }
-        if let Some(row)=client.query_opt("SELECT state,asked_at_wire,last_feed_changed_at_wire FROM registry_internal.registry_proposal_review_asks WHERE authority=$1 AND review_request_id=$2 AND ask_id=$3",&[&authority.authority,&entry.request_id,&entry.ask_id]).await.map_err(|_|MutationError::Unavailable)? {
-            // Terminal mirrors never change through the feed. For a legacy
-            // open mirror, its opening event has the provider's askedAt time.
-            let last=row.get::<_,Option<String>>(2).unwrap_or_else(||row.get(1));
-            let last=last.parse::<DateTime<Utc>>().map_err(|_|MutationError::Unavailable)?;
-            if row.get::<_,String>(0)!="open" || entry.changed_at<=last {
+        if let Some(row) = client.query_opt("SELECT state,asked_at_wire,last_feed_changed_at_wire,last_feed_event_id FROM registry_internal.registry_proposal_review_asks WHERE authority=$1 AND review_request_id=$2 AND ask_id=$3",&[&authority.authority,&entry.request_id,&entry.ask_id]).await.map_err(|_|MutationError::Unavailable)? {
+            // Terminal mirrors never change through the feed. Open mirrors skip
+            // only the exact event already applied, or for a legacy open mirror
+            // without last_feed_event_id, an exact match on its recorded time.
+            if row.get::<_, String>(0) != "open" {
                 continue;
+            }
+            if let Some(last_event_id) = row.get::<_, Option<Uuid>>(3) {
+                if last_event_id == entry.event_id {
+                    continue;
+                }
+            } else {
+                let last = row.get::<_, Option<String>>(2).unwrap_or_else(|| row.get(1));
+                let last = last
+                    .parse::<DateTime<Utc>>()
+                    .map_err(|_| MutationError::Unavailable)?;
+                if entry.changed_at == last {
+                    continue;
+                }
             }
         }
         let mut observation = Observation {
@@ -270,7 +282,7 @@ pub(crate) async fn consume_feed(
             remove_parked(&tx, &authority.authority, &entry).await?;
         }
         if state == "mirrored" {
-            tx.execute("UPDATE registry_internal.registry_proposal_review_asks SET last_feed_changed_at_wire=$4 WHERE authority=$1 AND review_request_id=$2 AND ask_id=$3",&[&authority.authority,&entry.request_id,&entry.ask_id,&entry.changed_at.to_rfc3339()]).await.map_err(|_|MutationError::Unavailable)?;
+            tx.execute("UPDATE registry_internal.registry_proposal_review_asks SET last_feed_changed_at_wire=$4,last_feed_event_id=$5 WHERE authority=$1 AND review_request_id=$2 AND ask_id=$3",&[&authority.authority,&entry.request_id,&entry.ask_id,&entry.changed_at.to_rfc3339(),&entry.event_id]).await.map_err(|_|MutationError::Unavailable)?;
         }
         tx.execute("INSERT INTO registry_internal.registry_proposal_review_ask_feed_events(authority,event_id,review_request_id,ask_id,state,error_code,recovery_days) VALUES($1,$2,$3,$4,$5,$6,$7)",&[&authority.authority,&entry.event_id,&entry.request_id,&entry.ask_id,&state,&error,&(authority.recovery_days as i32)]).await.map_err(|_| MutationError::Unavailable)?;
         if state != "mirrored" {
