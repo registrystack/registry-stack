@@ -224,6 +224,136 @@ fn posture_conflict_is_a_usage_error() {
     assert_eq!(diagnostic["suggestedAction"], "Use one of them.");
 }
 
+fn assert_posture_usage_error(
+    arguments: &[&str],
+    env_posture: Option<&str>,
+    expected_code: &str,
+    expected_message: Option<&str>,
+) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_evidencectl"));
+    command.args(arguments);
+    match env_posture {
+        Some(value) => {
+            command.env("REGISTRY_STACK_POSTURE", value);
+        }
+        None => {
+            command.env_remove("REGISTRY_STACK_POSTURE");
+        }
+    }
+    let output = command.output().expect("run evidencectl");
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "args={arguments:?} env={env_posture:?} stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "args={arguments:?} env={env_posture:?} expected JSON report ({error}): stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    assert_eq!(report["status"], "usage-error", "{report}");
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], expected_code, "{report}");
+    if let Some(message) = expected_message {
+        assert_eq!(diagnostic["message"], message, "{report}");
+    }
+}
+
+#[test]
+fn check_file_validates_posture_declaration_up_front() {
+    let file = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/evidence/examples/standalone/access/clients/example-caller.yaml");
+    let file = file.to_str().expect("utf-8 example path");
+    assert_posture_usage_error(
+        &[
+            "--format",
+            "json",
+            "check",
+            "--file",
+            file,
+            "--posture",
+            "bogus",
+        ],
+        None,
+        "platform.posture.invalid-value",
+        None,
+    );
+    assert_posture_usage_error(
+        &["--format", "json", "check", "--file", file],
+        Some("bogus"),
+        "platform.posture.invalid-value",
+        None,
+    );
+    assert_posture_usage_error(
+        &[
+            "--format",
+            "json",
+            "check",
+            "--file",
+            file,
+            "--posture",
+            "development",
+        ],
+        Some("production"),
+        "platform.posture.conflict",
+        None,
+    );
+}
+
+#[test]
+fn doctor_without_runtime_config_validates_posture_declaration_up_front() {
+    assert_posture_usage_error(
+        &["--format", "json", "doctor", "--posture", "bogus"],
+        None,
+        "platform.posture.invalid-value",
+        None,
+    );
+    assert_posture_usage_error(
+        &["--format", "json", "doctor"],
+        Some("bogus"),
+        "platform.posture.invalid-value",
+        None,
+    );
+    assert_posture_usage_error(
+        &["--format", "json", "doctor", "--posture", "development"],
+        Some("production"),
+        "platform.posture.conflict",
+        None,
+    );
+}
+
+#[test]
+fn production_alias_and_env_posture_conflict_is_a_usage_error() {
+    assert_posture_usage_error(
+        &[
+            "--format",
+            "json",
+            "check",
+            ".",
+            "--target",
+            "target.yaml",
+            "--production",
+        ],
+        Some("development"),
+        "platform.posture.conflict",
+        Some("--production and REGISTRY_STACK_POSTURE declare different postures"),
+    );
+}
+
+#[test]
+fn commands_without_posture_flag_reject_invalid_posture_env() {
+    assert_posture_usage_error(
+        &["--format", "json", "explain", "."],
+        Some("bogus"),
+        "platform.posture.invalid-value",
+        None,
+    );
+}
+
 fn evidencectl(arguments: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_evidencectl"))
         .args(arguments)

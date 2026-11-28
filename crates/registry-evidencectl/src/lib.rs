@@ -13,7 +13,9 @@ use clap::{
     builder::{PossibleValuesParser, TypedValueParser as _},
     ArgGroup, ArgMatches, Args, CommandFactory, FromArgMatches as _, Parser, Subcommand, ValueEnum,
 };
-use registry_platform_config::{declared, DeclaredPosture, Posture, PostureSource};
+use registry_platform_config::{
+    declared_with_production_alias, DeclaredPosture, Posture, PostureSource,
+};
 
 mod access;
 mod authored;
@@ -193,7 +195,7 @@ struct CheckArgs {
     /// Check one tooling file on its own, offline: a client profile, reviewed
     /// contracts, a ThunderID task connection or session file, a source-import
     /// baseline or journal, a source resolution file, or a source export manifest.
-    #[arg(long, conflicts_with_all = ["project", "target", "production", "posture"])]
+    #[arg(long, conflicts_with_all = ["project", "target", "production"])]
     file: Option<PathBuf>,
     /// Explicit deployment target whose governance and runtime structure are checked.
     #[arg(long)]
@@ -580,7 +582,7 @@ fn run_entry() -> ExitCode {
         }
     }
     let posture_flag = match &cli.command {
-        Command::Check(args) if args.file.is_none() => Some(args.posture.as_deref()),
+        Command::Check(args) => Some(args.posture.as_deref()),
         Command::Package(args) => Some(args.posture.as_deref()),
         Command::Test(args) => Some(args.posture.as_deref()),
         Command::Fixtures(fixtures::FixturesCommand::Run(args)) => Some(args.posture.as_deref()),
@@ -592,7 +594,7 @@ fn run_entry() -> ExitCode {
             | source_cli::SourceCommand::Import(args)
             | source_cli::SourceCommand::Update(args),
         ) => Some(args.posture.as_deref()),
-        Command::Doctor(args) if args.runtime_config.is_some() => Some(args.posture.as_deref()),
+        Command::Doctor(args) => Some(args.posture.as_deref()),
         Command::Oid4vci(args) => args.posture_flag(),
         Command::Request(command) => command.posture_flag(),
         Command::Client(client::ClientCommand::Contracts(client::ContractsCommand::Fetch(
@@ -601,21 +603,19 @@ fn run_entry() -> ExitCode {
         _ => None,
     };
     let production = matches!(&cli.command, Command::Check(args) if args.production);
-    let declared = match posture_flag {
-        Some(Some("development")) if production => {
-            let report = registry_platform_yaml::Report::new(vec![
-                registry_platform_yaml::Diagnostic::error(
-                    "platform.posture.conflict",
-                    "",
-                    "--production and --posture development contradict each other",
-                    "Use one of them.",
-                ),
-            ]);
-            write_report_failure(&command_path, report::USAGE_EXIT, &report, format, None);
-            return ExitCode::from(report::USAGE_EXIT);
-        }
-        Some(flag) => match declared(flag.or(production.then_some("production"))) {
-            Ok(posture) => Some(posture),
+    let declared = if production && posture_flag == Some(Some("development")) {
+        let report =
+            registry_platform_yaml::Report::new(vec![registry_platform_yaml::Diagnostic::error(
+                "platform.posture.conflict",
+                "",
+                "--production and --posture development contradict each other",
+                "Use one of them.",
+            )]);
+        write_report_failure(&command_path, report::USAGE_EXIT, &report, format, None);
+        return ExitCode::from(report::USAGE_EXIT);
+    } else {
+        match declared_with_production_alias(posture_flag.flatten(), production) {
+            Ok(posture) => posture_flag.map(|_| posture),
             Err(error) => {
                 let report = registry_platform_yaml::Report::new(vec![
                     registry_platform_yaml::Diagnostic::error(
@@ -628,8 +628,7 @@ fn run_entry() -> ExitCode {
                 write_report_failure(&command_path, report::USAGE_EXIT, &report, format, None);
                 return ExitCode::from(report::USAGE_EXIT);
             }
-        },
-        None => None,
+        }
     };
     let posture = declared.unwrap_or(DEFAULT_POSTURE);
     let result = match cli.command {

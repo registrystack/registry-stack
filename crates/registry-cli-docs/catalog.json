@@ -19079,14 +19079,6 @@
               "when": null,
               "arguments": [
                 "--file <FILE>",
-                "--posture <POSTURE>"
-              ]
-            },
-            {
-              "kind": "mutually-exclusive",
-              "when": null,
-              "arguments": [
-                "--file <FILE>",
                 "--production"
               ]
             },
