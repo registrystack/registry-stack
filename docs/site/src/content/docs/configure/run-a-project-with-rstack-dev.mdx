@@ -454,9 +454,10 @@ Use a server you run when you cannot use Docker, or for hosted Studio, CI, or a 
 Set `RSTACK_DEV_DATABASE_URL` to its administrator URL and, if its certificate is not publicly trusted, `RSTACK_DEV_DATABASE_CA` to the CA file.
 Use a least-privilege administrator there.
 
-The server must be PostgreSQL 17 or newer and must serve TLS.
-The runner always verifies the server certificate and host name.
-It trusts the platform's roots, or the CA bundle in PEM format named by `RSTACK_DEV_DATABASE_CA`.
+The server must be PostgreSQL 17 or newer.
+By default it must serve TLS, and the runner verifies the server certificate and host name against the platform's roots or the CA bundle in PEM format named by `RSTACK_DEV_DATABASE_CA`.
+For a local server on a loopback host (`127.0.0.1`, `::1`, or `localhost` resolving only to loopback addresses), you can use plaintext by passing `?sslmode=disable` in the administrator URL and leaving `RSTACK_DEV_DATABASE_CA` unset.
+Generated product runtime configurations then use `database.transport: loopback-plaintext`.
 
 The administrator role named in the URL needs `LOGIN CREATEROLE CREATEDB`.
 Superuser is not needed for a non-spatial run.
@@ -471,8 +472,8 @@ The URL must be a `postgres://` or `postgresql://` URL with one TCP host, a user
 Percent-encode special characters in the password.
 The URL accepts these query parameters and refuses all others:
 
-- `sslmode`: `require`, `verify-ca`, or `verify-full`.
-  The runner verifies the certificate and host name whichever you choose.
+- `sslmode`: `require`, `verify-ca`, or `verify-full` for verified TLS (the default when omitted, verifying the certificate and host name whichever you choose), or `disable` for plaintext on a loopback host only.
+  Setting `RSTACK_DEV_DATABASE_CA` with `sslmode=disable` is refused.
 - `connect_timeout` and `application_name`.
 - `sslrootcert` is refused.
   Set `RSTACK_DEV_DATABASE_CA` instead.

@@ -77,8 +77,11 @@ The `admin-url` file holds one PostgreSQL URL for that administrator, for exampl
 `postgresql://admin:PASSWORD@db.example.org:5432/postgres`.
 The administrator needs `CREATEROLE` and `CREATEDB` and does not need to be a superuser.
 To pass the URL in an environment variable instead, use `--admin-url-env NAME`.
-The connection requires TLS and verifies the server certificate.
-Set `database.caBundleRef` in the runtime file to trust a private CA.
+By default the connection requires TLS and verifies the server certificate against
+`database.caBundleRef` or the platform roots.
+When the runtime file sets `database.transport: loopback-plaintext`, `provision` connects in
+plaintext to a loopback host (`127.0.0.1`, `::1`, or `localhost` resolving only to loopback) with
+`sslmode` omitted or `disable`.
 The command never prints the administrator URL or a password.
 
 The command:

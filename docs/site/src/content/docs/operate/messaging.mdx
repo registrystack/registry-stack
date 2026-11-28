@@ -262,9 +262,11 @@ messagingctl provision --runtime-config /etc/registry-messaging/runtime.yaml --a
 The `admin-url` file holds one PostgreSQL URL for that administrator, for example
 `postgresql://admin:PASSWORD@db.example.org:5432/postgres`. The administrator needs `CREATEROLE` and
 `CREATEDB` and does not need to be a superuser. To pass the URL in an environment variable instead,
-use `--admin-url-env NAME`. The connection requires TLS and verifies the server certificate. Set
-`database.caBundleRef` in the runtime file to trust a private CA. The command never prints the
-administrator URL or a password.
+use `--admin-url-env NAME`. By default the connection requires TLS and verifies the server
+certificate against `database.caBundleRef` or the platform roots. When the runtime file sets
+`database.transport: loopback-plaintext`, `provision` connects in plaintext to a loopback host
+(`127.0.0.1`, `::1`, or `localhost` resolving only to loopback) with `sslmode` omitted or `disable`.
+The command never prints the administrator URL or a password.
 
 The administrator URL must name the same host and port as the two product URLs, or `provision`
 refuses it as `platform.provision.target-mismatch`. It must also name a database other than the

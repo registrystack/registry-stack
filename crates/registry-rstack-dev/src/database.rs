@@ -446,18 +446,70 @@ impl Database {
             .context("cannot initialize the PostgreSQL executor")?;
         let ownership_lock = ownership_lock_statement(run_id)?;
         let session_deadline = Instant::now() + CLEANUP_ATTEMPT_TIMEOUT;
-        let (client, connection_task, recovery_identity) = open_admin_session(
-            &runtime,
-            &admin_config,
-            &transport,
-            &ownership_lock,
-            expected_identity,
-            session_deadline,
-        )
-        .context(session_context)
-        // The server is unreachable or refused the session: the environment
-        // failed, not the request.
-        .map_err(super::operational)?;
+        let (admin_config, endpoint, client, connection_task, recovery_identity) =
+            if matches!(transport, AdminTransport::LoopbackPlaintext)
+                && admin_config.get_hostaddrs().len() > 1
+            {
+                let mut last_error = None;
+                let mut connected = None;
+                for &address in admin_config.get_hostaddrs() {
+                    let (mut candidate_config, candidate_endpoint) =
+                        admin_config_with_resolver(admin_url, &move |_| Ok(vec![address]))?;
+                    apply_session_options(&mut candidate_config);
+                    match open_admin_session(
+                        &runtime,
+                        &candidate_config,
+                        &transport,
+                        &ownership_lock,
+                        expected_identity,
+                        session_deadline,
+                    ) {
+                        Ok((client, connection_task, recovery_identity)) => {
+                            connected = Some((
+                                candidate_config,
+                                candidate_endpoint,
+                                client,
+                                connection_task,
+                                recovery_identity,
+                            ));
+                            break;
+                        }
+                        Err(error) => {
+                            last_error = Some(error);
+                        }
+                    }
+                }
+                match connected {
+                    Some(found) => found,
+                    None => {
+                        return Err(last_error.unwrap_or_else(|| {
+                            anyhow!("no checked loopback PostgreSQL address answered")
+                        }))
+                        .context(session_context)
+                        .map_err(super::operational);
+                    }
+                }
+            } else {
+                let (client, connection_task, recovery_identity) = open_admin_session(
+                    &runtime,
+                    &admin_config,
+                    &transport,
+                    &ownership_lock,
+                    expected_identity,
+                    session_deadline,
+                )
+                .context(session_context)
+                // The server is unreachable or refused the session: the environment
+                // failed, not the request.
+                .map_err(super::operational)?;
+                (
+                    admin_config,
+                    endpoint,
+                    client,
+                    connection_task,
+                    recovery_identity,
+                )
+            };
         Ok(Self {
             client,
             _connection_task: connection_task,
@@ -1242,7 +1294,17 @@ fn admin_config_with_resolver(
         }
     }
 
-    let host = parsed.host().expect("the host was checked").to_owned();
+    let host = match transport {
+        DatabaseTransport::LoopbackPlaintext => {
+            let pinned = *config.get_hostaddrs().first().ok_or_else(|| {
+                anyhow!("the PostgreSQL loopback host did not resolve to an address")
+            })?;
+            ip_to_url_host(pinned)
+        }
+        DatabaseTransport::VerifiedTls | DatabaseTransport::PrivateNetworkPlaintext => {
+            parsed.host().expect("the host was checked").to_owned()
+        }
+    };
     Ok((
         config,
         Endpoint {
@@ -1251,6 +1313,13 @@ fn admin_config_with_resolver(
             transport,
         },
     ))
+}
+
+fn ip_to_url_host(address: std::net::IpAddr) -> UrlHost<String> {
+    match address {
+        std::net::IpAddr::V4(address) => UrlHost::Ipv4(address),
+        std::net::IpAddr::V6(address) => UrlHost::Ipv6(address),
+    }
 }
 
 fn tls_connector(ca_pem: Option<&[u8]>) -> Result<MakeRustlsConnect> {
@@ -1776,10 +1845,32 @@ mod tests {
                 std::net::IpAddr::from(std::net::Ipv6Addr::LOCALHOST),
             ]
         );
-        assert!(endpoint
-            .product_url("owned", "runtime", "pw")
-            .unwrap()
-            .ends_with("/owned?sslmode=disable"));
+        let product_url = endpoint.product_url("owned", "runtime", "pw").unwrap();
+        assert_eq!(
+            product_url,
+            "postgresql://runtime:pw@127.0.0.1:5432/owned?sslmode=disable"
+        );
+        assert!(
+            !product_url.contains("localhost"),
+            "child product URL must pin the checked loopback address: {product_url}"
+        );
+
+        let ipv6_first_resolve = |name: &str| -> std::io::Result<Vec<std::net::IpAddr>> {
+            assert_eq!(name, "localhost");
+            Ok(vec![
+                std::net::IpAddr::from(std::net::Ipv6Addr::LOCALHOST),
+                std::net::IpAddr::from([127, 0, 0, 1]),
+            ])
+        };
+        let (_, ipv6_endpoint) = admin_config_with_resolver(
+            &format!("postgresql://admin:{password}@localhost:5432/postgres?sslmode=disable"),
+            &ipv6_first_resolve,
+        )
+        .expect("localhost resolving IPv6-first to loopback is accepted");
+        assert_eq!(
+            ipv6_endpoint.product_url("owned", "runtime", "pw").unwrap(),
+            "postgresql://runtime:pw@[::1]:5432/owned?sslmode=disable"
+        );
 
         let mixed_resolve = |_: &str| -> std::io::Result<Vec<std::net::IpAddr>> {
             Ok(vec![
@@ -1822,47 +1913,6 @@ mod tests {
             "{ca_conflict}"
         );
         assert!(!ca_conflict.contains(password));
-    }
-
-    /// Attaching `rstack dev` to a plain loopback PostgreSQL server without TLS
-    /// via `?sslmode=disable` provisions roles and database, yields plaintext
-    /// product URLs, and cleans up every created object.
-    #[test]
-    #[ignore = "requires RSTACK_DEV_TEST_PLAINTEXT_DATABASE_URL (plain loopback PostgreSQL with sslmode=disable)"]
-    fn loopback_plaintext_attach_provisions_and_cleans_up() {
-        let admin_url = std::env::var("RSTACK_DEV_TEST_PLAINTEXT_DATABASE_URL")
-            .expect("RSTACK_DEV_TEST_PLAINTEXT_DATABASE_URL names a plain loopback PostgreSQL URL");
-        let mut bytes = [0_u8; 16];
-        getrandom::fill(&mut bytes).unwrap();
-        let run_id: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-
-        let mut database = Database::connect(&admin_url, None, &run_id)
-            .expect("attach to plain loopback PostgreSQL with sslmode=disable");
-        let urls = database
-            .provision("documents", false, false)
-            .expect("provision documents database over loopback plaintext");
-        assert_eq!(urls.transport, DatabaseTransport::LoopbackPlaintext);
-        assert!(urls.runtime.ends_with("?sslmode=disable"));
-        assert!(urls.migration.ends_with("?sslmode=disable"));
-
-        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-        for url in [&urls.migration, &urls.runtime] {
-            let (client, connection) = runtime
-                .block_on(tokio_postgres::connect(url, tokio_postgres::NoTls))
-                .expect("provisioned role logs in over plaintext loopback");
-            let task = runtime.spawn(connection);
-            let value: i32 = runtime
-                .block_on(client.query_one("SELECT 1", &[]))
-                .unwrap()
-                .get(0);
-            assert_eq!(value, 1);
-            task.abort();
-        }
-
-        database
-            .cleanup()
-            .expect("cleanup drops every provisioned database and role");
-        assert!(database.pending_names().is_empty());
     }
 
     #[test]
@@ -2464,5 +2514,65 @@ mod postgres_tests {
             .expect("a later attempt releases the retained resources");
         assert!(database.pending_names().is_empty());
         assert!(!server.exists(DATABASE_EXISTS, &name));
+    }
+}
+
+/// Loopback plaintext attach against a real server without TLS.
+/// `RSTACK_DEV_TEST_PLAINTEXT_DATABASE_URL` names a disposable loopback
+/// PostgreSQL administrator URL with `?sslmode=disable`. Without the variable
+/// the test fails on the spot: a skipped database test is not database
+/// verification.
+#[cfg(all(test, feature = "postgres-test"))]
+mod plaintext_postgres_tests {
+    use super::*;
+
+    #[test]
+    fn loopback_plaintext_attach_provisions_and_cleans_up() {
+        let admin_url = std::env::var("RSTACK_DEV_TEST_PLAINTEXT_DATABASE_URL")
+            .expect("RSTACK_DEV_TEST_PLAINTEXT_DATABASE_URL names a plain loopback PostgreSQL URL");
+        let mut bytes = [0_u8; 16];
+        getrandom::fill(&mut bytes).unwrap();
+        let run_id: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+
+        let mut database = Database::connect(&admin_url, None, &run_id)
+            .expect("attach to plain loopback PostgreSQL with sslmode=disable");
+        let urls = database
+            .provision("documents", false, false)
+            .expect("provision documents database over loopback plaintext");
+        assert_eq!(urls.transport, DatabaseTransport::LoopbackPlaintext);
+        assert!(urls.runtime.ends_with("?sslmode=disable"));
+        assert!(urls.migration.ends_with("?sslmode=disable"));
+        for url in [&urls.migration, &urls.runtime] {
+            let parsed = Url::parse(url).expect("product URL parses");
+            let host = parsed.host_str().expect("product URL has a host");
+            let ip: std::net::IpAddr = host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse()
+                .unwrap_or_else(|_| panic!("child product URL host must be a numeric IP: {host}"));
+            assert!(
+                ip.is_loopback(),
+                "child product URL host must be a numeric loopback address: {host}"
+            );
+        }
+
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        for url in [&urls.migration, &urls.runtime] {
+            let (client, connection) = runtime
+                .block_on(tokio_postgres::connect(url, tokio_postgres::NoTls))
+                .expect("provisioned role logs in over plaintext loopback");
+            let task = runtime.spawn(connection);
+            let value: i32 = runtime
+                .block_on(client.query_one("SELECT 1", &[]))
+                .unwrap()
+                .get(0);
+            assert_eq!(value, 1);
+            task.abort();
+        }
+
+        database
+            .cleanup()
+            .expect("cleanup drops every provisioned database and role");
+        assert!(database.pending_names().is_empty());
     }
 }

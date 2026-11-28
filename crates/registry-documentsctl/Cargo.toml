@@ -22,6 +22,11 @@ name = "provision_postgres"
 path = "tests/provision_postgres.rs"
 required-features = ["postgres-test"]
 
+[[test]]
+name = "provision_plaintext_postgres"
+path = "tests/provision_plaintext_postgres.rs"
+required-features = ["postgres-test"]
+
 [features]
 default = []
 postgres-test = ["registry-documents/postgres-test"]

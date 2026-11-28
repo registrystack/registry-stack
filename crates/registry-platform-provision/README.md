@@ -29,10 +29,15 @@ name.
 - `sql` holds the statement builders and the identifier and literal quoting.
 - `execute` and `execute_recording` run a plan against a server as an
   administrator, and `verify_logins` opens a session as each product role.
-  They open network connections. `admin_config` accepts only a `postgres://`
-  URL naming one TCP host, and every connection uses TLS verified against
-  `caBundleRef` or the platform roots (`sslmode=verify-ca` is checked as
-  `verify-full`). In `Mode::Converge` the server version is checked before the
+  They open network connections. `admin_config` and `admin_config_with_transport`
+  accept only a `postgres://` or `postgresql://` URL naming one TCP host. By
+  default (`DatabaseTransport::VerifiedTls`) every connection uses TLS verified
+  against `caBundleRef` or the platform roots (`sslmode=verify-ca` is checked as
+  `verify-full`). Under `DatabaseTransport::LoopbackPlaintext`, connections use
+  plaintext to a numeric loopback address or `localhost` resolving only to
+  loopback addresses, with `sslmode` omitted or `disable`, and dial the checked
+  addresses directly. `DatabaseTransport::PrivateNetworkPlaintext` is refused
+  for execution. In `Mode::Converge` the server version is checked before the
   first statement, and an existing role, database, schema or extension in
   another shape is refused and never altered: a role with other attributes,
   a default for `role`, `search_path` or `session_authorization`, or a

@@ -2764,7 +2764,7 @@ mod tests {
 #[cfg(all(test, feature = "postgres-test"))]
 mod postgres_tests {
     use super::*;
-    use crate::SchemaLayout;
+    use crate::{admin_config, SchemaLayout};
     use serde_json::Value;
 
     fn required(name: &str) -> String {
@@ -2883,6 +2883,7 @@ mod postgres_tests {
                 "postgres://{runtime_role}:{runtime_password}@{host}:{port}/{database}"
             )),
             ca_pem: Some(ca.clone()),
+            transport: DatabaseTransport::VerifiedTls,
         };
         let _cleanup = Cleanup {
             admin: admin_config(&admin_url, Some(&ca)).expect("administrator config"),

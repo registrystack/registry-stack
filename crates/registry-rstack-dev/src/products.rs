@@ -4417,6 +4417,21 @@ mod tests {
         assert!(written["database"].get("transport").is_none());
         assert!(!written.to_string().contains("password"), "{written}");
 
+        super::super::write_private(&root.join("postgres-ca"), b"test-ca-pem").unwrap();
+        let tls_with_ca = casework_config(
+            &runner.input.plan,
+            "casework",
+            &root,
+            &package,
+            &identity,
+            "127.0.0.1:0",
+            DatabaseTransport::VerifiedTls,
+        );
+        assert_eq!(
+            tls_with_ca["database"]["caBundleRef"],
+            "secret:file/postgres-ca"
+        );
+
         let plaintext = casework_config(
             &runner.input.plan,
             "casework",

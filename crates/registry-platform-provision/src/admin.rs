@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The administrator connection: URL rules, verified TLS and bounded sessions.
+//! The administrator connection: URL rules, verified TLS or loopback plaintext, and bounded sessions.
 //!
 //! Nothing in this module echoes the URL, the password or a driver message
 //! into an error. Errors name the rule that failed or the SQLSTATE.

@@ -1926,6 +1926,31 @@ jobs:
         if: matrix.lane == 'contracts-journeys'
         run: products/breg/scripts/test-immediate-action-examples.sh
 
+      # Runs before the TLS proof turns this service TLS-only, exercising
+      # loopback-plaintext provisioning and rstack dev attach against plain
+      # PostgreSQL 17 with zero ignored tests.
+      - name: Loopback plaintext provisioning and rstack dev attach against PostgreSQL
+        if: matrix.lane == 'contracts-journeys'
+        shell: bash
+        env:
+          DATABASE_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${DATABASE_PORT}" =~ ^[0-9]+$ ]]; then
+            echo "::error::the loopback plaintext suite needs the PostgreSQL service port"
+            exit 1
+          fi
+          export PROVISION_TEST_PLAINTEXT_DATABASE_URL="postgresql://breg:breg_test@127.0.0.1:${DATABASE_PORT}/postgres"
+          export RSTACK_DEV_TEST_PLAINTEXT_DATABASE_URL="postgresql://breg:breg_test@localhost:${DATABASE_PORT}/postgres?sslmode=disable"
+          cargo test --locked -p registry-documentsctl --features postgres-test --test provision_plaintext_postgres \
+            | tee "${RUNNER_TEMP}/provision-plaintext-documentsctl.log"
+          cargo test --locked -p registry-rstack-dev --features postgres-test --lib \
+            database::plaintext_postgres_tests::loopback_plaintext_attach_provisions_and_cleans_up -- --exact \
+            | tee "${RUNNER_TEMP}/rstack-dev-plaintext.log"
+          for log in "${RUNNER_TEMP}/provision-plaintext-documentsctl.log" "${RUNNER_TEMP}/rstack-dev-plaintext.log"; do
+            grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored' "${log}" || { echo "::error::expected loopback plaintext PostgreSQL tests to pass with no test ignored"; exit 1; }
+          done
+
       - name: Base Registry Engine PostgreSQL TLS proof
         if: matrix.lane == 'contracts-journeys'
         run: products/breg/scripts/test-postgres-tls.sh

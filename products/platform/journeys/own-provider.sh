@@ -766,8 +766,8 @@ write_product_secrets() {
 		# bytes written as 32 hexadecimal characters); its signingKeyRef is a
 		# private JWK.
 		if [[ "$product" == coordinator && "$name" == coordinator-client-key ]]; then
-			local jwk
-			# shellcheck disable=SC2034 # jwk is read by name in write_own_secret
+			local jwk jwk_d
+			# shellcheck disable=SC2034 # jwk and jwk_d are read by name in write_own_secret and journey_secret_register
 			jwk=$(node -e '
 				const { privateKey } = require("node:crypto").generateKeyPairSync("ed25519");
 				const jwk = privateKey.export({ format: "jwk" });
@@ -776,6 +776,11 @@ write_product_secrets() {
 					crv: jwk.crv, d: jwk.d, x: jwk.x
 				}));
 			') || journey_harness_failure "cannot generate Ed25519 JWK for $name"
+			jwk_d=$(printf '%s' "$jwk" | jq -r '.d // empty') ||
+				journey_harness_failure "cannot extract private key component for $name"
+			[[ -n "$jwk_d" ]] || journey_harness_failure "generated Ed25519 JWK for $name has no private key"
+			journey_secret_register "$name" jwk
+			journey_secret_register "$name-d" jwk_d
 			write_own_secret "$name" jwk
 			continue
 		fi
@@ -819,7 +824,7 @@ breg_schema_test_credentials() {
 						journeyId => $journey,
 						stepId => $1,
 						credential => {
-							kind => "bearer",
+							type => "bearer",
 							tokenRef => "secret:file/breg-schema-token",
 						},
 					};
