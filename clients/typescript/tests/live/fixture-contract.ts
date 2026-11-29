@@ -1,5 +1,7 @@
-import http, { type IncomingMessage } from 'node:http'
+import http, { type ClientRequest, type IncomingMessage } from 'node:http'
 import { fixtureOrigin } from './fixture-http.ts'
+
+const contractTimeoutMs = 20_000
 
 export async function fetchFixtureContract(
   origin: unknown,
@@ -11,11 +13,16 @@ export async function fetchFixtureContract(
   // Use a request-owned agent with no environment proxy configuration.
   const agentOptions = { keepAlive: false, proxyEnv: {} }
   const agent = new http.Agent(agentOptions)
+  const deadline = new AbortController()
+  const requestSignal = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal
+  const timeout = new Error(`Live Adapter effective contract timed out after ${contractTimeoutMs}ms`)
+  const timer = setTimeout(() => deadline.abort(timeout), contractTimeoutMs)
+  let request: ClientRequest | undefined
   try {
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
-      http.get(url, {
+      request = http.get(url, {
         agent,
-        signal,
+        signal: requestSignal,
         headers: { authorization: `Bearer ${bearer}`, 'accept-encoding': 'identity' },
       }, resolve).once('error', reject)
     })
@@ -28,7 +35,12 @@ export async function fetchFixtureContract(
       throw new Error('Live Adapter effective contract requires identity content encoding')
     }
     return await readFixtureContract(response)
+  } catch (error) {
+    if (requestSignal.reason === timeout) throw timeout
+    throw error
   } finally {
+    clearTimeout(timer)
+    request?.destroy()
     agent.destroy()
   }
 }
