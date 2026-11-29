@@ -239,9 +239,9 @@ fn a_local_placeholder_project_runs_without_becoming_a_deployment_package() {
             command
                 .args(["--install-root"])
                 .arg(&self.install)
+                .args(["--format", "json"])
                 .args(["dev", operation])
                 .arg(subject)
-                .arg("--json")
                 .env("RSTACK_DEV_STATE_DIR", &self.state)
                 .env("RSTACK_BREGCTL_BIN", env!("CARGO_BIN_EXE_bregctl"))
                 .env("RSTACK_BREG_BIN", required("RSTACK_PARITY_BREG_BIN"));
@@ -253,16 +253,37 @@ fn a_local_placeholder_project_runs_without_becoming_a_deployment_package() {
                 assert!(stopped.status.success(), "owned normal stop failed");
                 let report: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
                 assert!(
-                    report["status"] == "stopped",
-                    "owned status must be stopped"
+                    report
+                        == serde_json::json!({
+                            "schema_version": "registry.rstack.dev.v1",
+                            "run_id": id,
+                            "status": "stopped"
+                        }),
+                    "normal stop must report the stopped run"
                 );
                 self.run = None;
                 let later = self.command("status", Path::new(&id)).output().unwrap();
-                assert!(later.status.success());
+                assert_eq!(
+                    later.status.code(),
+                    Some(2),
+                    "cleaned run status is a usage error"
+                );
+                assert!(later.stderr.is_empty(), "JSON refusal must be on stdout");
                 let report: serde_json::Value = serde_json::from_slice(&later.stdout).unwrap();
                 assert!(
-                    report["status"] == "stopped",
-                    "owned status must be stopped"
+                    report
+                        == serde_json::json!({
+                            "schema_version": "registry.rstack.error.v1",
+                            "status": "refused",
+                            "error": {
+                                "class": "usage",
+                                "message": format!(
+                                    "no development run {id} in {}; it never started, or it has stopped and been cleaned up",
+                                    self.state.display()
+                                )
+                            }
+                        }),
+                    "status must identify the cleaned run in the usage refusal"
                 );
             }
         }
@@ -434,7 +455,26 @@ fn a_local_placeholder_project_runs_without_becoming_a_deployment_package() {
         snapshot(&project) == original,
         "authored source must remain byte-identical"
     );
-    fs::write(parent.join("result.json"), serde_json::to_vec_pretty(&serde_json::json!({"checkPassed":true,"startReady":true,"authoredNativeJourneyReceiptPassed":true,"journeyPassed":true,"localPackageAdmitted":true,"productionPackageRefused":true,"productionTargetLoadRefused":true,"predecessorRecoveryReadable":true,"statusReady":true,"stopStopped":true,"postStopStatusStopped":true,"stateEmpty":true,"sourceBytesUnchanged":true})).unwrap()).unwrap();
+    fs::write(
+        parent.join("result.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "checkPassed": true,
+            "startReady": true,
+            "authoredNativeJourneyReceiptPassed": true,
+            "journeyPassed": true,
+            "localPackageAdmitted": true,
+            "productionPackageRefused": true,
+            "productionTargetLoadRefused": true,
+            "predecessorRecoveryReadable": true,
+            "statusReady": true,
+            "stopStopped": true,
+            "postStopStatusRefused": true,
+            "stateEmpty": true,
+            "sourceBytesUnchanged": true
+        }))
+        .unwrap(),
+    )
+    .unwrap();
 }
 
 #[test]
