@@ -5,6 +5,7 @@ import {
   RegistryError, Transport, clientFallbackSentence, clientSentences, describeError, pages, type Operation,
 } from '../core.ts'
 import { actionInputs, Client as FacilityClient } from '../generated/breg-facility.ts'
+import { createRegistryClient, createRegistryServerClient } from '../generated/services/two-registers.ts'
 import { readFileSync } from 'node:fs'
 
 const read: Operation = { method: 'GET', path: '/v1/items', responses: {
@@ -21,6 +22,7 @@ function withLocation<T>(origin: string | undefined, run: () => Promise<T> | T):
 }
 
 test('a path base resolves against the page origin and keeps the transport rule', async () => {
+  const legacy = { allowInsecureHttp: true }
   await withLocation('https://app.example.org', async () => {
     let seen = ''
     const transport = new Transport({ baseUrl: '/registry', token: () => '', fetch: async url => {
@@ -35,14 +37,15 @@ test('a path base resolves against the page origin and keeps the transport rule'
   })
   await withLocation('http://app.example.org', async () => {
     assert.throws(() => new Transport({ baseUrl: '/registry', token: () => '' }), /needs an https base URL/u)
-    assert.throws(() => new Transport({ baseUrl: '/registry', token: () => '', allowInsecureHttp: true }),
+    assert.throws(() => new Transport({ baseUrl: '/registry', token: () => '', ...legacy }),
       /needs an https base URL/u)
-    assert.throws(() => new Transport({ baseUrl: '/registry', allowInsecureHttp: true }), /Invalid registry base URL/u)
+    assert.throws(() => new Transport({ baseUrl: '/registry', ...legacy }), /Invalid registry base URL/u)
   })
   await withLocation('http://portal:5173', async () => {
     assert.throws(() => new Transport({ baseUrl: '/registry', token: () => '' }), /needs an https base URL/u)
-    assert.throws(() => new Transport({ baseUrl: '/registry', token: () => '', allowInsecureHttp: true }), /needs an https base URL/u)
-    new Transport({ baseUrl: '/registry', allowInsecureHttp: true })
+    assert.throws(() => new Transport({ baseUrl: '/registry', ...legacy }), /Invalid registry base URL/u)
+    assert.throws(() => new Transport({ baseUrl: '/registry', transport: 'private-network-plaintext',
+      allowedPrivateCidrs: ['10.0.0.0/8'] }), /Fetch cannot enforce private-network-plaintext destination ranges/u)
   })
   await withLocation('https://app.example.org', async () => {
     for (const bad of ['//evil.example.org', '/registry?x=1', '/registry#x', '/a b', '/\\evil.example.org',
@@ -50,6 +53,19 @@ test('a path base resolves against the page origin and keeps the transport rule'
       assert.throws(() => new Transport({ baseUrl: bad, token: () => '' }), /Invalid registry base URL/u)
     }
   })
+})
+
+test('page and server entry points refuse private plaintext at construction', async () => {
+  let fetched = 0
+  let asked = 0
+  const options = { baseUrl: '/registry', fetch: async () => { fetched++; return Response.json({}) },
+    transport: 'private-network-plaintext', allowedPrivateCidrs: ['172.16.0.0/12'] } as const
+  await withLocation('http://portal:5173', () => {
+    assert.throws(() => createRegistryClient(options), /Fetch cannot enforce private-network-plaintext destination ranges/u)
+  })
+  assert.throws(() => createRegistryServerClient({ ...options, baseUrl: 'http://breg:8080',
+    token: () => { asked++; return 'fixture' } }), /needs an https base URL/u)
+  assert.deepEqual([fetched, asked], [0, 0])
 })
 
 test('a path base is refused where there is no page origin', async () => {

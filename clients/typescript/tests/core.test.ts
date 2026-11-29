@@ -60,54 +60,59 @@ test('base URL, path values, tokens and controlled request headers', async () =>
 
 const invalid = /^TypeError: Invalid registry base URL$/u
 const tokenOverHttp = /^TypeError: A client with a token needs an https base URL, or a loopback host\.$/u
+const privateUnsupported = /^TypeError: Fetch cannot enforce private-network-plaintext destination ranges; use HTTPS\.$/u
+const invalidRanges = /^TypeError: Invalid private destination ranges$/u
+const invalidTransport = /^TypeError: Invalid registry destination transport$/u
 
-test('plain http reaches loopback, and a private or single-label host only without a token and with allowInsecureHttp', () => {
+test('implicit plain http beyond loopback is refused even with the retired option', () => {
   let asked = 0
   const token = () => { asked++; return 'fixture' }
+  const legacy = { allowInsecureHttp: true }
   const privateHosts = ['http://10.0.0.5', 'http://10.1', 'http://172.16.0.1', 'http://172.31.255.254',
     'http://192.168.1.20:8080', 'http://[fc00::1]', 'http://[fd12:3456::1]', 'http://registry', 'http://breg:8080/prefix']
   const publicHosts = ['http://example.org', 'http://registry.example.org', 'http://8.8.8.8', 'http://172.32.0.1',
     'http://172.15.255.255', 'http://192.169.0.1', 'http://169.255.0.1', 'http://11.0.0.1', 'http://[2001:db8::1]',
     'http://[fec0::1]', 'http://[::ffff:10.0.0.1]', 'http://registry.', 'http://4294967295',
     'http://breg.internal', 'http://localhost.example']
-  for (const baseUrl of privateHosts) {
+  for (const baseUrl of [...privateHosts, ...publicHosts]) {
     assert.throws(() => new Transport({ baseUrl, token }), tokenOverHttp, baseUrl)
     assert.throws(() => new Transport({ baseUrl }), invalid, baseUrl)
-    // The option admits plain http beyond loopback only for a client with no token to send.
-    assert.throws(() => new Transport({ baseUrl, token, allowInsecureHttp: true }), tokenOverHttp, baseUrl)
-    new Transport({ baseUrl, allowInsecureHttp: true })
-  }
-  for (const baseUrl of publicHosts) {
-    assert.throws(() => new Transport({ baseUrl, token }), tokenOverHttp, baseUrl)
-    assert.throws(() => new Transport({ baseUrl, token, allowInsecureHttp: true }), tokenOverHttp, baseUrl)
-    assert.throws(() => new Transport({ baseUrl, allowInsecureHttp: true }), invalid, baseUrl)
+    assert.throws(() => new Transport({ baseUrl, token, ...legacy }), tokenOverHttp, baseUrl)
+    assert.throws(() => new Transport({ baseUrl, ...legacy }), invalid, baseUrl)
   }
   assert.equal(asked, 0)
 })
 
-test('a token over plain http is refused at construction for a container name, and loopback still works', () => {
+test('HTTPS and explicit loopback use the same protected request path', async () => {
   let asked = 0
   const token = () => { asked++; return 'fixture' }
-  assert.throws(() => new Transport({ baseUrl: 'http://breg:8080', token, allowInsecureHttp: true }), tokenOverHttp)
-  new Transport({ baseUrl: 'http://breg:8080', allowInsecureHttp: true })
-  for (const baseUrl of ['http://127.0.0.1:8080', 'http://localhost:8080', 'http://127.5.6.7', 'http://[::1]:8080']) {
-    new Transport({ baseUrl, token })
+  const bases = ['http://127.0.0.1:8080', 'http://localhost:8080', 'http://127.5.6.7', 'http://[::1]:8080', 'https://breg.example.org']
+  for (const baseUrl of bases) {
+    const transport = baseUrl.startsWith('https:') ? 'verified-tls' : 'loopback-plaintext'
+    const client = new Transport({ baseUrl, transport, allowedPrivateCidrs: [], token, fetch: async (url, init) => {
+      assert.equal(String(url), baseUrl + '/v1/items')
+      assert.equal(init?.credentials, 'omit')
+      assert.equal(init?.redirect, 'manual')
+      assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture')
+      return ok()
+    } })
+    assert.deepEqual((await client.call(read)).data, { items: [] })
   }
-  new Transport({ baseUrl: 'https://breg.example.org', token })
-  assert.equal(asked, 0)
+  assert.equal(asked, bases.length)
 })
 
 test('link-local addresses are refused over plain http in every mode', () => {
   const token = () => 'fixture'
+  const legacy = { allowInsecureHttp: true }
   // A metadata literal is refused first, so it gets the invalid-base message even with a token.
   for (const baseUrl of ['http://169.254.169.254', 'http://[::ffff:a9fe:a9fe]']) {
-    for (const options of [{}, { allowInsecureHttp: true }, { token }, { token, allowInsecureHttp: true }]) {
+    for (const options of [{}, legacy, { token }, { token, ...legacy }]) {
       assert.throws(() => new Transport({ baseUrl, ...options }), invalid, baseUrl)
     }
   }
   for (const baseUrl of ['http://169.254.10.1', 'http://[fe80::1]', 'http://[febf:ffff::1]/registry']) {
-    for (const options of [{}, { allowInsecureHttp: true }]) assert.throws(() => new Transport({ baseUrl, ...options }), invalid, baseUrl)
-    for (const options of [{ token }, { token, allowInsecureHttp: true }]) assert.throws(() => new Transport({ baseUrl, ...options }), tokenOverHttp, baseUrl)
+    for (const options of [{}, legacy]) assert.throws(() => new Transport({ baseUrl, ...options }), invalid, baseUrl)
+    for (const options of [{ token }, { token, ...legacy }]) assert.throws(() => new Transport({ baseUrl, ...options }), tokenOverHttp, baseUrl)
   }
 })
 
@@ -130,30 +135,58 @@ test('a metadata or always-denied literal is refused under https too, with or wi
   }
 })
 
-test('allowInsecureHttp admits IPv6 unique-local literals exactly like IPv4 private ranges, for a client with no token', () => {
-  const token = () => 'fixture'
-  const admitted = ['http://10.0.0.5', 'http://192.168.1.20', 'http://[fc00::1]', 'http://[fdff:ffff::1]:8080']
-  for (const baseUrl of admitted) {
-    assert.throws(() => new Transport({ baseUrl, token }), tokenOverHttp, baseUrl)
-    assert.throws(() => new Transport({ baseUrl, token, allowInsecureHttp: true }), tokenOverHttp, baseUrl)
-    new Transport({ baseUrl, allowInsecureHttp: true })
+test('private plaintext is refused before tokens and dispatch, even with a valid private range', () => {
+  let asked = 0
+  let sent = 0
+  const token = () => { asked++; return 'fixture' }
+  const fetch = async () => { sent++; return ok() }
+  const cases = [
+    ['http://breg:8080', '172.16.0.0/12'], ['http://breg.internal', '100.64.0.0/10'],
+    ['http://10.0.0.5', '10.0.0.0/8'], ['http://[::ffff:10.0.0.5]', '10.0.0.0/8'],
+    ['http://192.168.1.20', '192.168.0.0/16'],
+    ['http://[fc00::1]', 'fc00::/7'], ['http://[fdff:ffff::1]:8080', 'FDFF:FFFF:0:0::/64'],
+  ] as const
+  for (const [baseUrl, cidr] of cases) {
+    const options = { baseUrl, transport: 'private-network-plaintext', allowedPrivateCidrs: [cidr], fetch } as const
+    assert.throws(() => new Transport(options), privateUnsupported, baseUrl)
+    assert.throws(() => new Transport({ ...options, token }), tokenOverHttp, baseUrl)
   }
-  // Just outside fc00::/7.
-  for (const baseUrl of ['http://[fbff:ffff::1]', 'http://[fe00::1]', 'http://[fe7f::1]', 'http://[fec0::1]']) {
-    assert.throws(() => new Transport({ baseUrl, allowInsecureHttp: true }), invalid, baseUrl)
+  assert.equal(asked, 0)
+  assert.equal(sent, 0)
+})
+
+test('explicit transport settings must match the scheme and host', () => {
+  const privateSettings = { transport: 'private-network-plaintext', allowedPrivateCidrs: ['10.0.0.0/8'] } as const
+  for (const baseUrl of ['https://breg.example.org', 'http://localhost', 'http://breg.localhost.', 'http://127.0.0.1', 'http://[::1]']) {
+    assert.throws(() => new Transport({ baseUrl, ...privateSettings }), invalidTransport, baseUrl)
+  }
+  assert.throws(() => new Transport({ baseUrl: 'http://breg', transport: 'verified-tls' }), invalidTransport)
+  assert.throws(() => new Transport({ baseUrl: 'http://breg', transport: 'loopback-plaintext' }), invalidTransport)
+  assert.throws(() => new Transport({ baseUrl, transport: 'loopback-plaintext' }), invalidTransport)
+  assert.throws(() => new Transport({ baseUrl, transport: 'http' as never }), invalidTransport)
+  assert.throws(() => new Transport({ baseUrl, transport: null as never }), invalidTransport)
+  for (const baseUrl of ['http://breg', 'http://breg:8080', 'http://registry-db/prefix', 'http://breg.internal',
+    'http://localhost.example', 'http://breg.svc.cluster.local:8080', 'http://registry.local', 'http://localhost.', 'http://breg.']) {
+    assert.throws(() => new Transport({ baseUrl, allowInsecureHttp: true } as never), invalid, baseUrl)
   }
 })
 
-test('allowInsecureHttp admits only single-label names, never a name with a dot', () => {
-  for (const baseUrl of ['http://breg', 'http://breg:8080', 'http://registry-db/prefix']) {
-    new Transport({ baseUrl, allowInsecureHttp: true })
+test('private ranges must be bounded, canonical, wholly private and cover a literal host', () => {
+  const options = { baseUrl: 'http://breg:8080', transport: 'private-network-plaintext' } as const
+  for (const ranges of [undefined, null, '10.0.0.0/8', [], [null], Array<string>(1), Array<string>(17).fill('10.0.0.0/8'),
+    ['0.0.0.0/0'], ['10.0.0.1/8'], ['10.0.0.0/7'], ['10.0.0.0/08'], ['10.0.0.0/33'], ['10.1/16'],
+    ['169.254.0.0/16'], ['100.100.100.200/32'], ['fd00:ec2::254/128'], ['fd00::1/64'], ['fc00::/6'], ['fc00::/129'],
+    ['fc00::/7 '], ['fc00::/7/8'], ['[fc00::]/7']]) {
+    assert.throws(() => new Transport({ ...options, allowedPrivateCidrs: ranges as never }), invalidRanges)
   }
-  const token = () => 'fixture'
-  for (const baseUrl of ['http://breg.internal', 'http://localhost.example', 'http://breg.svc.cluster.local:8080',
-    'http://registry.local', 'http://localhost.', 'http://breg.']) {
-    assert.throws(() => new Transport({ baseUrl, token }), tokenOverHttp, baseUrl)
-    assert.throws(() => new Transport({ baseUrl, token, allowInsecureHttp: true }), tokenOverHttp, baseUrl)
-    assert.throws(() => new Transport({ baseUrl, allowInsecureHttp: true }), invalid, baseUrl)
+  assert.throws(() => new Transport({ ...options, allowedPrivateCidrs: Array<string>(16).fill('10.0.0.0/8') }), privateUnsupported)
+  for (const baseUrl of ['http://10.0.0.5', 'http://[::ffff:10.0.0.5]', 'http://[::ffff:127.0.0.1]',
+    'http://[fbff:ffff::1]', 'http://[fe00::1]', 'http://[fe7f::1]', 'http://[fec0::1]']) {
+    assert.throws(() => new Transport({ ...options, baseUrl, allowedPrivateCidrs: ['172.16.0.0/12', 'fc00::/7'] }), invalidRanges)
+  }
+  for (const url of [baseUrl, 'http://localhost']) {
+    assert.throws(() => new Transport({ baseUrl: url, allowedPrivateCidrs: ['10.0.0.0/8'] }), invalidRanges)
+    assert.throws(() => new Transport({ baseUrl: url, allowedPrivateCidrs: null as never }), invalidRanges)
   }
 })
 
@@ -161,7 +194,7 @@ test('an IPv4-mapped loopback is not loopback: plain http to it is refused in ev
   const token = () => 'fixture'
   for (const baseUrl of ['http://[::ffff:127.0.0.1]', 'http://[::ffff:7f00:1]']) {
     assert.throws(() => new Transport({ baseUrl }), invalid, baseUrl)
-    assert.throws(() => new Transport({ baseUrl, allowInsecureHttp: true }), invalid, baseUrl)
+    assert.throws(() => new Transport({ baseUrl, allowInsecureHttp: true } as never), invalid, baseUrl)
     assert.throws(() => new Transport({ baseUrl, token }), tokenOverHttp, baseUrl)
   }
   new Transport({ baseUrl: 'https://[::ffff:7f00:1]', token })
@@ -171,14 +204,10 @@ test('the token rule reads the options once, so a getter cannot answer the check
   let reads = 0
   let sent: string | null = 'unset'
   const fetch: typeof globalThis.fetch = async (_url, init) => { sent = new Headers(init?.headers).get('authorization'); return ok() }
-  const options = { baseUrl: 'http://breg:8080', allowInsecureHttp: true, fetch, get token() { return ++reads === 1 ? undefined : () => 'secret' } }
-  // Either the construction is refused, or the client has no token and sends none.
-  try {
-    await new Transport(options as never).call(read)
-  } catch (error) {
-    assert.match(String(error), /needs an https base URL/u)
-  }
-  assert.notEqual(sent, 'Bearer secret')
+  const options = { baseUrl, fetch, get token() { return ++reads === 1 ? undefined : () => 'fixture' } }
+  await new Transport(options).call(read)
+  assert.equal(reads, 1)
+  assert.equal(sent, null)
 })
 
 test('a base with dot segments, or one the URL parser refuses, is refused with the fixed message', () => {
