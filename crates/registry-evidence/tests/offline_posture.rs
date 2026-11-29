@@ -10,7 +10,15 @@ fn production_only_commands_validate_the_environment() {
         &["check-policy", "--verification-policy", missing][..],
         &["render-discovery-description", "--config", missing],
         &[
-            "verify", "--jws", missing, "--jwks", missing, "--policy", missing,
+            "verify",
+            "--jws",
+            missing,
+            "--jwks",
+            missing,
+            "--policy",
+            missing,
+            "--at",
+            "2025-01-01T00:00:00Z",
         ],
         &[
             "verify-presentation",
@@ -20,6 +28,8 @@ fn production_only_commands_validate_the_environment() {
             missing,
             "--policy",
             missing,
+            "--at",
+            "2025-01-01T00:00:00Z",
         ],
     ] {
         let run = |posture| {

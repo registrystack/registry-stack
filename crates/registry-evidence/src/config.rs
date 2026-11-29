@@ -3894,6 +3894,7 @@ pub use registry_platform_oidc::AccessTokenAlgorithm;
 const ADMITTED_ALGORITHM_NAMES: [&str; 3] = ["EdDSA", "ES256", "RS256"];
 
 /// One roster member, read only when Evidence admits it.
+#[derive(Eq, Hash, PartialEq)]
 struct AdmittedAlgorithm(AccessTokenAlgorithm);
 
 impl<'de> Deserialize<'de> for AdmittedAlgorithm {
@@ -3913,7 +3914,7 @@ impl<'de> Deserialize<'de> for AdmittedAlgorithm {
 fn admitted_algorithms<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<AccessTokenAlgorithm>, D::Error> {
-    let admitted = Vec::<AdmittedAlgorithm>::deserialize(deserializer)?;
+    let admitted = UniqueList::<AdmittedAlgorithm>::deserialize(deserializer)?;
     Ok(admitted.into_iter().map(|admitted| admitted.0).collect())
 }
 
@@ -4651,7 +4652,10 @@ pub struct AuthorityGrant {
     /// the API creates no permission; the bundle formats and this grant must
     /// both allow the requested format. Formats are never unioned across
     /// grants.
-    #[serde(default = "default_response_formats")]
+    #[serde(
+        default = "default_response_formats",
+        deserialize_with = "deserialize_grant_response_formats"
+    )]
     pub response_formats: Vec<ResponseFormat>,
     /// Closed subject-binding modes this complete grant permits. Omission and
     /// an explicit empty list both mean audience-scoped alone, so a grant that
@@ -4712,7 +4716,7 @@ fn subject_binding_mode_discriminant(mode: SubjectBindingMode) -> u8 {
 }
 
 /// Closed Version 1 response-format vocabulary.
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize, Serialize, JsonSchema, ToSchema)]
+#[derive(Debug, Clone, Copy, Eq, Hash, PartialEq, Deserialize, Serialize, JsonSchema, ToSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ResponseFormat {
     SignedJws,
@@ -4726,6 +4730,12 @@ pub enum ResponseFormat {
 
 fn default_response_formats() -> Vec<ResponseFormat> {
     vec![ResponseFormat::SignedJws]
+}
+
+fn deserialize_grant_response_formats<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<ResponseFormat>, D::Error> {
+    UniqueList::<ResponseFormat>::deserialize(deserializer).map(UniqueList::into_vec)
 }
 
 fn validate_response_formats(
@@ -6951,6 +6961,37 @@ mod tests {
             "{}",
             diagnostic.path
         );
+    }
+
+    #[test]
+    fn bundle_algorithm_and_grant_format_duplicates_point_to_the_repeated_item() {
+        let bundle = include_str!(
+            "../../../products/evidence/fixtures/acceptance/adult-status/evidence.yaml"
+        );
+        for (list, repeated_item, path) in [
+            (
+                "        algorithms:\n          - ES256\n",
+                "          - ES256\n",
+                "/authentication/oidc/issuers/primary/algorithms/1",
+            ),
+            (
+                "        responseFormats:\n          - signed-jws\n",
+                "          - signed-jws\n",
+                "/authorityProfiles/statutory-caseworker-v1/grants/0/responseFormats/1",
+            ),
+        ] {
+            let document = edited(bundle, list, &format!("{list}{repeated_item}"));
+            let ConfigError::Refused(report) = EvidenceConfig::parse_yaml(document.as_bytes())
+                .expect_err("a repeated member of a set is refused")
+            else {
+                panic!("the refusal is a report");
+            };
+            let [diagnostic] = report.diagnostics() else {
+                panic!("expected one duplicate-item diagnostic");
+            };
+            assert_eq!(diagnostic.code, "config.duplicate-item", "{path}");
+            assert_eq!(diagnostic.path, path);
+        }
     }
 
     #[test]

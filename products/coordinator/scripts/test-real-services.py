@@ -28,7 +28,7 @@ import urllib.request
 import uuid
 
 from real_service_fixtures import (write_breg, write_casework, write_messaging, write_review_casework,
-                                   write_scheduling, BREG_RESOURCE, CASEWORK_PRINCIPALS,
+                                   write_scheduling, BREG_RESOURCE, CASEWORK_PRINCIPALS, MESSAGING_RESOURCE,
                                    CASEWORK_RESOURCE, SCHEDULING_RESOURCE, COORDINATOR_RESOURCE)
 
 REPO = Path(__file__).resolve().parents[3]
@@ -727,14 +727,15 @@ class Journey:
 
     def token_file(self, client, resource=None):
         if self.use_dev_issuer:
-            report = self.ctl("rstack", "dev", "token", self.dev_issuer_run, "--as", client)
             products_by_resource = {
                 self.issuer_resource: "breg", self.casework_resource: "casework",
-                COORDINATOR_RESOURCE: "coordinator",
+                COORDINATOR_RESOURCE: "coordinator", MESSAGING_RESOURCE: "messaging",
+                SCHEDULING_RESOURCE: "scheduling",
             }
-            product = products_by_resource.get(resource)
+            product = products_by_resource[resource] if resource is not None else None
             if resource is None and client == "staff":
                 product = "casework"
+            report = self.ctl("rstack", "dev", "token", self.dev_issuer_run, "--as", client)
             credentials = [item for item in report["credentials"]
                            if product is None or item["product"] == product]
             assert len(credentials) == 1, f"expected one credential for {client} and {resource}"
@@ -940,9 +941,11 @@ class Journey:
             for profile in client["accessProfiles"]:
                 alias = client["id"] if len(client["accessProfiles"]) == 1 else f'{client["id"]}-{profile}'
                 # The schema rehearsal needs the real token's exact principal.
-                bearer = self.token(client["id"])
+                bearer = self.token(client["id"], resource)
+                scopes = next((grant["scopes"] for grant in client.get("grants", [])
+                               if grant["audience"] == resource), client["scopes"])
                 people[alias] = {"subject": subject(bearer), "client": client["id"], "grants": {
-                    "breg": {"profile": profile, "scopes": client["scopes"], "claims": client["claims"]},
+                    "breg": {"profile": profile, "scopes": scopes, "claims": client["claims"]},
                 }}
                 if client["id"] in rehearsal_clients:
                     header = project / "fixture" / f"{alias}.header"
@@ -1562,7 +1565,7 @@ class Journey:
         private(connection, {"apiVersion": "id.registrystack.org/formats/platform/task-connection/v1alpha1",
             "kind": "PlatformTaskConnection", "caseworkUrl": self.urls["casework"],
             "tokenEndpoint": self.urls["issuer"] + "/oauth2/token", "clientAssertionAudience": self.urls["issuer"],
-            "bootstrapResource": resource,
+            "bootstrapResource": CASEWORK_RESOURCE,
             "secretProviders": {"file": {"root": str(agent_keys.resolve())}},
             "clients": {"task-agent": {"assertionKeyRef": "secret:file/" + Path(exported_agent["assertionKeyFile"]).name,
                 "resource": SCHEDULING_RESOURCE, "scopes": ["scheduling:read", "scheduling:commit"]}}})

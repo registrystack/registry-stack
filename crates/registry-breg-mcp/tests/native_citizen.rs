@@ -456,9 +456,11 @@ async fn native_citizen_gateway_and_review_share_engine_owned_authority() {
             .unwrap();
         assert_eq!(
             refused.status(),
-            404,
+            StatusCode::FORBIDDEN,
             "gateway delegation has no {operation} authority"
         );
+        let problem: Value = refused.json().await.unwrap();
+        assert_eq!(problem["code"], "profile.not-authorized");
     }
     let human = browser();
     let signed = sign_in_to(&human, &review_origin, A, &proposal).await;

@@ -316,7 +316,8 @@ impl MutationTransaction {
     /// of the current submission ends the Proposal in `rejected`; a
     /// changes-requested result leaves it submitted and revisable and records
     /// `review-returned`. A new open ask bumps the revision and records `asked`.
-    /// A mirrored ask state change bumps the revision without a lifecycle event.
+    /// A mirrored ask state change or first-mirrored terminal ask bumps the
+    /// revision without a lifecycle event.
     /// Any other result, or an observation for a submission that
     /// is no longer current, changes nothing. The caller holds the Proposal's
     /// state row lock.

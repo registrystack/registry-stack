@@ -245,21 +245,19 @@ pub(crate) async fn consume_feed(
                             "closed"
                         };
                         let inserted = tx.execute("INSERT INTO registry_internal.registry_proposal_review_asks (authority,review_request_id,ask_id,action_id,proposal_id,submission_version,text,wants,asked_at,asked_at_wire,due_at,due_at_wire,state,answered_at,closed_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,CASE WHEN $13='closed' THEN GREATEST(transaction_timestamp(),$9) ELSE $15 END) ON CONFLICT(authority,review_request_id,ask_id) DO NOTHING",&[&authority.authority,&entry.request_id,&entry.ask_id,&binding.action,&binding.proposal,&binding.version,&ask.text,&json!(ask.wants),&ask.asked_at,&ask.asked_at.to_rfc3339(),&ask.due_at,&ask.due_at.map(|at|at.to_rfc3339()),&incoming,&ask.answered_at,&ask.closed_at]).await.map_err(|_| MutationError::Unavailable)?;
-                        if inserted == 0 && incoming != "open" {
+                        let change = if inserted > 0 && current {
+                            Some(if incoming == "open" {
+                                "asked"
+                            } else {
+                                "ask-state-changed"
+                            })
+                        } else if inserted == 0 && incoming != "open" {
                             let updated = tx.execute("UPDATE registry_internal.registry_proposal_review_asks SET state=$4,answered_at=$5,closed_at=CASE WHEN $4='closed' THEN GREATEST(transaction_timestamp(),asked_at) ELSE $6 END WHERE authority=$1 AND review_request_id=$2 AND ask_id=$3 AND state='open' AND detail_erased_at IS NULL",&[&authority.authority,&entry.request_id,&entry.ask_id,&incoming,&ask.answered_at,&ask.closed_at]).await.map_err(|_| MutationError::Unavailable)?;
-                            if updated > 0 && current {
-                                mutations
-                                    .record_review_change(
-                                        &tx,
-                                        &authority.authority,
-                                        &binding.action,
-                                        binding.proposal,
-                                        binding.version,
-                                        "ask-state-changed",
-                                    )
-                                    .await?;
-                            }
-                        } else if inserted > 0 && incoming == "open" {
+                            (updated > 0 && current).then_some("ask-state-changed")
+                        } else {
+                            None
+                        };
+                        if let Some(change) = change {
                             mutations
                                 .record_review_change(
                                     &tx,
@@ -267,7 +265,7 @@ pub(crate) async fn consume_feed(
                                     &binding.action,
                                     binding.proposal,
                                     binding.version,
-                                    "asked",
+                                    change,
                                 )
                                 .await?;
                         }

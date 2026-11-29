@@ -304,7 +304,6 @@ pub struct ResourceServer {
     /// When the gateway last logged that it could not admit a request, and
     /// how many requests failed the same way since.
     admit_fault_logged: Mutex<AdmitFaultLog>,
-    peer_policy: PeerPolicy,
 }
 
 #[derive(Default)]
@@ -440,7 +439,6 @@ impl ResourceServer {
             metadata,
             refusals,
             admit_fault_logged: Mutex::new(AdmitFaultLog::default()),
-            peer_policy,
         })
     }
 

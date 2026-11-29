@@ -126,5 +126,5 @@ journeys:
           recordCapture: renamed-asset
         expect:
           outcome: refusal
-          status: 404
-          problemCode: resource.not_found
+          status: 403
+          problemCode: profile.not-authorized

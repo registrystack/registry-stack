@@ -1030,7 +1030,7 @@ impl RoleIssuers {
         );
         write_issuer_sets(&harness, &config, &evidence_config);
         let config = harness.config();
-        let resolver = config.secret_providers.resolver().unwrap();
+        let resolver = config.secret_providers.resolver(None).unwrap();
         let applicant =
             TokenAuthenticator::build(&config.applicant_tokens, &resolver, Posture::Production)
                 .await

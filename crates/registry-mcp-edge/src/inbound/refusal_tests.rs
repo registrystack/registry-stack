@@ -962,15 +962,17 @@ async fn production_refuses_development_marked_tokens() {
     let https_issuer = "https://issuer.example.test";
     let https_options = ResourceServerOptions {
         resource: RESOURCE.to_owned(),
-        issuers: vec![IssuerOptions {
+        issuers: vec![ResourceServerIssuerOptions {
             id: "main".to_owned(),
             issuer: https_issuer.to_owned(),
+            audience: RESOURCE.to_owned(),
             allow_insecure_http: false,
             algorithms: vec![AccessTokenAlgorithm::ES256],
             allowed_clients: vec![CLIENT.to_owned()],
             scope_claim: "scope".to_owned(),
             maximum_token_lifetime: Duration::from_secs(300),
             access_token_type: AccessTokenType::AtJwt,
+            declared_kinds: DeclaredKinds::None,
         }],
         required_scopes: vec![SCOPE.to_owned()],
         resource_name: "Test".to_owned(),

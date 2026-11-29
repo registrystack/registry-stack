@@ -2099,7 +2099,6 @@ mod tests {
                         claims: Map::new(),
                     },
                 )]),
-                casework_context: false,
             },
         );
         dev_plan
@@ -2430,7 +2429,6 @@ mod tests {
                     Product::Casework,
                     grant("producer", "casework:review:produce"),
                 )]),
-                casework_context: false,
             },
         );
         let err = validate_issuer_clients(&dev_plan).unwrap_err().to_string();
@@ -2479,7 +2477,6 @@ mod tests {
                         ]),
                     },
                 )]),
-                casework_context: false,
             },
         );
         dev_plan.people.insert(
@@ -2496,7 +2493,6 @@ mod tests {
                         claims: Map::new(),
                     },
                 )]),
-                casework_context: false,
             },
         );
 

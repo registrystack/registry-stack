@@ -22,6 +22,26 @@ finally:
 
 
 class NativeFixtureContracts(unittest.TestCase):
+
+    def test_dev_issuer_token_file_selects_the_requested_resource(self):
+        journey = native.Journey.__new__(native.Journey)
+        journey.use_dev_issuer = True
+        journey.issuer_resource = native.BREG_RESOURCE
+        journey.casework_resource = native.CASEWORK_RESOURCE
+        journey.dev_issuer_run = "test-run"
+        with patch.object(journey, "ctl", return_value={"credentials": [
+            {"product": "breg", "header_file": "breg-header"},
+            {"product": "casework", "header_file": "casework-header"},
+        ]}) as ctl:
+            self.assertEqual(journey.token_file("staff"), {"headerFile": "casework-header"})
+            self.assertEqual(
+                journey.token_file("staff", native.BREG_RESOURCE),
+                {"headerFile": "breg-header"},
+            )
+            with self.assertRaises(KeyError):
+                journey.token_file("staff", "urn:example:unknown")
+            self.assertEqual(ctl.call_count, 2)
+
     def test_cli_consumer_keeps_flat_casework_and_nested_coordinator_reports(self):
         journey = native.Journey.__new__(native.Journey)
         journey.bin = Path("/synthetic/bin")
@@ -128,7 +148,7 @@ class NativeFixtureContracts(unittest.TestCase):
                 "authority": "http://127.0.0.1:4",
             }
             breg_root = native.write_breg(base / "breg", urls)
-            breg_facts = yaml.safe_load((breg_root / "dev-clients.yaml").read_text())
+            breg_facts = json.loads((breg_root / "fixture/issuer-registration.json").read_text())
             self.assertNotEqual(native.CASEWORK_RESOURCE, native.BREG_RESOURCE)
             self.assertEqual(breg_facts["issuer"]["clientResources"]["staff"], native.CASEWORK_RESOURCE)
             staff = next(client for client in breg_facts["clients"] if client["id"] == "staff")
@@ -137,6 +157,12 @@ class NativeFixtureContracts(unittest.TestCase):
                 {"audience": native.BREG_RESOURCE, "scopes": ["records:get"]},
                 staff.get("grants", []),
             )
+
+            borrower_root = native.write_breg(base / "borrower", urls, borrower=True)
+            borrower_facts = json.loads((borrower_root / "fixture/issuer-registration.json").read_text())
+            borrower_staff = next(client for client in borrower_facts["clients"] if client["id"] == "staff")
+            self.assertEqual(borrower_staff["scopes"], ["records:get"])
+            self.assertNotIn("grants", borrower_staff)
 
             schema_bytes = b'{"type":"object","additionalProperties":false,"properties":{}}'
             context_schema = {

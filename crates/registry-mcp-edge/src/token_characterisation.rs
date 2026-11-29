@@ -163,7 +163,10 @@ fn static_key_document(signer: &TokenSigner) -> String {
 
 async fn observe(home: &std::path::Path, case: &FixtureCase) -> Outcome {
     let doc = load_config(home, case);
-    let secrets = doc.secret_providers.resolver().expect("secret resolver");
+    let secrets = doc
+        .secret_providers
+        .resolver(None)
+        .expect("secret resolver");
     let entries = doc
         .resource_server
         .build_issuer_entries(&secrets, None)

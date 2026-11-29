@@ -34,7 +34,6 @@ pub struct CaseworkAuthenticator {
     /// requests; they authenticate a person as strictly as reviewer profiles.
     initiator_profiles: BTreeSet<String>,
     delegated_staff_readers: BTreeMap<String, crate::DelegatedStaffReaderConfig>,
-    peer_policy: PeerPolicy,
 }
 
 /// One issuer entry's settings that the authenticator reads after the set
@@ -155,7 +154,6 @@ impl CaseworkAuthenticator {
                 .filter_map(|producer| producer.initiator_profile.clone())
                 .collect(),
             delegated_staff_readers: BTreeMap::new(),
-            peer_policy: PeerPolicy::RefuseDevelopmentPeer,
         })
     }
 
@@ -230,7 +228,7 @@ impl CaseworkAuthenticator {
 
     fn check_peer_posture(&self, token: &VerifiedToken) -> Result<(), AuthenticationError> {
         if refuses_development_assertion(token, self.peer_policy) {
-            return Err(AuthenticationError::Refused(FailedCheck::TaskGrantClaims));
+            return Err(AuthenticationError::Refused(FailedCheck::TokenClaims));
         }
         Ok(())
     }
@@ -1347,7 +1345,7 @@ mod tests {
         );
         assert_eq!(
             access_token_results(&auth, &development_mark()).await,
-            [Err(AuthenticationError::Refused(FailedCheck::TaskGrantClaims)); 5]
+            [Err(AuthenticationError::Refused(FailedCheck::TokenClaims)); 5]
         );
     }
 

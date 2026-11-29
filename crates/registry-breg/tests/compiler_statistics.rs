@@ -1720,8 +1720,12 @@ fn generated_artifacts_cover_the_effective_model_metadata_and_seven_routes() {
     let release_access_profile = &openapi["paths"]
         ["/v1/statistics/records-by-category/releases:series"]["get"]["parameters"][0];
     assert_eq!(release_access_profile["name"], "accessProfile");
-    assert_eq!(release_access_profile["required"], true);
+    assert_eq!(release_access_profile["required"], false);
     assert!(release_access_profile["schema"].get("default").is_none());
+    assert!(release_access_profile["description"]
+        .as_str()
+        .unwrap()
+        .contains("400 access-profile.ambiguous"));
     assert_eq!(
         openapi["paths"]["/v1/statistics/records-by-category/releases:series"]["get"]
             ["x-registry-defaultAccessProfile"],
@@ -1747,8 +1751,60 @@ fn generated_artifacts_cover_the_effective_model_metadata_and_seven_routes() {
         .collect::<BTreeSet<_>>();
     assert_eq!(
         dry_run_statuses,
-        BTreeSet::from(["200", "400", "401", "404", "409", "415", "422", "500", "503", "504"])
+        BTreeSet::from([
+            "200", "400", "401", "403", "404", "409", "415", "422", "500", "503", "504"
+        ])
     );
+    let problem_validator = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&openapi["components"]["schemas"]["Problem"])
+        .expect("Problem schema compiles");
+    for (path, item) in openapi["paths"].as_object().unwrap() {
+        if !path.starts_with("/v1/statistics/") {
+            continue;
+        }
+        for operation in item.as_object().unwrap().values() {
+            let op_name = operation["x-registry-statisticalOperation"]
+                .as_str()
+                .unwrap();
+            let profile_param = operation["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|parameter| {
+                    parameter["in"] == "query" && parameter["name"] == "accessProfile"
+                })
+                .expect("statistical operation declares accessProfile");
+            assert_eq!(profile_param["required"], false, "{path}");
+            let forbidden = &operation["responses"]["403"]["content"]["application/problem+json"]
+                ["examples"]["profile.not-authorized"]["value"];
+            assert_eq!(forbidden["code"], "profile.not-authorized", "{path}");
+            assert!(
+                problem_validator.is_valid(forbidden),
+                "{path} 403 example validates against Problem"
+            );
+            let ambiguous = operation["responses"]["400"]["content"]["application/problem+json"]
+                .get("examples")
+                .and_then(|examples| examples.get("access-profile.ambiguous"))
+                .and_then(|entry| entry.get("value"));
+            if matches!(
+                op_name,
+                "publish-release" | "dry-run-release" | "withdraw-release"
+            ) {
+                assert!(
+                    ambiguous.is_none(),
+                    "{path} single-publisher operation does not advertise 400 ambiguity"
+                );
+            } else {
+                let ambiguous = ambiguous.expect("multi-profile read advertises 400 ambiguity");
+                assert_eq!(ambiguous["code"], "access-profile.ambiguous", "{path}");
+                assert!(
+                    problem_validator.is_valid(ambiguous),
+                    "{path} 400 ambiguity example validates against Problem"
+                );
+            }
+        }
+    }
     assert_eq!(
         openapi["paths"]
             ["/v1/statistics/records-by-category/releases/{period}/versions/{version}/withdrawal"]
@@ -1804,12 +1860,32 @@ fn generated_artifacts_cover_the_effective_model_metadata_and_seven_routes() {
 
     let mut with_default = source();
     with_default["accessProfiles"]["reader"]["default"] = json!(true);
+    with_default["accessProfiles"]["statistician"] = json!({
+        "principalClaim": "principal",
+        "requiredScopes": ["statistics.exact"],
+        "permissions": {"datasets": [{"dataset": "records-by-category", "operations": ["read-exact"]}]}
+    });
+    with_default["statisticalDatasets"]["records-by-category"]["exactReads"] =
+        json!({"accessProfile": "publisher"});
     let compiled = compile(&with_default).expect("configured statistical default compiles");
     let openapi = artifact_json(&compiled, "generated/openapi.json");
     let release = &openapi["paths"]["/v1/statistics/records-by-category/releases"]["get"];
     assert_eq!(release["parameters"][0]["required"], false);
     assert_eq!(release["parameters"][0]["schema"]["default"], "reader");
     assert_eq!(release["x-registry-defaultAccessProfile"], "reader");
+    let exact = &openapi["paths"]["/v1/statistics/records-by-category:exact"]["get"];
+    assert_eq!(exact["parameters"][0]["required"], false);
+    assert_eq!(exact["parameters"][0]["schema"]["default"], "statistician");
+    assert_eq!(
+        exact["responses"]["403"]["content"]["application/problem+json"]["examples"]
+            ["profile.not-authorized"]["value"]["code"],
+        "profile.not-authorized"
+    );
+    assert_eq!(
+        exact["responses"]["400"]["content"]["application/problem+json"]["examples"]
+            ["access-profile.ambiguous"]["value"]["code"],
+        "access-profile.ambiguous"
+    );
 }
 
 #[test]

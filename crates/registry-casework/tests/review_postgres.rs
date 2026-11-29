@@ -14307,18 +14307,28 @@ async fn c2_fix_pause_expiry_and_resume_are_audited_in_both_orders() {
             .await
             .unwrap();
         fixture.database.batch_execute("BEGIN").await.unwrap();
-        if expiry_first {
-            fixture.database.query("SELECT clock_occurrence_id FROM casework_review_clock_occurrences WHERE request_id=$1 FOR UPDATE", &[&request_id]).await.unwrap();
+        let lock_holder: i32 = if expiry_first {
+            fixture
+                .database
+                .query_one(
+                    "SELECT pg_backend_pid() FROM casework_review_clock_occurrences
+                     WHERE request_id=$1 FOR UPDATE",
+                    &[&request_id],
+                )
+                .await
+                .expect("lock the paused clock")
+                .get(0)
         } else {
             fixture
                 .database
-                .query(
-                    "SELECT ask_id FROM casework_review_asks WHERE ask_id=$1 FOR UPDATE",
+                .query_one(
+                    "SELECT pg_backend_pid() FROM casework_review_asks WHERE ask_id=$1 FOR UPDATE",
                     &[&asked.ask.ask_id],
                 )
                 .await
-                .unwrap();
-        }
+                .expect("lock the open ask")
+                .get(0)
+        };
         let answer = service.answer_review_ask(
             &fixture.producer,
             request_id,
@@ -14332,13 +14342,13 @@ async fn c2_fix_pause_expiry_and_resume_are_audited_in_both_orders() {
         let expiry = service.process_due_review_clocks(100);
         tokio::pin!(answer, expiry);
         if expiry_first {
-            tokio::select! {
+            let expiry_pid = tokio::select! {
                 result = &mut expiry => panic!("expiry must wait on the clock lock: {result:?}"),
-                () = c2_wait_for_blocked_sessions(&fixture, 1) => {}
-            }
+                pid = c2_wait_for_blocked_session(&fixture, lock_holder, "expiry on the clock") => pid,
+            };
             tokio::select! {
                 result = &mut answer => panic!("answer must wait behind expiry: {result:?}"),
-                () = c2_wait_for_blocked_sessions(&fixture, 2) => {}
+                _ = c2_wait_for_blocked_session(&fixture, expiry_pid, "answer behind expiry") => {}
             }
             release_lock(&fixture).await;
             let (expiry, answer) = tokio::join!(&mut expiry, &mut answer);
@@ -14347,7 +14357,7 @@ async fn c2_fix_pause_expiry_and_resume_are_audited_in_both_orders() {
         } else {
             tokio::select! {
                 result = &mut answer => panic!("answer must wait on the ask lock: {result:?}"),
-                () = c2_wait_for_blocked_sessions(&fixture, 1) => {}
+                _ = c2_wait_for_blocked_session(&fixture, lock_holder, "answer on the ask") => {}
             }
             assert_eq!(
                 expiry.await.unwrap(),
@@ -14374,15 +14384,34 @@ async fn c2_fix_pause_expiry_and_resume_are_audited_in_both_orders() {
     }
 }
 
-async fn c2_wait_for_blocked_sessions(fixture: &Fixture, minimum: i64) {
+async fn c2_wait_for_blocked_session(fixture: &Fixture, blocker_pid: i32, phase: &str) -> i32 {
+    // The producer feed advisory lock can also block operations across schemas.
+    // Require the intended blocker before advancing the other operation.
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            fixture.database.batch_execute("SELECT pg_stat_clear_snapshot()").await.unwrap();
-            let waiting:i64 = fixture.database.query_one("SELECT count(*) FROM pg_stat_activity WHERE application_name=$1 AND wait_event_type='Lock' AND pid<>pg_backend_pid()", &[&fixture.application_name]).await.unwrap().get(0);
-            if waiting >= minimum { return; }
+            fixture
+                .database
+                .batch_execute("SELECT pg_stat_clear_snapshot()")
+                .await
+                .expect("refresh the activity snapshot in the lock-holding transaction");
+            if let Some(row) = fixture
+                .database
+                .query_opt(
+                    "SELECT pid FROM pg_stat_activity
+                     WHERE datname=current_database() AND application_name=$1
+                       AND $2=ANY(pg_blocking_pids(pid))",
+                    &[&fixture.application_name, &blocker_pid],
+                )
+                .await
+                .expect("inspect the database lock dependency")
+            {
+                return row.get(0);
+            }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-    }).await.expect("the intended transaction order must be observed, without timing guesses");
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {phase} (blocker PID {blocker_pid})"))
 }
 
 #[tokio::test]

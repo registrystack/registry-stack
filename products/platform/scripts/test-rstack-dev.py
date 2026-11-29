@@ -1263,11 +1263,12 @@ def verify_native_handoff(root, bin_dir, env):
     before = files(checkout)
     report = dev(bin_dir, env, checkout, "start", ".")
     try:
-        assert report["scenarios"][0]["id"] == "native-review-handoff"
-        assert report["scenarios"][0]["result"] == "passed"
+        [scenario] = report["scenarios"]
+        assert scenario["id"] == "native-review-ask-answer-handoff"
+        assert scenario["result"] == "passed"
         assert files(checkout) == before
         print(
-            "Native review handoff, reviewer context and separately authorized BReg apply passed"
+            "Native review handoff, Ask and Answer exchange, and separately authorized BReg apply passed"
         )
     finally:
         dev(bin_dir, env, checkout, "stop", report["run_id"])
@@ -1742,7 +1743,10 @@ def verify_offline_plan(root, bin_dir, project):
     assert refused["status"] == "domain-refusal"
     assert diagnostic["path"] == "/products/0/audience"
     assert diagnostic["message"].startswith("Casework refuses"), diagnostic
-    assert "contextProviders.registry.resource: " in diagnostic["message"], diagnostic
+    assert (
+        "contextProviders.registry.humanSourceAuthentication.audience: "
+        "the resource must be one absolute URI without a fragment or userinfo."
+    ) in diagnostic["message"], diagnostic
     assert not state.exists()
     print("Offline checks resolve product profiles with only the authoring tools")
 

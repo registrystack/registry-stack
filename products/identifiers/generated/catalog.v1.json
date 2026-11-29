@@ -48,7 +48,7 @@
       "description": "JSON-LD namespace for Registry Manifest terms.",
       "source": {
         "path": "crates/registry-manifest-core/src/lib.rs",
-        "sha256": "707b3d0306d9eab8e4f8148310482ceff7912368c50b147931dceafe54dadc74"
+        "sha256": "d160f0348543a570ee8c4c54ecf5d53415a9afeb98851c5eab839e6129a75b8a"
       }
     },
     {
@@ -4270,16 +4270,54 @@
       }
     },
     {
+      "uri": "https://id.registrystack.org/problems/registry-platform/identity/method-override-refused",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Method override not accepted",
+      "description": "The identity provider's front gateway does not accept a request that carries a header asking to replace its HTTP method.",
+      "source": {
+        "path": "crates/registry-thunderid-tooling/src/front_gateway.rs",
+        "sha256": "ed602072959c3b091832275363fb013fd1fc92c7b36a3497bcf688372f95408e"
+      },
+      "problem": {
+        "code": "identity.method-override-refused",
+        "httpStatuses": [
+          403
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/session/busy",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Busy",
+      "description": "The session service has no capacity for another sign-in.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "86b338860fd4964b78b7b6cd4b8ea7b8157dc3ae9fb596440b7bc94f95914f12"
+      },
+      "problem": {
+        "code": "session.busy",
+        "httpStatuses": [
+          503
+        ]
+      }
+    },
+    {
       "uri": "https://id.registrystack.org/problems/registry-platform/session/expired",
       "kind": "problem",
       "status": "active",
-      "compatibilityLine": "v1",
+      "compatibilityLine": "v1alpha1",
       "owner": "platform",
       "title": "Session expired",
-      "description": "The session service requires the caller to sign in again.",
+      "description": "The session is absent, expired, or no longer valid. Sign in again.",
       "source": {
-        "path": "clients/typescript/core.ts",
-        "sha256": "2d176558a97aab1f6991ba954106a8a36a414da6167d725fda014b5300da6e0f"
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "86b338860fd4964b78b7b6cd4b8ea7b8157dc3ae9fb596440b7bc94f95914f12"
       },
       "problem": {
         "code": "session.expired",
@@ -4289,16 +4327,130 @@
       }
     },
     {
+      "uri": "https://id.registrystack.org/problems/registry-platform/session/internal",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Something went wrong",
+      "description": "The session service cannot complete the request.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "86b338860fd4964b78b7b6cd4b8ea7b8157dc3ae9fb596440b7bc94f95914f12"
+      },
+      "problem": {
+        "code": "session.internal",
+        "httpStatuses": [
+          500
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/session/method-not-allowed",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Method not allowed",
+      "description": "The session route does not accept this HTTP method.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "86b338860fd4964b78b7b6cd4b8ea7b8157dc3ae9fb596440b7bc94f95914f12"
+      },
+      "problem": {
+        "code": "session.method-not-allowed",
+        "httpStatuses": [
+          405
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/session/not-found",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Not found",
+      "description": "The requested session route does not exist.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "86b338860fd4964b78b7b6cd4b8ea7b8157dc3ae9fb596440b7bc94f95914f12"
+      },
+      "problem": {
+        "code": "session.not-found",
+        "httpStatuses": [
+          404
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/session/rate-limited",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Too many requests",
+      "description": "The session service's request limit has been reached.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "86b338860fd4964b78b7b6cd4b8ea7b8157dc3ae9fb596440b7bc94f95914f12"
+      },
+      "problem": {
+        "code": "session.rate-limited",
+        "httpStatuses": [
+          429
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/session/refused",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Forbidden",
+      "description": "The request is not permitted by the session's route or origin rules.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "86b338860fd4964b78b7b6cd4b8ea7b8157dc3ae9fb596440b7bc94f95914f12"
+      },
+      "problem": {
+        "code": "session.refused",
+        "httpStatuses": [
+          403
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/session/return-refused",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Return path not accepted",
+      "description": "The return path is not an allowed local page route.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "86b338860fd4964b78b7b6cd4b8ea7b8157dc3ae9fb596440b7bc94f95914f12"
+      },
+      "problem": {
+        "code": "session.return-refused",
+        "httpStatuses": [
+          400
+        ]
+      }
+    },
+    {
       "uri": "https://id.registrystack.org/problems/registry-platform/session/unavailable",
       "kind": "problem",
       "status": "active",
-      "compatibilityLine": "v1",
+      "compatibilityLine": "v1alpha1",
       "owner": "platform",
-      "title": "Session unavailable",
-      "description": "The session service could not determine the session state.",
+      "title": "Session service unavailable",
+      "description": "The session check cannot complete. Retry later.",
       "source": {
-        "path": "clients/typescript/core.ts",
-        "sha256": "2d176558a97aab1f6991ba954106a8a36a414da6167d725fda014b5300da6e0f"
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "86b338860fd4964b78b7b6cd4b8ea7b8157dc3ae9fb596440b7bc94f95914f12"
       },
       "problem": {
         "code": "session.unavailable",
@@ -5288,7 +5440,7 @@
       "description": "Base Registry Engine portable Action contract export schema, reproduced from the canonical compiled project.",
       "source": {
         "path": "crates/registry-breg/src/artifacts.rs",
-        "sha256": "d313b77d38c9aefaf67d28daa67455fab8d6c76b8d6a67952c7fcf34cef7f5ed"
+        "sha256": "d22f4fecdb77c69ddaab07a7847901cf8ad70a32619e1a5e77cb5fd505e8aeff"
       },
       "artifact": {
         "path": "products/breg/generated/facility/generated/action-contracts.schema.json",
@@ -5324,29 +5476,11 @@
       "description": "Base Registry Engine tool-file JSON Schemas at version v1alpha1.",
       "source": {
         "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "0d573722da697acc15b6b74b4e86627d022f3e98f1a040ffc556816492aca83d"
+        "sha256": "7b301a42961b96b2ba696f0c6a412275ed7dc21fb03e18d42e66a57e7c05440a"
       },
       "artifact": {
         "path": "products/breg/generated/tools/backup-binding.v1alpha1.schema.json",
         "sha256": "f52ad0028a6479717062d38de052df5c1d8e1b0c8b63c478980a3897cc2675cd",
-        "mediaType": "application/schema+json"
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/schemas/breg/dev-clients/dev-clients.v1alpha1.schema.json",
-      "kind": "schema",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "breg",
-      "title": "Base Registry Engine development clients",
-      "description": "Base Registry Engine tool-file JSON Schemas at version v1alpha1.",
-      "source": {
-        "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "0d573722da697acc15b6b74b4e86627d022f3e98f1a040ffc556816492aca83d"
-      },
-      "artifact": {
-        "path": "products/breg/generated/tools/dev-clients.v1alpha1.schema.json",
-        "sha256": "5a33ba1fff063e73ac509b2fcde30902a6f06766d8479cc212a41dc4fb14bf9a",
         "mediaType": "application/schema+json"
       }
     },
@@ -5396,7 +5530,7 @@
       "description": "Base Registry Engine tool-file JSON Schemas at version v1alpha1.",
       "source": {
         "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "0d573722da697acc15b6b74b4e86627d022f3e98f1a040ffc556816492aca83d"
+        "sha256": "7b301a42961b96b2ba696f0c6a412275ed7dc21fb03e18d42e66a57e7c05440a"
       },
       "artifact": {
         "path": "products/breg/generated/tools/example-scenarios.v1alpha1.schema.json",
@@ -5414,7 +5548,7 @@
       "description": "Base Registry Engine tool-file JSON Schemas at version v1.",
       "source": {
         "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "0d573722da697acc15b6b74b4e86627d022f3e98f1a040ffc556816492aca83d"
+        "sha256": "7b301a42961b96b2ba696f0c6a412275ed7dc21fb03e18d42e66a57e7c05440a"
       },
       "artifact": {
         "path": "products/breg/generated/tools/journeys.v1.schema.json",
@@ -5468,7 +5602,7 @@
       "description": "Base Registry Engine tool-file JSON Schemas at version v1alpha1.",
       "source": {
         "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "0d573722da697acc15b6b74b4e86627d022f3e98f1a040ffc556816492aca83d"
+        "sha256": "7b301a42961b96b2ba696f0c6a412275ed7dc21fb03e18d42e66a57e7c05440a"
       },
       "artifact": {
         "path": "products/breg/generated/tools/migration-descriptor.v1alpha1.schema.json",
@@ -5504,7 +5638,7 @@
       "description": "Base Registry Engine tool-file JSON Schemas at version v1alpha1.",
       "source": {
         "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "0d573722da697acc15b6b74b4e86627d022f3e98f1a040ffc556816492aca83d"
+        "sha256": "7b301a42961b96b2ba696f0c6a412275ed7dc21fb03e18d42e66a57e7c05440a"
       },
       "artifact": {
         "path": "products/breg/generated/tools/model-selection.v1alpha1.schema.json",
@@ -5648,7 +5782,7 @@
       "description": "Base Registry Engine tool-file JSON Schemas at version v1.",
       "source": {
         "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "0d573722da697acc15b6b74b4e86627d022f3e98f1a040ffc556816492aca83d"
+        "sha256": "7b301a42961b96b2ba696f0c6a412275ed7dc21fb03e18d42e66a57e7c05440a"
       },
       "artifact": {
         "path": "products/breg/generated/tools/schema-test-credentials.v1.schema.json",
@@ -5774,7 +5908,7 @@
       "description": "Registry Coordinator runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/runtime.rs",
-        "sha256": "71330b9a810a5fff0768360c6787e62f0c1edf5fef6890575d756f9d938bc342"
+        "sha256": "ea5b398d0e9dba0bd0561360847d1b176c1de5e36d0a4ad1d4bcc3823c371816"
       },
       "artifact": {
         "path": "products/coordinator/generated/runtime/runtime.schema.json",
@@ -6278,11 +6412,11 @@
       "description": "Registry Manifest metadata manifest and profile descriptor JSON Schema.",
       "source": {
         "path": "crates/registry-manifest-cli/src/schema.rs",
-        "sha256": "19d037ee50b143b70576b4ce50808883e0ccb831373f72d42beed770a67d8eae"
+        "sha256": "e45bdf4ca0bd37e855daea721e83040321d8bc03f4280cd4e77d0e33eeaff807"
       },
       "artifact": {
         "path": "products/manifest/schemas/metadata.schema.json",
-        "sha256": "b68362a53e0abd42941a79dc6bd280538a5510c9046dc8fb53cbdd29be3d898e",
+        "sha256": "9342b3be6c4d7f8cbade9adb0e23c5ccef7fcd783e7a5a071e2c4d539c8ffcb6",
         "mediaType": "application/schema+json"
       }
     },
@@ -6296,11 +6430,11 @@
       "description": "Registry Manifest metadata manifest and profile descriptor JSON Schema.",
       "source": {
         "path": "crates/registry-manifest-cli/src/schema.rs",
-        "sha256": "19d037ee50b143b70576b4ce50808883e0ccb831373f72d42beed770a67d8eae"
+        "sha256": "e45bdf4ca0bd37e855daea721e83040321d8bc03f4280cd4e77d0e33eeaff807"
       },
       "artifact": {
         "path": "products/manifest/schemas/profile.schema.json",
-        "sha256": "f8e367082254b713f8347ccb9055d7ac527ddef43b06b33239f8d81d0ed11012",
+        "sha256": "553d09e827b831d23fe712b6dd21cc5b92cdeca8d80a03a88ae68a6ca695a8c0",
         "mediaType": "application/schema+json"
       }
     },
@@ -6440,7 +6574,7 @@
       "description": "Report of the shared `provision` command that creates a product's PostgreSQL roles, database, schemas and extensions.",
       "source": {
         "path": "crates/registry-platform-provision/src/cli.rs",
-        "sha256": "0f932a94a50e2ef9af6bfc925519d91eb319c9851cc24040727ef660ba3c51d7"
+        "sha256": "2391073dbd2c50edb940a532d5e8cf364a97b3564a4195a52a5d78bee182df83"
       },
       "artifact": {
         "path": "crates/registry-platform-provision/schema/provision-report.schema.json",
@@ -6458,11 +6592,11 @@
       "description": "Registry Stack identity deployment JSON Schema.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/schema.rs",
-        "sha256": "3c54de0035540767520565700458e3bb8cf74eb4394ca6c67b908f045a76211b"
+        "sha256": "20b561a8cbc383e477a4dbd4e68030aaedb7a107cd938ce44069bce1463182d6"
       },
       "artifact": {
         "path": "products/platform/schemas/identity-deployment.schema.json",
-        "sha256": "8ee29e2365268b001835cd3692eb37ad89d0b26c099996f6644c43e42867f6e9",
+        "sha256": "352e091d96564ff7b0a373f925803f45bcf0eef5dae115b798de6003ca429254",
         "mediaType": "application/schema+json"
       }
     },
@@ -6476,7 +6610,7 @@
       "description": "Registry Stack product identity facts JSON Schema.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/schema.rs",
-        "sha256": "3c54de0035540767520565700458e3bb8cf74eb4394ca6c67b908f045a76211b"
+        "sha256": "20b561a8cbc383e477a4dbd4e68030aaedb7a107cd938ce44069bce1463182d6"
       },
       "artifact": {
         "path": "products/platform/schemas/identity-facts.schema.json",
@@ -6512,11 +6646,29 @@
       "description": "rstack error report JSON Schema.",
       "source": {
         "path": "crates/registry-rstack/src/cli.rs",
-        "sha256": "1bc5772fdfb478e0791e09158c0400ff5f5b2930cd00596bd00ecc2f3dca474f"
+        "sha256": "a2fc81c97f1e91065d760c9cdb541c4ef5c091f5f609a32e56a938aab13ffc34"
       },
       "artifact": {
         "path": "products/platform/schemas/rstack-dev-error.v1.schema.json",
         "sha256": "a0d0429e5fbd348f029607c9f6ef6c945a04001ff1d6dc2e86eea237d74674b7",
+        "mediaType": "application/schema+json"
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/schemas/platform/session-runtime/session-runtime.v1alpha1.schema.json",
+      "kind": "schema",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Registry Stack session service runtime configuration",
+      "description": "Registry Stack session service runtime configuration JSON Schema.",
+      "source": {
+        "path": "crates/registry-session/src/schema.rs",
+        "sha256": "1da3941d0a9788fe51dd8529232e8883a30774fbfed4ef33f7c4e02bf6b78e0b"
+      },
+      "artifact": {
+        "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
+        "sha256": "4b76cc605dbd78565544a08c48add089ab683167b8908271d4a256dcbb10c2f5",
         "mediaType": "application/schema+json"
       }
     },
@@ -6530,7 +6682,7 @@
       "description": "Registry Stack task connection JSON Schema.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/schema.rs",
-        "sha256": "3c54de0035540767520565700458e3bb8cf74eb4394ca6c67b908f045a76211b"
+        "sha256": "20b561a8cbc383e477a4dbd4e68030aaedb7a107cd938ce44069bce1463182d6"
       },
       "artifact": {
         "path": "products/platform/schemas/task-connection.schema.json",
@@ -6557,38 +6709,38 @@
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/render/bundle/bundle.v1alpha1.schema.json",
-      "kind": "schema",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "render",
-      "title": "Registry Render bundle manifest",
-      "description": "Registry Render bundle manifest, label table, and runtime configuration JSON Schema.",
-      "source": {
-        "path": "crates/registry-render/src/schema.rs",
-        "sha256": "41e2f06c15f3a703d89c7e04551a25f6e725cbc55c58f63cfef81d708243f8ca"
-      },
-      "artifact": {
-        "path": "products/render/schemas/bundle.schema.json",
-        "sha256": "cdc74748bb3e149abc012ed32d5f3518867e70465a51a88628df99903bd9df5f",
-        "mediaType": "application/schema+json"
-      }
-    },
-    {
       "uri": "https://id.registrystack.org/schemas/render/labels/labels.v1alpha1.schema.json",
       "kind": "schema",
       "status": "active",
       "compatibilityLine": "v1alpha1",
       "owner": "render",
       "title": "Registry Render label table",
-      "description": "Registry Render bundle manifest, label table, and runtime configuration JSON Schema.",
+      "description": "Registry Render project, label table, and runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-render/src/schema.rs",
-        "sha256": "41e2f06c15f3a703d89c7e04551a25f6e725cbc55c58f63cfef81d708243f8ca"
+        "sha256": "1ecb5e7d842e79f05a2419c3c8ee772d30ec8d6b75b510cb1f5e4dc263c04fd3"
       },
       "artifact": {
         "path": "products/render/schemas/labels.schema.json",
         "sha256": "f511f546980251198954678790b986a5aa2cb4f037bd463f20531b8c9736d28b",
+        "mediaType": "application/schema+json"
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/schemas/render/project/project.v1alpha1.schema.json",
+      "kind": "schema",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "render",
+      "title": "Registry Render project",
+      "description": "Registry Render project, label table, and runtime configuration JSON Schema.",
+      "source": {
+        "path": "crates/registry-render/src/schema.rs",
+        "sha256": "1ecb5e7d842e79f05a2419c3c8ee772d30ec8d6b75b510cb1f5e4dc263c04fd3"
+      },
+      "artifact": {
+        "path": "products/render/schemas/project.schema.json",
+        "sha256": "4fa267291f742eab477f9874ec79ce4f8a9cf2cb7455fc5f1cdafc3f169e782b",
         "mediaType": "application/schema+json"
       }
     },
@@ -6599,10 +6751,10 @@
       "compatibilityLine": "v1alpha1",
       "owner": "render",
       "title": "Registry Render runtime configuration",
-      "description": "Registry Render bundle manifest, label table, and runtime configuration JSON Schema.",
+      "description": "Registry Render project, label table, and runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-render/src/schema.rs",
-        "sha256": "41e2f06c15f3a703d89c7e04551a25f6e725cbc55c58f63cfef81d708243f8ca"
+        "sha256": "1ecb5e7d842e79f05a2419c3c8ee772d30ec8d6b75b510cb1f5e4dc263c04fd3"
       },
       "artifact": {
         "path": "products/render/schemas/runtime.schema.json",
@@ -6624,7 +6776,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/dev.v1alpha1.schema.json",
-        "sha256": "7c32a3b37c9355bb4c4b2df68b0d03d686d83ca17731f025e883e9d5c17793c9",
+        "sha256": "0f0264ec3a7e3d1d17e7af62c9f408f1c5b46202913f698622c391cb65d3ad1c",
         "mediaType": "application/schema+json"
       }
     },

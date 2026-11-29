@@ -2971,6 +2971,7 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
     let series_path = "/v1/statistics/records-by-category/releases:series";
     let latest_path = "/v1/statistics/records-by-category/releases/{period}";
     let publish_path = "/v1/statistics/records-by-category/releases/{period}/versions";
+    let dry_run_path = "/v1/statistics/records-by-category/releases/{period}/versions:dry-run";
     let exact_path = "/v1/statistics/records-by-category/releases/{period}/versions/{version}";
     let withdrawal_path =
         "/v1/statistics/records-by-category/releases/{period}/versions/{version}/withdrawal";
@@ -2997,7 +2998,7 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
         &[
             ("query", "$skiptoken", false),
             ("query", "$top", false),
-            ("query", "accessProfile", true),
+            ("query", "accessProfile", false),
             ("header", "traceparent", false),
         ],
     );
@@ -3006,7 +3007,7 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
         series_path,
         "get",
         &[
-            ("query", "accessProfile", true),
+            ("query", "accessProfile", false),
             ("query", "from", true),
             ("query", "status", false),
             ("query", "to", true),
@@ -3020,7 +3021,7 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
         "get",
         &[
             ("path", "period", true),
-            ("query", "accessProfile", true),
+            ("query", "accessProfile", false),
             ("query", "status", false),
             ("header", "Accept", false),
             ("header", "traceparent", false),
@@ -3033,7 +3034,7 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
         &[
             ("path", "period", true),
             ("path", "version", true),
-            ("query", "accessProfile", true),
+            ("query", "accessProfile", false),
             ("header", "Accept", false),
             ("header", "traceparent", false),
         ],
@@ -3046,6 +3047,16 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
             ("path", "period", true),
             ("query", "accessProfile", false),
             ("header", "Idempotency-Key", true),
+            ("header", "traceparent", false),
+        ],
+    );
+    assert_operation_parameters(
+        &publisher_openapi,
+        dry_run_path,
+        "post",
+        &[
+            ("path", "period", true),
+            ("query", "accessProfile", false),
             ("header", "traceparent", false),
         ],
     );
@@ -3092,6 +3103,12 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
     );
     assert_request_media(
         &publisher_openapi,
+        dry_run_path,
+        "post",
+        &["application/json"],
+    );
+    assert_request_media(
+        &publisher_openapi,
         withdrawal_path,
         "post",
         &["application/json"],
@@ -3105,11 +3122,126 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
     );
     assert_operation_media(
         &publisher_openapi,
+        dry_run_path,
+        "post",
+        "200",
+        &["application/json"],
+    );
+    assert_operation_media(
+        &publisher_openapi,
         withdrawal_path,
         "post",
         "200",
         &["application/json"],
     );
+
+    // Every compiled statistical route validates its live 403 refusal against OpenAPI.
+    for (openapi, path, method, uri, caller, headers, body) in [
+        (
+            &analyst_openapi,
+            live_path,
+            "get",
+            format!("{live_path}?accessProfile=reader&from={prior_period}&to={current_period}"),
+            claims("reader", false),
+            vec![],
+            Vec::new(),
+        ),
+        (
+            &reader_openapi,
+            list_path,
+            "get",
+            format!("{list_path}?accessProfile=seed"),
+            claims("seed", false),
+            vec![],
+            Vec::new(),
+        ),
+        (
+            &reader_openapi,
+            series_path,
+            "get",
+            format!("{series_path}?accessProfile=seed&from={prior_period}&to={prior_period}"),
+            claims("seed", false),
+            vec![],
+            Vec::new(),
+        ),
+        (
+            &reader_openapi,
+            latest_path,
+            "get",
+            format!("/v1/statistics/records-by-category/releases/{prior_period}?accessProfile=seed"),
+            claims("seed", false),
+            vec![],
+            Vec::new(),
+        ),
+        (
+            &reader_openapi,
+            exact_path,
+            "get",
+            format!("/v1/statistics/records-by-category/releases/{prior_period}/versions/1?accessProfile=seed"),
+            claims("seed", false),
+            vec![],
+            Vec::new(),
+        ),
+        (
+            &publisher_openapi,
+            publish_path,
+            "post",
+            format!("/v1/statistics/records-by-category/releases/{prior_period}/versions?accessProfile=reader"),
+            claims("reader", false),
+            vec![
+                ("content-type", "application/json"),
+                ("idempotency-key", "openapi-forbidden-publish"),
+            ],
+            serde_json::to_vec(&json!({"status":"provisional"})).expect("body serializes"),
+        ),
+        (
+            &publisher_openapi,
+            dry_run_path,
+            "post",
+            format!("/v1/statistics/records-by-category/releases/{prior_period}/versions:dry-run?accessProfile=reader"),
+            claims("reader", false),
+            vec![("content-type", "application/json")],
+            serde_json::to_vec(&json!({"status":"provisional"})).expect("body serializes"),
+        ),
+        (
+            &publisher_openapi,
+            withdrawal_path,
+            "post",
+            format!("/v1/statistics/records-by-category/releases/{prior_period}/versions/1/withdrawal?accessProfile=reader"),
+            claims("reader", false),
+            vec![
+                ("content-type", "application/json"),
+                ("idempotency-key", "openapi-forbidden-withdrawal"),
+            ],
+            serde_json::to_vec(&json!({"reason":"source-data-error"})).expect("body serializes"),
+        ),
+    ] {
+        let http_method = if method == "post" {
+            Method::POST
+        } else {
+            Method::GET
+        };
+        let denied = send(&app, http_method, &uri, Some(caller), &headers, body).await;
+        let denied = validate_openapi_json_response(openapi, path, method, denied, 403).await;
+        assert_eq!(denied["code"], "profile.not-authorized", "{method} {path}");
+    }
+
+    // Omitting accessProfile on a publisher route admits the sole publisher profile.
+    let dry_run_body = json!({"status":"provisional"});
+    validate_openapi_request(&publisher_openapi, dry_run_path, "post", &dry_run_body);
+    let dry_run = send(
+        &app,
+        Method::POST,
+        &format!("/v1/statistics/records-by-category/releases/{prior_period}/versions:dry-run"),
+        Some(claims("publisher", false)),
+        &[("content-type", "application/json")],
+        serde_json::to_vec(&dry_run_body).expect("dry-run request serializes"),
+    )
+    .await;
+    let dry_run =
+        validate_openapi_json_response(&publisher_openapi, dry_run_path, "post", dry_run, 200)
+            .await;
+    assert_eq!(dry_run["document"]["release"]["version"], 1);
 
     let live = send(
         &app,
@@ -3380,11 +3512,17 @@ async fn caller_filtered_openapi_hides_an_inaccessible_statistical_default() {
         None,
     );
     let openapi = openapi_for(&app, "analyst-wide", true).await;
+    let reader_openapi = openapi_for(&app, "reader", false).await;
     let path = "/v1/statistics/records-by-category:live";
+    let list_path = "/v1/statistics/records-by-category/releases";
     let profile = operation_parameter(&openapi, path, "get", "query", "accessProfile");
-    assert_eq!(profile["required"], true);
+    assert_eq!(profile["required"], false);
     assert!(profile["schema"].get("default").is_none());
     assert_eq!(profile["schema"]["const"], "analyst-wide");
+    assert!(profile["description"]
+        .as_str()
+        .unwrap()
+        .contains("400 access-profile.ambiguous"));
     let operation = &openapi["paths"][path]["get"];
     assert_eq!(operation["x-registry-accessProfile"], "analyst-wide");
     assert!(operation.get("x-registry-accessProfiles").is_none());
@@ -3417,6 +3555,67 @@ async fn caller_filtered_openapi_hides_an_inaccessible_statistical_default() {
     .await;
     let explicit = validate_openapi_json_response(&openapi, path, "get", explicit, 200).await;
     assert_eq!(explicit["live"]["accessProfile"], "analyst-wide");
+
+    // Without the configured default's scope, omitting accessProfile on a release route
+    // where both analyst-wide and reader admit returns 400 access-profile.ambiguous
+    // without appending a refusal audit record.
+    let audit_before_ambiguous = database.audit_records().len();
+    let ambiguous = send(
+        &app,
+        Method::GET,
+        list_path,
+        Some(claims("analyst-wide", true)),
+        &[],
+        Vec::new(),
+    )
+    .await;
+    let ambiguous =
+        validate_openapi_json_response(&openapi, list_path, "get", ambiguous, 400).await;
+    assert_eq!(ambiguous["code"], "access-profile.ambiguous");
+    assert_eq!(
+        ambiguous["accessProfiles"],
+        json!(["analyst-wide", "reader"])
+    );
+    assert_eq!(
+        database.audit_records().len(),
+        audit_before_ambiguous,
+        "400 access-profile.ambiguous returns directly without a refusal audit record"
+    );
+
+    // When only reader admits a release route (configured default analyst does not),
+    // omitting accessProfile admits reader.
+    let sole_reader = send(
+        &app,
+        Method::GET,
+        list_path,
+        Some(claims("reader", false)),
+        &[],
+        Vec::new(),
+    )
+    .await;
+    let sole_reader =
+        validate_openapi_json_response(&reader_openapi, list_path, "get", sole_reader, 200).await;
+    assert_eq!(sole_reader["items"], json!([]));
+
+    // When no profile admits an omitted selector on :live, the route answers 403
+    // profile.not-authorized (validating against OpenAPI) and journals a refusal.
+    let audit_before_denied = database.audit_records().len();
+    let denied = send(
+        &app,
+        Method::GET,
+        &format!("{path}?from={period}&to={period}"),
+        Some(claims("reader", false)),
+        &[],
+        Vec::new(),
+    )
+    .await;
+    let denied = validate_openapi_json_response(&openapi, path, "get", denied, 403).await;
+    assert_eq!(denied["code"], "profile.not-authorized");
+    assert_eq!(database.audit_records().len(), audit_before_denied + 1);
+    assert_eq!(
+        database.audit_records()[audit_before_denied]["phase"],
+        "refusal"
+    );
     database.cleanup().await;
 }
 
