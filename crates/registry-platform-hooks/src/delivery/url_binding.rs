@@ -199,8 +199,8 @@ struct DestinationRefusal {
 }
 
 /// The refusal activation would make from the URL and the transport, once
-/// every range is valid: the selector's, then the fixed destination
-/// policy's. A refused range is the range check's to report.
+/// every range is valid. Includes the fixed request shape. A refused range
+/// is the range check's to report.
 fn destination_refusal(
     config: &UrlHookDestinationConfig,
     pointer: &str,
@@ -208,9 +208,29 @@ fn destination_refusal(
     let ranges = config.allowed_private_cidrs.ranges().ok()?;
     match url_destination_address_selected(config.url.as_str(), declared_transport(config), &ranges)
     {
-        Ok(address) => EventDestinationPolicy::from_selected(CHECK_ORIGIN_ID, &address.selected)
+        Ok(address) => {
+            let policy =
+                match EventDestinationPolicy::from_selected(CHECK_ORIGIN_ID, &address.selected) {
+                    Ok(policy) => policy,
+                    Err(error) => return Some(policy_refusal(&error, pointer)),
+                };
+            // A positive stand-in budget checks the path and closed template.
+            // Activation checks the caller's actual payload budget.
+            UrlDestination::prepare_request_template(
+                &policy,
+                Some(&address.selected),
+                &address.request_target,
+                1,
+            )
             .err()
-            .map(|error| policy_refusal(&error, pointer)),
+            .map(|_| DestinationRefusal {
+                code: "config.invalid-value",
+                member: format!("{pointer}/url"),
+                message: "the hook URL path cannot form a fixed request target".to_owned(),
+                suggested_action:
+                    "Use a fixed URL path with ordinary, slash-separated path segments.",
+            })
+        }
         Err(UrlDestinationError::Refused(error)) => {
             let member = match error {
                 DestinationSelectionError::TransportSchemeMismatch
@@ -378,6 +398,7 @@ pub fn activate_url_hook_destination(
         .map_err(|_| UrlHookActivationError::InvalidDestination)?;
     let request_template = UrlDestination::prepare_request_template(
         &policy,
+        Some(&address.selected),
         &address.request_target,
         maximum_payload_bytes,
     )

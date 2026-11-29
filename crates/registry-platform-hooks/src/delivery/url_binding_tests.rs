@@ -493,6 +493,28 @@ fn activation_refuses_an_out_of_bounds_hook_request_before_signing_key_lookup() 
     ));
 }
 
+#[test]
+fn the_shared_check_reports_a_refused_fixed_path_before_signing_key_lookup() {
+    let directory = tempfile::tempdir().expect("test directory");
+    let secrets = SecretResolver::new([SecretProvider::File], directory.path())
+        .expect("test resolver with a missing signing key");
+    let config = declared_destination(
+        "http://receiver:9000/hooks//events",
+        PRIVATE,
+        &["172.16.0.0/12"],
+    );
+    let diagnostics = check_url_hook_destination(&config, "/destinations/hooks/events");
+    assert_eq!(diagnostics.len(), 1);
+    let refusal = activate(&secrets, &config).expect_err("the path is refused");
+    assert_eq!(refusal.code(), Some("config.invalid-value"));
+    assert_eq!(refusal.code(), Some(diagnostics[0].code.as_str()));
+    assert_eq!(
+        refusal.pointer_under("/destinations/hooks").as_deref(),
+        Some(diagnostics[0].path.as_str())
+    );
+    assert_eq!(diagnostics[0].path, "/destinations/hooks/events/url");
+}
+
 /// A retained delivery row is refused once its destination changed, so the
 /// ranges and a private plain-text transport enter the binding digest. A
 /// transport the URL already implies leaves the digest as it was.

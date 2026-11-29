@@ -97,6 +97,7 @@ impl UrlDestination {
     pub fn new(parts: UrlDestinationParts) -> Result<Self, UrlDestinationError> {
         let request_template = Self::prepare_request_template(
             &parts.policy,
+            None,
             &parts.request_target,
             parts.maximum_payload_bytes,
         )?;
@@ -105,6 +106,7 @@ impl UrlDestination {
 
     pub(super) fn prepare_request_template(
         policy: &EventDestinationPolicy,
+        selection: Option<&SelectedDestination>,
         request_target: &str,
         maximum_payload_bytes: usize,
     ) -> Result<EventDestinationRequestTemplate, UrlDestinationError> {
@@ -116,6 +118,11 @@ impl UrlDestination {
             ),
         )
         .map_err(|_| UrlDestinationError::InvalidBinding)?;
+        if let Some(selection) = selection {
+            selection
+                .validate_request_template(&request_template)
+                .map_err(|_| UrlDestinationError::InvalidBinding)?;
+        }
         policy
             .validate_request_template(&request_template)
             .map_err(|_| UrlDestinationError::InvalidBinding)?;
