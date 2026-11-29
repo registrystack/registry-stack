@@ -25,10 +25,9 @@
 # that makes Keycloak's stock audience resolution put that audience in `aud`.
 # It holds no protocol mappers and no client scopes: an import that lists
 # client scopes drops Keycloak's default ones. Each product's scope is created
-# through the admin API at setup and made a default scope of its caller. A
-# claim Keycloak gives only through a mapper is a journey.needs.claim-mapper
-# stop, never a mapper here. Each product counts three identity-provider
-# changes: its caller client, its audience and its scope.
+# through the admin API at setup and made a default scope of its caller. Each
+# product counts three identity-provider changes: its caller client, its
+# audience and its scope.
 #
 # What the harness does that the reader does not type, and so is not counted:
 # - the secret folder of every product is the run's secrets/ folder, so each
@@ -302,6 +301,8 @@ ADMIN_URL_FILE=''
 KC_ADMIN_TOKEN=''
 KC_STATUS=''
 KC_BODY=''
+CASEWORK_SUBJECT=''
+DOCUMENTS_SUBJECT=''
 COORDINATOR_SUBJECT=''
 
 # keycloak_admin_login: an administrator token of the master realm into
@@ -393,6 +394,8 @@ start_keycloak() {
 		env_name="JOURNEY_CLIENT_SECRET_$(upper "$product")"
 		secret_envs+=(--secret-env "$env_name=client-$product")
 	done
+	journey_secret_new client-documents-wrong-kind 24
+	secret_envs+=(--secret-env JOURNEY_CLIENT_SECRET_DOCUMENTS_WRONG_KIND=client-documents-wrong-kind)
 	journey_container_run kc --port 8080 \
 		--env=KC_BOOTSTRAP_ADMIN_USERNAME=admin \
 		--secret-env KC_BOOTSTRAP_ADMIN_PASSWORD=keycloak-admin "${secret_envs[@]}" \
@@ -437,8 +440,8 @@ recipe() {
 		CALL_PATH=/v1/records/contacts CLAIMS='registry_principal registry_purpose'
 		;;
 	casework)
-		TOOL=caseworkctl CLIENT=casework-client AUDIENCE=urn:example:casework SCOPE=casework:staff
-		CALL_PATH=/v1/review-policies
+		TOOL=caseworkctl CLIENT=casework-client AUDIENCE=urn:example:casework SCOPE=casework:request
+		CALL_PATH='/v1/review-policies?accessProfile=requester'
 		;;
 	messaging)
 		TOOL=messagingctl CLIENT=case-system AUDIENCE=urn:example:messaging SCOPE=messaging:send
@@ -449,7 +452,7 @@ recipe() {
 		READY_PATH=/readyz CALL_PATH=/v1/locations CLAIMS=registry_actor_kind
 		;;
 	documents)
-		TOOL=documentsctl CLIENT=case-portal AUDIENCE=urn:example:documents SCOPE=documents:staff
+		TOOL=documentsctl CLIENT=civil-registry-app AUDIENCE=urn:example:documents SCOPE=documents:custody
 		CALL_PATH=/v1/document-policies
 		;;
 	coordinator)
@@ -590,6 +593,8 @@ step_prepare() {
 	casework)
 		reader_command prepare --concepts project -- "$TOOL_BIN" init "$PROJECT"
 		[[ $CELL_OVER -eq 0 ]] || return 0
+		edit "$PROJECT/casework.yaml" "    issuer: http://127.0.0.1:8093" "    issuer: $KC_ISSUER" issuer-url
+		edit "$PROJECT/casework.yaml" "    subject: b75315b2-5854-70f3-8867-511dd771a6da" "    subject: $CASEWORK_SUBJECT"
 		reader_command prepare --concepts package -- "$TOOL_BIN" package --output "$PROJECT/.casework/package" "$PROJECT"
 		[[ $CELL_OVER -eq 0 ]] || return 0
 		RUNTIME_FILE=$PROJECT/runtime.yaml
@@ -606,6 +611,12 @@ step_prepare() {
 			reader_command prepare --concepts project -- "$TOOL_BIN" init "$PROJECT"
 		fi
 		[[ $CELL_OVER -eq 0 ]] || return 0
+		if [[ "$product" == documents ]]; then
+			local hooks
+			hooks=$(sed -n '/^hooks:/,$p' "$JOURNEY_ROOT/products/documents/examples/starter/documents.yaml")
+			[[ -n "$hooks" ]] || journey_harness_failure "the Documents starter has no observer policy"
+			edit "$PROJECT/documents.yaml" $'\ndocumentPolicies:\n' $'\n'"$hooks"$'\n\ndocumentPolicies:\n'
+		fi
 		reader_command prepare --concepts package -- "$TOOL_BIN" package --output "$package" "$PROJECT"
 		[[ $CELL_OVER -eq 0 ]] || return 0
 		RUNTIME_FILE=$PROJECT/runtime.yaml
@@ -628,6 +639,12 @@ step_prepare() {
 			# loopback HTTP issuer; local development is development-loopback.
 			edit "$RUNTIME_FILE" "  tlsTermination: operator-controlled-upstream" "  tlsTermination: development-loopback" \
 				tls-termination,posture
+			free_port DOCUMENTS_RECEIVER_PORT
+			edit "$RUNTIME_FILE" "  url: https://scanner.example.test/v1/verify" \
+				"  url: http://127.0.0.1:$DOCUMENTS_RECEIVER_PORT/verify"
+			local destination
+			destination=$(printf 'destinations:\n  hooks:\n    owning-system-events:\n      url: http://127.0.0.1:%s/document-events\n      hmacSha256KeyRef: secret:file/owning-system-events-hmac' "$DOCUMENTS_RECEIVER_PORT")
+			edit "$RUNTIME_FILE" $'\nretention:\n' $'\n'"$destination"$'\nretention:\n'
 		fi
 		;;
 	coordinator)
@@ -688,48 +705,70 @@ step_prepare() {
 	journey_pass prepare
 }
 
+# Point the starter's issuer entry at Keycloak and apply its token type,
+# scope claim and declared caller kind. Keep the starter's client rule where
+# it has one. Evidence's local starter needs an explicit client list.
+write_keycloak_recipe() {
+	local issuer=$1 entry recipe
+	entry=$(perl -0777 -ne '
+		BEGIN { $issuer = shift @ARGV; }
+		my @entries = /^( *)issuers:\n\1  [\w-]+:\n((?:^\1    [^\n]*\n)+)/mg;
+		my @matching = grep { /^ +issuer: \Q$issuer\E$/m } @entries;
+		die "expected one issuer entry\n" unless @matching == 1;
+		print $matching[0];' -- "$issuer" "$RUNTIME_FILE") ||
+		journey_harness_failure "cannot find the issuer entry for $CELL"
+	recipe=$(printf '%s\n' "$entry" | perl -0777 -pe '
+		BEGIN { ($client, $issuer, $product) = splice @ARGV, 0, 3; }
+		my ($indent) = /^( +)issuer:/m or die "missing issuer indentation\n";
+		s/^\Q$indent\Eissuer:[^\n]*/${indent}issuer: $issuer/m;
+		s/^\Q$indent\E(?:accessTokenType|scopeClaim):[^\n]*\n//mg;
+		s/\n$/\n${indent}accessTokenType: JWT\n${indent}scopeClaim: scope\n/;
+		$_ .= "${indent}allowedClients: [$client]\n" unless /^\Q$indent\EallowedClients:/m;
+		$_ .= "${indent}clientActorKinds:\n$indent  $client: service\n";
+		$_ .= "$indent  case-portal: service\n" if $product eq "documents";' -- "$CLIENT" "$KC_ISSUER" "$CELL") ||
+		journey_harness_failure "cannot write the stock Keycloak recipe for $CELL"
+	edit "$RUNTIME_FILE" "$entry" "$recipe" issuer-url,token-type,scope-claim,allowed-clients,registry-actor-kind
+}
+
 # issuer: point the runtime file at the reader's own provider, then the
 # product's offline check.
 step_issuer() {
-	local product=$1
+	local product=$1 issuer
 	journey_count identity-provider-changes 3
 	case "$product" in
+	breg) issuer=https://issuer.example.com ;;
+	casework) issuer=https://identity.example.test ;;
+	adapter) issuer=https://issuer.example.invalid ;;
+	evidence) issuer=http://127.0.0.1:8081 ;;
+	*) issuer=https://identity.example.test/realms/registry ;;
+	esac
+	write_keycloak_recipe "$issuer"
+	case "$product" in
 	breg)
-		edit "$RUNTIME_FILE" "    issuer: https://issuer.example.com" "    issuer: $KC_ISSUER" issuer-url
-		edit "$RUNTIME_FILE" "    allowedAlgorithm: EdDSA" "    allowedAlgorithm: RS256"
-		reader_command issuer -- "$TOOL_BIN" --format json check "$PROJECT" --runtime-config "$RUNTIME_FILE"
-		;;
-	casework)
-		edit "$RUNTIME_FILE" "    issuer: https://identity.example.test" "    issuer: $KC_ISSUER" issuer-url
+		edit "$RUNTIME_FILE" "        allowedAlgorithm: EdDSA" "        allowedAlgorithm: RS256"
 		reader_command issuer -- "$TOOL_BIN" --format json check "$PROJECT" --runtime-config "$RUNTIME_FILE"
 		;;
 	messaging | documents)
-		edit "$RUNTIME_FILE" "    issuer: https://identity.example.test/realms/registry" "    issuer: $KC_ISSUER" issuer-url
 		reader_command issuer -- "$TOOL_BIN" --format json check --runtime-config "$RUNTIME_FILE"
 		;;
-	scheduling)
-		edit "$RUNTIME_FILE" "    issuer: https://identity.example.test/realms/registry" "    issuer: $KC_ISSUER" issuer-url
+	casework | scheduling)
 		reader_command issuer -- "$TOOL_BIN" --format json check "$PROJECT" --runtime-config "$RUNTIME_FILE"
 		;;
 	coordinator)
-		edit "$RUNTIME_FILE" "    issuer: https://identity.example.test/realms/registry" "    issuer: $KC_ISSUER" issuer-url
 		reader_command issuer -- "$TOOL_BIN" --format json --runtime-config "$RUNTIME_FILE" check --project "$PROJECT"
 		;;
 	adapter)
-		edit "$RUNTIME_FILE" "  issuer: https://issuer.example.invalid" "  issuer: $KC_ISSUER" issuer-url
 		reader_command issuer -- "$TOOL_BIN" --format json check "$PROJECT/project.yaml" \
 			--profile "$JOURNEY_ROOT/products/adapter/profiles/breg-records/profile.yaml" \
 			--pack "$PROJECT/pack.yaml" --runtime "$RUNTIME_FILE"
 		;;
 	evidence)
-		edit "$RUNTIME_FILE" "    issuer: http://127.0.0.1:8081" "    issuer: $KC_ISSUER" issuer-url
-		edit "$RUNTIME_FILE" "      uri: http://127.0.0.1:8081/oauth2/jwks" \
-			"      uri: $KC_ISSUER/protocol/openid-connect/certs" jwks-uri
-		edit "$RUNTIME_FILE" "      - ES256" "      - RS256"
+		edit "$RUNTIME_FILE" "          uri: http://127.0.0.1:8081/oauth2/jwks" \
+			"          uri: $KC_ISSUER/protocol/openid-connect/certs" jwks-uri
+		edit "$RUNTIME_FILE" "          - ES256" "          - RS256"
 		reader_command issuer -- "$TOOL_BIN" check "$PROJECT" --target "$RUNTIME_FILE" --format json
 		;;
 	render)
-		edit "$RUNTIME_FILE" "    issuer: https://identity.example.test/realms/registry" "    issuer: $KC_ISSUER" issuer-url
 		reader_command issuer -- "$TOOL_BIN" check --runtime-config "$RUNTIME_FILE" --format json
 		;;
 	esac
@@ -1082,7 +1121,7 @@ logged_stage() {
 # call_request: the first authenticated request, made once more after an
 # assist.
 call_request() {
-	local -a options=(--bearer ACCESS_TOKEN)
+	local -a options=()
 	case "$CELL" in
 	messaging)
 		options+=(--header 'Content-Type: application/json' --header 'Idempotency-Key: journey-first-call'
@@ -1092,7 +1131,11 @@ call_request() {
 		options+=(--header 'Content-Type: application/json' --data-file "$WORK/request.json")
 		;;
 	esac
-	journey_http call "${options[@]}" "$CALL_METHOD" "http://127.0.0.1:$PORT$CALL_PATH"
+	local status=0
+	journey_http call --bearer ACCESS_TOKEN "${options[@]+"${options[@]}"}" "$CALL_METHOD" "http://127.0.0.1:$PORT$CALL_PATH" || status=$?
+	[[ $status -eq 0 ]] || return "$status"
+	journey_request_contract "$CALL_METHOD" "$CALL_PATH" "${options[@]+"${options[@]}"}" >"$WORK/call.contract"
+	journey_claim_names ACCESS_TOKEN >"$WORK/call.claims"
 }
 
 # render_request DATA TARGET: the request body of the Render tutorial.
@@ -1100,10 +1143,36 @@ render_request() {
 	jq -c '{issuedAt: "2026-09-16T10:32:00Z", data: .}' "$1" >"$2"
 }
 
+# The two human-only profiles must still refuse a real service-account token.
+check_wrong_kind() {
+	local token_url=$KC_ISSUER/protocol/openid-connect/token path=$CALL_PATH problem=profile.not-authorized
+	case "$CELL" in
+	casework)
+		token_has_audience_and_scope ACCESS_TOKEN "$AUDIENCE" casework:staff ||
+			journey_harness_failure "the Casework service token lacks the staff scope for the wrong-kind check"
+		path='/v1/review-policies?accessProfile=staff'
+		problem=profile.not-human
+		# shellcheck disable=SC2034 # journey_http reads the bearer variable by name
+		WRONG_KIND_TOKEN=$ACCESS_TOKEN
+		;;
+	documents)
+		journey_http call --form grant_type=client_credentials --form client_id=case-portal \
+			--form-secret client_secret=client-documents-wrong-kind \
+			--capture-secret .access_token WRONG_KIND_TOKEN POST "$token_url" ||
+			journey_harness_failure "Keycloak refused the Documents wrong-kind service credentials"
+		token_has_audience_and_scope WRONG_KIND_TOKEN "$AUDIENCE" documents:staff ||
+			journey_harness_failure "the Documents wrong-kind service token lacks the staff scope"
+		;;
+	*) return 0 ;;
+	esac
+	journey_http call --bearer WRONG_KIND_TOKEN --expect-status 403 GET "http://127.0.0.1:$PORT$path" &&
+		[[ "$JOURNEY_HTTP_PROBLEM_CODE" == "$problem" ]] ||
+		journey_harness_failure "$CELL returned HTTP $JOURNEY_HTTP_STATUS ($JOURNEY_HTTP_PROBLEM_CODE) for the wrong-kind service account"
+}
+
 # call: the first authenticated request. A refusal is named by the HTTP status
 # and the stage the product logged, by the problem code it answered when its
-# log names no stage, or is a claim-mapper stop when the token lacks a claim
-# the product reads.
+# log names no stage. Optional assists may retry the request.
 step_call() {
 	local status=0 stage='' missing attempt
 	case "$CELL" in
@@ -1119,6 +1188,7 @@ step_call() {
 	esac
 	call_request || status=$?
 	if [[ $status -eq 0 ]]; then
+		check_wrong_kind
 		journey_pass call
 		journey_reached t1
 		return 0
@@ -1142,12 +1212,12 @@ step_call() {
 	for attempt in 1 2; do
 		# shellcheck disable=SC2086 # CLAIMS is a list of words
 		missing=$(missing_claims ACCESS_TOKEN $CLAIMS)
-		if [[ "$stage" == token-type && $attempt -eq 1 ]]; then
+		if [[ "$stage" == token-type && $attempt -eq 1 ]] && journey_assist_enabled token-type; then
 			if ! journey_blocker call "http.$JOURNEY_HTTP_STATUS.token-type" token-type "$CELL" "$CLIENT" ACCESS_TOKEN; then
 				CELL_OVER=1
 				return 0
 			fi
-		elif [[ -n "$missing" && (-z "$stage" || "$stage" == profile || $attempt -eq 2) ]]; then
+		elif [[ -n "$missing" && (-z "$stage" || "$stage" == profile || $attempt -eq 2) ]] && journey_assist_enabled mapper; then
 			# shellcheck disable=SC2086 # missing is a list of words
 			if ! journey_blocker call journey.needs.claim-mapper mapper "$CELL" "$CLIENT" ACCESS_TOKEN $missing; then
 				CELL_OVER=1
@@ -1186,14 +1256,55 @@ step_call() {
 	CELL_OVER=1
 }
 
+documents_hook() {
+	local receipt=$WORK/document-hook.json fixture=$WORK/rejected.pdf
+	local origin=http://127.0.0.1:$PORT upload document version digest
+	journey_write_file "$fixture" < <(printf '%%PDF-1.7\n%%%%EOF\n')
+	digest=$(perl -MDigest::SHA -e 'print Digest::SHA->new(256)->addfile($ARGV[0], "b")->hexdigest' "$fixture")
+	journey_write_file "$WORK/reserve.json" < <(
+		jq -cn --arg subject "$DOCUMENTS_SUBJECT" --arg digest "sha256:$digest" \
+			--argjson length "$(wc -c <"$fixture")" \
+			'{policyId:"institutional-custody", custodian:{subject:$subject},
+			 expectedDigest:$digest, length:$length, mediaType:"application/pdf"}'
+	)
+	journey_start hook receiver -- python3 "$PROJECTS_DIR/documents-receiver.py" "$DOCUMENTS_RECEIVER_PORT" "$fixture" \
+		"$SECRETS/documents-content-verifier-authorization" "$SECRETS/documents-owning-system-events-hmac" "$receipt" ||
+		journey_harness_failure "the Documents verifier and hook receiver exited"
+	journey_http hook --expect-status 201 --bearer ACCESS_TOKEN --header 'Content-Type: application/json' \
+		--header 'Idempotency-Key: journey-document-reservation' --data-file "$WORK/reserve.json" \
+		--capture .uploadPath upload --capture .document.id document --capture .document.version.id version \
+		POST "$origin/v1/documents" ||
+		journey_harness_failure "the Documents reservation failed (HTTP $JOURNEY_HTTP_STATUS, $JOURNEY_HTTP_PROBLEM_CODE)"
+	journey_http hook --bearer ACCESS_TOKEN --header 'Content-Type: application/pdf' \
+		--data-file "$fixture" PUT "$origin$upload" ||
+		journey_harness_failure "the Documents upload failed (HTTP $JOURNEY_HTTP_STATUS, $JOURNEY_HTTP_PROBLEM_CODE)"
+	journey_ready hook receiver --timeout 45 -- test -s "$receipt" ||
+		journey_harness_failure "the receiver did not accept the signed Documents hook"
+	# shellcheck disable=SC2016 # jq binds its own variables
+	journey_step hook -- jq -e --arg document "$document" --arg version "$version" \
+		'.source == "urn:registrystack:documents:civil-registry-documents"
+		and .type == "document-version-rejected"
+		and .data == {documentId:$document,versionId:$version,policyId:"institutional-custody",policyVersion:"1"}' "$receipt" ||
+		journey_harness_failure "the signed hook did not describe the rejected Documents upload"
+	journey_stop hook receiver || journey_harness_failure "the Documents receiver ignored SIGTERM"
+}
+
 # hook: the products whose runtime format has hook destinations need a hook
 # receiver in this journey once their cells pass database.provision and call;
 # the others deliver nothing, so the step has no command for them.
 step_hook() {
 	case "$CELL" in
-	breg | scheduling | documents)
+	breg)
 		journey_unreached hook "The product delivers hooks, and this journey does not start a hook receiver yet."
 		CELL_OVER=1
+		;;
+	scheduling)
+		journey_unreached hook "Stock Keycloak supplies the service catalogue token. A Scheduling event needs an appointment committed with a real approved and exchanged task grant, which this realm does not issue."
+		CELL_OVER=1
+		;;
+	documents)
+		documents_hook
+		journey_pass hook
 		;;
 	*) journey_pass hook ;;
 	esac
@@ -1265,9 +1376,17 @@ if [[ ${#PRIMARY[@]} -gt 0 ]]; then
 		for product in "${PRIMARY[@]}"; do
 			recipe "$product"
 			keycloak_default_scope "$CLIENT" "$SCOPE"
-			if [[ "$product" == coordinator ]]; then
-				keycloak_service_account_subject "$CLIENT" COORDINATOR_SUBJECT
-			fi
+			case "$product" in
+			casework)
+				keycloak_default_scope "$CLIENT" casework:staff
+				keycloak_service_account_subject "$CLIENT" CASEWORK_SUBJECT
+				;;
+			documents)
+				keycloak_default_scope case-portal documents:staff
+				keycloak_service_account_subject "$CLIENT" DOCUMENTS_SUBJECT
+				;;
+			coordinator) keycloak_service_account_subject "$CLIENT" COORDINATOR_SUBJECT ;;
+			esac
 		done
 	fi
 	if [[ -n "$JOURNEY_PORT_BASE" ]]; then
