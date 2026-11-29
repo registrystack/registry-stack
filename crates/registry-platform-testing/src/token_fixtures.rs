@@ -172,6 +172,7 @@ impl Outcome {
             E::SignatureInvalid => Stage::Signature,
             E::IssuerMismatch { .. } | E::IssuerNotConfigured => Stage::Issuer,
             E::AudienceMismatch => Stage::Audience,
+            E::DevelopmentAssertion => Stage::Claims,
             E::TokenExpired | E::TokenNotYetValid | E::InvalidTimeClaims => Stage::Time,
             E::ClientNotAllowed | E::AssertionIssuerNotAllowed => Stage::Client,
             E::ActorKindConflict | E::ActorKindMalformed | E::IdentityOnly => Stage::ActorKind,
