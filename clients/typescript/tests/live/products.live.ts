@@ -13,7 +13,7 @@ import { Client as MessagingClient } from '../../generated/messaging.ts'
 import { Client as RenderClient } from '../../generated/render.ts'
 import { Client as SchedulingClient } from '../../generated/scheduling.ts'
 import { McpClient } from '../../mcp.ts'
-import { fetchFixture } from './fixture-http.ts'
+import { fetchFixtureStats } from './fixture-http.ts'
 import type { LiveManifest } from './manifest.ts'
 
 export type LiveTestRegistrar = (name: string, fn: () => Promise<void>) => void
@@ -528,7 +528,7 @@ export function registerServerLiveMatrix(
     assert.equal(replayed.status, 201)
     assert.equal(replayed.idempotencyKey, created.idempotencyKey)
 
-    const statsResponse = await fetchFixture(manifest.adapter.upstreamOrigin, 'upstreamStats')
+    const statsResponse = await fetchFixtureStats(manifest.adapter.upstreamOrigin)
     assert.equal(statsResponse.status, 200)
     const stats = await statsResponse.json() as {
       createCounts: Record<string, number>
