@@ -102,9 +102,11 @@ and the restore drill is in
   is written to.
 
 Production refuses a disabled verifier and private-network plaintext
-PostgreSQL before binding. Both postures refuse non-loopback HTTP storage,
-verifier and hook URLs, environment expressions in secret references and
-undeclared secret providers. Findings name the member and rule.
+PostgreSQL before binding. Both postures refuse non-loopback HTTP storage and
+verifier URLs. Signed observer hooks require an explicit private transport and
+admitted ranges to use HTTP beyond loopback. Both postures refuse environment
+expressions in secret references and undeclared secret providers.
+Findings name the member and rule.
 
 {/* Evidence: products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-01,
     DOCUMENTS-SEC-03, DOCUMENTS-SEC-04, DOCUMENTS-SEC-05, DOCUMENTS-SEC-06, DOCUMENTS-SEC-08,
