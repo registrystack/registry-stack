@@ -333,6 +333,11 @@
       "$defs": {
         "Provenance": {
           "description": "Where a record came from and when the workflow looked at it.\n\n`observedAt` is the Coordinator's clock when the read returned. It says when\nthe workflow looked, not when the fact became true.",
+          "not": {
+            "required": [
+              "recordIdentifier"
+            ]
+          },
           "properties": {
             "observedAt": {
               "format": "date-time",
@@ -355,6 +360,11 @@
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "description": "The one record a lookup resolved, with its provenance.",
+      "not": {
+        "required": [
+          "recordIdentifier"
+        ]
+      },
       "properties": {
         "domainData": {
           "additionalProperties": true,
@@ -487,6 +497,11 @@
     "output": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "description": "The record in force on the date, with the Coordinator's own observation\ntime. `asOf` is the requested date, not a BReg echo.",
+      "not": {
+        "required": [
+          "recordIdentifier"
+        ]
+      },
       "properties": {
         "asOf": {
           "format": "date",
@@ -729,6 +744,11 @@
         "RegistryRecord": {
           "additionalProperties": true,
           "description": "One Registry Record v1 member.",
+          "not": {
+            "required": [
+              "recordIdentifier"
+            ]
+          },
           "properties": {
             "domainData": {
               "additionalProperties": true,
@@ -914,6 +934,11 @@
       "$defs": {
         "Provenance": {
           "description": "Where a record came from and when the workflow looked at it.\n\n`observedAt` is the Coordinator's clock when the read returned. It says when\nthe workflow looked, not when the fact became true.",
+          "not": {
+            "required": [
+              "recordIdentifier"
+            ]
+          },
           "properties": {
             "etag": {
               "description": "The entity tag BReg sent with the record, where it sends one.",
@@ -940,6 +965,11 @@
         "RegistryRecord": {
           "additionalProperties": true,
           "description": "One Registry Record v1 member.",
+          "not": {
+            "required": [
+              "recordIdentifier"
+            ]
+          },
           "properties": {
             "domainData": {
               "additionalProperties": true,

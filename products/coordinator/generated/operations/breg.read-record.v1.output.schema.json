@@ -3,6 +3,11 @@
     "RegistryRecord": {
       "additionalProperties": true,
       "description": "One Registry Record v1 member.",
+      "not": {
+        "required": [
+          "recordIdentifier"
+        ]
+      },
       "properties": {
         "domainData": {
           "additionalProperties": true,

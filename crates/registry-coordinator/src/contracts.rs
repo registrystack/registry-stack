@@ -1115,10 +1115,19 @@ mod derived {
     }
 
     pub(super) fn read_record() -> (Value, Value) {
-        (
-            input::<ReadRequest>(),
-            output::<RegistryRecordSingleResponse>(),
-        )
+        (input::<ReadRequest>(), record_envelope())
+    }
+
+    fn record_envelope() -> Value {
+        let mut envelope = output::<RegistryRecordSingleResponse>();
+        reject_retired_record_identity(&mut envelope["$defs"]["RegistryRecord"]);
+        envelope
+    }
+
+    // These governed positions allow extensions, but the retired identity
+    // spelling is reserved here. Domain data keeps its own member names.
+    fn reject_retired_record_identity(schema: &mut Value) {
+        schema["not"] = json!({"required": ["recordIdentifier"]});
     }
 
     pub(super) fn submit_message() -> (Value, Value) {
@@ -1194,6 +1203,7 @@ mod derived {
         request["properties"]["date"]["pattern"] = json!(r"^\d{4}-\d{2}-\d{2}$");
         request["properties"]["date"]["format"] = json!("date");
         let mut record = output::<InForceRecord>();
+        reject_retired_record_identity(&mut record);
         record["properties"]["asOf"]["format"] = json!("date");
         record["properties"]["observedAt"]["format"] = json!("date-time");
         (request, record)
@@ -1204,7 +1214,8 @@ mod derived {
         request["properties"]["values"]["minProperties"] = json!(1);
         request["properties"]["values"]["maxProperties"] = json!(MAX_LOOKUP_VALUES);
         let mut record = output::<LookedUpRecord>();
-        set_observed_at_format(&mut record);
+        reject_retired_record_identity(&mut record);
+        constrain_provenance(&mut record);
         // BReg sends no ETag on a lookup, so the lookup contract does not offer one.
         record["$defs"]["Provenance"]["properties"]
             .as_object_mut()
@@ -1215,9 +1226,9 @@ mod derived {
 
     /// The v1 record envelope with the provenance of the read added.
     pub(super) fn read_record_v2() -> (Value, Value) {
-        let mut envelope = output::<RegistryRecordSingleResponse>();
+        let mut envelope = record_envelope();
         let mut provenance = output::<LookedUpRecord>();
-        set_observed_at_format(&mut provenance);
+        constrain_provenance(&mut provenance);
         envelope["description"] = json!(
             "One Registry Record v1 single-response envelope with the provenance of this read."
         );
@@ -1230,8 +1241,10 @@ mod derived {
         (input::<ReadRequest>(), envelope)
     }
 
-    fn set_observed_at_format(record: &mut Value) {
-        record["$defs"]["Provenance"]["properties"]["observedAt"]["format"] = json!("date-time");
+    fn constrain_provenance(record: &mut Value) {
+        let provenance = &mut record["$defs"]["Provenance"];
+        reject_retired_record_identity(provenance);
+        provenance["properties"]["observedAt"]["format"] = json!("date-time");
     }
 
     pub(super) fn read_proposal() -> (Value, Value) {
@@ -1844,6 +1857,65 @@ mod tests {
                 crate::definition::compile_schema(schema).unwrap_or_else(|error| {
                     panic!("{} contract does not compile: {error}", descriptor.id)
                 });
+            }
+        }
+    }
+
+    #[test]
+    fn breg_read_outputs_reject_retired_record_identity_at_governed_positions() {
+        let record = json!({
+            "recordId": "r-1", "revisionIdentifier": "1",
+            "domainData": {"recordIdentifier": "domain-defined"},
+            "extra": {"recordIdentifier": "extension-defined"}
+        });
+        let meta = json!({
+            "registryIdentifier": "registry", "datasetIdentifier": "dataset",
+            "recordTypeIdentifier": "type"
+        });
+        let provenance = json!({
+            "recordId": "r-1", "revisionIdentifier": "1",
+            "observedAt": "2026-01-01T00:00:00Z",
+            "extra": {"recordIdentifier": "extension-defined"}
+        });
+        let mut lookup = record.clone();
+        lookup["provenance"] = provenance.clone();
+        let mut in_force = record.clone();
+        in_force["asOf"] = json!("2026-01-01");
+        in_force["observedAt"] = provenance["observedAt"].clone();
+        for (operation, output, positions) in [
+            (
+                Operation::ReadRecord,
+                json!({"data": record, "meta": meta}),
+                &["/data"][..],
+            ),
+            (
+                Operation::ReadRecordV2,
+                json!({"data": record, "meta": meta, "provenance": provenance}),
+                &["/data", "/provenance"][..],
+            ),
+            (Operation::LookupRecord, lookup, &["", "/provenance"][..]),
+            (Operation::ReadInForce, in_force, &[""][..]),
+        ] {
+            let contract = contract(operation);
+            assert_eq!(contract.check_output(&output), Ok(()), "{operation:?}");
+            for position in positions {
+                let mut retired = output.clone();
+                retired.pointer_mut(position).unwrap()["recordIdentifier"] = json!("r-1");
+                let mixed = contract.check_output(&retired);
+                retired
+                    .pointer_mut(position)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("recordId");
+                assert!(
+                    contract.check_output(&retired).is_err(),
+                    "{operation:?} accepted retired-only identity at {position}"
+                );
+                assert!(
+                    mixed.is_err(),
+                    "{operation:?} accepted mixed identity at {position}"
+                );
             }
         }
     }
