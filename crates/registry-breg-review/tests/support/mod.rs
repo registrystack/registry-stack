@@ -1090,7 +1090,13 @@ impl Environment {
             .await;
         let (registry, base_url) = start_registry().await;
 
-        let directory = tempfile::tempdir().unwrap();
+        let directory = tempfile::Builder::new()
+            .permissions({
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::Permissions::from_mode(0o700)
+            })
+            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+            .unwrap();
         let root = directory.path().canonicalize().unwrap();
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
         let secrets = root.join("secrets");
@@ -1123,6 +1129,10 @@ impl Environment {
             extra = options.extra_document,
         );
         std::fs::write(&config_path, document).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         Self {
             origin,
             address,

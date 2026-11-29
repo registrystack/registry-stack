@@ -1614,7 +1614,10 @@ async fn build_custom_issuer_page_with(
     let registry_base = format!("http://{}/tenant/base", unused.local_addr().unwrap());
     drop(unused);
 
-    let directory = tempfile::tempdir().unwrap();
+    let directory = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+        .unwrap();
     let root = directory.path().canonicalize().unwrap();
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
     let secrets = root.join("secrets");
@@ -1658,6 +1661,7 @@ async fn build_custom_issuer_page_with(
         document
     };
     std::fs::write(&config_path, edit_document(document)).unwrap();
+    std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600)).unwrap();
 
     let mut loaded = registry_breg_review::RuntimeConfig::load_with_posture(
         &config_path,

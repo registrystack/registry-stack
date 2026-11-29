@@ -1055,7 +1055,10 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         use std::os::unix::fs::PermissionsExt;
 
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+            .unwrap();
         let secrets = root.path().join("secrets");
         std::fs::create_dir(&secrets).unwrap();
         std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1083,6 +1086,7 @@ mod tests {
                 &format!("baseUrl: {origin}"),
             );
         std::fs::write(&path, runtime).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         for (posture, accepted) in [(Posture::Production, false), (Posture::Development, true)] {
             let declared =
                 registry_platform_config::declared_from(Some(posture.as_str()), None).unwrap();

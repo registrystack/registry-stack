@@ -7,7 +7,7 @@
 //! opened, only when `serve` starts.
 
 use std::io::Write;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use registry_platform_yaml::{Diagnostic, Report, Source};
 use serde::Serialize;
@@ -209,19 +209,10 @@ fn check_runtime_file(
     checked
 }
 
-/// `path` made absolute against the working directory, with `.` and `..`
-/// resolved by name, as the runtime loader requires (CFG-ENV-5).
+/// Prefix relative paths without erasing segments the runtime loader must check.
 fn absolute_lexical(path: &Path) -> Option<PathBuf> {
-    let absolute = std::path::absolute(path).ok()?;
-    let mut normal = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normal.pop();
-            }
-            other => normal.push(other),
-        }
+    if path.is_absolute() || path.as_os_str().is_empty() {
+        return Some(path.to_path_buf());
     }
-    Some(normal)
+    Some(std::env::current_dir().ok()?.join(path))
 }

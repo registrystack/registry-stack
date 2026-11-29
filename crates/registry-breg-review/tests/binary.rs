@@ -483,7 +483,10 @@ async fn serve_refuses_an_unreadable_secret_by_its_safe_reference() {
 
 #[tokio::test]
 async fn a_missing_configuration_file_is_an_operational_failure() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = tempfile::Builder::new()
+        .permissions(<std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+        .unwrap();
     let missing = directory
         .path()
         .canonicalize()
