@@ -88,6 +88,7 @@ def main():
     try:
         server.serve_forever()
     except KeyboardInterrupt:
+        # Ctrl-C ends the walkthrough normally. The finally block closes the listener.
         pass
     finally:
         server.server_close()
