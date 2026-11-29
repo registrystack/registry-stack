@@ -395,12 +395,20 @@ intents: [{"appointmentRevision":1,"attempts":1,"deliveryState":"local","purpose
 
 ## Recover outbound deliveries
 
-When you configure a private HTTP observer, check its transport and ranges before activation.
+Configure the receiver to acknowledge only after the acceptance you rely on, such as a durable
+enqueue. Scheduling can treat a successful response with an empty body as final delivery.
+Use an `https://` observer URL with `transport: verified-tls` for authenticated delivery status.
+Omit `allowedPrivateCidrs` with this transport.
+Before choosing private HTTP, review the [observer trust requirements](../../security/scheduling/#deployment-posture).
+Check the private HTTP observer's transport and ranges before activation.
 In production, look for `platform.posture.destination-private-plaintext` at the binding's
 `transport` member. See the [observer destination settings](../../reference/scheduling-configuration/#hook-destinations).
 
 {/* Evidence: crates/registry-scheduling/src/config.rs
-    signed_observer_private_transport_is_admitted_with_an_explicit_range. */}
+    signed_observer_private_transport_is_admitted_with_an_explicit_range,
+    signed_observer_admission_reports_shared_refusals_before_key_lookup;
+    crates/registry-platform-hooks/src/delivery/destination.rs send_delivery;
+    crates/registry-platform-hooks/src/delivery/service.rs accept_handler_answer. */}
 
 Production applies the [shared peer policy](../deployment-posture/) to appointment observer hooks,
 reminders, and delivery intents. An observer attempt refused because the receiver declares

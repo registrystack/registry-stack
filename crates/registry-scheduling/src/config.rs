@@ -1880,6 +1880,7 @@ fn stand_in_for(pointer: &str) -> &'static str {
         | ["destinations", "reminders", "url"]
         | ["destinations", "reminders", "purposes", _, "url"]
         | ["destinations", "hooks", _, "url"] => "https://deferred.invalid",
+        ["destinations", "hooks", _, "transport"] => "verified-tls",
         ["taskGrantStatus", _, "sourceIssuer"]
         | ["taskGrantStatus", _, "statusResource"]
         | ["taskGrantStatus", _, "clientAssertionAudience"] => "urn:deferred:status",
@@ -4456,6 +4457,43 @@ holdPolicy:
         let path = write_operator(root.path(), document);
         let check = check_runtime(&path, None, false, DEFAULT_POSTURE);
         assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
+    }
+
+    #[test]
+    fn signed_observer_deferred_transport_keeps_unrelated_checks_and_resolves_explicitly() {
+        let root = canonical_tempdir();
+        let (_, mut document) = development(root.path());
+        document["identity"]["databaseId"] = serde_json::json!(" padded ");
+        document["destinations"]["hooks"]["appointment-events"] = serde_json::json!({
+            "url": "http://10.20.0.2:8080/scheduling",
+            "transport": "${SCHEDULING_OBSERVER_TEST_UNSET_TRANSPORT:-private-network-plaintext}",
+            "allowedPrivateCidrs": ["10.20.0.0/24"],
+            "hmacSha256KeyRef": "secret:file/missing-hook-key"
+        });
+        let path = write_operator(root.path(), document);
+        for substitute in [false, true] {
+            let check = check_runtime(&path, None, substitute, DEFAULT_POSTURE);
+            let found: Vec<_> = check
+                .diagnostics
+                .iter()
+                .map(|d| (d.code.as_str(), d.path.as_str()))
+                .collect();
+            assert_eq!(
+                found,
+                [(
+                    "scheduling.runtime.invalid-database-id",
+                    "/identity/databaseId"
+                )]
+            );
+            assert_eq!(
+                check.explicit_settings.unwrap().iter().any(|setting| {
+                    setting.pointer.as_deref()
+                        == Some("/destinations/hooks/appointment-events/transport")
+                        && setting.setting.code == "platform.posture.destination-private-plaintext"
+                }),
+                substitute
+            );
+        }
     }
 
     #[test]

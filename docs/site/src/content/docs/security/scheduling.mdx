@@ -122,14 +122,24 @@ Activate a fresh database to change the deployment posture.
 
 Production and development can send signed appointment observer events over private HTTP with
 explicit transport and range settings.
-The fixed Standard Webhooks signature authenticates the message. Private HTTP provides no TLS
-confidentiality. Scheduling sends the observer envelope and protocol headers without caller
-credentials or operator-supplied authentication headers.
+The Standard Webhooks signature authenticates the request to the receiver. Scheduling accepts an
+unsigned successful HTTP response with an empty body as an acknowledgement. The final successful
+delivery can erase the retained event payload once sibling deliveries have drained.
+The CIDR allowlist constrains where Scheduling connects.
+Use private HTTP only if you trust the receiver, intermediaries and network path in both directions
+for confidentiality and response integrity.
+For authenticated delivery status, use verified HTTPS to the receiver or to a trusted TLS
+termination point with a protected downstream path.
+Scheduling sends the observer envelope and protocol headers without caller credentials or
+operator-supplied authentication headers.
 
 {/* Evidence: crates/registry-scheduling/src/config.rs
     signed_observer_private_transport_is_admitted_with_an_explicit_range,
     signed_observer_admission_reports_shared_refusals_before_key_lookup;
-    crates/registry-platform-hooks/src/delivery/url_binding.rs activate_url_hook_destination. */}
+    crates/registry-platform-hooks/src/delivery/url_binding.rs activate_url_hook_destination;
+    crates/registry-platform-hooks/src/delivery/destination.rs send_delivery;
+    crates/registry-platform-hooks/src/delivery/service.rs accept_handler_answer;
+    crates/registry-platform-hooks/src/delivery/store.rs after_finished. */}
 
 ## Operator obligations
 
