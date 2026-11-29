@@ -48,6 +48,9 @@
     "test:deno": "deno test --allow-read=tests,../../crates/registry-platform-crypto/tests/fixtures tests/deno/",
     "build": "tsc -p tsconfig.browser.json && tsc -p tsconfig.generator.json"
   },
+  "dependencies": {
+    "yaml": "2.9.1"
+  },
   "devDependencies": {
     "@types/node": "24.10.1",
     "typescript": "5.9.3"

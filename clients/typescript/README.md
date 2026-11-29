@@ -2,8 +2,9 @@
 
 Use this package by default for browser pages and edge functions. It also runs in
 Node 24 and Deno with Fetch
-and WebCrypto. The source modules use erasable TypeScript and have no runtime
-dependencies. The package and source generator require Node 24 or later. The browser build emits standard ES modules and declarations in
+and WebCrypto. The client runtime modules use erasable TypeScript and have no
+runtime dependencies; the Node `registry-generate` CLI uses `yaml` to inspect
+project manifests. The package and source generator require Node 24 or later. The browser build emits standard ES modules and declarations in
 `dist/`.
 
 Responses marked `Registry-Posture: development` set `answer.developmentPeer` to `true`.
