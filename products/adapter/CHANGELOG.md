@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- BREAKING: Adapter refuses a runtime configuration file that another account can change. Migration: make the file and its directories owned by root or the runtime account and not writable by others.
+- BREAKING: Adapter job refuses a runtime configuration file that another account can change. Migration: make the file and its directories owned by root or the runtime account and not writable by others.
+
 - `adapterctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
 - BREAKING: A valid token whose caller is not admitted (its actor kind or its client) answers HTTP 403 (`https://govstack.global/problems/digital-registries/forbidden` on the facade, including `GET /.well-known/registry-adapter/effective-contract`, and `adapter.payment.forbidden` on payment routes) instead of HTTP 401, and configuration-refused issuer key sources (`KeySourceUnavailable`) answer HTTP 503 alongside live key-source outages. Migration: Treat HTTP 403 on valid tokens as caller admission failure rather than retrying token acquisition, regenerate compiled OpenAPI contracts for `effective-contract` 403 responses, and inspect issuer key-source configuration alongside network availability when diagnosing HTTP 503 key-source refusals.
 - BREAKING: Production runtimes refuse bearer tokens carrying `registry_posture: development` on every facade and payment route with HTTP 401. Development runtimes accept them. Migration: Point production Adapter deployments at production token issuers.

@@ -260,6 +260,14 @@ tokens are signed with EdDSA, ES256, ES384, RS256, or PS256. The registry token 
 
 ## Configure the gateway
 
+The runtime user or root must own each runtime file and its ancestors. Deny other write access
+in every posture and group write access in production.
+This rule applies to `breg-mcp`, `breg-review`, and `registry-mcp`.
+
+{/* Evidence: crates/registry-breg-mcp/src/config.rs, read_runtime;
+    crates/registry-breg-review/src/config.rs, read_runtime;
+    crates/registry-mcp/src/config.rs, read_runtime. */}
+
 `breg-mcp` reads one closed YAML document at the absolute `--runtime-config` path. It refuses
 unknown and duplicate keys, and names the replacement for a renamed one. String values accept
 `${VAR}`, `${VAR:-default}`, and `${VAR:?message}`; secret references never do.

@@ -1,6 +1,9 @@
 # Base Registry Engine changelog
 
 ## Unreleased
+
+- BREAKING: BReg MCP gateway refuses a runtime configuration file that another account can change. Migration: make the file and its directories owned by root or the runtime account and not writable by others.
+- BREAKING: BReg review page refuses a runtime configuration file that another account can change. Migration: make the file and its directories owned by root or the runtime account and not writable by others.
 - `bregctl generate identity-facts` refuses runtime configuration with
   assertion issuers, which hosted identity generation cannot configure into
   the registry yet. Generate facts from the runtime file the server runs.

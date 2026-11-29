@@ -62,6 +62,13 @@ You build it from a reviewed source checkout (see [Build the job host](#build-th
 
 {/* Evidence: docs/site/src/data/cli-reference.yaml source_build_only_binaries. */}
 
+Pass absolute paths to `adapter serve` for the runtime file and any payments runtime file,
+and to `adapter effective-contract` for its runtime file. The runtime user or root must own each runtime file and its ancestors. Deny other write access
+in every posture and group write access in production.
+
+{/* Evidence: crates/registry-adapter/src/serve.rs, load_serve_configuration;
+    crates/registry-adapter-engine/src/load.rs, read_runtime. */}
+
 ## Provision PostgreSQL
 
 Your runtime file already names the roles, their passwords and the database. They are the URLs in
@@ -350,6 +357,11 @@ The reusable pack stays outside the example directory, in the `kobotoolbox` pack
 checkout.
 Pass the example's `profile.yaml` and `project.yaml` explicitly because the binary otherwise looks
 beside the pack.
+
+Use an absolute path for the job runtime file. The runtime user or root must own each runtime file and its ancestors. Deny other write access
+in every posture and group write access in production.
+
+{/* Evidence: crates/registry-adapter-job/src/main.rs, load_runtime. */}
 
 Keep credentials and database URLs outside every YAML file.
 The runtime accepts environment secret references such as `secret:env/ADAPTER_JOB_DB`; inject the

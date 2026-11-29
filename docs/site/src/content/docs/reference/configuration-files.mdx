@@ -39,6 +39,21 @@ One shared reader reads the runtime configuration file of each of these programs
 The BReg citizen gateway, `breg-mcp`, reads `BRegMcpRuntimeConfig` through the same reader, and
 the citizen review page, `breg-review`, reads `BRegReviewRuntimeConfig`.
 
+The configurable gateway, `registry-mcp`, reads `PlatformMcpRuntimeConfig`.
+
+{/* Evidence: crates/registry-mcp/src/config.rs, read_runtime. */}
+
+</DocsetProduct>
+
+<DocsetProduct product="registry-adapter">
+
+Registry Adapter reads `AdapterRuntimeConfig` and, when configured for payments,
+`AdapterPayments`. The job host, `adapter-job`, reads `AdapterJobRuntimeConfig`.
+
+{/* Evidence: crates/registry-adapter/src/serve.rs, load_serve_configuration;
+    crates/registry-adapter/src/payments/http.rs, load_config;
+    crates/registry-adapter-job/src/main.rs, load_runtime. */}
+
 </DocsetProduct>
 
 <DocsetProduct product="registry-messaging">
@@ -103,9 +118,18 @@ or No kind does not carry that member.
 
 A runtime reads its configuration file only from an absolute path with no `.` or `..` segment and
 no symbolic link anywhere along it, and only when that path names a regular file.
+The `check` commands in `adapter-job`, `breg-mcp`, `breg-review`, and `registry-mcp` also
+accept paths relative to the working directory. The same segment and symlink rules apply, and
+diagnostic locations show the path you passed.
 
-The runtime user or root must own the file and each of its ancestors. Deny group and other write
-access on each of them. A root-owned sticky ancestor such as `/tmp` is permitted.
+{/* Evidence: crates/registry-adapter-job/tests/cli.rs, check_preserves_relative_paths_and_refuses_ambiguous_components. */}
+{/* Evidence: crates/registry-breg-mcp/tests/cli.rs, check_preserves_relative_paths_and_refuses_ambiguous_components. */}
+{/* Evidence: crates/registry-breg-review/tests/cli_posture.rs, check_preserves_relative_paths_and_refuses_ambiguous_components. */}
+{/* Evidence: crates/registry-mcp/tests/cli.rs, check_preserves_relative_paths_and_refuses_ambiguous_components. */}
+
+The runtime user or root must own each runtime file and its ancestors. Deny other write access
+in every posture and group write access in production. A root-owned sticky ancestor such as
+`/tmp` is permitted.
 
 {/* Evidence: crates/registry-platform-config/src/loader.rs, require_trusted_runtime_path. */}
 

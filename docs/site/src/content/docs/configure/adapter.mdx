@@ -29,6 +29,12 @@ settings, start with `rstack dev` or declare development with
 Production payment callers refuse responses marked by development peers.
 Use one posture across a deployment.
 
+Use absolute paths for `--runtime-config` and `--payments-config`. The runtime user or root must own each runtime file and its ancestors. Deny other write access
+in every posture and group write access in production.
+
+{/* Evidence: crates/registry-adapter/src/serve.rs, load_serve_configuration;
+    crates/registry-adapter/src/payments/http.rs, load_config. */}
+
 {/* Evidence: crates/registry-adapter/src/main.rs resolve_posture;
     crates/registry-adapter/src/payments/http.rs PreparedPayments. */}
 

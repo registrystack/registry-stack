@@ -83,7 +83,8 @@ async fn main() -> ExitCode {
         command: GenerateCommand::IdentityFacts { output, issuer },
     } = &cli.command
     {
-        let Some(absolute) = registry_breg_mcp::check::absolute_runtime_path(&runtime_config) else {
+        let Some(absolute) = registry_breg_mcp::check::absolute_runtime_path(&runtime_config)
+        else {
             eprintln!("the configuration path cannot be resolved");
             return ExitCode::from(3);
         };
