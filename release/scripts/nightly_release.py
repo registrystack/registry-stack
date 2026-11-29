@@ -638,8 +638,6 @@ def assemble(
                 raise NightlyError(f"shard checksums differ from {directory}")
     # Compare against the maintained release platform roster, changing only
     # the tag. A missing platform or binary cannot advance the channel.
-    import release_candidate
-
     expected_roster = current_roster(base, record["tag"])
     if record.get("schema_version") != SCHEMA_V2 or record.get("roster") != expected_roster:
         raise NightlyError("build plan source roster mismatch")
