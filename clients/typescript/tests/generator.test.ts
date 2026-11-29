@@ -281,3 +281,20 @@ test('generates a correlation key for an optional Idempotency-Key header', () =>
   assert.ok(output.includes(String.raw`\"keyed\":true`))
   assert.doesNotMatch(output, /"Idempotency-Key"\?:/u)
 })
+
+test('treats Discovery exact resolution as a read despite its POST method', () => {
+  const source = {
+    ...document({ type: 'string' }), info: { title: 'Registry Discovery' },
+    paths: { '/v1/evidence-types/resolve': { post: { responses: success } } },
+  }
+  assert.ok(generate(JSON.stringify(source)).includes(String.raw`\"mutating\":false`))
+})
+
+test('marks problem responses with a required traceparent for correlation', () => {
+  const source = endpoint({ responses: { ...success, 400: {
+    description: 'invalid request',
+    headers: { Traceparent: { required: true, schema: { type: 'string' } } },
+    content: { 'application/problem+json': { schema: { type: 'object' } } },
+  } } })
+  assert.ok(generate(JSON.stringify(source)).includes(String.raw`\"tracedProblems\":[\"400\"]`))
+})

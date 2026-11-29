@@ -68,6 +68,7 @@ export interface Operation {
   requestMediaTypes?: string[]
   commaQuery?: string[]
   problemValidators?: Record<string, (value: unknown) => boolean>
+  tracedProblems?: string[]
   responses: Record<number, readonly ResponseVariant[]>
 }
 
@@ -736,7 +737,8 @@ export class Transport {
       const variants = operation.responses[response.status]
       if (!variants) {
         stage = 'schema'
-        const validate = operation.problemValidators?.[response.status] ?? operation.problemValidators?.default
+        const problemStatus = operation.problemValidators?.[response.status] ? String(response.status) : 'default'
+        const validate = operation.problemValidators?.[problemStatus]
         if (validate && (!operation.messaging || response.headers.get('content-type') === 'application/problem+json')) {
           let candidate: Record<string, unknown> | undefined
           try {
@@ -746,6 +748,7 @@ export class Transport {
           }
           if (candidate && candidate.status === response.status && validate(candidate)
               && (!operation.messaging || matchesMessagingProblem(response.headers, candidate))
+              && (!operation.tracedProblems?.includes(problemStatus) || matchesTrace(response.headers, candidate.traceId))
               && (!token || !containsCredential(candidate, token))) problem = candidate
         }
         if (response.status === 401 && pageMode) throw failure('refused', 'configuration')

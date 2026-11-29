@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { RegistryError, Transport } from '../core.ts'
+import { Client } from '../generated/discovery.ts'
+
+test('Discovery calls the public index without credentials and repeats query values', async () => {
+  const revision = 'sha256:' + 'a'.repeat(64)
+  const query = { recordId: ['one', 'two'] }
+  const body = { requirementId: 'urn:example:requirement' }
+  const client = new Client(new Transport({
+    baseUrl: 'https://directory.example',
+    fetch: async (url, init) => {
+      const address = new URL(String(url))
+      assert.equal(new Headers(init?.headers).has('authorization'), false)
+      assert.equal(init?.credentials, 'omit')
+      switch (address.pathname) {
+        case '/v1/services':
+          assert.deepEqual(address.searchParams.getAll('recordId'), query.recordId)
+          return Response.json({ catalogRevision: revision, items: [] })
+        case '/v1/evidence-types/resolve':
+          assert.deepEqual(JSON.parse(String(init?.body)), body)
+          return Response.json({ ...body, mappingRevision: revision, alternatives: [] })
+        case '/health': return Response.json({ status: 'ok' })
+        case '/ready': return Response.json({ status: 'ready', posture: 'development', developmentSettings: [] })
+        case '/openapi.json': return Response.json({ openapi: '3.1.0', info: { title: 'Registry Discovery', version: 'v1alpha1' }, paths: {} },
+          { headers: { 'content-type': 'application/vnd.oai.openapi+json;version=3.1' } })
+        default: assert.fail('Unexpected route ' + address.pathname)
+      }
+    },
+  }))
+  assert.deepEqual((await client.call('getV1Services', { query })).data.items, [])
+  assert.deepEqual((await client.call('postV1EvidenceTypesResolve', { body })).data.alternatives, [])
+  assert.equal((await client.call('getHealth')).data.status, 'ok')
+  assert.equal((await client.call('getReady')).data.status, 'ready')
+  assert.equal((await client.call('getOpenapiJson')).data.openapi, '3.1.0')
+})
+
+test('Discovery decodes a rejected query to RegistryError', async () => {
+  const traceId = 'a'.repeat(32)
+  const problem = {
+    type: 'https://id.registrystack.org/problems/registry-discovery/invalid-request',
+    title: 'Invalid request', status: 400, detail: 'The Discovery request is invalid.',
+    code: 'request.invalid', traceId,
+  }
+  let responseTrace = traceId
+  const client = new Client(new Transport({
+    baseUrl: 'https://directory.example',
+    fetch: async () => Response.json(problem, { status: 400, headers: {
+      'content-type': 'application/problem+json', traceparent: '00-' + responseTrace + '-' + 'b'.repeat(16) + '-01',
+    } }),
+  }))
+  await assert.rejects(client.call('getV1Services'),
+    (error: unknown) => error instanceof RegistryError && error.status === 400 && error.code === problem.code)
+  responseTrace = 'c'.repeat(32)
+  await assert.rejects(client.call('getV1Services'),
+    (error: unknown) => error instanceof RegistryError && error.status === 400 && error.problem === undefined)
+})
