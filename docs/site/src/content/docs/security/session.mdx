@@ -28,7 +28,8 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
   For a module call, the gateway attaches the person's token for that module's audience.
   It strips cookies before forwarding the call.
   A page upstream receives neither cookies nor bearer tokens.
-- A configured Casework route can request a BReg source bearer with one `Registry-Source-Profile` value.
+- A configured Casework route can request a Base Registry Engine (BReg) source bearer.
+  The caller sends one `Registry-Source-Profile` value to select the source profile.
   The check requires a live session with both exact audiences before returning either token.
   The gateway strips the incoming `Registry-Source-Authorization` and forwards its own value only on a successful paired check.
   Casework verifies the same human across both bearers and BReg owns source disclosure.
@@ -94,8 +95,10 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
    Reserve that cluster for the paired Casework route.
    Omit router upstream HTTP filters from public connection managers so the checked credentials and selector reach the paired cluster intact.
    Keep only the two generated local-reply mappers and omit the connection manager's default body format to preserve Session's marked problem answers.
-   If you enable listener, connection manager, or router access logs, use explicit inline file log formats limited to literals and stream statistics.
-   This keeps credential headers and callback query values out of those logs.
+10. Use explicit inline file log formats limited to literals and stream statistics for listener, connection manager, and router logs.
+    Apply those formats to public listeners on both paired and unpaired gateways.
+    The assembled verifier enforces the restricted format for paired gateways.
+    This keeps credential headers and callback query values out of those logs.
 
 {/* Evidence: crates/registry-session/src/runtime.rs build_with_clock;
     crates/registry-session/src/config.rs RuntimeConfig, SESSION_COOKIE, DEVELOPMENT_LOOPBACK;
