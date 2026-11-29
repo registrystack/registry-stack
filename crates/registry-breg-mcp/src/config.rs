@@ -522,11 +522,9 @@ fn read_runtime(
     substitute: bool,
     declared: DeclaredPosture,
 ) -> (Option<LoadedRuntimeConfig<RuntimeConfig>>, RuntimeCheck) {
-    let mut check = RuntimeConfig::loader(declared).check_offline::<RuntimeConfig>(
-        path,
-        substitute,
-        stand_in_for,
-    );
+    let mut check = RuntimeConfig::loader(declared)
+        .require_trusted_ownership()
+        .check_offline::<RuntimeConfig>(path, substitute, stand_in_for);
     if let Some(loaded) = check.loaded.as_mut() {
         record_development_settings(&mut loaded.posture, loaded.config.development_settings());
     }
@@ -1075,14 +1073,24 @@ rateLimits:
 
     /// Write `text` as a runtime file in a fresh directory the loader
     /// accepts: absolute, and with no symbolic link on its path.
-    fn written(text: &str) -> (tempfile::TempDir, PathBuf) {
-        let directory = tempfile::tempdir().expect("temporary directory");
+    pub(crate) fn written(text: &str) -> (tempfile::TempDir, PathBuf) {
+        let directory = tempfile::Builder::new()
+            .permissions({
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::Permissions::from_mode(0o700)
+            })
+            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+            .expect("temporary directory");
         let path = directory
             .path()
             .canonicalize()
             .expect("canonical directory")
             .join("runtime.yaml");
         fs::write(&path, text).expect("runtime file is written");
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         (directory, path)
     }
 
@@ -1174,10 +1182,9 @@ rateLimits:
 
     #[test]
     fn the_committed_example_loads() {
-        let example = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../products/breg/examples/mcp-runtime/runtime.yaml")
-            .canonicalize()
-            .expect("the example exists");
+        let (_directory, example) = written(include_str!(
+            "../../../products/breg/examples/mcp-runtime/runtime.yaml"
+        ));
         let check = check_runtime(&example, false);
         assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
     }

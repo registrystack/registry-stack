@@ -126,7 +126,12 @@ impl Fixture {
             outbound_sections(&registry.base_url, &token_endpoint);
         exchange.assertion_audience =
             registry_platform_yaml::ExternalId::new(server.issuer()).unwrap();
-        let directory = tempfile::tempdir().expect("temporary directory");
+        let directory = tempfile::Builder::new()
+            .permissions(
+                <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700),
+            )
+            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+            .expect("temporary directory");
         let profile = AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![9; 32]))
             .expect("audit profile");
         let keys = profile.key_hasher();

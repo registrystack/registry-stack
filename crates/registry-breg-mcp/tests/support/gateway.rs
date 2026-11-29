@@ -142,7 +142,13 @@ impl Harness {
         )
         .await;
 
-        let directory = tempfile::tempdir().expect("temporary directory");
+        let directory = tempfile::Builder::new()
+            .permissions({
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::Permissions::from_mode(0o700)
+            })
+            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+            .expect("temporary directory");
         let root = directory
             .path()
             .canonicalize()
@@ -162,6 +168,10 @@ impl Harness {
         });
         let config_path = root.join("runtime.yaml");
         std::fs::write(&config_path, &document).expect("runtime configuration writes");
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         serve(listener, &config_path).await;
         Self {
             authorization,

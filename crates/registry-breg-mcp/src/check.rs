@@ -7,7 +7,7 @@
 //! opened, only when `serve` starts.
 
 use std::io::Write;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use registry_platform_yaml::{Diagnostic, Report, Source};
 use serde::Serialize;
@@ -137,7 +137,7 @@ fn check_runtime_file(
     posture: registry_platform_config::DeclaredPosture,
 ) -> (Vec<Diagnostic>, bool) {
     let given = path.display().to_string();
-    let Some(absolute) = absolute_lexical(path) else {
+    let Some(absolute) = absolute_runtime_path(path) else {
         let mut diagnostic = Diagnostic::error(
             "breg.mcp-check.runtime-unreadable",
             "",
@@ -174,19 +174,10 @@ pub fn restore_diagnostic_path(diagnostics: &mut [Diagnostic], absolute: &Path, 
     }
 }
 
-/// `path` made absolute against the working directory, with `.` and `..`
-/// resolved by name, as the runtime loader requires (CFG-ENV-5).
-pub fn absolute_lexical(path: &Path) -> Option<PathBuf> {
-    let absolute = std::path::absolute(path).ok()?;
-    let mut normal = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normal.pop();
-            }
-            other => normal.push(other),
-        }
+/// Prefix relative paths without erasing segments the runtime loader must check.
+pub fn absolute_runtime_path(path: &Path) -> Option<PathBuf> {
+    if path.is_absolute() || path.as_os_str().is_empty() {
+        return Some(path.to_path_buf());
     }
-    Some(normal)
+    Some(std::env::current_dir().ok()?.join(path))
 }

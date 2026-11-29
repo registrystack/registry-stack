@@ -134,14 +134,27 @@ mod tests {
 
     /// Whether the reader accepts `text`, offline and with every expression
     /// substituted.
-    fn reader_accepts(text: &str) -> bool {
-        let directory = tempfile::tempdir().unwrap();
+    fn staged_runtime(bytes: &[u8]) -> (tempfile::TempDir, std::path::PathBuf) {
+        let directory = tempfile::Builder::new()
+            .permissions({
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::Permissions::from_mode(0o700)
+            })
+            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+            .unwrap();
         let path = directory
             .path()
             .canonicalize()
             .unwrap()
             .join("runtime.yaml");
-        std::fs::write(&path, text).unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        (directory, path)
+    }
+
+    fn reader_accepts(text: &str) -> bool {
+        let (_directory, path) = staged_runtime(text.as_bytes());
         check_runtime(&path, true).diagnostics.is_empty()
     }
 
@@ -229,9 +242,10 @@ mod tests {
     #[test]
     fn the_committed_example_is_accepted_by_schema_and_reader() {
         let example = Path::new(PRODUCT).join("examples/mcp-runtime/runtime.yaml");
-        let check = check_runtime(&example.canonicalize().unwrap(), false);
-        assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
         let bytes = std::fs::read(&example).unwrap();
+        let (_directory, path) = staged_runtime(&bytes);
+        let check = check_runtime(&path, false);
+        assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
         assert!(validator().is_valid(&as_json(&bytes)));
         assert!(validator().is_valid(&as_json(document().as_bytes())));
     }
