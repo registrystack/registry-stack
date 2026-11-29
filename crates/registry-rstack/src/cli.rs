@@ -180,10 +180,10 @@ enum Command {
 enum ClientCommand {
     /// Run the registry-generate bin installed in the application project.
     ///
-    /// The generator uses bregctl for BReg projects and adapterctl for Adapter
-    /// projects without generated/openapi.json. A selected release supplies
-    /// any required compiler. Otherwise, set RSTACK_BREGCTL_BIN or
-    /// RSTACK_ADAPTERCTL_BIN, or put the compiler on PATH.
+    /// The generator uses bregctl for Base Registry Engine (BReg) projects.
+    /// It uses adapterctl for Adapter projects without generated/openapi.json.
+    /// A selected release supplies any required compiler. Otherwise, set
+    /// RSTACK_BREGCTL_BIN or RSTACK_ADAPTERCTL_BIN, or put the compiler on PATH.
     Generate(ClientGenerate),
 }
 
