@@ -357,6 +357,28 @@ pub enum IssuerBuildError {
 }
 
 impl ResourceServerConfig {
+    /// Facts about admission at the inbound MCP resource server.
+    pub fn identity_facts(
+        &self,
+        product: &str,
+        issuer: Option<&str>,
+    ) -> Result<
+        registry_platform_config::identity_facts::IdentityFacts,
+        registry_platform_config::identity_authoring::FactsError,
+    > {
+        registry_platform_config::identity_authoring::inbound_facts(
+            product,
+            "caller",
+            &self.issuers,
+            issuer,
+            self.required_scopes
+                .iter()
+                .map(|scope| scope.as_str().to_owned())
+                .collect(),
+            false,
+        )
+    }
+
     pub fn resource_url(
         &self,
         development: Option<&DevelopmentWitness>,
