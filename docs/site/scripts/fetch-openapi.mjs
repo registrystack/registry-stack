@@ -43,6 +43,7 @@ const cacheRoot = resolve(root, '.repo-docs-cache');
 // Repo id -> the spec path within the repo. Only repos listed here publish an
 // aggregated API reference; others are skipped.
 const SPEC_SOURCES = {
+  'registry-render': 'products/render/generated/registry-render.openapi.json',
   'registry-discovery': 'crates/registry-discovery/openapi.json',
   'registry-casework': 'products/casework/generated/registry-casework.openapi.json',
   'registry-scheduling': 'products/scheduling/generated/registry-scheduling.openapi.json',
@@ -208,6 +209,10 @@ async function main() {
     // first enter the docset line after the archives that predate them, so a
     // docset without the product pins no spec for it.
     if ((repoId === 'registry-casework' || repoId === 'registry-scheduling' || repoId === 'registry-messaging' || repoId === 'registry-coordinator' || repoId === 'registry-documents') && !docset.products[repoId]) {
+      console.log(`Skipped ${repoId} OpenAPI spec absent from docset ${docset.id}.`);
+      continue;
+    }
+    if (repoId === 'registry-render' && (docset.id !== docsets.current || !docset.products[repoId])) {
       console.log(`Skipped ${repoId} OpenAPI spec absent from docset ${docset.id}.`);
       continue;
     }

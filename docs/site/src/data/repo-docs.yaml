@@ -5,6 +5,13 @@
 # standards_referenced and last_reviewed so future current-page reviews cannot
 # rewrite historical metadata.
 repos:
+  registry-render:
+    remote: https://github.com/registrystack/registry-stack
+    ref: HEAD
+    version: main source (unreleased)
+    local: ../..
+    openapi: products/render/generated/registry-render.openapi.json
+
   # Discovery has its own release identity. Stack candidates select its
   # generated OpenAPI at discovery/vX.Y.Z while the maintained hand-authored
   # Discovery adopter pages remain alongside its generated API operations.
