@@ -14224,6 +14224,69 @@ audit: {{retentionDays: 90}}
         assert_eq!(findings[0].path, "/endpoints/0/tlsTrustProfile");
     }
 
+    #[test]
+    fn runtime_requires_https_for_configured_source_tls() {
+        let profile = profile_builder(vec![]);
+        let pack = pack_builder(vec![oauth_endpoint()], vec![]);
+        let project = project_builder(&pack);
+        let ws = workspace(&profile, &pack, &project);
+        for (data, token, expected) in [
+            (
+                "http://127.0.0.1:8080",
+                "https://token.example.invalid/token",
+                Some("/endpoints/0/baseUrl"),
+            ),
+            (
+                "https://cases.example.invalid",
+                "http://127.0.0.1:8081/token",
+                Some("/endpoints/0/credential/tokenEndpoint"),
+            ),
+            (
+                "https://cases.example.invalid",
+                "https://token.example.invalid/token",
+                None,
+            ),
+        ] {
+            for use_ca in [true, false] {
+                let mut binding = oauth_binding(data);
+                let Some(RuntimeCredential::Oauth2ClientCredentials { token_endpoint, .. }) =
+                    &mut binding.credential
+                else {
+                    panic!("expected the fixture's OAuth credential");
+                };
+                *token_endpoint = Url::new(token).unwrap();
+                if use_ca {
+                    binding.tls_trust_profile = Some(local("fixture-ca"));
+                } else {
+                    binding.mtls_identity = Some(MtlsIdentity {
+                        certificate_ref: SecretReference::new("secret:env/FIXTURE_CERT").unwrap(),
+                        key_ref: SecretReference::new("secret:env/FIXTURE_KEY").unwrap(),
+                    });
+                }
+                let mut runtime = runtime_builder(vec![binding]);
+                runtime.outbound_tls = Some(OutboundTls {
+                    trust_profiles: BTreeMap::from([(
+                        "fixture-ca".to_owned(),
+                        TrustProfile {
+                            ca_bundle_file: "/fixture/not-read.pem".to_owned(),
+                        },
+                    )]),
+                });
+                let findings = check_runtime(&ws, &runtime);
+                if let Some(expected) = expected {
+                    assert_eq!(findings.len(), 1, "{findings:?}");
+                    assert_eq!(
+                        findings[0].code,
+                        CheckCode::RuntimeInvalidOutboundTls.code()
+                    );
+                    assert_eq!(findings[0].path, expected);
+                } else {
+                    assert_clean(findings);
+                }
+            }
+        }
+    }
+
     /// A trust profile's `caBundleFile` is an absolute operator path: a
     /// relative path and a path with a `..` segment are both refused.
     #[test]
