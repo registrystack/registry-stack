@@ -11,9 +11,10 @@ use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use registry_platform_config::{DatabaseTransport, HostResolver};
 use registry_platform_provision::{
-    plan,
+    admin_config as shared_admin_config, execute_recording_on, plan,
     sql::{owned_schema_sql, quote_identifier, quote_literal},
-    Plan, Probe, ProductDatabase, ProvisionTarget, RoleCredential, SchemaLayout, Scope, Spatial,
+    verify_logins, AdminConfig, Mode, Plan, Probe, ProductDatabase, ProvisionError,
+    ProvisionTarget, RoleCredential, SchemaLayout, Scope, Spatial, StatementOutcome,
 };
 use rustls::pki_types::{pem::PemObject as _, CertificateDer};
 use serde::{Deserialize, Serialize};
@@ -342,6 +343,7 @@ pub(super) struct Database {
     admin_session_failed: bool,
     transport: AdminTransport,
     admin_config: Config,
+    provision_admin: Option<AdminConfig>,
     ownership_lock: String,
     recovery_identity: RecoveryIdentity,
     endpoint: Endpoint,
@@ -510,12 +512,21 @@ impl Database {
                     recovery_identity,
                 )
             };
+        let provision_admin = if endpoint.transport == DatabaseTransport::VerifiedTls {
+            Some(
+                shared_admin_config(admin_url, ca_pem)
+                    .map_err(|error| super::operational(error.into()))?,
+            )
+        } else {
+            None
+        };
         Ok(Self {
             client,
             _connection_task: connection_task,
             admin_session_failed: false,
             transport,
             admin_config,
+            provision_admin,
             ownership_lock,
             recovery_identity,
             endpoint,
@@ -553,31 +564,45 @@ impl Database {
             bail!("the {label} database was already provisioned for this run");
         }
 
+        if self.provision_admin.is_some() {
+            self.ensure_admin_connection(Instant::now() + CLEANUP_ATTEMPT_TIMEOUT)?;
+        }
         if requires_postgis {
             self.check_postgis_available()?;
         }
 
         let migration_password = random_password()?;
         let runtime_password = random_password()?;
-        let batches = Batches::new(
-            &names,
-            label,
-            breg,
-            requires_postgis,
-            &migration_password,
-            &runtime_password,
-        )?;
-        if retained {
-            self.provision_retained(&names, &batches, &migration_password, &runtime_password)?;
-        } else {
-            self.create_role(&names.migration_role, &migration_password)?;
-            self.create_role(&names.runtime_role, &runtime_password)?;
-            if let Some(statement) = &batches.bbox_role {
-                self.create_spatial_bbox_role(&spatial_bbox_role(&names), statement)?;
+        let target = ProvisionTarget {
+            database: names.database.clone(),
+            migration: RoleCredential::new(&names.migration_role, migration_password.as_str()),
+            runtime: RoleCredential::new(&names.runtime_role, runtime_password.as_str()),
+        };
+        let plan = plan(
+            &product_database(&names, label, breg, requires_postgis),
+            &target,
+        )
+        .context("cannot plan the PostgreSQL provisioning")?;
+        if let Some(admin) = self.provision_admin.clone() {
+            self.provision_verified(&admin, &plan, retained)?;
+            if retained {
+                self.rotate_retained_passwords(&names, &migration_password, &runtime_password)?;
             }
-            self.create_database(&names, &batches)?;
+            self.runtime.block_on(verify_logins(&admin, &target))?;
+        } else {
+            let batches = Batches::from_plan(&plan)?;
+            if retained {
+                self.provision_retained(&names, &batches, &migration_password, &runtime_password)?;
+            } else {
+                self.create_role(&names.migration_role, &migration_password)?;
+                self.create_role(&names.runtime_role, &runtime_password)?;
+                if let Some(statement) = &batches.bbox_role {
+                    self.create_spatial_bbox_role(&spatial_bbox_role(&names), statement)?;
+                }
+                self.create_database(&names, &batches)?;
+            }
+            self.configure_database(&names, &batches, retained)?;
         }
-        self.configure_database(&names, &batches, retained)?;
 
         Ok(DatabaseUrls {
             runtime: self.product_url(&names.database, &names.runtime_role, &runtime_password)?,
@@ -588,6 +613,89 @@ impl Database {
             )?,
             transport: self.endpoint.transport,
         })
+    }
+
+    fn provision_verified(
+        &mut self,
+        admin: &AdminConfig,
+        plan: &Plan,
+        retained: bool,
+    ) -> Result<()> {
+        let mode = if retained {
+            Mode::ReconcileAccess
+        } else {
+            Mode::CreateOnly
+        };
+        let result = self
+            .runtime
+            .block_on(execute_recording_on(&self.client, admin, plan, mode));
+        let (reached, error) = match result {
+            Ok(outcome) => (outcome.statements, None),
+            Err(failure) => (failure.reached, Some(failure.error)),
+        };
+        let unconfirmed = match &error {
+            Some(ProvisionError::EffectUnconfirmed { step }) => {
+                // A replacement session must wait on the provisioning backend's
+                // ownership lock before cleanup can drop any recorded names.
+                self.retire_admin_session();
+                Some(*step)
+            }
+            _ => None,
+        };
+        if !retained {
+            for (index, statement) in plan.statements().iter().enumerate() {
+                // A disconnected or timed-out CREATE may have committed. Only
+                // the failed statement itself can add an unconfirmed acquisition.
+                let acquired = match reached.get(index) {
+                    Some((_, outcome)) => *outcome == StatementOutcome::Created,
+                    None => index == reached.len() && unconfirmed == Some(statement.step),
+                };
+                if acquired {
+                    match &statement.probe {
+                        Some(Probe::Role { name, .. }) => {
+                            self.acquisitions.push(Acquisition::Role(name.clone()));
+                        }
+                        Some(Probe::Database { name }) => {
+                            self.acquisitions.push(Acquisition::Database(name.clone()));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        match error {
+            Some(error) => {
+                let context = match error.step() {
+                    Some(step) => format!("PostgreSQL provisioning failed at {step}"),
+                    None => "PostgreSQL provisioning failed".to_owned(),
+                };
+                Err(error).context(context)
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn rotate_retained_passwords(
+        &mut self,
+        names: &Names,
+        migration_password: &str,
+        runtime_password: &str,
+    ) -> Result<()> {
+        let migration = Zeroizing::new(postgres_protocol::password::scram_sha_256(
+            migration_password.as_bytes(),
+        ));
+        let runtime = Zeroizing::new(postgres_protocol::password::scram_sha_256(
+            runtime_password.as_bytes(),
+        ));
+        let migration = Zeroizing::new(retained_password_sql(&names.migration_role, &migration));
+        let runtime = Zeroizing::new(retained_password_sql(&names.runtime_role, &runtime));
+        let statements = Zeroizing::new(format!(
+            "{migration}; {runtime}",
+            migration = migration.as_str(),
+            runtime = runtime.as_str()
+        ));
+        self.execute_admin(&statements)
+            .context("cannot rotate retained PostgreSQL role passwords")
     }
 
     fn provision_retained(
@@ -1003,7 +1111,31 @@ impl Names {
     }
 }
 
-/// The statements one database run sends, taken from the shared provisioning
+fn product_database(
+    names: &Names,
+    label: &str,
+    breg: bool,
+    requires_postgis: bool,
+) -> ProductDatabase {
+    ProductDatabase {
+        product: "rstack-dev",
+        layout: if breg {
+            SchemaLayout::Owned(BREG_SCHEMAS.map(str::to_owned).to_vec())
+        } else if label == "coordinator" {
+            SchemaLayout::CreatedByApply
+        } else {
+            SchemaLayout::PublicForMigration
+        },
+        btree_gist: breg,
+        spatial: requires_postgis.then(|| Spatial {
+            schema: POSTGIS_SCHEMA.to_owned(),
+            bbox_role: spatial_bbox_role(names),
+            minimum_postgis: MIN_POSTGIS,
+        }),
+    }
+}
+
+/// The statements a plaintext attach sends, taken from the shared provisioning
 /// plan and grouped as they are executed: the access statements as one batch
 /// on the administrator session, the setup statements as one batch inside the
 /// new database, and the PostGIS statements as a second batch there. The login
@@ -1019,6 +1151,7 @@ struct Batches {
 }
 
 impl Batches {
+    #[cfg(test)]
     fn new(
         names: &Names,
         label: &str,
@@ -1027,27 +1160,7 @@ impl Batches {
         migration_password: &str,
         runtime_password: &str,
     ) -> Result<Self> {
-        let product = ProductDatabase {
-            product: "rstack-dev",
-            layout: if breg {
-                SchemaLayout::Owned(
-                    BREG_SCHEMAS
-                        .iter()
-                        .map(|schema| (*schema).to_owned())
-                        .collect(),
-                )
-            } else if label == "coordinator" {
-                SchemaLayout::CreatedByApply
-            } else {
-                SchemaLayout::PublicForMigration
-            },
-            btree_gist: breg,
-            spatial: requires_postgis.then(|| Spatial {
-                schema: POSTGIS_SCHEMA.to_owned(),
-                bbox_role: spatial_bbox_role(names),
-                minimum_postgis: MIN_POSTGIS,
-            }),
-        };
+        let product = product_database(names, label, breg, requires_postgis);
         let target = ProvisionTarget {
             database: names.database.clone(),
             migration: RoleCredential::new(&names.migration_role, migration_password),
@@ -1531,6 +1644,7 @@ mod tests {
             admin_session_failed: true,
             transport: AdminTransport::Tls(untrusting_tls()),
             admin_config: stalled_admin_config(stalled_port),
+            provision_admin: None,
             ownership_lock: "SELECT 1".to_owned(),
             recovery_identity: RecoveryIdentity {
                 system_identifier: 23,
@@ -2267,7 +2381,7 @@ mod tests {
 mod postgres_tests {
     use super::*;
     use registry_platform_provision::sql::quote_literal;
-    use std::{sync::mpsc, thread};
+    use std::{cell::RefCell, sync::mpsc, thread};
 
     struct Server {
         runtime: Runtime,
@@ -2278,6 +2392,7 @@ mod postgres_tests {
         suffix: String,
         owner_password: Zeroizing<String>,
         foreign_password: Zeroizing<String>,
+        objects: RefCell<Vec<Names>>,
     }
 
     impl Server {
@@ -2305,6 +2420,7 @@ mod postgres_tests {
                 suffix: suffix.iter().map(|byte| format!("{byte:02x}")).collect(),
                 owner_password: random_password().unwrap(),
                 foreign_password: random_password().unwrap(),
+                objects: RefCell::default(),
             };
             server.execute(&format!(
                 "CREATE ROLE {} LOGIN CREATEROLE CREATEDB PASSWORD {}; \
@@ -2348,13 +2464,18 @@ mod postgres_tests {
             url.into()
         }
 
+        fn track(&self, key: &str, label: &str) -> Names {
+            self.objects.borrow_mut().push(Names::new(key, label));
+            Names::new(key, label)
+        }
+
         /// Connects the owner as `rstack dev` does and provisions one
         /// database the foreign role may also enter.
         fn provision(&self, run_id: &str) -> (Database, String) {
             let owner_url = self.url_as(&self.owner(), &self.owner_password, "postgres");
             let mut database = Database::connect(&owner_url, Some(&self.ca), run_id).unwrap();
+            let name = self.track(run_id, "breg_test").database;
             database.provision("breg_test", false, false).unwrap();
-            let name = Names::new(run_id, "breg_test").database;
             self.execute(&format!(
                 "GRANT CONNECT ON DATABASE {} TO {}",
                 quote_identifier(&name),
@@ -2402,29 +2523,15 @@ mod postgres_tests {
 
     impl Drop for Server {
         fn drop(&mut self) {
-            let leftovers = self.runtime.block_on(self.client.query(
-                "SELECT datname FROM pg_database WHERE datname LIKE 'rstack\\_%' \
-                 AND has_database_privilege($1, oid, 'CONNECT')",
-                &[&self.foreign()],
-            ));
             let mut statements = Vec::new();
-            for row in leftovers.into_iter().flatten() {
-                let name: String = row.get(0);
+            for names in self.objects.get_mut() {
                 statements.push(format!(
                     "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-                    quote_identifier(&name)
+                    quote_identifier(&names.database)
                 ));
-            }
-            let created = self.runtime.block_on(self.client.query(
-                "SELECT r.rolname FROM pg_auth_members m \
-                   JOIN pg_roles r ON r.oid = m.roleid \
-                   JOIN pg_roles o ON o.oid = m.member \
-                  WHERE o.rolname = $1 AND r.rolname LIKE 'rstack\\_%'",
-                &[&self.owner()],
-            ));
-            for row in created.into_iter().flatten() {
-                let name: String = row.get(0);
-                statements.push(format!("DROP ROLE IF EXISTS {}", quote_identifier(&name)));
+                for role in [&names.migration_role, &names.runtime_role] {
+                    statements.push(format!("DROP ROLE IF EXISTS {}", quote_identifier(role)));
+                }
             }
             for role in [self.owner(), self.foreign()] {
                 statements.push(format!("DROP ROLE IF EXISTS {}", quote_identifier(&role)));
@@ -2432,13 +2539,311 @@ mod postgres_tests {
             // One statement at a time: DROP DATABASE refuses to run inside
             // the implicit transaction of a multi-statement batch.
             for statement in statements {
-                let _ = self.runtime.block_on(self.client.batch_execute(&statement));
+                if self
+                    .runtime
+                    .block_on(self.client.batch_execute(&statement))
+                    .is_err()
+                {
+                    eprintln!("could not clean up fixture object with {statement}");
+                }
             }
         }
     }
 
     const DATABASE_EXISTS: &str = "SELECT 1 FROM pg_database WHERE datname = $1";
     const ROLE_EXISTS: &str = "SELECT 1 FROM pg_roles WHERE rolname = $1";
+
+    fn catalog_snapshot(server: &Server, names: &Names, guard_creates: bool) -> String {
+        let roles = [&names.migration_role, &names.runtime_role];
+        let mut config = admin_config(server.url.as_str()).unwrap().0;
+        config.dbname(&names.database);
+        let (client, task) = server
+            .runtime
+            .block_on(
+                AdminTransport::Tls(tls_connector(Some(&server.ca)).unwrap())
+                    .connect(&config, CONNECTION_TIMEOUT),
+            )
+            .unwrap();
+        let sections = server.runtime.block_on(async {
+            let roles = roles.map(String::as_str).to_vec();
+            let roles_and_members = client
+                .query_one(
+                    "SELECT ARRAY(SELECT concat_ws('|', rolname, rolsuper, rolinherit, rolcreaterole, \
+                         rolcreatedb, rolcanlogin, rolreplication, rolbypassrls, rolconnlimit, \
+                         rolvaliduntil, rolconfig) FROM pg_roles WHERE rolname = ANY($1) ORDER BY rolname), \
+                     ARRAY(SELECT concat_ws('|', pg_get_userbyid(roleid), pg_get_userbyid(member), \
+                         pg_get_userbyid(grantor), admin_option, inherit_option, set_option) \
+                         FROM pg_auth_members WHERE pg_get_userbyid(roleid) = ANY($1) \
+                         OR pg_get_userbyid(member) = ANY($1) ORDER BY 1)",
+                    &[&roles],
+                )
+                .await
+                .unwrap();
+            let database = client
+                .query_one(
+                    "SELECT concat_ws('|', pg_get_userbyid(datdba), datallowconn, datistemplate), \
+                     ARRAY(SELECT acl::text FROM unnest(datacl) acl ORDER BY 1) \
+                     FROM pg_database WHERE datname::text = $1",
+                    &[&names.database],
+                )
+                .await
+                .unwrap();
+            let inside = client
+                .query_one(
+                    "SELECT ARRAY(SELECT concat_ws('|', nspname, pg_get_userbyid(nspowner), \
+                         ARRAY(SELECT acl::text FROM unnest(nspacl) acl ORDER BY 1)) \
+                         FROM pg_namespace WHERE nspname !~ '^pg_' \
+                         AND nspname <> 'information_schema' ORDER BY nspname), \
+                     ARRAY(SELECT concat_ws('|', extname, extversion, nspname) \
+                         FROM pg_extension JOIN pg_namespace ON pg_namespace.oid = extnamespace ORDER BY extname)",
+                    &[],
+                )
+                .await
+                .unwrap();
+            if guard_creates {
+                client
+                    .batch_execute(
+                        "GRANT USAGE, CREATE ON SCHEMA registry_internal TO PUBLIC; \
+                         CREATE FUNCTION public.reject_creation() RETURNS event_trigger \
+                         LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'unexpected create'; END $$; \
+                         CREATE EVENT TRIGGER reject_creation ON ddl_command_start \
+                         WHEN TAG IN ('CREATE SCHEMA', 'CREATE EXTENSION') \
+                         EXECUTE FUNCTION public.reject_creation()",
+                    )
+                    .await
+                    .unwrap();
+            }
+            [
+                roles_and_members.get::<_, Vec<String>>(0).join("\n"),
+                roles_and_members.get::<_, Vec<String>>(1).join("\n"),
+                database.get::<_, String>(0),
+                database.get::<_, Vec<String>>(1).join("\n"),
+                inside.get::<_, Vec<String>>(0).join("\n"),
+                inside.get::<_, Vec<String>>(1).join("\n"),
+            ]
+        });
+        drop(client);
+        server.runtime.block_on(task).unwrap().unwrap();
+        sections
+            .join("\n--\n")
+            .replace(&names.migration_role, "<migration>")
+            .replace(&names.runtime_role, "<runtime>")
+    }
+
+    #[test]
+    fn fresh_and_retained_breg_match_the_shared_plan() {
+        use registry_platform_provision::{admin_config as shared_admin_config, execute, Mode};
+
+        let server = Server::start();
+        let owner_url = server.url_as(&server.owner(), &server.owner_password, "postgres");
+        let project = Server::run_id();
+        let fresh_run = Server::run_id();
+        let actual = server.track(&project, "breg");
+        let fresh = server.track(&fresh_run, "breg");
+        let expected = server.track(&Server::run_id(), "breg");
+        let admin = shared_admin_config(&owner_url, Some(&server.ca)).unwrap();
+        let password = random_password().unwrap();
+        let target = ProvisionTarget {
+            database: expected.database.clone(),
+            migration: RoleCredential::new(&expected.migration_role, password.as_str()),
+            runtime: RoleCredential::new(&expected.runtime_role, password.as_str()),
+        };
+        let product = ProductDatabase {
+            product: "rstack-dev",
+            layout: SchemaLayout::Owned(BREG_SCHEMAS.map(str::to_owned).to_vec()),
+            btree_gist: true,
+            spatial: None,
+        };
+        server
+            .runtime
+            .block_on(execute(
+                &admin,
+                &plan(&product, &target).unwrap(),
+                Mode::Converge,
+            ))
+            .expect("provision the reference BReg database");
+        let reference = catalog_snapshot(&server, &expected, false);
+        assert!(reference.contains("btree_gist|"));
+
+        let mut attached = Database::connect(&owner_url, Some(&server.ca), &fresh_run).unwrap();
+        attached.provision("breg", true, false).unwrap();
+        assert_eq!(catalog_snapshot(&server, &fresh, false), reference);
+        attached.cleanup().unwrap();
+
+        let mut first = Database::connect(&owner_url, Some(&server.ca), &Server::run_id()).unwrap();
+        first.set_project_key(Some(project.clone()));
+        let initial = first.provision("breg", true, false).unwrap();
+        drop(first);
+        assert_eq!(catalog_snapshot(&server, &actual, true), reference);
+        server.execute(&format!(
+            "GRANT CONNECT, CREATE ON DATABASE {} TO PUBLIC",
+            quote_identifier(&actual.database)
+        ));
+
+        let mut second =
+            Database::connect(&owner_url, Some(&server.ca), &Server::run_id()).unwrap();
+        second.set_project_key(Some(project));
+        let restarted = second
+            .provision("breg", true, false)
+            .expect("the second start must skip creation");
+        assert_eq!(catalog_snapshot(&server, &actual, false), reference);
+        for (before, after) in [
+            (&initial.migration, &restarted.migration),
+            (&initial.runtime, &restarted.runtime),
+        ] {
+            let tls = tls_connector(Some(&server.ca)).unwrap();
+            let prior = server
+                .runtime
+                .block_on(tokio_postgres::connect(before, tls.clone()));
+            assert_eq!(
+                prior.err().and_then(|error| error.code().cloned()),
+                Some(SqlState::INVALID_PASSWORD),
+                "the prior credential must fail SCRAM authentication"
+            );
+            let (client, connection) = server
+                .runtime
+                .block_on(tokio_postgres::connect(after, tls))
+                .expect("the rotated credential opens a session");
+            drop(connection);
+            drop(client);
+        }
+    }
+
+    #[test]
+    fn verified_tls_cleanup_waits_for_an_unconfirmed_create() {
+        let server = Server::start();
+        let run_id = Server::run_id();
+        let names = server.track(&run_id, "breg");
+        let ownership_key = u64::from_str_radix(&run_id[..16], 16).unwrap();
+        let lock_high = (ownership_key >> 32) as i64;
+        let lock_low = (ownership_key & u64::from(u32::MAX)) as i64;
+        let admin_url = server.url_as(&server.owner(), &server.owner_password, "postgres");
+        let ca = server.ca.clone();
+
+        // A conflicting, uncommitted catalog entry delays only this CREATE.
+        // Rolling back the blocker lets the original backend finish its CREATE.
+        server.execute(&format!(
+            "BEGIN; CREATE ROLE {}",
+            quote_identifier(&names.migration_role)
+        ));
+        let (reported, report) = mpsc::channel();
+        let provision = thread::spawn(move || {
+            let mut runner = Database::connect(&admin_url, Some(&ca), &run_id)?;
+            // Let the I/O deadline fire before PostgreSQL's statement deadline.
+            runner.execute_admin("SET statement_timeout = '60s'")?;
+            let result = runner.provision("breg", true, false);
+            let unconfirmed = matches!(
+                result
+                    .as_ref()
+                    .err()
+                    .and_then(|error| error.downcast_ref::<ProvisionError>()),
+                Some(ProvisionError::EffectUnconfirmed {
+                    step: "role.migration"
+                })
+            );
+            reported.send((unconfirmed, runner.pending_names()))?;
+            runner.cleanup()
+        });
+
+        let observed = server.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    server
+                        .client
+                        .batch_execute("SELECT pg_stat_clear_snapshot()")
+                        .await
+                        .unwrap();
+                    let row = server.client.query_opt(
+                        "SELECT EXISTS (SELECT FROM pg_locks held WHERE held.pid = activity.pid \
+                             AND held.locktype = 'advisory' AND held.granted AND held.objsubid = 1 \
+                             AND held.classid::bigint = $2 AND held.objid::bigint = $3) \
+                         FROM pg_stat_activity activity \
+                         WHERE activity.wait_event = 'transactionid' \
+                         AND left(activity.query, 12) = 'CREATE ROLE ' \
+                         AND strpos(activity.query, $1) > 0",
+                        &[&names.migration_role, &lock_high, &lock_low],
+                    ).await.unwrap();
+                    if let Some(row) = row {
+                        break row.get::<_, bool>(0);
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+        });
+
+        let report = if matches!(observed, Ok(true)) {
+            report
+                .recv_timeout(OPERATION_TIMEOUT + Duration::from_secs(5))
+                .ok()
+        } else {
+            None
+        };
+        let cleanup_waited =
+            report.as_ref().is_some_and(|(unconfirmed, _)| *unconfirmed)
+                && server.runtime.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(5), async {
+                        loop {
+                            let waiting = server.client.query_one(
+                            "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' \
+                             AND NOT granted AND objsubid = 1 \
+                             AND classid::bigint = $1 AND objid::bigint = $2)",
+                            &[&lock_high, &lock_low],
+                        ).await.unwrap().get::<_, bool>(0);
+                            if waiting {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_ok()
+                });
+        server.execute("ROLLBACK");
+        let cleanup = provision.join().unwrap();
+
+        assert!(
+            observed.expect("the fixture observed the delayed CREATE"),
+            "the CREATE backend must hold the run ownership lock"
+        );
+        assert_eq!(report, Some((true, vec![names.migration_role.clone()])));
+        assert!(
+            cleanup_waited,
+            "cleanup must wait on the original CREATE backend"
+        );
+        cleanup.expect("cleanup succeeds after the original backend finishes");
+        assert!(!server.exists(ROLE_EXISTS, &names.migration_role));
+        assert!(!server.exists(DATABASE_EXISTS, &names.database));
+    }
+
+    #[test]
+    fn verified_tls_confirmed_statement_cancellation_keeps_the_admin_session() {
+        let server = Server::start();
+        let run_id = Server::run_id();
+        let names = server.track(&run_id, "breg");
+        let admin_url = server.url_as(&server.owner(), &server.owner_password, "postgres");
+        let mut runner = Database::connect(&admin_url, Some(&server.ca), &run_id).unwrap();
+        runner
+            .execute_admin("SET statement_timeout = '1s'")
+            .unwrap();
+        server.execute(&format!(
+            "BEGIN; CREATE ROLE {}",
+            quote_identifier(&names.migration_role)
+        ));
+        let result = runner.provision("breg", true, false);
+        server.execute("ROLLBACK");
+
+        let error = result.err().expect("the blocked CREATE was canceled");
+        assert!(matches!(
+            error.downcast_ref::<ProvisionError>(),
+            Some(ProvisionError::StatementFailed { step: "role.migration", sqlstate })
+                if sqlstate == SqlState::QUERY_CANCELED.code()
+        ));
+        assert!(runner.pending_names().is_empty());
+        assert!(!runner.admin_session_failed);
+        runner.execute_admin("SELECT 1").unwrap();
+        assert!(!server.exists(ROLE_EXISTS, &names.migration_role));
+    }
 
     #[test]
     fn cleanup_outlasts_a_session_it_may_not_signal() {

@@ -7,6 +7,8 @@
 
 use std::fmt;
 
+use tokio_postgres::Client;
+
 use crate::{
     admin::{bounded_call, AdminConfig, CallFailure, ConnectFailure, Session},
     plan::{verify_server_version, Needs, Plan, Probe, ProvisionTarget, Scope, Statement},
@@ -18,6 +20,12 @@ pub enum Mode {
     /// Probe the catalog first, create only what is absent, and refuse what
     /// exists in a different shape. Every `*ctl provision` uses this.
     Converge,
+    /// Converge under an administrator that can restore access on existing
+    /// schemas and extensions. Reapply their planned revokes and grants.
+    ReconcileAccess,
+    /// Check the server floor, then create the planned objects without adopting
+    /// existing roles or databases. Use for a caller's isolated, disposable names.
+    CreateOnly,
     /// The server is known to be empty: no floor check and no probes. Only
     /// the products' test helpers and the PostgreSQL suite use it.
     #[cfg(any(feature = "test-support", feature = "postgres-test"))]
@@ -28,7 +36,7 @@ pub enum Mode {
 pub enum StatementOutcome {
     /// The statement ran and its object did not exist before.
     Created,
-    /// The object already existed in the expected shape, so nothing ran.
+    /// The object existed in the expected shape. Only requested access reconciliation may have run.
     Present,
     /// A grant, revoke or connection setting ran. It is a no-op when it
     /// already held.
@@ -176,7 +184,9 @@ fn statement_kind(step: &str) -> &str {
         "database.allow-connections" => "ALTER DATABASE",
         "extension.btree-gist" => "CREATE EXTENSION btree_gist",
         "extension.postgis" => "CREATE EXTENSION postgis",
+        "extension.postgis-access" => "GRANT and REVOKE for PostGIS",
         "schema.owned" => "CREATE SCHEMA",
+        "schema.owned-access" => "REVOKE on the owned schema",
         "schema.public" => "GRANT on schema public",
         other => other,
     }
@@ -347,7 +357,8 @@ impl From<ProvisionError> for Failure {
 /// In [`Mode::Converge`] the server version is checked against the shared
 /// floor before the first statement. A statement with a probe runs only when
 /// its object is absent, and a statement without one is re-applied. An
-/// existing object in another shape is refused and never altered.
+/// existing object in another shape is refused and never altered. In
+/// [`Mode::CreateOnly`] the floor is checked and CREATE reports collisions.
 pub async fn execute(
     admin: &AdminConfig,
     plan: &Plan,
@@ -365,8 +376,27 @@ pub async fn execute_recording(
     plan: &Plan,
     mode: Mode,
 ) -> Result<Outcome, Failure> {
+    let server = admin.connect(None).await.map_err(connect_failed)?;
+    execute_recording_on(&server.client, admin, plan, mode).await
+}
+
+/// Runs the server-scoped steps on an existing administrator connection.
+///
+/// The caller keeps the connection task running and owns the session's
+/// transport, PostgreSQL startup settings, and any session locks. Use the
+/// client exclusively for provisioning and outside an explicit transaction.
+/// The administrator configuration must address the same server. It opens the
+/// database-scoped session with the usual executor bounds. If a server step
+/// returns `EffectUnconfirmed`, the caller must retire its connection before
+/// relying on a session lock to order work on a replacement connection.
+pub async fn execute_recording_on(
+    server: &Client,
+    admin: &AdminConfig,
+    plan: &Plan,
+    mode: Mode,
+) -> Result<Outcome, Failure> {
     let mut statements = Vec::with_capacity(plan.statements().len());
-    match run_plan(admin, plan, mode, &mut statements).await {
+    match run_plan(server, admin, plan, mode, &mut statements).await {
         Ok(()) => Ok(Outcome {
             statements,
             single_role: plan.single_role(),
@@ -379,38 +409,47 @@ pub async fn execute_recording(
 }
 
 async fn run_plan(
+    server: &Client,
     admin: &AdminConfig,
     plan: &Plan,
     mode: Mode,
     statements: &mut Vec<(&'static str, StatementOutcome)>,
 ) -> Result<(), ProvisionError> {
-    let server = admin.connect(None).await.map_err(connect_failed)?;
-    if mode == Mode::Converge {
-        verify_floor(&server).await?;
+    #[cfg(any(feature = "test-support", feature = "postgres-test"))]
+    let check_floor = mode != Mode::Fresh;
+    #[cfg(not(any(feature = "test-support", feature = "postgres-test")))]
+    let check_floor = true;
+    if check_floor {
+        verify_floor(server).await?;
     }
     let mut database: Option<Session> = None;
     for statement in plan.statements() {
-        let session = match statement.scope {
-            Scope::Server => &server,
-            Scope::Database => match &mut database {
-                Some(session) => session,
-                empty => empty.insert(admin.connect(Some(plan.database())).await.map_err(
-                    |failure| ProvisionError::DatabaseConnectFailed {
-                        database: plan.database().to_owned(),
-                        sqlstate: failure.sqlstate,
-                    },
-                )?),
-            },
-        };
+        let session =
+            match statement.scope {
+                Scope::Server => server,
+                Scope::Database => match &mut database {
+                    Some(session) => &session.client,
+                    empty => {
+                        &empty
+                            .insert(admin.connect(Some(plan.database())).await.map_err(
+                                |failure| ProvisionError::DatabaseConnectFailed {
+                                    database: plan.database().to_owned(),
+                                    sqlstate: failure.sqlstate,
+                                },
+                            )?)
+                            .client
+                    }
+                },
+            };
         let outcome = run_statement(session, plan, statement, mode).await?;
         statements.push((statement.step, outcome));
     }
     Ok(())
 }
 
-async fn verify_floor(server: &Session) -> Result<(), ProvisionError> {
+async fn verify_floor(server: &Client) -> Result<(), ProvisionError> {
     const STEP: &str = "server.version";
-    let row = bounded_call(server.client.query_one(
+    let row = bounded_call(server.query_one(
         "SELECT pg_catalog.current_setting('server_version_num')::int4",
         &[],
     ))
@@ -421,19 +460,31 @@ async fn verify_floor(server: &Session) -> Result<(), ProvisionError> {
 }
 
 async fn run_statement(
-    session: &Session,
+    session: &Client,
     plan: &Plan,
     statement: &Statement,
     mode: Mode,
 ) -> Result<StatementOutcome, ProvisionError> {
-    if mode == Mode::Converge {
-        if let Some(probe) = &statement.probe {
-            if probe_is_satisfied(session, plan, statement, probe).await? {
-                return Ok(StatementOutcome::Present);
-            }
+    let present = match (&statement.probe, mode) {
+        (Some(probe), Mode::Converge | Mode::ReconcileAccess) => {
+            probe_is_satisfied(session, plan, statement, probe, mode).await?
         }
+        _ => false,
+    };
+    if present {
+        if let (Mode::ReconcileAccess, Some((step, sql))) = (mode, &statement.present_access) {
+            apply(session, plan, statement, step, sql).await?;
+        }
+        return Ok(StatementOutcome::Present);
     }
-    apply(session, plan, statement).await?;
+    apply(
+        session,
+        plan,
+        statement,
+        statement.step,
+        statement.executable(),
+    )
+    .await?;
     Ok(if statement.probe.is_some() {
         StatementOutcome::Created
     } else {
@@ -442,22 +493,24 @@ async fn run_statement(
 }
 
 async fn apply(
-    session: &Session,
+    session: &Client,
     plan: &Plan,
     statement: &Statement,
+    step: &'static str,
+    sql: &str,
 ) -> Result<(), ProvisionError> {
-    bounded_call(session.client.batch_execute(statement.executable()))
+    bounded_call(session.batch_execute(sql))
         .await
         .map_err(|failure| {
             if failure.lacks_privilege() {
                 ProvisionError::StatementNeedsPrivilege {
-                    step: statement.step,
+                    step,
                     needs: statement.needs,
                     scope: statement.scope,
                     database: plan.database().to_owned(),
                 }
             } else {
-                call_error(statement.step, failure)
+                call_error(step, failure)
             }
         })
 }
@@ -465,10 +518,11 @@ async fn apply(
 /// Whether the probed object already exists in the shape the plan creates.
 /// An object that exists in another shape is an error, not `false`.
 async fn probe_is_satisfied(
-    session: &Session,
+    session: &Client,
     plan: &Plan,
     statement: &Statement,
     probe: &Probe,
+    mode: Mode,
 ) -> Result<bool, ProvisionError> {
     let step = statement.step;
     match probe {
@@ -482,7 +536,7 @@ async fn probe_is_satisfied(
             // `session_authorization` set for the role in every database or
             // in the provisioned one. Column 8 is membership of any role
             // other than `member_of` granted as the plan grants it.
-            let row = bounded_call(session.client.query_opt(
+            let row = bounded_call(session.query_opt(
                 "SELECT r.rolcanlogin, r.rolsuper, r.rolcreatedb, r.rolcreaterole, \
                         r.rolinherit, r.rolbypassrls, r.rolreplication, \
                         EXISTS (SELECT 1 FROM pg_catalog.pg_db_role_setting s, \
@@ -541,7 +595,7 @@ async fn probe_is_satisfied(
             // Ownership privileges follow membership with INHERIT, which is
             // what `pg_has_role(..., 'USAGE')` tests, and are held by every
             // superuser.
-            let row = bounded_call(session.client.query_opt(
+            let row = bounded_call(session.query_opt(
                 "SELECT pg_catalog.pg_has_role(current_user, datdba, 'USAGE'), datistemplate \
                    FROM pg_catalog.pg_database WHERE datname = $1",
                 &[name],
@@ -572,7 +626,7 @@ async fn probe_is_satisfied(
             minimum_version,
             setup,
         } => {
-            let row = bounded_call(session.client.query_opt(
+            let row = bounded_call(session.query_opt(
                 "SELECT extversion::text FROM pg_catalog.pg_extension WHERE extname = $1",
                 &[name],
             ))
@@ -591,7 +645,7 @@ async fn probe_is_satisfied(
                 }
             }
             if let Some(setup) = setup {
-                let row = bounded_call(session.client.query_one(
+                let row = bounded_call(session.query_one(
                     "SELECT coalesce((SELECT e.extnamespace = to_regnamespace($1::text)::oid \
                                         FROM pg_catalog.pg_extension e WHERE e.extname = $2), \
                                      false), \
@@ -602,7 +656,9 @@ async fn probe_is_satisfied(
                 .map_err(|failure| call_error(step, failure))?;
                 let in_schema: bool = row.try_get(0).map_err(|_| unreadable(step))?;
                 let can_set: bool = row.try_get(1).map_err(|_| unreadable(step))?;
-                if !in_schema || !can_set {
+                // Reconciliation can restore a missing grant. The role probe
+                // has already refused membership with different options.
+                if !in_schema || (!can_set && mode != Mode::ReconcileAccess) {
                     return Err(ProvisionError::ExtensionIncomplete {
                         step,
                         extension: name.clone(),
@@ -612,7 +668,7 @@ async fn probe_is_satisfied(
             Ok(true)
         }
         Probe::Schema { name, owner } => {
-            let row = bounded_call(session.client.query_opt(
+            let row = bounded_call(session.query_opt(
                 "SELECT pg_catalog.pg_get_userbyid(nspowner)::text \
                    FROM pg_catalog.pg_namespace WHERE nspname = $1",
                 &[name],

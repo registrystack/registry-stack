@@ -485,7 +485,9 @@ The URL accepts these query parameters and refuses all others:
   Set `RSTACK_DEV_DATABASE_CA` instead.
 
 {/* Evidence: crates/registry-rstack-dev/src/database.rs createrole_self_grant, btree_gist, pg_control_system, RSTACK_DEV_DATABASE_CA, sslrootcert, application_name. */}
-{/* TODO[evidence]: the PostgreSQL 17 minimum has no located anchor in the runner. */}
+{/* Evidence: crates/registry-rstack-dev/src/database.rs provision_verified;
+    crates/registry-platform-provision/src/execute.rs verify_floor;
+    crates/registry-platform-provision/src/plan.rs verify_server_version. */}
 
 ### Spatial projects
 
@@ -896,7 +898,13 @@ The local issuer signs under the project's issuer name with a key unique to the 
 Use synthetic test people and keep the issuer's private directory under your user account.
 
 Stop and TTL expiry terminate the services and remove the containers and run files.
-Managed runs keep the PostgreSQL volume, project keys and audit journals. The next start skips unchanged scenarios that previously passed.
+Managed runs keep the PostgreSQL volume, project keys and audit journals.
+On restart, the runner checks the retained database, roles, schemas and extensions against the provisioning plan.
+It creates missing objects and restores the planned schema access.
+The runner then rotates the retained login passwords and verifies both logins before starting the products.
+The next start skips unchanged scenarios that previously passed.
+{/* Evidence: crates/registry-rstack-dev/src/database.rs provision_verified, rotate_retained_passwords, verify_logins;
+    crates/registry-platform-provision/src/execute.rs probe_is_satisfied. */}
 Use `rstack dev stop RUN_ID --clean` to delete the managed volume and project state, even after a normal stop or TTL expiry.
 Use `rstack dev start PROJECT --clean` to delete them before starting.
 Both commands permanently delete the project's local development data.

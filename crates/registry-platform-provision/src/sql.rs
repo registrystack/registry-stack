@@ -105,12 +105,15 @@ pub fn btree_gist_sql() -> &'static str {
 }
 
 pub fn owned_schema_sql(schema: &str, owner: &str) -> String {
-    format!(
-        "CREATE SCHEMA {schema} AUTHORIZATION {owner}; \
-         REVOKE ALL ON SCHEMA {schema} FROM PUBLIC",
-        schema = quote_identifier(schema),
-        owner = quote_identifier(owner),
-    )
+    let schema = quote_identifier(schema);
+    let owner = quote_identifier(owner);
+    let revoke = revoke_schema_public_sql(&schema);
+    format!("CREATE SCHEMA {schema} AUTHORIZATION {owner}; {revoke}")
+}
+
+/// Builds a revoke for an already quoted or validated schema identifier.
+pub(crate) fn revoke_schema_public_sql(schema: &str) -> String {
+    format!("REVOKE ALL ON SCHEMA {schema} FROM PUBLIC")
 }
 
 /// `public` is closed to PUBLIC's CREATE. The migration role gets USAGE and
@@ -168,6 +171,24 @@ pub fn postgis_prerequisites_sql(
     runtime: &str,
     bbox_role: &str,
 ) -> String {
+    let revoke = revoke_schema_public_sql(schema);
+    let grants = postgis_grants_sql(schema, migration, runtime, bbox_role);
+    format!(
+        "CREATE SCHEMA IF NOT EXISTS {schema};\n\
+         {revoke};\n\
+         CREATE EXTENSION IF NOT EXISTS postgis WITH SCHEMA {schema};\n\
+         {grants}"
+    )
+}
+
+/// Restores the grants on an existing PostGIS installation. The caller has
+/// checked that `schema` is a plain lower-case identifier.
+pub(crate) fn postgis_grants_sql(
+    schema: &str,
+    migration: &str,
+    runtime: &str,
+    bbox_role: &str,
+) -> String {
     let roles = distinct_roles(migration, runtime)
         .iter()
         .map(|role| quote_identifier(role))
@@ -176,10 +197,7 @@ pub fn postgis_prerequisites_sql(
     let migration = quote_identifier(migration);
     let bbox = quote_identifier(bbox_role);
     format!(
-        "CREATE SCHEMA IF NOT EXISTS {schema};\n\
-         REVOKE ALL ON SCHEMA {schema} FROM PUBLIC;\n\
-         CREATE EXTENSION IF NOT EXISTS postgis WITH SCHEMA {schema};\n\
-         GRANT USAGE ON SCHEMA {schema} TO {roles};\n\
+        "GRANT USAGE ON SCHEMA {schema} TO {roles};\n\
          GRANT {bbox} TO {migration} WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;\n\
          GRANT USAGE ON SCHEMA {schema} TO {bbox};"
     )

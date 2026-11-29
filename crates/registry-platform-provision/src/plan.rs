@@ -136,6 +136,7 @@ pub struct Statement {
     /// The role the printed script asks the administrator to set a password for.
     pub password_for: Option<String>,
     executable: Zeroizing<String>,
+    pub(crate) present_access: Option<(&'static str, String)>,
 }
 
 impl Statement {
@@ -291,6 +292,7 @@ fn statement(
         printable,
         probe,
         password_for: None,
+        present_access: None,
     }
 }
 
@@ -428,14 +430,19 @@ pub fn plan(product: &ProductDatabase, target: &ProvisionTarget) -> Result<Plan,
     match &product.layout {
         SchemaLayout::Owned(schemas) => {
             for schema in schemas {
-                statements.push(in_database(
+                let mut owned = in_database(
                     "schema.owned",
                     sql::owned_schema_sql(schema, migration),
                     Some(Probe::Schema {
                         name: schema.clone(),
                         owner: migration.to_owned(),
                     }),
+                );
+                owned.present_access = Some((
+                    "schema.owned-access",
+                    sql::revoke_schema_public_sql(&sql::quote_identifier(schema)),
                 ));
+                statements.push(owned);
             }
         }
         SchemaLayout::PublicForMigration => {
@@ -462,6 +469,14 @@ pub fn plan(product: &ProductDatabase, target: &ProvisionTarget) -> Result<Plan,
             }),
         );
         postgis.needs = Needs::Superuser;
+        postgis.present_access = Some((
+            "extension.postgis-access",
+            format!(
+                "{}; {}",
+                sql::revoke_schema_public_sql(&spatial.schema),
+                sql::postgis_grants_sql(&spatial.schema, migration, runtime, &spatial.bbox_role),
+            ),
+        ));
         statements.push(postgis);
     }
 
