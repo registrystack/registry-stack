@@ -29,6 +29,7 @@ use registry_platform_httputil::destination::{
     is_script_visible_response_header_name, is_script_writable_request_header_name,
     MAX_DESTINATION_OPERATION_TIMEOUT, MAX_DESTINATION_REQUEST_HEADERS,
 };
+use registry_platform_httputil::select::{select_destination, TransportClass};
 use registry_platform_yaml::{Diagnostic, Digest, ExternalId, UniqueList};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -6871,18 +6872,25 @@ pub fn check_endpoint_bindings(
                 action,
             ));
         }
+        let has_configured_tls =
+            binding.tls_trust_profile.is_some() || binding.mtls_identity.is_some();
         if let Some(credential) = &binding.credential {
             if credential.kind() == endpoint.authentication.kind() {
-                check_token_endpoint(&prefix, credential, &mut findings);
+                check_token_endpoint(&prefix, credential, has_configured_tls, &mut findings);
             }
         }
-        if !origin_reported && !plain_http_origin_admitted(&binding.base_url) {
-            findings.push(finding(
-                CheckCode::RuntimeInsecureOrigin,
-                &format!("{prefix}/baseUrl"),
-                "the endpoint's origin is plain HTTP to a host that is not loopback",
-                SOURCE_ORIGIN_FIX,
-            ));
+        if !origin_reported {
+            let path = format!("{prefix}/baseUrl");
+            if !plain_http_origin_admitted(&binding.base_url) {
+                findings.push(finding(
+                    CheckCode::RuntimeInsecureOrigin,
+                    &path,
+                    "the endpoint's origin is plain HTTP to a host that is not loopback",
+                    SOURCE_ORIGIN_FIX,
+                ));
+            } else if has_configured_tls {
+                check_source_tls_transport(&binding.base_url, &path, &mut findings);
+            }
         }
         if carries_query_or_fragment(&binding.base_url) {
             findings.push(finding(
@@ -7000,6 +7008,7 @@ fn is_absolute_operator_path(path: &str) -> bool {
 fn check_token_endpoint(
     prefix: &str,
     credential: &RuntimeCredential,
+    has_configured_tls: bool,
     findings: &mut Vec<Diagnostic>,
 ) {
     // The token endpoint is a fixed destination the engine dials with the
@@ -7017,6 +7026,12 @@ fn check_token_endpoint(
             "the token endpoint's origin is plain HTTP outside the loopback exception",
             "Serve the token endpoint over TLS.",
         ));
+    } else if has_configured_tls {
+        check_source_tls_transport(
+            token_endpoint,
+            &format!("{prefix}/credential/tokenEndpoint"),
+            findings,
+        );
     }
     if !registry_platform_httputil::valid_resource_uri(token_endpoint.as_str())
         || carries_query_or_fragment(token_endpoint)
@@ -7026,6 +7041,23 @@ fn check_token_endpoint(
             &format!("{prefix}/credential/tokenEndpoint"),
             "the token endpoint is not an ASCII URI without query or fragment",
             "Bind scheme, host, port, and path using complete percent escapes for encoded characters and no query or fragment; the engine adds the grant parameters itself.",
+        ));
+    }
+}
+
+/// Validate the scheme before the live verifier or engine opens configured
+/// trust or identity material. Private range admission stays with egress.
+fn check_source_tls_transport(
+    url: &registry_platform_yaml::Url,
+    path: &str,
+    findings: &mut Vec<Diagnostic>,
+) {
+    if select_destination(&url.to_url(), Some(TransportClass::VerifiedTls), &[]).is_err() {
+        findings.push(finding(
+            CheckCode::RuntimeInvalidOutboundTls,
+            path,
+            "the endpoint declares outbound TLS material for a plain-HTTP destination",
+            "Use HTTPS for the destination, or remove the binding's TLS material.",
         ));
     }
 }
