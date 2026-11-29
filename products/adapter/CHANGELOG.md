@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- BREAKING: Adapter record wrappers and profiles use `recordId`. Migration: rename `recordIdentifier` to `recordId` in profile templates and pack scripts, then regenerate the profile and pack digests.
+
 - Standalone payments and job hook listeners serve `GET` and `HEAD` on `/health` and `/ready`. Readiness checks the local store and serving lifecycle. The facade also checks configured payment grants. A job hook on a probe path still authenticates `POST`.
 
 - Use `adapterctl job provision` to create the job store database and login roles. With a separate migration credential, `init-store` applies the schema and grants the runtime role access to the job tables.

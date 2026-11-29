@@ -533,7 +533,7 @@ impl BRegCreationRevision {
             .get("data")
             .and_then(Value::as_object)
             .ok_or_else(|| wrong_evidence("the revision document has no data member"))?;
-        if data.get("recordIdentifier").and_then(Value::as_str) != Some(record_id) {
+        if data.get("recordId").and_then(Value::as_str) != Some(record_id) {
             return Err(wrong_evidence("the revision belongs to another record"));
         }
         let revision = data
@@ -1157,7 +1157,7 @@ pub fn event_record_view(
         descriptor,
         &RecordRef {
             record_type,
-            record_id: &record.record_identifier,
+            record_id: &record.record_id,
             revision: &record.revision_identifier,
             domain_data: &record.domain_data,
         },
@@ -1290,7 +1290,7 @@ pub fn event_record_view_from_json(
         &descriptor,
         &RecordRef {
             record_type: &arguments.record_type,
-            record_id: string_member("recordIdentifier")?,
+            record_id: string_member("recordId")?,
             revision: string_member("revisionIdentifier")?,
             domain_data: &domain_data,
         },

@@ -434,7 +434,7 @@ entries:
           body:
             results:
               - operation: create
-                recordIdentifier: contact-1
+                recordId: contact-1
                 etag: '"breg-1"'
                 domainData:
                   name: Ada

@@ -16,7 +16,7 @@ IDENTIFIER_TERMS = (
     "registryIdentifier",
     "datasetIdentifier",
     "recordTypeIdentifier",
-    "recordIdentifier",
+    "recordId",
     "revisionIdentifier",
 )
 INFRASTRUCTURE_MEMBERS = {
@@ -27,12 +27,12 @@ INFRASTRUCTURE_MEMBERS = {
     "registryIdentifier",
     "datasetIdentifier",
     "recordTypeIdentifier",
-    "recordIdentifier",
+    "recordId",
     "revisionIdentifier",
     "nextCursor",
 }
 RECORD_FORBIDDEN_MEMBERS = INFRASTRUCTURE_MEMBERS - {
-    "recordIdentifier",
+    "recordId",
     "revisionIdentifier",
     "domainData",
 }
@@ -127,7 +127,7 @@ def validate_record(record: Any, path: str) -> None:
     members = RECORD_FORBIDDEN_MEMBERS.intersection(record)
     if members:
         raise ValueError(f"{path} contains misplaced infrastructure member")
-    for field in ("recordIdentifier", "revisionIdentifier"):
+    for field in ("recordId", "revisionIdentifier"):
         if field not in record:
             raise ValueError(f"{path}.{field} is required")
         require_identifier(record[field], f"{path}.{field}")
@@ -213,7 +213,7 @@ class RegistryRecordContractTest(unittest.TestCase):
         )
         self.assertEqual(
             definitions["record"]["required"],
-            ["recordIdentifier", "revisionIdentifier", "domainData"],
+            ["recordId", "revisionIdentifier", "domainData"],
         )
         self.assertEqual(
             definitions["responseMeta"]["required"],
@@ -262,6 +262,11 @@ class RegistryRecordContractTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inline or nested @context"):
             validate_response(fixture, jsonld=True)
 
+    def test_record_schema_forbids_the_retired_member(self) -> None:
+        record = load_json(ROOT / "schema/registry-record-v1.schema.json")["$defs"]["record"]
+        self.assertIn({"required": ["recordIdentifier"]}, record["not"]["anyOf"])
+        self.assertIn("recordId", record["required"])
+
     def test_context_preserves_all_opaque_identifiers_as_strings(self) -> None:
         context = load_json(ROOT / "context/registry-record-v1.jsonld")["@context"]
         for term in IDENTIFIER_TERMS:
@@ -286,11 +291,11 @@ class RegistryRecordContractTest(unittest.TestCase):
 
         redefining_product_context = {
             "@context": {
-                "recordIdentifier": "https://product.example.org/vocab/recordId"
+                "recordId": "https://product.example.org/vocab/recordId"
             }
         }
         with self.assertRaisesRegex(
-            ValueError, "redefines shared-context-owned term: recordIdentifier"
+            ValueError, "redefines shared-context-owned term: recordId"
         ):
             require_disjoint_product_context_terms(
                 shared_context, (redefining_product_context,)

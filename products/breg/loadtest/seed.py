@@ -153,7 +153,7 @@ def record_id(result: Any) -> str:
         raise SeedError("batch result is not an object")
     record = result.get("data")
     if isinstance(record, dict):
-        identifier = record.get("recordIdentifier")
+        identifier = record.get("recordId")
         if isinstance(identifier, str):
             return identifier
     for key in ("id", "recordId", "record_id"):

@@ -270,7 +270,7 @@ async fn real_postgres_export_is_authenticated_projected_audited_and_resumable()
                 .expect("projected code is a string")
                 .to_owned(),
         );
-        assert!(record["recordIdentifier"].is_string());
+        assert!(record["recordId"].is_string());
         assert_eq!(record["revisionIdentifier"], "1");
         assert_eq!(record.as_object().expect("export record").len(), 3);
         assert!(record.get("etag").is_none());
@@ -317,7 +317,7 @@ async fn real_postgres_export_is_authenticated_projected_audited_and_resumable()
     .unwrap();
     let widened_output_state = DataExportOutputState::empty();
     let widened_body = canonicalize_json(&json!({
-        "items":[{"recordIdentifier":"00000000-0000-4000-8000-000000000001",
+        "items":[{"recordId":"00000000-0000-4000-8000-000000000001",
                    "revisionIdentifier":"1",
                    "domainData":{"code":"ROW-000","secret":SECRET_CANARY}}],
         "pageInfo":{"nextCursor":null},

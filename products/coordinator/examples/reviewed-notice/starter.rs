@@ -51,7 +51,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .get_record("applications", &arguments.record_id.to_string(), &options)
         .await?;
     let record = response.value.data;
-    if record.record_identifier != arguments.record_id.to_string()
+    if record.record_id != arguments.record_id.to_string()
         || response.value.meta.record_type_identifier != "application"
     {
         return Err(invalid("BReg returned a different application identity").into());
@@ -60,7 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let projection = projection(&record.domain_data)?;
     let digest = ContentDigest::for_bytes(&canonical_bytes(&projection)?);
     let input = json!({
-        "applicationId": record.record_identifier,
+        "applicationId": record.record_id,
         "applicationRevision": record.revision_identifier,
         "applicationDigest": digest,
     });

@@ -39,7 +39,7 @@ fn update_batch(exchange) {
     }
     #{items: [#{
         operation: "patch",
-        recordIdentifier: record_id,
+        recordId: record_id,
         ifMatch: condition,
         patch: patch
     }]}

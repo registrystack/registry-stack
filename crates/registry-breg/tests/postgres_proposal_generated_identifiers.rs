@@ -577,7 +577,7 @@ async fn proposal_submit_freezes_generated_identifiers_and_recovery_never_alloca
     );
     assert_eq!(record.value.data.domain_data["name"], "First target");
     assert_eq!(
-        record.value.data.record_identifier,
+        record.value.data.record_id,
         second_record_id.to_string(),
         "generated business identifiers do not replace the canonical record UUID"
     );

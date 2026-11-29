@@ -11,7 +11,7 @@ def input_from_record(response, application):
     try:
         record = response["data"]
         if (
-            record["recordIdentifier"] != application
+            record["recordId"] != application
             or response["meta"]["recordTypeIdentifier"] != "application"
         ):
             raise ValueError("BReg returned a different application identity")

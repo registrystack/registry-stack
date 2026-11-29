@@ -1154,10 +1154,7 @@ async fn snapshot_and_revision_reads_write_subject_access_log_entries() {
     let created: Value =
         serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
             .unwrap();
-    let record = created["data"]["recordIdentifier"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let record = created["data"]["recordId"].as_str().unwrap().to_owned();
     assert!(
         logged_operations(&db, &record).await.is_empty(),
         "a write is not a logged read"
@@ -1332,10 +1329,7 @@ async fn head_on_history_reads_is_refused_without_a_journaled_read() {
     let created: Value =
         serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
             .unwrap();
-    let record = created["data"]["recordIdentifier"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let record = created["data"]["recordId"].as_str().unwrap().to_owned();
     for uri in [
         format!("/v1/records/entries/{record}/revisions"),
         "/v1/records/entries:snapshot".to_owned(),
@@ -1836,10 +1830,7 @@ async fn create_entry(
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     (
-        body["data"]["recordIdentifier"]
-            .as_str()
-            .unwrap()
-            .to_owned(),
+        body["data"]["recordId"].as_str().unwrap().to_owned(),
         etag.expect("a created record carries an ETag"),
     )
 }
@@ -1893,7 +1884,7 @@ async fn each_direct_write_under_a_reasoned_profile_logs_one_write_entry_with_it
             "application/json",
             json!({"items":[
                 {"operation":"create","data":{"subject":SUBJECT,"label":"batch-label"}},
-                {"operation":"patch","recordIdentifier":first,"ifMatch":etag,
+                {"operation":"patch","recordId":first,"ifMatch":etag,
                     "patch":[{"op":"replace","path":"/data/label","value":"third-label"}]}
             ]}),
         )),
@@ -1902,7 +1893,7 @@ async fn each_direct_write_under_a_reasoned_profile_logs_one_write_entry_with_it
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let second = body["results"][0]["recordIdentifier"]
+    let second = body["results"][0]["recordId"]
         .as_str()
         .unwrap_or_else(|| panic!("{body}"))
         .to_owned();

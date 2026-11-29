@@ -102,7 +102,7 @@ fn feature(geometry: Value) -> Value {
 }
 
 fn record() -> Value {
-    json!({"recordIdentifier":RECORD_ID,"revisionIdentifier":"1","domainData":{"label":"one"}})
+    json!({"recordId":RECORD_ID,"revisionIdentifier":"1","domainData":{"label":"one"}})
 }
 
 fn meta() -> Value {

@@ -266,7 +266,7 @@ impl Breg {
             )
             .await
             .expect("create native operator")
-            .value.data.record_identifier;
+            .value.data.record_id;
         let registrar = client(
             &self.base_url,
             issuer.issue_access_token_with_claims(

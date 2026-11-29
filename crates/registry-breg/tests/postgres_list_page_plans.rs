@@ -270,7 +270,7 @@ fn page_keys(body: &Value, sort: Option<&str>) -> Vec<(String, String)> {
                     .expect("item sort value")
                     .to_owned()
             });
-            let id = item["recordIdentifier"].as_str().expect("item id");
+            let id = item["recordId"].as_str().expect("item id");
             (value, id.to_owned())
         })
         .collect()

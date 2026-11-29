@@ -25,7 +25,7 @@ fn workflow() -> Value {
                 }},
                 "next": "done"},
             "done": {"type": "finish", "outcome": "accepted", "output": {"type": "fields", "fields": {
-                "record": {"type": "step", "step": "read", "path": "/data/recordIdentifier"}
+                "record": {"type": "step", "step": "read", "path": "/data/recordId"}
             }}}
         },
         "outcomes": {
@@ -37,7 +37,7 @@ fn workflow() -> Value {
 
 fn record(revision: Value) -> Value {
     json!({
-        "data": {"recordIdentifier": "r-1", "revisionIdentifier": revision, "domainData": {}},
+        "data": {"recordId": "r-1", "revisionIdentifier": revision, "domainData": {}},
         "meta": {"registryIdentifier": "registry", "datasetIdentifier": "dataset",
             "recordTypeIdentifier": "application"}
     })

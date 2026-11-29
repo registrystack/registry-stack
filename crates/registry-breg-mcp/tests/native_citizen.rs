@@ -355,10 +355,7 @@ async fn native_citizen_gateway_and_review_share_engine_owned_authority() {
         let value: Value = response.json().await.unwrap();
         targets.insert(
             citizen,
-            value["data"]["recordIdentifier"]
-                .as_str()
-                .unwrap()
-                .to_owned(),
+            value["data"]["recordId"].as_str().unwrap().to_owned(),
         );
     }
     let token = |citizen| {

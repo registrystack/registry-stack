@@ -2509,7 +2509,7 @@ async fn desc_ordering_and_field_capability_failures_are_value_free() {
 #[tokio::test]
 async fn select_refuses_envelope_names_and_filter_grouping_reaches_the_plan() {
     let harness = Harness::new(true);
-    // The record envelope carries recordIdentifier and revisionIdentifier, so
+    // The record envelope carries recordId and revisionIdentifier, so
     // id and revision are not readable API property names.
     for uri in [
         "/v1/records/cases?$select=id",
@@ -4184,7 +4184,7 @@ async fn runtime_openapi_contract_is_filtered_to_the_selected_acceptance_profile
     );
     assert_eq!(
         ordinary["properties"]["data"]["required"],
-        json!(["recordIdentifier", "revisionIdentifier", "domainData"])
+        json!(["recordId", "revisionIdentifier", "domainData"])
     );
     assert!(ordinary.to_string().contains("domainData"));
     assert!(!ordinary.to_string().contains("\"@id\""));

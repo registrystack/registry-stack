@@ -289,7 +289,7 @@ fn happy_response(request: &CapturedRequest, mode: Mode) -> Response<Body> {
 
 fn record() -> Value {
     json!({
-        "recordIdentifier": RECORD_ID,
+        "recordId": RECORD_ID,
         "revisionIdentifier": "1",
         "domainData": {"legalName": "Example Ltd"},
     })

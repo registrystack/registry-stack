@@ -79,7 +79,7 @@ export interface StepStatus {
 /** The records and date behind a held step. */
 export interface HoldDetail {
   date: string
-  recordIdentifiers: string[]
+  recordIds: string[]
 }
 
 export type RetryBlockReason =

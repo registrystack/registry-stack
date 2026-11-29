@@ -25,7 +25,7 @@ journeys:
         body:
           data: {code: DEV-PROOF, registrationNumber: DEV-REG, status: retired, label: Synthetic record}
         expect: {status: 201}
-        capture: {record: {type: pointer, pointer: /data/recordIdentifier}}
+        capture: {record: {type: pointer, pointer: /data/recordId}}
       - id: start-proposal
         product: breg
         as: operator

@@ -381,10 +381,7 @@ async fn create_target(fixture: &client_http::ClientFixture, suffix: &str) -> St
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{value}");
-    value["data"]["recordIdentifier"]
-        .as_str()
-        .unwrap()
-        .to_owned()
+    value["data"]["recordId"].as_str().unwrap().to_owned()
 }
 
 async fn submit_with_task(

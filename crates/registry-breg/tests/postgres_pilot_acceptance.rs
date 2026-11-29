@@ -1138,7 +1138,7 @@ fn normalize_record_response(mut value: Value) -> Value {
     if object.contains_key("meta")
         && object
             .get("data")
-            .is_some_and(|data| data.get("recordIdentifier").is_some())
+            .is_some_and(|data| data.get("recordId").is_some())
     {
         assert_record_meta(object.remove("meta").expect("record response has meta"));
         return normalize_record_member(object.remove("data").expect("record response has data"));
@@ -1170,9 +1170,9 @@ fn normalize_record_member(value: Value) -> Value {
         .cloned()
         .expect("record member is an object");
     let identifier = member
-        .remove("recordIdentifier")
+        .remove("recordId")
         .and_then(|value| value.as_str().map(str::to_owned))
-        .expect("record member has recordIdentifier");
+        .expect("record member has recordId");
     let revision = member
         .remove("revisionIdentifier")
         .and_then(|value| value.as_str().and_then(|value| value.parse::<u64>().ok()))

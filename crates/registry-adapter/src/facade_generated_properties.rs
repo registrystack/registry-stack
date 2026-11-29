@@ -158,7 +158,7 @@ fn domain_record(model: &GeneratedModel) -> Value {
 fn route_record(domain: &Value, wrapped: bool) -> Value {
     if wrapped {
         json!({
-            "recordIdentifier": "generated-id",
+            "recordId": "generated-id",
             "revisionIdentifier": "generated-revision",
             "domainData": domain,
         })
@@ -385,7 +385,7 @@ proptest! {
         ).is_err());
 
         let invalid_wrapper = json!({
-            "recordIdentifier": "generated-id",
+            "recordId": "generated-id",
             "domainData": domain,
             "internal-canary": "must-not-escape",
         });

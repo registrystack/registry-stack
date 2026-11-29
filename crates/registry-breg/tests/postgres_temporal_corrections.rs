@@ -131,7 +131,7 @@ async fn real_postgres_temporal_correction_batches_validate_only_completed_inter
         "final-overlap",
         json!({"items":[{
             "operation":"patch",
-            "recordIdentifier":overlap.a_id,
+            "recordId":overlap.a_id,
             "ifMatch":overlap.a_etag,
             "patch":[{"op":"replace","path":"/data/validTo","value":"2026-06-15"}]
         }]}),
@@ -182,7 +182,7 @@ async fn real_postgres_temporal_correction_batches_validate_only_completed_inter
             },
             {
                 "operation":"patch",
-                "recordIdentifier":stale.b_id,
+                "recordId":stale.b_id,
                 "ifMatch":"\"breg-stale-etag\"",
                 "patch":[{"op":"replace","path":"/data/validFrom","value":"2026-06-15"}]
             }
@@ -395,7 +395,7 @@ async fn seed_pair(
     assert_eq!(a.status(), StatusCode::CREATED);
     let a_etag = header(&a, "etag");
     let a_body = body_json(a).await;
-    let a_id = a_body["data"]["recordIdentifier"]
+    let a_id = a_body["data"]["recordId"]
         .as_str()
         .expect("A record id")
         .to_owned();
@@ -417,7 +417,7 @@ async fn seed_pair(
     assert_eq!(b.status(), StatusCode::CREATED);
     let b_etag = header(&b, "etag");
     let b_body = body_json(b).await;
-    let b_id = b_body["data"]["recordIdentifier"]
+    let b_id = b_body["data"]["recordId"]
         .as_str()
         .expect("B record id")
         .to_owned();
@@ -432,7 +432,7 @@ async fn seed_pair(
 fn correction_body(pair: &MembershipPair, a_first: bool) -> Value {
     let a = json!({
         "operation":"patch",
-        "recordIdentifier":pair.a_id,
+        "recordId":pair.a_id,
         "ifMatch":pair.a_etag,
         "patch":[
             {"op":"test","path":"/data/validTo","value":"2026-06-01"},
@@ -441,7 +441,7 @@ fn correction_body(pair: &MembershipPair, a_first: bool) -> Value {
     });
     let b = json!({
         "operation":"patch",
-        "recordIdentifier":pair.b_id,
+        "recordId":pair.b_id,
         "ifMatch":pair.b_etag,
         "patch":[
             {"op":"test","path":"/data/validFrom","value":"2026-06-01"},
@@ -467,13 +467,13 @@ async fn assert_batch_corrected(response: axum::response::Response, pair: &Membe
         .expect("batch response has ordered results");
     assert_eq!(results.len(), 2);
     assert!(results.iter().any(|item| {
-        item["recordIdentifier"] == pair.a_id
+        item["recordId"] == pair.a_id
             && item["revisionIdentifier"] == "2"
             && item["domainData"]["group"] == "A"
             && item["domainData"]["validTo"] == "2026-06-15"
     }));
     assert!(results.iter().any(|item| {
-        item["recordIdentifier"] == pair.b_id
+        item["recordId"] == pair.b_id
             && item["revisionIdentifier"] == "2"
             && item["domainData"]["group"] == "B"
             && item["domainData"]["validFrom"] == "2026-06-15"

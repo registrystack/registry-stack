@@ -708,18 +708,18 @@ fn batch_request(
             "patch" => {
                 if item
                     .keys()
-                    .any(|key| !matches!(key.as_str(), "record_identifier" | "if_match" | "patch"))
+                    .any(|key| !matches!(key.as_str(), "record_id" | "if_match" | "patch"))
                 {
                     return Err(invalid(
                         py,
                         "patch batch item contains an unsupported field",
                     ));
                 }
-                let record_identifier = item
-                    .remove("record_identifier")
+                let record_id = item
+                    .remove("record_id")
                     .and_then(|value| value.as_str().map(str::to_owned))
                     .and_then(|value| uuid::Uuid::parse_str(&value).ok())
-                    .ok_or_else(|| invalid(py, "batch record_identifier must be a UUID"))?;
+                    .ok_or_else(|| invalid(py, "batch record_id must be a UUID"))?;
                 let etag = item
                     .remove("if_match")
                     .and_then(|value| value.as_str().map(str::to_owned))
@@ -735,7 +735,7 @@ fn batch_request(
                     .ok_or_else(|| invalid(py, "patch batch item requires patch"))?;
                 let request = patch_request_from_value(py, patch)?;
                 builder = builder
-                    .patch(record_identifier, &etag, &request)
+                    .patch(record_id, &etag, &request)
                     .map_err(|error| invalid(py, error.to_string()))?;
             }
             _ => return Err(invalid(py, "batch item operation is unsupported")),
@@ -1861,12 +1861,12 @@ impl BaseRegistryClient {
     /// The first revision of one record as
     /// `{recordType, recordId, revision, createdAt}`, or `None` when the caller
     /// may not read it.
-    #[pyo3(signature = (record_route, record_identifier, *, access_profile=None))]
+    #[pyo3(signature = (record_route, record_id, *, access_profile=None))]
     fn event_record_creation_revision<'py>(
         &self,
         py: Python<'py>,
         record_route: &str,
-        record_identifier: &str,
+        record_id: &str,
         access_profile: Option<&str>,
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
         let revision = py
@@ -1874,7 +1874,7 @@ impl BaseRegistryClient {
                 self.runtime
                     .block_on(self.inner.event_record_creation_revision(
                         record_route,
-                        record_identifier,
+                        record_id,
                         access_profile,
                     ))
             })
@@ -2150,13 +2150,13 @@ impl BaseRegistryClient {
         raw_value(py, &value.value, &value.metadata)
     }
 
-    #[pyo3(signature = (record_route, record_identifier, *, select=None, access_profile=None, format="json"))]
+    #[pyo3(signature = (record_route, record_id, *, select=None, access_profile=None, format="json"))]
     #[allow(clippy::too_many_arguments)]
     fn get_record<'py>(
         &self,
         py: Python<'py>,
         record_route: &str,
-        record_identifier: &str,
+        record_id: &str,
         select: Option<Vec<String>>,
         access_profile: Option<String>,
         format: &str,
@@ -2164,22 +2164,19 @@ impl BaseRegistryClient {
         let options = record_options(py, select, access_profile, format)?;
         let value = py
             .detach(|| {
-                self.runtime.block_on(self.inner.get_record(
-                    record_route,
-                    record_identifier,
-                    &options,
-                ))
+                self.runtime
+                    .block_on(self.inner.get_record(record_route, record_id, &options))
             })
             .map_err(|error| sdk_error(py, error))?;
         complete_value(py, &value.value, &value.metadata)
     }
 
-    #[pyo3(signature = (record_route, record_identifier, *, select=None, access_profile=None))]
+    #[pyo3(signature = (record_route, record_id, *, select=None, access_profile=None))]
     fn get_geojson_record<'py>(
         &self,
         py: Python<'py>,
         record_route: &str,
-        record_identifier: &str,
+        record_id: &str,
         select: Option<Vec<String>>,
         access_profile: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
@@ -2198,7 +2195,7 @@ impl BaseRegistryClient {
             .detach(|| {
                 self.runtime.block_on(self.inner.get_geojson_record(
                     record_route,
-                    record_identifier,
+                    record_id,
                     &options,
                 ))
             })
@@ -2270,19 +2267,19 @@ impl BaseRegistryClient {
         )
     }
 
-    #[pyo3(signature = (record_route, record_identifier, access_profile=None))]
+    #[pyo3(signature = (record_route, record_id, access_profile=None))]
     fn record_revisions<'py>(
         &self,
         py: Python<'py>,
         record_route: &str,
-        record_identifier: &str,
+        record_id: &str,
         access_profile: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let value = py
             .detach(|| {
                 self.runtime.block_on(self.inner.record_revisions(
                     record_route,
-                    record_identifier,
+                    record_id,
                     access_profile,
                 ))
             })
@@ -2292,12 +2289,12 @@ impl BaseRegistryClient {
 
     /// Download the file in one record attachment slot. The bytes are
     /// returned only when they match the service's `Repr-Digest`.
-    #[pyo3(signature = (record_route, record_identifier, slot, access_profile=None))]
+    #[pyo3(signature = (record_route, record_id, slot, access_profile=None))]
     fn download_record_attachment<'py>(
         &self,
         py: Python<'py>,
         record_route: &str,
-        record_identifier: &str,
+        record_id: &str,
         slot: &str,
         access_profile: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
@@ -2305,7 +2302,7 @@ impl BaseRegistryClient {
             .detach(|| {
                 self.runtime.block_on(self.inner.download_record_attachment(
                     record_route,
-                    record_identifier,
+                    record_id,
                     slot,
                     access_profile,
                 ))
@@ -2314,13 +2311,13 @@ impl BaseRegistryClient {
         raw_value(py, &value.value, &value.metadata)
     }
 
-    #[pyo3(signature = (record_route, record_identifier, revision, *, select=None, access_profile=None, format="json"))]
+    #[pyo3(signature = (record_route, record_id, revision, *, select=None, access_profile=None, format="json"))]
     #[allow(clippy::too_many_arguments)]
     fn get_record_revision<'py>(
         &self,
         py: Python<'py>,
         record_route: &str,
-        record_identifier: &str,
+        record_id: &str,
         revision: u64,
         select: Option<Vec<String>>,
         access_profile: Option<String>,
@@ -2331,7 +2328,7 @@ impl BaseRegistryClient {
             .detach(|| {
                 self.runtime.block_on(self.inner.get_record_revision(
                     record_route,
-                    record_identifier,
+                    record_id,
                     revision,
                     &options,
                 ))
@@ -2596,13 +2593,13 @@ impl BaseRegistryClient {
         Ok(result)
     }
 
-    #[pyo3(signature = (record_route, record_identifier, path_route, *, top=None, select=None, access_profile=None, format="json", filter=None, orderby=None, count=None))]
+    #[pyo3(signature = (record_route, record_id, path_route, *, top=None, select=None, access_profile=None, format="json", filter=None, orderby=None, count=None))]
     #[allow(clippy::too_many_arguments)]
     fn list_relationship_records<'py>(
         &self,
         py: Python<'py>,
         record_route: &str,
-        record_identifier: &str,
+        record_id: &str,
         path_route: &str,
         top: Option<u32>,
         select: Option<Vec<String>>,
@@ -2629,7 +2626,7 @@ impl BaseRegistryClient {
             .detach(|| {
                 self.runtime.block_on(self.inner.list_relationship_records(
                     record_route,
-                    record_identifier,
+                    record_id,
                     path_route,
                     &request,
                 ))
@@ -2815,20 +2812,20 @@ impl BaseRegistryClient {
         complete_value(py, &value.value, &value.metadata)
     }
 
-    #[pyo3(signature = (binding, record_identifier, etag, operations, idempotency_key, *, format="json"))]
+    #[pyo3(signature = (binding, record_id, etag, operations, idempotency_key, *, format="json"))]
     #[allow(clippy::too_many_arguments)]
     fn patch_record<'py>(
         &self,
         py: Python<'py>,
         binding: PyRef<'_, PatchBinding>,
-        record_identifier: &str,
+        record_id: &str,
         etag: &str,
         operations: &Bound<'_, PyAny>,
         idempotency_key: &str,
         format: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let record_identifier = uuid::Uuid::parse_str(record_identifier)
-            .map_err(|_| invalid(py, "record_identifier must be a UUID"))?;
+        let record_id = uuid::Uuid::parse_str(record_id)
+            .map_err(|_| invalid(py, "record_id must be a UUID"))?;
         let etag = BRegEtag::parse(etag)
             .map_err(|_| invalid(py, "etag must be a strong Base Registry Engine entity tag"))?;
         let request = patch_request(py, operations)?;
@@ -2838,14 +2835,10 @@ impl BaseRegistryClient {
         let format = record_format(py, format)?;
         let value = py
             .detach(|| {
-                self.runtime.block_on(self.inner.patch_record(
-                    &operation,
-                    record_identifier,
-                    &etag,
-                    &request,
-                    &key,
-                    format,
-                ))
+                self.runtime.block_on(
+                    self.inner
+                        .patch_record(&operation, record_id, &etag, &request, &key, format),
+                )
             })
             .map_err(|error| sdk_error(py, error))?;
         complete_value(py, &value.value, &value.metadata)
@@ -3402,18 +3395,18 @@ impl BaseRegistryClient {
         })
     }
 
-    #[pyo3(signature = (binding, record_identifier, etag, idempotency_key, *, format="json"))]
+    #[pyo3(signature = (binding, record_id, etag, idempotency_key, *, format="json"))]
     fn tombstone_record<'py>(
         &self,
         py: Python<'py>,
         binding: PyRef<'_, TombstoneBinding>,
-        record_identifier: &str,
+        record_id: &str,
         etag: &str,
         idempotency_key: &str,
         format: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let record_identifier = uuid::Uuid::parse_str(record_identifier)
-            .map_err(|_| invalid(py, "record_identifier must be a UUID"))?;
+        let record_id = uuid::Uuid::parse_str(record_id)
+            .map_err(|_| invalid(py, "record_id must be a UUID"))?;
         let etag = BRegEtag::parse(etag)
             .map_err(|_| invalid(py, "etag must be a strong Base Registry Engine entity tag"))?;
         let key = BRegIdempotencyKey::parse(idempotency_key)
@@ -3422,13 +3415,10 @@ impl BaseRegistryClient {
         let format = record_format(py, format)?;
         let value = py
             .detach(|| {
-                self.runtime.block_on(self.inner.tombstone_record(
-                    &binding,
-                    record_identifier,
-                    &etag,
-                    &key,
-                    format,
-                ))
+                self.runtime.block_on(
+                    self.inner
+                        .tombstone_record(&binding, record_id, &etag, &key, format),
+                )
             })
             .map_err(|error| sdk_error(py, error))?;
         complete_value(py, &value.value, &value.metadata)

@@ -4678,7 +4678,7 @@ fn capture_observation_kind(
         }
         _ => {
             let record_id = document
-                .pointer("/data/recordIdentifier")
+                .pointer("/data/recordId")
                 .and_then(Value::as_str)
                 .filter(|value| {
                     uuid::Uuid::parse_str(value).is_ok_and(|id| id.to_string() == *value)
@@ -4981,7 +4981,7 @@ fn assert_response_with_observations_for_posture(
                     }
                     for item in items {
                         let record_id = item
-                            .get("recordIdentifier")
+                            .get("recordId")
                             .and_then(Value::as_str)
                             .ok_or(FixtureError::ResponseShapeRefused)?;
                         let fields = expected
@@ -5013,7 +5013,7 @@ fn assert_response_with_observations_for_posture(
                         result,
                         &[
                             "operation",
-                            "recordIdentifier",
+                            "recordId",
                             "revisionIdentifier",
                             "etag",
                             "domainData",
@@ -5044,10 +5044,8 @@ fn assert_response_with_observations_for_posture(
                 let member = object
                     .get("data")
                     .ok_or(FixtureError::ResponseShapeRefused)?;
-                let member = exact_object(
-                    member,
-                    &["recordIdentifier", "revisionIdentifier", "domainData"],
-                )?;
+                let member =
+                    exact_object(member, &["recordId", "revisionIdentifier", "domainData"])?;
                 assert_record_members(member, &step.response_readable_fields, &step.expect.fields)?;
             }
             ActionSource::Get { .. } | ActionSource::Lookup { .. } => {
@@ -5179,9 +5177,9 @@ fn assert_record_shape(
     if object.keys().any(|key| {
         !matches!(
             key.as_str(),
-            "recordIdentifier" | "revisionIdentifier" | "domainData"
+            "recordId" | "revisionIdentifier" | "domainData"
         )
-    }) || !["recordIdentifier", "revisionIdentifier", "domainData"]
+    }) || !["recordId", "revisionIdentifier", "domainData"]
         .iter()
         .all(|key| object.contains_key(*key))
     {
@@ -5207,7 +5205,7 @@ fn assert_record_members(
     expected_fields: &Map<String, Value>,
 ) -> Result<(), FixtureError> {
     let identifier = object
-        .get("recordIdentifier")
+        .get("recordId")
         .and_then(Value::as_str)
         .ok_or(FixtureError::ResponseShapeRefused)?;
     let revision = object
@@ -5239,7 +5237,7 @@ fn assert_batch_record_members(
     expected_fields: &Map<String, Value>,
 ) -> Result<(), FixtureError> {
     let identifier = object
-        .get("recordIdentifier")
+        .get("recordId")
         .and_then(Value::as_str)
         .ok_or(FixtureError::ResponseShapeRefused)?;
     let revision = object
@@ -7175,7 +7173,7 @@ journeys:
         )]);
         let over_disclosed = json!({
             "items": [{
-                "recordIdentifier": identifier,
+                "recordId": identifier,
                 "revisionIdentifier": "1",
                 "domainData": {"label": "first", "quantity": 1}
             }],
@@ -7197,7 +7195,7 @@ journeys:
         );
         let paged = json!({
             "items": [{
-                "recordIdentifier": identifier,
+                "recordId": identifier,
                 "revisionIdentifier": "1",
                 "domainData": {"label": "first"}
             }],
@@ -8072,7 +8070,7 @@ journeys:
         let identifier = "123e4567-e89b-12d3-a456-426614174000";
         let unreadable = json!({
             "data": {
-                "recordIdentifier": identifier,
+                "recordId": identifier,
                 "revisionIdentifier": "1",
                 "domainData": {
                     "jurisdiction": "zone-a", "label": "first", "note": "initial",
@@ -8203,7 +8201,7 @@ journeys:
 
         let malformed_list = json!({
             "items": [{
-                "recordIdentifier": identifier,
+                "recordId": identifier,
                 "revisionIdentifier": "1",
                 "domainData": {"record_id": "canary"}
             }],
@@ -8241,7 +8239,7 @@ journeys:
         };
         let member = |id: &str, label: &str| {
             json!({
-                "recordIdentifier": id,
+                "recordId": id,
                 "revisionIdentifier": "1",
                 "domainData": {
                     "jurisdiction": "zone-a",
@@ -9027,7 +9025,7 @@ journeys:
                 201,
                 json!({
                     "data": {
-                        "recordIdentifier": id,
+                        "recordId": id,
                         "revisionIdentifier": "1",
                         "domainData": {"jurisdiction":"zone-a","label":"first","note":"initial","quantity":1}
                     },
@@ -9039,7 +9037,7 @@ journeys:
                 200,
                 json!({
                     "data": {
-                        "recordIdentifier": id,
+                        "recordId": id,
                         "revisionIdentifier": "1",
                         "domainData": {"jurisdiction":"zone-a","label":"first","note":"initial","quantity":1}
                     },
@@ -9051,7 +9049,7 @@ journeys:
                 200,
                 json!({
                     "items":[{
-                        "recordIdentifier": id,
+                        "recordId": id,
                         "revisionIdentifier": "1",
                         "domainData": {"jurisdiction":"zone-a","label":"first","note":"initial","quantity":1}
                     }],
@@ -9064,7 +9062,7 @@ journeys:
                 200,
                 json!({
                     "data": {
-                        "recordIdentifier": id,
+                        "recordId": id,
                         "revisionIdentifier": "2",
                         "domainData": {"jurisdiction":"zone-a","label":"first","note":"revised","quantity":1}
                     },
@@ -9075,8 +9073,8 @@ journeys:
             4 => (
                 200,
                 json!({"results":[
-                    {"operation":"create","recordIdentifier":second,"revisionIdentifier":"1","etag":"\"breg-second\"","domainData":{"jurisdiction":"zone-a","label":"second","quantity":2}},
-                    {"operation":"create","recordIdentifier":third,"revisionIdentifier":"1","etag":"\"breg-third\"","domainData":{"jurisdiction":"zone-a","label":"third","quantity":3}}
+                    {"operation":"create","recordId":second,"revisionIdentifier":"1","etag":"\"breg-second\"","domainData":{"jurisdiction":"zone-a","label":"second","quantity":2}},
+                    {"operation":"create","recordId":third,"revisionIdentifier":"1","etag":"\"breg-third\"","domainData":{"jurisdiction":"zone-a","label":"third","quantity":3}}
                 ],"snapshot":"breg1_00000000-0000-4000-8000-000000000003"}),
                 None,
             ),

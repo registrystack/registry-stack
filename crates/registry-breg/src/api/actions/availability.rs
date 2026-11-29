@@ -252,7 +252,7 @@ pub(in crate::api) async fn observe_target(
         .get("data")
         .and_then(Value::as_object)
         .ok_or_else(unavailable)?;
-    if data.get("recordIdentifier").and_then(Value::as_str) != Some(record_id) {
+    if data.get("recordId").and_then(Value::as_str) != Some(record_id) {
         return Err(unavailable());
     }
     let revision = data

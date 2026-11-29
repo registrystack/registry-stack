@@ -22,7 +22,7 @@ profile:
 pack:
   id: graphql-cases
   version: "1"
-  digest: sha256:bb68fcbe3eacc685127a9601ff8739650edff143e0b1453bd62a5d0dd6a51212
+  digest: sha256:a87a0d652b93940de91da95044e841b930ed57d9dc35e702d46905b0485616d5
 recordTypes:
   - name: benefit_case
     fields:

@@ -1293,7 +1293,7 @@ class Journey:
         def create(collection, data):
             value = http("POST", self.urls["breg"] + f"/v1/records/{collection}?accessProfile=seeder", seed,
                          {"data":data}, {"Idempotency-Key":str(uuid.uuid4())}, (201,))
-            return value["data"]["recordIdentifier"]
+            return value["data"]["recordId"]
         application = create("applications", {
             "tenant": "tenant-a", "applicantName": "Amina Example",
             "benefitProgram": "housing-support", "requestedAmount": 1200,
@@ -1849,7 +1849,7 @@ class Journey:
                     "email": f"{label}@example.invalid", "noticeAllowed": True,
                     "appointmentAllowed": True}},
                 {"Idempotency-Key": str(uuid.uuid4())}, (201,))
-            return response["data"]["recordIdentifier"]
+            return response["data"]["recordId"]
 
         runs = {}
         for outcome in ("approve", "reject", "changed", "permission-gone", "operator-cancel"):

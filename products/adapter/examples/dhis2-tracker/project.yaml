@@ -68,11 +68,11 @@ project:
 profile:
   id: breg-records
   version: "1"
-  digest: sha256:b75f2c5e62d6be01f2311fe04e46b6b6a6a5629b6ff34a4a7136c608f6178d31
+  digest: sha256:4c2e7f064355b4d34434b21cb7a7ffe1fa6be19f5258009be458255c382603a5
 pack:
   id: dhis2-tracker
   version: "1"
-  digest: sha256:1e20e01e74532ba953673aa30b7adf130f48fa13e346b2d723d070fa52de9fca
+  digest: sha256:fe4046a9e53ee08c6a7eb4c0910662eac5ba4ae065384e4eb35c704155c5363e
 recordTypes:
   - name: person
     fields:

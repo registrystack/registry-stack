@@ -262,7 +262,7 @@ const people = await allPages(cursor =>
 const created = await adapter.call('records-create.person', {
   body: {
     data: {
-      recordIdentifier: 'person-2',
+      recordId: 'person-2',
       domainData: { org_unit: 'OU-1', tracked_entity_type: 'person' },
     },
   },
@@ -726,7 +726,7 @@ if (page.nextCursor !== null) {
 - Sub-collection lists use `call` by operation ID or their generated page method.
 
 Each item is `{ id, revision, data }`. The fields come from the record's
-`recordIdentifier`, `revisionIdentifier` and `domainData`. Pass the row ID to
+`recordId`, `revisionIdentifier` and `domainData`. Pass the row ID to
 `read` to load the detail page in the same shape.
 
 ```ts

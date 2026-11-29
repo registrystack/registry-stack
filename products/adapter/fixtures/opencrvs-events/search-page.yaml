@@ -85,7 +85,7 @@ entries:
         cache-control: no-store
       body:
         items:
-          - recordIdentifier: EVT-SYNTHETIC-001
+          - recordId: EVT-SYNTHETIC-001
             domainData:
               event_id: 00000000-0000-4000-8000-000000000001
               tracking_id: EVT-SYNTHETIC-001
@@ -94,7 +94,7 @@ entries:
               date_of_event: "2015-04-01"
               mother_reference: PERSON-SYNTHETIC-A
               father_reference: PERSON-SYNTHETIC-B
-          - recordIdentifier: EVT-SYNTHETIC-002
+          - recordId: EVT-SYNTHETIC-002
             domainData:
               event_id: 00000000-0000-4000-8000-000000000002
               tracking_id: EVT-SYNTHETIC-002

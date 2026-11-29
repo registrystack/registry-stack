@@ -66,7 +66,7 @@ test('Adapter acquires a fresh bearer per call, reads the effective contract and
           assert.equal(headers.get('x-registry-adapter-contract'), digest)
           return Response.json({
             data: {
-              recordIdentifier: 'person-1',
+              recordId: 'person-1',
               domainData: { org_unit: 'OU-1', tracked_entity_type: 'person' },
             },
             meta,
@@ -76,14 +76,14 @@ test('Adapter acquires a fresh bearer per call, reads the effective contract and
           if (++searchCalls === 1) {
             assert.equal(address.searchParams.get('cursor'), null)
             return Response.json({
-              items: [{ recordIdentifier: 'person-1', domainData: { org_unit: 'OU-1', tracked_entity_type: 'person' } }],
+              items: [{ recordId: 'person-1', domainData: { org_unit: 'OU-1', tracked_entity_type: 'person' } }],
               meta,
               pageInfo: { nextCursor: 'cursor-2' },
             })
           }
           assert.equal(address.searchParams.get('cursor'), 'cursor-2')
           return Response.json({
-            items: [{ recordIdentifier: 'person-2', domainData: { org_unit: 'OU-2', tracked_entity_type: 'person' } }],
+            items: [{ recordId: 'person-2', domainData: { org_unit: 'OU-2', tracked_entity_type: 'person' } }],
             meta,
             pageInfo: {},
           })
@@ -102,11 +102,11 @@ test('Adapter acquires a fresh bearer per call, reads the effective contract and
     path: { record_id: 'person-1' },
     headers: { 'x-registry-adapter-contract': digest },
   })
-  assert.equal(person.data.data.recordIdentifier, 'person-1')
+  assert.equal(person.data.data.recordId, 'person-1')
   assert.equal(person.data.data.domainData.org_unit, 'OU-1')
 
   const people = await allPages(cursor => client.records_search_personPage({ query: { limit: 2 } }, cursor))
-  assert.deepEqual(people.map(item => item.recordIdentifier), ['person-1', 'person-2'])
+  assert.deepEqual(people.map(item => item.recordId), ['person-1', 'person-2'])
   assert.equal(searchCalls, 2)
   assert.equal(acquired, 4)
 })
@@ -115,7 +115,7 @@ test('Adapter writes send generated or caller-supplied Idempotency-Key and optio
   const seenKeys: string[] = []
   const body = {
     data: {
-      recordIdentifier: 'person-1',
+      recordId: 'person-1',
       domainData: { org_unit: 'OU-1', tracked_entity_type: 'person' },
     },
   }
@@ -225,7 +225,7 @@ test('Adapter decodes profile and protocol problem+json failures into RegistryEr
 
   const writeBody = {
     data: {
-      recordIdentifier: 'person-1',
+      recordId: 'person-1',
       domainData: { org_unit: 'OU-1', tracked_entity_type: 'person' },
     },
   }
@@ -360,7 +360,7 @@ function typeChecks(client: Client) {
   // @ts-expect-error record_id is required on records-get.person.
   client.call('records-get.person')
   // @ts-expect-error org_unit is required by the person record schema.
-  client.call('records-create.person', { body: { data: { recordIdentifier: 'p-1', domainData: { tracked_entity_type: 'person' } } } })
+  client.call('records-create.person', { body: { data: { recordId: 'p-1', domainData: { tracked_entity_type: 'person' } } } })
   client.records_search_personPage().then(page => {
     // @ts-expect-error record fields come from the Adapter project contract.
     return page.items[0]?.domainData.missing

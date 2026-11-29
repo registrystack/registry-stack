@@ -71,7 +71,7 @@
           { "required": ["registryIdentifier"] },
           { "required": ["datasetIdentifier"] },
           { "required": ["recordTypeIdentifier"] },
-          { "required": ["recordIdentifier"] },
+          { "required": ["recordId"] },
           { "required": ["revisionIdentifier"] },
           { "required": ["nextCursor"] }
         ]
@@ -80,7 +80,7 @@
     },
     "record": {
       "type": "object",
-      "required": ["recordIdentifier", "revisionIdentifier", "domainData"],
+      "required": ["recordId", "revisionIdentifier", "domainData"],
       "not": {
         "anyOf": [
           { "required": ["data"] },
@@ -90,12 +90,13 @@
           { "required": ["registryIdentifier"] },
           { "required": ["datasetIdentifier"] },
           { "required": ["recordTypeIdentifier"] },
+          { "required": ["recordIdentifier"] },
           { "required": ["nextCursor"] },
           { "required": ["@context"] }
         ]
       },
       "properties": {
-        "recordIdentifier": { "$ref": "#/$defs/opaqueIdentifier" },
+        "recordId": { "$ref": "#/$defs/opaqueIdentifier" },
         "revisionIdentifier": { "$ref": "#/$defs/opaqueIdentifier" },
         "domainData": { "$ref": "#/$defs/domainData" }
       },
@@ -109,7 +110,7 @@
           { "required": ["data"] },
           { "required": ["items"] },
           { "required": ["pageInfo"] },
-          { "required": ["recordIdentifier"] },
+          { "required": ["recordId"] },
           { "required": ["revisionIdentifier"] },
           { "required": ["domainData"] },
           { "required": ["nextCursor"] },
@@ -134,7 +135,7 @@
           { "required": ["registryIdentifier"] },
           { "required": ["datasetIdentifier"] },
           { "required": ["recordTypeIdentifier"] },
-          { "required": ["recordIdentifier"] },
+          { "required": ["recordId"] },
           { "required": ["revisionIdentifier"] },
           { "required": ["domainData"] },
           { "required": ["@context"] }
@@ -160,7 +161,7 @@
           { "required": ["registryIdentifier"] },
           { "required": ["datasetIdentifier"] },
           { "required": ["recordTypeIdentifier"] },
-          { "required": ["recordIdentifier"] },
+          { "required": ["recordId"] },
           { "required": ["revisionIdentifier"] },
           { "required": ["domainData"] },
           { "required": ["nextCursor"] }
@@ -181,7 +182,7 @@
           { "required": ["registryIdentifier"] },
           { "required": ["datasetIdentifier"] },
           { "required": ["recordTypeIdentifier"] },
-          { "required": ["recordIdentifier"] },
+          { "required": ["recordId"] },
           { "required": ["revisionIdentifier"] },
           { "required": ["domainData"] },
           { "required": ["nextCursor"] }

@@ -287,7 +287,7 @@ pub struct HoldDetail {
     /// The calendar date the read asked about.
     pub date: String,
     /// The records found in force on that date.
-    pub record_identifiers: Vec<String>,
+    pub record_ids: Vec<String>,
 }
 
 #[cfg(test)]
@@ -308,6 +308,24 @@ mod declared_refusal_tests {
         assert!(DeclaredRefusal::new("line\nbreak").is_none());
         assert!(DeclaredRefusal::new(&"x".repeat(129)).is_none());
         assert!(DeclaredRefusal::new(&"é".repeat(128)).is_some());
+    }
+
+    #[test]
+    fn hold_detail_uses_record_ids_and_refuses_legacy_record_identifiers() {
+        let decoded: super::HoldDetail = serde_json::from_value(json!({
+            "date": "2026-06-05",
+            "recordIds": ["r1", "r2"]
+        }))
+        .expect("recordIds must decode");
+        assert_eq!(decoded.date, "2026-06-05");
+        assert!(
+            serde_json::from_value::<super::HoldDetail>(json!({
+                "date": "2026-06-05",
+                "recordIdentifiers": ["r1", "r2"]
+            }))
+            .is_err(),
+            "legacy recordIdentifiers spelling must be refused"
+        );
     }
 }
 

@@ -486,7 +486,7 @@ async fn submitted_proposal(
         .unwrap();
     let input = BRegActionInvocationRequest::new(
         &action,
-        json!({"target":record.value.data.record_identifier,"value":"After"})
+        json!({"target":record.value.data.record_id,"value":"After"})
             .as_object()
             .unwrap()
             .clone(),

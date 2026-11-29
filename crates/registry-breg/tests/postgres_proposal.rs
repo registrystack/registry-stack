@@ -1199,7 +1199,7 @@ async fn start_action_as(
     let action = metadata.value.select_action(action_id, "clerk").unwrap();
     let input = BRegActionInvocationRequest::new(
         &action,
-        map(json!({"target":record.value.data.record_identifier,"value":value})),
+        map(json!({"target":record.value.data.record_id,"value":value})),
         None,
     )
     .unwrap();
@@ -1587,7 +1587,7 @@ async fn proposal_list_pages_valid_large_inputs_without_losing_later_proposals()
     for index in 0..4 {
         let input = BRegActionInvocationRequest::new(
             &action,
-            map(json!({"target":record.value.data.record_identifier,
+            map(json!({"target":record.value.data.record_id,
                 "value":"After","memo":large_value})),
             None,
         )
@@ -1670,7 +1670,7 @@ async fn manual_apply_unique_conflict_and_stale_revision_offer_party_recovery() 
         .value;
     let input = BRegActionInvocationRequest::new(
         &action,
-        map(json!({"target":original.data.record_identifier,"value":"Reserved"})),
+        map(json!({"target":original.data.record_id,"value":"Reserved"})),
         None,
     )
     .unwrap();
@@ -1877,7 +1877,7 @@ async fn manual_apply_unique_conflict_and_stale_revision_offer_party_recovery() 
         .prepare_proposal(
             &blocked,
             "rebase",
-            json!({"input":{"target":original.data.record_identifier,"value":"Reserved"}}),
+            json!({"input":{"target":original.data.record_id,"value":"Reserved"}}),
             &key("unique-apply-rebase"),
         )
         .unwrap();
@@ -1898,7 +1898,7 @@ async fn manual_apply_unique_conflict_and_stale_revision_offer_party_recovery() 
         .value;
     let stale_input = BRegActionInvocationRequest::new(
         &action,
-        map(json!({"target":stale_record.data.record_identifier,"value":"Fresh"})),
+        map(json!({"target":stale_record.data.record_id,"value":"Fresh"})),
         None,
     )
     .unwrap();
@@ -1992,9 +1992,20 @@ async fn manual_apply_unique_conflict_and_stale_revision_offer_party_recovery() 
         value["links"]["apply"]["availability"]["reason"],
         "stale-revision"
     );
-    let rebased = client.execute_proposal(&client.prepare_proposal(&stale_current,"rebase",
-        json!({"input":{"target":stale_record.data.record_identifier,"value":"Rebased"}}),
-        &key("stale-rebase")).unwrap()).await.unwrap().value;
+    let rebased = client
+        .execute_proposal(
+            &client
+                .prepare_proposal(
+                    &stale_current,
+                    "rebase",
+                    json!({"input":{"target":stale_record.data.record_id,"value":"Rebased"}}),
+                    &key("stale-rebase"),
+                )
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .value;
     let resubmitted = client
         .execute_proposal(
             &client
@@ -2040,7 +2051,7 @@ async fn proposal_list_pages_by_limit_and_refuses_top_naming_limit() {
     for index in 0..2 {
         let input = BRegActionInvocationRequest::new(
             &action,
-            map(json!({"target":record.value.data.record_identifier,"value":"After"})),
+            map(json!({"target":record.value.data.record_id,"value":"After"})),
             None,
         )
         .unwrap();
@@ -2288,7 +2299,7 @@ async fn proposal_turn_filter_pages_a_bounded_scan_without_gaps_or_duplicates() 
     for index in 0..70 {
         let input = BRegActionInvocationRequest::new(
             &action,
-            map(json!({"target":record.value.data.record_identifier,"value":"After"})),
+            map(json!({"target":record.value.data.record_id,"value":"After"})),
             None,
         )
         .unwrap();
@@ -5009,7 +5020,7 @@ async fn command_response_withholds_the_decision_from_a_profile_without_get() {
         .unwrap();
     let invocation = BRegActionInvocationRequest::new(
         &action,
-        map(json!({"target":record.value.data.record_identifier,"value":"Reviewed"})),
+        map(json!({"target":record.value.data.record_id,"value":"Reviewed"})),
         None,
     )
     .unwrap();
@@ -5594,7 +5605,7 @@ async fn proposal_inputs_require_an_explicit_selected_profile_allowlist() {
         .unwrap()
         .value
         .data
-        .record_identifier;
+        .record_id;
     let action = metadata
         .value
         .select_action("correct-name", "clerk")
@@ -6086,7 +6097,7 @@ async fn reference_only_targets_are_locked_and_readmitted_at_submit_and_apply() 
                 .unwrap()
                 .value
                 .data
-                .record_identifier,
+                .record_id,
         );
     }
     let action = metadata
@@ -9146,7 +9157,7 @@ async fn writable_inputs_treat_explicit_null_as_a_write() {
         .unwrap()
         .value
         .data
-        .record_identifier;
+        .record_id;
     let action = metadata
         .value
         .select_action("correct-name", "clerk")
@@ -9370,7 +9381,7 @@ async fn writable_inputs_bound_start_edit_revise_and_rebase_to_the_named_inputs(
         .unwrap()
         .value
         .data
-        .record_identifier;
+        .record_id;
     let action = metadata
         .value
         .select_action("correct-name", "clerk")

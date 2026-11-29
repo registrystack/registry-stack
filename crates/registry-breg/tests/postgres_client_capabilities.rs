@@ -180,8 +180,8 @@ async fn sdk_atomic_corrections_snapshots_revisions_tombstone_and_recovery_use_r
         )
         .await
         .unwrap();
-    let old_id = old.value.data.record_identifier.parse().unwrap();
-    let current_id = current.value.data.record_identifier.parse().unwrap();
+    let old_id = old.value.data.record_id.parse().unwrap();
+    let current_id = current.value.data.record_id.parse().unwrap();
 
     let effective = client
         .list_current_records("entries", &BRegCurrentListRequest::default())
@@ -189,16 +189,16 @@ async fn sdk_atomic_corrections_snapshots_revisions_tombstone_and_recovery_use_r
         .unwrap();
     assert_eq!(effective.value.value.items.len(), 1);
     assert_eq!(
-        effective.value.value.items[0].record_identifier,
-        current.value.data.record_identifier
+        effective.value.value.items[0].record_id,
+        current.value.data.record_id
     );
     let historical = client
         .list_records_as_of("entries", &BRegAsOfListRequest::new("2020-04-01").unwrap())
         .await
         .unwrap();
     assert_eq!(
-        historical.value.value.items[0].record_identifier,
-        old.value.data.record_identifier
+        historical.value.value.items[0].record_id,
+        old.value.data.record_id
     );
     let normalized_valid_at = client
         .list_snapshot_records(
@@ -349,7 +349,7 @@ async fn sdk_atomic_corrections_snapshots_revisions_tombstone_and_recovery_use_r
     let revision = client
         .get_record_revision(
             "entries",
-            &old.value.data.record_identifier,
+            &old.value.data.record_id,
             1,
             &BRegRecordOptions::default(),
         )
@@ -358,11 +358,7 @@ async fn sdk_atomic_corrections_snapshots_revisions_tombstone_and_recovery_use_r
     let revision: Value = serde_json::from_slice(revision.value.as_bytes()).unwrap();
     assert!(revision.to_string().contains("2021-01-01"));
     let revisions = client
-        .record_revisions(
-            "entries",
-            &old.value.data.record_identifier,
-            Some("operator"),
-        )
+        .record_revisions("entries", &old.value.data.record_id, Some("operator"))
         .await
         .unwrap();
     let revisions: Value = serde_json::from_slice(revisions.value.as_bytes()).unwrap();
@@ -371,7 +367,7 @@ async fn sdk_atomic_corrections_snapshots_revisions_tombstone_and_recovery_use_r
     let latest = client
         .get_record(
             "entries",
-            &current.value.data.record_identifier,
+            &current.value.data.record_id,
             &BRegRecordOptions::default(),
         )
         .await
@@ -386,17 +382,14 @@ async fn sdk_atomic_corrections_snapshots_revisions_tombstone_and_recovery_use_r
         )
         .await
         .unwrap();
-    assert_eq!(
-        deleted.value.data.record_identifier,
-        current.value.data.record_identifier
-    );
+    assert_eq!(deleted.value.data.record_id, current.value.data.record_id);
     let live = client
         .list_records("entries", &BRegListRequest::default())
         .await
         .unwrap();
     assert_eq!(live.value.value.items.len(), 1);
     assert!(client
-        .record_revisions("entries", &current.value.data.record_identifier, None)
+        .record_revisions("entries", &current.value.data.record_id, None)
         .await
         .is_ok());
 

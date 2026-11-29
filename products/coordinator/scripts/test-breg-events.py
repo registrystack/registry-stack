@@ -178,7 +178,7 @@ def write_workflow(journey, owner, sample, data_schemas):
                 "read-current": {"type": "call", "operation": "read-current", "input": {"type": "fields", "fields": {
                     "collection": {"type": "literal", "value": "applications"}, "recordId": {"type": "input", "path": "/recordId"}}}, "next": "observed"},
                 "observed": {"type": "finish", "outcome": "current-record-observed", "output": {"type": "fields", "fields": {
-                    "recordId": {"type": "step", "step": "read-current", "path": "/data/recordIdentifier"}}}}},
+                    "recordId": {"type": "step", "step": "read-current", "path": "/data/recordId"}}}}},
             "outcomes": {"current-record-observed": input_schema}},
     }
     native.private(project / "workflow.yaml", workflow)
@@ -315,7 +315,7 @@ def run(args):
                           "requestedAmount": 1, "email": "synthetic@example.invalid", "noticeAllowed": False, "appointmentAllowed": False}}
         _, created_headers, created = request("POST", journey.urls["breg"] + "/v1/records/applications?accessProfile=seeder",
             body, seed, {"Idempotency-Key": str(uuid.uuid4())}, (201,))
-        record_id = created["data"]["recordIdentifier"]
+        record_id = created["data"]["recordId"]
         deliveries = wait_for(lambda: proxy.matching("application-created-v1") if len(proxy.matching("application-created-v1")) >= 2 else None,
                               "BReg did not retry the deliberately lost accepted response")
         assert len({delivery["run"] for delivery in deliveries}) == 1

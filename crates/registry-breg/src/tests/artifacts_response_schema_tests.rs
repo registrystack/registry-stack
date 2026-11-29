@@ -201,7 +201,7 @@ fn served_field_projection_keeps_response_data_strict_but_subsettable() {
         "get",
         "200",
     );
-    let mut record = json!({"data":{"recordIdentifier":"00000000-0000-4000-8000-000000000001", "revisionIdentifier":"1", "domainData":{"name":"Example"}}, "meta":{"registryIdentifier":"local-directory", "datasetIdentifier":"directory", "recordTypeIdentifier":"contact"}});
+    let mut record = json!({"data":{"recordId":"00000000-0000-4000-8000-000000000001", "revisionIdentifier":"1", "domainData":{"name":"Example"}}, "meta":{"registryIdentifier":"local-directory", "datasetIdentifier":"directory", "recordTypeIdentifier":"contact"}});
     assert_valid(&schema, &record);
     record["data"]["domainData"]["undeclared"] = json!("refused");
     assert_invalid(&schema, &record);
@@ -225,7 +225,7 @@ fn record_response_schema_uses_only_record_type_identifier_in_meta() {
     );
     let canonical = json!({
         "data": {
-            "recordIdentifier": "00000000-0000-4000-8000-000000000001",
+            "recordId": "00000000-0000-4000-8000-000000000001",
             "revisionIdentifier": "1",
             "domainData": {"name": "Example"}
         },

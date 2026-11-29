@@ -6,7 +6,7 @@
 // and `properties.fhirIdentifierSystem` the template's identifier system.
 // No document says what a setBody `rhai` expression receives; the README
 // records the gap. Mapping (https://hl7.org/fhir/R4/patient.html):
-//   recordIdentifier   Patient.id
+//   recordId   Patient.id
 //   revisionIdentifier Patient.meta.versionId
 //   family_name        Patient.name[use=official].family, else name[0]
 //   given_names        the same name's given[], space-joined
@@ -39,7 +39,7 @@ fn to_records(exchange) {
             version = patient.meta.versionId;
         }
         records.push(#{
-            recordIdentifier: patient.id,
+            recordId: patient.id,
             revisionIdentifier: version,
             domainData: #{
                 family_name: name.family,

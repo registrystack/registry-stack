@@ -240,7 +240,7 @@ async fn draft(fixture: &client_http::ClientFixture, key_name: &str) -> Uuid {
         .unwrap();
     let input = BRegActionInvocationRequest::new(
         &action,
-        json!({"target":record.value.data.record_identifier,"value":"After"})
+        json!({"target":record.value.data.record_id,"value":"After"})
             .as_object()
             .unwrap()
             .clone(),

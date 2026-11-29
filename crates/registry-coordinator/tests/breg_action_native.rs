@@ -123,7 +123,7 @@ async fn real_breg_action_recovers_exactly_once_and_rechecks_current_authority()
         )
         .await
         .unwrap();
-    let record = seed.value.data.record_identifier;
+    let record = seed.value.data.record_id;
     let refused_request = CallRequest {
         connection: "applications".into(),
         operation: Operation::InvokeBregAction,
@@ -350,7 +350,7 @@ async fn worker_reconstruction_recovers_notice_after_one_real_breg_action() {
         .unwrap()
         .value
         .data
-        .record_identifier;
+        .record_id;
     let mut action_proxy = LostResponse::observe_action(&service.base_url);
     let mut notice_proxy = LostResponse::start_notice(&messaging.base_url);
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();

@@ -4,7 +4,7 @@ fn issue_request(args) {
 
 fn notice_request(args) {
     let invitation = args["invitation"].data.domainData;
-    let record_id = args["invitation"].data.recordIdentifier;
+    let record_id = args["invitation"].data.recordId;
 
     #{
         senderProfile: "transactional",

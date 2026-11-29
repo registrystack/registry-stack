@@ -323,7 +323,7 @@ fn response(operation: Operation, marker: &str) -> CallOutcome {
                 "recordTypeIdentifier": "person"
             },
             "data": {
-                "recordIdentifier": "00000000-0000-4000-8000-000000000001",
+                "recordId": "00000000-0000-4000-8000-000000000001",
                 "revisionIdentifier": marker,
                 "domainData": {}
             }

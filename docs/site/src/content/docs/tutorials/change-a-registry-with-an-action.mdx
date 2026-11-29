@@ -122,7 +122,7 @@ changes it with the Action:
         headers: {Idempotency-Key: create-moving-contact}
         body: {data: {name: Moving contact, email: old@example.test, jurisdiction: zone-a}}
         expect: {status: 201}
-        capture: {contact: {type: pointer, pointer: /data/recordIdentifier}}
+        capture: {contact: {type: pointer, pointer: /data/recordId}}
       - id: read-conditions
         product: breg
         as: editor
@@ -240,7 +240,7 @@ one the Proposal created. The registry's record of the Proposal's result looks l
     "jurisdiction": "zone-a",
     "name": "Registered contact"
   },
-  "recordIdentifier": "<record-id>",
+  "recordId": "<record-id>",
   "revisionIdentifier": "1"
 }
 ```

@@ -1645,7 +1645,7 @@ async fn execute(
                 .await?;
             let capture = Capture {
                 entity: step.entity.clone().context("create record type missing")?,
-                id: uuid::Uuid::parse_str(&response.value.data.record_identifier)?,
+                id: uuid::Uuid::parse_str(&response.value.data.record_id)?,
             };
             attempt.captures.insert(
                 step.capture.clone().context("create capture missing")?,

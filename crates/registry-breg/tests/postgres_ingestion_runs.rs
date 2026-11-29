@@ -1416,7 +1416,7 @@ async fn erasing_record_history_erases_the_receipt_that_describes_it() {
         .await;
     assert_eq!(committed.status(), StatusCode::OK);
     let receipt = body_json(committed).await["receipt"].clone();
-    let erased_record = receipt["batch"]["results"][0]["recordIdentifier"]
+    let erased_record = receipt["batch"]["results"][0]["recordId"]
         .as_str()
         .expect("receipt carries a created record id")
         .to_owned();
@@ -1505,8 +1505,7 @@ async fn an_erasure_committed_during_a_parked_recovery_refuses_the_release() {
         )
         .await;
     assert_eq!(committed.status(), StatusCode::OK);
-    let erased_record = body_json(committed).await["receipt"]["batch"]["results"][0]
-        ["recordIdentifier"]
+    let erased_record = body_json(committed).await["receipt"]["batch"]["results"][0]["recordId"]
         .as_str()
         .expect("receipt carries a created record id")
         .to_owned();
@@ -1615,8 +1614,7 @@ async fn an_erasure_committed_during_a_parked_replay_refuses_the_release() {
         )
         .await;
     assert_eq!(committed.status(), StatusCode::OK);
-    let erased_record = body_json(committed).await["receipt"]["batch"]["results"][0]
-        ["recordIdentifier"]
+    let erased_record = body_json(committed).await["receipt"]["batch"]["results"][0]["recordId"]
         .as_str()
         .expect("receipt carries a created record id")
         .to_owned();
@@ -1929,7 +1927,7 @@ async fn terminal_chunks_must_satisfy_the_announced_operation_totals_and_prefix(
     // parses for the batch route, but diverges from the announced operation.
     let patch_item = json!({
         "operation": "patch",
-        "recordIdentifier": Uuid::new_v4().to_string(),
+        "recordId": Uuid::new_v4().to_string(),
         "ifMatch": "\"breg-ingestion-terminal-proof\"",
         "patch": [{"op": "replace", "path": "/data/quantity", "value": 5}]
     });
@@ -4646,7 +4644,7 @@ async fn erasing_through_revision_one_keeps_the_revision_two_receipt() {
         .await;
     assert_eq!(created.status(), StatusCode::OK);
     let results = body_json(created).await["receipt"]["batch"]["results"].clone();
-    let record_id = results[0]["recordIdentifier"]
+    let record_id = results[0]["recordId"]
         .as_str()
         .expect("record id")
         .to_owned();
@@ -4655,7 +4653,7 @@ async fn erasing_through_revision_one_keeps_the_revision_two_receipt() {
 
     let patch_item = json!({
         "operation": "patch",
-        "recordIdentifier": record_id,
+        "recordId": record_id,
         "ifMatch": etag,
         "patch": [{"op": "replace", "path": "/data/quantity", "value": 7}]
     });

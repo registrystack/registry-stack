@@ -29,7 +29,7 @@ entries:
         idempotency-key: fixture-import-rejected
       body:
         data:
-          recordIdentifier: glEvPQZvW6b
+          recordId: glEvPQZvW6b
           domainData:
             tracked_entity_type: cQWYtUfH6Vx
             org_unit: doPOgZQse0p

@@ -82,7 +82,7 @@ def receipt_wire() -> dict:
             "results": [
                 {
                     "operation": "create",
-                    "recordIdentifier": RUN_ID,
+                    "recordId": RUN_ID,
                     "revisionIdentifier": "1",
                     "etag": '"breg-record-v1-abcdef012345"',
                     "domainData": {"label": "Example Ltd"},

@@ -26,7 +26,7 @@ fn case_record(node) {
         national_id = node.applicant.nationalId;
     }
     #{
-        recordIdentifier: node.id,
+        recordId: node.id,
         revisionIdentifier: node.version,
         domainData: #{
             status: lower_status(node.status),

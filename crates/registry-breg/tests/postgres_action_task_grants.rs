@@ -541,7 +541,7 @@ async fn task_record_read_is_bound_to_the_grant_identity_by_the_profile_row_boun
                 .unwrap()
                 .value
                 .data
-                .record_identifier
+                .record_id
                 .clone()
         }
     };

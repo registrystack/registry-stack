@@ -90,7 +90,7 @@ async fn facility_registration_transfer_and_events_use_governed_actions() {
     )
     .await;
     assert_eq!(operator.0, StatusCode::CREATED, "{}", operator.1);
-    let operator_id = operator.1["data"]["recordIdentifier"]
+    let operator_id = operator.1["data"]["recordId"]
         .as_str()
         .expect("operator id");
     let inactive = send(
@@ -110,7 +110,7 @@ async fn facility_registration_transfer_and_events_use_governed_actions() {
     }});
     let before = counts(&database, &registry).await;
     let mut inactive_registration = registration.clone();
-    inactive_registration["input"]["operatorId"] = inactive.1["data"]["recordIdentifier"].clone();
+    inactive_registration["input"]["operatorId"] = inactive.1["data"]["recordId"].clone();
     let refused = send(
         &app,
         Method::POST,

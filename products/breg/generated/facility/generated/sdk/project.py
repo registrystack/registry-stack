@@ -180,8 +180,8 @@ class ProjectClient:
     def _view(self, record_type: str, record: Any) -> RecordView[Any]:
         field = _definitions['records'][record_type]['titleField']
         title = record['domainData'].get(field) if field else None
-        return {'id': record['recordIdentifier'], 'revision': record['revisionIdentifier'],
-                'title': title if isinstance(title, str) and title else record['recordIdentifier'], 'data': record['domainData']}
+        return {'id': record['recordId'], 'revision': record['revisionIdentifier'],
+                'title': title if isinstance(title, str) and title else record['recordId'], 'data': record['domainData']}
     @overload
     def read(self, record_type: Literal["directory-entry"], identifier: str) -> RecordView[DirectoryEntryProjection]: pass
     @overload

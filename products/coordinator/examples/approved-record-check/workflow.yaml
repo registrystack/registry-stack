@@ -81,7 +81,7 @@ workflow:
           recordId:
             type: step
             step: read
-            path: /data/recordIdentifier
+            path: /data/recordId
   outcomes:
     record-checked:
       type: object

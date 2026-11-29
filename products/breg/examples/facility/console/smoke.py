@@ -9,7 +9,7 @@ OPERATOR = '00000000-0000-4000-8000-000000000003'
 calls = []
 
 def record(identifier, data):
-    return {'recordIdentifier': identifier, 'revisionIdentifier': '1', 'domainData': data}
+    return {'recordId': identifier, 'revisionIdentifier': '1', 'domainData': data}
 
 class Native:
     def registry_contract(self, profile):

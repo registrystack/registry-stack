@@ -11,7 +11,7 @@ fn to_households(exchange) {
 fn household(resource) {
     let attributes = resource.attributes;
     #{
-        recordIdentifier: resource.id,
+        recordId: resource.id,
         domainData: #{
             household_number: attributes.householdNumber,
             region_code: attributes.regionCode,

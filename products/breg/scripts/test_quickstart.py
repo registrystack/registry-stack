@@ -98,7 +98,7 @@ class BRegQuickstartTests(unittest.TestCase):
             envelope = json.dumps(
                 {
                     "data": {
-                        "recordIdentifier": "11111111-1111-1111-1111-111111111111",
+                        "recordId": "11111111-1111-1111-1111-111111111111",
                         "revisionIdentifier": "1",
                         "domainData": {"name": "Example contact", "email": "contact@example.test", "jurisdiction": "zone-a"},
                     },
@@ -136,7 +136,7 @@ class BRegQuickstartTests(unittest.TestCase):
                 encoding="utf-8",
             )
             created = {
-                "data": {"recordIdentifier": "x", "revisionIdentifier": "1", "domainData": {}},
+                "data": {"recordId": "x", "revisionIdentifier": "1", "domainData": {}},
                 "meta": {"registryIdentifier": "r", "datasetIdentifier": "d", "recordTypeIdentifier": "e"},
             }
             geojson = {"type": "FeatureCollection", "features": [{}]}

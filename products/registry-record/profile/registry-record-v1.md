@@ -13,16 +13,16 @@ identifiers above name reviewed local artifacts. Implementations must use
 locally pinned bytes and digests; they must not fetch a resolver to authorize a
 request, compile a package, validate a response, or start a service.
 
-`/v1` is one compatibility line. Its required members and JSON-LD term
-mappings cannot be added, removed, relocated, or redefined. A change requiring
-consumers to change parsing or interpretation publishes a new profile version.
+Registry Stack may change the `/v1` profile in place before 1.0. Once stable,
+changes to required members, JSON-LD term mappings, or how consumers parse
+and interpret responses require a new profile version.
 
 ## Single record
 
 ```json
 {
   "data": {
-    "recordIdentifier": "company-123",
+    "recordId": "company-123",
     "revisionIdentifier": "42",
     "domainData": {
       "legalName": "Example Ltd"
@@ -42,7 +42,7 @@ consumers to change parsing or interpretation publishes a new profile version.
 {
   "items": [
     {
-      "recordIdentifier": "company-123",
+      "recordId": "company-123",
       "revisionIdentifier": "42",
       "domainData": {
         "legalName": "Example Ltd"
@@ -61,7 +61,7 @@ consumers to change parsing or interpretation publishes a new profile version.
 ```
 
 All five identifiers, `registryIdentifier`, `datasetIdentifier`,
-`recordTypeIdentifier`, `recordIdentifier`, and `revisionIdentifier`, are
+`recordTypeIdentifier`, `recordId`, and `revisionIdentifier`, are
 opaque non-empty strings. `nextCursor` is either `null` or an opaque non-empty
 string. `domainData` is an object containing only fields released by the
 selected product access context and projection. It must not contain profile
@@ -99,7 +99,7 @@ IRIs belong in separate governed terms or links.
 {
   "@context": "https://id.registrystack.org/contexts/registry-record/v1",
   "data": {
-    "recordIdentifier": "company-123",
+    "recordId": "company-123",
     "revisionIdentifier": "42",
     "domainData": {
       "legalName": "Example Ltd"

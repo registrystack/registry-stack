@@ -106,7 +106,7 @@ async fn facility_action_is_atomic_checks_references_and_recovers_exactly_once()
             )
             .await
             .unwrap();
-        operators.push(operator.value.data.record_identifier);
+        operators.push(operator.value.data.record_id);
     }
     let registrar = fixture.client_for(registrar_claims()).await;
     let metadata = registrar
@@ -413,7 +413,7 @@ async fn interleaved_input_aliases_wait_for_dependencies_and_commit_one_patch_or
         )
         .await
         .unwrap();
-    let record = &original.value.data.record_identifier;
+    let record = &original.value.data.record_id;
     // Commit members have canonical UUID order, independent of SQL execution.
     // Observe actual writes to prove the folded patch waits for its later
     // member's create dependency, regardless of the two random UUIDs' order.
@@ -669,7 +669,7 @@ async fn minimal_standalone_crud_concealment_conditions_and_exact_receipts() {
         conflict.problem_code(),
         Some(BRegProblemCode::IdempotencyConflict)
     );
-    let id = first.value.data.record_identifier.clone();
+    let id = first.value.data.record_id.clone();
     let options = BRegRecordOptions::default()
         .access_profile("directory-editor")
         .unwrap();

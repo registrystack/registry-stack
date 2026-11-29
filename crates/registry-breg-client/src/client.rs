@@ -828,7 +828,7 @@ impl BaseRegistryClient {
         let body = wire.body.clone();
         let media_type = wire.media_type.clone();
         let complete = decode_breg_single(wire, format, self.deployment_prefix())?;
-        if complete.value.data.record_identifier != record_identifier
+        if complete.value.data.record_id != record_identifier
             || complete.value.data.revision_identifier != revision
         {
             return Err(body_error(&complete));
@@ -933,7 +933,7 @@ impl BaseRegistryClient {
                 "{}{}/{}",
                 self.deployment_prefix(),
                 operation.path(),
-                complete.value.data.record_identifier
+                complete.value.data.record_id
             );
             if complete.metadata.location() != Some(expected_location.as_str()) {
                 return Err(BaseRegistryClientError::protocol(
@@ -992,7 +992,7 @@ impl BaseRegistryClient {
                 operation.dataset_identifier(),
                 operation.record_type_identifier(),
             )?;
-            if complete.value.data.record_identifier != record_identifier.to_string() {
+            if complete.value.data.record_id != record_identifier.to_string() {
                 return Err(body_failure(
                     StatusCode::OK.as_u16(),
                     complete.metadata.trace_id().clone(),
@@ -1915,7 +1915,7 @@ impl BaseRegistryClient {
                 dataset_identifier,
                 record_type_identifier,
             )?;
-            if complete.value.data.record_identifier != record_identifier.to_string() {
+            if complete.value.data.record_id != record_identifier.to_string() {
                 return Err(body_error(&complete));
             }
             Ok(complete)
@@ -2441,7 +2441,7 @@ fn validate_breg_records(
     trace_id: &TraceId,
 ) -> Result<(), BaseRegistryClientError> {
     if records.iter().any(|record| {
-        !canonical_uuid(&record.record_identifier)
+        !canonical_uuid(&record.record_id)
             || !canonical_positive_revision(&record.revision_identifier)
     }) {
         return Err(body_failure(status, trace_id.clone()));
@@ -3272,7 +3272,7 @@ fn valid_record_request_problem_path(path: &str) -> bool {
     let segments = remainder.split('/').collect::<Vec<_>>();
     match segments.as_slice() {
         ["items", index, rest @ ..] if valid_problem_index(index) => match rest {
-            [] | ["operation" | "recordIdentifier" | "ifMatch" | "patch"] => true,
+            [] | ["operation" | "recordId" | "ifMatch" | "patch"] => true,
             ["patch", operation, member @ ..] => valid_patch_problem_path(operation, member),
             data => valid_data_problem_path(data),
         },

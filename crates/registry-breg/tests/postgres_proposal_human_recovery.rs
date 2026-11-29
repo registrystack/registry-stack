@@ -108,10 +108,7 @@ async fn submitted(fixture: &client_http::ClientFixture) -> (String, Value, Stri
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{record}");
-    let target = record["data"]["recordIdentifier"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let target = record["data"]["recordId"].as_str().unwrap().to_owned();
     let (status, draft, etag) = send(
         &fixture.http,
         Method::POST,

@@ -266,7 +266,7 @@ enum BRegBatchItem {
         data: Map<String, Value>,
     },
     Patch {
-        #[serde(rename = "recordIdentifier")]
+        #[serde(rename = "recordId")]
         #[serde(serialize_with = "serialize_uuid")]
         record_id: Uuid,
         #[serde(rename = "ifMatch")]
@@ -350,7 +350,7 @@ pub enum BRegBatchOperation {
 pub struct BRegBatchResult {
     operation: BRegBatchOperation,
     #[serde(serialize_with = "serialize_uuid")]
-    record_identifier: Uuid,
+    record_id: Uuid,
     revision_identifier: String,
     etag: BRegEtag,
     domain_data: Map<String, Value>,
@@ -364,7 +364,7 @@ impl BRegBatchResult {
 
     #[must_use]
     pub const fn record_identifier(&self) -> Uuid {
-        self.record_identifier
+        self.record_id
     }
 
     #[must_use]
@@ -488,7 +488,7 @@ fn decode_result(
     if object.len() != 5
         || ![
             "operation",
-            "recordIdentifier",
+            "recordId",
             "revisionIdentifier",
             "etag",
             "domainData",
@@ -506,7 +506,7 @@ fn decode_result(
     if operation != expected {
         return Err(BRegBatchError::InvalidResponse);
     }
-    let record_identifier = object["recordIdentifier"]
+    let record_id = object["recordId"]
         .as_str()
         .and_then(|value| {
             Uuid::parse_str(value)
@@ -533,7 +533,7 @@ fn decode_result(
         .ok_or(BRegBatchError::InvalidResponse)?;
     Ok(BRegBatchResult {
         operation,
-        record_identifier,
+        record_id,
         revision_identifier: revision_identifier.to_owned(),
         etag,
         domain_data,
@@ -567,7 +567,7 @@ mod tests {
             serde_json::to_value(item).unwrap(),
             json!({
                 "operation": "patch",
-                "recordIdentifier": record_identifier,
+                "recordId": record_identifier,
                 "ifMatch": "\"breg-record-v1-abcdef012345\"",
                 "patch": [{"op":"replace","path":"/data/name","value":"Example"}]
             })
@@ -576,7 +576,7 @@ mod tests {
         let result = decode_result(
             &json!({
                 "operation": "patch",
-                "recordIdentifier": record_identifier,
+                "recordId": record_identifier,
                 "revisionIdentifier": "9007199254740993",
                 "etag": "\"breg-record-v1-abcdef012346\"",
                 "domainData": {"name":"Example"}
@@ -588,6 +588,22 @@ mod tests {
         assert_eq!(result.record_identifier(), record_identifier);
         assert_eq!(result.revision_identifier(), "9007199254740993");
         assert_eq!(result.domain_data()["name"], "Example");
+
+        assert!(
+            decode_result(
+                &json!({
+                    "operation": "patch",
+                    "recordIdentifier": record_identifier,
+                    "revisionIdentifier": "9007199254740993",
+                    "etag": "\"breg-record-v1-abcdef012346\"",
+                    "domainData": {"name":"Example"}
+                }),
+                BRegBatchOperation::Patch,
+                &BTreeSet::from(["name".to_owned()]),
+            )
+            .is_err(),
+            "legacy recordIdentifier spelling must be refused"
+        );
 
         assert!(decode_result(
             &json!({

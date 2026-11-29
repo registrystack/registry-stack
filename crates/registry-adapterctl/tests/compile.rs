@@ -497,13 +497,13 @@ fn the_maintained_example_compiles_under_breg_records() {
     );
     assert_eq!(
         create["requestBody"]["content"]["application/json"]["schema"]["properties"]["data"]
-            ["properties"]["recordIdentifier"],
+            ["properties"]["recordId"],
         json!({"type": "string"})
     );
     assert_eq!(
         create["requestBody"]["content"]["application/json"]["schema"]["properties"]["data"]
             ["required"],
-        json!(["domainData", "recordIdentifier"])
+        json!(["domainData", "recordId"])
     );
     assert_eq!(create["requestBody"]["required"], json!(true));
     // records-create declares successStatus 201 (BReg parity): the write
@@ -557,7 +557,7 @@ fn breg_records_envelopes_match_registry_record_goldens() {
     let _ = root;
 
     let record = RegistryRecord {
-        record_identifier: "r-1".to_owned(),
+        record_id: "r-1".to_owned(),
         revision_identifier: "1".to_owned(),
         domain_data: BTreeMap::from([
             ("org_unit".to_owned(), json!("OqVpUaAYv2B")),

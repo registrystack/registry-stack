@@ -27,24 +27,24 @@ export declare class BaseRegistryClient {
   registryContract(accessProfile?: string | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<BRegMetadata>
   recordSchema(recordTypeIdentifier: string, accessProfile?: string | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<RawOutcome>
   /** Retrieve one bounded first page of record revisions as inert JSON. */
-  recordRevisions(recordRoute: string, recordIdentifier: string, accessProfile?: string | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<RawOutcome>
+  recordRevisions(recordRoute: string, recordId: string, accessProfile?: string | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<RawOutcome>
   /**
    * Download the file in one record attachment slot. The bytes are
    * returned only when they match the service's `Repr-Digest`.
    */
-  downloadRecordAttachment(recordRoute: string, recordIdentifier: string, slot: string, accessProfile?: string | undefined | null): Promise<RawOutcome>
+  downloadRecordAttachment(recordRoute: string, recordId: string, slot: string, accessProfile?: string | undefined | null): Promise<RawOutcome>
   /** Retrieve one exact retained revision as validated inert record JSON. */
-  getRecordRevision(recordRoute: string, recordIdentifier: string, revision: number, options?: any | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<RawOutcome>
+  getRecordRevision(recordRoute: string, recordId: string, revision: number, options?: any | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<RawOutcome>
   /**
    * Read the first revision of one record as the compact
    * `{recordType, recordId, revision, createdAt}` JSON, or null when the
    * caller may not read it.
    */
-  eventRecordCreationRevision(recordRoute: string, recordIdentifier: string, accessProfile?: string | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<string | null>
-  getRecord(recordRoute: string, recordIdentifier: string, options?: any | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<CompleteOutcome>
+  eventRecordCreationRevision(recordRoute: string, recordId: string, accessProfile?: string | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<string | null>
+  getRecord(recordRoute: string, recordId: string, options?: any | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<CompleteOutcome>
   listRecords(recordRoute: string, options?: any | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<PageOutcome>
   continueList(value: any, cancellation?: ReadCancellation | undefined | null): Promise<PageOutcome>
-  getGeoJsonRecord(recordRoute: string, recordIdentifier: string, options?: any | undefined | null): Promise<CompleteOutcome>
+  getGeoJsonRecord(recordRoute: string, recordId: string, options?: any | undefined | null): Promise<CompleteOutcome>
   listGeoJsonRecords(recordRoute: string, options?: any | undefined | null): Promise<PageOutcome>
   continueGeoJsonList(value: any): Promise<PageOutcome>
   listCurrentRecords(recordRoute: string, options?: any | undefined | null): Promise<PageOutcome>
@@ -53,7 +53,7 @@ export declare class BaseRegistryClient {
   continueAsOfList(value: any): Promise<PageOutcome>
   listSnapshotRecords(recordRoute: string, options?: any | undefined | null): Promise<PageOutcome>
   continueSnapshotList(value: any): Promise<PageOutcome>
-  listRelationshipRecords(recordRoute: string, recordIdentifier: string, pathRoute: string, options?: any | undefined | null): Promise<PageOutcome>
+  listRelationshipRecords(recordRoute: string, recordId: string, pathRoute: string, options?: any | undefined | null): Promise<PageOutcome>
   continueRelationshipList(value: any): Promise<PageOutcome>
   lookupRecord(recordRoute: string, selector: string, values?: any | undefined | null, options?: any | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<CompleteOutcome>
   startProposal(binding: BRegActionBinding, inputs: any, key: string): Promise<BRegProposal>
@@ -116,7 +116,7 @@ export declare class BaseRegistryClient {
   recoverCreate(binding: BRegCreateBinding, prepared: BRegPreparedCreate): BRegRecoveredCreate
   /** Explicitly send a recovered Create request with fresh authority. */
   executeRecoveredCreate(binding: BRegCreateBinding, recovered: BRegRecoveredCreate): Promise<CompleteOutcome>
-  patchRecord(binding: BRegPatchBinding, recordIdentifier: string, etag: string, operations: any, idempotencyKey: string, formatValue?: string | undefined | null): Promise<CompleteOutcome>
+  patchRecord(binding: BRegPatchBinding, recordId: string, etag: string, operations: any, idempotencyKey: string, formatValue?: string | undefined | null): Promise<CompleteOutcome>
   /**
    * Execute one metadata-selected atomic batch. A batch whose outcome is
    * unknown is resent identically under the same key, at most
@@ -148,11 +148,11 @@ export declare class BaseRegistryClient {
    */
   ingestionChunkReceipt(recordRoute: string, runId: string, chunkIndex: number, profileId: string): Promise<CompleteOutcome>
   /** Tombstone one record against its current strong ETag. */
-  tombstoneRecord(binding: BRegTombstoneBinding, recordIdentifier: string, etag: string, idempotencyKey: string, formatValue?: string | undefined | null): Promise<CompleteOutcome>
-  getRecordJson(recordRoute: string, recordIdentifier: string, options?: any | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<JsonOutcome>
+  tombstoneRecord(binding: BRegTombstoneBinding, recordId: string, etag: string, idempotencyKey: string, formatValue?: string | undefined | null): Promise<CompleteOutcome>
+  getRecordJson(recordRoute: string, recordId: string, options?: any | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<JsonOutcome>
   listRecordsJson(recordRoute: string, options?: any | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<JsonOutcome>
   continueListJson(value: any, cancellation?: ReadCancellation | undefined | null): Promise<JsonOutcome>
-  getGeoJsonRecordJson(recordRoute: string, recordIdentifier: string, options?: any | undefined | null): Promise<JsonOutcome>
+  getGeoJsonRecordJson(recordRoute: string, recordId: string, options?: any | undefined | null): Promise<JsonOutcome>
   listGeoJsonRecordsJson(recordRoute: string, options?: any | undefined | null): Promise<JsonOutcome>
   continueGeoJsonListJson(value: any): Promise<JsonOutcome>
   listCurrentRecordsJson(recordRoute: string, options?: any | undefined | null): Promise<JsonOutcome>
@@ -161,7 +161,7 @@ export declare class BaseRegistryClient {
   continueAsOfListJson(value: any): Promise<JsonOutcome>
   listSnapshotRecordsJson(recordRoute: string, options?: any | undefined | null): Promise<JsonOutcome>
   continueSnapshotListJson(value: any): Promise<JsonOutcome>
-  listRelationshipRecordsJson(recordRoute: string, recordIdentifier: string, pathRoute: string, options?: any | undefined | null): Promise<JsonOutcome>
+  listRelationshipRecordsJson(recordRoute: string, recordId: string, pathRoute: string, options?: any | undefined | null): Promise<JsonOutcome>
   continueRelationshipListJson(value: any): Promise<JsonOutcome>
   lookupRecordJson(recordRoute: string, selector: string, valuesJson?: string | undefined | null, options?: any | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<JsonOutcome>
   /** Fetch opaque target conditions from exact action-input JSON. */
@@ -181,11 +181,11 @@ export declare class BaseRegistryClient {
   prepareCreateJson(binding: BRegCreateBinding, dataJson: string, idempotencyKey: string, formatValue?: string | undefined | null): BRegPreparedCreate
   /** Explicitly send a recovered Create request and preserve exact values. */
   executeRecoveredCreateJson(binding: BRegCreateBinding, recovered: BRegRecoveredCreate): Promise<JsonOutcome>
-  patchRecordJson(binding: BRegPatchBinding, recordIdentifier: string, etag: string, operationsJson: string, idempotencyKey: string, formatValue?: string | undefined | null): Promise<JsonOutcome>
+  patchRecordJson(binding: BRegPatchBinding, recordId: string, etag: string, operationsJson: string, idempotencyKey: string, formatValue?: string | undefined | null): Promise<JsonOutcome>
   /** Execute one metadata-selected atomic batch from exact JSON. */
   batchRecordsJson(binding: BRegBatchBinding, requestJson: string, idempotencyKey: string): Promise<JsonOutcome>
   /** Tombstone one record and preserve exact response values. */
-  tombstoneRecordJson(binding: BRegTombstoneBinding, recordIdentifier: string, etag: string, idempotencyKey: string, formatValue?: string | undefined | null): Promise<JsonOutcome>
+  tombstoneRecordJson(binding: BRegTombstoneBinding, recordId: string, etag: string, idempotencyKey: string, formatValue?: string | undefined | null): Promise<JsonOutcome>
 }
 
 export declare class BRegActionBinding {}

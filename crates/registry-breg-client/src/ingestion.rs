@@ -1291,7 +1291,7 @@ fn valid_batch_item(item: &Value) -> bool {
         Some("patch") => {
             object.len() == 4
                 && object
-                    .get("recordIdentifier")
+                    .get("recordId")
                     .and_then(Value::as_str)
                     .is_some_and(canonical_record_id)
                 && object
@@ -1739,7 +1739,7 @@ mod tests {
             "batch": {
                 "snapshot": "breg1_00000000-0000-4000-8000-000000000002",
                 "results": [
-                    {"operation": "create", "recordIdentifier": RUN_ID, "revisionIdentifier": "1", "etag": "\"breg-record-v1-abcdef012345\"", "domainData": {"legalName": "Example Ltd"}}
+                    {"operation": "create", "recordId": RUN_ID, "revisionIdentifier": "1", "etag": "\"breg-record-v1-abcdef012345\"", "domainData": {"legalName": "Example Ltd"}}
                 ]
             }
         })
@@ -2164,7 +2164,7 @@ mod tests {
         let etag = "\"breg-record-v1-abcdef012345\"";
         let patch = json!({
             "operation": "patch",
-            "recordIdentifier": RUN_ID,
+            "recordId": RUN_ID,
             "ifMatch": etag,
             "patch": [{"op": "replace", "path": "/data/legalName", "value": "Renamed Ltd"}]
         });
@@ -2177,40 +2177,40 @@ mod tests {
             json!({"operation": "create", "data": {"legalName": "Example Ltd"}, "extra": 1}),
             json!({"operation": "create", "data": "not-an-object"}),
             json!({"operation": "delete", "data": {}}),
-            json!({"operation": "patch", "recordId": RUN_ID, "ifMatch": etag, "patch": [
+            json!({"operation": "patch", "recordIdentifier": RUN_ID, "ifMatch": etag, "patch": [
                 {"op": "remove", "path": "/data/legalName"}
             ]}),
             // A patch carries exactly the record reference, the expected etag,
             // and the JSON Patch document.
-            json!({"operation": "patch", "recordIdentifier": RUN_ID, "ifMatch": etag}),
-            json!({"operation": "patch", "recordIdentifier": "not-a-uuid", "ifMatch": etag, "patch": [
+            json!({"operation": "patch", "recordId": RUN_ID, "ifMatch": etag}),
+            json!({"operation": "patch", "recordId": "not-a-uuid", "ifMatch": etag, "patch": [
                 {"op": "remove", "path": "/data/legalName"}
             ]}),
-            json!({"operation": "patch", "recordIdentifier": "00000000000040008000000000000001",
+            json!({"operation": "patch", "recordId": "00000000000040008000000000000001",
                    "ifMatch": etag, "patch": [{"op": "remove", "path": "/data/legalName"}]}),
-            json!({"operation": "patch", "recordIdentifier": "00000000-0000-4000-8000-00000000000A",
+            json!({"operation": "patch", "recordId": "00000000-0000-4000-8000-00000000000A",
                    "ifMatch": etag, "patch": [{"op": "remove", "path": "/data/legalName"}]}),
-            json!({"operation": "patch", "recordIdentifier": RUN_ID, "ifMatch": "\"breg-\"", "patch": [
+            json!({"operation": "patch", "recordId": RUN_ID, "ifMatch": "\"breg-\"", "patch": [
                 {"op": "remove", "path": "/data/legalName"}
             ]}),
-            json!({"operation": "patch", "recordIdentifier": RUN_ID, "ifMatch": "breg-record-v1-abcdef012345",
+            json!({"operation": "patch", "recordId": RUN_ID, "ifMatch": "breg-record-v1-abcdef012345",
                    "patch": [{"op": "remove", "path": "/data/legalName"}]}),
-            json!({"operation": "patch", "recordIdentifier": RUN_ID, "ifMatch": etag,
+            json!({"operation": "patch", "recordId": RUN_ID, "ifMatch": etag,
                    "patch": {"op": "remove", "path": "/data/legalName"}}),
-            json!({"operation": "patch", "recordIdentifier": RUN_ID, "ifMatch": etag, "patch": []}),
-            json!({"operation": "patch", "recordIdentifier": RUN_ID, "ifMatch": etag, "patch": [
+            json!({"operation": "patch", "recordId": RUN_ID, "ifMatch": etag, "patch": []}),
+            json!({"operation": "patch", "recordId": RUN_ID, "ifMatch": etag, "patch": [
                 {"op": "rename", "path": "/data/legalName", "value": "Renamed Ltd"}
             ]}),
-            json!({"operation": "patch", "recordIdentifier": RUN_ID, "ifMatch": etag, "patch": [
+            json!({"operation": "patch", "recordId": RUN_ID, "ifMatch": etag, "patch": [
                 {"op": "replace", "path": "/data/legalName"}
             ]}),
-            json!({"operation": "patch", "recordIdentifier": RUN_ID, "ifMatch": etag, "patch": [
+            json!({"operation": "patch", "recordId": RUN_ID, "ifMatch": etag, "patch": [
                 {"op": "remove", "path": "/data/legalName", "value": null}
             ]}),
-            json!({"operation": "patch", "recordIdentifier": RUN_ID, "ifMatch": etag, "patch": [
+            json!({"operation": "patch", "recordId": RUN_ID, "ifMatch": etag, "patch": [
                 {"op": "remove", "path": 7}
             ]}),
-            json!({"operation": "patch", "recordIdentifier": RUN_ID, "ifMatch": etag, "patch": [
+            json!({"operation": "patch", "recordId": RUN_ID, "ifMatch": etag, "patch": [
                 {"op": 7, "path": "/data/legalName"}
             ]}),
         ];

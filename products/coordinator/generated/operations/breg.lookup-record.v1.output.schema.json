@@ -7,7 +7,7 @@
           "format": "date-time",
           "type": "string"
         },
-        "recordIdentifier": {
+        "recordId": {
           "type": "string"
         },
         "revisionIdentifier": {
@@ -15,7 +15,7 @@
         }
       },
       "required": [
-        "recordIdentifier",
+        "recordId",
         "revisionIdentifier",
         "observedAt"
       ],
@@ -32,7 +32,7 @@
     "provenance": {
       "$ref": "#/$defs/Provenance"
     },
-    "recordIdentifier": {
+    "recordId": {
       "type": "string"
     },
     "revisionIdentifier": {
@@ -40,7 +40,7 @@
     }
   },
   "required": [
-    "recordIdentifier",
+    "recordId",
     "revisionIdentifier",
     "domainData",
     "provenance"

@@ -670,7 +670,7 @@ impl BRegMetadataOperation {
             })
             .next()
             .map(str::to_owned)
-            .unwrap_or_else(|| record.record_identifier.clone())
+            .unwrap_or_else(|| record.record_id.clone())
     }
     #[must_use]
     pub fn record_type_label(&self) -> &str {

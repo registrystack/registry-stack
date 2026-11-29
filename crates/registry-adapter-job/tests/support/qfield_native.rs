@@ -542,7 +542,7 @@ async fn qfield_postgis_reaches_both_native_breg_action_modes_without_payload_st
         assert_eq!(problem["code"], code);
     }
     let records_url = format!("{}/v1/records/field-sites", service.origin());
-    let record_id = record["data"]["recordIdentifier"]
+    let record_id = record["data"]["recordId"]
         .as_str()
         .expect("the lookup returns the record identifier");
     for (url, token) in [

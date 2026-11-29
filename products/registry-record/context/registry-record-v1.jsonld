@@ -21,8 +21,8 @@
       "@id": "https://id.registrystack.org/vocab/registry-record/recordTypeIdentifier",
       "@type": "http://www.w3.org/2001/XMLSchema#string"
     },
-    "recordIdentifier": {
-      "@id": "https://id.registrystack.org/vocab/registry-record/recordIdentifier",
+    "recordId": {
+      "@id": "https://id.registrystack.org/vocab/registry-record/recordId",
       "@type": "http://www.w3.org/2001/XMLSchema#string"
     },
     "revisionIdentifier": {

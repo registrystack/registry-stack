@@ -179,7 +179,7 @@ async fn start(
         .unwrap();
     let input = BRegActionInvocationRequest::new(
         &action,
-        map(json!({"target":record.value.data.record_identifier,"value":value})),
+        map(json!({"target":record.value.data.record_id,"value":value})),
         None,
     )
     .unwrap();

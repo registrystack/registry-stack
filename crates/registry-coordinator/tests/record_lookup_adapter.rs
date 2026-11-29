@@ -23,7 +23,7 @@ const ETAG: &str = "\"breg-record-000000000001\"";
 fn envelope() -> Value {
     json!({
         "data": {
-            "recordIdentifier": RECORD, "revisionIdentifier": "7",
+            "recordId": RECORD, "revisionIdentifier": "7",
             "domainData": {"name": "Synthetic Registrant"}
         },
         "meta": {
@@ -177,10 +177,10 @@ async fn a_lookup_that_finds_one_record_returns_it_with_provenance() {
     let CallOutcome::Success(value) = outcome else {
         panic!("one match succeeds, got {}", refusal_code(&outcome));
     };
-    assert_eq!(value["recordIdentifier"], RECORD);
+    assert_eq!(value["recordId"], RECORD);
     assert_eq!(value["revisionIdentifier"], "7");
     assert_eq!(value["domainData"], json!({"name": "Synthetic Registrant"}));
-    assert_eq!(value["provenance"]["recordIdentifier"], RECORD);
+    assert_eq!(value["provenance"]["recordId"], RECORD);
     assert_eq!(value["provenance"]["revisionIdentifier"], "7");
     assert!(value["provenance"].get("etag").is_none());
     observed_between(&value["provenance"]["observedAt"], before, after);
@@ -345,7 +345,7 @@ async fn read_record_v2_returns_the_record_with_provenance_and_the_etag() {
     };
     assert_eq!(value["data"], envelope()["data"]);
     assert_eq!(value["meta"], envelope()["meta"]);
-    assert_eq!(value["provenance"]["recordIdentifier"], RECORD);
+    assert_eq!(value["provenance"]["recordId"], RECORD);
     assert_eq!(value["provenance"]["revisionIdentifier"], "7");
     assert_eq!(value["provenance"]["etag"], ETAG);
     observed_between(&value["provenance"]["observedAt"], before, after);

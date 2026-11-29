@@ -663,13 +663,10 @@ fn validate_item(
             validate_create_data(entity, profile_id, data)?;
         }
         DataImportOperation::Patch => {
-            require_exact_keys(
-                object,
-                &["operation", "recordIdentifier", "ifMatch", "patch"],
-            )?;
+            require_exact_keys(object, &["operation", "recordId", "ifMatch", "patch"])?;
             if object.get("operation").and_then(Value::as_str) != Some("patch")
                 || !object
-                    .get("recordIdentifier")
+                    .get("recordId")
                     .and_then(Value::as_str)
                     .is_some_and(valid_uuid)
                 || !object
@@ -2137,7 +2134,7 @@ fn validate_import_response(
             result,
             &[
                 "operation",
-                "recordIdentifier",
+                "recordId",
                 "revisionIdentifier",
                 "etag",
                 "domainData",
@@ -2148,7 +2145,7 @@ fn validate_import_response(
             .as_str()
             .ok_or(DataError::InvalidResponse)?;
         if result["operation"].as_str() != Some(expected_operation)
-            || !result["recordIdentifier"].as_str().is_some_and(valid_uuid)
+            || !result["recordId"].as_str().is_some_and(valid_uuid)
             || !result["revisionIdentifier"]
                 .as_str()
                 .is_some_and(valid_revision_identifier)
@@ -2157,7 +2154,7 @@ fn validate_import_response(
             return Err(DataError::InvalidResponse);
         }
         if expected_operation == "patch"
-            && result["recordIdentifier"].as_str() != submitted["recordIdentifier"].as_str()
+            && result["recordId"].as_str() != submitted["recordId"].as_str()
         {
             return Err(DataError::InvalidResponse);
         }
@@ -2232,12 +2229,9 @@ fn validate_export_response(
     let mut records = Vec::with_capacity(items.len());
     for item in items {
         let item = item.as_object().ok_or(DataError::InvalidResponse)?;
-        require_exact_keys(
-            item,
-            &["recordIdentifier", "revisionIdentifier", "domainData"],
-        )
-        .map_err(|_| DataError::InvalidResponse)?;
-        let record_identifier = item["recordIdentifier"]
+        require_exact_keys(item, &["recordId", "revisionIdentifier", "domainData"])
+            .map_err(|_| DataError::InvalidResponse)?;
+        let record_identifier = item["recordId"]
             .as_str()
             .filter(|value| valid_uuid(value))
             .ok_or(DataError::InvalidResponse)?;
@@ -2254,7 +2248,7 @@ fn validate_export_response(
             return Err(DataError::InvalidResponse);
         }
         records.push(json!({
-            "recordIdentifier": record_identifier,
+            "recordId": record_identifier,
             "revisionIdentifier": revision_identifier,
             "domainData": data,
         }));

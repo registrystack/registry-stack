@@ -19,11 +19,11 @@ project:
 profile:
   id: breg-records
   version: "1"
-  digest: sha256:b75f2c5e62d6be01f2311fe04e46b6b6a6a5629b6ff34a4a7136c608f6178d31
+  digest: sha256:4c2e7f064355b4d34434b21cb7a7ffe1fa6be19f5258009be458255c382603a5
 pack:
   id: fhir-r4-patient
   version: "1"
-  digest: sha256:27ef9b98b7178a2b555154c613b0e2765a11e17deb879d2e8f7ca185b5125f6b
+  digest: sha256:7180257e320f2a83a45006683cb89d594bdd644c897e6778025c5b7b028ff23f
 recordTypes:
   - name: patient
     fields:

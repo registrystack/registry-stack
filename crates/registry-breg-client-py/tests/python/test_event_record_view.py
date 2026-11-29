@@ -85,7 +85,7 @@ class EventRecordViewTests(unittest.TestCase):
         }
         created = {
             "data": {
-                "recordIdentifier": RECORD_ID, "revisionIdentifier": "1",
+                "recordId": RECORD_ID, "revisionIdentifier": "1",
                 "domainData": {}, "predecessorRevision": None, "lifecycle": "active",
                 "packageRevision": REVISION,
                 "operationIdentifier": "records.incorporation.create",

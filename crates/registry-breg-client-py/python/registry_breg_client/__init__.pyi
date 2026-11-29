@@ -426,7 +426,7 @@ class BaseRegistryClient:
     def event_record_creation_revision(
         self,
         record_route: str,
-        record_identifier: str,
+        record_id: str,
         *,
         access_profile: str | None = None,
     ) -> dict[str, str] | None:
@@ -477,7 +477,7 @@ class BaseRegistryClient:
     def get_record(
         self,
         record_route: str,
-        record_identifier: str,
+        record_id: str,
         *,
         select: Sequence[str] | None = None,
         access_profile: str | None = None,
@@ -486,7 +486,7 @@ class BaseRegistryClient:
     def get_geojson_record(
         self,
         record_route: str,
-        record_identifier: str,
+        record_id: str,
         *,
         select: Sequence[str] | None = None,
         access_profile: str | None = None,
@@ -509,20 +509,20 @@ class BaseRegistryClient:
     def record_revisions(
         self,
         record_route: str,
-        record_identifier: str,
+        record_id: str,
         access_profile: str | None = None,
     ) -> dict[str, Any]: ...
     def download_record_attachment(
         self,
         record_route: str,
-        record_identifier: str,
+        record_id: str,
         slot: str,
         access_profile: str | None = None,
     ) -> dict[str, Any]: ...
     def get_record_revision(
         self,
         record_route: str,
-        record_identifier: str,
+        record_id: str,
         revision: int,
         *,
         select: Sequence[str] | None = None,
@@ -593,7 +593,7 @@ class BaseRegistryClient:
     def list_relationship_records(
         self,
         record_route: str,
-        record_identifier: str,
+        record_id: str,
         path_route: str,
         *,
         top: int | None = None,
@@ -647,7 +647,7 @@ class BaseRegistryClient:
     def patch_record(
         self,
         binding: BRegPatchBinding,
-        record_identifier: str,
+        record_id: str,
         etag: str,
         operations: list[dict[str, JsonValue]] | tuple[dict[str, JsonValue], ...],
         idempotency_key: str,
@@ -707,7 +707,7 @@ class BaseRegistryClient:
     def tombstone_record(
         self,
         binding: BRegTombstoneBinding,
-        record_identifier: str,
+        record_id: str,
         etag: str,
         idempotency_key: str,
         *,

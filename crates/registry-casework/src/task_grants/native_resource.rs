@@ -434,10 +434,7 @@ pub(super) async fn create(
     r
 }
 pub(super) fn id(response: &Response) -> String {
-    response.body["data"]["recordIdentifier"]
-        .as_str()
-        .unwrap()
-        .into()
+    response.body["data"]["recordId"].as_str().unwrap().into()
 }
 pub(super) async fn counts(db: &TestDatabase, registry: &CompiledRegistry) -> (i64, i64) {
     let table = &registry.entities()["correction-request"].physical_table;

@@ -115,14 +115,14 @@ entries:
         content-type: application/json
       body:
         items:
-          - recordIdentifier: pat-001
+          - recordId: pat-001
             domainData:
               national_id: NID-0001
               family_name: Rivera
               given_names: Ana Lucia
               birth_date: "1984-03-12"
               gender: female
-          - recordIdentifier: pat-002
+          - recordId: pat-002
             domainData:
               national_id: NID-0001
               family_name: Rivera

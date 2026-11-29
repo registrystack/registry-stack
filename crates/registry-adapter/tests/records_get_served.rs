@@ -34,7 +34,7 @@ async fn a_found_record_comes_back_shaped_through_the_served_binary() {
         body,
         json!({
             "data": {
-                "recordIdentifier": "EeBJ3Sn9uLg",
+                "recordId": "EeBJ3Sn9uLg",
                 "domainData": {
                     "tracked_entity_type": "cQWYtUfH6Vx",
                     "org_unit": "slSrf7H9lMf",
@@ -471,7 +471,7 @@ async fn a_post_write_binding_is_served_with_its_configured_success_status() {
     let token = served.token("records.write");
     let request = json!({
         "data": {
-            "recordIdentifier": "wk4JlTuVO9o",
+            "recordId": "wk4JlTuVO9o",
             "domainData": {
                 "tracked_entity_type": "cQWYtUfH6Vx",
                 "org_unit": "qfg4XUDJtgS",
@@ -600,7 +600,7 @@ async fn an_item_envelope_carries_the_record_identifier_beside_the_record() {
     copy_example_project(directory.path());
     replace_profile_text(
         directory.path(),
-        "    itemEnvelope: '{\"recordIdentifier\": \"{{recordId}}\", \"domainData\": {{record}}}'\n    responseEnvelope: '{\"data\": {{record}}, \"meta\"",
+        "    itemEnvelope: '{\"recordId\": \"{{recordId}}\", \"domainData\": {{record}}}'\n    responseEnvelope: '{\"data\": {{record}}, \"meta\"",
         "    itemEnvelope: '{\"recordId\": \"{{recordId}}\", \"data\": {{record}}}'\n    responseEnvelope: '{\"data\": {{record}}, \"meta\"",
     );
     let served = Served::start_with_project(&upstream.url(""), directory.path()).await;

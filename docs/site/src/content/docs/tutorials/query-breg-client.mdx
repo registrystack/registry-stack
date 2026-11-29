@@ -187,7 +187,7 @@ created = client.create_record(
     {"name": "Ada Lovelace", "email": "ada@example.test", "jurisdiction": "zone-a"},
     "add-ada-lovelace",
 )
-print(created["value"]["data"]["recordIdentifier"])
+print(created["value"]["data"]["recordId"])
 ```
 
 Or `add_contact.mjs`:
@@ -201,7 +201,7 @@ const created = await client.createRecord(
   { name: 'Ada Lovelace', email: 'ada@example.test', jurisdiction: 'zone-a' },
   'add-ada-lovelace',
 );
-console.log(created.value.data.recordIdentifier);
+console.log(created.value.data.recordId);
 ```
 
 `select_create` finds the create operation in the contract and fails at once if the profile may

@@ -64,7 +64,7 @@ entries:
         content-type: application/json
       body:
         data:
-          recordIdentifier: EeBJ3Sn9uLg
+          recordId: EeBJ3Sn9uLg
           domainData:
             tracked_entity_type: cQWYtUfH6Vx
             org_unit: slSrf7H9lMf

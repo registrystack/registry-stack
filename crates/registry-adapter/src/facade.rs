@@ -3784,7 +3784,7 @@ pub(crate) fn corpus_refusal(refusal: CallerRefusal) -> Response {
 
 /// The members of a record a route may wrap its domain fields in, beside the
 /// source's identifiers.
-const RECORD_WRAPPER_MEMBERS: [&str; 3] = ["recordIdentifier", "revisionIdentifier", "domainData"];
+const RECORD_WRAPPER_MEMBERS: [&str; 3] = ["recordId", "revisionIdentifier", "domainData"];
 
 /// A record as the facade serves it, checked against the closed schema of
 /// the bound record type. A route may end with a record that wraps its domain
@@ -3801,7 +3801,7 @@ fn disclosed_record(body: &Value, schema: &Value) -> Result<Value, usize> {
 
 /// [`disclosed_record`] and the source's record identifier, when the route's
 /// record was wrapped beside one. The body is checked as raw declared domain
-/// data first, so a declared domain field named `recordIdentifier` keeps its
+/// data first, so a declared domain field named `recordId` keeps its
 /// ordinary meaning. Only a body that fails that schema may be interpreted as
 /// the normalized route wrapper. An identifier that is not a string is a
 /// disclosure violation.
@@ -3811,12 +3811,12 @@ fn disclosed_parts(body: &Value, schema: &Value) -> Result<(Value, Option<String
         return Ok((body.clone(), None));
     }
     let (record, identifier) = match body {
-        Value::Object(map) if map.contains_key("recordIdentifier") => {
+        Value::Object(map) if map.contains_key("recordId") => {
             let wrapper_shaped = map.len() <= RECORD_WRAPPER_MEMBERS.len()
                 && map
                     .keys()
                     .all(|key| RECORD_WRAPPER_MEMBERS.contains(&key.as_str()));
-            match (map.get("domainData"), map.get("recordIdentifier")) {
+            match (map.get("domainData"), map.get("recordId")) {
                 (Some(domain), Some(Value::String(id))) if wrapper_shaped => {
                     (domain, Some(id.clone()))
                 }
@@ -3850,7 +3850,7 @@ fn schema_bound_disclosed_parts(
             .all(|key| RECORD_WRAPPER_MEMBERS.contains(&key.as_str()))
         && map.get("revisionIdentifier").is_none_or(Value::is_string);
     let (Some(domain), Some(Value::String(identifier))) =
-        (map.get("domainData"), map.get("recordIdentifier"))
+        (map.get("domainData"), map.get("recordId"))
     else {
         return Err(1);
     };
@@ -6316,13 +6316,22 @@ mod tests {
     #[test]
     fn a_wrapped_record_discloses_only_its_declared_domain_fields() {
         let wrapped = json!({
-            "recordIdentifier": "r1",
+            "recordId": "r1",
             "revisionIdentifier": "v1",
             "domainData": { "name": "A" }
         });
         assert_eq!(
             disclosed_record(&wrapped, &person_schema()),
             Ok(json!({ "name": "A" }))
+        );
+        let legacy = json!({
+            "recordIdentifier": "r1",
+            "revisionIdentifier": "v1",
+            "domainData": { "name": "A" }
+        });
+        assert!(
+            disclosed_record(&legacy, &person_schema()).is_err(),
+            "legacy recordIdentifier wrapper spelling must be refused"
         );
     }
 
@@ -6332,8 +6341,7 @@ mod tests {
         assert!(disclosed_record(&json!({ "name": "A", "ssn": "1" }), &schema).is_err());
         assert!(disclosed_record(&json!({}), &schema).is_err());
         assert!(disclosed_record(&json!({ "name": 3 }), &schema).is_err());
-        let leaking =
-            json!({ "recordIdentifier": "r1", "domainData": { "name": "A", "ssn": "1" } });
+        let leaking = json!({ "recordId": "r1", "domainData": { "name": "A", "ssn": "1" } });
         assert!(disclosed_record(&leaking, &schema).is_err());
     }
 
@@ -6344,24 +6352,24 @@ mod tests {
             "additionalProperties": false,
             "properties": {}
         });
-        let extra = json!({ "recordIdentifier": "r1", "domainData": {}, "internal": "x" });
+        let extra = json!({ "recordId": "r1", "domainData": {}, "internal": "x" });
         assert!(disclosed_record(&extra, &schema).is_err());
-        let bare = json!({ "recordIdentifier": "r1", "name": "A" });
+        let bare = json!({ "recordId": "r1", "name": "A" });
         assert!(disclosed_record(&bare, &schema).is_err());
     }
 
     #[test]
-    fn a_declared_domain_field_named_record_identifier_stays_raw_domain_data() {
+    fn a_declared_domain_field_named_record_id_stays_raw_domain_data() {
         let schema = json!({
             "type": "object",
             "additionalProperties": false,
-            "required": ["name", "recordIdentifier"],
+            "required": ["name", "recordId"],
             "properties": {
                 "name": {"type": "string"},
-                "recordIdentifier": {"type": "string"}
+                "recordId": {"type": "string"}
             }
         });
-        let record = json!({"name": "Ada", "recordIdentifier": "domain-value"});
+        let record = json!({"name": "Ada", "recordId": "domain-value"});
         assert_eq!(disclosed_record(&record, &schema), Ok(record));
     }
 
@@ -6378,7 +6386,7 @@ mod tests {
             names_record_id: true,
         });
         let wrapped = json!({
-            "recordIdentifier": "r-1",
+            "recordId": "r-1",
             "domainData": { "name": "A" },
         });
         assert_eq!(
@@ -6388,7 +6396,7 @@ mod tests {
         // A bare record carries no identifier for the template to name.
         assert!(disclosed_item(&operation, &json!({ "name": "A" }), "person", "id").is_err());
         // An identifier that is not a string is never served.
-        let numeric = json!({ "recordIdentifier": 7, "domainData": { "name": "A" } });
+        let numeric = json!({ "recordId": 7, "domainData": { "name": "A" } });
         assert!(disclosed_item(&operation, &numeric, "person", "id").is_err());
     }
 
@@ -6417,7 +6425,7 @@ mod tests {
             &json!({
                 "command": {
                     "target": "person-1",
-                    "payload": {"name": "Ada", "recordIdentifier": "domain-value"}
+                    "payload": {"name": "Ada", "recordId": "domain-value"}
                 }
             }),
         ) else {
@@ -6426,7 +6434,7 @@ mod tests {
         assert_eq!(captured.record_id.as_deref(), Some("person-1"));
         assert_eq!(
             captured.record,
-            json!({"name": "Ada", "recordIdentifier": "domain-value"})
+            json!({"name": "Ada", "recordId": "domain-value"})
         );
 
         let optional_identity = r#"{"command":{"target":"{{?recordId}}","payload":{{record}}}}"#;
@@ -6447,14 +6455,14 @@ mod tests {
         operation.record_schema = json!({
             "type": "object",
             "additionalProperties": false,
-            "required": ["name", "recordIdentifier"],
+            "required": ["name", "recordId"],
             "properties": {
                 "name": {"type": "string"},
-                "recordIdentifier": {"type": "string"}
+                "recordId": {"type": "string"}
             }
         });
 
-        let record = json!({"name": "Ada", "recordIdentifier": "domain-value"});
+        let record = json!({"name": "Ada", "recordId": "domain-value"});
         let matching = CapturedWriteRequest {
             record: record.clone(),
             record_id: Some("person-1".to_owned()),
@@ -6468,7 +6476,7 @@ mod tests {
         assert!(validate_write_record(&operation, &mismatched, "person-1").is_err());
 
         let undeclared = CapturedWriteRequest {
-            record: json!({"name": "Ada", "recordIdentifier": "domain-value", "private": true}),
+            record: json!({"name": "Ada", "recordId": "domain-value", "private": true}),
             record_id: Some("person-1".to_owned()),
         };
         assert!(validate_write_record(&operation, &undeclared, "person-1").is_err());

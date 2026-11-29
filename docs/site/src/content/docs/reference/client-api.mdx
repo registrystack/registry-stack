@@ -901,7 +901,7 @@ ids for at least the sender's retry span.
 | --- | --- | --- |
 | Probes | `health()`, `ready()` | `health()`, `ready()` |
 | Parsed registry metadata | `registry_contract(access_profile)` | `registryContract(accessProfile)` |
-| One Record | `get_record` | `getRecord(route, recordIdentifier, options)` |
+| One Record | `get_record` | `getRecord(route, recordId, options)` |
 | First page of a list | `list_records` | `listRecords(route, options)` |
 | Next page | `continue_list(continuation)` | `continueList(continuation)` |
 | Lookup by selector | `lookup_record` | `lookupRecord(route, selector, values, options)` |
@@ -929,9 +929,9 @@ grants nothing; it ties the call to the client's origin, profile, route, and req
 metadata does not offer the operation, selection fails with kind `metadata-selection`.
 
 Python: `create_record(binding, data, idempotency_key, *, format="json")` and
-`patch_record(binding, record_identifier, etag, operations, idempotency_key, *, format="json")`.
+`patch_record(binding, record_id, etag, operations, idempotency_key, *, format="json")`.
 Node: `createRecord(binding, data, idempotencyKey, format)` and
-`patchRecord(binding, recordIdentifier, etag, operations, idempotencyKey, format)`. `data` maps API
+`patchRecord(binding, recordId, etag, operations, idempotencyKey, format)`. `data` maps API
 field names to JSON values. Each patch operation is `{"op": "add" | "replace" | "test", "field":
 ..., "value": ...}` or `{"op": "remove", "field": ...}`. A patch needs the ETag from a fresh read
 through the same route and profile. The client checks field names, value bounds, nesting, and body

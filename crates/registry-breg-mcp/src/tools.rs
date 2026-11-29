@@ -423,7 +423,7 @@ mod tests {
     #[test]
     fn a_smuggled_target_argument_is_refused_before_any_call() {
         let contract = fixture_contract();
-        for key in ["address", "owner", "recordIdentifier"] {
+        for key in ["address", "owner", "recordId"] {
             let arguments = object(json!({
                 "startAttemptId": START_ATTEMPT,
                 "newAddressLine": "2 Quay",

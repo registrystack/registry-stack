@@ -33,7 +33,7 @@ entries:
         idempotency-key: fixture-import-accepted
       body:
         data:
-          recordIdentifier: wk4JlTuVO9o
+          recordId: wk4JlTuVO9o
           domainData:
             tracked_entity_type: cQWYtUfH6Vx
             org_unit: qfg4XUDJtgS

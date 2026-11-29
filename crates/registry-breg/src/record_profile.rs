@@ -26,7 +26,7 @@ const RESERVED_DOMAIN_MEMBERS: &[&str] = &[
     "registryIdentifier",
     "datasetIdentifier",
     "recordTypeIdentifier",
-    "recordIdentifier",
+    "recordId",
     "revisionIdentifier",
     "domainData",
     "nextCursor",
@@ -97,7 +97,7 @@ pub fn record_member(
             .any(|name| RESERVED_DOMAIN_MEMBERS.contains(&name.as_str()))
         || extensions.keys().any(|name| {
             RESERVED_DOMAIN_MEMBERS.contains(&name.as_str())
-                || name == "recordIdentifier"
+                || name == "recordId"
                 || name == "revisionIdentifier"
                 || name == "domainData"
         })
@@ -107,10 +107,7 @@ pub fn record_member(
         return Err(RecordProfileError::InvalidMember);
     }
     let mut member = Map::from_iter([
-        (
-            "recordIdentifier".to_owned(),
-            Value::String(record_identifier),
-        ),
+        ("recordId".to_owned(), Value::String(record_identifier)),
         (
             "revisionIdentifier".to_owned(),
             Value::String(revision_identifier),
@@ -212,7 +209,7 @@ fn response_meta(
 fn validate_member(value: &Value) -> Result<(), RecordProfileError> {
     let object = value.as_object().ok_or(RecordProfileError::InvalidMember)?;
     if object
-        .get("recordIdentifier")
+        .get("recordId")
         .and_then(Value::as_str)
         .is_none_or(str::is_empty)
         || object

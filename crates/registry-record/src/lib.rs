@@ -32,7 +32,7 @@ const INFRASTRUCTURE_MEMBERS: &[&str] = &[
     "registryIdentifier",
     "datasetIdentifier",
     "recordTypeIdentifier",
-    "recordIdentifier",
+    "recordId",
     "revisionIdentifier",
     "domainData",
     "nextCursor",
@@ -131,7 +131,7 @@ impl schemars::JsonSchema for RegistryRecordJsonLdContext {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RegistryRecord {
-    pub record_identifier: String,
+    pub record_id: String,
     pub revision_identifier: String,
     pub domain_data: BTreeMap<String, Value>,
     /// Product-owned record members, retained without interpretation.
@@ -387,10 +387,13 @@ fn decode_record(value: Value, path: &str) -> Result<RegistryRecord, RegistryRec
     let mut record = require_object(value, path)?;
     reject_misplaced_infrastructure(
         &record,
-        &["recordIdentifier", "revisionIdentifier", "domainData"],
+        &["recordId", "revisionIdentifier", "domainData"],
         path,
     )?;
-    let record_identifier = take_identifier(&mut record, "recordIdentifier", path)?;
+    if record.contains_key("recordIdentifier") {
+        return Err(invalid(format!("{path} contains a retired record member")));
+    }
+    let record_id = take_identifier(&mut record, "recordId", path)?;
     let revision_identifier = take_identifier(&mut record, "revisionIdentifier", path)?;
     let domain_data_path = format!("{path}.domainData");
     let domain_data = require_object(
@@ -399,7 +402,7 @@ fn decode_record(value: Value, path: &str) -> Result<RegistryRecord, RegistryRec
     )?;
     reject_misplaced_infrastructure(&domain_data, &[], &domain_data_path)?;
     Ok(RegistryRecord {
-        record_identifier,
+        record_id,
         revision_identifier,
         domain_data: into_extensions(domain_data),
         extensions: into_extensions(record),

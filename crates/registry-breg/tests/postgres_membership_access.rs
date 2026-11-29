@@ -440,10 +440,7 @@ async fn create(
     .await;
     assert_eq!(status, StatusCode::CREATED, "{route}: {body}");
     (
-        body["data"]["recordIdentifier"]
-            .as_str()
-            .unwrap()
-            .to_owned(),
+        body["data"]["recordId"].as_str().unwrap().to_owned(),
         etag.unwrap(),
     )
 }

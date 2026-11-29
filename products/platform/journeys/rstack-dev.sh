@@ -373,7 +373,7 @@ write_keep() {
 	breg)
 		path=/v1/records/contacts
 		body='{"data":{"name":"A retained contact","email":"retained@example.test","jurisdiction":"zone-a"}}'
-		field='.data.recordIdentifier'
+		field='.data.recordId'
 		;;
 	casework)
 		KEEP_PERSON=requester
@@ -412,7 +412,7 @@ write_keep() {
 		;;
 	adapter)
 		path=/v1/records/person
-		body='{"data":{"recordIdentifier":"person-17","domainData":{"name":"Example Person"}}}'
+		body='{"data":{"recordId":"person-17","domainData":{"name":"Example Person"}}}'
 		field='.data.name'
 		;;
 

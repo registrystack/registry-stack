@@ -185,7 +185,7 @@ fn project() -> Value {
                             "record": {
                                 "type": "step",
                                 "step": "read",
-                                "path": "/data/recordIdentifier"
+                                "path": "/data/recordId"
                             },
                             "revision": {
                                 "type": "step",
@@ -322,12 +322,12 @@ fn a_path_the_operation_output_does_not_declare_is_refused() {
 
     let mut project = self::project();
     project["workflow"]["steps"]["done"]["output"]["fields"]["record"]["path"] =
-        json!("/data/recordIdentifier/0");
+        json!("/data/recordId/0");
     assert_finding(
         &refused(&project),
         "coordinator.mapping.path",
         "/workflow/steps/done/output/fields/record/path",
-        "expected a path that the breg.read-record/v1 output of step read declares; it declares nothing at /data/recordIdentifier/0",
+        "expected a path that the breg.read-record/v1 output of step read declares; it declares nothing at /data/recordId/0",
         "Correct the path to a member the breg.read-record/v1 output of step read declares, or omit path to use the whole value.",
     );
 }

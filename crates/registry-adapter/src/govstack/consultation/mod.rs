@@ -857,7 +857,7 @@ pub fn target_attachment(
                 read_support: support,
                 source_input,
                 item_projection: crate::engine::target::ItemProjection {
-                    record_id_member: "recordIdentifier".to_owned(),
+                    record_id_member: "recordId".to_owned(),
                     value_member: "domainData".to_owned(),
                     revision_member: Some("revisionIdentifier".to_owned()),
                     maximum_record_id_bytes: MAXIMUM_ITEM_KEY_BYTES,

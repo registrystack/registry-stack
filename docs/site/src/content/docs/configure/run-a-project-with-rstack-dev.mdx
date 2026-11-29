@@ -165,7 +165,7 @@ curl -sS --header @"$HEADERS" http://127.0.0.1:64930/v1/records/contacts
 Use the BReg URL from your own report. The response lists the contact the journey created:
 
 ```json test-excerpt
-{"items":[{"domainData":{"email":"contact@example.test","jurisdiction":"zone-a","name":"Example contact"},"recordIdentifier":"1a34839c-66d8-44d2-a7aa-136de5615d07","revisionIdentifier":"1"}],"meta":{"datasetIdentifier":"directory","recordTypeIdentifier":"contact","registryIdentifier":"local-directory"},"pageInfo":{"nextCursor":null}}
+{"items":[{"domainData":{"email":"contact@example.test","jurisdiction":"zone-a","name":"Example contact"},"recordId":"1a34839c-66d8-44d2-a7aa-136de5615d07","revisionIdentifier":"1"}],"meta":{"datasetIdentifier":"directory","recordTypeIdentifier":"contact","registryIdentifier":"local-directory"},"pageInfo":{"nextCursor":null}}
 ```
 
 {/* Evidence: crates/registry-rstack/src/cli.rs dispatch_dev;
@@ -294,7 +294,7 @@ See [how BReg selects a profile](../breg-access/#how-a-token-reaches-a-profile).
 The response lists the application the journey created:
 
 ```json test-excerpt
-{"items":[{"domainData":{"profession":"Surveyor","reference":"application-001"},"recordIdentifier":"23257c7f-1acd-4fbf-8a3c-4b253238043c","revisionIdentifier":"1"}],"meta":{"datasetIdentifier":"licensing","recordTypeIdentifier":"application","registryIdentifier":"licensing"},"pageInfo":{"nextCursor":null}}
+{"items":[{"domainData":{"profession":"Surveyor","reference":"application-001"},"recordId":"23257c7f-1acd-4fbf-8a3c-4b253238043c","revisionIdentifier":"1"}],"meta":{"datasetIdentifier":"licensing","recordTypeIdentifier":"application","registryIdentifier":"licensing"},"pageInfo":{"nextCursor":null}}
 ```
 
 The reviewer's Casework bearer token fits one access profile for this route, so the request can omit

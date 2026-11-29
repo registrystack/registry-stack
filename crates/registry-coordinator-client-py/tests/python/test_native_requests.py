@@ -346,7 +346,7 @@ class NativeRequestTests(unittest.TestCase):
         held = {
             **INSPECTION["steps"][0],
             "failureCode": "in-force-ambiguous",
-            "holdDetail": {"date": "2026-06-05", "recordIdentifiers": ["licence-a1", "licence-a2"]},
+            "holdDetail": {"date": "2026-06-05", "recordIds": ["licence-a1", "licence-a2"]},
         }
         document = {**INSPECTION, "steps": [held]}
         unknown = {

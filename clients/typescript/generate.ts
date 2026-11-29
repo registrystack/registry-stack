@@ -1047,10 +1047,10 @@ export function generate(source: string, settings: Settings = {}): string {
     ] : []),
     ...(listTypes.length || readTypes.length ? [
       '',
-      'type RecordEnvelope = { recordIdentifier: string; revisionIdentifier: string; domainData: unknown }',
+      'type RecordEnvelope = { recordId: string; revisionIdentifier: string; domainData: unknown }',
       'export interface RecordRow<Data> { id: string; revision: string; data: Data }',
       'function recordRow<Data>(record: RecordEnvelope & { domainData: Data }): RecordRow<Data> {',
-      '  return { id: record.recordIdentifier, revision: record.revisionIdentifier, data: record.domainData }',
+      '  return { id: record.recordId, revision: record.revisionIdentifier, data: record.domainData }',
       '}',
     ] : []),
     ...(conditionalAnswers.length ? [

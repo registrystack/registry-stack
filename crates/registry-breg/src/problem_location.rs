@@ -71,7 +71,7 @@ impl PatchMember {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BatchItemMember {
     Operation,
-    RecordIdentifier,
+    RecordId,
     IfMatch,
     Data,
     Patch,
@@ -81,7 +81,7 @@ impl BatchItemMember {
     const fn name(self) -> &'static str {
         match self {
             Self::Operation => "operation",
-            Self::RecordIdentifier => "recordIdentifier",
+            Self::RecordId => "recordId",
             Self::IfMatch => "ifMatch",
             Self::Data => "data",
             Self::Patch => "patch",
@@ -263,7 +263,7 @@ pub fn is_record_request_location(path: &str) -> bool {
     match segments.as_slice() {
         ["items", index, rest @ ..] if valid_index(index) => match rest {
             [] => true,
-            ["operation" | "recordIdentifier" | "ifMatch" | "patch"] => true,
+            ["operation" | "recordId" | "ifMatch" | "patch"] => true,
             ["patch", operation, member @ ..] => valid_patch_operation(operation, member),
             data => valid_record_data(data),
         },
@@ -372,7 +372,7 @@ mod tests {
             "/changeContext",
             "/items/3",
             "/items/3/operation",
-            "/items/3/recordIdentifier",
+            "/items/3/recordId",
             "/items/3/ifMatch",
             "/items/3/patch",
             "/items/3/data",

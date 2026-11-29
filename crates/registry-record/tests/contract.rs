@@ -124,7 +124,7 @@ fn every_compatible_negative_fixture_is_rejected() {
 fn duplicate_wire_members_are_rejected_before_profile_decoding() {
     let duplicate = br#"{
         "data": {
-            "recordIdentifier": "00000000-0000-4000-8000-000000000001",
+            "recordId": "00000000-0000-4000-8000-000000000001",
             "revisionIdentifier": "1",
             "revisionIdentifier": "2",
             "domainData": {}
@@ -144,7 +144,7 @@ fn duplicate_wire_members_are_rejected_before_profile_decoding() {
 fn product_extensions_are_preserved_at_every_open_level() {
     let document = json!({
         "items": [{
-            "recordIdentifier": "company-123",
+            "recordId": "company-123",
             "revisionIdentifier": "42",
             "domainData": {
                 "legalName": "Example Ltd",
@@ -199,7 +199,7 @@ fn all_required_identifiers_and_object_domain_data_are_enforced() {
         .expect("positive single fixture is JSON");
 
     for pointer in [
-        "/data/recordIdentifier",
+        "/data/recordId",
         "/data/revisionIdentifier",
         "/meta/registryIdentifier",
         "/meta/datasetIdentifier",
@@ -261,7 +261,7 @@ fn product_context_identifiers_are_inert_and_never_resolved() {
             "https://unresolvable.invalid/contexts/company/v1"
         ],
         "data": {
-            "recordIdentifier": "company-123",
+            "recordId": "company-123",
             "revisionIdentifier": "42",
             "domainData": {}
         },
@@ -289,7 +289,7 @@ fn decode_errors_never_render_response_controlled_member_names() {
     let sensitive_member = "citizenNationalIdentifier";
     let document = json!({
         "data": {
-            "recordIdentifier": "company-123",
+            "recordId": "company-123",
             "revisionIdentifier": "42",
             "domainData": {
                 sensitive_member: {"@context": "https://attacker.invalid/context"}
@@ -316,7 +316,7 @@ fn infrastructure_cannot_be_duplicated_into_another_profile_level() {
     for mut document in [
         {
             let mut value = base.clone();
-            value["recordIdentifier"] = json!("misplaced");
+            value["recordId"] = json!("misplaced");
             value
         },
         {
@@ -326,7 +326,7 @@ fn infrastructure_cannot_be_duplicated_into_another_profile_level() {
         },
         {
             let mut value = base.clone();
-            value["meta"]["recordIdentifier"] = json!("duplicated");
+            value["meta"]["recordId"] = json!("duplicated");
             value
         },
         {
@@ -341,4 +341,38 @@ fn infrastructure_cannot_be_duplicated_into_another_profile_level() {
         )
         .is_err());
     }
+}
+
+#[test]
+fn record_uses_record_id_and_refuses_legacy_record_identifier() {
+    let valid = json!({
+        "data": {
+            "recordId": "company-123",
+            "revisionIdentifier": "42",
+            "domainData": { "legalName": "Example Ltd" }
+        },
+        "meta": {
+            "registryIdentifier": "business-registry",
+            "datasetIdentifier": "legal-entities",
+            "recordTypeIdentifier": "company"
+        }
+    });
+    assert!(
+        RegistryRecordResponse::from_value(valid.clone(), RegistryRecordRepresentation::Json)
+            .is_ok(),
+        "recordId must decode"
+    );
+
+    let mut mixed = valid;
+    mixed["data"]["recordIdentifier"] = json!("company-123");
+    assert!(
+        RegistryRecordResponse::from_value(mixed.clone(), RegistryRecordRepresentation::Json)
+            .is_err(),
+        "the retired key must not be accepted as a product extension"
+    );
+    mixed["data"].as_object_mut().unwrap().remove("recordId");
+    assert!(
+        RegistryRecordResponse::from_value(mixed, RegistryRecordRepresentation::Json).is_err(),
+        "the retired key must not satisfy the required record ID"
+    );
 }

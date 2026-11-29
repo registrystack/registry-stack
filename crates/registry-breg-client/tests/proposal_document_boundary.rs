@@ -58,7 +58,7 @@ impl Fixture {
                      ("etag", "\"breg-record-000000000001\""),
                      ("link", "<https://id.registrystack.org/profiles/registry-record/v1>; rel=\"profile\", </v1/schemas/item>; rel=\"describedby\"")],
                     Json(json!({"meta":{"registryIdentifier":"directory", "datasetIdentifier":"items", "recordTypeIdentifier":"item"},
-                        "data":{"recordIdentifier":id, "revisionIdentifier":"4", "domainData":{}}})),
+                        "data":{"recordId":id, "revisionIdentifier":"4", "domainData":{}}})),
                 )
             }))
             .fallback(any(|State((value, requests)): State<(Arc<Mutex<Value>>, Arc<AtomicUsize>)>| async move {

@@ -135,7 +135,7 @@ fn fixture(
                     } else {
                         json!({"items": [{
                             "operation": "patch",
-                            "recordIdentifier": RECORD_ID,
+                            "recordId": RECORD_ID,
                             "ifMatch": "\"breg-v1\"",
                             "patch": [{"op": "add", "path": "/data/note", "value": "Updated"}]
                         }]})
@@ -175,7 +175,7 @@ async fn created_validator() -> String {
         json!({"data": {"name": "Ada Lovelace", "email": "ada@example.test"}}),
         json!({"results": [{
             "operation": "create",
-            "recordIdentifier": RECORD_ID,
+            "recordId": RECORD_ID,
             "etag": "\"breg-v1\"",
             "domainData": {
                 "name": "Ada Lovelace",
@@ -220,7 +220,7 @@ async fn fixed_write_replay_renders_create_and_conditional_update_semantics() {
         json!({"data": {"note": "Updated"}}),
         json!({"results": [{
             "operation": "patch",
-            "recordIdentifier": RECORD_ID,
+            "recordId": RECORD_ID,
             "etag": "\"breg-v2\"",
             "domainData": {
                 "name": "Ada Lovelace",

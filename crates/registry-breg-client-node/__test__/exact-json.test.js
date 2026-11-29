@@ -68,7 +68,7 @@ function batchOperation() {
       allowCreate:true,allowPatch:true,schema:{type:'object',additionalProperties:false,required:['items'],
         properties:{items:{type:'array',minItems:1,maxItems:4,items:{oneOf:[
           {type:'object',properties:{operation:{const:'create'},data:{type:'object'}}},
-          {type:'object',properties:{operation:{const:'patch'},recordIdentifier:{type:'string'},ifMatch:{type:'string'},patch:{type:'array'}}},
+          {type:'object',properties:{operation:{const:'patch'},recordId:{type:'string'},ifMatch:{type:'string'},patch:{type:'array'}}},
         ]}}}}}};
 }
 function otherCreateOperation() {
@@ -84,9 +84,9 @@ const metadata = {id:'test-registry',version:'1',revision:`sha256:${'a'.repeat(6
   operations:[...['create','patch','list'].map(operation), lookupOperation(), tombstoneOperation(), batchOperation(), otherCreateOperation()],
 };
 const meta = {registryIdentifier:'test-registry',datasetIdentifier:'items',recordTypeIdentifier:'item'};
-const record = `{"recordIdentifier":"${id}","revisionIdentifier":"1","domainData":{"wide":9007199254740992,"decimal":"12.3400","date":"2026-09-08","nullable":null,"reference":"${id}"}}`;
+const record = `{"recordId":"${id}","revisionIdentifier":"1","domainData":{"wide":9007199254740992,"decimal":"12.3400","date":"2026-09-08","nullable":null,"reference":"${id}"}}`;
 const lookupValues = '{"wide":9007199254740992,"decimal":"12.3400"}';
-const lookupRecord = `{"recordIdentifier":"${id}","revisionIdentifier":"1","domainData":{"wide":9007199254740992,"decimal":"12.3400"}}`;
+const lookupRecord = `{"recordId":"${id}","revisionIdentifier":"1","domainData":{"wide":9007199254740992,"decimal":"12.3400"}}`;
 test('native JSON methods preserve values, metadata, cursors and mutation preconditions', async () => {
   const requests = [];
   let responseNumber = '9007199254740992';
@@ -107,7 +107,7 @@ test('native JSON methods preserve values, metadata, cursors and mutation precon
     if (path.endsWith(':batch')) {
       const revision = request.headers['idempotency-key'] === 'exact-batch' ? '9007199254740992' : '2';
       const operation = JSON.parse(body).items[0].operation;
-      return response.end(`{"snapshot":"breg1_${applicationId}","results":[{"operation":"${operation}","recordIdentifier":"${id}","revisionIdentifier":"${revision}","etag":"\\"breg-record-000000000002\\"","domainData":{"wide":9007199254740992}}]}`);
+      return response.end(`{"snapshot":"breg1_${applicationId}","results":[{"operation":"${operation}","recordId":"${id}","revisionIdentifier":"${revision}","etag":"\\"breg-record-000000000002\\"","domainData":{"wide":9007199254740992}}]}`);
     }
     response.setHeader('link','<https://id.registrystack.org/profiles/registry-record/v1>; rel="profile", </v1/schemas/item>; rel="describedby"');
     response.setHeader('etag','"breg-record-000000000001"');
@@ -206,24 +206,27 @@ test('native JSON methods preserve values, metadata, cursors and mutation precon
     assert.equal(contract.operations.find(op=>op.kind === 'tombstone').request.allowCreate,null);
     const batchResult = await client.batchRecords(batch,{items:[{operation:'create',data:{wide:1}}],
       changeContext:{kind:'correction',reasonCode:'verified-source',reasonText:'Correct source',sourceReferences:['case:1']}},'batch-one');
-    assert.equal(batchResult.value.results[0].recordIdentifier,id);
+    assert.equal(batchResult.value.results[0].recordId,id);
     assert.equal(batchResult.value.results[0].revisionIdentifier,'2');
     assert.equal(batchResult.value.results[0].domainData.wide,9007199254740992);
     assert.match(requests.at(-1).body,/"reasonCode":"verified-source"/);
-    const batchPatch = await client.batchRecords(batch,{items:[{operation:'patch',recordIdentifier:id,
+    const batchPatch = await client.batchRecords(batch,{items:[{operation:'patch',recordId:id,
       ifMatch:'"breg-record-000000000001"',patch:[{op:'replace',field:'wide',value:2}]}]},'batch-patch');
     assert.equal(batchPatch.value.results[0].operation,'patch');
-    assert.deepEqual(JSON.parse(requests.at(-1).body),{items:[{operation:'patch',recordIdentifier:id,
+    assert.deepEqual(JSON.parse(requests.at(-1).body),{items:[{operation:'patch',recordId:id,
       ifMatch:'"breg-record-000000000001"',patch:[{op:'replace',path:'/data/wide',value:2}]}]});
-    await assert.rejects(client.batchRecords(batch,{items:[{operation:'patch',recordIdentifier:id,
+    await assert.rejects(client.batchRecords(batch,{items:[{operation:'patch',recordId:id,
       etag:'"breg-record-000000000001"',operations:[{op:'replace',field:'wide',value:2}]}]},'retired-batch-patch'),
+      error=>error.kind === 'invalid-request');
+    await assert.rejects(client.batchRecords(batch,{items:[{operation:'patch',recordIdentifier:id,
+      ifMatch:'"breg-record-000000000001"',patch:[{op:'replace',field:'wide',value:2}]}]},'legacy-record-identifier'),
       error=>error.kind === 'invalid-request');
     const exactBatch = await client.batchRecordsJson(batch,'{"items":[{"operation":"create","data":{"wide":9007199254740992}}]}','exact-batch');
     assert.match(exactBatch.valueJson,/"revisionIdentifier":"9007199254740992"/);
     assert.match(requests.at(-1).body,/"wide":9007199254740992/);
     const tombstone = contract.selectTombstone('item',profile);
     const removed = await client.tombstoneRecord(tombstone,id,'"breg-record-000000000001"','remove-one');
-    assert.equal(removed.value.data.recordIdentifier,id);
+    assert.equal(removed.value.data.recordId,id);
     assert.equal(requests.at(-1).method,'DELETE');
     assert.equal(requests.at(-1).headers['if-match'],'"breg-record-000000000001"');
     const removedJson = await client.tombstoneRecordJson(tombstone,id,'"breg-record-000000000001"','remove-two');

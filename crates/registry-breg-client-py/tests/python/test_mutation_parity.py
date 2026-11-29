@@ -129,10 +129,10 @@ def metadata() -> dict:
                                 },
                                 {
                                     "type": "object",
-                                    "required": ["operation", "recordIdentifier", "ifMatch", "patch"],
+                                    "required": ["operation", "recordId", "ifMatch", "patch"],
                                     "properties": {
                                         "operation": {"const": "patch"},
-                                        "recordIdentifier": {"type": "string", "format": "uuid"},
+                                        "recordId": {"type": "string", "format": "uuid"},
                                         "ifMatch": {"type": "string"},
                                         "patch": {"type": "array", "items": {"type": "object"}},
                                     },
@@ -299,7 +299,7 @@ def metadata() -> dict:
 def record() -> dict:
     return {
         "data": {
-            "recordIdentifier": RECORD_ID,
+            "recordId": RECORD_ID,
             "revisionIdentifier": "2",
             "domainData": {"legalName": "Tombstoned Ltd"},
         },
@@ -378,7 +378,7 @@ class MutationParityTests(unittest.TestCase):
                             "results": [
                                 {
                                     "operation": json.loads(body)["items"][0]["operation"],
-                                    "recordIdentifier": RECORD_ID,
+                                    "recordId": RECORD_ID,
                                     "revisionIdentifier": "1",
                                     "etag": ETAG,
                                     "domainData": {"legalName": "Batch Ltd"},
@@ -466,7 +466,7 @@ class MutationParityTests(unittest.TestCase):
         read = self.client.get_record(
             "companies", RECORD_ID, access_profile="company-writer"
         )
-        self.assertEqual(read["value"]["data"]["recordIdentifier"], RECORD_ID)
+        self.assertEqual(read["value"]["data"]["recordId"], RECORD_ID)
 
         self.metadata_document["operations"][1]["requiredCapabilities"] = [
             "future-tombstone-protocol"
@@ -677,7 +677,7 @@ class MutationParityTests(unittest.TestCase):
         result = self.client.tombstone_record(
             tombstone, RECORD_ID, ETAG, "tombstone-1"
         )
-        self.assertEqual(result["value"]["data"]["recordIdentifier"], RECORD_ID)
+        self.assertEqual(result["value"]["data"]["recordId"], RECORD_ID)
         method, path, headers, body = self.requests[-1]
         self.assertEqual(
             (method, path, body),
@@ -703,7 +703,7 @@ class MutationParityTests(unittest.TestCase):
             receipt["value"]["results"][0],
             {
                 "operation": "create",
-                "recordIdentifier": RECORD_ID,
+                "recordId": RECORD_ID,
                 "revisionIdentifier": "1",
                 "etag": ETAG,
                 "domainData": {"legalName": "Batch Ltd"},
@@ -727,7 +727,7 @@ class MutationParityTests(unittest.TestCase):
         patch = [{"op": "replace", "field": "legalName", "value": "Renamed Batch Ltd"}]
         receipt = self.client.batch_records(
             batch,
-            [{"operation": "patch", "record_identifier": RECORD_ID, "if_match": ETAG, "patch": patch}],
+            [{"operation": "patch", "record_id": RECORD_ID, "if_match": ETAG, "patch": patch}],
             "batch-patch-1",
         )
         self.assertEqual(receipt["value"]["results"][0]["operation"], "patch")
@@ -737,7 +737,7 @@ class MutationParityTests(unittest.TestCase):
                 "items": [
                     {
                         "operation": "patch",
-                        "recordIdentifier": RECORD_ID,
+                        "recordId": RECORD_ID,
                         "ifMatch": ETAG,
                         "patch": [{"op": "replace", "path": "/data/legalName", "value": "Renamed Batch Ltd"}],
                     }
@@ -748,11 +748,35 @@ class MutationParityTests(unittest.TestCase):
         with self.assertRaises(BaseRegistryClientError) as refused:
             self.client.batch_records(
                 batch,
-                [{"operation": "patch", "record_identifier": RECORD_ID, "etag": ETAG, "operations": patch}],
+                [{"operation": "patch", "record_id": RECORD_ID, "etag": ETAG, "operations": patch}],
                 "batch-retired-1",
             )
         self.assertEqual(refused.exception.kind, "invalid-request")
         self.assertEqual(len(self.requests), count)
+        with self.assertRaises(BaseRegistryClientError) as refused:
+            self.client.batch_records(
+                batch,
+                [{
+                    "operation": "patch",
+                    "record_identifier": RECORD_ID,
+                    "if_match": ETAG,
+                    "patch": patch,
+                }],
+                "batch-retired-record-key",
+            )
+        self.assertEqual(refused.exception.kind, "invalid-request")
+        self.assertEqual(len(self.requests), count)
+
+
+    def test_patch_rejects_the_retired_record_keyword(self) -> None:
+        count = len(self.requests)
+        with self.assertRaisesRegex(TypeError, r"record_id(?:entifier)?"):
+            self.client.patch_record(
+                None, record_identifier=RECORD_ID, etag=ETAG,
+                operations=[], idempotency_key="retired-patch-key",
+            )
+        self.assertEqual(len(self.requests), count)
+
 
 
 if __name__ == "__main__":

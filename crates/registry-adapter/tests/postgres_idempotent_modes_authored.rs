@@ -76,7 +76,7 @@ fn post(served: &Served, token: &str, key: &str, body: &Value) -> RawPostRespons
 fn accepted_record(updated_at: &str) -> Value {
     json!({
         "data": {
-            "recordIdentifier": "wk4JlTuVO9o",
+            "recordId": "wk4JlTuVO9o",
             "domainData": {
                 "tracked_entity_type": "cQWYtUfH6Vx",
                 "org_unit": "qfg4XUDJtgS",

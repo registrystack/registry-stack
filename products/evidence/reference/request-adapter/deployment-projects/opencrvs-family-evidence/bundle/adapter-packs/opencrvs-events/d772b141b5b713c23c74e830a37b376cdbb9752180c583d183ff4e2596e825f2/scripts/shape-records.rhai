@@ -31,7 +31,7 @@ fn shape_records(exchange) {
             }
         }
         records.push(#{
-            recordIdentifier: event.trackingId,
+            recordId: event.trackingId,
             domainData: data
         });
     }

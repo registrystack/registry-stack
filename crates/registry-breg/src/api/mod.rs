@@ -5763,7 +5763,7 @@ fn opened_held_body(
         // A single-record body names its record once, beside the domain data
         // its sealed members live in.
         let record_id = record
-            .get("recordIdentifier")
+            .get("recordId")
             .and_then(Value::as_str)
             .filter(|identifier| !identifier.is_empty())
             .ok_or(())?
@@ -5868,13 +5868,13 @@ fn parse_batch_body(
                 }
                 Some("patch") => {
                     let record_id = object
-                        .get("recordIdentifier")
+                        .get("recordId")
                         .and_then(Value::as_str)
                         .filter(|record_id| {
                             Uuid::parse_str(record_id)
                                 .is_ok_and(|identifier| identifier.to_string() == *record_id)
                         })
-                        .ok_or_else(|| at(Some(BatchItemMember::RecordIdentifier)))?;
+                        .ok_or_else(|| at(Some(BatchItemMember::RecordId)))?;
                     let expected_etag = object
                         .get("ifMatch")
                         .and_then(Value::as_str)
@@ -6344,7 +6344,7 @@ mod held_body_encryption_tests {
         domain_data.insert(secret_key.to_owned(), member);
         json!({
             "data": {
-                "recordIdentifier": RECORD_ID,
+                "recordId": RECORD_ID,
                 "revisionIdentifier": "1",
                 "domainData": domain_data
             },
@@ -6391,7 +6391,7 @@ mod held_body_encryption_tests {
         assert_eq!(response.status(), StatusCode::CREATED);
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         let served = parse_json_strict(&bytes).unwrap();
-        assert_eq!(served["data"]["recordIdentifier"], json!(RECORD_ID));
+        assert_eq!(served["data"]["recordId"], json!(RECORD_ID));
         assert_eq!(served["data"]["domainData"]["label"], json!("visible"));
         assert_eq!(
             served["data"]["domainData"][&secret_key],
@@ -6423,9 +6423,9 @@ mod held_body_encryption_tests {
         let body = json!({
             "snapshot": snapshot,
             "results": [
-                {"operation": "create", "recordIdentifier": RECORD_ID,
+                {"operation": "create", "recordId": RECORD_ID,
                  "revisionIdentifier": "3", "etag": "\"etag-one\"", "domainData": first},
-                {"operation": "patch", "recordIdentifier": OTHER_RECORD_ID,
+                {"operation": "patch", "recordId": OTHER_RECORD_ID,
                  "revisionIdentifier": "4", "etag": "\"etag-two\"", "domainData": second}
             ]
         });
@@ -6441,12 +6441,9 @@ mod held_body_encryption_tests {
         // and revision identifiers directly from the body, beside the sealed
         // members, so those positions survive opening unchanged.
         assert_eq!(served["snapshot"], json!(snapshot));
-        assert_eq!(served["results"][0]["recordIdentifier"], json!(RECORD_ID));
+        assert_eq!(served["results"][0]["recordId"], json!(RECORD_ID));
         assert_eq!(served["results"][0]["revisionIdentifier"], json!("3"));
-        assert_eq!(
-            served["results"][1]["recordIdentifier"],
-            json!(OTHER_RECORD_ID)
-        );
+        assert_eq!(served["results"][1]["recordId"], json!(OTHER_RECORD_ID));
         assert_eq!(served["results"][1]["revisionIdentifier"], json!("4"));
         assert_eq!(
             served["results"][0]["domainData"][&secret_key],
@@ -6470,7 +6467,7 @@ mod held_body_encryption_tests {
                 let record_id = format!("00000000-0000-4000-8000-{position:012}");
                 json!({
                     "operation": "patch",
-                    "recordIdentifier": record_id,
+                    "recordId": record_id,
                     "revisionIdentifier": "2",
                     "etag": format!("\"etag-{position}\""),
                     "domainData": {

@@ -122,26 +122,26 @@ fn transfer_descriptor() -> Value {
 }
 
 fn incorporation_record() -> Value {
-    json!({"recordIdentifier": INCORPORATION_ID, "revisionIdentifier": "1",
+    json!({"recordId": INCORPORATION_ID, "revisionIdentifier": "1",
         "domainData": {"company": COMPANY_ID, "applicationReference": "APP-2026-0042",
             "effectiveAt": "2026-11-02T09:00:00Z", "occurredOn": null,
             "summary": "Synthetic incorporation of a test company.", "corrects": null}})
 }
 
 fn decision_record() -> Value {
-    json!({"recordIdentifier": DECISION_ID, "revisionIdentifier": "1",
+    json!({"recordId": DECISION_ID, "revisionIdentifier": "1",
         "domainData": {"permit": PERMIT_ID, "decidedOn": "2026-10-26",
             "effectiveFrom": "2026-12-01", "effectiveUntil": null, "corrects": null}})
 }
 
 fn correction_record() -> Value {
-    json!({"recordIdentifier": CORRECTION_ID, "revisionIdentifier": "1",
+    json!({"recordId": CORRECTION_ID, "revisionIdentifier": "1",
         "domainData": {"permit": PERMIT_ID, "decidedOn": "2026-10-27",
             "effectiveFrom": "2026-12-15", "effectiveUntil": "2027-01-15", "corrects": DECISION_ID}})
 }
 
 fn transfer_record() -> Value {
-    json!({"recordIdentifier": TRANSFER_ID, "revisionIdentifier": "1",
+    json!({"recordId": TRANSFER_ID, "revisionIdentifier": "1",
         "domainData": {"asset": "8b3e0000-0000-4000-8000-000000000b01",
             "previousOwnership": "8b3e0000-0000-4000-8000-000000000b11",
             "newOwnership": "8b3e0000-0000-4000-8000-000000000b12",
@@ -1264,7 +1264,7 @@ fn invalid_input_errors_carry_no_supplied_value() {
         .as_object_mut()
         .expect("record")
         .remove("revisionIdentifier");
-    wrong_record_member["record"]["recordIdentifier"] = json!(secret);
+    wrong_record_member["record"]["recordId"] = json!(secret);
     for arguments in [
         wrong_type,
         unknown_member,
@@ -1325,7 +1325,7 @@ fn creation_revision_errors_carry_no_supplied_value() {
 #[test]
 fn a_record_id_that_is_not_a_uuid_is_wrong_record_evidence() {
     let mut arguments = incorporation_arguments();
-    arguments["record"]["recordIdentifier"] = json!("not-a-uuid");
+    arguments["record"]["recordId"] = json!("not-a-uuid");
     assert!(matches!(
         project(&arguments),
         Err(BRegEventRecordError::WrongRecordEvidence { .. })
@@ -1381,7 +1381,7 @@ fn error_codes_and_display_are_stable() {
 
 fn registry_record(value: &Value) -> RegistryRecord {
     RegistryRecord {
-        record_identifier: value["recordIdentifier"].as_str().expect("id").to_owned(),
+        record_id: value["recordId"].as_str().expect("id").to_owned(),
         revision_identifier: value["revisionIdentifier"]
             .as_str()
             .expect("revision")
@@ -1461,7 +1461,7 @@ fn creation_revision_envelope(
 ) -> Value {
     json!({
         "data": {
-            "recordIdentifier": record_id,
+            "recordId": record_id,
             "revisionIdentifier": revision,
             "domainData": {"company": COMPANY_ID},
             "predecessorRevision": predecessor,

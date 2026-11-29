@@ -925,10 +925,7 @@ async fn create(
     let status = response.status();
     let value = response_json(response).await;
     assert_eq!(status, StatusCode::CREATED, "{collection} {key}: {value}");
-    value["data"]["recordIdentifier"]
-        .as_str()
-        .unwrap()
-        .to_owned()
+    value["data"]["recordId"].as_str().unwrap().to_owned()
 }
 
 async fn get(harness: &PilotHarness, uri: &str, token: &str) -> Value {

@@ -104,7 +104,7 @@ def metadata() -> dict:
 def record() -> dict:
     return {
         "data": {
-            "recordIdentifier": RECORD_ID,
+            "recordId": RECORD_ID,
             "revisionIdentifier": "1",
             "domainData": {"legalName": "Created Ltd"},
         },
@@ -211,7 +211,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(len(self.requests), before_wrong_execution)
 
         result = self.client.execute_recovered_create(fresh, recovered)
-        self.assertEqual(result["value"]["data"]["recordIdentifier"], RECORD_ID)
+        self.assertEqual(result["value"]["data"]["recordId"], RECORD_ID)
         method, path, headers, body = self.requests[-1]
         self.assertEqual((method, path), ("POST", "/v1/records/companies?accessProfile=company-writer"))
         self.assertEqual(headers["idempotency-key"], "persisted-create-1")

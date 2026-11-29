@@ -257,6 +257,6 @@ async fn a_generic_profile_keeps_its_authored_path_outside_the_govstack_mount() 
 
     let (status, _, record) = served.get("/v1/records/person/EeBJ3Sn9uLg", Some(&reader));
     assert_eq!(status, 200, "{record}");
-    assert_eq!(record["data"]["recordIdentifier"], "EeBJ3Sn9uLg");
+    assert_eq!(record["data"]["recordId"], "EeBJ3Sn9uLg");
     assert_eq!(upstream.request_count(), 1);
 }

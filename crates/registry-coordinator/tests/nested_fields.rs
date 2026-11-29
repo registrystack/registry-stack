@@ -46,7 +46,7 @@ fn project() -> Value {
                         "path": {"type": "literal", "value": "/people"},
                         "query": {"type": "fields", "fields": {
                             "page": {"type": "input", "path": "/page"},
-                            "record": {"type": "step", "step": "read", "path": "/data/recordIdentifier"}
+                            "record": {"type": "step", "step": "read", "path": "/data/recordId"}
                         }}
                     }},
                     "next": "done"
@@ -55,7 +55,7 @@ fn project() -> Value {
                     "type": "finish",
                     "outcome": "accepted",
                     "output": {"type": "fields", "fields": {
-                        "record": {"type": "step", "step": "read", "path": "/data/recordIdentifier"},
+                        "record": {"type": "step", "step": "read", "path": "/data/recordId"},
                         "a": {"type": "fields", "fields": {
                             "b": {"type": "fields", "fields": {
                                 "c": {"type": "fields", "fields": {
@@ -95,7 +95,7 @@ fn input() -> Value {
 
 fn record() -> Value {
     json!({
-        "data": {"recordIdentifier": "record-1", "revisionIdentifier": "1", "domainData": {}},
+        "data": {"recordId": "record-1", "revisionIdentifier": "1", "domainData": {}},
         "meta": {"registryIdentifier": "r", "datasetIdentifier": "d", "recordTypeIdentifier": "e"}
     })
 }
@@ -379,11 +379,11 @@ fn a_nested_mapping_freezes_the_input_a_function_would_build() {
     let mut computed = project();
     computed["workflow"]["steps"]["lookup"]["input"] = json!({"type": "function", "function": "build_query", "inputs": {
         "page": {"type": "input", "path": "/page"},
-        "record": {"type": "step", "step": "read", "path": "/data/recordIdentifier"}
+        "record": {"type": "step", "step": "read", "path": "/data/recordId"}
     }});
     computed["workflow"]["steps"]["done"]["output"] = json!({"type": "function", "function": "build_outcome", "inputs": {
         "id": {"type": "input", "path": "/applicationId"},
-        "record": {"type": "step", "step": "read", "path": "/data/recordIdentifier"}
+        "record": {"type": "step", "step": "read", "path": "/data/recordId"}
     }});
     let computed = load(
         &computed,
@@ -428,7 +428,7 @@ fn a_nested_mapping_survives_the_snapshot() {
             "path": {"type": "literal", "value": "/people"},
             "query": {"type": "fields", "fields": {
                 "page": {"type": "input", "path": "/page"},
-                "record": {"type": "step", "step": "read", "path": "/data/recordIdentifier"}
+                "record": {"type": "step", "step": "read", "path": "/data/recordId"}
             }}
         }})
     );
@@ -461,7 +461,7 @@ fn a_flat_mapping_is_unchanged() {
     );
     assert_eq!(
         definition.digest,
-        "sha256:862523b816685b1cd9b1ae8ee0c439b3a8db7519ca13b869e9fc0980fde3f5e2"
+        "sha256:e59dfd27afc7da6ce6b71cde63d839db135915bb10dec0b482ef424e74fc090c"
     );
 }
 

@@ -51,7 +51,7 @@ class HoldDetail(TypedDict):
     """The records and date behind a held step."""
 
     date: str
-    recordIdentifiers: list[str]
+    recordIds: list[str]
 
 class _StepStatusOptional(TypedDict, total=False):
     # What a person needs to clear a hold: for in-force-ambiguous, the two

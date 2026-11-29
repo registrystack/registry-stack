@@ -477,7 +477,7 @@ async fn list_addresses(
         .unwrap_or_default()
         .into_iter()
         .map(|(identifier, data)| {
-            json!({"domainData": data, "recordIdentifier": identifier, "revisionIdentifier": "1"})
+            json!({"domainData": data, "recordId": identifier, "revisionIdentifier": "1"})
         })
         .collect();
     json_response(

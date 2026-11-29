@@ -406,7 +406,7 @@ impl Operation for RecordCreate {
                 .create_record(binding, &request, &key, format),
         );
         match answer {
-            Ok(record) => Ok(completed(record.value.data.record_identifier.clone())),
+            Ok(record) => Ok(completed(record.value.data.record_id.clone())),
             Err(error) => classify(&error),
         }
     }
@@ -475,7 +475,7 @@ impl Operation for RecordPatch {
             BRegRecordFormat::Json,
         ));
         match answer {
-            Ok(record) => Ok(completed(record.value.data.record_identifier.clone())),
+            Ok(record) => Ok(completed(record.value.data.record_id.clone())),
             Err(error) => classify(&error),
         }
     }
@@ -538,7 +538,7 @@ impl Operation for RecordTombstone {
                 BRegRecordFormat::Json,
             ));
         match answer {
-            Ok(record) => Ok(completed(record.value.data.record_identifier.clone())),
+            Ok(record) => Ok(completed(record.value.data.record_id.clone())),
             Err(error) => classify(&error),
         }
     }

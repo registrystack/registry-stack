@@ -200,10 +200,7 @@ async fn create(http: &client_http::ClientHttp, route: &str, data: Value, key: &
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{value}");
-    value["data"]["recordIdentifier"]
-        .as_str()
-        .unwrap()
-        .to_owned()
+    value["data"]["recordId"].as_str().unwrap().to_owned()
 }
 
 async fn seed(fixture: &client_http::ClientFixture) -> (String, String) {
@@ -3722,10 +3719,7 @@ async fn an_identity_only_token_reaches_only_its_own_rows_when_anyone_can_sign_u
         .to_owned();
     let alice_note: Value =
         serde_json::from_slice(&to_bytes(resp.into_body(), 64 * 1024).await.unwrap()).unwrap();
-    let alice_id = alice_note["data"]["recordIdentifier"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let alice_id = alice_note["data"]["recordId"].as_str().unwrap().to_owned();
 
     let resp = app
         .clone()
@@ -3743,10 +3737,7 @@ async fn an_identity_only_token_reaches_only_its_own_rows_when_anyone_can_sign_u
     assert_eq!(resp.status(), AxumStatus::CREATED);
     let bob_note: Value =
         serde_json::from_slice(&to_bytes(resp.into_body(), 64 * 1024).await.unwrap()).unwrap();
-    let bob_id = bob_note["data"]["recordIdentifier"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let bob_id = bob_note["data"]["recordId"].as_str().unwrap().to_owned();
 
     // List returns only Alice's row.
     let resp = app
@@ -3767,7 +3758,7 @@ async fn an_identity_only_token_reaches_only_its_own_rows_when_anyone_can_sign_u
         serde_json::from_slice(&to_bytes(resp.into_body(), 64 * 1024).await.unwrap()).unwrap();
     let items = list["items"].as_array().unwrap();
     assert_eq!(items.len(), 1, "{list}");
-    assert_eq!(items[0]["recordIdentifier"], alice_id, "{list}");
+    assert_eq!(items[0]["recordId"], alice_id, "{list}");
 
     // Bob's record id is concealed as 404.
     let resp = app

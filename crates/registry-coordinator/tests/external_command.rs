@@ -97,7 +97,7 @@ fn describe(outcome: &CallOutcome) -> String {
         CallOutcome::InForceAmbiguous(detail) => format!(
             "in-force-ambiguous:{}:{}",
             detail.date,
-            detail.record_identifiers.join(",")
+            detail.record_ids.join(",")
         ),
     }
 }

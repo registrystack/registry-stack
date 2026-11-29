@@ -363,7 +363,7 @@ async fn a_list_nulls_withheld_members_row_by_row() {
     assert_eq!(items.len(), 2, "{}", registrar.text);
     let marked = items
         .iter()
-        .find(|item| item["recordIdentifier"] == PERSON_ID)
+        .find(|item| item["recordId"] == PERSON_ID)
         .expect("the marked person is listed");
     assert_eq!(marked["domainData"].get("emailAddress"), Some(&Value::Null));
     assert_eq!(marked["domainData"].get("phoneNumber"), Some(&Value::Null));
@@ -510,9 +510,9 @@ async fn a_replayed_write_never_returns_a_value_the_response_once_held() {
     assert!(!replay.text.contains("late-phone"), "{}", replay.text);
 
     // The write itself stored the contacts, and an exempt profile reads them.
-    let id = first.body["data"]["recordIdentifier"]
+    let id = first.body["data"]["recordId"]
         .as_str()
-        .or_else(|| first.body["recordIdentifier"].as_str())
+        .or_else(|| first.body["recordId"].as_str())
         .or_else(|| first.body["id"].as_str())
         .unwrap_or_else(|| panic!("a created id in {}", first.text))
         .to_owned();
@@ -549,7 +549,7 @@ async fn a_withheld_member_is_indistinguishable_from_an_unset_one() {
     )
     .await;
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.text);
-    let unset_id = created.body["data"]["recordIdentifier"]
+    let unset_id = created.body["data"]["recordId"]
         .as_str()
         .unwrap_or_else(|| panic!("a created id in {}", created.text))
         .to_owned();
@@ -599,12 +599,12 @@ async fn an_ordered_list_withholds_by_the_condition_flag_of_each_row() {
     let items = ordered.body["items"].as_array().expect("a page of items");
     assert_eq!(items.len(), 2, "{}", ordered.text);
     // Open sorts before Protected.
-    assert_eq!(items[0]["recordIdentifier"], OPEN_PERSON_ID);
+    assert_eq!(items[0]["recordId"], OPEN_PERSON_ID);
     assert_eq!(
         items[0]["domainData"]["emailAddress"],
         "open@example.invalid"
     );
-    assert_eq!(items[1]["recordIdentifier"], PERSON_ID);
+    assert_eq!(items[1]["recordId"], PERSON_ID);
     assert_eq!(
         items[1]["domainData"].get("emailAddress"),
         Some(&Value::Null)
@@ -687,7 +687,7 @@ async fn a_patch_test_on_a_withheld_member_answers_every_guess_alike() {
                 ("idempotency-key", &key),
             ],
             Some(json!({"items": [{
-                "operation": "patch", "recordIdentifier": PERSON_ID, "ifMatch": current.etag,
+                "operation": "patch", "recordId": PERSON_ID, "ifMatch": current.etag,
                 "patch": [
                     {"op": "test", "path": "/data/emailAddress", "value": guess},
                     {"op": "replace", "path": "/data/familyName", "value": "Harmless"}]}]})),

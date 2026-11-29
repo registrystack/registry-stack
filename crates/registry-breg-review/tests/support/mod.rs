@@ -600,7 +600,7 @@ fn draft_record(identifier: &str, draft: &Draft) -> Value {
 fn address_record(identifier: &str, address: &Address) -> Value {
     json!({
         "data": {
-            "recordIdentifier": identifier,
+            "recordId": identifier,
             "revisionIdentifier": address.revision.to_string(),
             "domainData": {
                 "addressLine": address.line,

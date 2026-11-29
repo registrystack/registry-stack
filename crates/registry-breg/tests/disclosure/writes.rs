@@ -217,7 +217,7 @@ async fn batch_as(history: &History, profile: &str, items: &[(&str, Value)]) -> 
     let mut documents = Vec::new();
     for (id, patch) in items {
         let etag = etag_as(history, profile, id).await;
-        documents.push(json!({"operation": "patch", "recordIdentifier": id,
+        documents.push(json!({"operation": "patch", "recordId": id,
             "ifMatch": etag, "patch": patch}));
     }
     let key = history.key();

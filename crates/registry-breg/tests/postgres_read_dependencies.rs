@@ -178,7 +178,7 @@ async fn exercise_read_dependencies(case: &str, invalid_population: bool, active
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{case}: {body}");
-    assert_eq!(body["data"]["recordIdentifier"], RECORD);
+    assert_eq!(body["data"]["recordId"], RECORD);
     assert_eq!(body["data"]["domainData"], json!({"code": "code-01"}));
     let narrow_work = take_plan(&plans, 0);
 
@@ -290,7 +290,7 @@ async fn exercise_combined_dependencies(app: &axum::Router, plans: &Mutex<Vec<Va
         let items = body["items"].as_array().expect("projected page items");
         let ids = items
             .iter()
-            .map(|item| item["recordIdentifier"].as_str().expect("canonical id"))
+            .map(|item| item["recordId"].as_str().expect("canonical id"))
             .collect::<Vec<_>>();
         let expected_ids = expected_indices
             .iter()

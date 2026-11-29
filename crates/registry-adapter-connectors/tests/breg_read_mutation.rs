@@ -445,7 +445,7 @@ async fn get_record_reads_the_route_under_the_profile() {
         .reads()
         .get_record(RECORD_ID)
         .expect("read answers");
-    assert_eq!(record.value.data.record_identifier, RECORD_ID);
+    assert_eq!(record.value.data.record_id, RECORD_ID);
     assert_eq!(record.value.data.revision_identifier, "3");
     let requests = mock.exchanges();
     assert_eq!(requests.len(), 1);

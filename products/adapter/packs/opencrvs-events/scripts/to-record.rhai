@@ -4,7 +4,7 @@
 // The engine evaluates the route's final setBody expression on the
 // exchange, whose body is the search reply the route has already proven
 // to hold exactly one matching registered event
-// (scripts/get-outcome.rhai). The record maps `recordIdentifier` from the
+// (scripts/get-outcome.rhai). The record maps `recordId` from the
 // tracking ID and `domainData` from the event index members the bound
 // project declares: event_id, tracking_id, status, event_type, and
 // date_of_event. The reply carries no revision stamp, so the record
@@ -41,7 +41,7 @@ fn to_record(exchange) {
         }
     }
     #{
-        recordIdentifier: event.trackingId,
+        recordId: event.trackingId,
         domainData: data
     }
 }

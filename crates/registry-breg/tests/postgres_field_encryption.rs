@@ -1380,7 +1380,7 @@ async fn encrypted_fields_round_trip_and_store_only_envelopes() {
     assert_eq!(created["data"]["domainData"]["secret"], "gamma-seven");
     assert_eq!(created["data"]["domainData"]["code"], "ABC-1234");
     assert!(etag.is_some(), "the create response carries an ETag");
-    let record_id = created["data"]["recordIdentifier"]
+    let record_id = created["data"]["recordId"]
         .as_str()
         .expect("record identifier is present")
         .to_owned();
@@ -1530,7 +1530,7 @@ async fn long_envelopes_read_back_through_every_read_projection() {
     .await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(created["data"]["domainData"]["secret"], long_secret);
-    let record_id = created["data"]["recordIdentifier"]
+    let record_id = created["data"]["recordId"]
         .as_str()
         .expect("record identifier is present")
         .to_owned();
@@ -1654,7 +1654,7 @@ async fn sealed_idempotency_bodies_serve_plaintext_and_replay_exactly() {
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(created["data"]["domainData"]["secret"], "omega-three");
     assert_eq!(created["data"]["domainData"]["code"], "QRS-7777");
-    let record_id = created["data"]["recordIdentifier"]
+    let record_id = created["data"]["recordId"]
         .as_str()
         .expect("record identifier is present")
         .to_owned();
@@ -1706,7 +1706,7 @@ async fn sealed_idempotency_bodies_serve_plaintext_and_replay_exactly() {
                 "secret": "sigma-five",
                 "code": "TUV-8888"
             }},
-            {"operation": "patch", "recordIdentifier": record_id,
+            {"operation": "patch", "recordId": record_id,
              "ifMatch": etag.expect("the create carries an ETag"),
              "patch": [{"op": "replace", "path": "/data/secret", "value": "omega-four"}]}
         ]
@@ -1735,10 +1735,7 @@ async fn sealed_idempotency_bodies_serve_plaintext_and_replay_exactly() {
     );
     assert_eq!(batch_json["results"][0]["domainData"]["code"], "TUV-8888");
     assert_eq!(batch_json["results"][1]["operation"], "patch");
-    assert_eq!(
-        batch_json["results"][1]["recordIdentifier"],
-        json!(record_id)
-    );
+    assert_eq!(batch_json["results"][1]["recordId"], json!(record_id));
     assert_eq!(
         batch_json["results"][1]["domainData"]["secret"],
         "omega-four"
@@ -1784,7 +1781,7 @@ async fn blind_index_lookup_resolves_normalized_equality() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let record_id = created["data"]["recordIdentifier"]
+    let record_id = created["data"]["recordId"]
         .as_str()
         .expect("record identifier is present")
         .to_owned();
@@ -1802,7 +1799,7 @@ async fn blind_index_lookup_resolves_normalized_equality() {
     .await;
     assert_eq!(lookup.status(), StatusCode::OK);
     let lookup = body_json(lookup).await;
-    assert_eq!(lookup["data"]["recordIdentifier"], record_id);
+    assert_eq!(lookup["data"]["recordId"], record_id);
     assert_eq!(lookup["data"]["domainData"]["secret"], "gamma-seven");
 
     // A value nothing normalizes to leaves the lookup unresolved and the
@@ -1911,7 +1908,7 @@ async fn tampered_envelope_fails_closed_and_sibling_entity_serves() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let record_id = created["data"]["recordIdentifier"]
+    let record_id = created["data"]["recordId"]
         .as_str()
         .expect("record identifier is present")
         .to_owned();
@@ -2007,11 +2004,11 @@ async fn aad_binds_the_record_row() {
         }),
     )
     .await;
-    let first_id = first["data"]["recordIdentifier"]
+    let first_id = first["data"]["recordId"]
         .as_str()
         .expect("first record identifier is present")
         .to_owned();
-    let second_id = second["data"]["recordIdentifier"]
+    let second_id = second["data"]["recordId"]
         .as_str()
         .expect("second record identifier is present")
         .to_owned();
@@ -2085,7 +2082,7 @@ async fn patch_replaces_the_envelope_and_test_op_is_refused() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let record_id = created["data"]["recordIdentifier"]
+    let record_id = created["data"]["recordId"]
         .as_str()
         .expect("record identifier is present")
         .to_owned();
@@ -2191,7 +2188,7 @@ async fn holder_at_revision_two(server: &LiveServer, key: &str) -> String {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let record_id = created["data"]["recordIdentifier"]
+    let record_id = created["data"]["recordId"]
         .as_str()
         .expect("record identifier is present")
         .to_owned();

@@ -2086,7 +2086,7 @@ impl NativeTimerHarness {
             .map_err(|error| format!("unrelated Record patch body failed: {error}"))?;
         let key = BRegIdempotencyKey::parse(format!("native-timer-unrelated-{}", Uuid::new_v4()))
             .map_err(|_| "unrelated Record idempotency key is invalid".to_owned())?;
-        let record_id = Uuid::parse_str(&record.value.data.record_identifier)
+        let record_id = Uuid::parse_str(&record.value.data.record_id)
             .map_err(|_| "unrelated Record identifier is not a UUID".to_owned())?;
         client
             .patch_record(
@@ -2118,7 +2118,7 @@ impl NativeTimerHarness {
             .map_err(|error| format!("racing Record patch body failed: {error}"))?;
         let key = BRegIdempotencyKey::parse(format!("native-timer-racing-{}", Uuid::new_v4()))
             .map_err(|_| "racing Record idempotency key is invalid".to_owned())?;
-        let record_id = Uuid::parse_str(&record.value.data.record_identifier)
+        let record_id = Uuid::parse_str(&record.value.data.record_id)
             .map_err(|_| "racing Record identifier is not a UUID".to_owned())?;
         let error = client
             .patch_record(
@@ -2172,7 +2172,7 @@ impl NativeTimerHarness {
             .map_err(|error| format!("rescheduling Record patch body failed: {error}"))?;
         let key = BRegIdempotencyKey::parse(format!("native-timer-reschedule-{}", Uuid::new_v4()))
             .map_err(|_| "rescheduling Record idempotency key is invalid".to_owned())?;
-        let record_id = Uuid::parse_str(&record.value.data.record_identifier)
+        let record_id = Uuid::parse_str(&record.value.data.record_id)
             .map_err(|_| "rescheduling Record identifier is not a UUID".to_owned())?;
         client
             .patch_record(
@@ -2293,7 +2293,7 @@ impl NativeTimerHarness {
             .metadata
             .etag()
             .ok_or_else(|| "Tombstone Record read did not expose an ETag".to_owned())?;
-        let record_id = Uuid::parse_str(&record.value.data.record_identifier)
+        let record_id = Uuid::parse_str(&record.value.data.record_id)
             .map_err(|_| "Tombstone Record identifier is not a UUID".to_owned())?;
         let key = BRegIdempotencyKey::parse(format!("native-timer-tombstone-{}", Uuid::new_v4()))
             .map_err(|_| "Tombstone Record idempotency key is invalid".to_owned())?;
@@ -2312,7 +2312,7 @@ impl NativeTimerHarness {
             .metadata
             .etag()
             .ok_or_else(|| "racing Tombstone read did not expose an ETag".to_owned())?;
-        let record_id = Uuid::parse_str(&record.value.data.record_identifier)
+        let record_id = Uuid::parse_str(&record.value.data.record_id)
             .map_err(|_| "racing Tombstone identifier is not a UUID".to_owned())?;
         let key =
             BRegIdempotencyKey::parse(format!("native-timer-racing-tombstone-{}", Uuid::new_v4()))
@@ -2336,7 +2336,7 @@ impl NativeTimerHarness {
             .metadata
             .etag()
             .ok_or_else(|| format!("{label} Record read did not expose an ETag"))?;
-        let record_id = Uuid::parse_str(&record.value.data.record_identifier)
+        let record_id = Uuid::parse_str(&record.value.data.record_id)
             .map_err(|_| format!("{label} Record identifier is not a UUID"))?;
         let key = BRegIdempotencyKey::parse(format!("native-timer-{label}-{}", Uuid::new_v4()))
             .map_err(|_| format!("{label} Record idempotency key is invalid"))?;
@@ -2364,7 +2364,7 @@ impl NativeTimerHarness {
             .metadata
             .etag()
             .ok_or_else(|| format!("racing {label} Record read did not expose an ETag"))?;
-        let record_id = Uuid::parse_str(&record.value.data.record_identifier)
+        let record_id = Uuid::parse_str(&record.value.data.record_id)
             .map_err(|_| format!("racing {label} Record identifier is not a UUID"))?;
         let key =
             BRegIdempotencyKey::parse(format!("native-timer-racing-{label}-{}", Uuid::new_v4()))
@@ -4376,7 +4376,7 @@ fn reschedule_batch_request(
     }
     let mut builder = BRegBatchBuilder::new(binding);
     for record in records {
-        let record_id = Uuid::parse_str(&record.value.data.record_identifier)
+        let record_id = Uuid::parse_str(&record.value.data.record_id)
             .map_err(|_| "timer Batch Record identifier was not a UUID".to_owned())?;
         let etag = record
             .metadata
@@ -4403,7 +4403,7 @@ fn reschedule_ingestion_items(
     records
         .iter()
         .map(|record| {
-            let record_id = Uuid::parse_str(&record.value.data.record_identifier)
+            let record_id = Uuid::parse_str(&record.value.data.record_id)
                 .map_err(|_| "timer ingestion Record identifier was not a UUID".to_owned())?;
             let etag = record
                 .metadata
@@ -4411,7 +4411,7 @@ fn reschedule_ingestion_items(
                 .ok_or_else(|| "timer ingestion Record omitted its ETag".to_owned())?;
             Ok(json!({
                 "operation": "patch",
-                "recordIdentifier": record_id,
+                "recordId": record_id,
                 "ifMatch": etag.as_str(),
                 "patch": [
                     {

@@ -233,7 +233,7 @@ fn a_rhai_failure_names_its_kind_and_position_offline() {
 fn a_thrown_rhai_error_names_its_kind_and_position_but_no_value() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
-    let thrown = format!(r#"throw "{MARKER} " + record.data.recordIdentifier"#);
+    let thrown = format!(r#"throw "{MARKER} " + record.data.recordId"#);
     project(
         &root,
         (

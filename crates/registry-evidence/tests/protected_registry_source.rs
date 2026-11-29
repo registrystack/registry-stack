@@ -267,7 +267,7 @@ async fn a_protected_registry_read_backs_a_full_signed_minimum_disclosure_assert
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "items": [{
                 "registryIdentifier": "urn:example:registry:residence-records",
-                "recordIdentifier": "SYNTHETIC-RECORD",
+                "recordId": "SYNTHETIC-RECORD",
                 "revisionIdentifier": "1",
                 "lifecycleState": "ACTIVE",
                 "schemaReference": "https://records.invalid/v2/artifacts/residence-record.schema.json",
@@ -542,7 +542,7 @@ async fn a_protected_registry_read_backs_a_full_signed_minimum_disclosure_assert
         "record_reference",
         "official_residence_code",
         "registryIdentifier",
-        "recordIdentifier",
+        "recordId",
         "revisionIdentifier",
         "lifecycleState",
         "schemaReference",

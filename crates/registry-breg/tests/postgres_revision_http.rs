@@ -172,7 +172,7 @@ async fn real_postgres_revision_http_is_bounded_authorized_atomic_and_audit_gate
     assert_eq!(tombstoned_detail.status(), StatusCode::OK);
     let detail = body_json(tombstoned_detail).await;
     assert_eq!(detail["data"]["revisionIdentifier"], "3");
-    assert_eq!(detail["data"]["recordIdentifier"], RECORD_ID);
+    assert_eq!(detail["data"]["recordId"], RECORD_ID);
     assert_eq!(detail["data"]["lifecycle"], "tombstoned");
     assert_eq!(
         detail["meta"]["registryIdentifier"],

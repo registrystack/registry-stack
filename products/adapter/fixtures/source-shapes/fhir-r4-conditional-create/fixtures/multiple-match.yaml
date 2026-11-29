@@ -29,7 +29,7 @@ entries:
         idempotency-key: captured-multiple-match
       body:
         data:
-          recordIdentifier: patient-request-duplicate
+          recordId: patient-request-duplicate
           domainData:
             national_id: NID-DUP-0001
             family_name: ShouldNotCreate

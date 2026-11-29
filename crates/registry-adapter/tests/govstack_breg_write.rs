@@ -102,7 +102,7 @@ fn maintained_breg_pack_and_project_declare_the_exact_single_record_guarantees()
         mapped,
         serde_json::json!({"items": [{
             "operation": "patch",
-            "recordIdentifier": "00000000-0000-4000-8000-000000000001",
+            "recordId": "00000000-0000-4000-8000-000000000001",
             "ifMatch": "\"breg-test\"",
             "patch": [
                 {"op": "add", "path": "/data/a~1b~0c", "value": "safe"},

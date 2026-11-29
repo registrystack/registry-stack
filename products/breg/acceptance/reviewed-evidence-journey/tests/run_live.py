@@ -674,7 +674,7 @@ def seed_record(h, source):
         headers={"Idempotency-Key": "seed"},
     )
     h.check("source-record-created", status == 201)
-    return record["data"]["recordIdentifier"]
+    return record["data"]["recordId"]
 
 
 def await_served(label, read, ready):

@@ -119,7 +119,7 @@ async fn benchmark_audited_record_read(workload: ReadBenchmark) {
     );
     let app = read_router(pool.clone(), compiled, identity, lock_key, profile, None);
     let expected_record = format!(
-        "{{\"data\":{{\"domainData\":{{\"label\":\"label-001\"}},\"recordIdentifier\":\"{VISIBLE_RECORD}\",\"revisionIdentifier\":\"1\"}},\"meta\":{{\"datasetIdentifier\":\"test-dataset\",\"recordTypeIdentifier\":\"widget\",\"registryIdentifier\":\"read-registry\"}}}}"
+        "{{\"data\":{{\"domainData\":{{\"label\":\"label-001\"}},\"recordId\":\"{VISIBLE_RECORD}\",\"revisionIdentifier\":\"1\"}},\"meta\":{{\"datasetIdentifier\":\"test-dataset\",\"recordTypeIdentifier\":\"widget\",\"registryIdentifier\":\"read-registry\"}}}}"
     );
     let (name, uri, expected_body) = match workload {
         ReadBenchmark::Get => (
@@ -147,7 +147,7 @@ async fn benchmark_audited_record_read(workload: ReadBenchmark) {
                 100
             );
             assert_eq!(
-                first["items"][99]["recordIdentifier"],
+                first["items"][99]["recordId"],
                 "00000000-0000-4000-8000-000000000099"
             );
             let cursor = first["pageInfo"]["nextCursor"]
@@ -161,7 +161,7 @@ async fn benchmark_audited_record_read(workload: ReadBenchmark) {
             .map(|(record_id, label)| {
                 json!({
                     "domainData": {"label": label},
-                    "recordIdentifier": record_id,
+                    "recordId": record_id,
                     "revisionIdentifier": "1",
                 })
             });
@@ -279,12 +279,12 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
     assert_eq!(
         get_bytes,
         format!(
-            "{{\"data\":{{\"domainData\":{{\"label\":\"label-001\"}},\"recordIdentifier\":\"{VISIBLE_RECORD}\",\"revisionIdentifier\":\"1\"}},\"meta\":{{\"datasetIdentifier\":\"test-dataset\",\"recordTypeIdentifier\":\"widget\",\"registryIdentifier\":\"read-registry\"}}}}"
+            "{{\"data\":{{\"domainData\":{{\"label\":\"label-001\"}},\"recordId\":\"{VISIBLE_RECORD}\",\"revisionIdentifier\":\"1\"}},\"meta\":{{\"datasetIdentifier\":\"test-dataset\",\"recordTypeIdentifier\":\"widget\",\"registryIdentifier\":\"read-registry\"}}}}"
         )
         .as_bytes()
     );
     let body = json_from_bytes(&get_bytes);
-    assert_eq!(body["data"]["recordIdentifier"], VISIBLE_RECORD);
+    assert_eq!(body["data"]["recordId"], VISIBLE_RECORD);
     assert_eq!(body["data"]["revisionIdentifier"], "1");
     assert_eq!(body["data"]["domainData"], json!({"label": "label-001"}));
     assert_eq!(body["meta"]["registryIdentifier"], "read-registry");
@@ -316,7 +316,7 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
         json_ld["@context"],
         "https://id.registrystack.org/contexts/registry-record/v1"
     );
-    assert_eq!(json_ld["data"]["recordIdentifier"], VISIBLE_RECORD);
+    assert_eq!(json_ld["data"]["recordId"], VISIBLE_RECORD);
     assert_eq!(json_ld["data"]["revisionIdentifier"], "1");
     assert_eq!(json_ld["data"]["domainData"], json!({"label": "label-001"}));
     assert_eq!(json_ld["meta"]["registryIdentifier"], "read-registry");
@@ -334,7 +334,7 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
     .await;
     assert_eq!(lookup.status(), StatusCode::OK);
     let lookup = body_json(lookup).await;
-    assert_eq!(lookup["data"]["recordIdentifier"], VISIBLE_RECORD);
+    assert_eq!(lookup["data"]["recordId"], VISIBLE_RECORD);
     assert_eq!(lookup["data"]["revisionIdentifier"], "1");
     assert_eq!(lookup["data"]["domainData"], json!({"label": "label-001"}));
     for amount in ["99.99", "2.00"] {
@@ -385,7 +385,7 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
     assert_eq!(
         decimal_bytes,
         format!(
-            "{{\"data\":{{\"domainData\":{{\"amount\":\"1.20\"}},\"recordIdentifier\":\"{VISIBLE_RECORD}\",\"revisionIdentifier\":\"1\"}},\"meta\":{{\"datasetIdentifier\":\"test-dataset\",\"recordTypeIdentifier\":\"widget\",\"registryIdentifier\":\"read-registry\"}}}}"
+            "{{\"data\":{{\"domainData\":{{\"amount\":\"1.20\"}},\"recordId\":\"{VISIBLE_RECORD}\",\"revisionIdentifier\":\"1\"}},\"meta\":{{\"datasetIdentifier\":\"test-dataset\",\"recordTypeIdentifier\":\"widget\",\"registryIdentifier\":\"read-registry\"}}}}"
         )
         .as_bytes(),
         "fixed-scale decimals are returned as exact strings, not JSON numbers"
@@ -412,16 +412,13 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
     );
     for window in items.windows(2) {
         assert!(
-            window[0]["recordIdentifier"].as_str() <= window[1]["recordIdentifier"].as_str(),
+            window[0]["recordId"].as_str() <= window[1]["recordId"].as_str(),
             "list ordering is deterministic by record id"
         );
     }
+    assert_eq!(items[0]["recordId"], "00000000-0000-4000-8000-000000000000");
     assert_eq!(
-        items[0]["recordIdentifier"],
-        "00000000-0000-4000-8000-000000000000"
-    );
-    assert_eq!(
-        items[99]["recordIdentifier"],
+        items[99]["recordId"],
         "00000000-0000-4000-8000-000000000099"
     );
     let next_cursor = body["pageInfo"]["nextCursor"]
@@ -447,10 +444,10 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
         "repeated in values are one finite set, not an impossible conjunction"
     );
     assert_eq!(
-        repeated_items[0]["recordIdentifier"],
+        repeated_items[0]["recordId"],
         "00000000-0000-4000-8000-000000000000"
     );
-    assert_eq!(repeated_items[1]["recordIdentifier"], VISIBLE_RECORD);
+    assert_eq!(repeated_items[1]["recordId"], VISIBLE_RECORD);
     assert!(!repeated_in.to_string().contains("zone-b-label"));
 
     let prefix = send(
@@ -463,7 +460,7 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
     let prefix = body_json(prefix).await;
     let prefix_items = prefix["items"].as_array().expect("prefix returns items");
     assert_eq!(prefix_items.len(), 1);
-    assert_eq!(prefix_items[0]["recordIdentifier"], WILDCARD_RECORD);
+    assert_eq!(prefix_items[0]["recordId"], WILDCARD_RECORD);
     assert_eq!(prefix_items[0]["domainData"]["label"], "literal%_\\value");
 
     for (filter, expected) in [
@@ -538,7 +535,7 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
     assert_eq!(
         continuation_items
             .iter()
-            .map(|item| item["recordIdentifier"].as_str().expect("record id"))
+            .map(|item| item["recordId"].as_str().expect("record id"))
             .collect::<Vec<_>>(),
         vec![
             "00000000-0000-4000-8000-000000000100",
@@ -1321,7 +1318,7 @@ fn assert_ids(body: Value, expected: &[&str]) {
         .as_array()
         .expect("response carries items")
         .iter()
-        .map(|item| item["recordIdentifier"].as_str().expect("item id"))
+        .map(|item| item["recordId"].as_str().expect("item id"))
         .collect::<Vec<_>>();
     assert_eq!(ids, expected);
 }

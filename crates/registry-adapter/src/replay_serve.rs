@@ -953,7 +953,7 @@ mod tests {
             "version": "1",
             "testedVersions": ["1"],
             "routes": [{"id": "fetch", "from": {"uri": "direct:fetch"}, "steps": [
-                {"setBody": {"constant": {"recordIdentifier": "r1", "domainData": {}}}}
+                {"setBody": {"constant": {"recordId": "r1", "domainData": {}}}}
             ]}],
         }))
         .expect("the pack parses");

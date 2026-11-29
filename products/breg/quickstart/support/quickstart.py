@@ -68,7 +68,7 @@ def directory(root: Path, action: str, name=None, email=None, record_id=None):
         doc = request(root, 'POST', f'{collection}?{profile}',
                       {'data': {'name': name, 'email': email, 'jurisdiction': 'zone-a'}},
                       201, idem=f'quickstart-{uuid.uuid4()}')
-        print(doc['data']['recordIdentifier'])
+        print(doc['data']['recordId'])
     elif action == 'list':
         print(json.dumps(request(root, 'GET', f'{collection}?{profile}&$top=10'), indent=2, sort_keys=True))
     else:

@@ -22,13 +22,13 @@ fn receipt(exchange, expected_operation) {
     }
     let result = body.results[0];
     if type_of(result) != "map" || result.operation != expected_operation
-            || type_of(result.recordIdentifier) != "string"
+            || type_of(result.recordId) != "string"
             || !valid_breg_etag(result.etag)
             || type_of(result.domainData) != "map" {
         throw "the batch result is malformed";
     }
     #{
-        key: result.recordIdentifier,
+        key: result.recordId,
         nativeValidator: result.etag,
         data: result.domainData
     }

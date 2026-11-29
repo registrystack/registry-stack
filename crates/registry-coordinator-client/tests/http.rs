@@ -1981,8 +1981,7 @@ fn dto_contract_tracks_the_runtime_generated_schema() {
 fn held_step() -> Value {
     let mut step = inspection()["steps"][0].clone();
     step["failureCode"] = json!("in-force-ambiguous");
-    step["holdDetail"] =
-        json!({"date":"2026-06-05","recordIdentifiers":["licence-a1","licence-a2"]});
+    step["holdDetail"] = json!({"date":"2026-06-05","recordIds":["licence-a1","licence-a2"]});
     step
 }
 
@@ -1992,7 +1991,7 @@ fn a_held_step_names_the_records_in_force_and_the_date() {
         serde_json::from_value(held_step()).unwrap();
     let detail = step.hold_detail.as_ref().unwrap();
     assert_eq!(detail.date, "2026-06-05");
-    assert_eq!(detail.record_identifiers, ["licence-a1", "licence-a2"]);
+    assert_eq!(detail.record_ids, ["licence-a1", "licence-a2"]);
     assert_eq!(serde_json::to_value(&step).unwrap(), held_step());
     let plain: registry_coordinator_client::StepStatus =
         serde_json::from_value(inspection()["steps"][0].clone()).unwrap();

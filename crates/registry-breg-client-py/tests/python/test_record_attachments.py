@@ -35,7 +35,7 @@ PROPOSAL = {
     "submissionVersion": 1,
 }
 REVISION = {
-    "recordIdentifier": RECORD_ID,
+    "recordId": RECORD_ID,
     "revisionIdentifier": "2",
     "domainData": {"name": "one"},
     "proposal": PROPOSAL,

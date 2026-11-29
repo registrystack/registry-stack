@@ -697,7 +697,7 @@ pub fn metadata(action_mode: &str, tombstone: bool) -> Value {
 pub fn record_body() -> Value {
     json!({
         "data": {
-            "recordIdentifier": RECORD_ID,
+            "recordId": RECORD_ID,
             "revisionIdentifier": "3",
             "domainData": {"legalName": "Example Ltd"}
         },
@@ -712,7 +712,7 @@ pub fn record_body() -> Value {
 /// One created-record answer with the location header the client checks.
 pub fn created_record(record_identifier: &str) -> MockResponse {
     let mut body = record_body();
-    body["data"]["recordIdentifier"] = json!(record_identifier);
+    body["data"]["recordId"] = json!(record_identifier);
     body["data"]["revisionIdentifier"] = json!("1");
     MockResponse::json(StatusCode::CREATED, body)
         .with_header("etag", SERVER_ETAG)

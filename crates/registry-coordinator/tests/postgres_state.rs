@@ -279,7 +279,7 @@ workflow:
 
 fn record(allowed: bool, contact: &str) -> Value {
     json!({"meta":{"registryIdentifier":"fixture","datasetIdentifier":"people","recordTypeIdentifier":"person"},
-        "data":{"recordIdentifier":"synthetic-contact-canary","revisionIdentifier":"1","domainData":{"allowed":allowed,"contact":contact}}})
+        "data":{"recordId":"synthetic-contact-canary","revisionIdentifier":"1","domainData":{"allowed":allowed,"contact":contact}}})
 }
 fn receipt() -> Value {
     json!({"id":"00000000-0000-4000-8000-000000000101","status":"queued","links":{"self":"/v1/messages/00000000-0000-4000-8000-000000000101","cancel":"/v1/messages/00000000-0000-4000-8000-000000000101/cancel"}})

@@ -1374,7 +1374,7 @@ Output ([`breg.read-in-force.v1.output.schema.json`](breg.read-in-force.v1.outpu
 | `asOf` | string (date) | yes |
 | `domainData` | object | yes |
 | `observedAt` | string (date-time) | yes |
-| `recordIdentifier` | string | yes |
+| `recordId` | string | yes |
 | `revisionIdentifier` | string | yes |
 
 Other members are tolerated.
@@ -1753,7 +1753,7 @@ Output ([`breg.lookup-record.v1.output.schema.json`](breg.lookup-record.v1.outpu
 |---|---|---|
 | `domainData` | object | yes |
 | `provenance` | `Provenance` | yes |
-| `recordIdentifier` | string | yes |
+| `recordId` | string | yes |
 | `revisionIdentifier` | string | yes |
 
 Other members are tolerated.

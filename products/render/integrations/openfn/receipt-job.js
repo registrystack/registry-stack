@@ -56,7 +56,7 @@ fn(async state => {
       parseAs: 'json', timeout: 10000,
     },
   );
-  if (record.statusCode !== 200 || record.body?.data?.recordIdentifier !== data.recordId) {
+  if (record.statusCode !== 200 || record.body?.data?.recordId !== data.recordId) {
     throw new Error(`read-back failed: ${record.statusCode}`);
   }
   const projected = record.body.data.domainData;

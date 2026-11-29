@@ -213,7 +213,7 @@ async fn bounded_update_retains_current_history_and_appends_migration_revision()
     .await;
     assert_eq!(created.status(), StatusCode::CREATED);
     let created = body_json(created).await;
-    let created_id = created["data"]["recordIdentifier"]
+    let created_id = created["data"]["recordId"]
         .as_str()
         .expect("create response id");
     let created_revision = send(
@@ -516,7 +516,7 @@ async fn create_asset(
     assert_eq!(created.status(), StatusCode::CREATED);
     let created = body_json(created).await;
     Uuid::parse_str(
-        created["data"]["recordIdentifier"]
+        created["data"]["recordId"]
             .as_str()
             .expect("create response id"),
     )

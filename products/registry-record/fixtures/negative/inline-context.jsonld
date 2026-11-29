@@ -1,12 +1,12 @@
 {
   "@context": {
-    "recordIdentifier": {
-      "@id": "https://hostile.invalid/recordIdentifier",
+    "recordId": {
+      "@id": "https://hostile.invalid/recordId",
       "@type": "@id"
     }
   },
   "data": {
-    "recordIdentifier": "company-123",
+    "recordId": "company-123",
     "revisionIdentifier": "42",
     "domainData": {}
   },

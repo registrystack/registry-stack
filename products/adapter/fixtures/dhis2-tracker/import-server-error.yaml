@@ -31,7 +31,7 @@ entries:
         idempotency-key: fixture-import-server-error
       body:
         data:
-          recordIdentifier: Uid00000006
+          recordId: Uid00000006
           domainData:
             tracked_entity_type: person
             org_unit: OqVpUaAYv2B

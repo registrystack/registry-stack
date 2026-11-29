@@ -17,7 +17,7 @@ fn to_case(exchange) {
         national_id = node.applicant.nationalId;
     }
     #{
-        recordIdentifier: node.id,
+        recordId: node.id,
         revisionIdentifier: node.version,
         domainData: #{
             status: lower_status(node.status),

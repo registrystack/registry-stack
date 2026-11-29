@@ -19,10 +19,10 @@ use served_harness::upstream::{Response, ScriptedResponse, UpstreamDouble};
 use served_harness::{Served, STDERR_WAIT};
 
 const CREATE_PROFILE: &str = r#"    successStatus: 201
-    requestEnvelope: '{"data": {"recordIdentifier": "{{recordId}}", "domainData": {{record}}}}'
+    requestEnvelope: '{"data": {"recordId": "{{recordId}}", "domainData": {{record}}}}'
     responseEnvelope: '{"data": {{record}}, "meta": {"registryIdentifier": "registryIdentifier", "datasetIdentifier": "datasetIdentifier", "recordTypeIdentifier": "{{recordType}}"}}'"#;
 const ASYNC_CREATE_PROFILE: &str = r#"    successStatus: 202
-    requestEnvelope: '{"data": {"recordIdentifier": "{{recordId}}", "domainData": {{record}}}}'
+    requestEnvelope: '{"data": {"recordId": "{{recordId}}", "domainData": {{record}}}}'
     responseEnvelope: '{"data": {{record}}, "meta": {"registryIdentifier": "registryIdentifier", "datasetIdentifier": "datasetIdentifier", "recordTypeIdentifier": "{{recordType}}"}}'
     asyncCompletion:
       completedStatus: 201
@@ -201,7 +201,7 @@ fn linear_resume_project() -> std::path::PathBuf {
 fn request_body() -> Value {
     json!({
         "data": {
-            "recordIdentifier": "wk4JlTuVO9o",
+            "recordId": "wk4JlTuVO9o",
             "domainData": {
                 "tracked_entity_type": "cQWYtUfH6Vx",
                 "org_unit": "qfg4XUDJtgS",
@@ -215,7 +215,7 @@ fn request_body() -> Value {
 fn linear_request_body() -> Value {
     json!({
         "data": {
-            "recordIdentifier": "person-17",
+            "recordId": "person-17",
             "domainData": {"name": "Example Person"}
         }
     })
@@ -557,7 +557,7 @@ async fn a_public_facade_recovery_starter_runs_the_live_retry_contract() {
 
     let changed = json!({
         "data": {
-            "recordIdentifier": "person-17",
+            "recordId": "person-17",
             "domainData": {"name": "Different Person"}
         }
     });

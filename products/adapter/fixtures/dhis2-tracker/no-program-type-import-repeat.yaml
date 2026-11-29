@@ -31,7 +31,7 @@ entries:
         idempotency-key: fixture-no-program-repeat
       body:
         data:
-          recordIdentifier: HOT1L0flPiI
+          recordId: HOT1L0flPiI
           domainData:
             tracked_entity_type: QQ4aiky5Sm1
             org_unit: qfg4XUDJtgS
