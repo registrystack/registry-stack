@@ -17,30 +17,35 @@ tutorial_test:
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-You will create a booking policy for a registry counter, read what it publishes, and prove with a
-fixture what callers get when one of its two stations closes. Everything runs offline: no
-database, no token issuer, no network.
+Create a booking policy for a registry counter and inspect what it publishes.
+Then prove with a fixture what callers get when one of its two stations closes.
+After installation, the exercise runs offline without a database or token issuer.
 
 <QuickstartMeta
   outcome="A checked booking policy whose fixture proves who gets a station when one is closed."
   time="About 10 minutes"
   level="Local evaluation only"
-  prerequisites={['curl 7.76 or later', 'Linux amd64, Linux arm64, or macOS arm64']}
+  prerequisites={['curl 7.76 or later', 'Linux amd64 or arm64 with GNU libc 2.34 or later, or macOS arm64']}
 />
 
 ## Install schedulingctl
 
 [`schedulingctl`](../../reference/cli/schedulingctl/) is the authoring and operator tool for
-Registry Scheduling. The installer published with the latest release installs that release,
-checks each download against the release's `SHA256SUMS`, and puts the binaries in `~/.local/bin`;
-keep that directory on your `PATH`. On Linux amd64 it also installs the `scheduling` runtime, which this tutorial does
-not use.
+Registry Scheduling. Replace `<tag>` with the release tag, including the leading `v`.
+Use the version shown in the docs version selector, or take the tag from the
+[latest numbered release](https://github.com/registrystack/registry-stack/releases/latest)
+when following the development docs.
+On the supported platforms, the installer checks `scheduling` and `schedulingctl` against the selected
+release's `SHA256SUMS` and puts them in `~/.local/bin`.
+Keep that directory on your `PATH`. This exercise uses `schedulingctl`.
 
 {/* Evidence: crates/registry-scheduling/install.sh, default_version, SCHEDULING_INSTALL_DIR,
-    and the platform note in usage(); release v0.42.0 assets. */}
+    binaries and platform selection; release/glibc-floor.env, REGISTRY_GLIBC_FLOOR;
+    release/scripts/release_roster.py, additional_platform_builds(). */}
 
 ```sh test-skip="downloads a release; the gate uses binaries built from this checkout"
-curl -fsSL https://github.com/registrystack/registry-stack/releases/latest/download/scheduling-install.sh | bash
+tag='<tag>'
+curl -fsSL "https://github.com/registrystack/registry-stack/releases/download/${tag}/scheduling-install.sh" | bash
 ```
 
 ```sh
@@ -51,6 +56,9 @@ schedulingctl --version
 schedulingctl <version>
 ```
 
+Check that `<version>` matches the tag you chose without the leading `v`.
+If the command is missing or shows another version, put `~/.local/bin` first on your `PATH` and try again.
+
 ## Create the project
 
 Create a project from the exact-time template:
@@ -59,7 +67,9 @@ Create a project from the exact-time template:
 schedulingctl init ./scheduling --template standalone-exact-time --format json
 ```
 
-```json test-excerpt
+The `init` report from v0.48.0 includes these five paths.
+
+```json
 {
   "command": "init",
   "created": [
@@ -67,18 +77,24 @@ schedulingctl init ./scheduling --template standalone-exact-time --format json
     "runtime.example.yaml",
     "records.yaml",
     "fixtures/counter-stations.yaml",
-    "fixtures/fold-day-rebooking.yaml",
-    "dev.yaml",
-    "dev-journeys.yaml"
+    "fixtures/fold-day-rebooking.yaml"
   ],
   "template": "standalone-exact-time"
 }
 ```
 
-`scheduling.yaml` is the policy: what callers may book and when. `records.yaml` holds the
-locations and staff stations a running deployment loads separately, and the two `fixtures` prove
-the policy offline. `dev.yaml` and `dev-journeys.yaml` describe a local `rstack dev` run, and you
-meet `runtime.example.yaml` only when you deploy.
+`scheduling.yaml` defines what callers may book and when. `records.yaml` holds the locations and
+staff stations a running deployment loads separately. The two files under `fixtures/` prove the
+policy offline. You use `runtime.example.yaml` when you deploy.
+
+If you use a build from the v0.49.0 source, `init` also creates two files for a local `rstack dev` run.
+The run plan in `dev.yaml` uses `journeyFile` to point to `dev-journeys.yaml`, which defines the steps to run.
+You can leave both files alone for this exercise.
+
+{/* Evidence: crates/registry-schedulingctl/src/templates.rs, template_files(),
+    the_exact_time_template_carries_the_example_and_both_fixtures();
+    products/scheduling/examples/standalone-exact-time/dev.yaml, journeyFile;
+    products/scheduling/examples/standalone-exact-time/dev-journeys.yaml, RStackJourneys. */}
 
 ## Check the policy
 
