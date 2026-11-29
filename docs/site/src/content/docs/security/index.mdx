@@ -148,6 +148,12 @@ and which limits a deployment of it accepts.
 
 </DocsetProduct>
 
+<DocsetProduct product="registry-adapter">
+
+- [Registry Adapter security model](adapter/)
+
+</DocsetProduct>
+
 ## Maintained boundaries
 
 - BReg authenticates callers and applies compiled access profiles to its own records, changes,
@@ -215,18 +221,15 @@ Registry Evidence is stricter. It accepts only a declared `uri` key source, and 
 
 ## Refused requests
 
-Each bearer- and hook-authenticated runtime listed below counts refused caller requests by the check
-that refused them, in `<product>_request_refusals_total{check}`, with a closed set of 45 checks
-that start at zero.
+Services that use the shared refusal recorder count the checks they record in
+`<product>_request_refusals_total{check}`. Its 45 check labels start at zero.
+The recorder emits `request refused` logs with `failed_check` and no caller values.
+It writes at most five such lines per check per minute.
+In production, refusals that look the same to the caller can count under different checks.
+In development, instrumented JSON refusal bodies also name the failed check in `failedCheck`.
+Alert on the counter where the service exposes it. Rate limiting can suppress log lines.
 Each product keeps its own boundary between ordinary not-found responses and concealed refusals
-counted under `visibility`, and the public or browser-session surfaces listed at the end of this
-section do not use `FailedCheck`.
-Each refusal also writes one `request refused` log line with `failed_check`, at most five lines per
-check per minute, and no token, claim, scope value or client identifier.
-In production the answer a caller receives does not change, so the counter is how an operator tells
-apart refusals that look the same to the caller. In development a JSON refusal body also names the
-failed check in `failedCheck`.
-Alert on the counter, and not on a log line, because the line is rate limited.
+counted under `visibility`.
 The counter names the check and never the caller.
 The labels `ownership` and `visibility` tell apart a target that exists from one that does not, so
 keep metrics to the operator.
@@ -234,33 +237,28 @@ The product pages say what each counter covers:
 [BReg](breg/), [Casework](casework/), [Coordinator](coordinator/),
 [Document Store](documents/), [Evidence](evidence/), [Messaging](messaging/), [Render](render/) and
 [Scheduling](scheduling/).
-Adapter facade and payment routes count refusals under `adapter_request_refusals_total{check}`
-(exposed on the facade's private metrics listener; payments-only runs record refusals in memory and
-operator logs without opening a metrics listener), and Adapter ingestion-job hook ingress counts
-refusals under `adapter_job_request_refusals_total{check}`.
-Evidence wallet delivery and verification services expose
-`evidence_oid4vci_request_refusals_total{check}` and `evidence_oid4vp_request_refusals_total{check}`
-on their private metrics listeners.
-The MCP gateways (`registry-mcp` and `breg-mcp`, built over `registry-mcp-edge`) record refusals
-under `mcp_edge_request_refusals_total{check}` in memory and emit the same rate-limited
-`request refused` operator log lines without exposing a `/metrics` listener.
-Public read-only `discovery`, browser sign-in (`breg-review`), and the browser session service
-([Session](session/)) do not use the bearer `FailedCheck` vocabulary.
+
+<DocsetProduct product="registry-adapter">
+
+[Registry Adapter](adapter/#audit-and-refusal-monitoring) exposes facade and payment refusals and
+optional job hook refusals on private metrics listeners.
+
+</DocsetProduct>
+
+The shared MCP edge records its host, origin, authentication, rate-limit and delegation refusals.
+The MCP gateway binaries keep these counters internal and emit the rate-limited refusal log.
+Use that log when investigating refusals at the MCP edge.
 
 {/* Evidence: crates/registry-platform-authcommon/src/refusal.rs;
     crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check;
     crates/registry-breg/tests/golden/authentication_refusals.json;
     crates/registry-messaging/tests/golden/refusals.json;
     crates/registry-scheduling/tests/golden/refusal-answers.json;
-    crates/registry-adapter/src/metrics.rs, adapter_request_refusals_total;
-    crates/registry-adapter-job/src/hook_ingress.rs, HookIngressPlan::bind;
-    crates/registry-evidence-oid4vci/src/observability.rs, RefusalRecorder::new;
-    crates/registry-evidence-oid4vci/src/observability/golden-scrape.txt, evidence_oid4vci_request_refusals_total;
-    crates/registry-evidence-oid4vp/src/metrics.rs, evidence_oid4vp_request_refusals_total;
-    crates/registry-mcp-edge/src/inbound.rs, ResourceServer::refusal_recorder;
-    crates/registry-discovery/src/server.rs;
-    crates/registry-breg-review/src/signin.rs;
-    crates/registry-session/src/check.rs. */}
+    crates/registry-adapter/tests/facade_refusals.rs, every_refusal_keeps_its_answer_and_is_counted_and_logged_under_its_check;
+    crates/registry-adapter-job/src/hook_ingress.rs, each_refused_credential_is_counted_under_its_check_with_an_unchanged_answer;
+    crates/registry-mcp-edge/src/server.rs, router;
+    crates/registry-mcp-edge/src/inbound/refusal_tests.rs, each_refusal_counts_once_under_its_check,
+    a_refusal_writes_one_line_with_its_check_and_no_caller_value. */}
 
 ## Operator responsibilities
 

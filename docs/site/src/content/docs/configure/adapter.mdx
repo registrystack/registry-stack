@@ -686,7 +686,8 @@ Response custody and terminal audit remain one PostgreSQL transaction.
 {/* Evidence: crates/registry-adapter-core/src/project.rs AccessProfile */}
 {/* Evidence: crates/registry-adapter/tests/postgres_security_boundaries.rs expired_and_wrong_audience_tokens_are_refused_before_source_io */}
 {/* Evidence: crates/registry-adapter/tests/oauth_served_route.rs */}
-{/* TODO[evidence]: allowedClients admission and the required non-empty list have no test located by symbol in the files searched */}
+{/* Evidence: crates/registry-adapter-core/src/runtime.rs the_allowed_clients_carry_at_least_one_client;
+    crates/registry-adapter/tests/facade_refusals.rs every_refusal_keeps_its_answer_and_is_counted_and_logged_under_its_check. */}
 
 Every facade operation call is authenticated with an OIDC bearer token through the platform block, as in every Registry Stack product.
 It is authorised by the Adapter's own access profiles: named bindings of scopes to concrete facade operations and record types, declared in the project.
@@ -695,7 +696,7 @@ The one exception is the two listener probes, `GET /health` and `GET /ready`, wh
 The Adapter inherits no authorisation from any product and grants none to any source.
 
 The caller's token is never forwarded upstream.
-Upstream calls run under the deployment's own credential for that source, or without a source credential only under the explicit anonymous HTTPS admission described below.
+Upstream calls use the source's configured authentication. See [Upstream authentication](#upstream-authentication) for endpoints with no application credential.
 The journal records which caller asked.
 
 The runtime config's required, non-empty `allowedClients` list names the OAuth clients the deployment admits.
@@ -706,6 +707,7 @@ The facade serves trusted machine clients only.
 Any admitted client with a matching scope sees every record that the deployment's configured source access reaches, because scopes gate operations and record types, not individual records.
 Record-level authorisation is not built.
 Admitting a client means trusting it with the full reach of the deployment credential.
+Review that reach before adding a client. See the [Adapter security model](../../security/adapter/).
 
 A refused facade or payment request is counted and logged under the check that refused it, never under a caller value.
 `adapter_request_refusals_total{check}` rises by one and the log carries one `request refused` line with the fixed `failed_check` label, for example `credential-missing`, `token-signature`, `token-client`, `scope`, `operation` or `ownership`.
@@ -747,6 +749,7 @@ To migrate, serve the source over https, or reach it on loopback through a sidec
 {/* Evidence: crates/registry-adapter-core/src/auth.rs EndpointAuthentication */}
 {/* Evidence: crates/registry-adapter-core/src/auth.rs RuntimeCredential */}
 {/* Evidence: crates/registry-adapter-core/src/runtime.rs AnonymousHttpsAcknowledgement */}
+{/* Evidence: crates/registry-adapter-core/src/checks.rs runtime_refuses_none_outside_loopback_without_mtls */}
 {/* Evidence: crates/registry-adapter/tests/camel_http_authentication.rs basic_sends_one_preemptive_header */}
 {/* Evidence: crates/registry-adapter/tests/camel_http_authentication.rs static_authorization_presents_the_declared_scheme */}
 {/* Evidence: crates/registry-adapter/tests/camel_http_authentication.rs static_api_key_uses_the_declared_header */}
@@ -773,7 +776,7 @@ Independent of the kind, the runtime config may give an endpoint a private CA an
 The private CA is `outboundTls.trustProfiles.<id>.caBundleFile` in the runtime config, named by the endpoint binding's `tlsTrustProfile`.
 A CA bundle is not a secret.
 
-A pack `authentication.type: none` with an explicit runtime `credential.type: none` may reach a fixed non-loopback HTTPS source only when the same binding says `anonymousHttps: operator-approved`.
+A pack `authentication.type: none` with an explicit runtime `credential.type: none` can reach a fixed non-loopback HTTPS source without an mTLS client identity only when the same binding says `anonymousHttps: operator-approved`.
 Adapter logs the explicit acknowledgement at startup in either posture.
 
 {/* Evidence: crates/registry-adapter-core/src/runtime.rs record_endpoint_posture. */}
