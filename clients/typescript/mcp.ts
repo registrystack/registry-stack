@@ -62,7 +62,22 @@ const post: Operation = {
   ])),
 }
 const notification: Operation = { ...post, responses: { 202: [{ mode: 'empty' }] } }
-const invocation: Operation = { ...post, mutating: true }
+const catalog: Operation = {
+  ...post,
+  filterJson: (data, reflectsCredential) => {
+    if (!object(data) || !object(data.error) || data.error.code !== -32603) return data
+    return { ...data, error: { ...data.error, data: filterProviderMetadata(data.error.data, reflectsCredential) } }
+  },
+}
+const invocation: Operation = {
+  ...post,
+  mutating: true,
+  filterJson: (data, reflectsCredential) => {
+    if (!object(data) || !object(data.result) || data.result.isError !== true) return data
+    return { ...data, result: { ...data.result,
+      structuredContent: filterProviderMetadata(data.result.structuredContent, reflectsCredential) } }
+  },
+}
 
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -85,6 +100,13 @@ function toolResult(value: unknown): value is McpToolResult {
   return object(value) && (value.resultType === undefined || value.resultType === 'complete')
     && (value.isError === undefined || typeof value.isError === 'boolean')
     && Array.isArray(value.content) && value.content.every(block => object(block) && typeof block.type === 'string')
+}
+
+function filterProviderMetadata(value: unknown, reflectsCredential: (value: unknown) => boolean) {
+  if (!object(value) || !object(value.error)) return undefined
+  const { code, traceId } = value.error
+  if (typeof code !== 'string' || reflectsCredential(code)) return undefined
+  return { error: { code, traceId: typeof traceId === 'string' && !reflectsCredential(traceId) ? traceId : undefined } }
 }
 
 function providerProblem(value: unknown, fallback: string): { code: string; traceId?: string } {
@@ -172,7 +194,8 @@ export class McpClient {
     const notify = request.method === 'notifications/initialized'
     const mutating = request.method === 'tools/call'
     const id = notify ? undefined : crypto.randomUUID()
-    const answer = await this.#transport.call<unknown>(notify ? notification : mutating ? invocation : post, {
+    const operation = notify ? notification : mutating ? invocation : request.method === 'tools/list' ? catalog : post
+    const answer = await this.#transport.call<unknown>(operation, {
       body: { jsonrpc: '2.0', id, ...request }, accept, signal: options?.signal,
       headers: {
         'mcp-protocol-version': protocolVersion,
