@@ -10,7 +10,7 @@ use axum::{
 };
 use registry_breg_client::{
     BRegActionInvocationRequest, BRegCreateRequest, BRegDirectWrite, BRegIdempotencyKey,
-    BRegRecordFormat, BRegRecordOptions,
+    BRegProblemCode, BRegProposalState, BRegRecordFormat, BRegRecordOptions,
 };
 use registry_coordinator::{deployment, runtime::RuntimeConfig};
 use registry_platform_crypto::delivery_signature::{sign, DeliveryKey, DeliveryKeys};
@@ -330,8 +330,8 @@ async fn native_proposal_event_admits_one_run_without_conferring_apply_authority
             &BRegIdempotencyKey::parse("native-event-submit").unwrap(),
         )
         .unwrap();
-    let submitted =
-        serde_json::to_value(client.execute_proposal(&prepared).await.unwrap().value).unwrap();
+    let submission = client.execute_proposal(&prepared).await.unwrap().value;
+    let submitted = serde_json::to_value(&submission).unwrap();
     let proposal = submitted["id"].as_str().unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -464,9 +464,24 @@ async fn native_proposal_event_admits_one_run_without_conferring_apply_authority
         .send().await.unwrap();
     assert_eq!(
         refused.status(),
-        404,
-        "BReg independently refuses Apply under the reader profile"
+        403,
+        "BReg refuses the reader profile before looking up the Proposal"
     );
+    let problem: Value = refused.json().await.unwrap();
+    assert_eq!(
+        problem["code"],
+        BRegProblemCode::ProfileNotAuthorized.code()
+    );
+
+    let current = client.read_proposal(&submission).await.unwrap().value;
+    assert_eq!(current.state(), BRegProposalState::Submitted);
+    assert_eq!(current.revision(), submission.revision());
+    assert_eq!(
+        current.submission_version(),
+        submission.submission_version()
+    );
+    assert_eq!(current.effect_digest(), submission.effect_digest());
+    assert!(current.application().is_none());
     let unchanged = client
         .get_record(
             "items",
