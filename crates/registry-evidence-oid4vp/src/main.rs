@@ -1,8 +1,8 @@
 //! The `evidence-oid4vp` binary.
 //!
-//! Three subcommands. `check` validates a deployment offline, without opening
+//! `check` validates a deployment offline, without opening
 //! a socket or reading secret material, `openapi` renders the HTTP contract,
-//! and `serve` runs the verifier service until it is terminated.
+//! `generate` writes authoring facts, and `serve` runs the verifier service.
 
 use std::{
     path::{Path, PathBuf},
@@ -12,9 +12,12 @@ use std::{
 
 use clap::Parser;
 use registry_evidence_oid4vp::{
-    cli::{Cli, Command, OutputFormat},
+    cli::{Cli, Command, FactsRole, GenerateCommand, OutputFormat},
     config::{check_file, Oid4vpConfig},
     service::{serve, VerifierService},
+};
+use registry_platform_config::identity_authoring::{
+    finish as finish_facts, inbound_facts, write_facts,
 };
 use registry_platform_config::{declared, DeclaredPosture};
 use registry_platform_yaml::{Diagnostic, Report};
@@ -26,11 +29,13 @@ fn main() -> ExitCode {
             install_logging();
             return finish(render_openapi(output));
         }
-        command @ (Command::Check { .. } | Command::Serve { .. }) => {
+        command => {
             let flag = match &command {
-                Command::Check { posture, .. } | Command::Serve { posture, .. } => {
-                    posture.as_deref()
-                }
+                Command::Check { posture, .. }
+                | Command::Serve { posture, .. }
+                | Command::Generate {
+                    command: GenerateCommand::IdentityFacts { posture, .. },
+                } => posture.as_deref(),
                 Command::Openapi { .. } => unreachable!(),
             };
             (declared(flag), command)
@@ -66,6 +71,44 @@ fn main() -> ExitCode {
                     ExitCode::from(3)
                 },
             );
+        }
+        Command::Generate {
+            command:
+                GenerateCommand::IdentityFacts {
+                    config,
+                    output,
+                    issuer,
+                    role,
+                    ..
+                },
+        } => {
+            let config = match load_config(&config, declared) {
+                Ok(config) => config,
+                Err(error) => {
+                    eprintln!("{error}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let issuer = issuer.as_deref();
+            let facts = match role {
+                FactsRole::Applicant => inbound_facts(
+                    "oid4vp-applicant",
+                    "applicant",
+                    &config.applicant_tokens.issuers,
+                    issuer,
+                    vec![config.applicant_tokens.required_scope],
+                    false,
+                ),
+                FactsRole::Evidence => inbound_facts(
+                    "oid4vp-evidence",
+                    "evidence",
+                    &config.evidence_credentials.issuers,
+                    issuer,
+                    vec![config.evidence_credentials.required_scope],
+                    true,
+                ),
+            };
+            return finish_facts(facts.and_then(|facts| write_facts(&output, &facts)));
         }
         Command::Serve { config, .. } => config,
         Command::Openapi { .. } => unreachable!(),
