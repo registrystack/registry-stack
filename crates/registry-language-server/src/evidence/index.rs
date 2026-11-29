@@ -70,7 +70,7 @@ pub(crate) fn build_index(
             id,
         );
     }
-    for profile in mapping(value.get("selectorProfiles")) {
+    for profile in mapping(value.get("lookups")) {
         builder.define(
             SymbolKey::global(EvidenceKind::SelectorProfile, &profile.key.value),
             &path,
@@ -126,17 +126,26 @@ pub(crate) fn build_index(
         for subject in sequence(definition.value.get("subjects")) {
             builder.profiles(&path, subject.get("selectors"));
         }
-        if let Some(at) = definition
-            .value
-            .get("acquisition")
-            .and_then(|acquisition| acquisition.get_scalar("source"))
-        {
-            builder.reference(
-                SymbolQuery::global(EvidenceKind::Source, &at.value),
-                &path,
-                at,
-                None,
-            );
+        if let Some(acquisition) = definition.value.get("acquisition") {
+            if let Some(at) = acquisition.get_scalar("source") {
+                builder.reference(
+                    SymbolQuery::global(EvidenceKind::Source, &at.value),
+                    &path,
+                    at,
+                    None,
+                );
+            }
+            if let Some(holder_presented) = acquisition.get("holderPresented") {
+                if let Some(at) = holder_presented.get_scalar("source") {
+                    builder.reference(
+                        SymbolQuery::global(EvidenceKind::Source, &at.value),
+                        &path,
+                        at,
+                        None,
+                    );
+                }
+                builder.profiles(&path, holder_presented.get("lookups"));
+            }
         }
         builder.function_call(&path, definition.value.get("derive"), "assertion-derive/v1");
         if let Some(function) = definition
@@ -269,7 +278,7 @@ pub(crate) fn build_index(
                     );
                 }
                 for subject in sequence(grant.get("subjects")) {
-                    if let Some(at) = subject.get_scalar("selectorProfile") {
+                    if let Some(at) = subject.get_scalar("lookup") {
                         builder.reference(
                             SymbolQuery::global(EvidenceKind::SelectorProfile, &at.value),
                             authority_path,

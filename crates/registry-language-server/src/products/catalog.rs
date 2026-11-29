@@ -9,10 +9,7 @@ const BREG_DECLARATIONS: &[N] = &[
     N::rooted("recordTypes/*/fields/*/id", "BReg field"),
     N::rooted("recordTypes/*/derived/*/fields/*/id", "BReg field"),
     N::rooted("extendRecordTypes/*/derived/*/fields/*/id", "BReg field"),
-    N::rooted(
-        "recordTypes/*/selectorProfiles/*/id",
-        "BReg selector profile",
-    ),
+    N::rooted("recordTypes/*/lookups/*/id", "BReg lookup"),
     N::rooted("recordTypes/*/readPaths/*/id", "BReg read path"),
     N::rooted(
         "recordTypes/*/accessProfiles/$key",
@@ -21,10 +18,7 @@ const BREG_DECLARATIONS: &[N] = &[
     N::rooted("recordTypes/*/indexes/*/id", "BReg index"),
     N::rooted("recordTypes/*/derived/*/id", "BReg derivation"),
     N::rooted("extendRecordTypes/*/fields/*/id", "BReg field"),
-    N::rooted(
-        "extendRecordTypes/*/selectorProfiles/*/id",
-        "BReg selector profile",
-    ),
+    N::rooted("extendRecordTypes/*/lookups/*/id", "BReg lookup"),
     N::rooted("extendRecordTypes/*/readPaths/*/id", "BReg read path"),
     N::global("actions/$key", "BReg action"),
     N::keyed("actions/*/inputs/*/id", "BReg action input"),
@@ -58,6 +52,10 @@ const BREG_DECLARATIONS: &[N] = &[
     },
     N::global("manifestProjection/dataServices/*/id", "BReg data service"),
     N::global("manifestProjection/authorities/*/id", "BReg authority"),
+    N::global(
+        "manifestProjection/publicServices/*/id",
+        "BReg public service",
+    ),
 ];
 
 const BREG_REFERENCES: &[N] = &[
@@ -115,6 +113,12 @@ const BREG_REFERENCES: &[N] = &[
         "accessProfiles/*/permissions/records/*/readPaths/*/path",
         "BReg read path",
         0,
+        "recordType",
+    ),
+    N::scoped(
+        "accessProfiles/*/permissions/records/*/lookups/*/selector",
+        "BReg lookup",
+        2,
         "recordType",
     ),
     N::scoped(
@@ -243,7 +247,8 @@ const BREG_REFERENCES: &[N] = &[
         reports_unresolved: false,
         ..N::global("recordTypes/*/primaryDataset", "BReg dataset")
     },
-    N::rooted("recordTypes/*/selectorProfiles/*/fields/*", "BReg field"),
+    N::rooted("recordTypes/*/lookups/*/fields/*", "BReg field"),
+    N::rooted("extendRecordTypes/*/lookups/*/fields/*", "BReg field"),
     N::rooted("recordTypes/*/constraints/*/fields/*", "BReg field"),
     N::rooted("recordTypes/*/constraints/*/left", "BReg field"),
     N::rooted("recordTypes/*/constraints/*/right", "BReg field"),
@@ -282,6 +287,14 @@ const BREG_REFERENCES: &[N] = &[
     N::rooted(
         "recordTypes/*/accessProfiles/*/rowBoundaries/*/field",
         "BReg field",
+    ),
+    N::rooted(
+        "recordTypes/*/accessProfiles/*/lookups/*/selector",
+        "BReg lookup",
+    ),
+    N::rooted(
+        "extendRecordTypes/*/accessProfiles/*/lookups/*/selector",
+        "BReg lookup",
     ),
     N::global(
         "accessProfiles/*/permissions/records/*/recordType",
@@ -386,7 +399,7 @@ const BREG_REFERENCES: &[N] = &[
         "BReg data service",
     ),
     N::global(
-        "manifestProjection/publicService/competentAuthority",
+        "manifestProjection/publicServices/*/competentAuthority",
         "BReg authority",
     ),
 ];

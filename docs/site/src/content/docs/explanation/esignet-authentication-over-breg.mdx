@@ -17,7 +17,7 @@ sign in to public services against your registry.
 eSignet keeps the login, the consent screen, and the signed
 [OpenID Connect](https://openid.net/specs/openid-connect-core-1_0.html) (OIDC) tokens.
 Your registry answers one governed lookup and releases only the fields each citizen approves.
-On the registry side that takes one selector profile, one access profile, one runtime entry, and
+On the registry side that takes one lookup, one access profile, one runtime entry, and
 one client at your issuer, for the provider version your deployment runs.
 
 {/* TODO[evidence]: provider statements on this page (challenge before any call, token request and
@@ -97,14 +97,14 @@ The examples use a `person` Record type on the `population` route with a `uin` i
 
 ### Declare the lookup in the project
 
-Add a selector profile to the Record type and an access profile that grants only that lookup:
+Add a lookup to the Record type and an access profile that grants only that lookup:
 
 ```yaml title="population/registry.yaml"
 recordTypes:
   person:
     route: population
     # fields: uin, status, given-name, family-name, birthdate
-    selectorProfiles:
+    lookups:
       - id: by-uin
         fields: [uin]
 

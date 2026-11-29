@@ -2716,7 +2716,7 @@ formats:
     conformance:
       requiredText: /project/id
       optionalText: /assertionDefinitions/adult-status/fixtures
-      integer: /selectorProfiles/record-by-id/maximumAggregateBytes
+      integer: /lookups/record-by-id/maximumAggregateBytes
       boolean: none
       idList: none
       set: /assertionDefinitions/adult-status/representations

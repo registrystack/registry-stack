@@ -792,8 +792,8 @@ test('current integer selector bounds retain the interoperable exact range', asy
     (entry) => entry.id === 'bundle',
   );
   for (const keyPath of [
-    'selectorProfiles.*.fields.*.minimum',
-    'selectorProfiles.*.fields.*.maximum',
+    'lookups.*.fields.*.minimum',
+    'lookups.*.fields.*.maximum',
   ]) {
     const constraints = bundle.fields
       .find((entry) => entry.key_path === keyPath)

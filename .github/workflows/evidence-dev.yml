@@ -374,7 +374,7 @@ jobs:
               "provided_by": "urn:example:provider",
               "configuration_revision": "sha256:" + "0" * 64,
               "expected_assurance_profile": "local",
-              "subjects": [{"role": "subject", "selector_profile": "national-id"}],
+              "subjects": [{"role": "subject", "lookup": "national-id"}],
               "expected_outputs": [
                   {"concept": "urn:example:concept:status-holds", "form": "boolean"}
               ],
@@ -488,7 +488,7 @@ jobs:
             providedBy: 'urn:example:provider',
             configurationRevision: `sha256:${'0'.repeat(64)}`,
             expectedAssuranceProfile: 'local',
-            subjects: [{ role: 'subject', selectorProfile: 'national-id' }],
+            subjects: [{ role: 'subject', lookup: 'national-id' }],
             expectedOutputs: [{ concept: 'urn:example:concept:status-holds', form: 'boolean' }],
             maximumAssertionLifetimeSeconds: 300,
             clockSkewSeconds: 60,
