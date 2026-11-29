@@ -12,6 +12,8 @@ pub mod blocks;
 mod caller_issuers;
 mod check_acceptances;
 mod destination;
+pub mod identity_authoring;
+pub mod identity_facts;
 mod loader;
 mod metrics_bind;
 mod offline;

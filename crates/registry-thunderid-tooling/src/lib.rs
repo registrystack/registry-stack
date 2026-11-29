@@ -128,3 +128,11 @@ impl ToolingError {
         }
     }
 }
+
+impl From<identity_facts::EncodeError> for ToolingError {
+    fn from(_: identity_facts::EncodeError) -> Self {
+        Self::InvalidRender {
+            reason: "an identity facts document did not serialize as YAML",
+        }
+    }
+}
