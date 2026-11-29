@@ -26,9 +26,11 @@ binding, isolation and recovery.
 From the application, run `npm install @registrystack/client`, then run
 `rstack client generate --help` for the register, product and output options.
 The command looks for the installed `@registrystack/client` package starting at the output file's directory.
-BReg projects require `bregctl`. Adapter projects can use their `generated/openapi.json`
-directly and require `adapterctl` only when that file is absent. A selected release
-supplies any required compiler. Without a selected release, put the compiler on
+Base Registry Engine (BReg) projects require `bregctl`.
+Adapter projects can use their `generated/openapi.json` directly and require
+`adapterctl` only when that file is absent.
+A selected release supplies any required compiler.
+Without a selected release, put the compiler on
 `PATH` or set `RSTACK_BREGCTL_BIN` or `RSTACK_ADAPTERCTL_BIN` to its executable path.
 See the [TypeScript client reference](../../reference/typescript-clients/).
 
