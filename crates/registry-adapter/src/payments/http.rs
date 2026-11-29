@@ -1538,7 +1538,8 @@ mod tests {
         }));
         let bad_actor_kind = sign(serde_json::json!({ "registry_actor_kind": 42 }));
 
-        let recorder = crate::metrics::refusal_recorder();
+        let recorder =
+            Arc::new(registry_platform_authcommon::RefusalRecorder::new("adapter").unwrap());
         let make_app = |posture: Posture| {
             let authenticator = Arc::clone(&authenticator);
             let recorder = Arc::clone(&recorder);

@@ -1093,8 +1093,14 @@ mod tests {
     #[test]
     fn openapi_describes_exactly_the_routes_the_listener_serves() {
         let source = include_str!("http.rs");
-        let served: std::collections::BTreeSet<&str> = source
+        // The inline test module builds its own routers. Scan both sides of it
+        // so any production registrations still take part in the comparison.
+        let (before_tests, tests_and_rest) =
+            source.split_once("\n#[cfg(test)]\nmod tests {\n").unwrap();
+        let (_, after_tests) = tests_and_rest.split_once("\n}\n").unwrap();
+        let served: std::collections::BTreeSet<&str> = before_tests
             .lines()
+            .chain(after_tests.lines())
             .filter_map(|line| line.trim().strip_prefix(".route("))
             .filter_map(|rest| rest.split(',').next())
             // The metrics listener is operator-private, not part of the API.

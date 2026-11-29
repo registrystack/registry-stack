@@ -210,9 +210,16 @@ async fn a_token_from_an_unlisted_client_is_refused_before_any_upstream_call() {
     let served = Served::start(&upstream.url("")).await;
 
     let stranger = served.token_with("subject", "records.read", json!({"client_id": "stranger"}));
-    let (status, _, body) = served.get("/v1/records/person/EeBJ3Sn9uLg", Some(&stranger));
-    assert_eq!(status, 401, "{body}");
+    let (status, head, body) = served.get("/v1/records/person/EeBJ3Sn9uLg", Some(&stranger));
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body,
+        json!({"code": "source.facade", "status": 403, "title": "the facade request was not valid"})
+    );
+    assert!(!head.to_ascii_lowercase().contains("\nwww-authenticate:"));
     assert_eq!(upstream.request_count(), 0);
+    let kinds = served.journal_kinds().await;
+    assert!(kinds.is_empty(), "no caller was admitted: {kinds:?}");
 }
 
 #[tokio::test]
