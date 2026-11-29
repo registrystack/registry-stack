@@ -126,26 +126,11 @@ impl G2pStore {
 
     pub async fn check_privileges(&self) -> Result<(), G2pError> {
         let client = self.pool.get().await.map_err(|_| G2pError::Unavailable)?;
-        for (table, privileges) in RUNTIME_GRANTS {
-            if !crate::journal::missing_table_privileges(&client, table, privileges)
-                .await
-                .map_err(|_| G2pError::Unavailable)?
-                .is_empty()
-            {
-                return Err(G2pError::Unavailable);
-            }
-        }
-        let row = client
-            .query_one(
-                "SELECT has_sequence_privilege(current_user, $1, 'USAGE')",
-                &[&RUNTIME_SEQUENCE],
-            )
+        crate::serve::Requirements::disbursements()
+            .held_by(&client)
             .await
-            .map_err(|_| G2pError::Unavailable)?;
-        if !row.get::<_, bool>(0) {
-            return Err(G2pError::Unavailable);
-        }
-        Ok(())
+            .then_some(())
+            .ok_or(G2pError::Unavailable)
     }
 
     /// Reserve one attempt and its workflow command atomically. Both the BReg

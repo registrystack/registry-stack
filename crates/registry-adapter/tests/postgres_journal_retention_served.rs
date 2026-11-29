@@ -1377,6 +1377,22 @@ async fn the_payments_only_host_names_the_development_refusal_check() {
     let packs: Vec<&Path> = packs.iter().map(std::path::PathBuf::as_path).collect();
     let mut serving = SplitRoles::spawn_payments(&database, &database, None, &payments, &packs);
     serving.wait_until_listening();
+    let (ready, headers, body) = served_request(serving.port, "GET", "/ready", None).await;
+    assert_eq!(ready, 200, "{body}");
+    assert!(
+        headers.contains("\r\nregistry-posture: development"),
+        "{headers}"
+    );
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["posture"], "development");
+    assert_eq!(
+        body["developmentSettings"],
+        serde_json::json!([{
+            "code": "adapter.posture.payment-simulator",
+            "pointer": "/connections/0/binding/provider",
+            "file": "payments.yaml"
+        }])
+    );
     let (status, body) = served_get(
         serving.port,
         "/v1/payments/licence-fees/collections/synthetic",
@@ -1631,8 +1647,19 @@ async fn served_journal_rows_include_the_declared_posture() {
 }
 
 async fn served_get(port: u16, path: &str, bearer: Option<&str>) -> (u16, serde_json::Value) {
+    let (status, _, body) = served_request(port, "GET", path, bearer).await;
+    (status, serde_json::from_str(&body).unwrap())
+}
+
+async fn served_request(
+    port: u16,
+    method: &str,
+    path: &str,
+    bearer: Option<&str>,
+) -> (u16, String, String) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+    let mut request =
+        format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
     if let Some(token) = bearer {
         request.push_str(&format!("Authorization: Bearer {token}\r\n"));
     }
@@ -1652,7 +1679,230 @@ async fn served_get(port: u16, path: &str, bearer: Option<&str>) -> (u16, serde_
     let (head, body) = response.split_once("\r\n\r\n").unwrap();
     (
         head.split_whitespace().nth(1).unwrap().parse().unwrap(),
-        serde_json::from_str(body).unwrap(),
+        head.to_ascii_lowercase(),
+        body.to_owned(),
+    )
+}
+
+#[tokio::test]
+async fn payments_only_probes_follow_the_payment_store() {
+    assert_payment_probes(PaymentHost::Alone).await;
+}
+
+#[tokio::test]
+async fn combined_probes_follow_the_journal_and_configured_payment_store() {
+    assert_payment_probes(PaymentHost::BesideFacade).await;
+}
+
+async fn assert_payment_probes(host: PaymentHost) {
+    use registry_platform_httputil::probe::{HEALTH_BODY, HEALTH_PATH, READY_PATH};
+    use serde_json::json;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    const READY: &str = r#"{"developmentSettings":[],"posture":"production","status":"ready"}"#;
+    const NOT_READY: &str = r#"{"status":"not-ready"}"#;
+    let upstream = UpstreamDouble::start();
+    let upstream_url = upstream.url("");
+    let project = Served::govstack_project();
+    let database = migrated_schema(&upstream, &project, "payment-probes").await;
+    let role = format!("{}_runtime", current_schema(&database).await);
+    create_login_role(&database, &role).await;
+    let runtime_url = as_role(&database, &role);
+    let directory = private_scratch().unwrap();
+    let (payments, packs) = payments_fixture(directory.path(), true);
+    let yaml = disbursement_only_config(&payments)
+        .replace(
+            "https://disbursements.example.test/",
+            &format!("{upstream_url}/"),
+        )
+        .replace(
+            "https://breg.example.test/",
+            &format!("{}/", upstream_url.replacen("http:", "https:", 1)),
+        );
+    std::fs::write(&payments, yaml).unwrap();
+    let packs: Vec<_> = packs.iter().map(std::path::PathBuf::as_path).collect();
+    let facade = match host {
+        PaymentHost::Alone => None,
+        PaymentHost::BesideFacade => Some((project.as_path(), None, "tracker")),
+    };
+    let mut serving = SplitRoles::spawn_launch(
+        &upstream_url,
+        &database,
+        &runtime_url,
+        facade,
+        Some((&payments, &packs)),
+        "production",
+    );
+    serving.wait_until_listening();
+    let probe = |method, path| served_request(serving.port, method, path, None);
+    let assert_json =
+        |(status, head, body): (u16, String, String), expected, expected_body: &str| {
+            assert_eq!(status, expected, "{head}\n{body}");
+            assert!(
+                head.contains("\r\ncontent-type: application/json"),
+                "{head}"
+            );
+            assert!(head.contains("\r\ncache-control: no-store"), "{head}");
+            assert!(!head.contains("\r\nregistry-posture:"), "{head}");
+            assert!(!head.contains("\r\nx-registry-request-id:"), "{head}");
+            assert_eq!(body, expected_body);
+        };
+    for (path, body) in [(HEALTH_PATH, HEALTH_BODY), (READY_PATH, READY)] {
+        assert_json(probe("GET", path).await, 200, body);
+        assert_json(probe("HEAD", path).await, 200, "");
+        let (status, head, body) = probe("POST", path).await;
+        assert_eq!(status, 405);
+        assert!(head.contains("\r\nallow: get"), "{head}");
+        assert!(head.contains("\r\ncache-control: no-store"), "{head}");
+        assert!(body.is_empty(), "{body}");
+    }
+
+    let app = "/v1/payments/cash-transfers/disbursements/invalid-id";
+    let (status, _) = served_get(serving.port, app, None).await;
+    assert_eq!(status, 401);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let token = registry_platform_testing::sign_compact_jwt_with_key(
+        &serving.key,
+        "at+jwt",
+        "canary-resource-key",
+        json!({
+            "iss": ISSUER, "aud": AUDIENCE, "sub": "payment-workflow",
+            "client_id": "synthetic-client", "scope": "payments:disburse",
+            "iat": now, "exp": now + 300, "jti": uuid::Uuid::new_v4().to_string()
+        }),
+    );
+    let (status, body) = served_get(serving.port, app, Some(&token)).await;
+    assert_eq!(status, 422, "{body}");
+
+    execute(
+        &database,
+        &format!("REVOKE USAGE ON SEQUENCE {DISBURSEMENTS_SEQUENCE} FROM {role}"),
+    )
+    .await;
+    assert_json(probe("GET", READY_PATH).await, 503, NOT_READY);
+    execute(
+        &database,
+        &format!("GRANT USAGE ON SEQUENCE {DISBURSEMENTS_SEQUENCE} TO {role}"),
+    )
+    .await;
+    assert_json(probe("GET", READY_PATH).await, 200, READY);
+    execute(
+        &database,
+        &format!("REVOKE INSERT ON TABLE adapter_payment_events FROM {role}"),
+    )
+    .await;
+    assert_json(probe("GET", READY_PATH).await, 503, NOT_READY);
+    execute(
+        &database,
+        &format!("GRANT INSERT ON TABLE adapter_payment_events TO {role}"),
+    )
+    .await;
+
+    if matches!(host, PaymentHost::BesideFacade) {
+        execute(
+            &database,
+            &format!("REVOKE SELECT ON adapter_journal_events FROM {role}"),
+        )
+        .await;
+        assert_json(probe("GET", READY_PATH).await, 503, NOT_READY);
+        execute(
+            &database,
+            &format!("GRANT SELECT ON adapter_journal_events TO {role}"),
+        )
+        .await;
+    }
+    assert_json(probe("GET", READY_PATH).await, 200, READY);
+
+    if matches!(host, PaymentHost::BesideFacade) {
+        let holder = connect(&database).await;
+        holder
+            .batch_execute("BEGIN; LOCK TABLE adapter_schema_migrations IN ACCESS EXCLUSIVE MODE")
+            .await
+            .expect("hold the journal migration table for ordinary maintenance");
+        let holder_pid: i32 = holder
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let observer = connect(&database).await;
+        let observe_wait = async {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    if let Some(row) = observer
+                        .query_opt(
+                            "SELECT pid FROM pg_stat_activity
+                             WHERE usename = $1 AND $2 = ANY(pg_blocking_pids(pid))",
+                            &[&role, &holder_pid],
+                        )
+                        .await
+                        .expect("observe the runtime role waiting on maintenance")
+                    {
+                        return row.get::<_, i32>(0);
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the readiness read reached PostgreSQL")
+        };
+        let started = Instant::now();
+        let (response, probe_pid) = tokio::join!(probe("GET", READY_PATH), observe_wait);
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_json(response, 503, NOT_READY);
+        let clean = observer
+            .query_one(
+                "SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity
+                 WHERE pid = $1 AND (state <> 'idle' OR xact_start IS NOT NULL))",
+                &[&probe_pid],
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0);
+        holder.batch_execute("ROLLBACK").await.unwrap();
+        assert!(
+            clean,
+            "the readiness response must leave no running read or open transaction"
+        );
+        assert_json(probe("GET", READY_PATH).await, 200, READY);
+    }
+
+    let missing = format!(
+        "/v1/payments/cash-transfers/disbursements/{}",
+        uuid::Uuid::new_v4()
+    );
+    assert_eq!(served_get(serving.port, &missing, None).await.0, 401);
+    let (status, body) = served_get(serving.port, &missing, Some(&token)).await;
+    assert_eq!(status, 404, "the guarded store lookup completes: {body}");
+
+    execute(&database, &format!("ALTER ROLE {role} NOLOGIN")).await;
+    execute(
+        &database,
+        &format!("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '{role}'"),
+    )
+    .await;
+    assert_json(probe("GET", READY_PATH).await, 503, NOT_READY);
+    assert_json(probe("HEAD", READY_PATH).await, 503, "");
+    assert_json(probe("GET", HEALTH_PATH).await, 200, HEALTH_BODY);
+    assert_eq!(
+        upstream.request_count(),
+        0,
+        "probes never reach a source or provider"
+    );
+    drop(serving);
+    drop_role(&database, &role).await;
+}
+
+fn disbursement_only_config(payments: &Path) -> String {
+    let yaml = std::fs::read_to_string(payments).unwrap();
+    let collections = yaml.find("connections:").unwrap();
+    let disbursements = yaml.find("disbursements:").unwrap();
+    format!(
+        "{}connections: []\n{}",
+        &yaml[..collections],
+        &yaml[disbursements..]
     )
 }
 
@@ -1690,15 +1940,8 @@ async fn served_disbursement_status(
     let (payments, packs) = payments_fixture(directory.path(), true);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/", listener.local_addr().unwrap());
-    let yaml = std::fs::read_to_string(&payments).unwrap();
-    let collections = yaml.find("connections:").unwrap();
-    let disbursements = yaml.find("disbursements:").unwrap();
-    let yaml = format!(
-        "{}connections: []\n{}",
-        &yaml[..collections],
-        &yaml[disbursements..]
-    )
-    .replace("https://disbursements.example.test/", &base);
+    let yaml =
+        disbursement_only_config(&payments).replace("https://disbursements.example.test/", &base);
     std::fs::write(&payments, &yaml).unwrap();
     let loaded = RuntimeConfigLoader::new(
         RuntimeEnvelope {

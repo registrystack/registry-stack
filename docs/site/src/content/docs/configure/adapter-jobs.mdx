@@ -477,6 +477,7 @@ Attachments, automated Revise and Rebase, write-back to the source, automatic de
 `adapterctl job provision` creates the job database and its login roles from the runtime file.
 
 The companion executable `adapter-job` has these commands:
+
 - `init-store` applies the embedded job-store schema without compiling or running a job.
 - `check` compiles a job the way a pass would.
 - `pass` runs one bounded pass, the shape a CronJob drives, or loops on the job's interval trigger.
@@ -540,6 +541,9 @@ In production, an operator-controlled reverse proxy must:
 - bound request sizes, header-read and idle timeouts, and connections;
 - rate-limit failed authentication;
 - forward to `127.0.0.1:8091`.
+
+If your public webhook path is `/health` or `/ready`, configure the proxy to forward only `POST` on that path to keep `GET` and `HEAD` probes on loopback.
+See [Probe health and readiness](../../operate/adapter/#probe-health-and-readiness) for how the listener dispatches those methods.
 
 The host limits only authenticated requests per source.
 It does not time out a partly sent request head, cap open connections, or count unauthenticated attempts, so a slow client can hold connections until the proxy closes them.

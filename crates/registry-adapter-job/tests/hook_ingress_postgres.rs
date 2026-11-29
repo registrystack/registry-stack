@@ -280,6 +280,7 @@ struct IsolatedDatabase {
     base: String,
     schema: String,
     url: String,
+    runtime_role: Option<String>,
 }
 
 impl std::ops::Deref for IsolatedDatabase {
@@ -294,6 +295,7 @@ impl Drop for IsolatedDatabase {
     fn drop(&mut self) {
         let base = self.base.clone();
         let schema = self.schema.clone();
+        let runtime_role = self.runtime_role.take();
         let result = std::thread::spawn(move || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -305,6 +307,9 @@ impl Drop for IsolatedDatabase {
                     admin
                         .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
                         .await?;
+                    if let Some(role) = runtime_role {
+                        admin.batch_execute(&format!("DROP ROLE {role}")).await?;
+                    }
                     task.abort();
                     Ok::<(), tokio_postgres::Error>(())
                 })
@@ -331,7 +336,54 @@ async fn isolated_database_url() -> IsolatedDatabase {
         .expect("create an isolated hook-test schema");
     let separator = if base.contains('?') { '&' } else { '?' };
     let url = format!("{base}{separator}options=-csearch_path%3D{schema}");
-    IsolatedDatabase { base, schema, url }
+    IsolatedDatabase {
+        base,
+        schema,
+        url,
+        runtime_role: None,
+    }
+}
+
+impl IsolatedDatabase {
+    async fn split_runtime(&mut self, fixture: &JobFixture) -> (String, String) {
+        let config = PgConfig::from_str(&self.url).expect("the synthetic database URL parses");
+        let pool = deadpool_postgres::Pool::builder(deadpool_postgres::Manager::new(config, NoTls))
+            .build()
+            .expect("build the fixture migration pool");
+        registry_adapter_job::store::migrate(&pool.get().await.unwrap())
+            .await
+            .expect("apply the maintained job migrations");
+
+        let role = format!("{}_runtime", self.schema);
+        let schema = &self.schema;
+        connect(&self.url)
+            .await
+            .batch_execute(&format!(
+                "CREATE ROLE {role} LOGIN PASSWORD 'synthetic-runtime-password';
+                 GRANT USAGE ON SCHEMA {schema} TO {role};
+                 GRANT SELECT ON adapter_job_schema_migrations TO {role};
+                 GRANT SELECT, INSERT, UPDATE ON adapter_job_items, adapter_job_state TO {role}"
+            ))
+            .await
+            .expect("grant the synthetic non-owner role its job-store privileges");
+        self.runtime_role = Some(role.clone());
+
+        let mut runtime: Value = serde_json::from_slice(&std::fs::read(&fixture.runtime).unwrap())
+            .expect("the fixture runtime is JSON");
+        runtime["store"]["migrationUrlRef"] = json!("secret:env/JOB_TEST_DB_MIGRATION");
+        std::fs::write(
+            &fixture.runtime,
+            serde_json::to_vec_pretty(&runtime).unwrap(),
+        )
+        .unwrap();
+
+        let (scheme, rest) = self.url.split_once("://").expect("a fixture URL scheme");
+        let (_, host) = rest.split_once('@').expect("a fixture login");
+        (
+            format!("{scheme}://{role}:synthetic-runtime-password@{host}"),
+            role,
+        )
+    }
 }
 
 async fn schema_exists(base: &str, schema: &str) -> bool {
@@ -420,6 +472,21 @@ async fn wait_for_listener(child: &mut ManagedChild) -> SocketAddr {
     .expect("the real hook listener reports its bound port within 20 seconds")
 }
 
+async fn wait_for_ready(client: &reqwest::Client, url: &str) -> reqwest::Response {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let response = client.get(url).send().await.expect("read job readiness");
+            if response.status() == 200 {
+                return response;
+            }
+            assert_eq!(response.status(), 503);
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the job pass loop starts and reports readiness")
+}
+
 async fn wait_for_pass(database_url: &str, receiver: &FixtureReceiver) {
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
@@ -459,6 +526,335 @@ async fn an_isolated_hook_schema_is_dropped_with_its_guard() {
         !schema_exists(&base, &schema).await,
         "dropping the guard drops {schema}"
     );
+}
+
+#[tokio::test]
+async fn hook_listener_probes_follow_the_read_only_job_store_checks() {
+    let fixture = JobFixture::start(PAGE_SCRIPT, vec![], Edits::Ordered).await;
+    configure_hook(&fixture, 60_000, 1);
+    let mut database = isolated_database_url().await;
+    let (runtime_url, role) = database.split_runtime(&fixture).await;
+    let receiver = FixtureReceiver::start(vec![]).await;
+    let mut child =
+        ManagedChild::spawn_in_posture(&runtime_url, &fixture, &receiver.url, "development");
+    let address = wait_for_listener(&mut child).await;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let probe = |method, path| {
+        client
+            .request(method, format!("http://{address}{path}"))
+            .send()
+    };
+    const READY: &str = r#"{"developmentSettings":[],"posture":"development","status":"ready"}"#;
+    const NOT_READY: &str = r#"{"status":"not-ready"}"#;
+
+    for (path, body) in [("/health", r#"{"status":"ok"}"#), ("/ready", READY)] {
+        let response = if path == "/ready" {
+            wait_for_ready(&client, &format!("http://{address}/ready")).await
+        } else {
+            probe(reqwest::Method::GET, path).await.unwrap()
+        };
+        assert_job_probe(response, 200, body, Some("development")).await;
+        assert_job_probe(
+            probe(reqwest::Method::HEAD, path).await.unwrap(),
+            200,
+            "",
+            Some("development"),
+        )
+        .await;
+        let refused = probe(reqwest::Method::POST, path).await.unwrap();
+        assert_eq!(refused.status(), 405);
+        assert_eq!(refused.headers()["allow"], "GET");
+        assert_eq!(refused.headers()["cache-control"], "no-store");
+        assert_eq!(refused.headers()["registry-posture"], "development");
+        assert!(refused.bytes().await.unwrap().is_empty());
+    }
+
+    let db = connect(&database).await;
+    assert_eq!(
+        db.query_one("SELECT count(*) FROM adapter_job_state", &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    db.batch_execute(&format!("REVOKE UPDATE ON adapter_job_items FROM {role}"))
+        .await
+        .unwrap();
+    connect(&runtime_url)
+        .await
+        .query_one("SELECT count(*) FROM adapter_job_items", &[])
+        .await
+        .expect("the runtime role still has SELECT on the item table");
+    assert_job_probe(
+        probe(reqwest::Method::GET, "/ready").await.unwrap(),
+        503,
+        NOT_READY,
+        Some("development"),
+    )
+    .await;
+    assert_job_probe(
+        probe(reqwest::Method::GET, "/health").await.unwrap(),
+        200,
+        r#"{"status":"ok"}"#,
+        Some("development"),
+    )
+    .await;
+    db.batch_execute(&format!("GRANT UPDATE ON adapter_job_items TO {role}"))
+        .await
+        .unwrap();
+    assert_job_probe(
+        probe(reqwest::Method::GET, "/ready").await.unwrap(),
+        200,
+        READY,
+        Some("development"),
+    )
+    .await;
+    db.batch_execute("INSERT INTO adapter_job_state (job_id, last_pass_posture) VALUES ('case-daily', 'production')").await.unwrap();
+    assert_job_probe(
+        probe(reqwest::Method::GET, "/ready").await.unwrap(),
+        503,
+        r#"{"status":"not-ready"}"#,
+        Some("development"),
+    )
+    .await;
+    db.batch_execute("UPDATE adapter_job_state SET last_pass_posture = 'development'")
+        .await
+        .unwrap();
+    assert_eq!(
+        probe(reqwest::Method::GET, "/ready")
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    db.batch_execute("ALTER TABLE adapter_job_items RENAME TO unavailable_items")
+        .await
+        .unwrap();
+    assert_job_probe(
+        probe(reqwest::Method::HEAD, "/ready").await.unwrap(),
+        503,
+        "",
+        Some("development"),
+    )
+    .await;
+    db.batch_execute(
+        "ALTER TABLE unavailable_items RENAME TO adapter_job_items;
+         INSERT INTO adapter_job_schema_migrations (version, applied_at) VALUES (99, now())",
+    )
+    .await
+    .unwrap();
+    assert_job_probe(
+        probe(reqwest::Method::GET, "/ready").await.unwrap(),
+        200,
+        READY,
+        Some("development"),
+    )
+    .await;
+    db.batch_execute("DELETE FROM adapter_job_schema_migrations WHERE version = 103")
+        .await
+        .unwrap();
+    assert_job_probe(
+        probe(reqwest::Method::GET, "/ready").await.unwrap(),
+        503,
+        NOT_READY,
+        Some("development"),
+    )
+    .await;
+    db.batch_execute(
+        "INSERT INTO adapter_job_schema_migrations (version, applied_at) VALUES (103, now())",
+    )
+    .await
+    .unwrap();
+    assert_job_probe(
+        probe(reqwest::Method::GET, "/ready").await.unwrap(),
+        200,
+        READY,
+        Some("development"),
+    )
+    .await;
+    db.batch_execute("DELETE FROM adapter_job_schema_migrations WHERE version = (SELECT max(version) FROM adapter_job_schema_migrations)").await.unwrap();
+    assert_job_probe(
+        probe(reqwest::Method::GET, "/ready").await.unwrap(),
+        503,
+        r#"{"status":"not-ready"}"#,
+        Some("development"),
+    )
+    .await;
+    assert_job_probe(
+        probe(reqwest::Method::GET, "/health").await.unwrap(),
+        200,
+        r#"{"status":"ok"}"#,
+        Some("development"),
+    )
+    .await;
+    assert!(fixture.double.requests().is_empty());
+    assert!(receiver.requests().is_empty());
+    child.interrupt();
+    child.wait_for_exit(Duration::from_secs(15)).await;
+    assert!(child.output().status.success());
+}
+
+async fn assert_job_probe(
+    response: reqwest::Response,
+    status: u16,
+    body: &str,
+    posture_header: Option<&str>,
+) {
+    assert_eq!(response.status(), status);
+    assert_eq!(response.headers()["content-type"], "application/json");
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(
+        response
+            .headers()
+            .get("registry-posture")
+            .map(|value| value.to_str().unwrap()),
+        posture_header
+    );
+    assert!(!response.headers().contains_key("x-registry-request-id"));
+    assert_eq!(response.text().await.unwrap(), body);
+}
+
+#[tokio::test]
+async fn a_colliding_hook_still_authenticates_post_and_readiness_tracks_shutdown() {
+    let fixture =
+        JobFixture::start(PAGE_SCRIPT, vec![(200, reply_page_end())], Edits::Ordered).await;
+    configure_hook(&fixture, 60_000, 1);
+    let authored = std::fs::read_to_string(&fixture.job).unwrap();
+    std::fs::write(
+        &fixture.job,
+        authored.replace("path: /hooks/kobo", "path: /ready"),
+    )
+    .unwrap();
+    let database = isolated_database_url().await;
+    let receiver = HoldingReceiver::start().await;
+    let mut child = ManagedChild::spawn(&database, &fixture, &receiver.url);
+    let address = wait_for_listener(&mut child).await;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let url = format!("http://{address}/ready");
+
+    assert_job_probe(
+        wait_for_ready(&client, &url).await,
+        200,
+        r#"{"developmentSettings":[],"posture":"production","status":"ready"}"#,
+        None,
+    )
+    .await;
+    assert_job_probe(client.head(&url).send().await.unwrap(), 200, "", None).await;
+
+    let holder = connect(&database).await;
+    holder
+        .batch_execute("BEGIN; LOCK TABLE adapter_job_state IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("hold the job state table for ordinary maintenance");
+    let holder_pid: i32 = holder
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let observer = connect(&database).await;
+    let observe_wait = async {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Some(row) = observer
+                    .query_opt(
+                        "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+                        &[&holder_pid],
+                    )
+                    .await
+                    .expect("observe the readiness read waiting on maintenance")
+                {
+                    return row.get::<_, i32>(0);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the readiness read reached PostgreSQL")
+    };
+    let started = tokio::time::Instant::now();
+    let (response, probe_pid) = tokio::join!(client.get(&url).send(), observe_wait);
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_job_probe(response.unwrap(), 503, r#"{"status":"not-ready"}"#, None).await;
+    let clean = observer
+        .query_one(
+            "SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity
+             WHERE pid = $1 AND (state <> 'idle' OR xact_start IS NOT NULL))",
+            &[&probe_pid],
+        )
+        .await
+        .unwrap()
+        .get::<_, bool>(0);
+    holder.batch_execute("ROLLBACK").await.unwrap();
+    assert!(
+        clean,
+        "the readiness response must leave no running read or open transaction"
+    );
+    assert_job_probe(
+        client.get(&url).send().await.unwrap(),
+        200,
+        r#"{"developmentSettings":[],"posture":"production","status":"ready"}"#,
+        None,
+    )
+    .await;
+
+    let refused = client.put(&url).send().await.unwrap();
+    assert_eq!(refused.status(), 405);
+    assert!(!refused.headers().contains_key("allow"));
+    assert_eq!(
+        refused.text().await.unwrap(),
+        r#"{"code":"adapter.job.hook-method"}"#
+    );
+    let forged = client.post(&url).send().await.unwrap();
+    assert_eq!(forged.status(), 401);
+    assert!(forged.headers().contains_key("www-authenticate"));
+    assert!(fixture.double.requests().is_empty());
+    assert_eq!(receiver.request_count(), 0);
+
+    let accepted = client
+        .post(&url)
+        .basic_auth("kobo", Some("synthetic-hook-password"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), 202);
+    assert_eq!(accepted.text().await.unwrap(), r#"{"status":"started"}"#);
+    receiver.wait_for_request().await;
+    child.terminate();
+    let draining = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let response = client.get(&url).send().await.unwrap();
+            if response.status() == 503 {
+                break response;
+            }
+            assert_eq!(response.status(), 200);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the host stops reporting readiness while the last pass is in flight");
+    assert_job_probe(draining, 503, r#"{"status":"not-ready"}"#, None).await;
+    assert_job_probe(
+        client
+            .get(format!("http://{address}/health"))
+            .send()
+            .await
+            .unwrap(),
+        200,
+        r#"{"status":"ok"}"#,
+        None,
+    )
+    .await;
+    receiver.release();
+    child.wait_for_exit(Duration::from_secs(15)).await;
+    assert!(child.output().status.success());
+    assert_eq!(receiver.request_count(), 1);
+    assert_eq!(fixture.double.requests().len(), 1);
 }
 
 #[tokio::test]

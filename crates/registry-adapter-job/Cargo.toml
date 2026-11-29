@@ -24,6 +24,7 @@ job-hook = [
     "dep:registry-platform-authcommon",
     "dep:futures",
     "dep:registry-platform-crypto",
+    "dep:registry-platform-httputil",
     "dep:registry-platform-ratelimit",
     "dep:zeroize",
     "registry-platform-httpsec/refusal-trace-id",

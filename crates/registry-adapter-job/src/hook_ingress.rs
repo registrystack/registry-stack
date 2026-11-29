@@ -5,22 +5,31 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER, WWW_AUTHENTICATE};
+use axum::http::header::{
+    ALLOW, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER, WWW_AUTHENTICATE,
+};
 use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
-use axum::routing::any;
-use axum::Router;
+use axum::response::IntoResponse;
+use axum::routing::{any, get, MethodRouter};
+use axum::{Json, Router};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use deadpool_postgres::{Object, Pool, Transaction};
 use futures::StreamExt as _;
 use registry_adapter_core::AdapterJob;
 use registry_adapter_engine::job_sources::{HookSourceConfig, JobRuntimeConfig};
 use registry_platform_authcommon::{record_refusal, FailedCheck, RefusalNote};
-use registry_platform_config::{ProtectedSecret, SecretError, SecretResolver};
+use registry_platform_config::{
+    Posture, PostureReport, ProtectedSecret, SecretError, SecretResolver,
+};
 use registry_platform_crypto::mac::constant_time_eq;
+use registry_platform_httputil::probe::{HEALTH_BODY, HEALTH_PATH, READY_PATH};
+use registry_platform_metrics::ScrapeDeadline;
 use registry_platform_ratelimit::token_bucket::{
     TokenBucketConfig, TokenBucketError, TokenBucketLimiter,
 };
@@ -28,6 +37,7 @@ use zeroize::Zeroizing;
 
 use crate::metrics::JobMetrics;
 use crate::serve::ServeEnd;
+use crate::store;
 use crate::trigger::{HookAdmission, HookPassGate};
 
 /// One authenticated hook body may carry at most 1 MiB. The bytes are streamed
@@ -41,6 +51,9 @@ pub const HOOK_SHUTDOWN_TIMEOUT: Duration = crate::serve::SHUTDOWN_TIMEOUT;
 const MAX_BASIC_USERNAME_BYTES: usize = 256;
 const MAX_BASIC_PASSWORD_BYTES: usize = 4_096;
 const MAX_BASIC_PAYLOAD_BYTES: usize = 6_000;
+const READINESS_TIMEOUT: Duration = Duration::from_secs(2);
+// Leave time to receive cancellation and finish the rollback before replying.
+const READINESS_READ_BUDGET: Duration = Duration::from_millis(1800);
 
 /// One closed, value-free hook-ingress startup or serving failure.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -197,25 +210,174 @@ pub struct HookIngressPlan {
     state: IngressState,
 }
 
+/// The live pass loop and the local store the hook wakes it to use.
+pub struct HookReadiness {
+    pool: Pool,
+    job_id: String,
+    posture: Posture,
+    body: serde_json::Map<String, serde_json::Value>,
+    loop_running: Arc<AtomicBool>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+}
+
+impl HookReadiness {
+    pub fn new(
+        pool: Pool,
+        job_id: String,
+        posture: &PostureReport,
+        loop_running: Arc<AtomicBool>,
+        shutdown: tokio::sync::watch::Receiver<bool>,
+    ) -> Self {
+        Self {
+            pool,
+            job_id,
+            posture: posture.posture(),
+            body: posture.ready_member(),
+            loop_running,
+            shutdown,
+        }
+    }
+
+    fn running(&self) -> bool {
+        self.loop_running.load(Ordering::Acquire) && !*self.shutdown.borrow()
+    }
+
+    async fn store_ready(&self) -> bool {
+        let start = Instant::now();
+        let deadline = tokio::time::Instant::from_std(start + READINESS_TIMEOUT);
+        let budget = ScrapeDeadline::with_budget(start, READINESS_READ_BUDGET);
+        let Ok(Ok(mut client)) = tokio::time::timeout_at(deadline, self.pool.get()).await else {
+            return false;
+        };
+        match tokio::time::timeout_at(deadline, self.check_store(&mut client, budget)).await {
+            Ok(Ok(ready)) => ready,
+            _ => {
+                // A transaction that could not finish must not return to the serving pool.
+                drop(Object::take(client));
+                false
+            }
+        }
+    }
+
+    async fn check_store(
+        &self,
+        client: &mut Object,
+        budget: ScrapeDeadline,
+    ) -> Result<bool, tokio_postgres::Error> {
+        let transaction = client.build_transaction().read_only(true).start().await?;
+        let ready = set_statement_budget(&transaction, budget).await?
+            && store::runtime_privileges_held(&transaction)
+                .await
+                .unwrap_or(false)
+            && set_statement_budget(&transaction, budget).await?
+            && store::schema_current(&transaction).await.is_ok()
+            && set_statement_budget(&transaction, budget).await?
+            && store::check_posture(&transaction, &self.job_id, self.posture)
+                .await
+                .is_ok();
+        transaction.rollback().await?;
+        Ok(ready)
+    }
+
+    async fn response(&self) -> Response<Body> {
+        if self.running() {
+            let ready = self.store_ready().await;
+            if ready && self.running() {
+                let mut body = self.body.clone();
+                body.insert("status".to_owned(), serde_json::json!("ready"));
+                return no_store(Json(body).into_response());
+            }
+        }
+        probe_response(StatusCode::SERVICE_UNAVAILABLE, r#"{"status":"not-ready"}"#)
+    }
+}
+
+async fn set_statement_budget(
+    transaction: &Transaction<'_>,
+    budget: ScrapeDeadline,
+) -> Result<bool, tokio_postgres::Error> {
+    let Some(milliseconds) = budget.statement_timeout_milliseconds() else {
+        return Ok(false);
+    };
+    transaction
+        .batch_execute(&format!("SET LOCAL statement_timeout = {milliseconds}"))
+        .await?;
+    Ok(true)
+}
+
 impl HookIngressPlan {
     /// Bind the configured loopback listener before the pass loop starts.
-    pub async fn bind(self) -> Result<HookIngressServer, HookIngressError> {
+    pub async fn bind(
+        self,
+        readiness: HookReadiness,
+    ) -> Result<HookIngressServer, HookIngressError> {
         let listener = tokio::net::TcpListener::bind(self.bind)
             .await
             .map_err(|_| HookIngressError::Bind)?;
+        let loop_running = Arc::clone(&readiness.loop_running);
+        let readiness = Arc::new(readiness);
+        let health = get(|| async { probe_response(StatusCode::OK, HEALTH_BODY) });
+        let ready = get(move || {
+            let readiness = Arc::clone(&readiness);
+            async move { readiness.response().await }
+        });
         let router = Router::new()
+            .route(HEALTH_PATH, self.probe_methods(HEALTH_PATH, health))
+            .route(READY_PATH, self.probe_methods(READY_PATH, ready))
             .fallback(any(receive_hook))
             .with_state(self.state)
             .layer(registry_platform_httpsec::refusal_detail::name_failed_check(self.posture))
             .layer(registry_platform_httpsec::posture_mark(self.posture));
-        Ok(HookIngressServer { listener, router })
+        Ok(HookIngressServer {
+            listener,
+            router,
+            loop_running,
+        })
     }
+
+    fn probe_methods(
+        &self,
+        path: &str,
+        probe: MethodRouter<IngressState>,
+    ) -> MethodRouter<IngressState> {
+        if self.state.sources.contains_key(path) {
+            // A probe shares this path with an authored hook. Keep POST and
+            // the hook's method refusal on their original dispatcher.
+            probe.post(receive_hook).merge(any(receive_hook))
+        } else {
+            probe.fallback(probe_refusal)
+        }
+    }
+}
+
+fn no_store(mut response: Response<Body>) -> Response<Body> {
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn probe_response(status: StatusCode, body: &'static str) -> Response<Body> {
+    let mut response = (status, body).into_response();
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    no_store(response)
+}
+
+async fn probe_refusal() -> Response<Body> {
+    let mut response = no_store(StatusCode::METHOD_NOT_ALLOWED.into_response());
+    response
+        .headers_mut()
+        .insert(ALLOW, HeaderValue::from_static("GET"));
+    response
 }
 
 /// One bound hook-ingress server.
 pub struct HookIngressServer {
     listener: tokio::net::TcpListener,
     router: Router,
+    loop_running: Arc<AtomicBool>,
 }
 
 impl HookIngressServer {
@@ -241,10 +403,14 @@ impl HookIngressServer {
         shutdown: impl Future<Output = ()> + Send + 'static,
         shutdown_timeout: Duration,
     ) -> Result<(), HookIngressError> {
+        let loop_running = self.loop_running;
         crate::serve::serve_with_shutdown_timeout(
             self.listener,
             self.router,
-            shutdown,
+            async move {
+                shutdown.await;
+                loop_running.store(false, Ordering::Release);
+            },
             shutdown_timeout,
         )
         .await
@@ -1287,6 +1453,7 @@ mod tests {
         let server = HookIngressServer {
             listener,
             router: Router::new().fallback(any(|| async { StatusCode::NOT_FOUND })),
+            loop_running: Arc::new(AtomicBool::new(true)),
         };
         let (shutdown, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(server.serve_with_shutdown_timeout(
@@ -1379,10 +1546,36 @@ mod tests {
                     metrics: Arc::clone(&metrics),
                 },
             };
-            let server = plan.bind().await.expect("bind hook ingress");
+            let readiness = HookReadiness::new(
+                Pool::builder(deadpool_postgres::Manager::new(
+                    tokio_postgres::Config::new(),
+                    tokio_postgres::NoTls,
+                ))
+                .build()
+                .unwrap(),
+                "fixture-job".to_owned(),
+                &PostureReport::new(registry_platform_config::DeclaredPosture {
+                    posture,
+                    source: registry_platform_config::PostureSource::Flag,
+                }),
+                Arc::new(AtomicBool::new(false)),
+                tokio::sync::watch::channel(false).1,
+            );
+            let server = plan.bind(readiness).await.expect("bind hook ingress");
             let address = server.local_addr().expect("bound local addr");
             let task = tokio::spawn(async move { server.serve(std::future::pending()).await });
             let client = reqwest::Client::new();
+            let refusals_before = metrics.render(None);
+            let path = format!("http://{address}{READY_PATH}");
+            let inactive = client.get(&path).send().await.expect("inactive readiness");
+            assert_eq!(inactive.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let wrong_method = client
+                .post(&path)
+                .send()
+                .await
+                .expect("probe method refusal");
+            assert_eq!(wrong_method.status(), StatusCode::METHOD_NOT_ALLOWED);
+            assert_eq!(metrics.render(None), refusals_before);
             let password = std::fs::read_to_string(root.path().join("password"))
                 .expect("the synthetic password");
             let good = basic_header(&password);

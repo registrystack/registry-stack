@@ -283,15 +283,18 @@ curl -sS --header @"$HEADERS" \
   "http://127.0.0.1:64930/v1/records/applications?accessProfile=applicant"
 ```
 
-BReg needs the selected profile as the `accessProfile` query parameter when the project declares
-more than one profile. The response lists the application the journey created:
+The request names the applicant's BReg profile explicitly. Without `accessProfile`, BReg uses
+the sole admitting profile or an admitting route default. Name a profile when selection is ambiguous.
+See [how BReg selects a profile](../breg-access/#how-a-token-reaches-a-profile).
+The response lists the application the journey created:
 
 ```json test-excerpt
 {"items":[{"domainData":{"profession":"Surveyor","reference":"application-001"},"recordIdentifier":"23257c7f-1acd-4fbf-8a3c-4b253238043c","revisionIdentifier":"1"}],"meta":{"datasetIdentifier":"licensing","recordTypeIdentifier":"application","registryIdentifier":"licensing"},"pageInfo":{"nextCursor":null}}
 ```
 
-Casework needs no query parameter, because its header file carries the profile. This asks for the
-reviewer's open tasks. The queue is empty because the journey already decided the request:
+The reviewer's Casework bearer token fits one access profile for this route, so the request can omit
+`accessProfile`. See [how Casework selects a profile](../casework/#pin-a-policy-and-submit-a-request).
+The queue is empty because the journey already decided the request:
 
 ```sh test-skip="needs a running development run"
 HEADERS="$(rstack dev token "$RUN" --as reviewer | awk '$1 == "casework" && $2 == "headers" {print $3}')"

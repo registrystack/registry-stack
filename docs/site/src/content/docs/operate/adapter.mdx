@@ -925,33 +925,45 @@ The stop report prints the same fix as its `next` step.
 
 ## Probe health and readiness
 
-The facade listener answers two probes without authentication, for load balancers and
-orchestrators:
+Use `/health` and `/ready` on the facade, standalone payments, or job hook listener.
+Both probes accept unauthenticated `GET` and `HEAD`. Responses carry `Cache-Control: no-store`,
+and `HEAD` omits the body.
 
-- `GET /health` answers 200 `{"status":"ok"}` and does no work.
-- `GET /ready` answers 200 when the journal migrations match the binary
-  and the runtime role holds its journal privileges, and 503 `{"status":"not-ready"}` otherwise.
-  It reads the journal store and never contacts a source.
+- `GET /health` returns 200 with `{"status":"ok"}` without querying the database.
+- `GET /ready` returns 200 when the listener's local checks pass and 503 with `{"status":"not-ready"}` otherwise.
 
-A successful readiness body contains `status: ready`, `posture` and
+The facade checks that the journal migrations match the binary and that the runtime role holds its journal privileges.
+Both payment modes check the table and sequence privileges needed by the configured payment host.
+The job hook listener checks that the pass loop is running, every required job migration is recorded, and the serving role holds the required grants.
+If the store records a pass posture, it must match the process posture.
+Readiness also closes during shutdown. Probes perform only local, read-only checks and never start a pass or contact an upstream service.
+
+A successful readiness body includes `"status":"ready"`, `posture` and
 `developmentSettings`. Each development setting has a `code` and `pointer`.
 A setting from the payments configuration also names that file in `file`.
 In development, the facade, payment, metrics and job hook listeners add
 `Registry-Posture: development` to every response.
 Each new PostgreSQL request journal row carries the posture declared by the facade process.
 
-Because `/health` and `/ready`
-belong to the listener, a project operation whose path is one of them is unserved, with the
-reason code `adapter.operation.reserved-facade-path` in the effective contract.
+If a job already uses `/health` or `/ready` as a hook path, its `POST` still requires hook authentication.
+On that path, `GET` and `HEAD` serve probes and other methods receive the hook's method refusal.
+
+If a facade binding uses `/health` or `/ready`, Adapter refuses to start with `adapter.project.reserved-facade-path`.
+Change the binding's concrete path and start Adapter again.
 
 {/* Evidence: crates/registry-adapter/src/facade.rs;
+    crates/registry-adapter/src/payments/http.rs run_only;
     crates/registry-adapter/src/journal.rs ready;
     crates/registry-adapter/src/journal.rs append_in_posture;
     crates/registry-adapter/tests/postgres_journal_retention_served.rs
     served_journal_rows_include_the_declared_posture,
-    serve_grants_the_collection_tables_beside_a_project;
+    combined_probes_follow_the_journal_and_configured_payment_store,
+    payments_only_probes_follow_the_payment_store;
+    crates/registry-adapter-job/tests/hook_ingress_postgres.rs
+    hook_listener_probes_follow_the_read_only_job_store_checks,
+    a_colliding_hook_still_authenticates_post_and_readiness_tracks_shutdown;
     crates/registry-adapter/tests/health_routes.rs;
-    crates/registry-adapter-engine/src/load.rs ReservedFacadePath. */}
+    crates/registry-adapter-core/src/checks.rs a_binding_on_a_reserved_facade_path_is_refused */}
 
 ## Scrape metrics
 
