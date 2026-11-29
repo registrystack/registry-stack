@@ -21,6 +21,7 @@ pub const OPENAPI_BYTES: &[u8] = include_bytes!("../openapi.json");
 const _: () = assert!(OPENAPI_BYTES.len() <= MINIMUM_HTTP_RESPONSE_BYTES);
 
 const JSON: &str = "application/json";
+pub(crate) const OPENAPI_JSON: &str = "application/vnd.oai.openapi+json;version=3.1";
 const PROBLEM_JSON: &str = "application/problem+json";
 const DIGEST_LENGTH: usize = 71;
 const DIGEST_PATTERN: &str = "^sha256:[0-9a-f]{64}$";
@@ -234,14 +235,24 @@ pub fn generated_bytes() -> Result<Vec<u8>, serde_json::Error> {
 
 fn document() -> Value {
     let mut paths = Map::new();
-    paths.insert(
-        HEALTH_ROUTE.into(),
-        json!({"get": probe_operation("Process is live")}),
-    );
-    paths.insert(
-        OPENAPI_ROUTE.into(),
-        json!({"get": probe_operation("Exact OpenAPI document")}),
-    );
+    let mut health = probe_operation("Process is live");
+    health["responses"]["200"]["content"] = json!({(JSON): {"schema": {
+        "type": "object",
+        "required": ["status"],
+        "properties": {"status": {"const": "ok"}}
+    }}});
+    paths.insert(HEALTH_ROUTE.into(), json!({"get": health}));
+    let mut openapi = probe_operation("Exact OpenAPI document");
+    openapi["responses"]["200"]["content"] = json!({(OPENAPI_JSON): {"schema": {
+        "type": "object",
+        "required": ["openapi", "info", "paths"],
+        "properties": {
+            "openapi": {"const": "3.1.0"},
+            "info": {"type": "object"},
+            "paths": {"type": "object"}
+        }
+    }}});
+    paths.insert(OPENAPI_ROUTE.into(), json!({"get": openapi}));
     let mut ready = probe_operation("Immutable index is loaded");
     ready["responses"]["200"]["content"] = json!({(JSON): {"schema": {
         "type": "object",
@@ -302,6 +313,7 @@ fn document() -> Value {
             "version": "v1alpha1"
         },
         "paths": paths,
+        "security": [],
         "components": {
             "responses": problem_responses(),
             "schemas": schemas

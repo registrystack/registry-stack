@@ -600,6 +600,21 @@
       "get": {
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "status": {
+                      "const": "ok"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
             "description": "Process is live"
           },
           "400": {
@@ -615,6 +630,29 @@
       "get": {
         "responses": {
           "200": {
+            "content": {
+              "application/vnd.oai.openapi+json;version=3.1": {
+                "schema": {
+                  "properties": {
+                    "info": {
+                      "type": "object"
+                    },
+                    "openapi": {
+                      "const": "3.1.0"
+                    },
+                    "paths": {
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "openapi",
+                    "info",
+                    "paths"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
             "description": "Exact OpenAPI document"
           },
           "400": {
@@ -864,5 +902,6 @@
         "x-registry-maximum-query-bytes": 65536
       }
     }
-  }
+  },
+  "security": []
 }
