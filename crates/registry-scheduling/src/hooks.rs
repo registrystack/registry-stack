@@ -288,8 +288,8 @@ impl ActivatedHooks {
     /// Compile and activate the supplied destination inventory for one
     /// deployed Scheduling policy. It must cover every current declaration;
     /// additional explicit bindings remain available for retained delivery
-    /// rows captured under an earlier policy.
-    #[allow(clippy::too_many_arguments)]
+    /// rows captured under an earlier policy. The runtime identity's posture
+    /// controls which receiver responses the observer worker accepts.
     pub fn activate(
         declarations: &[HookDeclaration],
         configured: &BTreeMap<String, UrlHookDestinationConfig>,
@@ -297,7 +297,6 @@ impl ActivatedHooks {
         identity: HookRuntimeIdentity,
         database_schema: String,
         payload_retention: Duration,
-        peer_policy: registry_platform_httputil::PeerPolicy,
     ) -> Result<Self, HookActivationError> {
         let compiled = Arc::new(CompiledHooks::compile(declarations)?);
         validate_identity(&identity, &database_schema, payload_retention)?;
@@ -305,7 +304,7 @@ impl ActivatedHooks {
             &compiled.destination_ids,
             configured,
             secrets,
-            peer_policy,
+            registry_platform_httputil::PeerPolicy::from_posture(identity.posture),
         )?);
         let delivery_source = format!("urn:registrystack:scheduling:{}", identity.scheduling_id);
         Ok(Self {

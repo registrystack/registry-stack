@@ -965,6 +965,13 @@ async fn configured_completion_worker_retries_a_development_response() {
     for (name, bytes) in [
         ("hook", COMPLETION_TEST_KEY.as_bytes()),
         ("audit", &[7u8; 32][..]),
+        // A public-only issuer key lets the fixture start without discovery.
+        (
+            "issuer-jwks",
+            br#"{"keys":[{"kty":"EC","crv":"P-256","alg":"ES256","kid":"fixture-issuer",
+                "x":"3kpzAK6fK6xyfqbdp0HvfZCqfgz7MajMviKyM6bsNE4",
+                "y":"GkSdSn8xqge52rp9Sv-4qPaw1Q9TJ2eMUyY22flavLU"}]}"#,
+        ),
     ] {
         let path = secrets.join(name);
         std::fs::write(&path, bytes).unwrap();
@@ -993,7 +1000,8 @@ async fn configured_completion_worker_retries_a_development_response() {
             "authentication": {"oidc": {"issuers": {"main": {
                 "issuer": "https://identity.example.test",
                 "audience": "urn:example:casework",
-                "allowedClients": ["test-client"]
+                "allowedClients": ["test-client"],
+                "jwksSource": {"type": "static", "documentRef": "secret:file/issuer-jwks"}
             }}}},
             "audit": {"path": root.path().join("audit.ndjson"), "hashKeyRef": "secret:file/audit"},
             "destinations": {"hooks": {"registry-completion": {
@@ -1049,7 +1057,7 @@ async fn configured_completion_worker_retries_a_development_response() {
             observations: Arc::clone(&observations),
         });
     let server = tokio::spawn(async move { axum::serve(receiver, app).await.unwrap() });
-    let service =
+    let mut service =
         tokio::spawn(async move { registry_casework::serve_from_path(&runtime, declared).await });
 
     let await_state = |expected: &'static str| {
@@ -1067,24 +1075,44 @@ async fn configured_completion_worker_retries_a_development_response() {
                     }
                     tokio::time::sleep(Duration::from_millis(30)).await;
                 }
-            }).await.unwrap()
+            })
+            .await
+            .unwrap_or_else(|_| panic!("review completion delivery did not reach {expected}"))
         }
     };
-    let pending = await_state("pending").await;
-    assert_eq!(pending.get::<_, i16>(1), 1);
-    assert_eq!(
-        pending.get::<_, Option<String>>(2).as_deref(),
-        Some("delivery_failed")
-    );
-    assert_eq!(pending.get::<_, Option<bool>>(3), Some(true));
-    mark_ack.store(false, Ordering::SeqCst);
-    database.execute(
-        "UPDATE casework_review_completion_outbox SET next_attempt_at=now() WHERE request_id=$1",
-        &[&request_id],
-    ).await.unwrap();
-    let delivered = await_state("delivered").await;
-    assert_eq!(delivered.get::<_, i16>(1), 2);
+    let exercise = async {
+        let pending = await_state("pending").await;
+        assert_eq!(pending.get::<_, i16>(1), 1);
+        assert_eq!(
+            pending.get::<_, Option<String>>(2).as_deref(),
+            Some("delivery_failed")
+        );
+        assert_eq!(pending.get::<_, Option<bool>>(3), Some(true));
+        mark_ack.store(false, Ordering::SeqCst);
+        database
+            .execute(
+                "UPDATE casework_review_completion_outbox SET next_attempt_at=now() WHERE request_id=$1",
+                &[&request_id],
+            )
+            .await
+            .unwrap();
+        let delivered = await_state("delivered").await;
+        assert_eq!(delivered.get::<_, i16>(1), 2);
+    };
+    tokio::select! {
+        biased;
+        result = &mut service => match result {
+            Ok(Err(error)) => panic!("Casework service failed: {error}"),
+            Ok(Ok(())) => panic!("Casework service stopped before delivery settled"),
+            Err(error) => panic!("Casework service task failed: {error}"),
+        },
+        () = exercise => {}
+    }
     service.abort();
+    assert!(service
+        .await
+        .expect_err("service task was aborted")
+        .is_cancelled());
     server.abort();
     let received = observations.lock().unwrap();
     assert_eq!(received.len(), 2);

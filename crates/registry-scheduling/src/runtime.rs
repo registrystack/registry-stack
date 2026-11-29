@@ -256,7 +256,6 @@ pub async fn serve_from_path(
         },
         database_schema,
         hook_payload_retention,
-        peer_policy,
     )?;
 
     let reminders = activate_reminder_delivery_with_peer_policy(

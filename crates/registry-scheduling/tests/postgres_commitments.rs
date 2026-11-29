@@ -386,6 +386,7 @@ async fn fixture_publishing_with_hook_url(
         hook_url,
         None,
         registry_platform_config::Posture::Production,
+        1,
     )
     .await
 }
@@ -396,6 +397,7 @@ async fn fixture_publishing_with_hook_and_status(
     hook_url: &str,
     task_grant_status: Option<Arc<TaskGrantStatusRegistry>>,
     posture: registry_platform_config::Posture,
+    hook_maximum_attempts: u8,
 ) -> Fixture {
     let base = std::env::var("SCHEDULING_TEST_DATABASE_URL")
         .expect("SCHEDULING_TEST_DATABASE_URL names a disposable PostgreSQL test server");
@@ -504,7 +506,7 @@ async fn fixture_publishing_with_hook_and_status(
                 .expect("the test hook key reference"),
                 previous_hmac_sha256_key_ref: None,
                 attempt_timeout_milliseconds: 5_000,
-                maximum_attempts: 1,
+                maximum_attempts: hook_maximum_attempts,
             },
         );
     }
@@ -522,7 +524,6 @@ async fn fixture_publishing_with_hook_and_status(
         },
         schema.clone(),
         Duration::from_secs(7 * 24 * 60 * 60),
-        registry_platform_httputil::PeerPolicy::from_posture(posture),
     )
     .expect("activate the scheduling test hooks");
     let (audit, capture) = SchedulingAudit::capture();
@@ -656,6 +657,7 @@ async fn fixture_with_task_status(status: Arc<TaskGrantStatusRegistry>) -> Fixtu
         "http://127.0.0.1:9/scheduling-hooks",
         Some(status),
         registry_platform_config::Posture::Production,
+        1,
     )
     .await
 }
@@ -1989,13 +1991,14 @@ async fn hook_fixture() -> Fixture {
 /// records it, since the worker checks that record in every transaction.
 async fn hook_fixture_at(hook_url: &str) -> Fixture {
     use registry_platform_config::Posture;
-    hook_fixture_postures(hook_url, Posture::Production, Posture::Production).await
+    hook_fixture_postures(hook_url, Posture::Production, Posture::Production, 1).await
 }
 
 async fn hook_fixture_postures(
     hook_url: &str,
     recorded: registry_platform_config::Posture,
     worker: registry_platform_config::Posture,
+    maximum_attempts: u8,
 ) -> Fixture {
     let policy = read_policy(&observer_policy()).expect("the scheduling hook policy");
     let fx = fixture_publishing_with_hook_and_status(
@@ -2004,6 +2007,7 @@ async fn hook_fixture_postures(
         hook_url,
         None,
         worker,
+        maximum_attempts,
     )
     .await;
     registry_platform_activation::append_activation(
@@ -2270,7 +2274,7 @@ async fn hook_delivery_requires_the_workers_posture_to_match() {
         .await;
     let url = format!("{}/scheduling-hooks", destination.uri());
     for worker in [Posture::Development, Posture::Production] {
-        let mut fx = hook_fixture_postures(&url, Posture::Development, worker).await;
+        let mut fx = hook_fixture_postures(&url, Posture::Development, worker, 1).await;
         let transaction = fx.admin.transaction().await.unwrap();
         let verified = registry_platform_hooks::delivery::verify_active_package(
             &transaction,
@@ -2338,6 +2342,7 @@ async fn observer_hook_response_posture_is_enforced_by_the_activated_worker() {
             &format!("{}/scheduling-hooks", receiver.uri()),
             posture,
             posture,
+            1,
         )
         .await;
         let (_, revision) = booked(&fx, 300, 440, "hook-peer-posture").await;
@@ -2372,6 +2377,120 @@ async fn observer_hook_response_posture_is_enforced_by_the_activated_worker() {
         assert_eq!(content.id, envelope.id);
         verify(
             &webhook_keys(b"0123456789abcdef0123456789abcdef"),
+            content,
+            std::time::SystemTime::now(),
+            DELIVERY_TOLERANCE,
+        )
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn production_observer_hook_retries_a_development_response_after_backoff() {
+    use registry_platform_config::Posture;
+
+    let receiver = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/scheduling-hooks"))
+        .respond_with(ResponseTemplate::new(204).append_header("registry-posture", "development"))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&receiver)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/scheduling-hooks"))
+        .respond_with(ResponseTemplate::new(204))
+        .with_priority(2)
+        .expect(1)
+        .mount(&receiver)
+        .await;
+    let fx = hook_fixture_postures(
+        &format!("{}/scheduling-hooks", receiver.uri()),
+        Posture::Production,
+        Posture::Production,
+        2,
+    )
+    .await;
+    booked(&fx, 300, 440, "hook-peer-posture-retry").await;
+    let captured = captured_hook_envelopes(&fx).await;
+    assert_eq!(captured.len(), 1);
+    let (_, _, _, _, envelope, payload) = &captured[0];
+    let delivery = fx
+        .hooks
+        .delivery_service(fx.store.clone(), fx.audit.clone());
+
+    assert_eq!(
+        delivery.deliver_once().await.unwrap(),
+        DeliveryOutcome::RetryScheduled
+    );
+    let pending = fx
+        .admin
+        .query_one(
+            "SELECT s.state, s.attempt,
+                    s.next_attempt_at = s.updated_at + interval '30 seconds',
+                    s.dead_letter_reason, d.operator_replay
+               FROM registry_webhook_delivery_state s JOIN registry_webhook_deliveries d
+                 USING (event_id, compiled_delivery_id)",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(pending.get::<_, String>(0), "pending");
+    assert_eq!(pending.get::<_, i16>(1), 1);
+    assert!(pending.get::<_, bool>(2));
+    assert!(pending.get::<_, Option<String>>(3).is_none());
+    assert!(!pending.get::<_, bool>(4));
+    assert_eq!(
+        delivery.deliver_once().await.unwrap(),
+        DeliveryOutcome::Idle
+    );
+    assert_eq!(receiver.received_requests().await.unwrap().len(), 1);
+
+    assert_eq!(
+        fx.admin
+            .execute(
+                "UPDATE registry_webhook_delivery_state
+                    SET next_attempt_at = transaction_timestamp()
+                  WHERE state = 'pending' AND attempt = 1",
+                &[],
+            )
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        delivery.deliver_once().await.unwrap(),
+        DeliveryOutcome::Delivered
+    );
+    let delivered = fx
+        .admin
+        .query_one(
+            "SELECT state, attempt, next_attempt_at IS NULL
+               FROM registry_webhook_delivery_state",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(delivered.get::<_, String>(0), "delivered");
+    assert_eq!(delivered.get::<_, i16>(1), 2);
+    assert!(delivered.get::<_, bool>(2));
+
+    let audit = hook_delivery_entries(&fx);
+    assert_eq!(audit.len(), 4);
+    assert_eq!(audit[1]["record"]["outcome"], "destination-policy-refused");
+    assert_eq!(audit[1]["record"]["disposition"], "retry-pending");
+    assert_eq!(audit[3]["record"]["outcome"], "delivered");
+    assert_eq!(audit[3]["record"]["disposition"], "delivered");
+    let requests = receiver.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    let keys = webhook_keys(b"0123456789abcdef0123456789abcdef");
+    for request in requests {
+        assert_eq!(&request.body, payload);
+        let content = signed_webhook_content(&request.headers, &request.body);
+        assert_eq!(content.id, envelope.id);
+        verify(
+            &keys,
             content,
             std::time::SystemTime::now(),
             DELIVERY_TOLERANCE,
@@ -2743,7 +2862,6 @@ async fn changed_retained_hook_destination_binding_is_refused() {
         },
         fx.schema.clone(),
         Duration::from_secs(7 * 24 * 60 * 60),
-        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
     )
     .expect("activate the deliberately changed destination");
 
@@ -6289,6 +6407,13 @@ async fn configured_reminder_worker_retries_a_development_response() {
     for (name, bytes) in [
         ("reminder", REMINDER_TEST_KEY.as_bytes()),
         ("audit", &[7u8; 32][..]),
+        // A public-only issuer key lets the fixture start without discovery.
+        (
+            "issuer-jwks",
+            br#"{"keys":[{"kty":"EC","crv":"P-256","alg":"ES256","kid":"fixture-issuer",
+                "x":"3kpzAK6fK6xyfqbdp0HvfZCqfgz7MajMviKyM6bsNE4",
+                "y":"GkSdSn8xqge52rp9Sv-4qPaw1Q9TJ2eMUyY22flavLU"}]}"#,
+        ),
     ] {
         let path = secrets.join(name);
         std::fs::write(&path, bytes).unwrap();
@@ -6296,6 +6421,10 @@ async fn configured_reminder_worker_retries_a_development_response() {
     }
     config["secretProviders"]["file"] = json!({"root": secrets});
     config["audit"]["hashKeyRef"] = json!("secret:file/audit");
+    config["authentication"]["oidc"]["issuers"]["main"]["jwksSource"] = json!({
+        "type": "static",
+        "documentRef": "secret:file/issuer-jwks"
+    });
     config["destinations"]["reminders"] = json!({
         "url": format!("{}/events", receiver.uri()),
         "hmacSha256KeyRef": "secret:file/reminder"
@@ -6332,7 +6461,7 @@ async fn configured_reminder_worker_retries_a_development_response() {
     let (appointment, _) = booked(&fx, 90, 200, "configured-reminder-posture").await;
     let outbox_id = intent_of(&fx, &appointment, "confirmation").await;
     make_intent_due(&fx, outbox_id).await;
-    let service = tokio::spawn(async move {
+    let mut service = tokio::spawn(async move {
         registry_scheduling::runtime::serve_from_path(&runtime, declared).await
     });
 
@@ -6349,21 +6478,36 @@ async fn configured_reminder_worker_retries_a_development_response() {
                 }
             })
             .await
-            .unwrap()
+            .unwrap_or_else(|_| panic!("reminder delivery did not reach {expected}"))
         }
     };
-    assert_eq!(
-        await_state("pending").await,
-        (
-            "pending".to_owned(),
-            1,
-            Some("delivery_failed".to_owned()),
-            Some(30_000)
-        )
-    );
-    make_intent_due(&fx, outbox_id).await;
-    assert_eq!(await_state("delivered").await.1, 2);
+    let exercise = async {
+        assert_eq!(
+            await_state("pending").await,
+            (
+                "pending".to_owned(),
+                1,
+                Some("delivery_failed".to_owned()),
+                Some(30_000)
+            )
+        );
+        make_intent_due(&fx, outbox_id).await;
+        assert_eq!(await_state("delivered").await.1, 2);
+    };
+    tokio::select! {
+        biased;
+        result = &mut service => match result {
+            Ok(Err(error)) => panic!("Scheduling service failed: {error}"),
+            Ok(Ok(())) => panic!("Scheduling service stopped before delivery settled"),
+            Err(error) => panic!("Scheduling service task failed: {error}"),
+        },
+        () = exercise => {}
+    }
     service.abort();
+    assert!(service
+        .await
+        .expect_err("service task was aborted")
+        .is_cancelled());
     let received = receiver.received_requests().await.unwrap();
     assert_eq!(received.len(), 2);
     assert_eq!(received[0].body, received[1].body);

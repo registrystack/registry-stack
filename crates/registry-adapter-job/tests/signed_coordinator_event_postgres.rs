@@ -249,7 +249,7 @@ async fn runtime_binding_activates_the_signed_destination_without_fallback() {
     assert_eq!(pending.sequence, 1);
     assert!(pending.run_id.is_none());
     assert!(!pending.admitted_before);
-    let state = store::read_state(&**client, "case-daily")
+    let state = store::read_state(&client, "case-daily")
         .await
         .unwrap()
         .unwrap();
