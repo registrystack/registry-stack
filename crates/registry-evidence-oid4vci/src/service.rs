@@ -1532,7 +1532,7 @@ fn holder_public_key(jwk: &PublicJwk) -> Option<HolderPublicKey> {
 /// Map any failed check on the offer boundary to its OAuth JSON refusal
 /// response through the shared [`registry_platform_authcommon::RefusalClass`],
 /// so a new check cannot get a status without a class.
-#[deny(clippy::wildcard_enum_match_arm)]
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 fn offer_refusal_response(check: FailedCheck, missing_credential: bool) -> Response {
     use registry_platform_authcommon::RefusalClass;
     match check.class() {
@@ -1615,26 +1615,28 @@ async fn authorize_offer(
 /// unreadable header, or the Bearer scheme with no token after it, is a
 /// malformed credential.
 fn bearer_credential(headers: &HeaderMap) -> Result<&str, FailedCheck> {
-    let value = headers
-        .get(AUTHORIZATION)
-        .ok_or(FailedCheck::CredentialMissing)?
-        .to_str()
-        .map_err(|_| FailedCheck::CredentialMalformed)?;
-    let Some((scheme, credential)) = value.split_once(' ') else {
-        return Err(if value.eq_ignore_ascii_case("Bearer") {
-            FailedCheck::CredentialMalformed
-        } else {
-            FailedCheck::CredentialMissing
-        });
-    };
-    if !scheme.eq_ignore_ascii_case("Bearer") {
-        return Err(FailedCheck::CredentialMissing);
-    }
-    let credential = credential.trim();
-    if credential.is_empty() {
+    let mut values = headers.get_all(AUTHORIZATION).iter();
+    let value = values.next().ok_or(FailedCheck::CredentialMissing)?;
+    if values.next().is_some() {
         return Err(FailedCheck::CredentialMalformed);
     }
-    Ok(credential)
+    let value = value
+        .to_str()
+        .map_err(|_| FailedCheck::CredentialMalformed)?;
+    registry_platform_authcommon::parse_bearer_token(value).map_err(|error| {
+        const SCHEME: &[u8] = b"Bearer";
+        let is_scheme_prefix = value.len() <= SCHEME.len()
+            && SCHEME[..value.len()].eq_ignore_ascii_case(value.as_bytes());
+        if matches!(
+            error,
+            registry_platform_authcommon::BearerParseError::Malformed
+        ) && !is_scheme_prefix
+        {
+            FailedCheck::CredentialMissing
+        } else {
+            error.failed_check()
+        }
+    })
 }
 
 /// The system clock, which is the reading a serving process takes.
@@ -1941,6 +1943,18 @@ mod tests {
             classify(Some(b"Basic")),
             Err(FailedCheck::CredentialMissing)
         );
+        // Short prefixes of "Bearer" intentionally map to CredentialMalformed
+        // to match Evidence's `is_scheme_prefix` rule, while bare non-Bearer
+        // schemes such as "Basic" preserve CredentialMissing.
+        assert_eq!(classify(Some(b"")), Err(FailedCheck::CredentialMalformed));
+        assert_eq!(
+            classify(Some(b"Bea")),
+            Err(FailedCheck::CredentialMalformed)
+        );
+        assert_eq!(
+            classify(Some(b"Bear")),
+            Err(FailedCheck::CredentialMalformed)
+        );
         assert_eq!(
             classify(Some(b"Bearer ")),
             Err(FailedCheck::CredentialMalformed)
@@ -1953,6 +1967,31 @@ mod tests {
             classify(Some(&[0xff, 0xfe])),
             Err(FailedCheck::CredentialMalformed)
         );
+    }
+
+    #[test]
+    fn bearer_credential_rejects_repeated_whitespace_and_comma_headers() {
+        let mut repeated = HeaderMap::new();
+        repeated.append(AUTHORIZATION, HeaderValue::from_static("Bearer first"));
+        repeated.append(AUTHORIZATION, HeaderValue::from_static("Bearer second"));
+        assert_eq!(
+            bearer_credential(&repeated),
+            Err(FailedCheck::CredentialMalformed)
+        );
+        for invalid in [
+            "Bearer  abc",
+            "Bearer abc def",
+            "Bearer abc,def",
+            "Bearer abc ",
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(AUTHORIZATION, HeaderValue::from_static(invalid));
+            assert_eq!(
+                bearer_credential(&headers),
+                Err(FailedCheck::CredentialMalformed),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]
@@ -6101,6 +6140,54 @@ mod tests {
                 .json(&offer_body(false))
                 .await,
         );
+
+        struct FixedOfferRefusal(fn() -> AuthorizationError);
+        #[async_trait]
+        impl OfferAuthorizer for FixedOfferRefusal {
+            async fn authorize(&self, _: &str) -> Result<AuthorizedOffer, AuthorizationError> {
+                Err((self.0)())
+            }
+        }
+        let actor_kind_service = Arc::new(DeliveryService::with_halves(
+            load_deployment(directory.path()),
+            Arc::new(FixedOfferRefusal(|| {
+                AuthorizationError::Refused(FailedCheck::ActorKind)
+            })),
+            Arc::new(RecordingIssuer::new()),
+            test_audit(),
+        ));
+        let actor_kind_server = TestServer::new(build_app(Arc::clone(&actor_kind_service)));
+        services.push(actor_kind_service);
+        current.set(7);
+        put(
+            "offer-actor-kind-refused",
+            Some(FailedCheck::ActorKind),
+            actor_kind_server
+                .post(OFFERS_PATH)
+                .add_header("authorization", format!("Bearer {OFFER_TOKEN}"))
+                .json(&offer_body(false))
+                .await,
+        );
+        let dev_assertion_service = Arc::new(DeliveryService::with_halves(
+            load_deployment(directory.path()),
+            Arc::new(FixedOfferRefusal(|| {
+                AuthorizationError::DevelopmentAssertion
+            })),
+            Arc::new(RecordingIssuer::new()),
+            test_audit(),
+        ));
+        let dev_assertion_server = TestServer::new(build_app(Arc::clone(&dev_assertion_service)));
+        services.push(dev_assertion_service);
+        current.set(8);
+        put(
+            "offer-development-assertion",
+            Some(FailedCheck::TaskGrantClaims),
+            dev_assertion_server
+                .post(OFFERS_PATH)
+                .add_header("authorization", format!("Bearer {OFFER_TOKEN}"))
+                .json(&offer_body(false))
+                .await,
+        );
         (cases, services)
     }
 
@@ -6388,5 +6475,26 @@ mod tests {
             metrics_text.contains("error=\"access_denied\""),
             "{metrics_text}"
         );
+
+        // A development-marked token that also triggers an ActorKind conflict
+        // must be refused as 401 invalid_token (`task-grant-claims`), never
+        // 403 access_denied (`actor-kind`).
+        let dev_kind_conflict = sign(json!({
+            "registry_actor_kind": "human",
+            registry_platform_oidc::POSTURE_CLAIM: "development",
+        }));
+        let res = declared_server
+            .post(OFFERS_PATH)
+            .add_header("authorization", format!("Bearer {dev_kind_conflict}"))
+            .json(&offer_body(false))
+            .await;
+        assert_eq!(res.status_code(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            res.maybe_header("www-authenticate")
+                .and_then(|v| v.to_str().ok().map(str::to_owned))
+                .as_deref(),
+            Some("Bearer")
+        );
+        assert_eq!(res.json::<Value>()["error"], "invalid_token");
     }
 }

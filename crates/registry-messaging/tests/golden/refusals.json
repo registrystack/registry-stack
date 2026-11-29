@@ -205,6 +205,23 @@
   },
   {
     "body": {
+      "code": "authentication.refused",
+      "detail": "The bearer credential is missing, invalid, or expired. Sign in again.",
+      "status": 401,
+      "title": "Authentication refused",
+      "type": "https://id.registrystack.org/problems/registry-messaging/authentication/refused"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/problem+json",
+      "retry-after": null,
+      "www-authenticate": "Bearer"
+    },
+    "name": "development-marked token",
+    "status": 401
+  },
+  {
+    "body": {
       "code": "message.not-visible",
       "detail": "No message with this identifier is visible to the caller.",
       "status": 404,

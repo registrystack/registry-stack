@@ -261,6 +261,36 @@ async fn answers() -> Value {
         &create(&down, Some(&bearer(&down_token))).await,
     );
 
+    let dev_harness = Harness::new(&Options::default()).await;
+    let (dev_server, _) = dev_harness.server().await;
+    let dev_marked = dev_harness.idp.issue_access_token_with_claims(
+        "portal",
+        "user-1",
+        common::AUDIENCE,
+        common::SESSION_SCOPE,
+        i64::try_from(common::now() + 300).unwrap(),
+        std::collections::BTreeMap::from([(
+            registry_platform_oidc::POSTURE_CLAIM.to_owned(),
+            json!("development"),
+        )]),
+    );
+    put(
+        "create-development-assertion",
+        &create(&dev_server, Some(&bearer(&dev_marked))).await,
+    );
+
+    let actor_kind_harness = Harness::new(&Options {
+        applicant_actor_kind: Some("agent"),
+        ..Options::default()
+    })
+    .await;
+    let (actor_kind_server, _) = actor_kind_harness.server().await;
+    let actor_kind_token = actor_kind_harness.applicant_token("portal", "user-1");
+    put(
+        "create-actor-kind-refused",
+        &create(&actor_kind_server, Some(&bearer(&actor_kind_token))).await,
+    );
+
     Value::Object(answers)
 }
 
@@ -310,4 +340,47 @@ async fn the_development_body_names_the_failed_check_and_production_does_not() {
         assert_eq!(response.status_code(), axum::http::StatusCode::UNAUTHORIZED);
         assert_eq!(response.json::<Value>()["failedCheck"].as_str(), expected);
     }
+}
+
+#[tokio::test]
+async fn development_assertion_precedes_actor_kind_refusal() {
+    let harness = Harness::new(&Options {
+        applicant_actor_kind: Some("agent"),
+        ..Options::default()
+    })
+    .await;
+    let (server, service) = harness.server().await;
+    // A development-marked token whose actor kind conflicts with `actorKind: agent`
+    // must be refused as 401 unauthorized (`task-grant-claims`), never 403
+    // forbidden (`actor-kind`).
+    let token = harness.idp.issue_access_token_with_claims(
+        "portal",
+        "user-1",
+        common::AUDIENCE,
+        common::SESSION_SCOPE,
+        i64::try_from(common::now() + 300).unwrap(),
+        std::collections::BTreeMap::from([(
+            registry_platform_oidc::POSTURE_CLAIM.to_owned(),
+            json!("development"),
+        )]),
+    );
+    let response = create(&server, Some(&bearer(&token))).await;
+    assert_eq!(
+        response.status_code(),
+        axum::http::StatusCode::UNAUTHORIZED,
+        "{}",
+        response.text()
+    );
+    assert_eq!(
+        response
+            .maybe_header("www-authenticate")
+            .as_ref()
+            .and_then(|value| value.to_str().ok()),
+        Some("Bearer")
+    );
+    let body = response.json::<Value>();
+    assert!(body.get("failedCheck").is_none(), "{body}");
+    let counter = service.metrics().refusal_recorder().counter();
+    assert_eq!(counter.get(&["task-grant-claims"]), Some(1));
+    assert_eq!(counter.get(&["actor-kind"]), Some(0));
 }

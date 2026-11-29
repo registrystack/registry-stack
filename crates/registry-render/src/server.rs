@@ -28,8 +28,8 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
 use registry_platform_authcommon::{
-    parse_bearer_token, validate_api_key_entropy, BearerParseError, DeclaredScope, FailedCheck,
-    RefusalClass, RefusalNote, RefusalRecorder, MIN_API_KEY_ENTROPY_BYTES,
+    parse_bearer_token, validate_api_key_entropy, DeclaredScope, FailedCheck, RefusalClass,
+    RefusalNote, RefusalRecorder, MIN_API_KEY_ENTROPY_BYTES,
 };
 use registry_platform_canonical_json::parse_json_preserving_integers;
 use registry_platform_config::{DeclaredPosture, PostureReport};
@@ -519,7 +519,7 @@ async fn require_seal_bearer(
 
 /// Map any failed check to its HTTP refusal problem through the shared
 /// [`RefusalClass`], so a new check cannot get a status without a class.
-#[deny(clippy::wildcard_enum_match_arm)]
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 const fn refusal_problem_kind(check: FailedCheck) -> ProblemKind {
     match check.class() {
         RefusalClass::Credential => ProblemKind::Unauthorized,
@@ -1123,15 +1123,8 @@ async fn authorized(
         ));
     }
     let malformed = || AuthenticationError::refused_by(FailedCheck::CredentialMalformed);
-    let token =
-        parse_bearer_token(value.to_str().map_err(|_| malformed())?).map_err(
-            |error| match error {
-                BearerParseError::InvalidScheme => {
-                    AuthenticationError::refused_by(FailedCheck::CredentialMissing)
-                }
-                _ => malformed(),
-            },
-        )?;
+    let token = parse_bearer_token(value.to_str().map_err(|_| malformed())?)
+        .map_err(|error| AuthenticationError::refused_by(error.failed_check()))?;
     if let Some(callers) = &service.oidc {
         let verified = callers.authenticate(token, route).await?;
         return Ok(Caller {
@@ -2941,6 +2934,8 @@ mod tests {
         Legacy,
         /// An OIDC verifier over a static key set.
         Oidc,
+        /// An OIDC verifier whose issuer declares service actor kind.
+        OidcDeclaredService,
         /// The legacy API key on a service that loaded a seal.
         LegacySealed,
         /// An OIDC verifier and a seal that allows a different client.
@@ -2956,6 +2951,13 @@ mod tests {
         let inner = Arc::get_mut(&mut service).expect("fixture owns service");
         if matches!(mode, Mode::Oidc | Mode::OidcSealed) {
             inner.oidc = Some(crate::auth::tests::test_callers());
+        }
+        if matches!(mode, Mode::OidcDeclaredService) {
+            inner.oidc = Some(crate::auth::tests::test_callers_with_declared(
+                registry_platform_oidc::DeclaredKinds::Issuer(
+                    registry_platform_oidc::ActorKind::Service,
+                ),
+            ));
         }
         if matches!(mode, Mode::Outage) {
             let origin = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -3148,6 +3150,32 @@ mod tests {
                 "/v1/document-types",
                 token_header(serde_json::json!({"client_id":CANARY_CLIENT})),
                 "token-client",
+            ),
+            RefusalCase::new(
+                "actor-kind-malformed",
+                Mode::Oidc,
+                Method::GET,
+                "/v1/document-types",
+                token_header(serde_json::json!({"registry_actor_kind":"robot"})),
+                "actor-kind",
+            ),
+            RefusalCase::new(
+                "actor-kind-conflict",
+                Mode::OidcDeclaredService,
+                Method::GET,
+                "/v1/document-types",
+                token_header(serde_json::json!({"registry_actor_kind":"human"})),
+                "actor-kind",
+            ),
+            RefusalCase::new(
+                "development-assertion",
+                Mode::Oidc,
+                Method::GET,
+                "/v1/document-types",
+                token_header(serde_json::json!({
+                    registry_platform_oidc::POSTURE_CLAIM: "development"
+                })),
+                "task-grant-claims",
             ),
             RefusalCase::new(
                 "scope-on-render-route",

@@ -583,7 +583,7 @@ fn refused(mut response: Response, check: FailedCheck) -> Response {
 
 /// Every failed check maps to its problem code through the shared refusal
 /// classification, so a new check cannot pick a status without a class.
-#[deny(clippy::wildcard_enum_match_arm)]
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 const fn refusal_problem_for_check(check: FailedCheck) -> ProblemCode {
     match check.class() {
         RefusalClass::Credential => ProblemCode::Unauthorized,
@@ -627,11 +627,15 @@ fn forbidden(check: FailedCheck) -> Response {
 /// A development-marked token at a production verifier keeps the `401`
 /// credential challenge because the token itself is unacceptable to this
 /// deployment's trust posture.
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 fn refused_by(error: AuthError) -> Response {
     let check = error.failed_check();
-    let mut response = match error {
+    let mut response = match &error {
         AuthError::DevelopmentAssertion => unauthorized(check),
-        _ => match refusal_problem_for_check(check) {
+        AuthError::Refused(_)
+        | AuthError::KeySource
+        | AuthError::Caller(_)
+        | AuthError::Scope(_) => match refusal_problem_for_check(check) {
             ProblemCode::Unauthorized => unauthorized(check),
             ProblemCode::Forbidden => forbidden(check),
             ProblemCode::IssuerUnavailable => issuer_unavailable_answer(),
@@ -642,7 +646,20 @@ fn refused_by(error: AuthError) -> Response {
                 ),
                 check,
             ),
-            code => refused(problem_answer(code, code.detail()), check),
+            code @ (ProblemCode::AuditUnavailable
+            | ProblemCode::BodyTooLarge
+            | ProblemCode::Capacity
+            | ProblemCode::InternalError
+            | ProblemCode::InvalidRequest
+            | ProblemCode::MethodNotAllowed
+            | ProblemCode::NotFound
+            | ProblemCode::NotYetPresented
+            | ProblemCode::RequestNotFound
+            | ProblemCode::RequestTimeout
+            | ProblemCode::SessionNotFound
+            | ProblemCode::UnknownPolicy
+            | ProblemCode::UnsupportedMediaType
+            | ProblemCode::WalletError) => refused(problem_answer(code, code.detail()), check),
         },
     };
     match error {
@@ -762,13 +779,16 @@ async fn ready(State(service): State<Arc<VerifierService>>) -> Response {
     }
 }
 
-/// The `Authorization` header as text. A header that is present but not
-/// readable as text reads as an empty value, which the authenticator refuses as
-/// a malformed credential rather than counting it as absent.
+/// The `Authorization` header as text. A header that is present but repeated
+/// or not readable as text reads as an empty value, which the authenticator
+/// refuses as a malformed credential rather than counting it as absent.
 fn authorization_header(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get(AUTHORIZATION)
-        .map(|value| value.to_str().unwrap_or_default())
+    let mut values = headers.get_all(AUTHORIZATION).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        return Some("");
+    }
+    Some(value.to_str().unwrap_or_default())
 }
 
 /// Authenticate the applicant, or return the response that refuses them.
@@ -1694,6 +1714,35 @@ mod tests {
                 .and_then(|value| value.to_str().ok()),
             Some("Bearer")
         );
+    }
+
+    #[test]
+    fn authorization_header_rejects_repeated_and_unreadable_fields() {
+        let empty = HeaderMap::new();
+        assert_eq!(authorization_header(&empty), None);
+
+        let mut single = HeaderMap::new();
+        single.insert(AUTHORIZATION, HeaderValue::from_static("Bearer abc"));
+        assert_eq!(authorization_header(&single), Some("Bearer abc"));
+
+        let mut repeated = HeaderMap::new();
+        repeated.append(AUTHORIZATION, HeaderValue::from_static("Bearer first"));
+        repeated.append(AUTHORIZATION, HeaderValue::from_static("Bearer second"));
+        let repeated_value = authorization_header(&repeated);
+        assert_eq!(repeated_value, Some(""));
+        assert_eq!(
+            registry_platform_authcommon::parse_bearer_token(repeated_value.unwrap())
+                .unwrap_err()
+                .failed_check(),
+            FailedCheck::CredentialMalformed
+        );
+
+        let mut unreadable = HeaderMap::new();
+        unreadable.insert(
+            AUTHORIZATION,
+            HeaderValue::from_bytes(b"Bearer \xff\xfe").unwrap(),
+        );
+        assert_eq!(authorization_header(&unreadable), Some(""));
     }
 
     #[test]

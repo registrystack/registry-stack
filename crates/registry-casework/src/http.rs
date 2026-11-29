@@ -1966,14 +1966,20 @@ async fn authenticate_delegated_staff_read<'a>(
 }
 
 /// The bearer token of a request, or the refusal that names why there is
-/// none: no header, a scheme other than Bearer, or a value that is not a
-/// well-formed bearer credential.
+/// none: no header, a scheme other than Bearer, or a value that is repeated or
+/// not a well-formed bearer credential.
 fn bearer_credential(headers: &HeaderMap) -> Result<&str, HttpError> {
-    let Some(value) = headers.get(AUTHORIZATION) else {
+    let mut values = headers.get_all(AUTHORIZATION).iter();
+    let Some(value) = values.next() else {
         return Err(HttpError::AuthenticationRefused(
             FailedCheck::CredentialMissing,
         ));
     };
+    if values.next().is_some() {
+        return Err(HttpError::AuthenticationRefused(
+            FailedCheck::CredentialMalformed,
+        ));
+    }
     let value = value
         .to_str()
         .map_err(|_| HttpError::AuthenticationRefused(FailedCheck::CredentialMalformed))?;
@@ -1982,10 +1988,7 @@ fn bearer_credential(headers: &HeaderMap) -> Result<&str, HttpError> {
 
 /// The refusal for an `Authorization` value that is not a bearer credential.
 fn bearer_refusal(error: BearerParseError) -> HttpError {
-    HttpError::AuthenticationRefused(match error {
-        BearerParseError::InvalidScheme => FailedCheck::CredentialMissing,
-        _ => FailedCheck::CredentialMalformed,
-    })
+    HttpError::AuthenticationRefused(error.failed_check())
 }
 
 fn source_profile(headers: &HeaderMap) -> Result<&str, HttpError> {
@@ -2238,6 +2241,7 @@ impl From<RouteAuthError> for HttpError {
         }
     }
 }
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 fn refusal_from_check(check: FailedCheck) -> HttpError {
     match check.class() {
         RefusalClass::Credential => HttpError::AuthenticationRefused(check),
@@ -2247,6 +2251,7 @@ fn refusal_from_check(check: FailedCheck) -> HttpError {
 }
 
 impl From<AuthenticationError> for HttpError {
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
     fn from(error: AuthenticationError) -> Self {
         match error {
             AuthenticationError::DevelopmentAssertion => {
@@ -2275,7 +2280,7 @@ impl HttpError {
     /// The check a refused request failed, for the operator's counter and
     /// log line. `None` for an answer that is not an authentication or
     /// authorization refusal. Never written to a response.
-    #[deny(clippy::wildcard_enum_match_arm)]
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
     fn failed_check(&self) -> Option<FailedCheck> {
         match self {
             Self::AuthenticationRefused(check)
@@ -3805,6 +3810,15 @@ mod tests {
         );
         assert!(matches!(
             bearer_credential(&unreadable),
+            Err(HttpError::AuthenticationRefused(
+                FailedCheck::CredentialMalformed
+            ))
+        ));
+        let mut repeated = HeaderMap::new();
+        repeated.append(AUTHORIZATION, "Bearer first".parse().unwrap());
+        repeated.append(AUTHORIZATION, "Bearer second".parse().unwrap());
+        assert!(matches!(
+            bearer_credential(&repeated),
             Err(HttpError::AuthenticationRefused(
                 FailedCheck::CredentialMalformed
             ))

@@ -286,7 +286,7 @@ impl AuthenticationError {
     /// The check this refusal failed. A new variant does not compile until it
     /// names its check.
     #[must_use]
-    #[deny(clippy::wildcard_enum_match_arm)]
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
     pub const fn failed_check(&self) -> FailedCheck {
         match self {
             Self::Refused(check) | Self::Claims(check) | Self::Profile(check) => *check,

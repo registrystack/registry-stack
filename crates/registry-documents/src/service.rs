@@ -247,7 +247,7 @@ impl RefusalCode {
     /// code, so a code added to the vocabulary does not compile until it
     /// declares which side it is on.
     #[must_use]
-    #[deny(clippy::wildcard_enum_match_arm)]
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
     pub const fn of(problem: ProblemCode) -> Option<Self> {
         match problem {
             ProblemCode::AuthenticationRefused => Some(Self::AuthenticationRefused),
@@ -369,7 +369,7 @@ impl ServiceError {
 
     /// The check this answer failed, when it is a refusal.
     #[must_use]
-    #[deny(clippy::wildcard_enum_match_arm)]
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
     pub const fn failed_check(&self) -> Option<FailedCheck> {
         match self {
             Self::Problem(_) => None,

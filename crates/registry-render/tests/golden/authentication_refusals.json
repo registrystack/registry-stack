@@ -1,5 +1,48 @@
 {
+  "actor-kind-conflict": {
+    "body": {
+      "code": "render.forbidden",
+      "detail": "The verified credential is not admitted for this Render resource.",
+      "status": 403,
+      "title": "forbidden",
+      "type": "https://render.registrystack.org/problems/forbidden"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/problem+json"
+    },
+    "status": 403
+  },
+  "actor-kind-malformed": {
+    "body": {
+      "code": "render.forbidden",
+      "detail": "The verified credential is not admitted for this Render resource.",
+      "status": 403,
+      "title": "forbidden",
+      "type": "https://render.registrystack.org/problems/forbidden"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/problem+json"
+    },
+    "status": 403
+  },
   "compact-token-shape": {
+    "body": {
+      "code": "render.unauthorized",
+      "detail": "Present a valid bearer credential for this Render resource.",
+      "status": 401,
+      "title": "unauthorized",
+      "type": "https://render.registrystack.org/problems/unauthorized"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/problem+json",
+      "www-authenticate": "Bearer"
+    },
+    "status": 401
+  },
+  "development-assertion": {
     "body": {
       "code": "render.unauthorized",
       "detail": "Present a valid bearer credential for this Render resource.",

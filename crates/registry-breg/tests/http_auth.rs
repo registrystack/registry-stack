@@ -4778,3 +4778,50 @@ async fn a_row_boundary_reads_only_the_claim_it_names() {
         .expect("jurisdiction row boundary");
     assert_eq!(jurisdiction.values(), &BTreeSet::from(["north".to_owned()]));
 }
+
+#[tokio::test]
+async fn development_assertion_precedes_actor_kind_refusal() {
+    let harness = Harness::new().await;
+    // A development-marked token that also lacks both `registry_actor_kind` and
+    // `scope` (an identity-only token) must be refused as `401
+    // platform.task-grant.development-assertion` (`task-grant-claims`), never
+    // `403 profile.not-authorized` (`actor-kind`).
+    let mut claims = valid_claims();
+    for claim in ["registry_actor_kind", "scope"] {
+        claims
+            .as_object_mut()
+            .expect("claims are an object")
+            .remove(claim);
+    }
+    claims[registry_platform_oidc::POSTURE_CLAIM] = json!("development");
+    let token = harness.idp.mint_token(claims);
+
+    let response = harness
+        .send(
+            &format!("/v1/records/cases/{RECORD_ID}"),
+            &[bearer(&token)],
+            None,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        response
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .and_then(|value| value.to_str().ok()),
+        Some("Bearer")
+    );
+    assert_eq!(
+        refusal_note(&response).check,
+        registry_platform_authcommon::FailedCheck::TaskGrantClaims
+    );
+    let body = body_json(response).await;
+    assert_eq!(
+        body["code"],
+        registry_platform_oidc::DEVELOPMENT_ASSERTION_CODE
+    );
+    assert!(
+        body.get("failedCheck").is_none(),
+        "production refusal body must not carry failedCheck: {body}"
+    );
+}

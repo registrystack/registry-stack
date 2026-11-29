@@ -621,6 +621,8 @@ async fn every_authentication_refusal_is_counted_logged_and_unchanged_on_the_wir
     object_principal["registry_principal"] = json!({"value": PRINCIPAL});
     let mut malformed_actor_kind = valid_claims();
     malformed_actor_kind["registry_actor_kind"] = json!(["service"]);
+    let mut development_marked = valid_claims();
+    development_marked[registry_platform_oidc::POSTURE_CLAIM] = json!("development");
     let bearer = |token: &str| format!("Bearer {token}");
 
     for (name, check, request) in [
@@ -689,6 +691,11 @@ async fn every_authentication_refusal_is_counted_logged_and_unchanged_on_the_wir
             "actor-kind-is-not-a-string",
             "actor-kind",
             read_request(&record, &[&bearer(&plain.token(malformed_actor_kind))]),
+        ),
+        (
+            "development-marked-token",
+            "task-grant-claims",
+            read_request(&record, &[&bearer(&plain.token(development_marked))]),
         ),
         (
             "token-type-is-not-admitted",

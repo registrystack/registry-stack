@@ -628,6 +628,7 @@ fn denied(check: FailedCheck) -> CoordinatorError {
 fn admitted_subject(subject: &str) -> bool {
     !subject.is_empty() && subject.len() <= 512 && !subject.chars().any(char::is_control)
 }
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 fn verification_error(refusal: registry_platform_oidc::CallerRefusal) -> CoordinatorError {
     use registry_platform_authcommon::RefusalClass;
     if matches!(refusal.error, OidcError::DevelopmentAssertion) {

@@ -1233,3 +1233,331 @@ async fn peer_policy_controls_development_marked_tokens_across_entries_and_excha
         .await
         .expect("default set admits marked delegated token");
 }
+
+#[tokio::test]
+async fn development_mark_precedes_client_and_kind_while_preserving_verified_trust_checks() {
+    use crate::{ASSERTION_ISSUER_CLAIM, DEVELOPMENT_ASSERTION_CODE, POSTURE_CLAIM};
+    use std::collections::{BTreeMap, HashSet};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    const ASSERTION_AUTHORITY: &str = "https://idp.example.org";
+
+    let uri_a = serve_jwks("a-key", SECRET_A).await;
+    let fetcher_a = Arc::new(JwksFetcher::new_with_fetch_url_policy(
+        uri_a,
+        fetcher_config(),
+        FetchUrlPolicy::https_or_loopback(),
+    ));
+    let mut config_a = TokenVerifierConfig::access_token_profile(
+        ISSUER_A,
+        vec!["registry-api".to_owned()],
+        vec![Algorithm::HS256],
+        crate::access_token_typ_set("at+jwt"),
+    )
+    .with_allowed_clients(vec!["case-portal".to_owned()])
+    .with_assertion_issuers(BTreeMap::from([(
+        "case-portal".to_owned(),
+        vec![ASSERTION_AUTHORITY.to_owned()],
+    )]))
+    .with_max_token_lifetime(Some(Duration::from_secs(300)));
+    config_a.denied_kids = HashSet::from(["denied-key".to_owned()]);
+
+    let build_set = |peer_policy: PeerPolicy| {
+        let entry_a = IssuerEntry::new(
+            "a",
+            TokenVerifier::new(config_a.clone(), Arc::clone(&fetcher_a)),
+            DeclaredKinds::None,
+        );
+        IssuerSet::new(vec![entry_a], ClaimNames::default())
+            .expect("single entry")
+            .with_peer_policy(peer_policy)
+    };
+    let refusing = build_set(PeerPolicy::RefuseDevelopmentPeer);
+    let accepting = build_set(PeerPolicy::AcceptDevelopmentPeer);
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+
+    // Combined signed faults where signature, issuer, audience, time, type, and
+    // trust checks succeed: the production development mark must win over
+    // unlisted client, empty client members, and actor-kind failures.
+    for (label, token) in [
+        (
+            "unlisted client",
+            sign(
+                "a-key",
+                SECRET_A,
+                Some("at+jwt"),
+                claims(
+                    ISSUER_A,
+                    json!({
+                        "client_id": "unlisted-client",
+                        "iat": now,
+                        "exp": now + 120,
+                        POSTURE_CLAIM: "development",
+                    }),
+                ),
+            ),
+        ),
+        (
+            "empty azp",
+            sign(
+                "a-key",
+                SECRET_A,
+                Some("at+jwt"),
+                claims(
+                    ISSUER_A,
+                    json!({
+                        "azp": "",
+                        "client_id": "case-portal",
+                        "iat": now,
+                        "exp": now + 120,
+                        POSTURE_CLAIM: "development",
+                    }),
+                ),
+            ),
+        ),
+        (
+            "empty client_id",
+            sign(
+                "a-key",
+                SECRET_A,
+                Some("at+jwt"),
+                claims(
+                    ISSUER_A,
+                    json!({
+                        "client_id": "",
+                        "iat": now,
+                        "exp": now + 120,
+                        POSTURE_CLAIM: "development",
+                    }),
+                ),
+            ),
+        ),
+        (
+            "unlisted client and malformed actor kind",
+            sign(
+                "a-key",
+                SECRET_A,
+                Some("at+jwt"),
+                claims(
+                    ISSUER_A,
+                    json!({
+                        "client_id": "unlisted-client",
+                        "registry_actor_kind": "robot",
+                        "iat": now,
+                        "exp": now + 120,
+                        POSTURE_CLAIM: "development",
+                    }),
+                ),
+            ),
+        ),
+    ] {
+        let refused = refusing
+            .verify(&token)
+            .await
+            .expect_err(&format!("{label} must be refused"));
+        assert!(
+            matches!(refused.error, OidcError::DevelopmentAssertion),
+            "{label}: expected DevelopmentAssertion, got {:?}",
+            refused.error
+        );
+        assert_eq!(refused.failed_check(), FailedCheck::TaskGrantClaims);
+        assert_eq!(refused.error.code(), Some(DEVELOPMENT_ASSERTION_CODE));
+    }
+
+    // Ordinary client enforcement stays intact when the mark does not require
+    // refusal (unmarked in production, or marked under AcceptDevelopmentPeer).
+    let unmarked_unlisted = sign(
+        "a-key",
+        SECRET_A,
+        Some("at+jwt"),
+        claims(
+            ISSUER_A,
+            json!({"client_id": "unlisted-client", "iat": now, "exp": now + 120}),
+        ),
+    );
+    let unmarked_empty_azp = sign(
+        "a-key",
+        SECRET_A,
+        Some("at+jwt"),
+        claims(
+            ISSUER_A,
+            json!({"azp": "", "client_id": "case-portal", "iat": now, "exp": now + 120}),
+        ),
+    );
+    let marked_unlisted = sign(
+        "a-key",
+        SECRET_A,
+        Some("at+jwt"),
+        claims(
+            ISSUER_A,
+            json!({
+                "client_id": "unlisted-client",
+                "iat": now,
+                "exp": now + 120,
+                POSTURE_CLAIM: "development",
+            }),
+        ),
+    );
+    for (label, set, token) in [
+        (
+            "unmarked unlisted in production",
+            &refusing,
+            &unmarked_unlisted,
+        ),
+        (
+            "unmarked empty azp in production",
+            &refusing,
+            &unmarked_empty_azp,
+        ),
+        (
+            "marked unlisted in development",
+            &accepting,
+            &marked_unlisted,
+        ),
+    ] {
+        let refused = set.verify(token).await.expect_err(label);
+        assert!(
+            matches!(refused.error, OidcError::ClientNotAllowed),
+            "{label}: expected ClientNotAllowed, got {:?}",
+            refused.error
+        );
+        assert_eq!(refused.failed_check(), FailedCheck::TokenClient);
+    }
+
+    // Verified signature, issuer, audience, time, type, and trust checks must
+    // still run before the production development mark is recognized.
+    let marked_bad_sig = sign(
+        "a-key",
+        SECRET_B,
+        Some("at+jwt"),
+        claims(
+            ISSUER_A,
+            json!({"client_id": "case-portal", "iat": now, "exp": now + 120, POSTURE_CLAIM: "development"}),
+        ),
+    );
+    let marked_wrong_issuer = sign(
+        "a-key",
+        SECRET_A,
+        Some("at+jwt"),
+        claims(
+            "https://unconfigured.example.test",
+            json!({"client_id": "case-portal", "iat": now, "exp": now + 120, POSTURE_CLAIM: "development"}),
+        ),
+    );
+    let marked_wrong_audience = sign(
+        "a-key",
+        SECRET_A,
+        Some("at+jwt"),
+        claims(
+            ISSUER_A,
+            json!({"aud": "wrong-audience", "client_id": "case-portal", "iat": now, "exp": now + 120, POSTURE_CLAIM: "development"}),
+        ),
+    );
+    let marked_expired = sign(
+        "a-key",
+        SECRET_A,
+        Some("at+jwt"),
+        claims(
+            ISSUER_A,
+            json!({"client_id": "case-portal", "iat": now.saturating_sub(400), "exp": now.saturating_sub(200), POSTURE_CLAIM: "development"}),
+        ),
+    );
+    let marked_overlong = sign(
+        "a-key",
+        SECRET_A,
+        Some("at+jwt"),
+        claims(
+            ISSUER_A,
+            json!({"client_id": "case-portal", "iat": now, "exp": now + 3_600, POSTURE_CLAIM: "development"}),
+        ),
+    );
+    let marked_wrong_typ = sign(
+        "a-key",
+        SECRET_A,
+        Some("JWT"),
+        claims(
+            ISSUER_A,
+            json!({"client_id": "case-portal", "iat": now, "exp": now + 120, POSTURE_CLAIM: "development"}),
+        ),
+    );
+    let marked_denied_kid = sign(
+        "denied-key",
+        SECRET_A,
+        Some("at+jwt"),
+        claims(
+            ISSUER_A,
+            json!({"client_id": "case-portal", "iat": now, "exp": now + 120, POSTURE_CLAIM: "development"}),
+        ),
+    );
+    let marked_untrusted_assertion_issuer = sign(
+        "a-key",
+        SECRET_A,
+        Some("at+jwt"),
+        claims(
+            ISSUER_A,
+            json!({
+                "client_id": "case-portal",
+                ASSERTION_ISSUER_CLAIM: "https://untrusted.example.invalid",
+                "iat": now,
+                "exp": now + 120,
+                POSTURE_CLAIM: "development",
+            }),
+        ),
+    );
+
+    for (label, token, expected_check) in [
+        (
+            "bad signature",
+            &marked_bad_sig,
+            FailedCheck::TokenSignature,
+        ),
+        (
+            "unconfigured issuer",
+            &marked_wrong_issuer,
+            FailedCheck::TokenIssuer,
+        ),
+        (
+            "wrong audience",
+            &marked_wrong_audience,
+            FailedCheck::TokenAudience,
+        ),
+        ("expired", &marked_expired, FailedCheck::TokenTime),
+        (
+            "overlong lifetime",
+            &marked_overlong,
+            FailedCheck::TokenTime,
+        ),
+        ("wrong typ", &marked_wrong_typ, FailedCheck::TokenType),
+        ("denied kid", &marked_denied_kid, FailedCheck::TokenKey),
+        (
+            "untrusted assertion issuer",
+            &marked_untrusted_assertion_issuer,
+            FailedCheck::TokenAssertionIssuer,
+        ),
+    ] {
+        let refused = refusing.verify(token).await.expect_err(label);
+        assert!(
+            !matches!(refused.error, OidcError::DevelopmentAssertion),
+            "{label}: cryptographic/trust check must precede DevelopmentAssertion"
+        );
+        assert_eq!(
+            refused.failed_check(),
+            expected_check,
+            "{label}: {:?}",
+            refused.error
+        );
+    }
+
+    // Direct TokenVerifier::verify_with_peer_policy enforces the same order on
+    // the listed-client boundary too.
+    let direct_verifier = TokenVerifier::new(config_a, fetcher_a);
+    let direct_refused = direct_verifier
+        .verify_with_peer_policy(&marked_unlisted, PeerPolicy::RefuseDevelopmentPeer)
+        .await
+        .expect_err("direct verifier refuses marked unlisted client");
+    assert!(matches!(direct_refused, OidcError::DevelopmentAssertion));
+}

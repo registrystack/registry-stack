@@ -215,8 +215,12 @@ Registry Evidence is stricter. It accepts only a declared `uri` key source, and 
 
 ## Refused requests
 
-Each runtime counts every refused request by the check that refused it, in
-`<product>_request_refusals_total{check}`, with a closed set of 45 checks that start at zero.
+Each bearer- and hook-authenticated runtime listed below counts refused caller requests by the check
+that refused them, in `<product>_request_refusals_total{check}`, with a closed set of 45 checks
+that start at zero.
+Each product keeps its own boundary between ordinary not-found responses and concealed refusals
+counted under `visibility`, and the public or browser-session surfaces listed at the end of this
+section do not use `FailedCheck`.
 Each refusal also writes one `request refused` log line with `failed_check`, at most five lines per
 check per minute, and no token, claim, scope value or client identifier.
 In production the answer a caller receives does not change, so the counter is how an operator tells
@@ -230,12 +234,33 @@ The product pages say what each counter covers:
 [BReg](breg/), [Casework](casework/), [Coordinator](coordinator/),
 [Document Store](documents/), [Evidence](evidence/), [Messaging](messaging/), [Render](render/) and
 [Scheduling](scheduling/).
+Adapter facade and payment routes count refusals under `adapter_request_refusals_total{check}`
+(exposed on the facade's private metrics listener; payments-only runs record refusals in memory and
+operator logs without opening a metrics listener), and Adapter ingestion-job hook ingress counts
+refusals under `adapter_job_request_refusals_total{check}`.
+Evidence wallet delivery and verification services expose
+`evidence_oid4vci_request_refusals_total{check}` and `evidence_oid4vp_request_refusals_total{check}`
+on their private metrics listeners.
+The MCP gateways (`registry-mcp` and `breg-mcp`, built over `registry-mcp-edge`) record refusals
+under `mcp_edge_request_refusals_total{check}` in memory and emit the same rate-limited
+`request refused` operator log lines without exposing a `/metrics` listener.
+Public read-only `discovery`, browser sign-in (`breg-review`), and the browser session service
+([Session](session/)) do not use the bearer `FailedCheck` vocabulary.
 
 {/* Evidence: crates/registry-platform-authcommon/src/refusal.rs;
     crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check;
     crates/registry-breg/tests/golden/authentication_refusals.json;
     crates/registry-messaging/tests/golden/refusals.json;
-    crates/registry-scheduling/tests/golden/refusal-answers.json. */}
+    crates/registry-scheduling/tests/golden/refusal-answers.json;
+    crates/registry-adapter/src/metrics.rs, adapter_request_refusals_total;
+    crates/registry-adapter-job/src/hook_ingress.rs, HookIngressPlan::bind;
+    crates/registry-evidence-oid4vci/src/observability.rs, RefusalRecorder::new;
+    crates/registry-evidence-oid4vci/src/observability/golden-scrape.txt, evidence_oid4vci_request_refusals_total;
+    crates/registry-evidence-oid4vp/src/metrics.rs, evidence_oid4vp_request_refusals_total;
+    crates/registry-mcp-edge/src/inbound.rs, ResourceServer::refusal_recorder;
+    crates/registry-discovery/src/server.rs;
+    crates/registry-breg-review/src/signin.rs;
+    crates/registry-session/src/check.rs. */}
 
 ## Operator responsibilities
 

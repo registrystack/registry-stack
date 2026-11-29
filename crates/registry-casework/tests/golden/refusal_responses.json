@@ -170,6 +170,23 @@
   },
   {
     "body": {
+      "code": "authentication.refused",
+      "detail": "The bearer credential is missing, invalid, or expired. Sign in again.",
+      "status": 401,
+      "title": "Authentication refused",
+      "type": "https://id.registrystack.org/problems/registry-casework/authentication/refused"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/problem+json",
+      "www-authenticate": "Bearer",
+      "x-content-type-options": "nosniff"
+    },
+    "name": "development-marked-token",
+    "status": 401
+  },
+  {
+    "body": {
       "code": "profile.not-authorized",
       "detail": "The selected Casework profile does not authorize this request.",
       "status": 403,

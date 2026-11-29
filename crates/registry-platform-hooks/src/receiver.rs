@@ -86,8 +86,26 @@ pub enum HookDeliveryError {
     IdMismatch,
 }
 
+/// Closed classification of a [`HookDeliveryError`] for callers that map
+/// hook verification failures onto HTTP responses and refusal checks without
+/// adding a wildcard over the external `#[non_exhaustive]` error enum.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HookDeliveryFailureClass {
+    /// Envelope JSON or canonical form is invalid.
+    InvalidEnvelope,
+    /// Signed payload exceeds the maximum permitted body size.
+    BodyTooLarge,
+    /// Delivery binding failed (`webhook-id` / envelope id mismatch or invalid content type).
+    Binding,
+    /// Delivery timestamp is invalid or outside the freshness window.
+    Freshness,
+    /// Delivery headers or signature failed verification.
+    Signature,
+}
+
 impl HookDeliveryError {
     /// Stable refusal code for the failed validation.
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
     pub const fn code(&self) -> &'static str {
         match self {
             Self::MissingHeader => "missing-header",
@@ -96,6 +114,27 @@ impl HookDeliveryError {
             Self::Signature(error) => error.code(),
             Self::InvalidEnvelope => "invalid-envelope",
             Self::IdMismatch => "id-mismatch",
+        }
+    }
+
+    /// Exhaustive classification of this delivery failure inside the defining
+    /// crate.
+    #[must_use]
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
+    pub const fn failure_class(&self) -> HookDeliveryFailureClass {
+        match self {
+            Self::InvalidEnvelope => HookDeliveryFailureClass::InvalidEnvelope,
+            Self::IdMismatch | Self::InvalidContentType => HookDeliveryFailureClass::Binding,
+            Self::MissingHeader | Self::DuplicateHeader => HookDeliveryFailureClass::Signature,
+            Self::Signature(error) => match error {
+                DeliverySignatureError::StaleDelivery
+                | DeliverySignatureError::InvalidTimestamp => HookDeliveryFailureClass::Freshness,
+                DeliverySignatureError::BodyTooLarge => HookDeliveryFailureClass::BodyTooLarge,
+                DeliverySignatureError::InvalidId
+                | DeliverySignatureError::MalformedSignature
+                | DeliverySignatureError::UnsupportedVersion
+                | DeliverySignatureError::SignatureMismatch => HookDeliveryFailureClass::Signature,
+            },
         }
     }
 }
@@ -374,5 +413,61 @@ mod tests {
         .unwrap_err();
         assert!(matches!(error, HookDeliveryError::MissingHeader));
         assert_eq!(error.code(), "missing-header");
+    }
+
+    #[test]
+    fn every_hook_delivery_error_maps_to_its_failure_class() {
+        for (error, expected) in [
+            (
+                HookDeliveryError::InvalidEnvelope,
+                HookDeliveryFailureClass::InvalidEnvelope,
+            ),
+            (
+                HookDeliveryError::IdMismatch,
+                HookDeliveryFailureClass::Binding,
+            ),
+            (
+                HookDeliveryError::InvalidContentType,
+                HookDeliveryFailureClass::Binding,
+            ),
+            (
+                HookDeliveryError::MissingHeader,
+                HookDeliveryFailureClass::Signature,
+            ),
+            (
+                HookDeliveryError::DuplicateHeader,
+                HookDeliveryFailureClass::Signature,
+            ),
+            (
+                HookDeliveryError::Signature(DeliverySignatureError::StaleDelivery),
+                HookDeliveryFailureClass::Freshness,
+            ),
+            (
+                HookDeliveryError::Signature(DeliverySignatureError::InvalidTimestamp),
+                HookDeliveryFailureClass::Freshness,
+            ),
+            (
+                HookDeliveryError::Signature(DeliverySignatureError::BodyTooLarge),
+                HookDeliveryFailureClass::BodyTooLarge,
+            ),
+            (
+                HookDeliveryError::Signature(DeliverySignatureError::InvalidId),
+                HookDeliveryFailureClass::Signature,
+            ),
+            (
+                HookDeliveryError::Signature(DeliverySignatureError::MalformedSignature),
+                HookDeliveryFailureClass::Signature,
+            ),
+            (
+                HookDeliveryError::Signature(DeliverySignatureError::UnsupportedVersion),
+                HookDeliveryFailureClass::Signature,
+            ),
+            (
+                HookDeliveryError::Signature(DeliverySignatureError::SignatureMismatch),
+                HookDeliveryFailureClass::Signature,
+            ),
+        ] {
+            assert_eq!(error.failure_class(), expected, "{error:?}");
+        }
     }
 }

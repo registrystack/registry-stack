@@ -35,6 +35,24 @@
     },
     "status": 403
   },
+  "development-marked-token": {
+    "body": {
+      "code": "platform.task-grant.development-assertion",
+      "detail": "task grant was issued in the development posture",
+      "status": 401,
+      "title": "Development task assertion refused",
+      "traceId": "<trace>",
+      "type": "https://id.registrystack.org/problems/registry-evidence/platform/task-grant/development-assertion"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/problem+json",
+      "retry-after": null,
+      "vary": "Accept",
+      "www-authenticate": "Bearer realm=\"registry-evidence\", resource_metadata=\"https://evidence.invalid/.well-known/oauth-protected-resource\""
+    },
+    "status": 401
+  },
   "discovery-with-wrong-issuer": {
     "body": {
       "code": "auth.invalid-credential",

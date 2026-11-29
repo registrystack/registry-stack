@@ -1209,6 +1209,180 @@ rateLimits:
     task.abort();
 }
 
+#[tokio::test]
+async fn production_and_development_refusals_preserve_status_and_posture_detail() {
+    use registry_breg_mcp::{config::RuntimeConfig, runtime};
+    use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+    use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+    use registry_platform_testing::{jwks_from_private_jwk, sign_compact_jwt_with_key};
+
+    const ISSUER: &str = "https://issuer.example.test";
+    let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
+    let gateway_key = generate_private_jwk(GeneratedKeyAlgorithm::Es384).unwrap();
+    let client = reqwest::Client::new();
+
+    for posture in [Posture::Production, Posture::Development] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let resource = format!("https://{address}/mcp");
+        let directory = private_scratch().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let secrets = gateway::write_secrets(&root, &gateway_key);
+        gateway::write_secret(&secrets, "jwks", &jwks_from_private_jwk(&key).to_string());
+        let audit = root.join("audit.jsonl");
+        let path = root.join("runtime.yaml");
+        let yaml = format!(
+            r#"apiVersion: id.registrystack.org/formats/breg/mcp-runtime/v1alpha1
+kind: BRegMcpRuntimeConfig
+listener:
+  bind: {address}
+  tlsTermination: loopback-plaintext
+secretProviders:
+  file:
+    root: {secrets}
+resourceServer:
+  resource: {resource}
+  requiredScopes: [{scope}]
+  issuers:
+    primary:
+      issuer: {ISSUER}
+      audience: {resource}
+      jwksSource:
+        type: static
+        documentRef: secret:file/jwks
+      algorithms: [ES256]
+      allowedClients: [chat-host]
+registry:
+  baseUrl: http://127.0.0.1:1/
+  accessProfile: citizen-agent
+  audience: {audience}
+  scopes: [{scope}]
+exchange:
+  tokenEndpoint: http://127.0.0.1:1/token
+  clientId: {gateway}
+  privateKeyRef: secret:file/gateway-key
+  assertionAudience: {ISSUER}
+service:
+  name: Address correction
+  description: Correct the postal address the registry holds for you.
+  disclosure: The assistant you use will see your current address and the correction you request.
+  details:
+    recordType: person-address
+  application:
+    action: correct-address
+    targetInput: address
+  reviewBaseUrl: https://review.example.test
+audit:
+  hashKeyRef: secret:file/audit-key
+  destination: file
+  path: {audit}
+rateLimits:
+  perCitizen:
+    requestsPerMinute: 60
+    burst: 100
+  perClient:
+    requestsPerMinute: 600
+    burst: 100
+"#,
+            secrets = secrets.display(),
+            scope = gateway::SCOPE,
+            audience = gateway::AUDIENCE,
+            gateway = gateway::GATEWAY,
+            audit = audit.display(),
+        );
+        std::fs::write(&path, yaml).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let loaded = RuntimeConfig::load_with_posture(
+            &path,
+            DeclaredPosture {
+                posture,
+                source: PostureSource::Flag,
+            },
+        )
+        .expect("breg-mcp runtime loads");
+        let app = runtime::build_with_posture(
+            &loaded.config,
+            &loaded.posture,
+            loaded.development.as_ref(),
+        )
+        .await
+        .expect("breg-mcp builds");
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let dev_marked_token = sign_compact_jwt_with_key(
+            &key,
+            "at+jwt",
+            key.kid.as_deref().unwrap(),
+            json!({
+                "iss": ISSUER,
+                "sub": "citizen-a",
+                "aud": resource,
+                "client_id": "chat-host",
+                "scope": gateway::SCOPE,
+                "iat": now(),
+                "exp": now() + 300,
+                registry_platform_oidc::POSTURE_CLAIM: "development",
+            }),
+        );
+        let url = format!("http://{address}/mcp");
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "describe_service", "arguments": {}}
+        });
+        let dev_resp = client
+            .post(&url)
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .bearer_auth(&dev_marked_token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        if posture == Posture::Production {
+            assert_eq!(dev_resp.status(), StatusCode::UNAUTHORIZED);
+            assert!(dev_resp.headers().contains_key(header::WWW_AUTHENTICATE));
+            let json_body: Value = dev_resp.json().await.unwrap();
+            assert_eq!(
+                json_body["code"],
+                "platform.task-grant.development-assertion"
+            );
+            assert!(
+                json_body.get("failedCheck").is_none(),
+                "production refusal must not expose failedCheck: {json_body}"
+            );
+        } else {
+            assert_eq!(dev_resp.status(), StatusCode::OK);
+        }
+
+        let host_resp = client
+            .post(&url)
+            .header(header::HOST, "evil.example.test")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(host_resp.status(), StatusCode::FORBIDDEN);
+        assert!(host_resp.headers().get(header::WWW_AUTHENTICATE).is_none());
+        let json_body: Value = host_resp.json().await.unwrap();
+        assert_eq!(json_body["code"], "forbidden");
+        if posture == Posture::Production {
+            assert!(
+                json_body.get("failedCheck").is_none(),
+                "production host refusal must not expose failedCheck: {json_body}"
+            );
+        } else {
+            assert_eq!(
+                json_body["failedCheck"], "host-origin",
+                "development host refusal must name host-origin: {json_body}"
+            );
+        }
+
+        task.abort();
+    }
+}
+
 fn private_scratch() -> std::io::Result<tempfile::TempDir> {
     use std::os::unix::fs::PermissionsExt as _;
 

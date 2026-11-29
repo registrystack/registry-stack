@@ -4299,7 +4299,7 @@ fn refusal(problem: ProblemCode, category: &'static str, check: FailedCheck) -> 
 
 /// Map any failed check to its HTTP refusal problem through the shared
 /// [`RefusalClass`], so a new check cannot get a status without a class.
-#[deny(clippy::wildcard_enum_match_arm)]
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 pub(crate) const fn refusal_problem_for_check(check: FailedCheck) -> ProblemCode {
     use registry_platform_authcommon::RefusalClass;
     match check.class() {
@@ -4315,17 +4315,27 @@ pub(crate) const fn refusal_problem_for_check(check: FailedCheck) -> ProblemCode
     }
 }
 
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 fn authentication_refusal(error: &AuthenticationError) -> RuntimeFailure {
     let check = error.failed_check();
     let problem = match error {
         AuthenticationError::DevelopmentAssertion => ProblemCode::DevelopmentAssertion,
-        _ => refusal_problem_for_check(check),
+        AuthenticationError::Malformed
+        | AuthenticationError::Verification(_)
+        | AuthenticationError::Context(_)
+        | AuthenticationError::CallerRefusal(_)
+        | AuthenticationError::Scope(_)
+        | AuthenticationError::SenderConstrained => refusal_problem_for_check(check),
     };
     let mut failure = refusal(problem, "authentication", check);
     match error {
         AuthenticationError::CallerRefusal(note) => failure.remedy = note.remedy,
         AuthenticationError::Scope(scope) => failure.declared_scope = Some(scope.clone()),
-        _ => {}
+        AuthenticationError::Malformed
+        | AuthenticationError::Verification(_)
+        | AuthenticationError::Context(_)
+        | AuthenticationError::SenderConstrained
+        | AuthenticationError::DevelopmentAssertion => {}
     }
     failure
 }

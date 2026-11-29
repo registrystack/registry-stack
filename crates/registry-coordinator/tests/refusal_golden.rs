@@ -225,6 +225,11 @@ async fn production_caller_refusals_match_the_golden() {
     let wrong_subject = sign("sub".into(), literal(json!("another-subject")));
     let act = sign("act".into(), literal(json!({"sub":"acting-subject"})));
     let missing_scope = sign("scope".into(), literal(json!("coordinator:status")));
+    let malformed_actor_kind = sign("registry_actor_kind".into(), literal(json!("robot")));
+    let development_marked = sign(
+        registry_platform_oidc::POSTURE_CLAIM.into(),
+        literal(json!("development")),
+    );
 
     let unauthorized = StatusCode::UNAUTHORIZED;
     let forbidden = StatusCode::FORBIDDEN;
@@ -251,6 +256,16 @@ async fn production_caller_refusals_match_the_golden() {
         ("client-without-policy", unknown_client.expose(), forbidden),
         ("subject-without-policy", wrong_subject.expose(), forbidden),
         ("delegated-token", act.expose(), unauthorized),
+        (
+            "development-marked-token",
+            development_marked.expose(),
+            unauthorized,
+        ),
+        (
+            "malformed-actor-kind",
+            malformed_actor_kind.expose(),
+            forbidden,
+        ),
         ("missing-scope", missing_scope.expose(), forbidden),
         ("action-without-policy", good.expose(), forbidden),
     ] {

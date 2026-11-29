@@ -464,7 +464,7 @@ pub fn authority_selected_by_principal(
 }
 
 /// The check a present but untrustworthy task grant failed.
-#[deny(clippy::wildcard_enum_match_arm)]
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 fn task_grant_check(error: TaskGrantError) -> FailedCheck {
     match error {
         TaskGrantError::Claims => FailedCheck::TaskGrantClaims,

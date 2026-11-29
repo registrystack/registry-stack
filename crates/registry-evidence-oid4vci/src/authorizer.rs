@@ -69,7 +69,7 @@ pub enum AuthorizationError {
 impl AuthorizationError {
     /// The check the request failed.
     #[must_use]
-    #[deny(clippy::wildcard_enum_match_arm)]
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
     pub const fn failed_check(&self) -> FailedCheck {
         match self {
             Self::Missing => FailedCheck::CredentialMissing,
@@ -207,12 +207,12 @@ impl MintResourceServer {
                 declared,
             ));
         }
-        let issuers = IssuerSet::new(entries, config.claims.clone()).map_err(|error| {
-            OfferConfigurationError {
+        let issuers = IssuerSet::new(entries, config.claims.clone())
+            .map_err(|error| OfferConfigurationError {
                 pointer: "/offers/issuers".to_owned(),
                 message: error.to_string(),
-            }
-        })?;
+            })?
+            .with_peer_policy(PeerPolicy::RefuseDevelopmentPeer);
         Ok(Self {
             posture: Posture::Production,
             verification: Verification::Configured {
@@ -244,6 +244,14 @@ impl MintResourceServer {
     #[must_use]
     pub fn with_posture(mut self, posture: Posture) -> Self {
         self.posture = posture;
+        let peer_policy = match posture {
+            Posture::Production => PeerPolicy::RefuseDevelopmentPeer,
+            Posture::Development => PeerPolicy::AcceptDevelopmentPeer,
+        };
+        if let Verification::Configured { issuers, .. } = &mut self.verification {
+            let updated = issuers.as_ref().clone().with_peer_policy(peer_policy);
+            **issuers = updated;
+        }
         self
     }
 
@@ -296,15 +304,22 @@ impl OfferAuthorizer for MintResourceServer {
                 )
             }
             Verification::Fixture(verifier) => {
-                let verified = verifier.verify(credential).await.map_err(|error| {
-                    if matches!(error, OidcError::DevelopmentAssertion) {
-                        AuthorizationError::DevelopmentAssertion
-                    } else if is_key_source_failure(&error) {
-                        AuthorizationError::KeySource
-                    } else {
-                        AuthorizationError::Refused(error.failed_check())
-                    }
-                })?;
+                let peer_policy = match self.posture {
+                    Posture::Production => PeerPolicy::RefuseDevelopmentPeer,
+                    Posture::Development => PeerPolicy::AcceptDevelopmentPeer,
+                };
+                let verified = verifier
+                    .verify_with_peer_policy(credential, peer_policy)
+                    .await
+                    .map_err(|error| {
+                        if matches!(error, OidcError::DevelopmentAssertion) {
+                            AuthorizationError::DevelopmentAssertion
+                        } else if is_key_source_failure(&error) {
+                            AuthorizationError::KeySource
+                        } else {
+                            AuthorizationError::Refused(error.failed_check())
+                        }
+                    })?;
                 (verified, self.scope_claim.as_str(), None)
             }
         };

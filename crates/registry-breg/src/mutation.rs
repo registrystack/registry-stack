@@ -2554,7 +2554,7 @@ impl MutationError {
     /// The check a refused caller failed, for the operator only. `None` for an
     /// error that does not refuse the caller. The match names every variant,
     /// so a new one must decide.
-    #[deny(clippy::wildcard_enum_match_arm)]
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
     pub(crate) fn failed_check(&self) -> Option<registry_platform_authcommon::FailedCheck> {
         use registry_platform_authcommon::FailedCheck;
         match self {

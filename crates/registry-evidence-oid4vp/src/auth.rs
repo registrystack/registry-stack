@@ -8,8 +8,8 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use registry_platform_authcommon::{
-    parse_bearer_token, validate_compact_access_token, BearerParseError, DeclaredScope,
-    FailedCheck, RefusalClass, RefusalNote,
+    parse_bearer_token, validate_compact_access_token, DeclaredScope, FailedCheck, RefusalClass,
+    RefusalNote,
 };
 use registry_platform_config::{Admitted, ClientRule, JwksSource, Posture, SecretResolver};
 use registry_platform_oidc::{
@@ -40,7 +40,7 @@ pub enum AuthError {
 impl AuthError {
     /// The check the request failed.
     #[must_use]
-    #[deny(clippy::wildcard_enum_match_arm)]
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
     pub const fn failed_check(&self) -> FailedCheck {
         match self {
             Self::Refused(check) => *check,
@@ -171,8 +171,13 @@ impl TokenAuthenticator {
                 declared,
             ));
         }
+        let peer_policy = match posture {
+            Posture::Production => PeerPolicy::RefuseDevelopmentPeer,
+            Posture::Development => PeerPolicy::AcceptDevelopmentPeer,
+        };
         let issuers = IssuerSet::new(entries, ClaimNames::default())
-            .map_err(|error| AuthSetupError::Configuration(error.to_string()))?;
+            .map_err(|error| AuthSetupError::Configuration(error.to_string()))?
+            .with_peer_policy(peer_policy);
         Ok(Self {
             posture,
             issuers,
@@ -233,10 +238,8 @@ impl TokenAuthenticator {
     /// Authenticate the value of an `Authorization` header.
     pub async fn authenticate(&self, authorization: Option<&str>) -> Result<Principal, AuthError> {
         let header = authorization.ok_or(AuthError::Refused(FailedCheck::CredentialMissing))?;
-        let token = parse_bearer_token(header).map_err(|error| match error {
-            BearerParseError::InvalidScheme => AuthError::Refused(FailedCheck::CredentialMissing),
-            _ => AuthError::Refused(FailedCheck::CredentialMalformed),
-        })?;
+        let token =
+            parse_bearer_token(header).map_err(|error| AuthError::Refused(error.failed_check()))?;
         validate_compact_access_token(token)
             .map_err(|_| AuthError::Refused(FailedCheck::CredentialMalformed))?;
         let caller = self.issuers.verify(token).await.map_err(caller_refusal)?;

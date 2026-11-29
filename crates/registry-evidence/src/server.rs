@@ -1192,10 +1192,12 @@ fn bearer_token(headers: &HeaderMap) -> Result<&str, FailedCheck> {
     let value = value
         .to_str()
         .map_err(|_| FailedCheck::CredentialMalformed)?;
-    parse_bearer_token(value).map_err(|error| match error {
-        BearerParseError::InvalidScheme => FailedCheck::CredentialMissing,
-        BearerParseError::Malformed if !is_scheme_prefix(value) => FailedCheck::CredentialMissing,
-        _ => FailedCheck::CredentialMalformed,
+    parse_bearer_token(value).map_err(|error| {
+        if matches!(error, BearerParseError::Malformed) && !is_scheme_prefix(value) {
+            FailedCheck::CredentialMissing
+        } else {
+            error.failed_check()
+        }
     })
 }
 

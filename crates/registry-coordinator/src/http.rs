@@ -258,7 +258,7 @@ async fn method_not_allowed() -> Response {
 }
 /// Map any failed check to its HTTP refusal problem through the shared
 /// [`RefusalClass`], so a new check cannot get a status without a class.
-#[deny(clippy::wildcard_enum_match_arm)]
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 const fn refusal_problem_for_check(check: FailedCheck) -> ProblemCode {
     use registry_platform_authcommon::RefusalClass;
     match check.class() {
@@ -486,10 +486,7 @@ pub(crate) fn bearer_token(headers: &HeaderMap) -> std::result::Result<&str, Fai
     let value = value
         .to_str()
         .map_err(|_| FailedCheck::CredentialMalformed)?;
-    registry_platform_authcommon::parse_bearer_token(value).map_err(|error| match error {
-        BearerParseError::InvalidScheme => FailedCheck::CredentialMissing,
-        _ => FailedCheck::CredentialMalformed,
-    })
+    registry_platform_authcommon::parse_bearer_token(value).map_err(BearerParseError::failed_check)
 }
 /// The shared probe object with the member this service has always answered.
 fn probe_body(shared: &str, member: &str) -> Value {
@@ -2697,5 +2694,58 @@ pub(crate) mod refusal_recording_tests {
             );
         }
         assert_eq!(bearer_token(&headers(&[b"Bearer a-token"])), Ok("a-token"));
+    }
+
+    #[tokio::test]
+    async fn in_process_refusals_preserve_actor_kind_development_assertion_and_concealed_visibility(
+    ) {
+        for (error_fn, expected_status, expected_code, check) in [
+            (
+                (|| {
+                    crate::access::unauthenticated(FailedCheck::TaskGrantClaims)
+                        .for_development_assertion()
+                }) as fn() -> CoordinatorError,
+                StatusCode::UNAUTHORIZED,
+                "authentication.refused",
+                "task-grant-claims",
+            ),
+            (
+                || CoordinatorError::new("access.denied", CANARY).failing(FailedCheck::ActorKind),
+                StatusCode::FORBIDDEN,
+                "operation.not-authorized",
+                "actor-kind",
+            ),
+            (
+                || CoordinatorError::new("run-absent", CANARY),
+                StatusCode::NOT_FOUND,
+                "run.not-visible",
+                "visibility",
+            ),
+        ] {
+            let (prod_status, prod_body, prod_counters, _) =
+                refused_in(error_fn(), registry_platform_config::Posture::Production).await;
+            let (dev_status, mut dev_body, dev_counters, _) =
+                refused_in(error_fn(), registry_platform_config::Posture::Development).await;
+            assert_eq!(prod_status, expected_status, "{check}");
+            assert_eq!(dev_status, expected_status, "{check}");
+            assert_eq!(prod_body["code"], expected_code, "{check}");
+            assert!(
+                prod_body.get("failedCheck").is_none(),
+                "production refusal must not gain failedCheck: {prod_body}"
+            );
+            assert_eq!(
+                dev_body.as_object_mut().unwrap().remove("failedCheck"),
+                Some(json!(check)),
+                "development refusal must name failedCheck"
+            );
+            assert_eq!(dev_body, prod_body, "{check}");
+            for counters in [prod_counters, dev_counters] {
+                assert!(
+                    counters.lines().any(|line| line
+                        == format!("coordinator_request_refusals_total{{check=\"{check}\"}} 1")),
+                    "{check}: {counters}"
+                );
+            }
+        }
     }
 }

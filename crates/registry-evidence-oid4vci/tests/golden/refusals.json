@@ -101,6 +101,18 @@
     },
     "status": 429
   },
+  "offer-actor-kind-refused": {
+    "body": {
+      "error": "access_denied",
+      "error_description": "the caller is not authorized to create offers"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json",
+      "pragma": "no-cache"
+    },
+    "status": 403
+  },
   "offer-admission-refused": {
     "body": {
       "error": "access_denied",
@@ -112,6 +124,19 @@
       "pragma": "no-cache"
     },
     "status": 403
+  },
+  "offer-development-assertion": {
+    "body": {
+      "error": "invalid_token",
+      "error_description": "the presented credential was refused"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json",
+      "pragma": "no-cache",
+      "www-authenticate": "Bearer"
+    },
+    "status": 401
   },
   "offer-evidence-refused": {
     "body": {

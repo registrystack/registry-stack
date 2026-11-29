@@ -26,6 +26,7 @@ job-hook = [
     "dep:registry-platform-crypto",
     "dep:registry-platform-ratelimit",
     "dep:zeroize",
+    "registry-platform-httpsec/refusal-trace-id",
 ]
 # Optional source protocols remain unreachable from default builds.
 job-sftp = ["dep:russh", "dep:russh-sftp", "registry-adapter-engine/job-sftp"]

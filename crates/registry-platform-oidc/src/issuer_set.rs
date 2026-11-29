@@ -15,8 +15,8 @@ use reqwest::Url;
 
 use crate::caller_kind::{caller_kind, refuse_identity_only, CallerKind, CallerKindError};
 use crate::{
-    issuer_claim, refuses_development_assertion, untrusted_payload, ActorKind, ClaimNames,
-    DeclaredKinds, OidcError, PeerPolicy, TokenVerifier, VerifiedToken,
+    issuer_claim, untrusted_payload, ActorKind, ClaimNames, DeclaredKinds, OidcError, PeerPolicy,
+    TokenVerifier, VerifiedToken,
 };
 
 /// One issuer of an [`IssuerSet`].
@@ -205,13 +205,11 @@ impl IssuerSet {
             .map(|index| &self.entries[*index])
             .ok_or_else(|| CallerRefusal::new(OidcError::IssuerNotConfigured, None))?;
         let refused = |error| CallerRefusal::new(error, Some(entry));
-        let verified = entry.verifier.verify(token).await.map_err(refused)?;
-        if self
-            .peer_policy
-            .is_some_and(|peer_policy| refuses_development_assertion(&verified, peer_policy))
-        {
-            return Err(refused(OidcError::DevelopmentAssertion));
-        }
+        let verified = entry
+            .verifier
+            .verify_access_token_with_optional_peer_policy(token, self.peer_policy)
+            .await
+            .map_err(refused)?;
         let client = match verified
             .matched_client_id()
             .map_err(|_| refused(OidcError::ClientNotAllowed))?

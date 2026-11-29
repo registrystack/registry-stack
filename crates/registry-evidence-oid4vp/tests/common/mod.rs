@@ -79,6 +79,8 @@ pub struct Options {
     /// Fetch the applicant-token key set from this URI instead of the test
     /// issuer's key endpoint.
     pub applicant_jwks_uri: Option<&'static str>,
+    /// Optional `actorKind` declared on `applicantTokens.issuers.primary`.
+    pub applicant_actor_kind: Option<&'static str>,
 }
 
 impl Default for Options {
@@ -100,6 +102,7 @@ impl Default for Options {
             evidence_read_burst: 50,
             applicant_static_jwks: None,
             applicant_jwks_uri: None,
+            applicant_actor_kind: None,
         }
     }
 }
@@ -298,6 +301,10 @@ impl Harness {
         } else {
             (String::new(), "")
         };
+        let applicant_actor_kind = options
+            .applicant_actor_kind
+            .map(|kind| format!("\n      actorKind: {kind}"))
+            .unwrap_or_default();
         let yaml = format!(
             r"apiVersion: id.registrystack.org/formats/evidence/oid4vp-runtime/v1alpha1
 kind: EvidenceOid4vpRuntimeConfig
@@ -319,7 +326,7 @@ applicantTokens:
       jwksSource:
         {applicant_jwks_source}
       algorithms: [EdDSA]
-      allowedClients: unrestricted
+      allowedClients: unrestricted{applicant_actor_kind}
   requiredScope: {SESSION_SCOPE}
 evidenceCredentials:
   issuers:

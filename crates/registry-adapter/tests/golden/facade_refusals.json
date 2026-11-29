@@ -1,4 +1,17 @@
 {
+  "actor-kind-malformed": {
+    "body": {
+      "status": 403,
+      "title": "the caller may not make this request",
+      "traceId": "<per-request>",
+      "type": "https://govstack.global/problems/digital-registries/forbidden"
+    },
+    "cache-control": "no-store",
+    "content-type": "application/problem+json",
+    "retry-after": null,
+    "status": 403,
+    "www-authenticate": null
+  },
   "basic-scheme": {
     "body": {
       "status": 401,
@@ -37,6 +50,19 @@
     "retry-after": null,
     "status": 400,
     "www-authenticate": null
+  },
+  "development-marked-token": {
+    "body": {
+      "status": 401,
+      "title": "the request carries no valid credential",
+      "traceId": "<per-request>",
+      "type": "https://govstack.global/problems/digital-registries/unauthorized"
+    },
+    "cache-control": "no-store",
+    "content-type": "application/problem+json",
+    "retry-after": null,
+    "status": 401,
+    "www-authenticate": "Bearer"
   },
   "exchanged": {
     "body": {

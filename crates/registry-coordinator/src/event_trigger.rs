@@ -19,11 +19,12 @@ use registry_platform_config::{
     sha256_uri, SecretProvidersConfig, SecretReference, SecretResolver,
 };
 use registry_platform_crypto::delivery_signature::{
-    DeliveryKey, DeliveryKeyError, DeliveryKeys, DeliverySignatureError, MAX_BODY_BYTES,
+    DeliveryKey, DeliveryKeyError, DeliveryKeys, MAX_BODY_BYTES,
 };
 use registry_platform_dispatch::idempotency_key;
 use registry_platform_hooks::receiver::{
-    verify_hook_delivery, DeliveryFreshness, HookDelivery, HookDeliveryError, VerifiedHookDelivery,
+    verify_hook_delivery, DeliveryFreshness, HookDelivery, HookDeliveryFailureClass,
+    VerifiedHookDelivery,
 };
 use registry_platform_yaml::{ExternalId, LocalId};
 use serde::{Deserialize, Serialize};
@@ -443,16 +444,15 @@ pub fn verify_delivery(
         },
         DeliveryFreshness::default_at(now),
     )
-    .map_err(|error| match error {
-        HookDeliveryError::InvalidEnvelope => invalid_event(),
-        HookDeliveryError::IdMismatch | HookDeliveryError::InvalidContentType => {
-            unauthenticated(FailedCheck::DeliveryBinding)
+    .map_err(|error| {
+        #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
+        match error.failure_class() {
+            HookDeliveryFailureClass::InvalidEnvelope => invalid_event(),
+            HookDeliveryFailureClass::BodyTooLarge => body_too_large(),
+            HookDeliveryFailureClass::Binding => unauthenticated(FailedCheck::DeliveryBinding),
+            HookDeliveryFailureClass::Freshness => unauthenticated(FailedCheck::DeliveryFreshness),
+            HookDeliveryFailureClass::Signature => unauthenticated(FailedCheck::DeliverySignature),
         }
-        HookDeliveryError::Signature(
-            DeliverySignatureError::StaleDelivery | DeliverySignatureError::InvalidTimestamp,
-        ) => unauthenticated(FailedCheck::DeliveryFreshness),
-        HookDeliveryError::Signature(DeliverySignatureError::BodyTooLarge) => body_too_large(),
-        _ => unauthenticated(FailedCheck::DeliverySignature),
     })?;
     if envelope.source != source.source.as_ref()
         || envelope.event_type != trigger.event_type

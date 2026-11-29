@@ -21,8 +21,8 @@ pub use access_token_algorithm::AccessTokenAlgorithm;
 pub use authorization_claims::{
     actor_kind, grant_claims, refuses_development_assertion, refuses_development_claim, ActorKind,
     BregPermission, ClaimError, ClaimMember, ClaimNames, GrantBounds, GrantClaims,
-    GrantContextError, MatchedClientError, SchedulingPermission, ASSERTION_ISSUER_CLAIM,
-    DEVELOPMENT_ASSERTION_CODE, POSTURE_CLAIM,
+    GrantContextError, GrantContextFailureClass, MatchedClientError, SchedulingPermission,
+    ASSERTION_ISSUER_CLAIM, DEVELOPMENT_ASSERTION_CODE, POSTURE_CLAIM,
 };
 pub use caller_issuer::{access_token_types, ActorKindTwice, UnresolvedClients};
 pub use caller_kind::{
@@ -1383,7 +1383,27 @@ impl TokenVerifier {
     }
 
     pub async fn verify(&self, token: &str) -> Result<VerifiedToken, OidcError> {
-        self.verify_access_token(token, true).await
+        self.verify_access_token(token, true, None).await
+    }
+
+    /// Verify an access token and enforce `peer_policy` against the development
+    /// posture mark after cryptographic, issuer, audience, time, type, and
+    /// trust checks succeed, and before client admission.
+    pub async fn verify_with_peer_policy(
+        &self,
+        token: &str,
+        peer_policy: PeerPolicy,
+    ) -> Result<VerifiedToken, OidcError> {
+        self.verify_access_token(token, true, Some(peer_policy))
+            .await
+    }
+
+    pub(crate) async fn verify_access_token_with_optional_peer_policy(
+        &self,
+        token: &str,
+        peer_policy: Option<PeerPolicy>,
+    ) -> Result<VerifiedToken, OidcError> {
+        self.verify_access_token(token, true, peer_policy).await
     }
 
     pub async fn verify_related_token(&self, token: &str) -> Result<VerifiedToken, OidcError> {
@@ -1394,6 +1414,7 @@ impl TokenVerifier {
         &self,
         token: &str,
         enforce_client: bool,
+        peer_policy: Option<PeerPolicy>,
     ) -> Result<VerifiedToken, OidcError> {
         let header = decode_header(token).map_err(|_| OidcError::MalformedToken)?;
         if !self.config.allowed_algorithms.contains(&header.alg) {
@@ -1421,13 +1442,18 @@ impl TokenVerifier {
         if self.refuse_id_token_markers && carries_id_token_marker(&data.claims) {
             return Err(OidcError::IdTokenPresented);
         }
+        self.enforce_max_token_lifetime(&data.claims)?;
+        self.enforce_assertion_issuer(&data.claims)?;
+        if peer_policy.is_some_and(|peer_policy| {
+            refuses_development_claim(data.claims.extra.get(POSTURE_CLAIM), peer_policy)
+        }) {
+            return Err(OidcError::DevelopmentAssertion);
+        }
         if data.claims.azp.as_deref().is_some_and(str::is_empty)
             || data.claims.client_id.as_deref().is_some_and(str::is_empty)
         {
             return Err(OidcError::ClientNotAllowed);
         }
-        self.enforce_max_token_lifetime(&data.claims)?;
-        self.enforce_assertion_issuer(&data.claims)?;
         let matched_client = if enforce_client {
             self.match_client(&data.claims)?
         } else {

@@ -69,6 +69,20 @@
     "status": 401,
     "wwwAuthenticate": "Bearer"
   },
+  "development-marked-token": {
+    "body": {
+      "code": "platform.task-grant.development-assertion",
+      "detail": "A production registry refuses task assertions issued in development.",
+      "status": 401,
+      "title": "Development task assertion",
+      "type": "https://id.registrystack.org/problems/registry-breg/platform/task-grant/development-assertion"
+    },
+    "cacheControl": "no-store",
+    "contentType": "application/problem+json",
+    "retryAfter": null,
+    "status": 401,
+    "wwwAuthenticate": "Bearer"
+  },
   "double-space-separator": {
     "body": {
       "code": "authentication.refused",
