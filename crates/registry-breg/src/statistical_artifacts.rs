@@ -535,8 +535,8 @@ fn release_list_parameters() -> Vec<Value> {
     vec![
         access_profile_parameter(),
         trace_parameter(),
-        json!({"in":"query","name":"$top","required":false,"schema":{"type":"integer","minimum":1,"maximum":100,"default":50}}),
-        json!({"in":"query","name":"$skiptoken","required":false,"schema":{"type":"string"}}),
+        json!({"in":"query","name":"limit","required":false,"schema":{"type":"integer","minimum":1,"maximum":100,"default":50}}),
+        json!({"in":"query","name":"cursor","description":"Opaque continuation cursor for the next page.","required":false,"schema":{"type":"string"}}),
     ]
 }
 

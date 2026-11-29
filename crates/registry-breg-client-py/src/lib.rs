@@ -1934,21 +1934,21 @@ impl BaseRegistryClient {
         raw_value(py, &value.value, &value.metadata)
     }
 
-    #[pyo3(signature = (dataset, *, top=None, skip_token=None, access_profile=None))]
+    #[pyo3(signature = (dataset, *, limit=None, cursor=None, access_profile=None))]
     fn statistics_releases<'py>(
         &self,
         py: Python<'py>,
         dataset: &str,
-        top: Option<u16>,
-        skip_token: Option<&str>,
+        limit: Option<u16>,
+        cursor: Option<&str>,
         access_profile: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let value = py
             .detach(|| {
                 self.runtime.block_on(self.inner.statistics_releases(
                     dataset,
-                    top,
-                    skip_token,
+                    limit,
+                    cursor,
                     access_profile,
                 ))
             })

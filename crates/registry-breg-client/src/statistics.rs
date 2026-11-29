@@ -114,21 +114,21 @@ impl BaseRegistryClient {
     pub async fn statistics_releases(
         &self,
         dataset: &str,
-        top: Option<u16>,
-        skip_token: Option<&str>,
+        limit: Option<u16>,
+        cursor: Option<&str>,
         access_profile: Option<&str>,
     ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
         validate_dataset(dataset)?;
         let mut pairs = Vec::new();
-        if let Some(top) = top {
-            if top == 0 || top > MAX_RELEASE_PAGE_SIZE {
+        if let Some(limit) = limit {
+            if limit == 0 || limit > MAX_RELEASE_PAGE_SIZE {
                 return Err(invalid("the statistics release page size is invalid"));
             }
-            pairs.push(("$top".to_owned(), top.to_string()));
+            pairs.push(("limit".to_owned(), limit.to_string()));
         }
-        if let Some(token) = skip_token {
-            validate_skip_token(token)?;
-            pairs.push(("$skiptoken".to_owned(), token.to_owned()));
+        if let Some(token) = cursor {
+            validate_release_cursor(token)?;
+            pairs.push(("cursor".to_owned(), token.to_owned()));
         }
         pairs.extend(access_profile_query(access_profile)?);
         self.statistics_get_raw(
@@ -382,7 +382,7 @@ fn parse_ascii_decimal(bytes: &[u8]) -> Option<u32> {
     })
 }
 
-fn validate_skip_token(token: &str) -> Result<(), BaseRegistryClientError> {
+fn validate_release_cursor(token: &str) -> Result<(), BaseRegistryClientError> {
     if token.is_empty() || token.len() > MAX_SKIP_TOKEN_BYTES || token.chars().any(char::is_control)
     {
         return Err(invalid("the statistics release continuation is invalid"));

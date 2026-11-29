@@ -135,7 +135,8 @@ test('statistics methods preserve route, representation, status and caller key',
     assert.equal(exact.mediaType, 'text/csv; charset=utf-8');
     assert.match(exact.reprDigest, /^sha-256=:/);
     await client.statisticsExact('enrolments', '2025-01', '2025-02');
-    await client.statisticsReleases('enrolments', 10, 'cursor', 'reader');
+    const tenant = new BaseRegistryClient({ baseUrl: `http://127.0.0.1:${server.address().port}/tenant` });
+    await tenant.statisticsReleases('enrolments', 10, 'opaque +/=', 'reader');
     await client.statisticsLatestRelease('enrolments', '2025-01', 'final', 'reader', 'json');
     await client.statisticsReleaseVersion('enrolments', '2025-01', 7, 'reader', 'csv');
     await client.statisticsReleaseSeries('enrolments', '2025-01', '2025-02', 'any', 'reader', 'json');
@@ -150,6 +151,7 @@ test('statistics methods preserve route, representation, status and caller key',
     assert.equal(requests[3].accept, 'text/csv');
     assert.equal(requests[4].url, '/v1/statistics/enrolments:exact?from=2025-01&to=2025-02');
     assert.equal(requests[4].accept, 'application/json');
+    assert.equal(requests[5].url, '/tenant/v1/statistics/enrolments/releases?limit=10&cursor=opaque%20%2B%2F%3D&accessProfile=reader');
     assert.equal(requests[7].accept, 'text/csv');
     assert.equal(requests[9].body, '{"status":"final"}');
     assert.equal(requests[9].key, 'caller-owned-key');

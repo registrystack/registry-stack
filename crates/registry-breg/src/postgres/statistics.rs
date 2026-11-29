@@ -1472,12 +1472,14 @@ impl PostgresStatisticsService {
     ) -> Result<StatisticsReleasePage, StatisticsServiceError> {
         let dataset = self.reader_dataset(request.dataset_id, request.context)?;
         if request.limit == 0 || request.limit > 100 {
-            return Err(StatisticsServiceError::QueryInvalid { field_path: "$top" });
+            return Err(StatisticsServiceError::QueryInvalid {
+                field_path: "limit",
+            });
         }
         let (after_period, after_version) = if let Some(after) = &request.after {
             let version =
                 i64::try_from(after.version).map_err(|_| StatisticsServiceError::QueryInvalid {
-                    field_path: "$skiptoken",
+                    field_path: "cursor",
                 })?;
             (Some(after.period.as_str()), Some(version))
         } else {

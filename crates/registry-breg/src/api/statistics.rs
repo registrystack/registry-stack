@@ -326,15 +326,15 @@ impl Options {
                 "from" => "from",
                 "to" => "to",
                 "status" => "status",
-                "$top" => "$top",
-                "$skiptoken" => "$skiptoken",
+                "limit" => "limit",
+                "cursor" => "cursor",
                 _ => return Err("query"),
             };
             let allowed = key == "accessProfile"
                 || match kind {
                     Kind::Live | Kind::Exact => matches!(key, "from" | "to"),
                     Kind::Series => matches!(key, "from" | "to" | "status"),
-                    Kind::List => matches!(key, "$top" | "$skiptoken"),
+                    Kind::List => matches!(key, "limit" | "cursor"),
                     Kind::Latest => key == "status",
                     _ => false,
                 };
@@ -352,12 +352,12 @@ impl Options {
         }
     }
     fn limit(&self) -> Result<u16, &'static str> {
-        let Some(raw) = self.get("$top") else {
+        let Some(raw) = self.get("limit") else {
             return Ok(50);
         };
-        let n = raw.parse::<u16>().map_err(|_| "$top")?;
+        let n = raw.parse::<u16>().map_err(|_| "limit")?;
         if !(1..=100).contains(&n) || n.to_string() != raw {
-            return Err("$top");
+            return Err("limit");
         };
         Ok(n)
     }
@@ -799,7 +799,7 @@ async fn execute(
             let binding =
                 listing_binding(service, route, context, limit).map_err(|_| unavailable())?;
             let after =
-                if let Some(token) = options.get("$skiptoken") {
+                if let Some(token) = options.get("cursor") {
                     let continuation = service
                         .cursors
                         .open_after_authorization(token, now.timestamp() as u64, |_| {
@@ -1318,11 +1318,11 @@ mod tests {
             assert!(Options::parse(Some(raw), Kind::Live).is_err());
         }
         assert_eq!(
-            Options::parse(Some("$top=0"), Kind::List)
+            Options::parse(Some("limit=0"), Kind::List)
                 .ok()
                 .unwrap()
                 .limit(),
-            Err("$top")
+            Err("limit")
         );
         assert!(Options::parse(Some("status=final"), Kind::Live).is_err());
         for parameter in ["from", "to", "status"] {

@@ -961,7 +961,7 @@ export declare class BaseRegistryClient {
   eventRecordCreationRevision(recordRoute: string, recordId: string, accessProfile?: string | null, request?: ReadRequestOptions): Promise<string | null>
   statisticsLive(dataset: string, from?: string | null, to?: string | null, accessProfile?: string | null, format?: StatisticsFormat | null): Promise<RawOutcome>
   statisticsExact(dataset: string, from: string, to: string, accessProfile?: string | null, format?: StatisticsFormat | null): Promise<RawOutcome>
-  statisticsReleases(dataset: string, top?: SafeInteger | null, skipToken?: string | null, accessProfile?: string | null): Promise<RawOutcome>
+  statisticsReleases(dataset: string, limit?: SafeInteger | null, cursor?: string | null, accessProfile?: string | null): Promise<RawOutcome>
   statisticsLatestRelease(dataset: string, period: string, selection: StatisticsReleaseSelection, accessProfile?: string | null, format?: StatisticsFormat | null): Promise<RawOutcome>
   statisticsReleaseVersion(dataset: string, period: string, version: SafeInteger, accessProfile?: string | null, format?: StatisticsFormat | null): Promise<RawOutcome>
   statisticsReleaseSeries(dataset: string, from: string, to: string, selection: StatisticsReleaseSelection, accessProfile?: string | null, format?: StatisticsFormat | null): Promise<RawOutcome>

@@ -2798,20 +2798,21 @@ impl BaseRegistryClient {
     pub async fn statistics_releases(
         &self,
         dataset: String,
-        top: Option<u32>,
-        skip_token: Option<String>,
+        limit: Option<u32>,
+        cursor: Option<String>,
         access_profile: Option<String>,
     ) -> Result<RawOutcome> {
-        let top = top
+        let limit = limit
             .map(|value| {
-                u16::try_from(value).map_err(|_| binding_error("invalid-request", "top is invalid"))
+                u16::try_from(value)
+                    .map_err(|_| binding_error("invalid-request", "limit is invalid"))
             })
             .transpose()?;
         self.inner
             .statistics_releases(
                 &dataset,
-                top,
-                skip_token.as_deref(),
+                limit,
+                cursor.as_deref(),
                 access_profile.as_deref(),
             )
             .await

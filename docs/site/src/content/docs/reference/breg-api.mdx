@@ -925,7 +925,7 @@ counted on the metrics listener rather than journaled; see
 | Patch document | `/<n>` for operation `n`, `/<n>/op`, `/<n>/path` for a path outside `/data/` or a field you may not write, known or not, and `/<n>/value`. |
 | Batch body | `/items`, `/changeContext`, `/items/<n>`, `/items/<n>/operation`, `/items/<n>/recordId`, `/items/<n>/ifMatch`, `/items/<n>/patch`, and the create and patch forms above under `/items/<n>` and `/items/<n>/patch`. |
 | Header | `Idempotency-Key` when it is missing or malformed; `If-Match` when a batch request sends one, because each batch item carries its own `ifMatch`. |
-| Query | The parameter: `$select`, `$filter`, `$orderby`, `$top`, `$count`, `$skiptoken`, `bbox`, `accessProfile`, `asOf`, `snapshot`, or `validAt`; on statistics routes also `from`, `to`, or `status`. A revision route takes none but `accessProfile` and names the first other one you sent. |
+| Query | The parameter: `$select`, `$filter`, `$orderby`, `$top`, `$count`, `$skiptoken`, `bbox`, `accessProfile`, `asOf`, `snapshot`, or `validAt`; on statistics routes also `from`, `to`, `status`, `limit`, or `cursor`. A revision route takes none but `accessProfile` and names the first other one you sent. |
 
 A name you sent is never echoed: an unknown member and a withheld one stop at the same location.
 An oversized or non-JSON body, an undefined query parameter, a malformed query string, and the
@@ -1100,7 +1100,7 @@ An unknown dataset, an uncompiled dataset operation, or an unsupported method an
 After admission succeeds, individual release lookups (latest release, specific version, and withdrawal) answer `404 resource.not_found` when no matching release exists for the active definition.
 By contrast, `GET /v1/statistics/{dataset}/releases` returns `200` with an empty `items` list when no releases exist.
 `releases:series` returns `200` with unpublished periods carrying no cells.
-After admission succeeds, invalid query parameters and ranges answer `400 query.invalid`, and an invalid release-list `$skiptoken` answers `400 query.cursor_invalid`.
+After admission succeeds, invalid query parameters and ranges answer `400 query.invalid`, and an invalid release-list `cursor` answers `400 query.cursor_invalid`.
 
 Caller-specific filtering applies to discovery and live populations, not to direct requests against compiled dataset routes.
 `GET /v1/registry` and `GET /openapi.json` first try dataset admission (`list-releases`, then `:live`, then `:exact`), then project the selected profile's compiled dataset grants.

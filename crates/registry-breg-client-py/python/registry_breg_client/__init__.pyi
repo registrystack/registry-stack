@@ -443,8 +443,8 @@ class BaseRegistryClient:
         *, access_profile: str | None = None, format: StatisticsFormat = "json",
     ) -> dict[str, Any]: ...
     def statistics_releases(
-        self, dataset: str, *, top: int | None = None,
-        skip_token: str | None = None, access_profile: str | None = None,
+        self, dataset: str, *, limit: int | None = None,
+        cursor: str | None = None, access_profile: str | None = None,
     ) -> dict[str, Any]: ...
     def statistics_latest_release(
         self, dataset: str, period: str, selection: StatisticsReleaseSelection,

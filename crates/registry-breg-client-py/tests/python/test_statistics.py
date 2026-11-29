@@ -193,7 +193,8 @@ class StatisticsTests(unittest.TestCase):
         self.assertEqual(exact["media_type"], "text/csv; charset=utf-8")
         self.assertTrue(exact["repr_digest"].startswith("sha-256=:"))
         self.client.statistics_exact("enrolments", "2025-01", "2025-02")
-        self.client.statistics_releases("enrolments", top=10, skip_token="cursor", access_profile="reader")
+        tenant = BaseRegistryClient(f"http://127.0.0.1:{self.server.server_port}/tenant")
+        tenant.statistics_releases("enrolments", limit=10, cursor="opaque +/=", access_profile="reader")
         self.client.statistics_latest_release("enrolments", "2025-01", "final", access_profile="reader")
         self.client.statistics_release_version("enrolments", "2025-01", 7, access_profile="reader", format="csv")
         self.client.statistics_release_series("enrolments", "2025-01", "2025-02", "any", access_profile="reader")
@@ -212,6 +213,7 @@ class StatisticsTests(unittest.TestCase):
         self.assertEqual(self.requests[3][2], "text/csv")
         self.assertEqual(self.requests[4][1], "/v1/statistics/enrolments:exact?from=2025-01&to=2025-02")
         self.assertEqual(self.requests[4][2], "application/json")
+        self.assertEqual(self.requests[5][1], "/tenant/v1/statistics/enrolments/releases?limit=10&cursor=opaque%20%2B%2F%3D&accessProfile=reader")
         self.assertEqual(json.loads(self.requests[9][4]), {"status": "final"})
         self.assertEqual(self.requests[9][3], "caller-owned-key")
         self.assertEqual(json.loads(self.requests[10][4]), {"reason": "disclosure-risk"})
@@ -275,8 +277,8 @@ class StatisticsTests(unittest.TestCase):
         for invalid_cache_read in (
             lambda: self.client.statistics_live("cache-control-missing"),
             lambda: self.client.statistics_live("vary-wrong", format="csv"),
-            lambda: self.client.statistics_releases("vary-missing", top=10),
-            lambda: self.client.statistics_releases("cache-control-wrong", top=10),
+            lambda: self.client.statistics_releases("vary-missing", limit=10),
+            lambda: self.client.statistics_releases("cache-control-wrong", limit=10),
         ):
             with self.assertRaises(BaseRegistryClientError) as cache_error:
                 invalid_cache_read()
@@ -284,12 +286,12 @@ class StatisticsTests(unittest.TestCase):
 
         maximum_cursor = "c" * 10_978
         self.client.statistics_releases(
-            "d" * 64, top=10, skip_token=maximum_cursor, access_profile="p" * 64
+            "d" * 64, limit=10, cursor=maximum_cursor, access_profile="p" * 64
         )
         after_maximum_cursor = len(self.requests)
         with self.assertRaises(BaseRegistryClientError):
             self.client.statistics_releases(
-                "d" * 64, top=10, skip_token=maximum_cursor + "c", access_profile="p" * 64
+                "d" * 64, limit=10, cursor=maximum_cursor + "c", access_profile="p" * 64
             )
         self.assertEqual(len(self.requests), after_maximum_cursor)
 
