@@ -8270,7 +8270,7 @@ async fn current_source_targets_without_source_token_refuse_before_io_in_both_po
         for (method, path, token, profile, extra_headers, body) in &single_targets {
             let mut builder = Request::builder()
                 .method(*method)
-                .uri(with_profile(path.as_str(), *profile))
+                .uri(with_profile(path.as_str(), profile))
                 .header("traceparent", TRACE)
                 .header("authorization", token.authorization_header_value());
             for (name, val) in extra_headers {
