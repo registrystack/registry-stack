@@ -81,6 +81,7 @@ const evidenceOid4vciOpenApiFloor = [0, 20, 0];
 // The OpenID4VP verifier is in no release yet; v0.45.0 predates it, so the
 // floor is the next release line.
 const evidenceOid4vpOpenApiFloor = [0, 46, 0];
+const renderOpenApiFloor = [0, 49, 0];
 
 /**
  * The current docset publishes every document; a release docset publishes a
@@ -125,6 +126,15 @@ export function docsetPublishesEvidenceOid4vciOpenApi(docset, currentId) {
  */
 export function docsetPublishesEvidenceOid4vpOpenApi(docset, currentId) {
   return docsetPublishesFrom('registry-evidence-oid4vp', evidenceOid4vpOpenApiFloor, docset, currentId);
+}
+
+/**
+ * @param {{ id: string, products?: Record<string, unknown> }} docset
+ * @param {string} currentId
+ */
+export function docsetPublishesRenderOpenApi(docset, currentId) {
+  return Boolean(docset.products?.['registry-render'])
+    && docsetPublishesFrom('registry-render', renderOpenApiFloor, docset, currentId);
 }
 
 function fail(message) {
@@ -212,7 +222,7 @@ async function main() {
       console.log(`Skipped ${repoId} OpenAPI spec absent from docset ${docset.id}.`);
       continue;
     }
-    if (repoId === 'registry-render' && (docset.id !== docsets.current || !docset.products[repoId])) {
+    if (repoId === 'registry-render' && !docsetPublishesRenderOpenApi(docset, docsets.current)) {
       console.log(`Skipped ${repoId} OpenAPI spec absent from docset ${docset.id}.`);
       continue;
     }

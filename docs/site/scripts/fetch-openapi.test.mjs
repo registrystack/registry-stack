@@ -11,6 +11,7 @@ import {
   docsetPublishesBregOpenApi,
   docsetPublishesEvidenceOid4vciOpenApi,
   docsetPublishesEvidenceOid4vpOpenApi,
+  docsetPublishesRenderOpenApi,
 } from './fetch-openapi.mjs';
 
 const run = promisify(execFile);
@@ -44,7 +45,17 @@ function docset(id, availability, evidenceRef, caseworkRef) {
   };
 }
 
-test('OpenAPI uses the selected Discovery tag and includes Render in development', async () => {
+test('Render OpenAPI requires a product selection and a docset at the publication floor', () => {
+  for (const [id, selected, publishes] of [
+    ['latest', true, true], ['latest', false, false], ['beta-archive', true, false],
+    ['v0.48.0', true, false], ['v0.49.0', false, false], ['v0.49.0', true, true], ['v1.0.0', true, true],
+  ]) {
+    const products = selected ? { 'registry-render': { ref: 'fixture' } } : {};
+    assert.equal(docsetPublishesRenderOpenApi({ id, products }, 'latest'), publishes, id);
+  }
+});
+
+test('OpenAPI uses the selected Discovery tag and pins the archived Render spec', async () => {
   const source = await mkdtemp(join(tmpdir(), 'discovery-openapi-source-'));
   const root = join(source, 'docs/site');
   const data = join(root, 'src/data');
@@ -58,7 +69,7 @@ test('OpenAPI uses the selected Discovery tag and includes Render in development
     await mkdir(data, { recursive: true });
     await run('git', ['init', '--quiet', source]);
     await writeFile(join(source, discoveryPath), '{"info":{"version":"selected"}}\n');
-    await writeFile(join(source, renderPath), '{"info":{"version":"render-development"}}\n');
+    await writeFile(join(source, renderPath), '{"info":{"version":"render-released"}}\n');
     await writeFile(join(source, evidencePath), '{"info":{"version":"evidence"}}\n');
     await writeFile(join(source, oid4vciPath), '{"info":{"version":"oid4vci"}}\n');
     await writeFile(join(source, oid4vpPath), '{"info":{"version":"oid4vp"}}\n');
@@ -70,6 +81,7 @@ test('OpenAPI uses the selected Discovery tag and includes Render in development
     const { stdout } = await run('git', ['-C', source, 'rev-parse', 'HEAD']);
     const releasedRef = stdout.trim();
     await writeFile(join(source, discoveryPath), '{"info":{"version":"ambient-stack"}}\n');
+    await writeFile(join(source, renderPath), '{"info":{"version":"render-development"}}\n');
 
     await writeFile(join(data, 'repo-docs.yaml'), YAML.stringify({ repos: {
       'registry-render': { ref: 'HEAD', local: '../..', remote: source, openapi: renderPath },
@@ -94,7 +106,8 @@ test('OpenAPI uses the selected Discovery tag and includes Render in development
           'registry-discovery': stackProduct('main source', 'HEAD') } },
         { ...docset('v1.0.0', 'released', releasedRef), products: {
           ...docset('v1.0.0', 'released', releasedRef).products,
-          'registry-stack': stackProduct('v1.0.0', releasedRef) } },
+          'registry-stack': stackProduct('v1.0.0', releasedRef),
+          'registry-render': stackProduct('v1.0.0', releasedRef) } },
         { ...docset('v2.0.0', 'candidate', 'v2.0.0'), repo_docs_source: 'monorepo',
           products: {
             ...docset('v2.0.0', 'candidate', 'v2.0.0').products,
@@ -118,6 +131,11 @@ test('OpenAPI uses the selected Discovery tag and includes Render in development
     );
     assert.match(log, /Fetched registry-discovery OpenAPI spec at discovery\/v1 \(clone\)/);
     await assert.rejects(readFile(renderOutput), { code: 'ENOENT' });
+    await run(process.execPath, [fetchOpenapi], {
+      cwd: root,
+      env: { ...process.env, DOCS_DOCSET: 'v1.0.0' },
+    });
+    assert.equal(JSON.parse(await readFile(renderOutput, 'utf8')).info.version, 'render-released');
     await run(process.execPath, [fetchOpenapi], {
       cwd: root,
       env: { ...process.env, DOCS_DOCSET: 'latest' },
