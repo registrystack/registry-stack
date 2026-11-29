@@ -30,7 +30,6 @@ use crate::problem::ProblemCode;
 use crate::query::{parse_service_filters, Directory};
 
 const JSON: &str = "application/json";
-const OPENAPI_JSON: &str = "application/vnd.oai.openapi+json;version=3.1";
 const HEALTH_BYTES: &[u8] = br#"{"status":"ok"}"#;
 const BLOCKING_QUERY_CAPACITY: usize = 4;
 const BUFFERED_BODY_CAPACITY: usize = 4;
@@ -240,7 +239,7 @@ async fn ready(State(service): State<Arc<DiscoveryService>>) -> Response<Body> {
 }
 
 async fn openapi() -> Response<Body> {
-    cacheable_static_json(OPENAPI_BYTES, OPENAPI_JSON)
+    cacheable_static_json(OPENAPI_BYTES, crate::openapi::OPENAPI_JSON)
 }
 
 async fn search_services(
@@ -601,6 +600,13 @@ mod tests {
             .oneshot(Request::get(OPENAPI_ROUTE).body(Body::empty()).unwrap())
             .await
             .unwrap();
+        let contract: serde_json::Value = serde_json::from_slice(OPENAPI_BYTES).unwrap();
+        let media = response.headers()[CONTENT_TYPE].to_str().unwrap();
+        assert!(
+            contract["paths"][OPENAPI_ROUTE]["get"]["responses"]["200"]["content"]
+                .get(media)
+                .is_some()
+        );
         assert_eq!(response.headers()[CACHE_CONTROL], "public, max-age=60");
         let bytes = to_bytes(response.into_body(), OPENAPI_BYTES.len() + 1)
             .await
@@ -611,12 +617,20 @@ mod tests {
     #[tokio::test]
     async fn probes_and_dynamic_query_results_are_never_cacheable() {
         let app = app(10);
+        let contract: serde_json::Value = serde_json::from_slice(OPENAPI_BYTES).unwrap();
         for route in [HEALTH_ROUTE, READY_ROUTE, SERVICES_ROUTE] {
             let response = app
                 .clone()
                 .oneshot(Request::get(route).body(Body::empty()).unwrap())
                 .await
                 .unwrap();
+            let media = response.headers()[CONTENT_TYPE].to_str().unwrap();
+            assert!(
+                contract["paths"][route]["get"]["responses"]["200"]["content"]
+                    .get(media)
+                    .is_some(),
+                "{route}"
+            );
             assert_eq!(response.status(), StatusCode::OK, "{route}");
             assert_eq!(response.headers()[CACHE_CONTROL], "no-store", "{route}");
         }
