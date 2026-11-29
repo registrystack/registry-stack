@@ -129,6 +129,99 @@ fn current_offline_reports_match_the_typed_contract_and_committed_check_example(
 }
 
 #[test]
+fn check_keeps_hook_private_range_parameters_distinct_until_rendered() {
+    let scratch = tempfile::tempdir().expect("temporary directory");
+    stage_project(&repo_root(), scratch.path(), CANONICAL);
+    let project = scratch.path().join(CANONICAL);
+    let runtime = project.join("runtime.example.yaml");
+    let source = std::fs::read_to_string(&runtime).expect("runtime example reads");
+    let mut outcomes = Vec::new();
+    for (ranges, environment, first, second, duplicate) in [
+        (
+            r#"["${HOOK_CIDR_A}", "${HOOK_CIDR_B}"]"#,
+            false,
+            "",
+            "",
+            false,
+        ),
+        (r#"[10.0.0.0/8, "${HOOK_CIDR_B}"]"#, false, "", "", false),
+        (
+            r#"["${HOOK_CIDR_A}", "${HOOK_CIDR_B}"]"#,
+            true,
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+            false,
+        ),
+        (
+            r#"[10.0.0.0/8, "${HOOK_CIDR_B}"]"#,
+            true,
+            "",
+            "172.16.0.0/12",
+            false,
+        ),
+        (
+            r#"["${HOOK_CIDR_A}", "${HOOK_CIDR_B}"]"#,
+            true,
+            "10.0.0.0/8",
+            "10.0.0.0/8",
+            true,
+        ),
+        (
+            r#"[10.0.0.0/8, "${HOOK_CIDR_B}"]"#,
+            true,
+            "",
+            "10.0.0.0/8",
+            true,
+        ),
+        ("[10.0.0.0/8, 10.0.0.0/8]", false, "", "", true),
+    ] {
+        let authored = format!(
+            "{source}\ndestinations:\n  hooks:\n    coordinator:\n      url: https://coordinator.example.test/v1/review-completions\n      hmacSha256KeyRef: secret:file/completion-key\n      allowedPrivateCidrs: {ranges}\n"
+        );
+        std::fs::write(&runtime, &authored).expect("runtime file is written");
+        let mut command = cli::caseworkctl_command(&["--format", "json", "check"]);
+        command
+            .arg(&project)
+            .arg("--runtime-config")
+            .arg(&runtime)
+            .env("HOOK_CIDR_A", first)
+            .env("HOOK_CIDR_B", second);
+        if environment {
+            command.arg("--environment");
+        }
+        let output = command.output().expect("caseworkctl starts");
+        assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+        let report: Value = serde_json::from_slice(&output.stdout).expect("report is JSON");
+        if duplicate {
+            assert_eq!(output.status.code(), Some(1), "{report}");
+            let diagnostic = &report["diagnostics"][0];
+            assert_eq!(diagnostic["code"], "config.duplicate-item", "{report}");
+            assert_eq!(
+                diagnostic["path"], "/destinations/hooks/coordinator/allowedPrivateCidrs/1",
+                "{report}"
+            );
+            assert_eq!(
+                diagnostic["source"]["line"],
+                authored.lines().count(),
+                "{report}"
+            );
+            assert!(
+                diagnostic["source"]["column"].as_u64().is_some(),
+                "{report}"
+            );
+        } else {
+            outcomes.push((ranges, environment, output.status.code(), report));
+        }
+    }
+    assert!(
+        outcomes.iter().all(|(_, _, exit, report)| {
+            *exit == Some(0) && report["diagnostics"] == serde_json::json!([])
+        }),
+        "{outcomes:#?}"
+    );
+}
+
+#[test]
 fn check_with_a_runtime_file_lists_each_explicit_production_setting_it_states() {
     let root = repo_root();
     let scratch = tempfile::tempdir().expect("temporary directory");

@@ -919,13 +919,14 @@ Embedded definitions are compared with the platform schema; flattened blocks
 are checked at their Rust type.
 
 The shared concept includes its policy capabilities, not only its transport.
-`UrlHookDestinationConfig` covers signed URL delivery under the fixed outbound
-policy defined by `registry-platform-hooks`: no configured private address
-ranges or client certificate. Documents and Scheduling embed that block
-unchanged. The binding digest includes `hmacSha256KeyRef`, which stays stable
+`UrlHookDestinationConfig` covers signed URL delivery under the outbound
+policy defined by `registry-platform-hooks`. It honors the selected transport
+and configured `allowedPrivateCidrs` and has no client certificate setting.
+Casework, Documents, and Scheduling embed that block unchanged. The binding
+digest includes `hmacSha256KeyRef`, which stays stable
 during rotation, and excludes the optional `previousHmacSha256KeyRef`.
-BReg's `RawEventDestinationConfig` additionally governs explicit
-private ranges, TLS identities, classification and delivery ceilings; that
+BReg's `RawEventDestinationConfig` additionally governs
+TLS identities, classification and delivery ceilings; that
 full-policy configuration is outside the simple block's scope and remains
 product-owned. Both use the platform delivery primitives. A product needing
 only the fixed policy must use the shared block; a different name or field
