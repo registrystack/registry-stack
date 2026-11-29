@@ -613,12 +613,7 @@ impl<'a> ProductRunner<'a> {
                 .map_err(operational)?;
             self.children.push((RuntimeKind::Product(product), child));
             self.record_processes()?;
-            let ready = if product == Product::Scheduling {
-                "/readyz"
-            } else {
-                "/ready"
-            };
-            self.ready(RuntimeKind::Product(product), url, ready, READINESS_WAIT)?;
+            self.ready(RuntimeKind::Product(product), url, "/ready", READINESS_WAIT)?;
         }
         Ok(urls)
     }

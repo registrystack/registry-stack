@@ -5,7 +5,7 @@
     - ['`GET /v1/registry`', 'metadata', 'The caller reaches at least one route', 'Caller-filtered Record types, operations, Action descriptors, and native Proposal capabilities. A caller with no visible route gets the concealed 404.']
     - ['`GET /v1/schemas/{record_type_id}`', 'metadata', 'The caller reaches the Record type', 'JSON Schema for one record of the Record type named by its ID, the target of the `describedby` link.']
     - ['`GET /openapi.json`', 'metadata', 'The caller reaches at least one route', 'The compiled OpenAPI document, filtered to the caller''s routes.']
-    - ['`GET /health` and `GET /healthz`', 'liveness', 'Always', '`{"status":"alive"}`.']
+    - ['`GET /health`', 'liveness', 'Always', '`{"status":"alive"}`.']
     - ['`GET /ready`', 'readiness', 'Always', '`{"status":"ready"}`, or 503 `runtime.not_ready` until the package and database are usable.']
     - ['`POST /v1/records/{route}`', '`create`', 'Configured Record type with this granted operation', '201 with the record envelope, `Location`, and `ETag`.']
     - ['`GET /v1/records/{route}`', '`list`', 'Configured Record type with this granted operation', 'Collection.']

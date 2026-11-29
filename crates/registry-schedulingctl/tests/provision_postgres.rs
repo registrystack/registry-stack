@@ -261,7 +261,7 @@ async fn provision_then_apply_then_serve_with_split_roles() {
         if server.is_finished() {
             break;
         }
-        ready = http_status(&bind, "/readyz").await;
+        ready = http_status(&bind, "/ready").await;
         if ready == Some(200) {
             break;
         }

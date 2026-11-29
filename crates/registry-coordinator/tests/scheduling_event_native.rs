@@ -495,7 +495,7 @@ async fn wait_for_messages_for(
             };
             let (coordinator_status, scheduling_status, messaging_status) = tokio::join!(
                 endpoint_status(context.coordinator_origin, "/ready"),
-                endpoint_status(&context.scheduling.base_url, "/readyz"),
+                endpoint_status(&context.scheduling.base_url, "/ready"),
                 endpoint_status(&messaging.base_url, "/ready"),
             );
             panic!(

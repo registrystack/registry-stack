@@ -104,8 +104,6 @@ pub fn router(state: HttpState) -> Router {
             Router::new()
                 .route(HEALTH_PATH, get(health))
                 .route(READY_PATH, get(ready))
-                .route("/healthz", get(healthz))
-                .route("/readyz", get(readyz))
                 .route(SCHEDULING_PATH, get(scheduling))
                 .route(SERVICES_PATH, get(list_services))
                 .route(OFFERINGS_PATH, get(list_offerings))
@@ -283,7 +281,9 @@ async fn health() -> Response {
     probe_response(HEALTH_BODY)
 }
 
-/// Ready on the same terms as `readyz`.
+/// Ready only while the database is at this release's schema and the audit
+/// destination still accepts entries: a stopped writer refuses every
+/// commitment, so a load balancer must stop routing to this process.
 async fn ready(State(state): State<HttpState>) -> Result<Json<serde_json::Value>, HttpError> {
     if state.service.ready().await.is_ok() {
         let mut body = state.posture.ready_member();
@@ -292,17 +292,6 @@ async fn ready(State(state): State<HttpState>) -> Result<Json<serde_json::Value>
     } else {
         Err(HttpError::plain(ProblemCode::ServiceUnavailable))
     }
-}
-
-async fn healthz() -> StatusCode {
-    StatusCode::OK
-}
-
-/// Ready only while the database is at this release's schema and the audit
-/// destination still accepts entries: a stopped writer refuses every
-/// commitment, so a load balancer must stop routing to this process.
-async fn readyz(state: State<HttpState>) -> Result<Json<serde_json::Value>, HttpError> {
-    ready(state).await
 }
 
 async fn scheduling(

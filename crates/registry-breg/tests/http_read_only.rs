@@ -3092,9 +3092,12 @@ fn verified_context_debug_output_redacts_authority_values() {
 #[tokio::test]
 async fn health_and_readiness_are_operational_and_independent() {
     let harness = Harness::new(false);
-    let health = harness.send(Method::GET, "/healthz", None).await;
+    let health = harness.send(Method::GET, "/health", None).await;
     assert_eq!(health.status(), StatusCode::OK);
     assert_eq!(body_json(health).await, json!({"status": "alive"}));
+
+    let removed = harness.send(Method::GET, "/healthz", None).await;
+    assert_eq!(removed.status(), StatusCode::NOT_FOUND);
 
     let not_ready = harness.send(Method::GET, "/ready", None).await;
     assert_eq!(not_ready.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -3158,10 +3161,12 @@ async fn head_is_refused_on_governed_reads_and_answered_only_by_probes() {
     );
     assert_eq!(harness.records.refusal_calls(), 0);
 
-    for uri in ["/health", "/healthz", "/ready"] {
+    for uri in ["/health", "/ready"] {
         let response = harness.send(Method::HEAD, uri, None).await;
         assert_eq!(response.status(), StatusCode::OK, "{uri} answers HEAD");
     }
+    let removed = harness.send(Method::HEAD, "/healthz", None).await;
+    assert_eq!(removed.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

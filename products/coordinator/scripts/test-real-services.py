@@ -1396,7 +1396,7 @@ class Journey:
         self.ctl("schedulingctl", "records", "apply", "--runtime-config", runtime,
                  project / "records.yaml")
         child = self.spawn("scheduling", runtime, "scheduling")
-        self.ready(child, url, "/readyz")
+        self.ready(child, url, "/ready")
         return url, runtime
 
     def coordinator_deployment(self, owner, resource, agent, scheduling_url, messaging_url):

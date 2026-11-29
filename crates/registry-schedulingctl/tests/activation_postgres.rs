@@ -1711,7 +1711,7 @@ async fn split_roles_deny_the_runtime_a_ledger_write_and_the_service_still_serve
         if server.is_finished() {
             break;
         }
-        ready = http_status(&bind, "/readyz").await;
+        ready = http_status(&bind, "/ready").await;
         if ready == Some(200) {
             break;
         }

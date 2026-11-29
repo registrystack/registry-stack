@@ -2422,6 +2422,7 @@ async fn a_request_without_a_bearer_is_refused_on_every_registry_route() {
         "/v1/records/cases/00000000-0000-4000-8000-000000000001?accessProfile=caseworker",
         "/v1/records/cases",
         "/v1/not-a-route",
+        "/healthz",
     ] {
         for injected in [None, Some(injected.clone())] {
             let before = harness.records.calls.load(Ordering::SeqCst);
@@ -2431,7 +2432,7 @@ async fn a_request_without_a_bearer_is_refused_on_every_registry_route() {
             assert_eq!(harness.records.calls.load(Ordering::SeqCst), before);
         }
     }
-    for probe in ["/health", "/healthz", "/ready"] {
+    for probe in ["/health", "/ready"] {
         let response = harness.send(probe, &[], None).await;
         assert_eq!(response.status(), StatusCode::OK, "{probe}");
     }

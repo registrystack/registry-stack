@@ -175,7 +175,7 @@ serve_pid=$!
 
 ready=false
 for _ in $(seq 1 60); do
-  if curl --silent --fail --max-time 2 "http://127.0.0.1:${http_port}/readyz" >/dev/null 2>&1; then
+  if curl --silent --fail --max-time 2 "http://127.0.0.1:${http_port}/ready" >/dev/null 2>&1; then
     ready=true
     break
   fi

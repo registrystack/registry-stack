@@ -230,7 +230,7 @@ These series show stuck work:
 - `scheduling_request_refusals_total{check}` counts requests refused to a caller, by the check that failed.
 
 The operate page lists the states and the other series.
-Its probes are `/healthz` and `/readyz`.
+Its probes are `/health` and `/ready`.
 
 **Clear.** Scheduling has no command to retry or discard a dead-lettered delivery.
 The list is read-only.
@@ -241,7 +241,7 @@ Callers can remove their own holds and cancel their own appointments over HTTP w
 **Read more.** [Scheduling operations](../scheduling/), [Watch the metrics](../scheduling/#watch-the-metrics), [Read the deployment](../scheduling/#read-the-deployment), [Retention](../scheduling/#retention).
 
 {/* Evidence: crates/registry-schedulingctl/src/lib.rs, intents;
-    crates/registry-scheduling/src/http.rs, healthz and readyz. */}
+    crates/registry-scheduling/src/http.rs, health and ready. */}
 
 ## Registry Adapter
 

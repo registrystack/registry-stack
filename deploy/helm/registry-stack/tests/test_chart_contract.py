@@ -352,7 +352,7 @@ class ServingTest(ChartTest):
 
     def test_probes(self):
         expected = {
-            "breg": ("/ready", "/healthz"),
+            "breg": ("/ready", "/health"),
             "casework": ("/ready", "/health"),
             "evidence": ("/ready", "/health"),
         }

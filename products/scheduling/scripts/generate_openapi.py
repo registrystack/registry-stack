@@ -64,8 +64,6 @@ OUTPUT = "products/scheduling/generated/registry-scheduling.openapi.json"
 ROUTES = {
     "/health",
     "/ready",
-    "/healthz",
-    "/readyz",
     "/v1/scheduling",
     "/v1/services",
     "/v1/offerings",
@@ -169,8 +167,6 @@ SCHEMA_STRUCTS = {
 ROUTE_HANDLERS = {
     ("GET", "/health"): "health",
     ("GET", "/ready"): "ready",
-    ("GET", "/healthz"): "healthz",
-    ("GET", "/readyz"): "readyz",
     ("GET", "/v1/scheduling"): "scheduling",
     ("GET", "/v1/services"): "list_services",
     ("GET", "/v1/offerings"): "list_offerings",
@@ -197,8 +193,6 @@ ROUTE_HANDLERS = {
 OPERATION_IDS = {
     ("GET", "/health"): "getHealth",
     ("GET", "/ready"): "getReady",
-    ("GET", "/healthz"): "getLiveness",
-    ("GET", "/readyz"): "getReadiness",
     ("GET", "/v1/scheduling"): "describeScheduling",
     ("GET", "/v1/services"): "listServices",
     ("GET", "/v1/offerings"): "listOfferings",
@@ -283,8 +277,6 @@ ADMISSION = [
 OPERATION_PROBLEMS = {
     ("GET", "/health"): EDGE,
     ("GET", "/ready"): EDGE + STORAGE,
-    ("GET", "/healthz"): EDGE,
-    ("GET", "/readyz"): EDGE + STORAGE,
     ("GET", "/v1/scheduling"): EDGE + AUTHENTICATION + STORAGE,
     ("GET", "/v1/services"): EDGE + AUTHENTICATION + QUERY + CURSOR + STORAGE,
     ("GET", "/v1/offerings"): EDGE + AUTHENTICATION + QUERY + CURSOR + STORAGE,
@@ -982,15 +974,6 @@ def document(contract: dict) -> dict:
         )},
         "/ready": {"get": unauthenticated(
             "Readiness",
-            "Asks the Scheduling store to answer. A store that cannot answer is service.unavailable, with Retry-After.",
-            "ReadyStatus",
-        )},
-        "/healthz": {"get": unauthenticated(
-            "Liveness, older spelling",
-            "Process is live. No authentication, no storage, no policy. Answers an empty 200 and stays beside /health for deployments that already probe it.",
-        )},
-        "/readyz": {"get": unauthenticated(
-            "Readiness, older spelling",
             "Asks the Scheduling store to answer. A store that cannot answer is service.unavailable, with Retry-After.",
             "ReadyStatus",
         )},
