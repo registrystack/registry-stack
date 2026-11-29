@@ -612,10 +612,15 @@ impl ReviewAuthorityRegistry {
             .as_ref()
             .ok_or(FailedCheck::DeliverySignature)?;
         delivery_signature::verify(keys, content, now, DELIVERY_TOLERANCE).map_err(|error| {
+            #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
             match error {
                 DeliverySignatureError::StaleDelivery
                 | DeliverySignatureError::InvalidTimestamp => FailedCheck::DeliveryFreshness,
-                _ => FailedCheck::DeliverySignature,
+                DeliverySignatureError::InvalidId
+                | DeliverySignatureError::MalformedSignature
+                | DeliverySignatureError::UnsupportedVersion
+                | DeliverySignatureError::SignatureMismatch
+                | DeliverySignatureError::BodyTooLarge => FailedCheck::DeliverySignature,
             }
         })?;
         Ok((id, authority.recovery_days))

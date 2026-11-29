@@ -5,6 +5,18 @@
 
 /// The refusal class of a [`FailedCheck`], deciding how an HTTP surface
 /// classifies the failure.
+///
+/// The enum is closed so every refusal mapping must handle every class:
+///
+/// ```compile_fail,E0004
+/// # use registry_platform_authcommon::RefusalClass;
+/// fn status(class: RefusalClass) -> u16 {
+///     match class {
+///         RefusalClass::Credential => 401,
+///         RefusalClass::Admission => 403,
+///     }
+/// }
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RefusalClass {
     /// No credential or a credential that failed verification (HTTP 401 with
@@ -25,6 +37,17 @@ macro_rules! failed_checks {
     ($($(#[$doc:meta])* $member:ident => $label:literal,)+) => {
         /// The check a request failed. Closed. Operator-side only: never written to a
         /// response.
+        ///
+        /// The enum is closed so a match that omits any variant does not compile:
+        ///
+        /// ```compile_fail,E0004
+        /// # use registry_platform_authcommon::FailedCheck;
+        /// fn label(check: FailedCheck) -> &'static str {
+        ///     match check {
+        ///         FailedCheck::CredentialMissing => "credential-missing",
+        ///     }
+        /// }
+        /// ```
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum FailedCheck {
             $($(#[$doc])* $member,)+
@@ -144,6 +167,7 @@ impl FailedCheck {
     /// The refusal class of this check. Exhaustive, so a new member cannot
     /// compile without a class.
     #[must_use]
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
     pub const fn class(self) -> RefusalClass {
         match self {
             Self::CredentialMissing
@@ -316,6 +340,13 @@ mod recorder {
     }
 
     impl RefusalNote {
+        /// Build a refusal note from a closed [`FailedCheck`]. A raw route or
+        /// string label does not compile:
+        ///
+        /// ```compile_fail
+        /// # use registry_platform_authcommon::RefusalNote;
+        /// let _ = RefusalNote::new("credential-missing");
+        /// ```
         pub const fn new(check: FailedCheck) -> Self {
             Self {
                 check,
@@ -440,6 +471,12 @@ mod recorder {
         /// For the product's exposition.
         pub fn counter(&self) -> &CounterVec {
             &self.counter
+        }
+
+        #[cfg(test)]
+        pub(super) fn expire_window_for_test(&self, check: FailedCheck) {
+            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            slots[check as usize].window_start = None;
         }
     }
 
@@ -997,5 +1034,52 @@ mod recorder_tests {
         });
         assert_eq!(output.lines().count(), 5);
         let _ = Duration::ZERO;
+    }
+
+    #[test]
+    fn a_window_rollover_logs_suppressed_count_through_record_refusal_macro() {
+        let recorder = RefusalRecorder::new("breg").unwrap();
+        let note = RefusalNote::new(FailedCheck::ActorKind)
+            .with_remedy("check the configured actor kind declaration");
+
+        let first_window = captured(|| {
+            for _ in 0..20 {
+                record_refusal!(recorder, note);
+            }
+        });
+        assert_eq!(first_window.lines().count(), 5, "{first_window}");
+        assert!(first_window.lines().all(|l| {
+            l.contains("decision=\"refused\"")
+                && l.contains("failed_check=\"actor-kind\"")
+                && l.contains("suppressed=0")
+                && l.contains("request refused")
+        }));
+        assert_eq!(recorder.counter().get(&["actor-kind"]), Some(20));
+
+        recorder.expire_window_for_test(FailedCheck::ActorKind);
+
+        let next_window = captured(|| {
+            record_refusal!(recorder, note);
+            record_refusal!(recorder, note);
+        });
+        let lines: Vec<&str> = next_window.lines().collect();
+        assert_eq!(lines.len(), 2, "{next_window}");
+        assert!(
+            lines[0].contains("decision=\"refused\"")
+                && lines[0].contains("failed_check=\"actor-kind\"")
+                && lines[0].contains("suppressed=15")
+                && lines[0].contains("request refused"),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains("decision=\"refused\"")
+                && lines[1].contains("failed_check=\"actor-kind\"")
+                && lines[1].contains("suppressed=0")
+                && lines[1].contains("request refused"),
+            "{}",
+            lines[1]
+        );
+        assert_eq!(recorder.counter().get(&["actor-kind"]), Some(22));
     }
 }

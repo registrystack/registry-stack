@@ -165,6 +165,15 @@ async fn every_refusal_keeps_its_answer_and_is_counted_and_logged_under_its_chec
         ("wrong-audience", served.token_with("subject", "records.read", json!({"aud": "another-service"}))),
         ("expired", served.token_with("subject", "records.read", json!({"exp": now.saturating_sub(3_600)}))),
         ("unlisted-client", served.token_with("subject", "records.read", json!({"client_id": "stranger"}))),
+        ("actor-kind-malformed", served.token_with("subject", "records.read", json!({"registry_actor_kind": 42}))),
+        (
+            "development-marked-token",
+            served.token_with(
+                "subject",
+                "records.read",
+                json!({registry_platform_oidc::POSTURE_CLAIM: "development"}),
+            ),
+        ),
         (
             "exchanged",
             served.token_with(
@@ -248,6 +257,16 @@ async fn every_refusal_keeps_its_answer_and_is_counted_and_logged_under_its_chec
         "unlisted-client",
         "token-client",
         served.get(GET_PATH, Some(token("unlisted-client"))),
+    );
+    run(
+        "actor-kind-malformed",
+        "actor-kind",
+        served.get(GET_PATH, Some(token("actor-kind-malformed"))),
+    );
+    run(
+        "development-marked-token",
+        "task-grant-claims",
+        served.get(GET_PATH, Some(token("development-marked-token"))),
     );
     run(
         "exchanged",
@@ -396,6 +415,25 @@ async fn served_production_refuses_a_development_marked_token_and_development_ad
     );
     let (dev_status, _, dev_body) = development.get(path, Some(&marked));
     assert_eq!(dev_status, 200, "{dev_body}");
+
+    // Combined signed fault at the listed-client boundary: a development-marked
+    // token naming an unlisted client still answers 401 + Bearer in Production
+    // rather than 403 `token-client`.
+    let marked_unlisted = production.token_with(
+        "subject",
+        "records.read",
+        json!({
+            "client_id": "stranger",
+            registry_platform_oidc::POSTURE_CLAIM: "development",
+        }),
+    );
+    let (comb_status, comb_head, comb_body) = production.get(path, Some(&marked_unlisted));
+    assert_eq!(comb_status, 401, "{comb_body}");
+    assert_eq!(header(&comb_head, "www-authenticate"), Some("Bearer"));
+    assert!(comb_body.get("failedCheck").is_none(), "{comb_body}");
+    let (dev_unlisted_status, _, dev_unlisted_body) = development.get(path, Some(&marked_unlisted));
+    assert_eq!(dev_unlisted_status, 403, "{dev_unlisted_body}");
+    assert_eq!(dev_unlisted_body["failedCheck"], "token-client");
 }
 
 #[tokio::test(flavor = "multi_thread")]

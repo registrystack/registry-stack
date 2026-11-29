@@ -83,8 +83,8 @@ pub use message::{
 };
 #[cfg(feature = "receiver")]
 pub use receiver::{
-    verify_hook_delivery, HookDelivery, HookDeliveryError, VerifiedHookDelivery,
-    HOOK_DELIVERY_HEADERS,
+    verify_hook_delivery, HookDelivery, HookDeliveryError, HookDeliveryFailureClass,
+    VerifiedHookDelivery, HOOK_DELIVERY_HEADERS,
 };
 #[cfg(feature = "receiver")]
 pub use registry_platform_crypto::delivery_signature::{DeliveryKey, DeliveryKeys};

@@ -160,7 +160,7 @@ pub(crate) fn operation_id(extensions: &axum::http::Extensions) -> OperationId {
 
 /// Whether a public problem code is a refusal the check counter covers: the
 /// authentication, authorization and rate-limit answers.
-#[deny(clippy::wildcard_enum_match_arm)]
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 pub(crate) fn is_refusal_code(code: ProblemCode) -> bool {
     match code {
         ProblemCode::AuthenticationFailed

@@ -11,8 +11,8 @@ use registry_platform_authcommon::{validate_compact_access_token, DeclaredScope,
 use registry_platform_config::{Admitted, ClientRule};
 use registry_platform_httputil::{FetchUrlPolicy, PeerPolicy};
 use registry_platform_oidc::{
-    actor_kind, grant_claims, refuses_development_assertion, ActorKind, Audience, ClaimError,
-    ClaimNames, DeclaredKinds, GrantClaims, GrantContextError, IssuerEntry, IssuerNetworkPolicy,
+    actor_kind, grant_claims, refuses_development_assertion, ActorKind, Audience, ClaimNames,
+    DeclaredKinds, GrantClaims, GrantContextFailureClass, IssuerEntry, IssuerNetworkPolicy,
     IssuerSet, JwksFetcher, JwksFetcherConfig, OidcError, TokenVerifier, TokenVerifierConfig,
     VerifiedToken,
 };
@@ -91,12 +91,14 @@ enum Verification {
     Fixture(Arc<TokenVerifier>),
 }
 
+#[derive(Clone)]
 struct ConfiguredIssuers {
     issuers: IssuerSet,
     settings: BTreeMap<String, IssuerSettings>,
     client_owners: BTreeMap<String, String>,
 }
 
+#[derive(Clone)]
 struct IssuerSettings {
     scope_claim: String,
     audience: String,
@@ -334,7 +336,7 @@ pub enum AuthenticationError {
 
 impl AuthenticationError {
     /// The check this refusal failed. Written to no response.
-    #[deny(clippy::wildcard_enum_match_arm)]
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
     pub fn failed_check(&self) -> FailedCheck {
         match self {
             Self::Malformed => FailedCheck::CredentialMalformed,
@@ -432,7 +434,8 @@ impl Authenticator {
             }
         }
         let issuers = IssuerSet::new(entries, config.claims.clone())
-            .map_err(|error| AuthenticationConfigurationError(error.to_string()))?;
+            .map_err(|error| AuthenticationConfigurationError(error.to_string()))?
+            .with_peer_policy(PeerPolicy::RefuseDevelopmentPeer);
         let claims = AuthenticationClaimsConfig {
             principal_claim: config.principal_claim.clone(),
             requester_tags_claim: config.requester_tags_claim.clone(),
@@ -479,6 +482,11 @@ impl Authenticator {
 
     pub(crate) fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
         self.peer_policy = peer_policy;
+        if let Verification::Configured(config) = &mut self.verification {
+            let mut updated = (**config).clone();
+            updated.issuers = updated.issuers.with_peer_policy(peer_policy);
+            *config = Arc::new(updated);
+        }
         self
     }
 
@@ -527,6 +535,9 @@ impl Authenticator {
                     .verify(access_token)
                     .await
                     .map_err(|refusal| {
+                        if matches!(refusal.error, OidcError::DevelopmentAssertion) {
+                            return AuthenticationError::DevelopmentAssertion;
+                        }
                         if is_key_source_failure(&refusal.error) {
                             let issuer = access_token
                                 .split('.')
@@ -564,14 +575,20 @@ impl Authenticator {
                 )
             }
             Verification::Fixture(verifier) => {
-                let token = verifier.verify(access_token).await.map_err(|error| {
-                    if is_key_source_failure(&error) {
-                        self.report_key_source_failure(verifier, &error);
-                    }
-                    AuthenticationError::Verification(error.failed_check())
-                })?;
+                let token = verifier
+                    .verify_with_peer_policy(access_token, self.peer_policy)
+                    .await
+                    .map_err(|error| {
+                        if matches!(error, OidcError::DevelopmentAssertion) {
+                            return AuthenticationError::DevelopmentAssertion;
+                        }
+                        if is_key_source_failure(&error) {
+                            self.report_key_source_failure(verifier, &error);
+                        }
+                        AuthenticationError::Verification(error.failed_check())
+                    })?;
                 let kind = actor_kind(&token.claims, &self.claims.contextual_claims)
-                    .map_err(|_| AuthenticationError::Context(FailedCheck::ActorKind))?;
+                    .map_err(|error| AuthenticationError::Context(error.failed_check()))?;
                 (token, None, Some(kind))
             }
         };
@@ -825,9 +842,12 @@ impl Authenticator {
             .as_secs();
         let mut task_grant =
             grant_claims(&verified.claims, &self.claims.contextual_claims, now_unix).map_err(
-                |error| match error {
-                    ClaimError::Expired => TaskGrantError::Expired,
-                    _ => TaskGrantError::Claims,
+                |error| {
+                    if error.failed_check() == FailedCheck::TaskGrantExpired {
+                        TaskGrantError::Expired
+                    } else {
+                        TaskGrantError::Claims
+                    }
                 },
             );
         let claims =
@@ -894,13 +914,15 @@ impl Authenticator {
                         if let Err(error) =
                             grant.verify_context(&verified, resource, self.peer_policy)
                         {
-                            task_grant = Err(match error {
-                                GrantContextError::MissingVerifiedClient
-                                | GrantContextError::InvalidVerifiedClient
-                                | GrantContextError::ClientMismatch => TaskGrantError::Client,
-                                GrantContextError::ResourceMismatch => TaskGrantError::Resource,
-                                _ => TaskGrantError::Claims,
-                            });
+                            #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
+                            let mapped = match error.failure_class() {
+                                GrantContextFailureClass::Client => TaskGrantError::Client,
+                                GrantContextFailureClass::Resource => TaskGrantError::Resource,
+                                GrantContextFailureClass::DevelopmentAssertion => {
+                                    TaskGrantError::Claims
+                                }
+                            };
+                            task_grant = Err(mapped);
                         }
                     }
                     None => task_grant = Err(TaskGrantError::Resource),
@@ -1875,5 +1897,71 @@ mod tests {
         let verifier = assertion_issuer_verifier(seed_assertion_issuers());
         let token = assertion_issuer_token("portal-exchange", None);
         assert!(verifier.verify(&token).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn development_assertion_precedes_actor_kind_refusal() {
+        let server = wiremock::MockServer::start().await;
+        let private = registry_platform_crypto::PrivateJwk::parse(ASSERTION_AUTHORITY_PRIVATE_JWK)
+            .expect("test key parses");
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/jwks.json"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"keys": [private.public()]})),
+            )
+            .mount(&server)
+            .await;
+
+        let issuer = server.uri();
+        let jwks_uri = format!("{issuer}/jwks.json");
+        let mut primary = authentication_config();
+        primary.core.allowed_clients =
+            registry_platform_config::AllowedClients::Listed(vec!["task-agent".to_owned()]);
+        set_issuer(&mut primary, &issuer, &jwks_uri);
+        let authenticator = configured_authenticator(serde_json::json!({
+            "primary": primary,
+        }));
+
+        let now = chrono::Utc::now().timestamp();
+        let claims = serde_json::json!({
+            "iss": issuer,
+            "aud": primary.core.provider.audience,
+            "sub": "agent-one",
+            "azp": "task-agent",
+            "iat": now - 1,
+            "exp": now + 298,
+            "registry_actor_kind": "not-a-kind",
+            registry_platform_oidc::POSTURE_CLAIM: "development",
+            "evidence_audience": "https://relying.example.test",
+            "evidence_tags": ["fixture-agency"]
+        });
+        let header = URL_SAFE_NO_PAD.encode(
+            serde_json::to_vec(&serde_json::json!({
+                "alg": "ES256",
+                "kid": "assertion-authority-test-key",
+                "typ": "at+jwt"
+            }))
+            .expect("header serializes"),
+        );
+        let payload =
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).expect("claims serialize"));
+        let signing_input = format!("{header}.{payload}");
+        let signature = URL_SAFE_NO_PAD.encode(
+            registry_platform_crypto::sign(signing_input.as_bytes(), &private).expect("signs"),
+        );
+        let token = format!("{signing_input}.{signature}");
+
+        // In production posture, a development-marked token that also carries a
+        // malformed actor kind must be refused as `DevelopmentAssertion` (401),
+        // never `CallerRefusal(ActorKind)` (403).
+        let error = authenticator
+            .authenticate(&token)
+            .await
+            .expect_err("development-marked token is refused in production");
+        assert!(
+            matches!(error, AuthenticationError::DevelopmentAssertion),
+            "expected DevelopmentAssertion, got {error:?}"
+        );
     }
 }

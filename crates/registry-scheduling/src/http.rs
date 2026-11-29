@@ -35,8 +35,8 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use registry_platform_authcommon::{
-    parse_bearer_token, record_refusal, BearerParseError, DeclaredScope, FailedCheck, RefusalClass,
-    RefusalNote, RefusalRecorder,
+    parse_bearer_token, record_refusal, DeclaredScope, FailedCheck, RefusalClass, RefusalNote,
+    RefusalRecorder,
 };
 use registry_platform_httpsec::refusal_detail::name_failed_check;
 use registry_platform_httpsec::{
@@ -931,18 +931,17 @@ async fn authenticate_mutate(state: &HttpState, headers: &HeaderMap) -> Result<C
 
 fn bearer_token(headers: &HeaderMap) -> Result<&str, HttpError> {
     let refused = |check| HttpError::refused(RefusalCode::AuthenticationRefused, check);
-    let authorization = headers
-        .get(AUTHORIZATION)
-        .ok_or_else(|| refused(FailedCheck::CredentialMissing))?
+    let mut values = headers.get_all(AUTHORIZATION).iter();
+    let authorization = values
+        .next()
+        .ok_or_else(|| refused(FailedCheck::CredentialMissing))?;
+    if values.next().is_some() {
+        return Err(refused(FailedCheck::CredentialMalformed));
+    }
+    let authorization = authorization
         .to_str()
         .map_err(|_| refused(FailedCheck::CredentialMalformed))?;
-    parse_bearer_token(authorization).map_err(|error| {
-        refused(match error {
-            // Another scheme is a credential this route does not take.
-            BearerParseError::InvalidScheme => FailedCheck::CredentialMissing,
-            _ => FailedCheck::CredentialMalformed,
-        })
-    })
+    parse_bearer_token(authorization).map_err(|error| refused(error.failed_check()))
 }
 
 /// The answer for a refused authentication, carrying the values and the
@@ -961,6 +960,7 @@ fn authentication_problem(failure: AuthenticationFailure) -> HttpError {
     problem
 }
 
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 fn authentication_error_problem(error: AuthenticationError) -> HttpError {
     match error {
         AuthenticationError::Refused(check)
@@ -1509,6 +1509,9 @@ mod tests {
             "key-source-unavailable" => {
                 authentication_error_problem(AuthenticationError::Unavailable)
             }
+            "development-assertion" => {
+                authentication_error_problem(AuthenticationError::DevelopmentAssertion)
+            }
             "plain" => HttpError::plain(ProblemCode::RequestInvalid),
             "grant-peer" => ServiceError::DevelopmentGrantPeer.into(),
             "grant-unavailable" => ServiceError::Problem(ProblemCode::ServiceUnavailable).into(),
@@ -1568,7 +1571,10 @@ mod tests {
         use tracing::instrument::WithSubscriber as _;
         let recorder = Arc::new(RefusalRecorder::new("scheduling").unwrap());
         let mut observed = serde_json::Map::new();
-        for case in REFUSAL_CASES.into_iter().chain(["key-source-unavailable"]) {
+        for case in REFUSAL_CASES
+            .into_iter()
+            .chain(["key-source-unavailable", "development-assertion"])
+        {
             let captured = registry_platform_testing::CapturedDiagnosticLogs::default();
             let response = refusal_router(Arc::clone(&recorder))
                 .oneshot(traced_request("GET", &format!("/refuse/{case}")))

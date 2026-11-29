@@ -16,6 +16,7 @@ impl OidcError {
 
     /// The check a verification failure maps to. Never format the underlying
     /// error to diagnose a public authentication failure.
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
     pub fn failed_check(&self) -> FailedCheck {
         match self {
             Self::MalformedToken | Self::InvalidToken => FailedCheck::CredentialMalformed,

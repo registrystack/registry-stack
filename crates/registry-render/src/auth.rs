@@ -347,7 +347,7 @@ impl AuthenticationError {
 
     /// The check that refused the caller. A key source that cannot answer is
     /// the verifier's own outage.
-    #[deny(clippy::wildcard_enum_match_arm)]
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
     pub(crate) fn failed_check(&self) -> FailedCheck {
         match self {
             Self::Refused { check, .. } | Self::Forbidden { check, .. } => *check,

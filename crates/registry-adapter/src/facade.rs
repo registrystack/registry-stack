@@ -3499,25 +3499,16 @@ async fn authenticate(state: &FacadeState, headers: &HeaderMap) -> Result<Caller
 /// header failed: absent or another scheme is a missing credential, an
 /// unreadable or empty one is a malformed credential.
 fn bearer_token(headers: &HeaderMap) -> Result<&str, FailedCheck> {
-    let value = headers
-        .get(header::AUTHORIZATION)
-        .ok_or(FailedCheck::CredentialMissing)?
-        .to_str()
-        .map_err(|_| FailedCheck::CredentialMalformed)?;
-    let Some((scheme, token)) = value.split_once(' ') else {
-        return Err(if value.eq_ignore_ascii_case("bearer") {
-            FailedCheck::CredentialMalformed
-        } else {
-            FailedCheck::CredentialMissing
-        });
-    };
-    if !scheme.eq_ignore_ascii_case("bearer") {
-        return Err(FailedCheck::CredentialMissing);
-    }
-    if token.is_empty() {
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let value = values.next().ok_or(FailedCheck::CredentialMissing)?;
+    if values.next().is_some() {
         return Err(FailedCheck::CredentialMalformed);
     }
-    Ok(token)
+    let value = value
+        .to_str()
+        .map_err(|_| FailedCheck::CredentialMalformed)?;
+    registry_platform_authcommon::parse_bearer_token(value)
+        .map_err(registry_platform_authcommon::BearerParseError::failed_check)
 }
 
 /// Guard for every answer built from a status and an optional failed check:
@@ -3654,7 +3645,7 @@ fn admitted(
 
 /// Map any failed check to its facade HTTP refusal class and status through the
 /// shared [`RefusalClass`], so a new check cannot get a status without a class.
-#[deny(clippy::wildcard_enum_match_arm)]
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 const fn facade_refusal_status(check: FailedCheck) -> (ErrorClass, StatusCode) {
     use registry_platform_authcommon::RefusalClass;
     match check.class() {
@@ -3664,18 +3655,29 @@ const fn facade_refusal_status(check: FailedCheck) -> (ErrorClass, StatusCode) {
     }
 }
 
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 fn refusal_response(profile: Problems<'_>, refusal: CallerRefusal, request_id: &str) -> Response {
     let (class, status) = match refusal {
         CallerRefusal::DevelopmentAssertion => {
             (ErrorClass::FacadeUnauthenticated, StatusCode::UNAUTHORIZED)
         }
-        other
-            if other.failed_check() == FailedCheck::KeySourceUnavailable
-                && profile.profile.is_govstack_consultation() =>
-        {
-            return noted(consultation_unavailable(request_id), other.failed_check());
+        CallerRefusal::Unavailable => {
+            if profile.profile.is_govstack_consultation() {
+                return noted(
+                    consultation_unavailable(request_id),
+                    FailedCheck::KeySourceUnavailable,
+                );
+            }
+            facade_refusal_status(FailedCheck::KeySourceUnavailable)
         }
-        other => facade_refusal_status(other.failed_check()),
+        CallerRefusal::Unauthenticated(note) => {
+            if note.check == FailedCheck::KeySourceUnavailable
+                && profile.profile.is_govstack_consultation()
+            {
+                return noted(consultation_unavailable(request_id), note.check);
+            }
+            facade_refusal_status(note.check)
+        }
     };
     let mut response = facade_problem(profile, class, status, "", request_id);
     if status == StatusCode::UNAUTHORIZED {
@@ -6426,6 +6428,307 @@ mod tests {
         );
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert!(response.headers().get(header::WWW_AUTHENTICATE).is_none());
+    }
+
+    #[test]
+    fn bearer_token_rejects_repeated_whitespace_and_comma_headers() {
+        let header_map = |values: &[&[u8]]| {
+            let mut headers = HeaderMap::new();
+            for value in values {
+                headers.append(
+                    header::AUTHORIZATION,
+                    HeaderValue::from_bytes(value).expect("header value"),
+                );
+            }
+            headers
+        };
+        assert_eq!(
+            bearer_token(&header_map(&[])),
+            Err(FailedCheck::CredentialMissing)
+        );
+        assert_eq!(
+            bearer_token(&header_map(&[b"Basic dXNlcjpwYXNz"])),
+            Err(FailedCheck::CredentialMissing)
+        );
+        assert_eq!(bearer_token(&header_map(&[b"bearer a.b.c"])), Ok("a.b.c"));
+        // Bare "Basic" (shorter than the 6-byte "Bearer" scheme) intentionally
+        // follows `parse_bearer_token` (`CredentialMalformed`), matching
+        // payments and the other shared-parser surfaces, while "Basic <cred>"
+        // keeps `CredentialMissing`.
+        for malformed in [
+            &[b"Bearer first" as &[u8], b"Bearer second"][..],
+            &[b"Basic"],
+            &[b"Bearer"],
+            &[b"Bearer "],
+            &[b"Bearer  two-spaces"],
+            &[b"Bearer one two"],
+            &[b"Bearer one,two"],
+            &[b"Bearer \xff\xfe"],
+        ] {
+            assert_eq!(
+                bearer_token(&header_map(malformed)),
+                Err(FailedCheck::CredentialMalformed),
+                "{malformed:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn facade_refusals_preserve_actor_kind_development_assertion_and_visibility_across_postures(
+    ) {
+        use registry_platform_config::{Posture, SecretProvider, SecretResolver};
+        use registry_platform_testing::{
+            access_token_test_key, jwks_from_private_jwk, sign_compact_jwt_with_key,
+        };
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::time::{SystemTime, UNIX_EPOCH};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        const ISSUER: &str = "https://issuer.example.test";
+        const AUDIENCE: &str = "registry-adapter-test";
+
+        let signing_key = access_token_test_key(jsonwebtoken::Algorithm::ES256);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonicalize");
+        let key_file = root.join("issuer-keys.json");
+        std::fs::write(&key_file, jwks_from_private_jwk(&signing_key).to_string())
+            .expect("write jwks");
+        std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod jwks");
+        let resolver =
+            Arc::new(SecretResolver::new([SecretProvider::File], root).expect("resolver"));
+        let runtime = crate::serve::test_runtime(json!({
+            "id": "facade-refusal-unit",
+            "endpoints": [{"endpoint": "tracker", "baseUrl": "https://tracker.example.invalid"}],
+            "listener": {"bind": "127.0.0.1:8080"},
+            "database": {
+                "runtimeUrlRef": "secret:file/database-runtime",
+                "migrationUrlRef": "secret:file/database-migration"
+            },
+            "oidc": {"issuers": {"primary": {
+                "issuer": ISSUER,
+                "audience": AUDIENCE,
+                "jwksSource": {"type": "static", "documentRef": "secret:file/issuer-keys.json"},
+                "allowedClients": ["coordinator"]
+            }}},
+            "allowedPrivateCidrs": ["10.0.0.0/8"],
+            "audit": {"retentionDays": 90}
+        }));
+        let authenticator = Arc::new(
+            crate::serve::authenticator(&runtime, &resolver)
+                .await
+                .expect("production authenticator"),
+        );
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_secs();
+        let sign = |extra: Value| {
+            let mut claims = json!({
+                "iss": ISSUER,
+                "aud": AUDIENCE,
+                "sub": "facade-caller",
+                "client_id": "coordinator",
+                "scope": "records.read",
+                "iat": now,
+                "nbf": now,
+                "exp": now + 300,
+            });
+            claims
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            sign_compact_jwt_with_key(&signing_key, "at+jwt", "canary-resource-key", claims)
+        };
+
+        let marked_unlisted = sign(json!({
+            "client_id": "stranger",
+            registry_platform_oidc::POSTURE_CLAIM: "development",
+        }));
+        let bad_actor_kind = sign(json!({ "registry_actor_kind": 42 }));
+
+        async fn invoke(
+            posture: Posture,
+            authenticator: Arc<crate::serve::Authenticator>,
+            auth_header: Option<String>,
+            conceal_visibility: bool,
+        ) -> (u16, String, Value, u64, String) {
+            let recorder =
+                Arc::new(registry_platform_authcommon::RefusalRecorder::new("adapter").unwrap());
+            let app = Router::new()
+                .route(
+                    "/probe",
+                    axum::routing::get(move |headers: HeaderMap| {
+                        let authenticator = Arc::clone(&authenticator);
+                        async move {
+                            let profile = crate::govstack::consultation::built_in_profile();
+                            let envelope = CompiledEnvelope::compile(
+                                profile.problem_envelope.text(),
+                                &BTreeMap::new(),
+                            )
+                            .expect("problem envelope compiles");
+                            let problems = Problems {
+                                profile: &profile,
+                                envelope: &envelope,
+                            };
+                            if conceal_visibility {
+                                return noted(
+                                    facade_problem(
+                                        problems,
+                                        ErrorClass::FacadeNotFound,
+                                        StatusCode::NOT_FOUND,
+                                        "person",
+                                        "00000000000000000000000000000001",
+                                    ),
+                                    FailedCheck::Visibility,
+                                );
+                            }
+                            let token = match bearer_token(&headers) {
+                                Ok(token) => token,
+                                Err(check) => {
+                                    return refusal_response(
+                                        problems,
+                                        CallerRefusal::unauthenticated(check),
+                                        "00000000000000000000000000000001",
+                                    );
+                                }
+                            };
+                            match authenticator.authenticate(token).await {
+                                Ok(_) => StatusCode::OK.into_response(),
+                                Err(refusal) => refusal_response(
+                                    problems,
+                                    refusal,
+                                    "00000000000000000000000000000001",
+                                ),
+                            }
+                        }
+                    }),
+                )
+                .layer(axum::middleware::from_fn_with_state(
+                    Arc::clone(&recorder),
+                    crate::metrics::record_refusals,
+                ))
+                .layer(registry_platform_httpsec::refusal_detail::name_failed_check(posture));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move { axum::serve(listener, app).await });
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            let mut request = String::from("GET /probe HTTP/1.1\r\nHost: localhost\r\n");
+            if let Some(header) = auth_header {
+                request.push_str(&format!("Authorization: Bearer {header}\r\n"));
+            }
+            request.push_str("Connection: close\r\n\r\n");
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut raw = String::new();
+            stream.read_to_string(&mut raw).await.unwrap();
+            task.abort();
+            let (head, body) = raw.split_once("\r\n\r\n").expect("http response");
+            let status: u16 = head
+                .split_whitespace()
+                .nth(1)
+                .and_then(|s| s.parse().ok())
+                .expect("status");
+            let body: Value = serde_json::from_str(body).expect("json body");
+            let total: u64 = FailedCheck::ALL
+                .iter()
+                .map(|check| recorder.counter().get(&[check.as_str()]).unwrap_or(0))
+                .sum();
+            let check = FailedCheck::ALL
+                .iter()
+                .find(|check| recorder.counter().get(&[check.as_str()]) == Some(1))
+                .map(|check| check.as_str().to_owned())
+                .unwrap_or_default();
+            (status, head.to_owned(), body, total, check)
+        }
+
+        for (
+            expected_status,
+            expected_type,
+            expected_title,
+            expect_bearer,
+            expected_check,
+            token,
+            conceal_visibility,
+        ) in [
+            (
+                401,
+                "https://govstack.global/problems/digital-registries/unauthorized",
+                "the request carries no valid credential",
+                true,
+                "task-grant-claims",
+                Some(marked_unlisted),
+                false,
+            ),
+            (
+                403,
+                "https://govstack.global/problems/digital-registries/forbidden",
+                "the caller may not make this request",
+                false,
+                "actor-kind",
+                Some(bad_actor_kind),
+                false,
+            ),
+            (
+                404,
+                "https://govstack.global/problems/digital-registries/collection-not-available",
+                "the collection is not available",
+                false,
+                "visibility",
+                None,
+                true,
+            ),
+        ] {
+            for posture in [Posture::Production, Posture::Development] {
+                let (status, head, body, total, counted_check) = invoke(
+                    posture,
+                    Arc::clone(&authenticator),
+                    token.clone(),
+                    conceal_visibility,
+                )
+                .await;
+                assert_eq!(status, expected_status, "{posture:?} {expected_check}");
+                assert!(
+                    head.to_ascii_lowercase()
+                        .contains("content-type: application/problem+json"),
+                    "{head}"
+                );
+                assert!(
+                    head.to_ascii_lowercase()
+                        .contains("cache-control: no-store"),
+                    "{head}"
+                );
+                assert_eq!(
+                    head.to_ascii_lowercase()
+                        .contains("www-authenticate: bearer"),
+                    expect_bearer,
+                    "{posture:?} {expected_check}: {head}"
+                );
+                assert_eq!(body["status"], expected_status, "{body}");
+                assert_eq!(body["type"], expected_type, "{body}");
+                assert_eq!(body["title"], expected_title, "{body}");
+                assert_eq!(
+                    body["traceId"], "00000000000000000000000000000001",
+                    "{body}"
+                );
+                assert_eq!(total, 1, "{posture:?} {expected_check}");
+                assert_eq!(counted_check, expected_check, "{posture:?}");
+                if posture == Posture::Production {
+                    assert!(
+                        body.get("failedCheck").is_none(),
+                        "production must not expose failedCheck: {body}"
+                    );
+                    assert_eq!(body.as_object().unwrap().len(), 4, "{body}");
+                } else {
+                    assert_eq!(
+                        body.get("failedCheck").and_then(Value::as_str),
+                        Some(expected_check),
+                        "development must name failedCheck: {body}"
+                    );
+                    assert_eq!(body.as_object().unwrap().len(), 5, "{body}");
+                }
+            }
+        }
     }
 
     #[tokio::test]

@@ -16,8 +16,8 @@ use axum::{
 };
 use registry_platform_audit::AuditKeyHasher;
 use registry_platform_authcommon::{
-    parse_bearer_token, record_refusal, BearerParseError, DeclaredScope, FailedCheck, RefusalClass,
-    RefusalNote, RefusalRecorder,
+    parse_bearer_token, record_refusal, BearerChallengeClass, BearerParseError, DeclaredScope,
+    FailedCheck, RefusalClass, RefusalNote, RefusalRecorder,
 };
 use registry_platform_config::{AccessTokenType, RESERVED_SCOPE_CLAIMS};
 use registry_platform_httputil::{loopback::loopback_host, PeerPolicy};
@@ -373,13 +373,14 @@ impl ResourceServer {
         if entries.len() != options.issuers.len() {
             return Err(ResourceServerError::Options);
         }
-        let issuers =
-            IssuerSet::new(entries, ClaimNames::default()).map_err(|error| match error {
+        let issuers = IssuerSet::new(entries, ClaimNames::default())
+            .map_err(|error| match error {
                 IssuerSetError::DuplicateIss { .. } => ResourceServerError::DuplicateIssuer,
                 IssuerSetError::Empty | IssuerSetError::InvalidClaimNames => {
                     ResourceServerError::Issuer
                 }
-            })?;
+            })?
+            .with_peer_policy(peer_policy);
         let options_by_id: BTreeMap<&str, &ResourceServerIssuerOptions> = options
             .issuers
             .iter()
@@ -657,7 +658,7 @@ fn caller_refusal(refusal: registry_platform_oidc::CallerRefusal) -> Refusal {
 /// `HostOrigin` is a Streamable HTTP transport-layer DNS rebinding rejection
 /// before bearer authentication and answers `403 Forbidden` without a Bearer
 /// challenge.
-#[deny(clippy::wildcard_enum_match_arm)]
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 pub(crate) const fn refusal_status_for_check(check: FailedCheck) -> StatusCode {
     if matches!(check, FailedCheck::HostOrigin) {
         return StatusCode::FORBIDDEN;
@@ -763,7 +764,7 @@ fn limiter(options: TokenBucketOptions) -> Result<TokenBucketLimiter, TokenBucke
 impl Refusal {
     /// The operator-side refusal note (check and optional setting remedy), or
     /// `None` for a fault of this service.
-    #[deny(clippy::wildcard_enum_match_arm)]
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
     fn note(&self) -> Option<RefusalNote> {
         match self {
             Self::Missing(check) => Some(RefusalNote::new(*check)),
@@ -873,11 +874,16 @@ fn bearer_token(headers: &HeaderMap) -> Result<&str, Refusal> {
     let value = value
         .to_str()
         .map_err(|_| Refusal::invalid_token(FailedCheck::CredentialMalformed))?;
-    parse_bearer_token(value).map_err(|error| match error {
-        BearerParseError::InvalidScheme => Refusal::Missing(FailedCheck::CredentialMissing),
-        BearerParseError::Malformed => Refusal::Missing(FailedCheck::CredentialMalformed),
-        _ => Refusal::invalid_token(FailedCheck::CredentialMalformed),
-    })
+    parse_bearer_token(value).map_err(bearer_parse_refusal)
+}
+
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
+const fn bearer_parse_refusal(error: BearerParseError) -> Refusal {
+    let check = error.failed_check();
+    match error.challenge_class() {
+        BearerChallengeClass::BearerRequired => Refusal::Missing(check),
+        BearerChallengeClass::InvalidToken => Refusal::invalid_token(check),
+    }
 }
 
 #[must_use]

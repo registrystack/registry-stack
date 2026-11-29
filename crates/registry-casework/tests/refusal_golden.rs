@@ -125,6 +125,10 @@ fn cases(idp: &MockIdp) -> Vec<Case> {
         claims("casework:staff", Some("human")),
         json!({"registry_grant_id": "grant"}),
     ));
+    let development_marked = idp.mint_token(with(
+        claims("casework:staff", Some("human")),
+        json!({registry_platform_oidc::POSTURE_CLAIM: "development"}),
+    ));
     // The first signature character carries six signature bits, so changing it
     // always changes the signature. The last one also carries padding bits.
     let start = staff.rfind('.').expect("a token has a signature") + 1;
@@ -207,6 +211,13 @@ fn cases(idp: &MockIdp) -> Vec<Case> {
             "GET",
             list,
             as_bearer(&grant_bearing),
+        ),
+        case(
+            "development-marked-token",
+            "task-grant-claims",
+            "GET",
+            list,
+            as_bearer(&development_marked),
         ),
         case(
             "unknown-profile",

@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
+use registry_platform_authcommon::FailedCheck;
 use registry_platform_httputil::PeerPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -504,6 +505,48 @@ pub enum ClaimError {
     Expired,
 }
 
+impl ClaimError {
+    /// The check a contextual-authorization claim refusal maps to.
+    #[must_use]
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
+    pub const fn failed_check(self) -> FailedCheck {
+        match self {
+            Self::Expired => FailedCheck::TaskGrantExpired,
+            Self::Missing(ClaimMember::ActorKind) | Self::Malformed(ClaimMember::ActorKind) => {
+                FailedCheck::ActorKind
+            }
+            Self::InvalidNames
+            | Self::Partial
+            | Self::Missing(
+                ClaimMember::Principal
+                | ClaimMember::Purpose
+                | ClaimMember::TokenExpiration
+                | ClaimMember::GrantId
+                | ClaimMember::GrantSourceIssuer
+                | ClaimMember::GrantClient
+                | ClaimMember::GrantResource
+                | ClaimMember::GrantExpiration
+                | ClaimMember::GrantBounds
+                | ClaimMember::Approver
+                | ClaimMember::Posture,
+            )
+            | Self::Malformed(
+                ClaimMember::Principal
+                | ClaimMember::Purpose
+                | ClaimMember::TokenExpiration
+                | ClaimMember::GrantId
+                | ClaimMember::GrantSourceIssuer
+                | ClaimMember::GrantClient
+                | ClaimMember::GrantResource
+                | ClaimMember::GrantExpiration
+                | ClaimMember::GrantBounds
+                | ClaimMember::Approver
+                | ClaimMember::Posture,
+            ) => FailedCheck::TaskGrantClaims,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 #[non_exhaustive]
 pub enum MatchedClientError {
@@ -526,6 +569,19 @@ pub enum GrantContextError {
     DevelopmentAssertion,
 }
 
+/// Closed classification of a [`GrantContextError`] for callers that map
+/// task-grant context failures onto product-specific client, resource, or
+/// claim refusal errors without a fallback branch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GrantContextFailureClass {
+    /// Verified client context is missing, malformed, or does not match the grant client.
+    Client,
+    /// Task grant resource does not match the verified resource.
+    Resource,
+    /// Task grant carries the development posture mark under a refusing peer policy.
+    DevelopmentAssertion,
+}
+
 impl GrantContextError {
     /// The machine-readable code of a refusal that has one.
     #[must_use]
@@ -536,6 +592,31 @@ impl GrantContextError {
             | Self::InvalidVerifiedClient
             | Self::ClientMismatch
             | Self::ResourceMismatch => None,
+        }
+    }
+
+    /// The check a task-grant context refusal maps to.
+    #[must_use]
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
+    pub const fn failed_check(self) -> FailedCheck {
+        match self {
+            Self::MissingVerifiedClient | Self::InvalidVerifiedClient => FailedCheck::TokenClient,
+            Self::ClientMismatch | Self::ResourceMismatch => FailedCheck::TaskGrantBinding,
+            Self::DevelopmentAssertion => FailedCheck::TaskGrantClaims,
+        }
+    }
+
+    /// Exhaustive classification of this context failure inside the defining
+    /// crate.
+    #[must_use]
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
+    pub const fn failure_class(self) -> GrantContextFailureClass {
+        match self {
+            Self::MissingVerifiedClient | Self::InvalidVerifiedClient | Self::ClientMismatch => {
+                GrantContextFailureClass::Client
+            }
+            Self::ResourceMismatch => GrantContextFailureClass::Resource,
+            Self::DevelopmentAssertion => GrantContextFailureClass::DevelopmentAssertion,
         }
     }
 }
@@ -1509,5 +1590,94 @@ mod tests {
         ] {
             assert!(!rendered.contains(canary));
         }
+    }
+
+    #[test]
+    fn claim_and_grant_context_errors_map_every_variant_to_its_failed_check() {
+        assert_eq!(
+            ClaimError::Expired.failed_check(),
+            FailedCheck::TaskGrantExpired
+        );
+        assert_eq!(
+            ClaimError::InvalidNames.failed_check(),
+            FailedCheck::TaskGrantClaims
+        );
+        assert_eq!(
+            ClaimError::Partial.failed_check(),
+            FailedCheck::TaskGrantClaims
+        );
+        assert_eq!(
+            ClaimError::Missing(ClaimMember::ActorKind).failed_check(),
+            FailedCheck::ActorKind
+        );
+        assert_eq!(
+            ClaimError::Malformed(ClaimMember::ActorKind).failed_check(),
+            FailedCheck::ActorKind
+        );
+        for member in [
+            ClaimMember::Principal,
+            ClaimMember::Purpose,
+            ClaimMember::TokenExpiration,
+            ClaimMember::GrantId,
+            ClaimMember::GrantSourceIssuer,
+            ClaimMember::GrantClient,
+            ClaimMember::GrantResource,
+            ClaimMember::GrantExpiration,
+            ClaimMember::GrantBounds,
+            ClaimMember::Approver,
+            ClaimMember::Posture,
+        ] {
+            assert_eq!(
+                ClaimError::Missing(member).failed_check(),
+                FailedCheck::TaskGrantClaims,
+                "{member:?}"
+            );
+            assert_eq!(
+                ClaimError::Malformed(member).failed_check(),
+                FailedCheck::TaskGrantClaims,
+                "{member:?}"
+            );
+        }
+
+        assert_eq!(
+            GrantContextError::ClientMismatch.failed_check(),
+            FailedCheck::TaskGrantBinding
+        );
+        assert_eq!(
+            GrantContextError::ResourceMismatch.failed_check(),
+            FailedCheck::TaskGrantBinding
+        );
+        assert_eq!(
+            GrantContextError::MissingVerifiedClient.failed_check(),
+            FailedCheck::TokenClient
+        );
+        assert_eq!(
+            GrantContextError::InvalidVerifiedClient.failed_check(),
+            FailedCheck::TokenClient
+        );
+        assert_eq!(
+            GrantContextError::DevelopmentAssertion.failed_check(),
+            FailedCheck::TaskGrantClaims
+        );
+        assert_eq!(
+            GrantContextError::MissingVerifiedClient.failure_class(),
+            GrantContextFailureClass::Client
+        );
+        assert_eq!(
+            GrantContextError::InvalidVerifiedClient.failure_class(),
+            GrantContextFailureClass::Client
+        );
+        assert_eq!(
+            GrantContextError::ClientMismatch.failure_class(),
+            GrantContextFailureClass::Client
+        );
+        assert_eq!(
+            GrantContextError::ResourceMismatch.failure_class(),
+            GrantContextFailureClass::Resource
+        );
+        assert_eq!(
+            GrantContextError::DevelopmentAssertion.failure_class(),
+            GrantContextFailureClass::DevelopmentAssertion
+        );
     }
 }

@@ -308,10 +308,25 @@ impl CaseworkAuthenticator {
         let source_verifier = source_verifiers
             .get(&primary.issuer_id)
             .ok_or(AuthenticationError::Refused(FailedCheck::AccessProfile))?;
-        let secondary = source_verifier
-            .verify(source)
-            .await
-            .map_err(|error| AuthenticationError::Refused(error.failed_check()))?;
+        let secondary = match self.issuers.peer_policy() {
+            Some(peer_policy) => source_verifier
+                .verify_with_peer_policy(source, peer_policy)
+                .await
+                .map_err(|error| {
+                    if matches!(
+                        error,
+                        registry_platform_oidc::OidcError::DevelopmentAssertion
+                    ) {
+                        AuthenticationError::DevelopmentAssertion
+                    } else {
+                        AuthenticationError::Refused(error.failed_check())
+                    }
+                })?,
+            None => source_verifier
+                .verify(source)
+                .await
+                .map_err(|error| AuthenticationError::Refused(error.failed_check()))?,
+        };
         self.check_peer_posture(&secondary)?;
         // The source token comes from the same issuer, so its kind is
         // settled under the same declarations.

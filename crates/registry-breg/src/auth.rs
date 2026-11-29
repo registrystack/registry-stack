@@ -17,9 +17,9 @@ use registry_platform_authcommon::{
     parse_bearer_token, validate_compact_access_token, BearerParseError, FailedCheck, RefusalNote,
 };
 use registry_platform_oidc::{
-    grant_claims, is_access_token_typ_pair, Audience, ClaimError, ClaimNames, DeclaredKinds,
-    GrantContextError, IssuerEntry, IssuerSet, IssuerSetError, JwksFetcher, OidcError,
-    TokenVerifier, TokenVerifierConfig,
+    grant_claims, is_access_token_typ_pair, Audience, ClaimNames, DeclaredKinds, GrantContextError,
+    IssuerEntry, IssuerSet, IssuerSetError, JwksFetcher, OidcError, TokenVerifier,
+    TokenVerifierConfig,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -533,14 +533,14 @@ impl RegistryAuthenticator {
                 declared,
             ));
         }
-        let issuers = IssuerSet::new(entries, claims.contextual_claims.clone()).map_err(
-            |error| match error {
+        let issuers = IssuerSet::new(entries, claims.contextual_claims.clone())
+            .map_err(|error| match error {
                 IssuerSetError::InvalidClaimNames => AuthenticationConfigError::InvalidClaimMapping,
                 IssuerSetError::Empty | IssuerSetError::DuplicateIss { .. } => {
                     AuthenticationConfigError::InvalidVerifierProfile
                 }
-            },
-        )?;
+            })?
+            .with_peer_policy(registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer);
         let consent_decisions = crate::consent::feed_decisions(registry.entities());
         Ok(Self {
             peer_policy: registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
@@ -562,6 +562,7 @@ impl RegistryAuthenticator {
         policy: registry_platform_httputil::PeerPolicy,
     ) -> Self {
         self.peer_policy = policy;
+        self.issuers = self.issuers.with_peer_policy(policy);
         self
     }
 
@@ -624,6 +625,9 @@ impl RegistryAuthenticator {
             .verify_with_delegation(token, &|verified| self.is_delegated(verified))
             .await
             .map_err(|refusal| {
+            if matches!(refusal.error, OidcError::DevelopmentAssertion) {
+                return grant_context_check(GrantContextError::DevelopmentAssertion);
+            }
             // UnknownKid precedes signature verification and also covers denied
             // keys. It cannot establish rotation, regardless of the key source.
             if matches!(refusal.error, OidcError::UnknownKid)
@@ -741,13 +745,8 @@ impl RegistryAuthenticator {
             .duration_since(UNIX_EPOCH)
             .map_err(|_| invalid_claims(FailedCheck::TokenTime))?
             .as_secs();
-        let grant =
-            grant_claims(&verified.claims, &self.contextual_claims, now).map_err(|error| {
-                invalid_claims(match error {
-                    ClaimError::Expired => FailedCheck::TaskGrantExpired,
-                    _ => FailedCheck::TaskGrantClaims,
-                })
-            })?;
+        let grant = grant_claims(&verified.claims, &self.contextual_claims, now)
+            .map_err(|error| invalid_claims(error.failed_check()))?;
         if let Some(grant) = &grant {
             grant
                 .verify_context(verified, &rules.audience, self.peer_policy)
@@ -927,10 +926,7 @@ pub(crate) fn bearer_token(headers: &axum::http::HeaderMap) -> Result<&str, Fail
     let value = value
         .to_str()
         .map_err(|_| FailedCheck::CredentialMalformed)?;
-    parse_bearer_token(value).map_err(|error| match error {
-        BearerParseError::InvalidScheme => FailedCheck::CredentialMissing,
-        _ => FailedCheck::CredentialMalformed,
-    })
+    parse_bearer_token(value).map_err(BearerParseError::failed_check)
 }
 
 fn validate_verifier_profile(
@@ -1393,21 +1389,13 @@ fn mapped_scalar_claim(
 /// no usable verified client fails the client check, and a grant bound to
 /// another client or resource fails its binding.
 fn grant_context_check(error: GrantContextError) -> Refusal {
-    let check = match error {
-        GrantContextError::MissingVerifiedClient | GrantContextError::InvalidVerifiedClient => {
-            FailedCheck::TokenClient
-        }
-        GrantContextError::ClientMismatch | GrantContextError::ResourceMismatch => {
-            FailedCheck::TaskGrantBinding
-        }
-        GrantContextError::DevelopmentAssertion => {
-            return Refusal {
-                development_assertion: true,
-                ..invalid_claims(FailedCheck::TaskGrantClaims)
-            };
-        }
-        _ => FailedCheck::TaskGrantClaims,
-    };
+    let check = error.failed_check();
+    if matches!(error, GrantContextError::DevelopmentAssertion) {
+        return Refusal {
+            development_assertion: true,
+            ..invalid_claims(check)
+        };
+    }
     invalid_claims(check)
 }
 
@@ -1431,6 +1419,7 @@ impl Refusal {
             );
             return crate::correlation::attach_refusal_note(response, self.note());
         }
+        #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
         match self.check.class() {
             registry_platform_authcommon::RefusalClass::Credential => {
                 authentication_refused(self.note())

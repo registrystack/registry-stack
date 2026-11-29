@@ -1,4 +1,19 @@
 {
+  "actor-kind-malformed": {
+    "body": {
+      "code": "adapter.payment.forbidden",
+      "status": 403,
+      "title": "adapter.payment.forbidden",
+      "type": "urn:registry:problem:adapter.payment.forbidden"
+    },
+    "cache-control": "no-store",
+    "content-type": "application/problem+json",
+    "retry-after": null,
+    "status": 403,
+    "traceparent-present": true,
+    "www-authenticate": null,
+    "x-content-type-options": "nosniff"
+  },
   "basic-scheme": {
     "body": {
       "code": "adapter.payment.authentication-required",
@@ -27,6 +42,21 @@
     "status": 403,
     "traceparent-present": true,
     "www-authenticate": null,
+    "x-content-type-options": "nosniff"
+  },
+  "development-marked-token": {
+    "body": {
+      "code": "adapter.payment.authentication-required",
+      "status": 401,
+      "title": "adapter.payment.authentication-required",
+      "type": "urn:registry:problem:adapter.payment.authentication-required"
+    },
+    "cache-control": "no-store",
+    "content-type": "application/problem+json",
+    "retry-after": null,
+    "status": 401,
+    "traceparent-present": true,
+    "www-authenticate": "Bearer",
     "x-content-type-options": "nosniff"
   },
   "expired": {

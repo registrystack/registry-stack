@@ -1,0 +1,62 @@
+{
+  "bearer-scheme": {
+    "body": {
+      "code": "adapter.job.hook-unauthenticated"
+    },
+    "headers": {
+      "content-type": "application/json",
+      "www-authenticate": "Basic realm=\"adapter-job-hook\", charset=\"UTF-8\""
+    },
+    "status": 401
+  },
+  "malformed-basic-payload": {
+    "body": {
+      "code": "adapter.job.hook-unauthenticated"
+    },
+    "headers": {
+      "content-type": "application/json",
+      "www-authenticate": "Basic realm=\"adapter-job-hook\", charset=\"UTF-8\""
+    },
+    "status": 401
+  },
+  "no-authorization": {
+    "body": {
+      "code": "adapter.job.hook-unauthenticated"
+    },
+    "headers": {
+      "content-type": "application/json",
+      "www-authenticate": "Basic realm=\"adapter-job-hook\", charset=\"UTF-8\""
+    },
+    "status": 401
+  },
+  "rate-limited": {
+    "body": {
+      "code": "adapter.job.hook-rate-limited"
+    },
+    "headers": {
+      "content-type": "application/json",
+      "retry-after": "1"
+    },
+    "status": 429
+  },
+  "repeated-authorization": {
+    "body": {
+      "code": "adapter.job.hook-unauthenticated"
+    },
+    "headers": {
+      "content-type": "application/json",
+      "www-authenticate": "Basic realm=\"adapter-job-hook\", charset=\"UTF-8\""
+    },
+    "status": 401
+  },
+  "wrong-shared-secret": {
+    "body": {
+      "code": "adapter.job.hook-unauthenticated"
+    },
+    "headers": {
+      "content-type": "application/json",
+      "www-authenticate": "Basic realm=\"adapter-job-hook\", charset=\"UTF-8\""
+    },
+    "status": 401
+  }
+}

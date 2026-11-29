@@ -27,7 +27,7 @@ use registry_documents_core::{
     READY_PATH,
 };
 use registry_platform_authcommon::{
-    parse_bearer_token, BearerParseError, DeclaredScope, FailedCheck, RefusalClass, RefusalNote,
+    parse_bearer_token, DeclaredScope, FailedCheck, RefusalClass, RefusalNote,
 };
 use registry_platform_httpsec::{
     normalize_framework_rejection, request_body_limit_default, security_headers, CspBuilder,
@@ -283,20 +283,22 @@ impl DocumentRoutes {
 /// well-formed bearer credential.
 fn bearer_token(headers: &HeaderMap) -> Result<&str, ServiceError> {
     let credential = |check| ServiceError::unauthenticated(check);
-    let value = headers
-        .get(AUTHORIZATION)
-        .ok_or_else(|| credential(FailedCheck::CredentialMissing))?
+    let mut values = headers.get_all(AUTHORIZATION).iter();
+    let value = values
+        .next()
+        .ok_or_else(|| credential(FailedCheck::CredentialMissing))?;
+    if values.next().is_some() {
+        return Err(credential(FailedCheck::CredentialMalformed));
+    }
+    let value = value
         .to_str()
         .map_err(|_| credential(FailedCheck::CredentialMalformed))?;
-    parse_bearer_token(value).map_err(|error| match error {
-        BearerParseError::InvalidScheme => credential(FailedCheck::CredentialMissing),
-        _ => credential(FailedCheck::CredentialMalformed),
-    })
+    parse_bearer_token(value).map_err(|error| credential(error.failed_check()))
 }
 
 /// Map any failed check to its HTTP refusal error through the shared
 /// [`RefusalClass`], so a new check cannot get a status without a class.
-#[deny(clippy::wildcard_enum_match_arm)]
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 const fn refusal_error_for_check(check: FailedCheck) -> ServiceError {
     match check.class() {
         RefusalClass::Credential => ServiceError::unauthenticated(check),
@@ -309,12 +311,18 @@ const fn refusal_error_for_check(check: FailedCheck) -> ServiceError {
 /// [`RefusalClass`], except a production refusal of a development-marked
 /// assertion (which answers 401 `authentication.refused` while recording
 /// `task-grant-claims`).
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 fn authentication_refusal(error: AuthenticationError) -> ServiceError {
     match error {
         AuthenticationError::DevelopmentAssertion => {
             ServiceError::unauthenticated(FailedCheck::TaskGrantClaims)
         }
-        other => refusal_error_for_check(other.failed_check()),
+        AuthenticationError::Refused(check)
+        | AuthenticationError::Claims(check)
+        | AuthenticationError::Profile(check) => refusal_error_for_check(check),
+        AuthenticationError::Unavailable => {
+            refusal_error_for_check(FailedCheck::KeySourceUnavailable)
+        }
     }
 }
 
@@ -1388,6 +1396,51 @@ mod tests {
             .unwrap();
         let headers = expect_problem(concealed, ProblemCode::ResourceNotFound).await;
         assert!(headers.get(WWW_AUTHENTICATE).is_none());
+    }
+
+    #[tokio::test]
+    async fn authenticated_concealed_route_answers_404_and_names_visibility_only_in_development() {
+        let valid_token = crate::auth::tests::token(crate::auth::tests::citizen_claims());
+        for posture in [Posture::Production, Posture::Development] {
+            let response = authenticating_shell_with(crate::auth::tests::authenticator(), posture)
+                .oneshot(
+                    Request::builder()
+                        .uri("/v1/documents/00000000-0000-0000-0000-000000000000")
+                        .header("authorization", format!("Bearer {valid_token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{posture:?}");
+            assert!(
+                response.headers().get(WWW_AUTHENTICATE).is_none(),
+                "{posture:?}"
+            );
+            assert_eq!(
+                response
+                    .extensions()
+                    .get::<RefusalNote>()
+                    .map(|note| note.check),
+                Some(FailedCheck::Visibility),
+                "{posture:?}"
+            );
+            let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["code"], "resource.not-found", "{posture:?}");
+            if posture == Posture::Production {
+                assert!(
+                    body.get("failedCheck").is_none(),
+                    "production concealed 404 must not expose failedCheck: {body}"
+                );
+            } else {
+                assert_eq!(
+                    body.get("failedCheck").and_then(serde_json::Value::as_str),
+                    Some("visibility"),
+                    "development concealed 404 must name visibility: {body}"
+                );
+            }
+        }
     }
 
     #[test]

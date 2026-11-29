@@ -986,15 +986,15 @@ async fn authenticate(state: &HttpState, headers: &HeaderMap) -> Result<Caller, 
 /// refuses it: no header, or not the Bearer scheme, is a missing credential. An
 /// unreadable or misshapen header is a malformed one.
 fn bearer_token(headers: &HeaderMap) -> Result<&str, FailedCheck> {
-    let authorization = headers
-        .get(AUTHORIZATION)
-        .ok_or(FailedCheck::CredentialMissing)?
+    let mut values = headers.get_all(AUTHORIZATION).iter();
+    let authorization = values.next().ok_or(FailedCheck::CredentialMissing)?;
+    if values.next().is_some() {
+        return Err(FailedCheck::CredentialMalformed);
+    }
+    let authorization = authorization
         .to_str()
         .map_err(|_| FailedCheck::CredentialMalformed)?;
-    parse_bearer_token(authorization).map_err(|error| match error {
-        BearerParseError::InvalidScheme => FailedCheck::CredentialMissing,
-        _ => FailedCheck::CredentialMalformed,
-    })
+    parse_bearer_token(authorization).map_err(BearerParseError::failed_check)
 }
 
 /// Map any failed check to its HTTP refusal problem through the shared
@@ -1002,7 +1002,7 @@ fn bearer_token(headers: &HeaderMap) -> Result<&str, FailedCheck> {
 ///
 /// Provider webhook callbacks are not OAuth Bearer callers and answer the
 /// closed 403 `callback.unverified` contract with no `Bearer` challenge.
-#[deny(clippy::wildcard_enum_match_arm)]
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 pub(crate) const fn refusal_problem_for_check(check: FailedCheck) -> ProblemCode {
     if matches!(
         check,
@@ -1023,15 +1023,17 @@ pub(crate) const fn refusal_problem_for_check(check: FailedCheck) -> ProblemCode
     }
 }
 
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 fn authentication_problem(error: AuthenticationError) -> HttpError {
-    if matches!(error, AuthenticationError::DevelopmentAssertion) {
-        return HttpError::refused(
-            ProblemCode::AuthenticationRefused,
-            FailedCheck::TaskGrantClaims,
-        );
-    }
     let check = error.failed_check();
-    HttpError::refused(refusal_problem_for_check(check), check)
+    let problem = match error {
+        AuthenticationError::DevelopmentAssertion => ProblemCode::AuthenticationRefused,
+        AuthenticationError::Refused(_)
+        | AuthenticationError::Claims(_)
+        | AuthenticationError::Profile(_)
+        | AuthenticationError::Unavailable => refusal_problem_for_check(check),
+    };
+    HttpError::refused(problem, check)
 }
 
 /// A problem answer, and the check that failed when the problem refuses the
@@ -1114,7 +1116,7 @@ enum Attribution {
 }
 
 /// Sort every problem code. No wildcard arm: a new code must pick a side.
-#[deny(clippy::wildcard_enum_match_arm)]
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 const fn attribution(problem: ProblemCode) -> Attribution {
     match problem {
         ProblemCode::AuthenticationRefused | ProblemCode::CallbackUnverified => Attribution::Named,
@@ -3013,6 +3015,15 @@ mod tests {
             )
             .await,
         );
+        let mut claims = sender_claims();
+        claims[registry_platform_oidc::POSTURE_CLAIM] = json!("development");
+        snapshots.push(
+            answer_snapshot(
+                "development-marked token",
+                call(app.clone(), "GET", message, Some(&token(claims))).await,
+            )
+            .await,
+        );
         snapshots.push(
             answer_snapshot(
                 "a message id no message can carry",
@@ -3308,6 +3319,19 @@ mod tests {
                     bearer(&claims_with(
                         registry_platform_oidc::ASSERTION_ISSUER_CLAIM,
                         json!("https://assertions.example.test"),
+                    )),
+                    None,
+                ),
+            ),
+            (
+                "development-marked token",
+                FailedCheck::TaskGrantClaims,
+                request(
+                    "GET",
+                    message,
+                    bearer(&claims_with(
+                        registry_platform_oidc::POSTURE_CLAIM,
+                        json!("development"),
                     )),
                     None,
                 ),

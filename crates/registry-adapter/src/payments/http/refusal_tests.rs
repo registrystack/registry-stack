@@ -54,26 +54,37 @@ fn payments() -> PaymentsConfig {
     .expect("the payment configuration parses")
 }
 
+fn token_with_extra(
+    key: &registry_platform_crypto::PrivateJwk,
+    client: &str,
+    scope: &str,
+    exp: u64,
+    extra: Value,
+) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("epoch")
+        .as_secs();
+    let mut claims = json!({
+        "iss": ISSUER, "aud": AUDIENCE, "sub": "workflow-service", "client_id": client,
+        "scope": scope, "iat": now, "nbf": now, "exp": exp,
+        "jti": Uuid::new_v4().to_string(),
+    });
+    if let (Some(target), Some(additions)) = (claims.as_object_mut(), extra.as_object()) {
+        for (k, v) in additions {
+            target.insert(k.clone(), v.clone());
+        }
+    }
+    sign_compact_jwt_with_key(key, "at+jwt", "canary-resource-key", claims)
+}
+
 fn token(
     key: &registry_platform_crypto::PrivateJwk,
     client: &str,
     scope: &str,
     exp: u64,
 ) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("epoch")
-        .as_secs();
-    sign_compact_jwt_with_key(
-        key,
-        "at+jwt",
-        "canary-resource-key",
-        json!({
-            "iss": ISSUER, "aud": AUDIENCE, "sub": "workflow-service", "client_id": client,
-            "scope": scope, "iat": now, "nbf": now, "exp": exp,
-            "jti": Uuid::new_v4().to_string(),
-        }),
-    )
+    token_with_extra(key, client, scope, exp, json!({}))
 }
 
 /// One request over a fresh connection: status, head, JSON body.
@@ -275,6 +286,26 @@ async fn every_payment_refusal_keeps_its_answer_and_is_counted_under_its_check()
         )
     );
     let stranger = good("stranger", "payments:collections");
+    let bad_actor_kind = format!(
+        "Bearer {}",
+        token_with_extra(
+            &signing_key,
+            "coordinator",
+            "payments:collections",
+            now + 300,
+            json!({"registry_actor_kind": 42}),
+        )
+    );
+    let development_marked = format!(
+        "Bearer {}",
+        token_with_extra(
+            &signing_key,
+            "coordinator",
+            "payments:collections",
+            now + 300,
+            json!({registry_platform_oidc::POSTURE_CLAIM: "development"}),
+        )
+    );
     let forged = {
         let other = access_token_test_key(jsonwebtoken::Algorithm::ES256);
         format!(
@@ -353,6 +384,22 @@ async fn every_payment_refusal_keeps_its_answer_and_is_counted_under_its_check()
             "POST",
             known.into(),
             vec![stranger],
+            Some(&collection),
+        ),
+        (
+            "actor-kind-malformed",
+            "actor-kind",
+            "POST",
+            known.into(),
+            vec![bad_actor_kind],
+            Some(&collection),
+        ),
+        (
+            "development-marked-token",
+            "task-grant-claims",
+            "POST",
+            known.into(),
+            vec![development_marked],
             Some(&collection),
         ),
         (

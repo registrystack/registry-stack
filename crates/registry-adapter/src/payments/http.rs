@@ -584,10 +584,8 @@ async fn caller(state: &HttpState, headers: &HeaderMap) -> Result<Caller, HttpEr
         Error::Unauthenticated,
         FailedCheck::CredentialMalformed,
     ))?;
-    let bearer = value.strip_prefix("Bearer ").ok_or(HttpError::refused(
-        Error::Unauthenticated,
-        FailedCheck::CredentialMissing,
-    ))?;
+    let bearer = registry_platform_authcommon::parse_bearer_token(value)
+        .map_err(|error| HttpError::refused(Error::Unauthenticated, error.failed_check()))?;
     state
         .authenticator
         .authenticate(bearer)
@@ -597,7 +595,7 @@ async fn caller(state: &HttpState, headers: &HeaderMap) -> Result<Caller, HttpEr
 
 /// Map any failed check to its payment HTTP refusal code through the shared
 /// [`RefusalClass`], so a new check cannot get a status without a class.
-#[deny(clippy::wildcard_enum_match_arm)]
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 const fn payment_refusal_error(check: FailedCheck) -> Error {
     use registry_platform_authcommon::RefusalClass;
     match check.class() {
@@ -607,10 +605,12 @@ const fn payment_refusal_error(check: FailedCheck) -> Error {
     }
 }
 
+#[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 fn caller_refusal_error(error: CallerRefusal) -> HttpError {
     let code = match error {
         CallerRefusal::DevelopmentAssertion => Error::Unauthenticated,
-        other => payment_refusal_error(other.failed_check()),
+        CallerRefusal::Unauthenticated(note) => payment_refusal_error(note.check),
+        CallerRefusal::Unavailable => payment_refusal_error(FailedCheck::KeySourceUnavailable),
     };
     HttpError {
         code,
@@ -1311,6 +1311,367 @@ mod tests {
                 RefusalClass::Unavailable => Error::Unavailable,
             };
             assert_eq!(code, expected, "{check:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn payment_bearer_parsing_accepts_case_insensitive_scheme_and_rejects_malformed_shapes() {
+        let (auth, staff, _) =
+            crate::serve::tests::issuer_fixture(serde_json::json!({}), false).await;
+        let manager = deadpool_postgres::Manager::new(
+            "postgresql://127.0.0.1:1/unused".parse().unwrap(),
+            tokio_postgres::NoTls,
+        );
+        let pool = deadpool_postgres::Pool::builder(manager)
+            .max_size(1)
+            .build()
+            .unwrap();
+        let resolver =
+            Arc::new(SecretResolver::new([SecretProvider::Environment], "").expect("env resolver"));
+        let scratch = tempfile::tempdir().expect("scratch directory");
+        let payments_file = scratch.path().join("payments.yaml");
+        let payments_yaml = format!(
+            "apiVersion: {API_VERSION}\nkind: {KIND}\nconnections:\n  - id: fees\n    institutionId: ministry\n    serviceId: permit\n    allowedClients: [coordinator]\n    requiredScope: payments:collections\n    binding:\n      simulation: true\n      currency: USD\n      currencyScale: 2\n      providerCredentialRef: secret:env/SIMULATOR_TOKEN\n      providerCredentialIdentity: producer\n      replayWindowSeconds: 3600\n      provider:\n        type: simulator\n        connection:\n          baseUrl: http://127.0.0.1:8099/\n          tenant: pilot\n          biller: ministry\n          billerName: Ministry\n          callbackUrl: https://programme.example.test/callback\n          payerFiBic: SIMBANK\n      registry:\n        baseUrl: http://127.0.0.1:8080/\n        recordType: service-fee-bill\n        recordRoute: service-fee-bills\n        readProfile: reporter\n        bindProfile: binder\n        receiptProfile: reporter\n        bindAction: bind-payment-attempt\n        receiptAction: record-payment-receipt\n        credentialRef: secret:env/REPORTER_TOKEN\n        credentialIdentity: payment-adapter\n"
+        );
+        std::fs::write(&payments_file, payments_yaml).expect("write payments yaml");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&payments_file, std::fs::Permissions::from_mode(0o600))
+                .expect("mode 0600");
+        }
+        let loaded = load_config(
+            &payments_file,
+            registry_platform_config::DeclaredPosture {
+                posture: registry_platform_config::Posture::Development,
+                source: registry_platform_config::PostureSource::Flag,
+            },
+        )
+        .loaded
+        .expect("development payments config loads");
+        let store = PaymentStore::new(
+            pool.clone(),
+            "payment-unit-test".to_owned(),
+            registry_platform_config::Posture::Production,
+        )
+        .with_development(loaded.development);
+        let g2p_store = G2pStore::new(
+            pool,
+            "payment-unit-test".to_owned(),
+            registry_platform_config::Posture::Production,
+        );
+        let g2p_provider = HttpG2pProvider::initialize(resolver.clone(), &[])
+            .await
+            .expect("empty g2p provider");
+        let peer_policy = registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer;
+        let state = HttpState {
+            authenticator: auth,
+            service: PaymentService::new(
+                loaded.config,
+                store,
+                Arc::new(BregBridge::new(resolver.clone(), peer_policy)),
+                Arc::new(SyntheticProvider::new(resolver.clone(), None)),
+            )
+            .expect("payment service"),
+            g2p: G2pService::new(
+                g2p_store,
+                Arc::new(BregG2pBridge::new(resolver, peer_policy)),
+                Arc::new(g2p_provider),
+            ),
+            disbursements: Vec::new(),
+        };
+
+        let valid = crate::serve::tests::issuer_token(
+            &staff,
+            "at+jwt",
+            crate::serve::tests::STAFF_ISSUER,
+            serde_json::json!({}),
+        );
+        let header_map = |values: &[&[u8]]| {
+            let mut headers = HeaderMap::new();
+            for value in values {
+                headers.append(
+                    "authorization",
+                    HeaderValue::from_bytes(value).expect("header value"),
+                );
+            }
+            headers
+        };
+
+        let lowercase = format!("bearer {valid}");
+        assert!(
+            caller(&state, &header_map(&[lowercase.as_bytes()]))
+                .await
+                .is_ok(),
+            "RFC 6750 Bearer scheme matching must be case-insensitive"
+        );
+
+        let missing = caller(&state, &header_map(&[])).await.err().unwrap();
+        assert_eq!(missing.code, Error::Unauthenticated);
+        assert_eq!(
+            missing.check.map(|note| note.check),
+            Some(FailedCheck::CredentialMissing)
+        );
+        let basic = caller(&state, &header_map(&[b"Basic dXNlcjpwYXNz"]))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            basic.check.map(|note| note.check),
+            Some(FailedCheck::CredentialMissing)
+        );
+
+        // Bare "Basic" (shorter than the 6-byte "Bearer" scheme) intentionally
+        // follows `parse_bearer_token` (`CredentialMalformed`), while
+        // "Basic <cred>" keeps `CredentialMissing`.
+        for malformed in [
+            &[b"Bearer first" as &[u8], b"Bearer second"][..],
+            &[b"Basic"],
+            &[b"Bearer"],
+            &[b"Bearer "],
+            &[b"Bearer  two-spaces"],
+            &[b"Bearer one two"],
+            &[b"Bearer one,two"],
+            &[b"Bearer \xff\xfe"],
+        ] {
+            let refused = caller(&state, &header_map(malformed)).await.err().unwrap();
+            assert_eq!(refused.code, Error::Unauthenticated, "{malformed:?}");
+            assert_eq!(
+                refused.check.map(|note| note.check),
+                Some(FailedCheck::CredentialMalformed),
+                "{malformed:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn payment_refusal_middleware_counts_actor_kind_development_assertion_and_visibility() {
+        use registry_platform_config::{Posture, SecretProvider};
+        use registry_platform_testing::{
+            access_token_test_key, jwks_from_private_jwk, sign_compact_jwt_with_key,
+        };
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::time::{SystemTime, UNIX_EPOCH};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        const ISSUER: &str = "https://issuer.example.test";
+        const AUDIENCE: &str = "registry-adapter-test";
+
+        let signing_key = access_token_test_key(jsonwebtoken::Algorithm::ES256);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonicalize");
+        let key_file = root.join("issuer-keys.json");
+        std::fs::write(&key_file, jwks_from_private_jwk(&signing_key).to_string())
+            .expect("write jwks");
+        std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod jwks");
+        let resolver =
+            Arc::new(SecretResolver::new([SecretProvider::File], root).expect("resolver"));
+        let runtime = crate::serve::test_runtime(serde_json::json!({
+            "id": "payment-refusal-unit",
+            "endpoints": [{"endpoint": "tracker", "baseUrl": "https://tracker.example.invalid"}],
+            "listener": {"bind": "127.0.0.1:8080"},
+            "database": {
+                "runtimeUrlRef": "secret:file/database-runtime",
+                "migrationUrlRef": "secret:file/database-migration"
+            },
+            "oidc": {"issuers": {"primary": {
+                "issuer": ISSUER,
+                "audience": AUDIENCE,
+                "jwksSource": {"type": "static", "documentRef": "secret:file/issuer-keys.json"},
+                "allowedClients": ["coordinator"]
+            }}},
+            "allowedPrivateCidrs": ["10.0.0.0/8"],
+            "audit": {"retentionDays": 90}
+        }));
+        let authenticator = Arc::new(
+            crate::serve::authenticator(&runtime, &resolver)
+                .await
+                .expect("production authenticator"),
+        );
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_secs();
+        let sign = |extra: serde_json::Value| {
+            let mut claims = serde_json::json!({
+                "iss": ISSUER,
+                "aud": AUDIENCE,
+                "sub": "workflow-service",
+                "client_id": "coordinator",
+                "scope": "payments:collections",
+                "iat": now,
+                "nbf": now,
+                "exp": now + 300,
+            });
+            claims
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            sign_compact_jwt_with_key(&signing_key, "at+jwt", "canary-resource-key", claims)
+        };
+        let marked_unlisted = sign(serde_json::json!({
+            "client_id": "stranger",
+            registry_platform_oidc::POSTURE_CLAIM: "development",
+        }));
+        let bad_actor_kind = sign(serde_json::json!({ "registry_actor_kind": 42 }));
+
+        let recorder = crate::metrics::refusal_recorder();
+        let make_app = |posture: Posture| {
+            let authenticator = Arc::clone(&authenticator);
+            let recorder = Arc::clone(&recorder);
+            Router::new()
+                .route(
+                    "/auth",
+                    get(move |headers: HeaderMap| {
+                        let authenticator = Arc::clone(&authenticator);
+                        async move {
+                            let mut values = headers.get_all("authorization").iter();
+                            let value = match (values.next(), values.next()) {
+                                (Some(value), None) => value.to_str().ok(),
+                                (None, _) => {
+                                    return HttpError::refused(
+                                        Error::Unauthenticated,
+                                        FailedCheck::CredentialMissing,
+                                    )
+                                    .into_response()
+                                }
+                                _ => None,
+                            };
+                            let Some(value) = value else {
+                                return HttpError::refused(
+                                    Error::Unauthenticated,
+                                    FailedCheck::CredentialMalformed,
+                                )
+                                .into_response();
+                            };
+                            let bearer =
+                                match registry_platform_authcommon::parse_bearer_token(value) {
+                                    Ok(bearer) => bearer,
+                                    Err(error) => {
+                                        return HttpError::refused(
+                                            Error::Unauthenticated,
+                                            error.failed_check(),
+                                        )
+                                        .into_response();
+                                    }
+                                };
+                            match authenticator.authenticate(bearer).await {
+                                Ok(_) => StatusCode::OK.into_response(),
+                                Err(error) => caller_refusal_error(error).into_response(),
+                            }
+                        }
+                    }),
+                )
+                .route(
+                    "/visibility",
+                    get(|| async {
+                        HttpError::from(PaymentFailure::concealing(Error::NotFound)).into_response()
+                    }),
+                )
+                .layer(middleware::from_fn_with_state(
+                    recorder,
+                    crate::metrics::record_refusals,
+                ))
+                .layer(registry_platform_httpsec::refusal_detail::name_failed_check(posture))
+        };
+
+        for (path, token, expected_status, expected_code, expect_bearer, check) in [
+            (
+                "/auth",
+                Some(marked_unlisted),
+                401,
+                "adapter.payment.authentication-required",
+                true,
+                FailedCheck::TaskGrantClaims,
+            ),
+            (
+                "/auth",
+                Some(bad_actor_kind),
+                403,
+                "adapter.payment.forbidden",
+                false,
+                FailedCheck::ActorKind,
+            ),
+            (
+                "/visibility",
+                None,
+                404,
+                "adapter.payment.not-found",
+                false,
+                FailedCheck::Visibility,
+            ),
+        ] {
+            for posture in [Posture::Production, Posture::Development] {
+                let before = recorder.counter().get(&[check.as_str()]).unwrap_or(0);
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = listener.local_addr().unwrap();
+                let app = make_app(posture);
+                let task = tokio::spawn(async move { axum::serve(listener, app).await });
+                let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+                let mut request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n");
+                if let Some(ref bearer) = token {
+                    request.push_str(&format!("Authorization: Bearer {bearer}\r\n"));
+                }
+                request.push_str("Connection: close\r\n\r\n");
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut raw = String::new();
+                stream.read_to_string(&mut raw).await.unwrap();
+                task.abort();
+                let (head, body) = raw.split_once("\r\n\r\n").expect("http response");
+                let status: u16 = head
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|s| s.parse().ok())
+                    .expect("status");
+                let body: serde_json::Value = serde_json::from_str(body).expect("json body");
+                assert_eq!(status, expected_status, "{posture:?} {path}");
+                assert!(
+                    head.to_ascii_lowercase()
+                        .contains("content-type: application/problem+json"),
+                    "{head}"
+                );
+                assert!(
+                    head.to_ascii_lowercase()
+                        .contains("cache-control: no-store"),
+                    "{head}"
+                );
+                assert_eq!(
+                    head.to_ascii_lowercase()
+                        .contains("www-authenticate: bearer"),
+                    expect_bearer,
+                    "{posture:?} {path}: {head}"
+                );
+                assert_eq!(body["status"], expected_status, "{body}");
+                assert_eq!(body["code"], expected_code, "{body}");
+                assert_eq!(body["title"], expected_code, "{body}");
+                assert_eq!(
+                    body["type"],
+                    format!("urn:registry:problem:{expected_code}"),
+                    "{body}"
+                );
+                let after = recorder.counter().get(&[check.as_str()]).unwrap_or(0);
+                assert_eq!(
+                    after - before,
+                    1,
+                    "adapter_request_refusals_total must increment for {} in {posture:?}",
+                    check.as_str()
+                );
+                if posture == Posture::Production {
+                    assert!(
+                        body.get("failedCheck").is_none(),
+                        "production body must not gain failedCheck: {body}"
+                    );
+                    assert_eq!(body.as_object().unwrap().len(), 4, "{body}");
+                } else {
+                    assert_eq!(
+                        body.get("failedCheck").and_then(serde_json::Value::as_str),
+                        Some(check.as_str()),
+                        "development body must name failedCheck: {body}"
+                    );
+                    assert_eq!(body.as_object().unwrap().len(), 5, "{body}");
+                }
+            }
         }
     }
 

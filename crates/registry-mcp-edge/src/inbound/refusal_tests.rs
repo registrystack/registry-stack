@@ -397,6 +397,20 @@ async fn drive(posture: Posture) -> Run {
         bearer(&issue(CLIENT, RESOURCE, "other:read", now() + 300)),
     )
     .await;
+    run.observe(
+        "actor-kind-malformed",
+        &fresh(),
+        bearer(&auth.issue(json!({"registry_actor_kind": "not-a-kind"}))),
+    )
+    .await;
+    if posture == Posture::Production {
+        run.observe(
+            "development-marked-token",
+            &fresh(),
+            bearer(&auth.issue(json!({registry_platform_oidc::POSTURE_CLAIM: "development"}))),
+        )
+        .await;
+    }
 
     let (app, server) = fresh();
     let response = app
@@ -493,8 +507,12 @@ async fn every_refusal_answers_exactly_as_the_golden_file_records() {
 async fn every_development_refusal_names_its_failed_check() {
     let golden: Value = serde_json::from_str(GOLDEN).expect("the golden file is JSON");
     let run = drive(Posture::Development).await;
-    assert_eq!(run.answers.len(), COUNTED.len());
-    for (name, check) in COUNTED {
+    let development_cases: Vec<(&str, &str)> = COUNTED
+        .into_iter()
+        .filter(|(name, _)| *name != "development-marked-token")
+        .collect();
+    assert_eq!(run.answers.len(), development_cases.len());
+    for (name, check) in development_cases {
         let mut answer = run.answers[name].clone();
         let failed_check = answer["body"]
             .as_object_mut()
@@ -535,7 +553,7 @@ async fn every_development_refusal_names_its_failed_check() {
 }
 
 /// The check each refusal counts, one request each.
-const COUNTED: [(&str, &str); 16] = [
+const COUNTED: [(&str, &str); 18] = [
     ("no-authorization-header", "credential-missing"),
     ("non-bearer-scheme", "credential-missing"),
     ("bearer-without-token", "credential-malformed"),
@@ -548,6 +566,8 @@ const COUNTED: [(&str, &str); 16] = [
     ("empty-subject", "token-claims"),
     ("expired", "token-time"),
     ("scope-missing", "scope"),
+    ("actor-kind-malformed", "actor-kind"),
+    ("development-marked-token", "task-grant-claims"),
     ("host-not-admitted", "host-origin"),
     ("origin-present", "host-origin"),
     ("rate-limited", "rate-limit"),
@@ -1113,4 +1133,338 @@ fn config_refused_key_sources_map_to_key_source_503() {
     let response = resource_server.refuse(dev);
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert!(response.headers().get(header::WWW_AUTHENTICATE).is_some());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn development_assertion_precedes_actor_kind_refusal() {
+    let auth = TestIssuer::new();
+    let (app, server) = application(Arc::clone(&auth.fetcher), 100, Posture::Production);
+    // A development-marked token that also carries a malformed actor kind must
+    // be refused with 401 `platform.task-grant.development-assertion` and count
+    // under `task-grant-claims`, never 403 `actor-kind`.
+    let token = auth.issue(json!({
+        "registry_actor_kind": "not-a-kind",
+        registry_platform_oidc::POSTURE_CLAIM: "development",
+    }));
+    let answer = summarise(
+        app.oneshot(request(bearer(&token)))
+            .await
+            .expect("response"),
+    )
+    .await;
+    assert_eq!(answer["status"], 401, "{answer}");
+    assert_eq!(
+        answer["body"]["code"],
+        registry_platform_oidc::DEVELOPMENT_ASSERTION_CODE
+    );
+    assert!(answer["body"].get("failedCheck").is_none(), "{answer}");
+    assert_eq!(
+        server
+            .refusal_recorder()
+            .counter()
+            .get(&["task-grant-claims"]),
+        Some(1)
+    );
+    assert_eq!(
+        server.refusal_recorder().counter().get(&["actor-kind"]),
+        Some(0)
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn development_assertion_precedes_unlisted_client_refusal() {
+    let auth = TestIssuer::new();
+    let (prod_app, prod_server) = application(Arc::clone(&auth.fetcher), 100, Posture::Production);
+
+    // Combined signed fault at the listed-client boundary: a valid signed
+    // development-marked token naming an unlisted client must produce 401
+    // `platform.task-grant.development-assertion` + Bearer challenge and count
+    // under `task-grant-claims`, not 403 `token-client`.
+    let marked_unlisted = auth.issue(json!({
+        "client_id": "unlisted-client",
+        registry_platform_oidc::POSTURE_CLAIM: "development",
+    }));
+    let answer = summarise(
+        prod_app
+            .clone()
+            .oneshot(request(bearer(&marked_unlisted)))
+            .await
+            .expect("response"),
+    )
+    .await;
+    assert_eq!(answer["status"], 401, "{answer}");
+    assert_eq!(
+        answer["body"]["code"],
+        registry_platform_oidc::DEVELOPMENT_ASSERTION_CODE
+    );
+    assert!(
+        answer["headers"]["www-authenticate"]
+            .as_str()
+            .is_some_and(|value| value.starts_with("Bearer ")),
+        "{answer}"
+    );
+    assert!(answer["body"].get("failedCheck").is_none(), "{answer}");
+    assert_eq!(
+        prod_server
+            .refusal_recorder()
+            .counter()
+            .get(&["task-grant-claims"]),
+        Some(1)
+    );
+    assert_eq!(
+        prod_server
+            .refusal_recorder()
+            .counter()
+            .get(&["token-client"]),
+        Some(0)
+    );
+
+    // An unmarked token with the same unlisted client still hits ordinary
+    // client admission (403 `token-client`).
+    let unmarked_unlisted = auth.issue(json!({
+        "client_id": "unlisted-client",
+    }));
+    let client_answer = summarise(
+        prod_app
+            .clone()
+            .oneshot(request(bearer(&unmarked_unlisted)))
+            .await
+            .expect("response"),
+    )
+    .await;
+    assert_eq!(client_answer["status"], 403, "{client_answer}");
+    assert!(
+        client_answer["headers"].get("www-authenticate").is_none(),
+        "{client_answer}"
+    );
+    assert_eq!(
+        prod_server
+            .refusal_recorder()
+            .counter()
+            .get(&["token-client"]),
+        Some(1)
+    );
+
+    // A signed marked token failing audience still fails the verified audience
+    // check before recognizing the development mark.
+    let marked_wrong_aud = auth.issue(json!({
+        "aud": "https://other-resource.example.test",
+        "client_id": "unlisted-client",
+        registry_platform_oidc::POSTURE_CLAIM: "development",
+    }));
+    let aud_answer = summarise(
+        prod_app
+            .oneshot(request(bearer(&marked_wrong_aud)))
+            .await
+            .expect("response"),
+    )
+    .await;
+    assert_eq!(aud_answer["status"], 401, "{aud_answer}");
+    assert_ne!(
+        aud_answer["body"]["code"],
+        registry_platform_oidc::DEVELOPMENT_ASSERTION_CODE
+    );
+    assert_eq!(
+        prod_server
+            .refusal_recorder()
+            .counter()
+            .get(&["token-audience"]),
+        Some(1)
+    );
+
+    // In Development posture, the marked unlisted-client token is not refused
+    // for posture and still hits ordinary client admission (403 `token-client`).
+    let (dev_app, dev_server) = application(Arc::clone(&auth.fetcher), 100, Posture::Development);
+    let dev_answer = summarise(
+        dev_app
+            .oneshot(request(bearer(&marked_unlisted)))
+            .await
+            .expect("response"),
+    )
+    .await;
+    assert_eq!(dev_answer["status"], 403, "{dev_answer}");
+    assert_eq!(dev_answer["body"]["failedCheck"], "token-client");
+    assert_eq!(
+        dev_server
+            .refusal_recorder()
+            .counter()
+            .get(&["token-client"]),
+        Some(1)
+    );
+    assert_eq!(
+        dev_server
+            .refusal_recorder()
+            .counter()
+            .get(&["task-grant-claims"]),
+        Some(0)
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn production_refusal_logging_bounds_lines_and_excludes_caller_canaries() {
+    use std::sync::{Arc as StdArc, Mutex};
+    use tracing_subscriber::fmt::MakeWriter;
+
+    #[derive(Clone, Default)]
+    struct Buffer(StdArc<Mutex<Vec<u8>>>);
+
+    struct Guard(StdArc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Guard {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for Buffer {
+        type Writer = Guard;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            Guard(StdArc::clone(&self.0))
+        }
+    }
+
+    let auth = TestIssuer::new();
+    let (app, server) = application(Arc::clone(&auth.fetcher), 100, Posture::Production);
+    let canary_client = "canary-client-id-4e2b";
+    let canary_subject = "canary-subject-9f0a";
+    let token = auth.issue(json!({
+        "client_id": canary_client,
+        "sub": canary_subject,
+    }));
+
+    let buffer = Buffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .without_time()
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    for _ in 0..20 {
+        let response = app
+            .clone()
+            .oneshot(request(bearer(&token)))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    let output = String::from_utf8(buffer.0.lock().unwrap().clone()).expect("utf8");
+    let refusal_lines: Vec<&str> = output
+        .lines()
+        .filter(|line| line.contains("request refused"))
+        .collect();
+    assert_eq!(refusal_lines.len(), 5, "{output}");
+    assert!(refusal_lines.iter().all(|line| {
+        line.contains("decision=\"refused\"")
+            && line.contains("failed_check=\"token-client\"")
+            && line.contains("suppressed=0")
+    }));
+    for canary in [canary_client, canary_subject, token.as_str()] {
+        assert!(
+            !output.contains(canary),
+            "production refusal log must never emit caller value {canary:?}: {output}"
+        );
+    }
+    assert_eq!(
+        server.refusal_recorder().counter().get(&["token-client"]),
+        Some(20)
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn bearer_parse_errors_project_exhaustively_to_mcp_challenges() {
+    use registry_platform_authcommon::{BearerChallengeClass, BearerParseError};
+
+    let issuer = TestIssuer::new();
+    let (_, resource_server) = application(Arc::clone(&issuer.fetcher), 10, Posture::Production);
+
+    let cases = [
+        (
+            "Basic abc",
+            BearerParseError::InvalidScheme,
+            BearerChallengeClass::BearerRequired,
+            super::Refusal::Missing(FailedCheck::CredentialMissing),
+            "unauthorized",
+            "Bearer resource_metadata=\"https://gateway.example.test/.well-known/oauth-protected-resource/mcp\"",
+        ),
+        (
+            "Bearer",
+            BearerParseError::Malformed,
+            BearerChallengeClass::BearerRequired,
+            super::Refusal::Missing(FailedCheck::CredentialMalformed),
+            "unauthorized",
+            "Bearer resource_metadata=\"https://gateway.example.test/.well-known/oauth-protected-resource/mcp\"",
+        ),
+        (
+            "Bearer  a",
+            BearerParseError::InvalidSeparator,
+            BearerChallengeClass::InvalidToken,
+            super::Refusal::invalid_token(FailedCheck::CredentialMalformed),
+            "invalid-token",
+            "Bearer error=\"invalid_token\", resource_metadata=\"https://gateway.example.test/.well-known/oauth-protected-resource/mcp\"",
+        ),
+        (
+            "Bearer ",
+            BearerParseError::EmptyToken,
+            BearerChallengeClass::InvalidToken,
+            super::Refusal::invalid_token(FailedCheck::CredentialMalformed),
+            "invalid-token",
+            "Bearer error=\"invalid_token\", resource_metadata=\"https://gateway.example.test/.well-known/oauth-protected-resource/mcp\"",
+        ),
+        (
+            "Bearer a b",
+            BearerParseError::TokenContainsWhitespace,
+            BearerChallengeClass::InvalidToken,
+            super::Refusal::invalid_token(FailedCheck::CredentialMalformed),
+            "invalid-token",
+            "Bearer error=\"invalid_token\", resource_metadata=\"https://gateway.example.test/.well-known/oauth-protected-resource/mcp\"",
+        ),
+        (
+            "Bearer a,b",
+            BearerParseError::TokenContainsComma,
+            BearerChallengeClass::InvalidToken,
+            super::Refusal::invalid_token(FailedCheck::CredentialMalformed),
+            "invalid-token",
+            "Bearer error=\"invalid_token\", resource_metadata=\"https://gateway.example.test/.well-known/oauth-protected-resource/mcp\"",
+        ),
+    ];
+
+    for (raw_header, error, expected_class, expected_refusal, expected_code, expected_challenge) in
+        cases
+    {
+        assert_eq!(
+            registry_platform_authcommon::parse_bearer_token(raw_header),
+            Err(error),
+            "{raw_header:?}"
+        );
+        assert_eq!(error.challenge_class(), expected_class, "{error:?}");
+        let refusal = super::bearer_parse_refusal(error);
+        assert_eq!(refusal, expected_refusal, "{error:?}");
+
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(raw_header).expect("header value"),
+        );
+        assert_eq!(
+            super::bearer_token(&headers),
+            Err(expected_refusal),
+            "{raw_header:?}"
+        );
+
+        let answer = summarise(resource_server.refuse(refusal)).await;
+        assert_eq!(answer["status"], 401, "{error:?}: {answer}");
+        assert_eq!(answer["body"]["code"], expected_code, "{error:?}: {answer}");
+        assert_eq!(
+            answer["headers"]["www-authenticate"], expected_challenge,
+            "{error:?}: {answer}"
+        );
+    }
 }

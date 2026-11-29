@@ -206,6 +206,7 @@ impl HookIngressPlan {
         let router = Router::new()
             .fallback(any(receive_hook))
             .with_state(self.state)
+            .layer(registry_platform_httpsec::refusal_detail::name_failed_check(self.posture))
             .layer(registry_platform_httpsec::posture_mark(self.posture));
         Ok(HookIngressServer { listener, router })
     }
@@ -1346,5 +1347,172 @@ mod tests {
             .await
             .expect_err("the test server was explicitly cancelled")
             .is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn hook_ingress_refusals_match_golden_and_name_failed_check_in_development() {
+        use registry_platform_config::Posture;
+        use serde_json::{json, Map, Value};
+
+        async fn drive(posture: Posture) -> (Value, String) {
+            let (root, resolver) = secret_resolver();
+            let source = Arc::new(HookSource {
+                credential: BasicCredential::resolve(
+                    "kobo-submissions",
+                    &source_config(),
+                    &resolver,
+                )
+                .expect("the credential resolves"),
+                limiter: TokenBucketLimiter::new(TokenBucketConfig {
+                    requests_per_minute: 60,
+                    burst: 1,
+                })
+                .expect("a bounded rate limit"),
+            });
+            let metrics = Arc::new(JobMetrics::default());
+            let plan = HookIngressPlan {
+                posture,
+                bind: "127.0.0.1:0".parse().expect("loopback address"),
+                state: IngressState {
+                    sources: Arc::new(BTreeMap::from([("/hooks/kobo".to_string(), source)])),
+                    gate: Arc::new(HookPassGate::default()),
+                    metrics: Arc::clone(&metrics),
+                },
+            };
+            let server = plan.bind().await.expect("bind hook ingress");
+            let address = server.local_addr().expect("bound local addr");
+            let task = tokio::spawn(async move { server.serve(std::future::pending()).await });
+            let client = reqwest::Client::new();
+            let password = std::fs::read_to_string(root.path().join("password"))
+                .expect("the synthetic password");
+            let good = basic_header(&password);
+            let wrong = basic_header(&uuid::Uuid::new_v4().to_string());
+
+            let send = |headers: Vec<String>| {
+                let client = client.clone();
+                let url = format!("http://{address}/hooks/kobo");
+                async move {
+                    let mut req = client.post(url);
+                    for value in headers {
+                        req = req.header(AUTHORIZATION, value);
+                    }
+                    let resp = req.send().await.expect("send hook request");
+                    let status = resp.status().as_u16();
+                    let mut kept = Map::new();
+                    for name in ["content-type", "www-authenticate", "retry-after"] {
+                        if let Some(value) = resp.headers().get(name) {
+                            kept.insert(
+                                name.to_owned(),
+                                json!(value.to_str().expect("printable header")),
+                            );
+                        }
+                    }
+                    let body: Value =
+                        serde_json::from_slice(&resp.bytes().await.expect("body")).expect("json");
+                    (status, kept, body)
+                }
+            };
+
+            let mut answers = Map::new();
+            for (name, headers, expected_check) in [
+                ("no-authorization", vec![], "credential-missing"),
+                (
+                    "bearer-scheme",
+                    vec!["Bearer synthetic-token".to_owned()],
+                    "credential-missing",
+                ),
+                (
+                    "repeated-authorization",
+                    vec![good.clone(), good.clone()],
+                    "credential-malformed",
+                ),
+                (
+                    "malformed-basic-payload",
+                    vec!["Basic !!!".to_owned()],
+                    "credential-malformed",
+                ),
+                ("wrong-shared-secret", vec![wrong], "shared-secret"),
+            ] {
+                let (status, headers, mut body) = send(headers).await;
+                if posture == Posture::Development {
+                    assert_eq!(
+                        body.as_object_mut()
+                            .expect("object")
+                            .remove("failedCheck")
+                            .and_then(|v| v.as_str().map(str::to_owned)),
+                        Some(expected_check.to_owned()),
+                        "{name} in development must name failedCheck"
+                    );
+                } else {
+                    assert!(
+                        body.get("failedCheck").is_none(),
+                        "{name} in production must not expose failedCheck: {body}"
+                    );
+                }
+                answers.insert(
+                    name.to_owned(),
+                    json!({"status": status, "headers": headers, "body": body}),
+                );
+            }
+
+            // Consume the burst of 1 so the next valid call triggers RateLimit (429).
+            let (accepted_status, _, _) = send(vec![good.clone()]).await;
+            assert_eq!(accepted_status, StatusCode::ACCEPTED.as_u16());
+            let (status, headers, mut body) = send(vec![good]).await;
+            if posture == Posture::Development {
+                assert_eq!(
+                    body.as_object_mut()
+                        .expect("object")
+                        .remove("failedCheck")
+                        .and_then(|v| v.as_str().map(str::to_owned)),
+                    Some("rate-limit".to_owned()),
+                    "rate-limited in development must name failedCheck"
+                );
+            } else {
+                assert!(
+                    body.get("failedCheck").is_none(),
+                    "rate-limited in production must not expose failedCheck: {body}"
+                );
+            }
+            answers.insert(
+                "rate-limited".to_owned(),
+                json!({"status": status, "headers": headers, "body": body}),
+            );
+
+            task.abort();
+            (Value::Object(answers), metrics.render(None))
+        }
+
+        let (production, prod_metrics) = drive(Posture::Production).await;
+        let (development, dev_metrics) = drive(Posture::Development).await;
+        assert_eq!(
+            production, development,
+            "development hook refusals match production once failedCheck is stripped"
+        );
+        for text in [prod_metrics, dev_metrics] {
+            for (check, count) in [
+                ("credential-missing", "2"),
+                ("credential-malformed", "2"),
+                ("shared-secret", "1"),
+                ("rate-limit", "1"),
+            ] {
+                let line =
+                    format!("adapter_job_request_refusals_total{{check=\"{check}\"}} {count}");
+                assert!(
+                    text.lines().any(|found| found == line),
+                    "expected {line} in:\n{text}"
+                );
+            }
+        }
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden/hook_refusals.json");
+        let rendered = format!("{}\n", serde_json::to_string_pretty(&production).unwrap());
+        if std::env::var_os("ADAPTER_JOB_UPDATE_GOLDEN").is_some() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &rendered).unwrap();
+        }
+        let expected = std::fs::read_to_string(&path).expect("tests/golden/hook_refusals.json");
+        assert_eq!(rendered, expected);
     }
 }

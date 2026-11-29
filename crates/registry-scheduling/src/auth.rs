@@ -39,7 +39,7 @@ use registry_platform_authcommon::{
     validate_compact_access_token, DeclaredScope, FailedCheck, RefusalRecorder,
 };
 use registry_platform_oidc::{
-    grant_claims, refuses_development_assertion, ClaimError, ClaimNames, DeclaredKinds,
+    grant_claims, refuses_development_assertion, ClaimNames, DeclaredKinds, GrantContextError,
     IssuerEntry, IssuerSet, IssuerSetError, JwksFetcher, OidcError, TokenVerifier,
     TokenVerifierConfig, VerifiedCaller, ASSERTION_ISSUER_CLAIM,
 };
@@ -209,7 +209,8 @@ impl SchedulingAuthenticator {
         }
         Ok(Self {
             peer_policy: registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
-            issuers: IssuerSet::new(entries, ClaimNames::default())?,
+            issuers: IssuerSet::new(entries, ClaimNames::default())?
+                .with_peer_policy(registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer),
             settings,
             claim_names,
             reads_scope: profiles.reads_scope,
@@ -225,6 +226,7 @@ impl SchedulingAuthenticator {
     #[must_use]
     pub fn with_peer_policy(mut self, peer_policy: registry_platform_httputil::PeerPolicy) -> Self {
         self.peer_policy = peer_policy;
+        self.issuers = self.issuers.with_peer_policy(peer_policy);
         self
     }
 
@@ -479,16 +481,18 @@ impl SchedulingAuthenticator {
             .kind
             .kind()
             .map_or(UNSPECIFIED_ACTOR_KIND, |kind| kind.as_str());
-        let grant = grant_claims(claims, &self.claim_names, unix_now()?).map_err(|error| {
-            AuthenticationError::Claims(match error {
-                ClaimError::Expired => FailedCheck::TaskGrantExpired,
-                _ => FailedCheck::TaskGrantClaims,
-            })
-        })?;
+        let grant = grant_claims(claims, &self.claim_names, unix_now()?)
+            .map_err(|error| AuthenticationError::Claims(error.failed_check()))?;
         if let Some(grant) = &grant {
             grant
                 .verify_context(&verified.token, &settings.audience, self.peer_policy)
-                .map_err(|_| AuthenticationError::Profile(FailedCheck::TaskGrantBinding))?;
+                .map_err(|error| {
+                    if matches!(error, GrantContextError::DevelopmentAssertion) {
+                        AuthenticationError::DevelopmentAssertion
+                    } else {
+                        AuthenticationError::Profile(error.failed_check())
+                    }
+                })?;
         }
         let client = verified
             .token
@@ -615,25 +619,12 @@ impl From<AuthenticationError> for AuthenticationFailure {
 /// perfectly good token through an incident that is ours. A deployment whose
 /// own OIDC settings are contradictory is the same kind of failure.
 fn verifier_failure(error: &OidcError) -> AuthenticationError {
-    match error {
-        OidcError::Transport(_)
-        | OidcError::BoundedRead(_)
-        | OidcError::FetchUrl(_)
-        | OidcError::HttpStatus(_)
-        | OidcError::InvalidUrl
-        | OidcError::Parse
-        | OidcError::InvalidJwk
-        | OidcError::EmptyKeySet
-        | OidcError::MissingIssuer
-        | OidcError::ConflictingEndpointConfiguration => AuthenticationError::Unavailable,
-        // Every other outcome is a judgement about the credential, including
-        // an unknown `kid`: a key the issuer never published is a forgery
-        // signal, not an outage, and answering 503 there would let a caller
-        // probe the key set. A variant added to the platform later is read as
-        // a credential refusal until it is classified here, so a new outcome
-        // can never widen the door. The check the refusal records is the
-        // shared verifier's own map.
-        _ => AuthenticationError::Refused(error.failed_check()),
+    if matches!(error, OidcError::DevelopmentAssertion) {
+        AuthenticationError::DevelopmentAssertion
+    } else if error.is_key_source_unavailable() {
+        AuthenticationError::Unavailable
+    } else {
+        AuthenticationError::Refused(error.failed_check())
     }
 }
 
@@ -1076,6 +1067,33 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[tokio::test]
+    async fn development_assertion_precedes_actor_kind_refusal() {
+        // A development-marked token whose actor kind is malformed must be
+        // refused as `DevelopmentAssertion` (401), never `ActorKind` (403).
+        let mut claims = merged("scheduling-read", json!({}));
+        claims["registry_actor_kind"] = json!("not-a-kind");
+        claims[registry_platform_oidc::POSTURE_CLAIM] = json!("development");
+        let marked = token(claims);
+        assert!(matches!(
+            authenticator().authenticate_read(&marked).await,
+            Err(AuthenticationFailure {
+                error: AuthenticationError::DevelopmentAssertion,
+                ..
+            })
+        ));
+        assert_eq!(
+            verifier_failure(&OidcError::DevelopmentAssertion),
+            AuthenticationError::DevelopmentAssertion
+        );
+        assert_eq!(
+            verifier_failure(&OidcError::StaticKeySet(
+                registry_platform_oidc::StaticJwksError::Empty
+            )),
+            AuthenticationError::Unavailable
+        );
     }
 
     #[tokio::test]

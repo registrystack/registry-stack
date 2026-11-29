@@ -227,6 +227,16 @@ fn scenarios() -> Vec<Scenario> {
             FailedCheck::ActorKind,
         ),
         evidence(
+            "development-marked-token",
+            Credential::Token(signed_access_token(claims_without(
+                &[],
+                json!({registry_platform_oidc::POSTURE_CLAIM: "development"}),
+            ))),
+            adult(),
+            unauthorized,
+            FailedCheck::TaskGrantClaims,
+        ),
+        evidence(
             "evidence-audience-claim-is-not-a-url",
             Credential::Token(signed_access_token(claims_without(
                 &[],

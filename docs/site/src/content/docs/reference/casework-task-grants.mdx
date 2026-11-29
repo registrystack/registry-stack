@@ -139,12 +139,21 @@ Casework retains that issuer and returns it as `sourceIssuer` from the status en
     crates/registry-casework/src/task_grants.rs registry_grant_source_issuer, source_issuer */}
 
 A development Casework includes `registry_posture: "development"` in each
-signed task assertion. Production omits the claim. A production verifier
-refuses an assertion carrying the development claim with
-`platform.task-grant.development-assertion`.
+signed task assertion. Production omits the claim. Every production verifier
+refuses a verified assertion or token carrying that claim under the
+`task-grant-claims` check: Base Registry Engine, Registry Scheduling, Registry
+Evidence, `registry-mcp`, and `breg-mcp` return HTTP 401 with
+`platform.task-grant.development-assertion` and a `Bearer` challenge, while
+Casework, Messaging, Document Store, Coordinator, Render, Adapter, Evidence
+OID4VCI, and Evidence OID4VP keep their standard 401 credential-refusal
+response (and Casework single-target current-source routes conceal source
+refusals as HTTP 404 `request.not-found` under `visibility`). See
+[Deployment posture](../../operate/deployment-posture/#what-production-refuses).
 
 {/* Evidence: crates/registry-casework/src/task_grants.rs POSTURE_CLAIM;
-    crates/registry-platform-oidc/src/authorization_claims.rs development-assertion */}
+    crates/registry-platform-oidc/src/authorization_claims.rs development-assertion;
+    crates/registry-platform-oidc/src/issuer_set.rs with_peer_policy;
+    crates/registry-casework/src/service.rs PendingHumanSource::verify_and_wrap. */}
 
 ### Clients and assertion issuers
 

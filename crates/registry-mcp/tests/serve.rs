@@ -383,6 +383,157 @@ async fn assembled_bindings_accept_development_responses_only_in_development() {
     peer.abort();
 }
 
+#[tokio::test]
+async fn production_and_development_refusals_preserve_status_and_posture_detail() {
+    use axum::{body::to_bytes, body::Body, http::Request, http::StatusCode};
+    use registry_mcp::config::RuntimeConfig;
+    use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+    use registry_platform_testing::{jwks_from_private_jwk, sign_compact_jwt_with_key};
+    use serde_json::{json, Value};
+    use std::os::unix::fs::PermissionsExt;
+    use tower::ServiceExt as _;
+
+    const RESOURCE: &str = "https://gateway.example.test/mcp";
+    const ISSUER: &str = "https://issuer.example.test";
+
+    let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
+    let gateway_key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let dev_marked_token = sign_compact_jwt_with_key(
+        &key,
+        "at+jwt",
+        key.kid.as_deref().unwrap(),
+        json!({
+            "iss": ISSUER,
+            "sub": "fixture-subject",
+            "aud": RESOURCE,
+            "client_id": "chat-host",
+            "scope": "citizen:self",
+            "iat": now,
+            "exp": now + 300,
+            registry_platform_oidc::POSTURE_CLAIM: "development",
+        }),
+    );
+    let mcp_call = |host: &str, token: Option<&str>| {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("host", host)
+            .header("accept", "application/json, text/event-stream")
+            .header("content-type", "application/json");
+        if let Some(token) = token {
+            req = req.header("authorization", format!("Bearer {token}"));
+        }
+        req.body(Body::from(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "describe_service", "arguments": {}}
+            })
+            .to_string(),
+        ))
+        .unwrap()
+    };
+
+    for posture in [Posture::Production, Posture::Development] {
+        let root = private_scratch().unwrap();
+        let root_path = root.path().canonicalize().unwrap();
+        let path = support::write_runtime(
+            &root_path,
+            support::free_address(),
+            ISSUER,
+            "https://issuer.example.test/jwks",
+            "http://127.0.0.1:1/token",
+            "http://127.0.0.1:1/",
+            &gateway_key,
+        );
+        let jwks = root_path.join("secrets/jwks");
+        std::fs::write(
+            &jwks,
+            serde_json::to_vec(&jwks_from_private_jwk(&key)).unwrap(),
+        )
+        .unwrap();
+        std::fs::set_permissions(&jwks, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut runtime: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        runtime["resourceServer"]["resource"] = json!(RESOURCE);
+        let main = runtime["resourceServer"]["issuers"]["main"]
+            .as_object_mut()
+            .unwrap();
+        main.insert("audience".to_owned(), json!(RESOURCE));
+        main.remove("allowInsecureHttp");
+        main.insert(
+            "jwksSource".to_owned(),
+            json!({
+                "type": if posture == Posture::Production { "static" } else { "test-issuer" },
+                "documentRef": "secret:file/jwks"
+            }),
+        );
+        runtime["bindings"][0]["provider"]["service"]["reviewBaseUrl"] =
+            json!("https://review.example.test/");
+        std::fs::write(&path, serde_json::to_vec(&runtime).unwrap()).unwrap();
+        let loaded = RuntimeConfig::load_with_posture(
+            &path,
+            DeclaredPosture {
+                posture,
+                source: PostureSource::Flag,
+            },
+        )
+        .unwrap();
+        let app = registry_mcp::runtime::build_with_posture(&loaded)
+            .await
+            .unwrap();
+
+        // 1. Development-marked token: Production answers 401 platform.task-grant.development-assertion;
+        //    Development admits it past authentication.
+        let dev_resp = app
+            .clone()
+            .oneshot(mcp_call("gateway.example.test", Some(&dev_marked_token)))
+            .await
+            .unwrap();
+        if posture == Posture::Production {
+            assert_eq!(dev_resp.status(), StatusCode::UNAUTHORIZED);
+            assert!(dev_resp.headers().contains_key("www-authenticate"));
+            let body: Value =
+                serde_json::from_slice(&to_bytes(dev_resp.into_body(), 65_536).await.unwrap())
+                    .unwrap();
+            assert_eq!(body["code"], "platform.task-grant.development-assertion");
+            assert!(
+                body.get("failedCheck").is_none(),
+                "production refusal must not expose failedCheck: {body}"
+            );
+        } else {
+            assert_eq!(dev_resp.status(), StatusCode::OK);
+        }
+
+        // 2. Wrong Host header: 403 forbidden without WWW-Authenticate, naming failedCheck only in Development.
+        let host_resp = app
+            .oneshot(mcp_call("evil.example.test", None))
+            .await
+            .unwrap();
+        assert_eq!(host_resp.status(), StatusCode::FORBIDDEN);
+        assert!(host_resp.headers().get("www-authenticate").is_none());
+        let body: Value =
+            serde_json::from_slice(&to_bytes(host_resp.into_body(), 65_536).await.unwrap())
+                .unwrap();
+        assert_eq!(body["code"], "forbidden");
+        if posture == Posture::Production {
+            assert!(
+                body.get("failedCheck").is_none(),
+                "production host refusal must not expose failedCheck: {body}"
+            );
+        } else {
+            assert_eq!(
+                body["failedCheck"], "host-origin",
+                "development host refusal must name host-origin: {body}"
+            );
+        }
+    }
+}
+
 fn private_scratch() -> std::io::Result<tempfile::TempDir> {
     use std::os::unix::fs::PermissionsExt as _;
 

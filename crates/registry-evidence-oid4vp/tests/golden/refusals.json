@@ -1,4 +1,33 @@
 {
+  "create-actor-kind-refused": {
+    "body": {
+      "detail": "the caller is not authorized for this operation",
+      "status": 403,
+      "title": "Forbidden",
+      "type": "https://id.registrystack.org/problems/registry-evidence-oid4vp/forbidden"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/problem+json",
+      "x-content-type-options": "nosniff"
+    },
+    "status": 403
+  },
+  "create-development-assertion": {
+    "body": {
+      "detail": "a valid bearer token is required",
+      "status": 401,
+      "title": "Unauthorized",
+      "type": "https://id.registrystack.org/problems/registry-evidence-oid4vp/unauthorized"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/problem+json",
+      "www-authenticate": "Bearer",
+      "x-content-type-options": "nosniff"
+    },
+    "status": 401
+  },
   "create-garbage-token": {
     "body": {
       "detail": "a valid bearer token is required",

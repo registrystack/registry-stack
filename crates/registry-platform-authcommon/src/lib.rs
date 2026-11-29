@@ -69,6 +69,55 @@ pub enum BearerParseError {
     TokenContainsComma,
 }
 
+/// Closed classification of a [`BearerParseError`] for callers that select
+/// between the two RFC 6750 `WWW-Authenticate: Bearer` challenge shapes
+/// without adding a fallback branch over the `#[non_exhaustive]` error enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BearerChallengeClass {
+    /// No `Bearer <token>` presentation was started (`InvalidScheme` or
+    /// `Malformed`), selecting the plain `Bearer` challenge.
+    BearerRequired,
+    /// The `Bearer` scheme was followed by an invalid separator or token
+    /// (`InvalidSeparator`, `EmptyToken`, `TokenContainsWhitespace`, or
+    /// `TokenContainsComma`), selecting the `error="invalid_token"` challenge.
+    InvalidToken,
+}
+
+impl BearerParseError {
+    /// The check an `Authorization: Bearer` header parse failure maps to.
+    ///
+    /// A non-`Bearer` scheme means no bearer credential was presented
+    /// (`CredentialMissing`); every malformed `Bearer` header shape fails
+    /// `CredentialMalformed`.
+    #[must_use]
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
+    pub const fn failed_check(self) -> FailedCheck {
+        match self {
+            Self::InvalidScheme => FailedCheck::CredentialMissing,
+            Self::Malformed
+            | Self::InvalidSeparator
+            | Self::EmptyToken
+            | Self::TokenContainsWhitespace
+            | Self::TokenContainsComma => FailedCheck::CredentialMalformed,
+        }
+    }
+
+    /// Exhaustive classification of this parse failure for callers selecting
+    /// between a plain `Bearer` challenge and an `error="invalid_token"`
+    /// challenge.
+    #[must_use]
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
+    pub const fn challenge_class(self) -> BearerChallengeClass {
+        match self {
+            Self::InvalidScheme | Self::Malformed => BearerChallengeClass::BearerRequired,
+            Self::InvalidSeparator
+            | Self::EmptyToken
+            | Self::TokenContainsWhitespace
+            | Self::TokenContainsComma => BearerChallengeClass::InvalidToken,
+        }
+    }
+}
+
 /// Parse `Authorization: Bearer <token>`.
 ///
 /// The accepted shape is intentionally narrow: the scheme is
@@ -1004,6 +1053,50 @@ mod tests {
             parse_bearer_token(header),
             Err(BearerParseError::InvalidScheme)
         );
+    }
+
+    #[test]
+    fn bearer_parse_error_maps_every_variant_to_its_failed_check() {
+        assert_eq!(
+            BearerParseError::InvalidScheme.failed_check(),
+            FailedCheck::CredentialMissing
+        );
+        for error in [
+            BearerParseError::Malformed,
+            BearerParseError::InvalidSeparator,
+            BearerParseError::EmptyToken,
+            BearerParseError::TokenContainsWhitespace,
+            BearerParseError::TokenContainsComma,
+        ] {
+            assert_eq!(
+                error.failed_check(),
+                FailedCheck::CredentialMalformed,
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bearer_parse_error_maps_every_variant_to_its_challenge_class() {
+        for error in [BearerParseError::InvalidScheme, BearerParseError::Malformed] {
+            assert_eq!(
+                error.challenge_class(),
+                BearerChallengeClass::BearerRequired,
+                "{error:?}"
+            );
+        }
+        for error in [
+            BearerParseError::InvalidSeparator,
+            BearerParseError::EmptyToken,
+            BearerParseError::TokenContainsWhitespace,
+            BearerParseError::TokenContainsComma,
+        ] {
+            assert_eq!(
+                error.challenge_class(),
+                BearerChallengeClass::InvalidToken,
+                "{error:?}"
+            );
+        }
     }
 
     proptest! {
