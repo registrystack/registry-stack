@@ -244,7 +244,7 @@ async fn maintained_client_replays_one_real_messaging_postgres_submission() {
                 "messaging:send",
                 expires,
             ),
-            reqwest::StatusCode::UNAUTHORIZED,
+            reqwest::StatusCode::FORBIDDEN,
         ),
         (
             issuer.issue_access_token(
