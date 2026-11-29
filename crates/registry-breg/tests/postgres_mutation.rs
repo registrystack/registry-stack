@@ -678,7 +678,7 @@ async fn real_postgres_mutation_is_audited_atomic_typed_and_exactly_replayable()
         serde_json::from_slice(patched.response().body()).expect("patch response is JSON");
     assert_eq!(patched_body["data"]["domainData"]["label"], "after-patch");
     assert_eq!(patched_body["data"]["domainData"]["quantity"], 41);
-    assert_eq!(patched_body["data"]["recordIdentifier"], patch_id);
+    assert_eq!(patched_body["data"]["recordId"], patch_id);
     assert_eq!(patched_body["data"]["revisionIdentifier"], "2");
     assert!(patched_body["data"].get("snapshot").is_none());
     let patched_etag = response_etag(&patched);
@@ -1381,7 +1381,7 @@ async fn real_postgres_row_boundary_write_refusals_are_safe_audited_and_atomic()
     )
     .await;
     assert_eq!(created.status, StatusCode::CREATED);
-    let record_id = created.body["data"]["recordIdentifier"]
+    let record_id = created.body["data"]["recordId"]
         .as_str()
         .expect("created record id")
         .to_owned();
@@ -1578,7 +1578,7 @@ async fn real_postgres_row_boundary_refusals_reveal_no_hidden_row_and_batches_wr
     )
     .await;
     assert_eq!(hidden.status, StatusCode::CREATED);
-    let hidden_id = hidden.body["data"]["recordIdentifier"]
+    let hidden_id = hidden.body["data"]["recordId"]
         .as_str()
         .expect("created record id")
         .to_owned();
@@ -2004,7 +2004,7 @@ async fn real_postgres_row_local_constraint_problems_name_only_readable_declarat
     )
     .await;
     assert_eq!(patch_target.status, StatusCode::CREATED);
-    let patch_record_id = patch_target.body["data"]["recordIdentifier"]
+    let patch_record_id = patch_target.body["data"]["recordId"]
         .as_str()
         .expect("created record carries its identifier");
     let patch_key = "constraint-patch";
@@ -2486,7 +2486,7 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
     )
     .await;
     assert_eq!(created.status, StatusCode::CREATED);
-    let record_id = created.body["data"]["recordIdentifier"]
+    let record_id = created.body["data"]["recordId"]
         .as_str()
         .expect("id")
         .to_owned();
@@ -2601,7 +2601,7 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
         .await,
     )
     .await;
-    assert_eq!(fetched.body["data"]["recordIdentifier"], record_id);
+    assert_eq!(fetched.body["data"]["recordId"], record_id);
     assert_eq!(fetched.body["data"]["revisionIdentifier"], "1");
     assert_eq!(fetched.body["data"]["domainData"]["label"], "http-created");
     assert_eq!(fetched.etag, created.etag);
@@ -2640,7 +2640,7 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
         .as_array()
         .expect("items")
         .iter()
-        .any(|item| item["recordIdentifier"] == record_id));
+        .any(|item| item["recordId"] == record_id));
 
     let log_created = response_parts(
         send(
@@ -2658,7 +2658,7 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
     )
     .await;
     assert_eq!(log_created.status, StatusCode::CREATED);
-    let log_id = log_created.body["data"]["recordIdentifier"]
+    let log_id = log_created.body["data"]["recordId"]
         .as_str()
         .expect("log id");
     let log_patch = send(
@@ -3066,7 +3066,7 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
     )
     .await;
     assert_eq!(tombstoned.status, StatusCode::OK);
-    assert_eq!(tombstoned.body["data"]["recordIdentifier"], record_id);
+    assert_eq!(tombstoned.body["data"]["recordId"], record_id);
     assert_eq!(tombstoned.body["data"]["revisionIdentifier"], "3");
     assert_eq!(
         tombstoned.body["data"]["domainData"]["label"],
@@ -3474,7 +3474,7 @@ async fn record_and_query_refusals_name_only_fixed_members_and_admitted_fields()
     )
     .await;
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
-    let record_id = created.body["data"]["recordIdentifier"]
+    let record_id = created.body["data"]["recordId"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -3633,7 +3633,7 @@ async fn record_and_query_refusals_name_only_fixed_members_and_admitted_fields()
         batch(
             "located-batch-patch",
             json!({"items":[{
-                "operation":"patch","recordIdentifier":record_id,"ifMatch":created.etag,
+                "operation":"patch","recordId":record_id,"ifMatch":created.etag,
                 "patch":[{"op":"replace","path":"/label","value":"G"}]
             }]}),
         )
@@ -4106,7 +4106,7 @@ async fn direct_timer_staging_rearms_cancels_replays_and_rolls_back_after_stagin
     )
     .await;
     assert_eq!(created.status, StatusCode::CREATED);
-    let record_id = created.body["data"]["recordIdentifier"]
+    let record_id = created.body["data"]["recordId"]
         .as_str()
         .expect("created Record has an identifier")
         .to_owned();
@@ -4918,7 +4918,7 @@ fn response_etag(outcome: &MutationOutcome) -> String {
 fn response_id(outcome: &MutationOutcome) -> String {
     let body: Value =
         serde_json::from_slice(outcome.response().body()).expect("mutation response is JSON");
-    body["data"]["recordIdentifier"]
+    body["data"]["recordId"]
         .as_str()
         .expect("mutation response includes id")
         .to_owned()
@@ -4930,7 +4930,7 @@ fn assert_created_response(outcome: &MutationOutcome, record_id: &str, label: &s
         serde_json::from_slice(outcome.response().body()).expect("create response is JSON");
     assert_eq!(body["data"]["domainData"]["label"], label);
     assert_eq!(body["data"]["domainData"]["quantity"], quantity);
-    assert_eq!(body["data"]["recordIdentifier"], record_id);
+    assert_eq!(body["data"]["recordId"], record_id);
     assert_eq!(body["data"]["revisionIdentifier"], "1");
     assert!(body["data"].get("snapshot").is_none());
     assert_eq!(

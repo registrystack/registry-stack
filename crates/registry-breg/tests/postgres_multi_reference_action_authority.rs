@@ -266,7 +266,7 @@ async fn create_authority(
     )
     .await;
     assert_eq!(response.0, StatusCode::CREATED, "{}", response.1);
-    response.1["data"]["recordIdentifier"]
+    response.1["data"]["recordId"]
         .as_str()
         .expect("created authority has an identifier")
         .to_owned()

@@ -154,7 +154,7 @@ pub struct StepStatus {
 #[serde(rename_all = "camelCase")]
 pub struct HoldDetail {
     pub date: String,
-    pub record_identifiers: Vec<String>,
+    pub record_ids: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

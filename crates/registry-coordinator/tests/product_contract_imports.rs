@@ -55,7 +55,7 @@ fn record_schema() -> Value {
 }
 
 fn record(domain_data: Value) -> Value {
-    json!({"data": {"recordIdentifier": "r-1", "revisionIdentifier": "v-1", "domainData": domain_data},
+    json!({"data": {"recordId": "r-1", "revisionIdentifier": "v-1", "domainData": domain_data},
         "meta": {"registryIdentifier": "registry", "datasetIdentifier": "licences", "recordTypeIdentifier": "licence"}})
 }
 
@@ -130,13 +130,13 @@ type ProvenanceRead = (&'static str, Value, fn(Value) -> Value);
 fn provenance_reads() -> Vec<ProvenanceRead> {
     fn read_v2(domain_data: Value) -> Value {
         let mut reply = record(domain_data);
-        reply["provenance"] = json!({"recordIdentifier": "r-1", "revisionIdentifier": "v-1",
+        reply["provenance"] = json!({"recordId": "r-1", "revisionIdentifier": "v-1",
             "observedAt": "2026-10-09T09:00:00Z"});
         reply
     }
     fn lookup(domain_data: Value) -> Value {
-        json!({"recordIdentifier": "r-1", "revisionIdentifier": "v-1", "domainData": domain_data,
-            "provenance": {"recordIdentifier": "r-1", "revisionIdentifier": "v-1",
+        json!({"recordId": "r-1", "revisionIdentifier": "v-1", "domainData": domain_data,
+            "provenance": {"recordId": "r-1", "revisionIdentifier": "v-1",
                 "observedAt": "2026-10-09T09:00:00Z"}})
     }
     vec![

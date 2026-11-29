@@ -12,7 +12,7 @@ journeys:
         headers: {Idempotency-Key: create-application}
         body: {data: {reference: application-001, profession: Surveyor}}
         expect: {status: 201}
-        capture: {application: {type: pointer, pointer: /data/recordIdentifier}}
+        capture: {application: {type: pointer, pointer: /data/recordId}}
       - id: staff-review-queue
         product: casework
         as: administrator

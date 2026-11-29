@@ -71,7 +71,7 @@ fn review_context(event, resolution, record_id) {
 }
 
 fn resolved_review_request(args) {
-    review_context(args["event"], "resolved", args["lookup"].recordIdentifier)
+    review_context(args["event"], "resolved", args["lookup"].recordId)
 }
 
 fn unresolved_review_request(args) {

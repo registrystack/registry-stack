@@ -170,7 +170,7 @@ def create(route, key, data):
         if response.status != 201:
             raise SystemExit(f"{route} returned {response.status}")
         document = json.load(response)
-    identifier = document.get("data", {}).get("recordIdentifier")
+    identifier = document.get("data", {}).get("recordId")
     if not isinstance(identifier, str) or not identifier:
         raise SystemExit(f"{route} omitted its record identifier")
     return identifier

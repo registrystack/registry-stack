@@ -568,7 +568,7 @@ create_record() {
   http_json POST "${base_url}v1/records/records?accessProfile=operator" \
     "$temporary_root/$code-request.json" "$output"
   assert_status "$output" 201
-  json_field "$output" data.recordIdentifier
+  json_field "$output" data.recordId
 }
 
 # Captures what a client reads about the backup-point state: one record with
@@ -795,7 +795,7 @@ printf '%s\n' '{"data":{"code":"restore-group","label":"Restore group"}}' >"$tem
 http_json POST "${base_url}v1/records/record-groups?accessProfile=operator" \
   "$temporary_root/group-request.json" "$temporary_root/group.json"
 assert_status "$temporary_root/group.json" 201
-group_id=$(json_field "$temporary_root/group.json" data.recordIdentifier)
+group_id=$(json_field "$temporary_root/group.json" data.recordId)
 record_1=$(create_record record-1 "$temporary_root/record-1-created.json")
 printf '%s\n' '[{"op":"replace","path":"/data/status","value":"active"}]' >"$temporary_root/record-1-patch-request.json"
 http_json PATCH "${base_url}v1/records/records/$record_1?accessProfile=operator" \
@@ -1014,7 +1014,7 @@ python3 - "$temporary_root/restored-records-final.json" "$record_1" "$record_2" 
 import json
 import sys
 items = json.load(open(sys.argv[1], encoding="utf-8"))["items"]
-if sorted(item["recordIdentifier"] for item in items) != sorted(sys.argv[2:]):
+if sorted(item["recordId"] for item in items) != sorted(sys.argv[2:]):
     raise SystemExit("the adopted copy does not serve exactly the backup-point records and its own write")
 PY
 run_json "$temporary_root/webhooks-restored.json" hook list --runtime-config "$restored_config"

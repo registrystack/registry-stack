@@ -12,7 +12,7 @@ fn to_household(exchange) {
         version = resource.meta.version;
     }
     #{
-        recordIdentifier: resource.id,
+        recordId: resource.id,
         revisionIdentifier: version,
         domainData: #{
             household_number: attributes.householdNumber,

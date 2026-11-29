@@ -667,9 +667,9 @@ scripts:
   - path: scripts/is-bad-request.rhai
     digest: sha256:e2a258176d2576b3dfee4d7431f3d82329e3e200c9007c8effce83f1175a8bfa
   - path: scripts/to-record.rhai
-    digest: sha256:66b1428eae236fd4aed93220ef3b2081a8ef42b64428cc31ce49aa9c49d9ab44
+    digest: sha256:f79cd2ac1c49c469b4c2bfda7b59de546d61ae028d3dc320f03566d67ec4c780
   - path: scripts/shape-records.rhai
-    digest: sha256:e7089bcb0b69e1139ca643c89495693e593f50dccb4c961d3633949c99f922f3
+    digest: sha256:3fa77f00f5ce400be1649255ba5d0f01aac522da48465189f81a0018a103c25a
   - path: scripts/to-bundle.rhai
     digest: sha256:5d540860fb4f76ff7e100167a568f4131fc7aa79a7052a2e440d58ce1b5f65ea
   - path: scripts/accepted-record.rhai

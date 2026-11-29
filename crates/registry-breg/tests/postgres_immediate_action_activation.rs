@@ -1412,7 +1412,7 @@ async fn create_consent_subject(app: &axum::Router) -> String {
     )
     .await;
     assert_eq!(response.status, StatusCode::CREATED, "{}", response.body);
-    response.body["data"]["recordIdentifier"]
+    response.body["data"]["recordId"]
         .as_str()
         .expect("a created record carries its identifier")
         .to_owned()

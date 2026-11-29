@@ -17,7 +17,7 @@ replies:
         datasetIdentifier: invitations
         recordTypeIdentifier: invitation
       data:
-        recordIdentifier: 00000000-0000-4000-8000-000000000001
+        recordId: 00000000-0000-4000-8000-000000000001
         revisionIdentifier: revision-2
         domainData:
           state: revoked

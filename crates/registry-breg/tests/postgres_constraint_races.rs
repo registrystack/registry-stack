@@ -561,7 +561,7 @@ fn temporal_data(start: &str, end: &str) -> Map<String, Value> {
 fn response_id(outcome: &registry_breg::mutation::MutationOutcome) -> String {
     let body: Value = serde_json::from_slice(outcome.response().body())
         .expect("mutation response is canonical JSON");
-    body["data"]["recordIdentifier"]
+    body["data"]["recordId"]
         .as_str()
         .expect("create response contains its record id")
         .to_owned()

@@ -203,7 +203,7 @@ async fn start_proposal(fixture: &client_http::ClientFixture) -> BRegProposal {
     let input = BRegActionInvocationRequest::new(
         &action,
         map(json!({
-            "target":record.value.data.record_identifier,
+            "target":record.value.data.record_id,
             "value":"After"
         })),
         None,

@@ -251,7 +251,7 @@ impl Gateway {
             .input()
             .ok_or(ToolError::new(ToolErrorCode::NotFound))?;
         if input.get(&session.contract.target_api_name)
-            != Some(&Value::String(own.record_identifier.clone()))
+            != Some(&Value::String(own.record_id.clone()))
         {
             return Err(ToolError::new(ToolErrorCode::NotFound));
         }
@@ -285,7 +285,7 @@ impl Gateway {
         let own = self.resolve_own(&session).await?;
         input.insert(
             session.contract.target_api_name.clone(),
-            Value::String(own.record_identifier.clone()),
+            Value::String(own.record_id.clone()),
         );
         let action = session
             .metadata
@@ -340,7 +340,7 @@ impl Gateway {
         if current
             .input()
             .and_then(|input| input.get(&session.contract.target_api_name))
-            != Some(&Value::String(own.record_identifier))
+            != Some(&Value::String(own.record_id))
         {
             return Err(ToolError::new(ToolErrorCode::RegistryUnavailable).after_mutation());
         }
@@ -411,7 +411,7 @@ impl Gateway {
                 &BRegProposalQuery {
                     action: Some(self.spec.action.clone()),
                     owner_is_caller: true,
-                    target: Some(own.record_identifier),
+                    target: Some(own.record_id),
                     cursor,
                     limit: Some(20),
                     ..Default::default()

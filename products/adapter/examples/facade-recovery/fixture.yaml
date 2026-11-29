@@ -22,7 +22,7 @@ entries:
         idempotency-key: facade-recovery-example-1
       body:
         data:
-          recordIdentifier: person-17
+          recordId: person-17
           domainData:
             name: Example Person
     upstream:

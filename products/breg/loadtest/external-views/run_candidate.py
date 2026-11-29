@@ -248,7 +248,7 @@ def seed(origin, token):
             body={"data": {"licenceNumber": number, selector: subject, "jurisdiction": zone}},
         )
         expect(status == 201, f"the candidate did not create the fixture {route} record")
-        return UUID(response["data"]["recordIdentifier"])
+        return UUID(response["data"]["recordId"])
 
     licences = [
         create("licences", f"L-{i:03}", "holderKey", key, "zone-b" if i == 6 else "zone-a")

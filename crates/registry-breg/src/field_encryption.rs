@@ -751,7 +751,7 @@ pub(crate) enum BatchOpenError {
 /// Open the sealed members of one batch answer's results at a serve edge.
 ///
 /// Fresh batch bodies, retained ingestion receipts, and their replays all
-/// name each record by `recordIdentifier` beside a `domainData` member map
+/// name each record by `recordId` beside a `domainData` member map
 /// keyed by API name;
 /// this is the one per-record opening for every such results array. Entities
 /// without encrypted fields and results without a `domainData` map never touch
@@ -779,7 +779,7 @@ pub(crate) fn open_batch_result_members(
     for item in results {
         if entity_opens_members {
             let record_id = item
-                .get("recordIdentifier")
+                .get("recordId")
                 .and_then(Value::as_str)
                 .filter(|identifier| !identifier.is_empty())
                 .ok_or(BatchOpenError::OpenFailed)?

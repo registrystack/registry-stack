@@ -645,7 +645,7 @@ The client refuses `where`, `orderBy`, `select`, `count` and `top` alongside `af
 Sub-collection lists use `call` by operation ID or their generated page method.
 As-of, current and snapshot queries, and bounding-box filters, use `call`.
 
-Each item has the shape `{ id, revision, data }`, from `recordIdentifier`, `revisionIdentifier` and `domainData`.
+Each item has the shape `{ id, revision, data }`, from `recordId`, `revisionIdentifier` and `domainData`.
 Use the row ID to load the detail page in the same shape.
 
 ```ts

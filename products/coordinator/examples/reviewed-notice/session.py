@@ -323,7 +323,7 @@ def serve(args):
                 "benefitProgram": "housing-support", "requestedAmount": 1200,
                 "email": "amina@example.invalid", "noticeAllowed": True,
                 "appointmentAllowed": True}}, {"Idempotency-Key": str(uuid.uuid4())}, (201,))
-        application_id = application["data"]["recordIdentifier"]
+        application_id = application["data"]["recordId"]
         prepared = journey.reviewed_notice_input(owner, application_id)
         run_id = journey.start(owner, coordinator_url, "tutorial-reviewed-notice", prepared, "reviewed-notice")
         deadline = time.monotonic() + 60

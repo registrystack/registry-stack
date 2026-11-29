@@ -160,15 +160,14 @@ fn validate_terminal_result(operation: &ServedOperation, result: &Value) -> Resu
     if validate_result_schema(result, &operation.record_schema).is_empty() {
         return Ok(());
     }
-    const MEMBERS: [&str; 3] = ["recordIdentifier", "revisionIdentifier", "domainData"];
+    const MEMBERS: [&str; 3] = ["recordId", "revisionIdentifier", "domainData"];
     let Value::Object(object) = result else {
         return Err(());
     };
-    let wrapper_shaped = object.contains_key("recordIdentifier")
+    let wrapper_shaped = object.contains_key("recordId")
         && object.len() <= MEMBERS.len()
         && object.keys().all(|key| MEMBERS.contains(&key.as_str()));
-    let (Some(Value::String(_)), Some(domain)) =
-        (object.get("recordIdentifier"), object.get("domainData"))
+    let (Some(Value::String(_)), Some(domain)) = (object.get("recordId"), object.get("domainData"))
     else {
         return Err(());
     };
@@ -272,7 +271,7 @@ mod tests {
         for result in [
             json!({"name": "Ada"}),
             json!({
-                "recordIdentifier": "person-17",
+                "recordId": "person-17",
                 "revisionIdentifier": "v2",
                 "domainData": {"name": "Ada"}
             }),
@@ -281,7 +280,7 @@ mod tests {
             validate_status_outcome(&operation, &outcome, None).expect("valid terminal result");
         }
         let malformed = AsyncStatusOutcome::Succeeded {
-            result: json!({"recordIdentifier": "person-17", "name": "Ada"}),
+            result: json!({"recordId": "person-17", "name": "Ada"}),
         };
         assert_eq!(
             validate_status_outcome(&operation, &malformed, None)

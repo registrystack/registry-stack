@@ -1,7 +1,7 @@
 {
   "apiVersion": "id.registrystack.org/formats/adapter/effective-contract/v1alpha1",
   "kind": "AdapterEffectiveContract",
-  "digest": "sha256:fe16e7d34d5ad24157d60b835c4e6647795c5467b1f0ba09d36af7abb1387bfd",
+  "digest": "sha256:e9a2323b15af1ee9ddf7e9e14cea0b55855c575282c40dc4e8a488251c5a0b72",
   "contract": {
     "schemaDialect": "https://json-schema.org/draft/2020-12/schema",
     "project": {
@@ -9,7 +9,7 @@
       "version": "1.0.0"
     },
     "profileVersion": "1",
-    "artifactDeploymentDigest": "sha256:0b2238c0c14ef09c55721ad371e821e089c61a378c78f3de0e0926207df92906",
+    "artifactDeploymentDigest": "sha256:e528ecb7de01ea389bf0731b03228a934c0e2f434e11a5f748b7a9d5ea1e7edf",
     "authentication": {
       "scheme": "bearer",
       "audience": "adapter-example",
@@ -106,13 +106,13 @@
                     ],
                     "type": "object"
                   },
-                  "recordIdentifier": {
+                  "recordId": {
                     "type": "string"
                   }
                 },
                 "required": [
                   "domainData",
-                  "recordIdentifier"
+                  "recordId"
                 ],
                 "type": "object"
               },
@@ -239,13 +239,13 @@
                   ],
                   "type": "object"
                 },
-                "recordIdentifier": {
+                "recordId": {
                   "type": "string"
                 }
               },
               "required": [
                 "domainData",
-                "recordIdentifier"
+                "recordId"
               ],
               "type": "object"
             },

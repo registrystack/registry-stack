@@ -36,7 +36,7 @@ fn install_one_call_breaker(directory: &std::path::Path) {
             "maximumHalfOpenCalls": 1,
             "steps": guarded,
             "onFallback": {"steps": [{"setBody": {"constant": {
-                "recordIdentifier": "EeBJ3Sn9uLg",
+                "recordId": "EeBJ3Sn9uLg",
                 "domainData": {
                     "tracked_entity_type": "fallback-type",
                     "org_unit": "fallback-unit"

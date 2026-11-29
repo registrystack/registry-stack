@@ -104,7 +104,7 @@ fn only_the_mapped_declaration_keys_reach_the_record_under_the_mapped_field() {
             &exchange(map.clone()),
         )
         .expect("to_record runs");
-    assert_eq!(record["recordIdentifier"], "EVT-SYNTHETIC-001");
+    assert_eq!(record["recordId"], "EVT-SYNTHETIC-001");
     assert_eq!(record["domainData"], expected_data(true));
 
     let page = set

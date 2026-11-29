@@ -217,10 +217,7 @@ impl Harness {
         )
         .await;
         assert_eq!(status, StatusCode::CREATED, "{route}: {body}");
-        body["data"]["recordIdentifier"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+        body["data"]["recordId"].as_str().unwrap().to_owned()
     }
 
     async fn person(&self, name: &str) -> String {
@@ -344,9 +341,9 @@ fn ids(page: &Value) -> BTreeSet<String> {
         .unwrap_or_else(|| panic!("a page carries items: {page}"))
         .iter()
         .map(|item| {
-            item["recordIdentifier"]
+            item["recordId"]
                 .as_str()
-                .or_else(|| item["data"]["recordIdentifier"].as_str())
+                .or_else(|| item["data"]["recordId"].as_str())
                 .unwrap_or_else(|| panic!("an item carries its identifier: {item}"))
                 .to_owned()
         })

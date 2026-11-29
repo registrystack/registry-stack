@@ -21,7 +21,7 @@ class InputTests(unittest.TestCase):
             {
                 "meta": {"recordTypeIdentifier": "application"},
                 "data": {
-                    "recordIdentifier": "00000000-0000-4000-8000-000000000001",
+                    "recordId": "00000000-0000-4000-8000-000000000001",
                     "revisionIdentifier": "r1",
                     "domainData": fields,
                 },
@@ -39,7 +39,7 @@ class InputTests(unittest.TestCase):
         value = {
             "meta": {"recordTypeIdentifier": "application"},
             "data": {
-                "recordIdentifier": "one",
+                "recordId": "one",
                 "revisionIdentifier": "r1",
                 "domainData": {
                     "applicantName": "canary-name",
@@ -50,7 +50,7 @@ class InputTests(unittest.TestCase):
         }
         with self.assertRaisesRegex(ValueError, "identity"):
             client.input_from_record(value, "other")
-        value["data"]["recordIdentifier"] = "other"
+        value["data"]["recordId"] = "other"
         value["data"]["domainData"]["requestedAmount"] = True
         with self.assertRaises(ValueError) as error:
             client.input_from_record(value, "other")

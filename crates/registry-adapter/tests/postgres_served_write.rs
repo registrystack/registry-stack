@@ -19,10 +19,10 @@ use served_harness::upstream::{Response, UpstreamDouble};
 use served_harness::{capture, Served};
 
 const CREATE_RESPONSE_ENVELOPE: &str = r#"    successStatus: 201
-    requestEnvelope: '{"data": {"recordIdentifier": "{{recordId}}", "domainData": {{record}}}}'
+    requestEnvelope: '{"data": {"recordId": "{{recordId}}", "domainData": {{record}}}}'
     responseEnvelope: '{"data": {{record}}, "meta": {"registryIdentifier": "registryIdentifier", "datasetIdentifier": "datasetIdentifier", "recordTypeIdentifier": "{{recordType}}"}}'"#;
 const CREATE_RESPONSE_WITH_REQUEST_ID: &str = r#"    successStatus: 201
-    requestEnvelope: '{"data": {"recordIdentifier": "{{recordId}}", "domainData": {{record}}}}'
+    requestEnvelope: '{"data": {"recordId": "{{recordId}}", "domainData": {{record}}}}'
     responseEnvelope: '{"data": {{record}}, "requestId": "{{requestId}}", "meta": {"registryIdentifier": "registryIdentifier", "datasetIdentifier": "datasetIdentifier", "recordTypeIdentifier": "{{recordType}}"}}'"#;
 const PROBLEM_ENVELOPE: &str = r#"problemEnvelope: '{"title": "{{problemTitle}}", "status": {{status}}, "detail": "{{?problemDetail}}", "code": "{{problemCode}}", "data": {{?problemData}}}'"#;
 const PROBLEM_WITH_REQUEST_ID: &str = r#"problemEnvelope: '{"title": "{{problemTitle}}", "status": {{status}}, "detail": "{{?problemDetail}}", "code": "{{problemCode}}", "data": {{?problemData}}, "requestId": "{{requestId}}"}'"#;
@@ -30,7 +30,7 @@ const PROBLEM_WITH_REQUEST_ID: &str = r#"problemEnvelope: '{"title": "{{problemT
 fn accepted_record(updated_at: &str) -> Value {
     json!({
         "data": {
-            "recordIdentifier": "wk4JlTuVO9o",
+            "recordId": "wk4JlTuVO9o",
             "domainData": {
                 "tracked_entity_type": "cQWYtUfH6Vx",
                 "org_unit": "qfg4XUDJtgS",

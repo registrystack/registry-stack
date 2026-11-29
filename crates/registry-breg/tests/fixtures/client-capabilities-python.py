@@ -15,11 +15,11 @@ current_binding = fresh.select_create("records.entry.create", "operator")
 restored = BRegPreparedCreate.from_bytes(prepared.to_bytes())
 recovered = client.recover_create(current_binding, restored)
 replay = client.execute_recovered_create(current_binding, recovered)
-assert replay["value"]["data"]["recordIdentifier"] == first["value"]["data"]["recordIdentifier"]
+assert replay["value"]["data"]["recordId"] == first["value"]["data"]["recordId"]
 current = client.list_current_records("entries", access_profile="operator")
 assert len(current["value"]["items"]) == 1
 snapshot = client.list_snapshot_records("entries", access_profile="operator")
 assert len(snapshot["value"]["items"]) == 1
-revisions = client.record_revisions("entries", first["value"]["data"]["recordIdentifier"], "operator")
+revisions = client.record_revisions("entries", first["value"]["data"]["recordId"], "operator")
 assert isinstance(revisions["body"], bytes)
 print("Installed public Python package completed real BREG reads and recovered mutation")

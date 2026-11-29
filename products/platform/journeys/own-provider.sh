@@ -1965,7 +1965,7 @@ step_call() {
 	adapter)
 		if [[ "$ISSUER_KIND" == thunderid ]]; then
 			journey_write_file "$WORK/adapter-call-body.json" < <(printf '%s\n' \
-				'{"data":{"recordIdentifier":"person-1","domainData":{"name":"Example Person"}}}')
+				'{"data":{"recordId":"person-1","domainData":{"name":"Example Person"}}}')
 		fi
 		;;
 	esac
@@ -2196,7 +2196,7 @@ breg_hook() {
 		--header 'Content-Type: application/json' \
 		--header 'Idempotency-Key: journey-breg-contact-hook' \
 		--data-file "$WORK/contact-create.json" \
-		--capture .data.recordIdentifier record_id \
+		--capture .data.recordId record_id \
 		POST "$origin/v1/records/contacts" ||
 		journey_harness_failure "BReg contact creation failed (HTTP $JOURNEY_HTTP_STATUS, $JOURNEY_HTTP_PROBLEM_CODE)"
 	journey_ready hook breg-hook-receiver --timeout 45 -- test -s "$receipt" ||
@@ -2525,7 +2525,7 @@ JSON
 		--header 'Content-Type: application/json' \
 		--header 'Idempotency-Key: journey-comp-app-create' \
 		--data-file "$comp/app-create.json" \
-		--capture .data.recordIdentifier app_id \
+		--capture .data.recordId app_id \
 		POST "$breg_url/v1/records/applications?accessProfile=seeder" ||
 		journey_harness_failure "composed BReg application create failed (HTTP $JOURNEY_HTTP_STATUS)"
 

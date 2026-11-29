@@ -59,7 +59,7 @@
       "effectiveUntil": "2027-01-15",
       "permit": "7a2d0000-0000-4000-8000-000000000a01"
     },
-    "recordIdentifier": "7a2d0000-0000-4000-8000-000000000011",
+    "recordId": "7a2d0000-0000-4000-8000-000000000011",
     "revisionIdentifier": "1"
   },
   "recordType": "suspension-decision",

@@ -297,7 +297,7 @@ async fn native_proposal_event_admits_one_run_without_conferring_apply_authority
         .unwrap()
         .value
         .data
-        .record_identifier;
+        .record_id;
     let action = metadata
         .value
         .select_action("manual-item", "writer")

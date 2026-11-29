@@ -171,7 +171,7 @@ fn write_artifacts(directory: &Path, success_status: u16) {
         position..position + existing.len(),
         r#"    responseEnvelope: '{"result": {{record}}, "requestId": "{{requestId}}"}'"#,
     );
-    let update_envelope = r#"    requestEnvelope: '{"data": {"recordIdentifier": "{{recordId}}", "domainData": {{record}}}}'"#;
+    let update_envelope = r#"    requestEnvelope: '{"data": {"recordId": "{{recordId}}", "domainData": {{record}}}}'"#;
     let relative = profile[update_start..]
         .find(update_envelope)
         .expect("the update request envelope");
@@ -191,7 +191,7 @@ fn write_artifacts(directory: &Path, success_status: u16) {
     let create_start = profile
         .find("  - id: records-create\n")
         .expect("create operation");
-    let create_envelope = r#"    requestEnvelope: '{"data": {"recordIdentifier": "{{recordId}}", "domainData": {{record}}}}'"#;
+    let create_envelope = r#"    requestEnvelope: '{"data": {"recordId": "{{recordId}}", "domainData": {{record}}}}'"#;
     let relative = profile[create_start..]
         .find(create_envelope)
         .expect("the create request envelope");

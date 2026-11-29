@@ -12,7 +12,7 @@ journeys:
         headers: {Idempotency-Key: create-contact}
         body: {data: {name: Example contact, email: contact@example.test, jurisdiction: zone-a}}
         expect: {status: 201}
-        capture: {contact: {type: pointer, pointer: /data/recordIdentifier}}
+        capture: {contact: {type: pointer, pointer: /data/recordId}}
       - id: read-contact
         product: breg
         as: editor

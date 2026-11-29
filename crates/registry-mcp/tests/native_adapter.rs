@@ -44,7 +44,7 @@ async fn breg_records_facade_reads_the_configured_facility_directory() {
 
     assert_eq!(get.is_error, Some(false), "{get:?}");
     let get = structured(&get);
-    assert_eq!(get["adapterData"]["data"]["recordIdentifier"], FACILITY_ID);
+    assert_eq!(get["adapterData"]["data"]["recordId"], FACILITY_ID);
     assert_eq!(
         get["adapterData"]["data"]["domainData"]["org_unit"],
         SERVICE_AREA_ID

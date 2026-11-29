@@ -146,7 +146,7 @@ After reporting a June 1 move from A to B, this returns B.
 After correcting the move's effective date to June 15, a newly captured snapshot returns A for June 5.
 The original saved reference still returns B, subject to current authorisation and retained history.
 
-Responses contain `items` with `recordIdentifier`, `revisionIdentifier`, and selected `domainData`, plus collection `meta`, `snapshot`, `pageInfo.nextCursor`, optional `count`, and `validAt` when supplied.
+Responses contain `items` with `recordId`, `revisionIdentifier`, and selected `domainData`, plus collection `meta`, `snapshot`, `pageInfo.nextCursor`, optional `count`, and `validAt` when supplied.
 Use the usual `$select`, `$filter`, `$orderby`, `$top` and `$count` options.
 Follow a continuation using only `$skiptoken` and, if needed, `accessProfile`; do not repeat or override its snapshot, effective time or query options.
 

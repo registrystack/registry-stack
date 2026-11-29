@@ -62,7 +62,7 @@ pub(crate) enum SubjectValue {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(crate) struct InForceRecord {
-    record_identifier: String,
+    record_id: String,
     revision_identifier: String,
     domain_data: BTreeMap<String, Value>,
     as_of: String,
@@ -154,7 +154,7 @@ pub(crate) async fn read_in_force(
         1 => {
             let record = items.remove(0);
             match serde_json::to_value(InForceRecord {
-                record_identifier: record.record_identifier,
+                record_id: record.record_id,
                 revision_identifier: record.revision_identifier,
                 domain_data: record.domain_data,
                 as_of: input.date,
@@ -166,10 +166,7 @@ pub(crate) async fn read_in_force(
         }
         2 => CallOutcome::InForceAmbiguous(HoldDetail {
             date: input.date,
-            record_identifiers: items
-                .into_iter()
-                .map(|record| record.record_identifier)
-                .collect(),
+            record_ids: items.into_iter().map(|record| record.record_id).collect(),
         }),
         _ => refused("invalid-response"),
     }

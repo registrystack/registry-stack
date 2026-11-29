@@ -1,14 +1,14 @@
 // Generated for Stack version 0.49.0, client version 0.49.0.
-// Source SHA-256 83c0c6d43067951a1ca4126f45c023cd084387b327e70f035bebd2d1bb324048
+// Source SHA-256 72a5fac5580ef38dfca8abb01bf68540f96a3a6b2c70ea08d52a91c3d2a55589
 import { assertClientVersion, type Transport, type Answer, type CallOptions, type JsonValue, type Operation, type Page, type RequestValues, type ResponseVariant, type WireBytes, type WireText } from "../../core.ts"
 import { validator } from "../../schema.ts"
 import { listPage, listQuery, type FieldValue, type Filter, type ListPage, type ListRequest, type ListRules } from "../../core.ts"
 
-export type Schema_Licence = ({ "domainData": ({ "holderId"?: (string); "holderName"?: (string); "licenceNumber": (string); "region"?: ("north" | "east" | "south" | "west") & (string); "status"?: ("active" | "suspended" | "expired") & (string); "expiresOn"?: (string); "fee"?: (number); "suspendedOn"?: (string | null) }); "recordIdentifier": (string); "revisionIdentifier": (string) })
+export type Schema_Licence = ({ "domainData": ({ "holderId"?: (string); "holderName"?: (string); "licenceNumber": (string); "region"?: ("north" | "east" | "south" | "west") & (string); "status"?: ("active" | "suspended" | "expired") & (string); "expiresOn"?: (string); "fee"?: (number); "suspendedOn"?: (string | null) }); "recordId": (string); "revisionIdentifier": (string) })
 export type Schema_LicencePage = ({ "count"?: (number); "items": (Array<Schema_Licence>); "pageInfo": ({ "nextCursor": (string | null) }) })
-export type Schema_Site = ({ "domainData": ({ "label"?: (string); "siteCode"?: (string) }); "recordIdentifier": (string); "revisionIdentifier": (string) })
+export type Schema_Site = ({ "domainData": ({ "label"?: (string); "siteCode"?: (string) }); "recordId": (string); "revisionIdentifier": (string) })
 export type Schema_SitePage = ({ "items": (Array<Schema_Site>); "pageInfo": ({ "nextCursor": (string | null) }) })
-export type Schema_Permit = ({ "domainData": ({ "label"?: (string); "permitCode"?: (string) }); "recordIdentifier": (string); "revisionIdentifier": (string) })
+export type Schema_Permit = ({ "domainData": ({ "label"?: (string); "permitCode"?: (string) }); "recordId": (string); "revisionIdentifier": (string) })
 export type Schema_PermitPage = ({ "items": (Array<Schema_Permit>); "pageInfo": ({ "nextCursor": (string | null) }) })
 
 export interface Operations {
@@ -39,18 +39,18 @@ export interface ReadOptions {
 }
 const readRoutes: Record<string, { operation: string; takesProfile: boolean; required: boolean; profiles?: string[] }> = JSON.parse("{\"licence\":{\"operation\":\"records.licence.get\",\"takesProfile\":false,\"required\":false}}")
 
-type RecordEnvelope = { recordIdentifier: string; revisionIdentifier: string; domainData: unknown }
+type RecordEnvelope = { recordId: string; revisionIdentifier: string; domainData: unknown }
 export interface RecordRow<Data> { id: string; revision: string; data: Data }
 function recordRow<Data>(record: RecordEnvelope & { domainData: Data }): RecordRow<Data> {
-  return { id: record.recordIdentifier, revision: record.revisionIdentifier, data: record.domainData }
+  return { id: record.recordId, revision: record.revisionIdentifier, data: record.domainData }
 }
 
 const rules: Record<string, unknown> = Object.fromEntries([
-  ["/components/schemas/Licence", JSON.parse("{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"domainData\",\"recordIdentifier\",\"revisionIdentifier\"],\"properties\":{\"domainData\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"licenceNumber\"],\"properties\":{\"holderId\":{\"type\":\"string\"},\"holderName\":{\"type\":\"string\",\"maxLength\":160},\"licenceNumber\":{\"type\":\"string\",\"maxLength\":40},\"region\":{\"type\":\"string\",\"enum\":[\"north\",\"east\",\"south\",\"west\"]},\"status\":{\"type\":\"string\",\"enum\":[\"active\",\"suspended\",\"expired\"]},\"expiresOn\":{\"type\":\"string\"},\"fee\":{\"type\":\"integer\",\"minimum\":0},\"suspendedOn\":{\"type\":[\"string\",\"null\"]}}},\"recordIdentifier\":{\"type\":\"string\"},\"revisionIdentifier\":{\"type\":\"string\"}}}")],
+  ["/components/schemas/Licence", JSON.parse("{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"domainData\",\"recordId\",\"revisionIdentifier\"],\"properties\":{\"domainData\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"licenceNumber\"],\"properties\":{\"holderId\":{\"type\":\"string\"},\"holderName\":{\"type\":\"string\",\"maxLength\":160},\"licenceNumber\":{\"type\":\"string\",\"maxLength\":40},\"region\":{\"type\":\"string\",\"enum\":[\"north\",\"east\",\"south\",\"west\"]},\"status\":{\"type\":\"string\",\"enum\":[\"active\",\"suspended\",\"expired\"]},\"expiresOn\":{\"type\":\"string\"},\"fee\":{\"type\":\"integer\",\"minimum\":0},\"suspendedOn\":{\"type\":[\"string\",\"null\"]}}},\"recordId\":{\"type\":\"string\"},\"revisionIdentifier\":{\"type\":\"string\"}}}")],
   ["/components/schemas/LicencePage", JSON.parse("{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"items\",\"pageInfo\"],\"properties\":{\"count\":{\"type\":\"integer\",\"minimum\":0},\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"/components/schemas/Licence\"}},\"pageInfo\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"nextCursor\"],\"properties\":{\"nextCursor\":{\"type\":[\"string\",\"null\"],\"maxLength\":10978}}}}}")],
-  ["/components/schemas/Permit", JSON.parse("{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"domainData\",\"recordIdentifier\",\"revisionIdentifier\"],\"properties\":{\"domainData\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"label\":{\"type\":\"string\"},\"permitCode\":{\"type\":\"string\"}}},\"recordIdentifier\":{\"type\":\"string\"},\"revisionIdentifier\":{\"type\":\"string\"}}}")],
+  ["/components/schemas/Permit", JSON.parse("{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"domainData\",\"recordId\",\"revisionIdentifier\"],\"properties\":{\"domainData\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"label\":{\"type\":\"string\"},\"permitCode\":{\"type\":\"string\"}}},\"recordId\":{\"type\":\"string\"},\"revisionIdentifier\":{\"type\":\"string\"}}}")],
   ["/components/schemas/PermitPage", JSON.parse("{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"items\",\"pageInfo\"],\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"/components/schemas/Permit\"}},\"pageInfo\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"nextCursor\"],\"properties\":{\"nextCursor\":{\"type\":[\"string\",\"null\"],\"maxLength\":10978}}}}}")],
-  ["/components/schemas/Site", JSON.parse("{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"domainData\",\"recordIdentifier\",\"revisionIdentifier\"],\"properties\":{\"domainData\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"label\":{\"type\":\"string\"},\"siteCode\":{\"type\":\"string\"}}},\"recordIdentifier\":{\"type\":\"string\"},\"revisionIdentifier\":{\"type\":\"string\"}}}")],
+  ["/components/schemas/Site", JSON.parse("{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"domainData\",\"recordId\",\"revisionIdentifier\"],\"properties\":{\"domainData\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"label\":{\"type\":\"string\"},\"siteCode\":{\"type\":\"string\"}}},\"recordId\":{\"type\":\"string\"},\"revisionIdentifier\":{\"type\":\"string\"}}}")],
   ["/components/schemas/SitePage", JSON.parse("{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"items\",\"pageInfo\"],\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"/components/schemas/Site\"}},\"pageInfo\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"nextCursor\"],\"properties\":{\"nextCursor\":{\"type\":[\"string\",\"null\"],\"maxLength\":10978}}}}}")],
   ["/paths/~1v1~1records~1licences/get/responses/200/content/application~1json/schema", JSON.parse("{\"$ref\":\"/components/schemas/LicencePage\"}")],
   ["/paths/~1v1~1records~1licences~1{record_id}/get/responses/200/content/application~1json/schema", JSON.parse("{\"type\":\"object\",\"required\":[\"data\"],\"properties\":{\"data\":{\"$ref\":\"/components/schemas/Licence\"}}}")],

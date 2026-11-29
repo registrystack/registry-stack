@@ -162,7 +162,7 @@ async fn start(client: &BaseRegistryClient) -> BRegProposal {
         .unwrap();
     let input = BRegActionInvocationRequest::new(
         &action,
-        json!({"target":record.value.data.record_identifier,"value":"input-context-canary"})
+        json!({"target":record.value.data.record_id,"value":"input-context-canary"})
             .as_object()
             .unwrap()
             .clone(),
@@ -343,7 +343,7 @@ async fn an_unbound_native_destination_rolls_back_the_proposal_and_outbox() {
         .unwrap();
     let input = BRegActionInvocationRequest::new(
         &action,
-        json!({"target":record.value.data.record_identifier,"value":"after"})
+        json!({"target":record.value.data.record_id,"value":"after"})
             .as_object()
             .unwrap()
             .clone(),

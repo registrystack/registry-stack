@@ -103,7 +103,7 @@ receipt = client.invoke_action(
 
 Tombstone and Batch are selected by Record type. Batch items are ordered mappings
 with `operation: "create"` plus `data`, or `operation: "patch"` plus
-`record_identifier`, `if_match`, and JSON Patch `patch`. The optional shared
+`record_id`, `if_match`, and JSON Patch `patch`. The optional shared
 change context uses snake-case Python keys and is encoded to the wire contract.
 
 ```python
@@ -291,7 +291,7 @@ The server rechecks the full context's current disclosure before releasing bytes
 
 A record attachment slot holds a file that an immediate Action wrote or an
 applied Proposal promoted. Read that file with
-`download_record_attachment(record_route, record_identifier, slot, access_profile=None)`.
+`download_record_attachment(record_route, record_id, slot, access_profile=None)`.
 The method checks the route, record identifier and slot before I/O. It returns
 the bytes only when they match the service's `Repr-Digest`. A slot can hold up
 to 16 MiB, but the client reads at most 8 MiB by default. Raise

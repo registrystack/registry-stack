@@ -17,7 +17,7 @@ replies:
         datasetIdentifier: alert-subscriptions
         recordTypeIdentifier: alert-subscription
       data:
-        recordIdentifier: 00000000-0000-4000-8000-000000000201
+        recordId: 00000000-0000-4000-8000-000000000201
         revisionIdentifier: revision-7
         domainData:
           conditionId: condition-7
@@ -84,7 +84,7 @@ replies:
         datasetIdentifier: alert-subscriptions
         recordTypeIdentifier: alert-subscription
       data:
-        recordIdentifier: 00000000-0000-4000-8000-000000000201
+        recordId: 00000000-0000-4000-8000-000000000201
         revisionIdentifier: revision-9
         domainData:
           conditionId: condition-7

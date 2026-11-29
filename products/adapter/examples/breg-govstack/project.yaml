@@ -23,7 +23,7 @@ write:
 pack:
   id: breg-records
   version: "1"
-  digest: sha256:dcd8e0fedd7aa4e8905e7a2473dd869b37a3677bc76c74d02fe97185aa69d151
+  digest: sha256:236df76b431b3a0adeef0933e3c401ee079483a661cbd71f699ac7e985e5a299
 artifacts:
   scripts:
     - id: contact-transform

@@ -281,7 +281,7 @@ void server.tracker.call('records-get.person', { path: { record_id: 'p1' } })
     fetch: async (url: string | URL) => {
       seenUrl = String(url)
       return Response.json({
-        data: { recordIdentifier: 'p1', domainData: { org_unit: 'OU-1', tracked_entity_type: 'person' } },
+        data: { recordId: 'p1', domainData: { org_unit: 'OU-1', tracked_entity_type: 'person' } },
         meta: { datasetIdentifier: 'persons', recordTypeIdentifier: 'person', registryIdentifier: 'dhis2-tracker-registry' },
       })
     },
@@ -289,7 +289,7 @@ void server.tracker.call('records-get.person', { path: { record_id: 'p1' } })
   assert.equal('tracker' in server, true)
   const answer = await server.tracker.call('records-get.person', { path: { record_id: 'p1' } })
   assert.equal(seenUrl, 'https://registry.example/legacy/v1/records/person/p1')
-  assert.equal(answer.data.data.recordIdentifier, 'p1')
+  assert.equal(answer.data.data.recordId, 'p1')
 })
 
 test('project generator: mixed BReg and GovStack Adapter service keeps Adapter server-only', t => {

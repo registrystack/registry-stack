@@ -1993,21 +1993,18 @@ fn batch_request(binding: &BRegBatchBinding, value: Value) -> Result<BRegBatchRe
             "patch" => {
                 only_fields(
                     item,
-                    &["operation", "recordIdentifier", "ifMatch", "patch"],
+                    &["operation", "recordId", "ifMatch", "patch"],
                     "invalid-request",
                     "Patch batch item contains an unsupported field",
                 )?;
-                let record_identifier = uuid::Uuid::parse_str(&required_string(
+                let record_id = uuid::Uuid::parse_str(&required_string(
                     item,
-                    "recordIdentifier",
+                    "recordId",
                     "invalid-request",
-                    "Patch batch recordIdentifier must be a UUID",
+                    "Patch batch recordId must be a UUID",
                 )?)
                 .map_err(|_| {
-                    binding_error(
-                        "invalid-request",
-                        "Patch batch recordIdentifier must be a UUID",
-                    )
+                    binding_error("invalid-request", "Patch batch recordId must be a UUID")
                 })?;
                 let etag = BRegEtag::parse(&required_string(
                     item,
@@ -2020,7 +2017,7 @@ fn batch_request(binding: &BRegBatchBinding, value: Value) -> Result<BRegBatchRe
                     binding_error("invalid-request", "Patch batch patch is required")
                 })?)?;
                 builder
-                    .patch(record_identifier, &etag, &request)
+                    .patch(record_id, &etag, &request)
                     .map_err(|error| binding_error("invalid-request", error.to_string()))?
             }
             _ => {
@@ -3004,13 +3001,13 @@ impl BaseRegistryClient {
     pub async fn record_revisions(
         &self,
         record_route: String,
-        record_identifier: String,
+        record_id: String,
         access_profile: Option<String>,
         cancellation: Option<&ReadCancellation>,
     ) -> Result<RawOutcome> {
         read_cancellation::read(cancellation, async {
             self.inner
-                .record_revisions(&record_route, &record_identifier, access_profile.as_deref())
+                .record_revisions(&record_route, &record_id, access_profile.as_deref())
                 .await
                 .map(raw_value)
                 .map_err(client_error)
@@ -3024,17 +3021,12 @@ impl BaseRegistryClient {
     pub async fn download_record_attachment(
         &self,
         record_route: String,
-        record_identifier: String,
+        record_id: String,
         slot: String,
         access_profile: Option<String>,
     ) -> Result<RawOutcome> {
         self.inner
-            .download_record_attachment(
-                &record_route,
-                &record_identifier,
-                &slot,
-                access_profile.as_deref(),
-            )
+            .download_record_attachment(&record_route, &record_id, &slot, access_profile.as_deref())
             .await
             .map(raw_value)
             .map_err(client_error)
@@ -3045,7 +3037,7 @@ impl BaseRegistryClient {
     pub async fn get_record_revision(
         &self,
         record_route: String,
-        record_identifier: String,
+        record_id: String,
         revision: i64,
         options: Option<Value>,
         cancellation: Option<&ReadCancellation>,
@@ -3061,7 +3053,7 @@ impl BaseRegistryClient {
             self.inner
                 .get_record_revision(
                     &record_route,
-                    &record_identifier,
+                    &record_id,
                     revision as u64,
                     &record_options(options.as_ref())?,
                 )
@@ -3079,7 +3071,7 @@ impl BaseRegistryClient {
     pub async fn event_record_creation_revision(
         &self,
         record_route: String,
-        record_identifier: String,
+        record_id: String,
         access_profile: Option<String>,
         cancellation: Option<&ReadCancellation>,
     ) -> Result<Option<String>> {
@@ -3087,7 +3079,7 @@ impl BaseRegistryClient {
             self.inner
                 .event_record_creation_revision(
                     &record_route,
-                    &record_identifier,
+                    &record_id,
                     access_profile.as_deref(),
                 )
                 .await
@@ -3106,7 +3098,7 @@ impl BaseRegistryClient {
     pub async fn get_record(
         &self,
         record_route: String,
-        record_identifier: String,
+        record_id: String,
         options: Option<Value>,
         cancellation: Option<&ReadCancellation>,
     ) -> Result<CompleteOutcome> {
@@ -3116,7 +3108,7 @@ impl BaseRegistryClient {
                 .inner
                 .get_record(
                     &record_route,
-                    &record_identifier,
+                    &record_id,
                     &record_options(options.as_ref())?,
                 )
                 .await
@@ -3167,7 +3159,7 @@ impl BaseRegistryClient {
     pub async fn get_geo_json_record(
         &self,
         record_route: String,
-        record_identifier: String,
+        record_id: String,
         options: Option<Value>,
     ) -> Result<CompleteOutcome> {
         let options =
@@ -3180,11 +3172,7 @@ impl BaseRegistryClient {
         )?;
         let BRegComplete { value, metadata } = self
             .inner
-            .get_geojson_record(
-                &record_route,
-                &record_identifier,
-                &geojson_options(&options)?,
-            )
+            .get_geojson_record(&record_route, &record_id, &geojson_options(&options)?)
             .await
             .map_err(client_error)?;
         complete_value(value, metadata)
@@ -3318,7 +3306,7 @@ impl BaseRegistryClient {
     pub async fn list_relationship_records(
         &self,
         record_route: String,
-        record_identifier: String,
+        record_id: String,
         path_route: String,
         options: Option<Value>,
     ) -> Result<PageOutcome> {
@@ -3326,7 +3314,7 @@ impl BaseRegistryClient {
             .inner
             .list_relationship_records(
                 &record_route,
-                &record_identifier,
+                &record_id,
                 &path_route,
                 &relationship_list_request(options)?,
             )
@@ -4012,14 +4000,14 @@ impl BaseRegistryClient {
     pub async fn patch_record(
         &self,
         binding: &PatchBinding,
-        record_identifier: String,
+        record_id: String,
         etag: String,
         operations: Value,
         idempotency_key: String,
         format_value: Option<String>,
     ) -> Result<CompleteOutcome> {
-        let record_identifier = uuid::Uuid::parse_str(&record_identifier)
-            .map_err(|_| binding_error("invalid-request", "recordIdentifier must be a UUID"))?;
+        let record_id = uuid::Uuid::parse_str(&record_id)
+            .map_err(|_| binding_error("invalid-request", "recordId must be a UUID"))?;
         let etag = BRegEtag::parse(&etag).map_err(|_| {
             binding_error(
                 "invalid-request",
@@ -4034,7 +4022,7 @@ impl BaseRegistryClient {
             .inner
             .patch_record(
                 &operation,
-                record_identifier,
+                record_id,
                 &etag,
                 &request,
                 &key,
@@ -4184,13 +4172,13 @@ impl BaseRegistryClient {
     pub async fn tombstone_record(
         &self,
         binding: &TombstoneBinding,
-        record_identifier: String,
+        record_id: String,
         etag: String,
         idempotency_key: String,
         format_value: Option<String>,
     ) -> Result<CompleteOutcome> {
-        let record_identifier = uuid::Uuid::parse_str(&record_identifier)
-            .map_err(|_| binding_error("invalid-request", "recordIdentifier must be a UUID"))?;
+        let record_id = uuid::Uuid::parse_str(&record_id)
+            .map_err(|_| binding_error("invalid-request", "recordId must be a UUID"))?;
         let etag = BRegEtag::parse(&etag).map_err(|_| {
             binding_error(
                 "invalid-request",
@@ -4203,7 +4191,7 @@ impl BaseRegistryClient {
             .inner
             .tombstone_record(
                 &binding.inner,
-                record_identifier,
+                record_id,
                 &etag,
                 &key,
                 format(format_value)?,
@@ -4217,7 +4205,7 @@ impl BaseRegistryClient {
     pub async fn get_record_json(
         &self,
         record_route: String,
-        record_identifier: String,
+        record_id: String,
         options: Option<Value>,
         cancellation: Option<&ReadCancellation>,
     ) -> Result<JsonOutcome> {
@@ -4227,7 +4215,7 @@ impl BaseRegistryClient {
                 .inner
                 .get_record(
                     &record_route,
-                    &record_identifier,
+                    &record_id,
                     &record_options(options.as_ref())?,
                 )
                 .await
@@ -4278,7 +4266,7 @@ impl BaseRegistryClient {
     pub async fn get_geo_json_record_json(
         &self,
         record_route: String,
-        record_identifier: String,
+        record_id: String,
         options: Option<Value>,
     ) -> Result<JsonOutcome> {
         let options =
@@ -4291,11 +4279,7 @@ impl BaseRegistryClient {
         )?;
         let BRegComplete { value, metadata } = self
             .inner
-            .get_geojson_record(
-                &record_route,
-                &record_identifier,
-                &geojson_options(&options)?,
-            )
+            .get_geojson_record(&record_route, &record_id, &geojson_options(&options)?)
             .await
             .map_err(client_error)?;
         complete_json_value(value, metadata)
@@ -4429,7 +4413,7 @@ impl BaseRegistryClient {
     pub async fn list_relationship_records_json(
         &self,
         record_route: String,
-        record_identifier: String,
+        record_id: String,
         path_route: String,
         options: Option<Value>,
     ) -> Result<JsonOutcome> {
@@ -4437,7 +4421,7 @@ impl BaseRegistryClient {
             .inner
             .list_relationship_records(
                 &record_route,
-                &record_identifier,
+                &record_id,
                 &path_route,
                 &relationship_list_request(options)?,
             )
@@ -4698,14 +4682,14 @@ impl BaseRegistryClient {
     pub async fn patch_record_json(
         &self,
         binding: &PatchBinding,
-        record_identifier: String,
+        record_id: String,
         etag: String,
         operations_json: String,
         idempotency_key: String,
         format_value: Option<String>,
     ) -> Result<JsonOutcome> {
-        let record_identifier = uuid::Uuid::parse_str(&record_identifier)
-            .map_err(|_| binding_error("invalid-request", "recordIdentifier must be a UUID"))?;
+        let record_id = uuid::Uuid::parse_str(&record_id)
+            .map_err(|_| binding_error("invalid-request", "recordId must be a UUID"))?;
         let etag = BRegEtag::parse(&etag).map_err(|_| {
             binding_error(
                 "invalid-request",
@@ -4720,7 +4704,7 @@ impl BaseRegistryClient {
             .inner
             .patch_record(
                 &operation,
-                record_identifier,
+                record_id,
                 &etag,
                 &request,
                 &key,
@@ -4755,13 +4739,13 @@ impl BaseRegistryClient {
     pub async fn tombstone_record_json(
         &self,
         binding: &TombstoneBinding,
-        record_identifier: String,
+        record_id: String,
         etag: String,
         idempotency_key: String,
         format_value: Option<String>,
     ) -> Result<JsonOutcome> {
-        let record_identifier = uuid::Uuid::parse_str(&record_identifier)
-            .map_err(|_| binding_error("invalid-request", "recordIdentifier must be a UUID"))?;
+        let record_id = uuid::Uuid::parse_str(&record_id)
+            .map_err(|_| binding_error("invalid-request", "recordId must be a UUID"))?;
         let etag = BRegEtag::parse(&etag).map_err(|_| {
             binding_error(
                 "invalid-request",
@@ -4774,7 +4758,7 @@ impl BaseRegistryClient {
             .inner
             .tombstone_record(
                 &binding.inner,
-                record_identifier,
+                record_id,
                 &etag,
                 &key,
                 format(format_value)?,

@@ -291,7 +291,7 @@ substitute a Registry Record ETag or construct an attachment route.
 
 A record attachment slot holds a file that an immediate Action wrote or an
 applied Proposal promoted. Read that file with
-`downloadRecordAttachment(recordRoute, recordIdentifier, slot, accessProfile?)`.
+`downloadRecordAttachment(recordRoute, recordId, slot, accessProfile?)`.
 The method checks the route, record identifier and slot before I/O. It returns
 the bytes only when they match the service's `Repr-Digest`. A slot can hold up
 to 16 MiB, but the client reads at most 8 MiB by default. Raise

@@ -169,7 +169,7 @@ async fn generated_typescript_and_python_consoles_use_live_http_and_rls() {
             .unwrap()
             .value
             .data
-            .record_identifier;
+            .record_id;
         let registrar = fixture
             .client_for(claims("registry:facility:register"))
             .await;

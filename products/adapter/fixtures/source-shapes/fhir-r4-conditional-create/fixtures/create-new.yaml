@@ -31,7 +31,7 @@ entries:
         idempotency-key: documented-create-pat-002
       body:
         data:
-          recordIdentifier: patient-request-002
+          recordId: patient-request-002
           domainData:
             national_id: NID-0002
             family_name: Okafor

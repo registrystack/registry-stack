@@ -3507,10 +3507,10 @@ pub(crate) fn openapi_batch_items_schema(
         item_schemas.push(json!({
             "type": "object",
             "additionalProperties": false,
-            "required": ["operation", "recordIdentifier", "ifMatch", "patch"],
+            "required": ["operation", "recordId", "ifMatch", "patch"],
             "properties": {
                 "operation": {"const": "patch"},
-                "recordIdentifier": {"type": "string", "format": "uuid"},
+                "recordId": {"type": "string", "format": "uuid"},
                 "ifMatch": {"type": "string", "minLength": 6, "maxLength": 256, "pattern": "^\\\"breg-[\\x21\\x23-\\x7E]+\\\"$"},
                 "patch": json_patch_array_schema(),
             }
@@ -3898,8 +3898,8 @@ fn record_member_schema(spec: OpenApiOperationSpec<'_>) -> Value {
         )
         .collect::<Map<_, _>>();
     json!({"type":"object","additionalProperties":false,
-        "required":["recordIdentifier","revisionIdentifier","domainData"],
-        "properties":{"recordIdentifier":{"type":"string","format":"uuid"},
+        "required":["recordId","revisionIdentifier","domainData"],
+        "properties":{"recordId":{"type":"string","format":"uuid"},
             "revisionIdentifier":{"type":"string","pattern":"^[1-9][0-9]*$"},
             "domainData":{"type":"object","additionalProperties":false,"properties":properties}}})
 }
@@ -3908,9 +3908,9 @@ fn mutation_record_member_schema(schema_ref: &str) -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["recordIdentifier", "revisionIdentifier", "domainData"],
+        "required": ["recordId", "revisionIdentifier", "domainData"],
         "properties": {
-            "recordIdentifier": {"type": "string", "format": "uuid"},
+            "recordId": {"type": "string", "format": "uuid"},
             "revisionIdentifier": {"type": "string", "pattern": "^[1-9][0-9]*$"},
             "domainData": {"$ref": format!("#/components/schemas/{schema_ref}")},
         }
@@ -4216,10 +4216,10 @@ fn batch_response_schema(
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["operation", "recordIdentifier", "revisionIdentifier", "etag", "domainData"],
+                    "required": ["operation", "recordId", "revisionIdentifier", "etag", "domainData"],
                     "properties": {
                         "operation": {"enum": operations},
-                        "recordIdentifier": {"type": "string", "format": "uuid"},
+                        "recordId": {"type": "string", "format": "uuid"},
                         "revisionIdentifier": {"type": "string", "pattern": "^[1-9][0-9]*$"},
                         "etag": {"type": "string", "pattern": "^\\\"breg-[\\x21\\x23-\\x7E]+\\\"$"},
                         "domainData": {"$ref": format!("#/components/schemas/{schema_ref}")},
@@ -4233,7 +4233,7 @@ fn batch_response_schema(
 fn revision_response_schema(spec: OpenApiOperationSpec<'_>, json_ld: bool) -> Value {
     let mut properties = Map::from_iter([
         (
-            "recordIdentifier".to_owned(),
+            "recordId".to_owned(),
             json!({"type": "string", "format": "uuid"}),
         ),
         (
@@ -4275,7 +4275,7 @@ fn revision_response_schema(spec: OpenApiOperationSpec<'_>, json_ld: bool) -> Va
         "type": "object",
         "additionalProperties": false,
         "required": [
-            "recordIdentifier",
+            "recordId",
             "revisionIdentifier",
             "predecessorRevision",
             "lifecycle",

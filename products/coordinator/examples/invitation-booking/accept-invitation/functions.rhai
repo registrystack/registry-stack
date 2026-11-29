@@ -71,7 +71,7 @@ fn booking_request(args) {
                 externalReferences: [#{
                     product: "breg",
                     recordType: "invitation",
-                    identifier: args["invitation"].data.recordIdentifier
+                    identifier: args["invitation"].data.recordId
                 }]
             }
         }
@@ -81,7 +81,7 @@ fn booking_request(args) {
 fn record_result_request(args) {
     let invitation = args["invitation"];
     #{ input: #{
-        invitationId: invitation.data.recordIdentifier,
+        invitationId: invitation.data.recordId,
         acceptanceId: invitation.data.domainData.acceptanceId,
         appointmentId: args["appointment"].appointmentId
     } }
@@ -90,7 +90,7 @@ fn record_result_request(args) {
 fn record_no_capacity_request(args) {
     let invitation = args["invitation"];
     #{ input: #{
-        invitationId: invitation.data.recordIdentifier,
+        invitationId: invitation.data.recordId,
         acceptanceId: invitation.data.domainData.acceptanceId
     } }
 }

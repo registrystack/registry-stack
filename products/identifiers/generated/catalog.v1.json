@@ -12,11 +12,11 @@
       "description": "Governed JSON-LD terms for the Registry Record v1 base response profile.",
       "source": {
         "path": "products/registry-record/profile/registry-record-v1.md",
-        "sha256": "c8685157d8e2982b00657a2a3b2fe729cf54792d76134cf22aa1be1cc7abf4a8"
+        "sha256": "abaceb8b00cf5e256f851f945f879916c5ffe0e2ca4532c54ea1dde36744a3e2"
       },
       "artifact": {
         "path": "products/registry-record/context/registry-record-v1.jsonld",
-        "sha256": "c336506f4dcd7e266155e8cd1ff9710766bc240f395e27b0480b2e193e74e2ee",
+        "sha256": "c50e7650bf17a59e37644ee77e52e59d133c7b2bef1789e6a740d5b110fa9280",
         "mediaType": "application/ld+json"
       }
     },
@@ -5209,11 +5209,11 @@
       "description": "Open base response profile for one Registry record or a homogeneous Registry record collection.",
       "source": {
         "path": "products/registry-record/profile/registry-record-v1.md",
-        "sha256": "c8685157d8e2982b00657a2a3b2fe729cf54792d76134cf22aa1be1cc7abf4a8"
+        "sha256": "abaceb8b00cf5e256f851f945f879916c5ffe0e2ca4532c54ea1dde36744a3e2"
       },
       "artifact": {
         "path": "products/registry-record/profile/registry-record-v1.md",
-        "sha256": "c8685157d8e2982b00657a2a3b2fe729cf54792d76134cf22aa1be1cc7abf4a8",
+        "sha256": "abaceb8b00cf5e256f851f945f879916c5ffe0e2ca4532c54ea1dde36744a3e2",
         "mediaType": "text/markdown"
       }
     },
@@ -5497,7 +5497,7 @@
       "description": "Base Registry Engine portable Action contract export schema, reproduced from the canonical compiled project.",
       "source": {
         "path": "crates/registry-breg/src/artifacts.rs",
-        "sha256": "d9adb6f52662e9ed2414aab9ce12d3c2ff5328ebec450f610f69408bb43e96b0"
+        "sha256": "2bfd7c36380e7a82a01e20707a81a9b00a13e936c28fe84575fb50148b8ebd14"
       },
       "artifact": {
         "path": "products/breg/generated/facility/generated/action-contracts.schema.json",
@@ -6757,11 +6757,11 @@
       "description": "Registry Record base response profile JSON Schema.",
       "source": {
         "path": "products/registry-record/schema/registry-record-v1.schema.json",
-        "sha256": "e9ddb96d7b521da29b033353ffa854e2e003b1c952f9aad847b30ed1e3b8cf2a"
+        "sha256": "77c0f6b47088f8b50d8b4eddd0319d812c3ba12880767ca01580444fd1ac6f6d"
       },
       "artifact": {
         "path": "products/registry-record/schema/registry-record-v1.schema.json",
-        "sha256": "e9ddb96d7b521da29b033353ffa854e2e003b1c952f9aad847b30ed1e3b8cf2a",
+        "sha256": "77c0f6b47088f8b50d8b4eddd0319d812c3ba12880767ca01580444fd1ac6f6d",
         "mediaType": "application/schema+json"
       }
     },
@@ -6950,7 +6950,7 @@
       "description": "Vocabulary base for Registry Record v1 response-profile terms.",
       "source": {
         "path": "products/registry-record/context/registry-record-v1.jsonld",
-        "sha256": "c336506f4dcd7e266155e8cd1ff9710766bc240f395e27b0480b2e193e74e2ee"
+        "sha256": "c50e7650bf17a59e37644ee77e52e59d133c7b2bef1789e6a740d5b110fa9280"
       }
     }
   ]

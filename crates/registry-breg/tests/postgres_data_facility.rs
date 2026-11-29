@@ -351,7 +351,7 @@ async fn create(
         )
         .await;
     assert_eq!(response.status(), StatusCode::CREATED);
-    response_json(response).await["data"]["recordIdentifier"]
+    response_json(response).await["data"]["recordId"]
         .as_str()
         .expect("created record has id")
         .to_owned()

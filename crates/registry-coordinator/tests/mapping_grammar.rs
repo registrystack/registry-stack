@@ -97,7 +97,7 @@ fn project() -> Value {
                             "record": {
                                 "type": "step",
                                 "step": "read",
-                                "path": "/data/recordIdentifier"
+                                "path": "/data/recordId"
                             },
                             "note": {
                                 "type": "literal",
@@ -142,7 +142,7 @@ fn input() -> Value {
 
 fn record() -> Value {
     json!({
-        "data": {"recordIdentifier": "record-1", "revisionIdentifier": "1", "domainData": {}},
+        "data": {"recordId": "record-1", "revisionIdentifier": "1", "domainData": {}},
         "meta": {"registryIdentifier": "r", "datasetIdentifier": "d", "recordTypeIdentifier": "e"}
     })
 }
@@ -217,7 +217,7 @@ fn function_arguments_accept_paths_and_literals() {
     project["workflow"]["steps"]["done"]["output"] = json!({"type": "function", "function": "combine", "inputs": {"arg0": {"type": "input", "path": "/applicationId"}, "arg1": {"type": "literal", "value": {"nested": [1, true, null]}}, "arg2": {"type": "step", "step": "read", "path": "/data"}, "arg3": {"type": "step", "step": "read"}}});
     let definition = load(
         &project,
-        "fn combine(__named) { let id = __named.arg0; let literal = __named.arg1; let data = __named.arg2; let whole = __named.arg3;  let count = if literal.nested.len() == 3 && literal.nested[1] { \"3\" } else { \"?\" }; #{ record: data.recordIdentifier + \":\" + id + \":\" + count + \":\" + whole.meta.datasetIdentifier, note: () } }",
+        "fn combine(__named) { let id = __named.arg0; let literal = __named.arg1; let data = __named.arg2; let whole = __named.arg3;  let count = if literal.nested.len() == 3 && literal.nested[1] { \"3\" } else { \"?\" }; #{ record: data.recordId + \":\" + id + \":\" + count + \":\" + whole.meta.datasetIdentifier, note: () } }",
     )
     .unwrap();
     let outputs = BTreeMap::from([("read".to_owned(), record())]);
@@ -501,10 +501,7 @@ fn a_step_reference_must_precede_on_every_path() {
 fn an_absent_path_fails_at_run_time_without_values() {
     let definition = load(&project(), "").unwrap();
     let mut output = record();
-    output["data"]
-        .as_object_mut()
-        .unwrap()
-        .remove("recordIdentifier");
+    output["data"].as_object_mut().unwrap().remove("recordId");
     output["data"]["domainData"] = json!({"secret": CANARY});
     let outputs = BTreeMap::from([("read".to_owned(), output)]);
     let error = definition.evaluate("done", &input(), &outputs).unwrap_err();

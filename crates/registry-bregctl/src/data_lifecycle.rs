@@ -2305,7 +2305,7 @@ mod tests {
     fn export_page_bytes(code: &str, next_cursor: Option<&str>) -> Vec<u8> {
         canonicalize_json(&json!({
             "items": [{
-                "recordIdentifier": "00000000-0000-4000-8000-000000000001",
+                "recordId": "00000000-0000-4000-8000-000000000001",
                 "revisionIdentifier": "1",
                 "domainData": {"code": code}
             }],

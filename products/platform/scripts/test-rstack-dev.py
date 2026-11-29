@@ -1503,7 +1503,7 @@ def encrypted_project(root, name):
                     "capture": {
                         "note": {
                             "type": "pointer",
-                            "pointer": "/data/recordIdentifier",
+                            "pointer": "/data/recordId",
                         }
                     },
                 },
@@ -1820,7 +1820,7 @@ def verify_restart(root, bin_dir, product):
                 {"data": {"name": "Retained contact", "email": "retained@example.test", "jurisdiction": "zone-a"}},
             )
             assert status == 201, (status, result)
-            path = f"/v1/records/contacts/{result['data']['recordIdentifier']}"
+            path = f"/v1/records/contacts/{result['data']['recordId']}"
             expected = "Retained contact"
         else:
             records = (checkout / "records.yaml").read_text()

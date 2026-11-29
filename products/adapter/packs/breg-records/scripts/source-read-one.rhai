@@ -19,16 +19,16 @@ fn source_read_one(exchange) {
     let envelope = exchange.body;
     let etag = exchange.headers.etag;
     if type_of(envelope) != "map" || type_of(envelope.data) != "map"
-            || type_of(envelope.data.recordIdentifier) != "string"
+            || type_of(envelope.data.recordId) != "string"
             || type_of(envelope.data.domainData) != "map"
             || !valid_breg_etag(etag) {
         throw "the record response is malformed";
     }
-    if envelope.data.recordIdentifier != exchange.properties.bregRecordId {
+    if envelope.data.recordId != exchange.properties.bregRecordId {
         throw "the record response carries another identifier";
     }
     #{items: [#{
-        key: envelope.data.recordIdentifier,
+        key: envelope.data.recordId,
         revision: etag,
         value: envelope.data.domainData
     }]}

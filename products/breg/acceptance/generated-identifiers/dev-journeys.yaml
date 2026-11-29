@@ -14,7 +14,7 @@ journeys:
         expect:
           status: 201
           json: {/data/domainData/number: APP-0001}
-        capture: {first-application: {type: pointer, pointer: /data/recordIdentifier}}
+        capture: {first-application: {type: pointer, pointer: /data/recordId}}
       - id: create-zone-a-second
         product: breg
         as: clerk-a

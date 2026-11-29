@@ -462,7 +462,7 @@ async fn start_proposal(
         .unwrap()
         .value
         .data
-        .record_identifier;
+        .record_id;
     let registrar = BaseRegistryClient::new(BaseRegistryClientConfig::new_without_peer_policy(
         breg_url.clone(),
     ))

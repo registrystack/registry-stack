@@ -25,7 +25,7 @@ PROFILE_LINK = (
 
 def record_data() -> dict:
     return {
-        "recordIdentifier": RECORD_ID,
+        "recordId": RECORD_ID,
         "revisionIdentifier": "1",
         "domainData": {"label": "one"},
     }
@@ -234,7 +234,7 @@ class ReadParityTests(unittest.TestCase):
         )
 
         revision = self.client.get_record_revision("companies", RECORD_ID, 1)
-        self.assertEqual(json.loads(revision["body"])["data"]["recordIdentifier"], RECORD_ID)
+        self.assertEqual(json.loads(revision["body"])["data"]["recordId"], RECORD_ID)
         with self.assertRaises(BaseRegistryClientError) as incomplete:
             self.client.get_record("incomplete-meta", RECORD_ID)
         self.assertEqual(incomplete.exception.kind, "protocol")
@@ -253,16 +253,16 @@ class ReadParityTests(unittest.TestCase):
             getattr(self.client, "entity_schema")
 
         record = self.client.get_record(
-            record_route="companies", record_identifier=RECORD_ID
+            record_route="companies", record_id=RECORD_ID
         )
-        self.assertEqual(record["value"]["data"]["recordIdentifier"], RECORD_ID)
+        self.assertEqual(record["value"]["data"]["recordId"], RECORD_ID)
         runs = self.client.list_ingestion_runs(record_route="companies")
         self.assertEqual(runs["value"]["runs"], [])
 
         count = len(self.requests)
         with self.assertRaises(TypeError):
             self.client.get_record(
-                entity_route="companies", record_identifier=RECORD_ID
+                entity_route="companies", record_id=RECORD_ID
             )
         with self.assertRaises(TypeError):
             self.client.list_ingestion_runs(entity_route="companies")

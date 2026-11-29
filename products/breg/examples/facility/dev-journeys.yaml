@@ -12,7 +12,7 @@ journeys:
         headers: {Idempotency-Key: create-operator}
         body: {data: {operatorCode: OP-EXAMPLE, status: active, jurisdiction: zone-a}}
         expect: {status: 201}
-        capture: {operator: {type: pointer, pointer: /data/recordIdentifier}}
+        capture: {operator: {type: pointer, pointer: /data/recordId}}
       - id: register
         product: breg
         as: registrar

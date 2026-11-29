@@ -21,7 +21,7 @@ const LINK: &str = "<https://id.registrystack.org/profiles/registry-record/v1>; 
 
 fn row(identifier: &str, revision: &str) -> Value {
     json!({
-        "recordIdentifier": identifier,
+        "recordId": identifier,
         "revisionIdentifier": revision,
         "domainData": {"district": "Colombo", "officer": "synthetic-officer"}
     })
@@ -115,7 +115,7 @@ async fn one_row_in_force_is_the_step_output() {
     let CallOutcome::Success(value) = outcome else {
         panic!("one row in force succeeds, got {}", refusal_code(&outcome));
     };
-    assert_eq!(value["recordIdentifier"], ASSIGNMENT);
+    assert_eq!(value["recordId"], ASSIGNMENT);
     assert_eq!(value["revisionIdentifier"], "3");
     assert_eq!(
         value["domainData"],
@@ -160,7 +160,7 @@ async fn two_rows_is_ambiguous_and_carries_only_the_identifiers_and_date() {
     };
     assert_eq!(
         serde_json::to_value(detail).unwrap(),
-        json!({"date": "2026-06-05", "recordIdentifiers": [ASSIGNMENT, OTHER_ASSIGNMENT]})
+        json!({"date": "2026-06-05", "recordIds": [ASSIGNMENT, OTHER_ASSIGNMENT]})
     );
 }
 

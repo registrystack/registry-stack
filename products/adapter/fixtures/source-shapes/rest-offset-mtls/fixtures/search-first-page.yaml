@@ -75,13 +75,13 @@ entries:
         content-type: application/json
       body:
         items:
-          - recordIdentifier: hh-1001
+          - recordId: hh-1001
             domainData:
               household_number: H-2024-1001
               region_code: R-07
               member_count: 4
               registered_on: "2024-02-19"
-          - recordIdentifier: hh-1002
+          - recordId: hh-1002
             domainData:
               household_number: H-2024-1002
               region_code: R-07

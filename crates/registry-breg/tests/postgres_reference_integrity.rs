@@ -1367,7 +1367,7 @@ fn source_fields() -> BTreeSet<String> {
 }
 
 fn response_id(outcome: &MutationOutcome) -> String {
-    response_json(outcome)["data"]["recordIdentifier"]
+    response_json(outcome)["data"]["recordId"]
         .as_str()
         .expect("response carries a record identifier")
         .to_owned()

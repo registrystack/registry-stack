@@ -22,7 +22,7 @@ consultation:
 pack:
   id: opencrvs-events
   version: '1'
-  digest: sha256:17d685d2fd230b6f389f2941451544b0c7623f73c380c54fe95673d64de7fbb9
+  digest: sha256:d772b141b5b713c23c74e830a37b376cdbb9752180c583d183ff4e2596e825f2
 artifacts:
   scripts:
   - id: birth-summary

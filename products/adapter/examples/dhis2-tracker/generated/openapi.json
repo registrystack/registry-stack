@@ -1160,13 +1160,13 @@
                             ],
                             "type": "object"
                           },
-                          "recordIdentifier": {
+                          "recordId": {
                             "type": "string"
                           }
                         },
                         "required": [
                           "domainData",
-                          "recordIdentifier"
+                          "recordId"
                         ],
                         "type": "object"
                       },
@@ -1384,13 +1384,13 @@
                         ],
                         "type": "object"
                       },
-                      "recordIdentifier": {
+                      "recordId": {
                         "type": "string"
                       }
                     },
                     "required": [
                       "domainData",
-                      "recordIdentifier"
+                      "recordId"
                     ],
                     "type": "object"
                   }
@@ -1634,13 +1634,13 @@
                           ],
                           "type": "object"
                         },
-                        "recordIdentifier": {
+                        "recordId": {
                           "type": "string"
                         }
                       },
                       "required": [
                         "domainData",
-                        "recordIdentifier"
+                        "recordId"
                       ],
                       "type": "object"
                     },
@@ -1853,13 +1853,13 @@
                         ],
                         "type": "object"
                       },
-                      "recordIdentifier": {
+                      "recordId": {
                         "type": "string"
                       }
                     },
                     "required": [
                       "domainData",
-                      "recordIdentifier"
+                      "recordId"
                     ],
                     "type": "object"
                   }

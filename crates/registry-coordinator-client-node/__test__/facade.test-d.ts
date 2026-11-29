@@ -60,7 +60,7 @@ const runStepLabel: string | null | undefined = run.stepLabel
 const stepFailurePath: string | null | undefined = step.failurePath
 void [runFailurePath, runStepLabel, stepFailurePath]
 const heldOn: string | undefined = step.holdDetail?.date
-const inForce: string[] | undefined = step.holdDetail?.recordIdentifiers
+const inForce: string[] | undefined = step.holdDetail?.recordIds
 void [heldOn, inForce]
 
 declare const wait: WaitStatus

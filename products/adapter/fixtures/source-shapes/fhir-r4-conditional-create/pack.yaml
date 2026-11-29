@@ -124,7 +124,7 @@ scripts:
   - path: scripts/is-multiple-match.rhai
     digest: sha256:c103539912bd898b200c644afd97ff37e5d053c83280682084f8cdbce72f0a24
   - path: scripts/to-record.rhai
-    digest: sha256:757a85a5978eb7c2a1696cf1d3fdebfa585e09cdb4ea8afb52c875311b6c72a1
+    digest: sha256:8d3bd1dc50b276e8ec6dd03728dfb2f527bdcbc11070b57fae4b8825fba51cf8
 capabilities:
   components:
     - http

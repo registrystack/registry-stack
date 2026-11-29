@@ -379,7 +379,7 @@ async fn stock_to_keycloak_preserves_native_proposal_issuer_isolation() {
         .unwrap();
     let input = BRegActionInvocationRequest::new(
         &action,
-        json!({"target":record.value.data.record_identifier,"value":"After"})
+        json!({"target":record.value.data.record_id,"value":"After"})
             .as_object()
             .unwrap()
             .clone(),

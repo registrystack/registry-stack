@@ -43,7 +43,7 @@ async fn real_postgres_mutations_use_only_governed_api_field_names() {
     assert_eq!(created["data"]["domainData"]["assetClass"], "equipment");
     assert!(created["data"]["domainData"].get("asset-code").is_none());
     assert!(created["data"]["domainData"].get("asset-class").is_none());
-    let record_id = created["data"]["recordIdentifier"]
+    let record_id = created["data"]["recordId"]
         .as_str()
         .expect("created record identifier is present");
 
@@ -85,7 +85,7 @@ async fn real_postgres_mutations_use_only_governed_api_field_names() {
             json!({"items":[
                 {
                     "operation":"patch",
-                    "recordIdentifier":record_id,
+                    "recordId":record_id,
                     "ifMatch":patch_etag,
                     "patch":[
                         {"op":"test","path":"/data/assetCode","value":"A-101"},

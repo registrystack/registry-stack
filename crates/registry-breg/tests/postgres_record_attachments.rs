@@ -2308,7 +2308,7 @@ async fn create_programme(fixture: &client_http::ClientFixture) -> Uuid {
         )
         .await
         .unwrap();
-    created.value.data.record_identifier.parse().unwrap()
+    created.value.data.record_id.parse().unwrap()
 }
 
 /// Records that `application.name` was flipped with `erase-and-rebaseline`

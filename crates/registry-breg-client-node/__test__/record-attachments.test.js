@@ -13,7 +13,7 @@ const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
 const profileLink = '<https://id.registrystack.org/profiles/registry-record/v1>; rel="profile", </v1/schemas/application>; rel="describedby"';
 const meta = { registryIdentifier: 'registry', datasetIdentifier: 'dataset', recordTypeIdentifier: 'application' };
 const proposal = { actionId: 'amend', proposalId: '00000000-0000-4000-8000-0000000000aa', submissionVersion: 1 };
-const revision = { recordIdentifier: id, revisionIdentifier: '2', domainData: { name: 'one' }, proposal };
+const revision = { recordId: id, revisionIdentifier: '2', domainData: { name: 'one' }, proposal };
 
 function digest(body) {
   return `sha-256=:${createHash('sha256').update(body).digest('base64')}:`;

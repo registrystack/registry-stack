@@ -53,13 +53,13 @@ async fn sdk_relationship_continuation_keeps_source_path_authority_and_target_pr
             )
             .await
             .unwrap();
-        linked_ids.insert(person.value.data.record_identifier.clone());
+        linked_ids.insert(person.value.data.record_id.clone());
         client
             .create_record(
                 &membership_create,
                 &create(json!({
-                    "household": household.value.data.record_identifier,
-                    "person": person.value.data.record_identifier
+                    "household": household.value.data.record_id,
+                    "person": person.value.data.record_id
                 })),
                 &key(&format!("relationship-membership-{index}")),
                 BRegRecordFormat::Json,
@@ -95,7 +95,7 @@ async fn sdk_relationship_continuation_keeps_source_path_authority_and_target_pr
         .unwrap();
     assert_eq!(direct.value.value.items.len(), 4);
     assert!(direct.value.value.items.iter().any(|record| {
-        record.record_identifier == unlinked.value.data.record_identifier
+        record.record_id == unlinked.value.data.record_id
             && record.domain_data == BTreeMap::from([("sensitiveNote".into(), json!("private-4"))])
     }));
     assert!(direct
@@ -121,7 +121,7 @@ async fn sdk_relationship_continuation_keeps_source_path_authority_and_target_pr
     let mut page = client
         .list_relationship_records(
             "households",
-            &household.value.data.record_identifier,
+            &household.value.data.record_id,
             "people",
             &request,
         )
@@ -137,7 +137,7 @@ async fn sdk_relationship_continuation_keeps_source_path_authority_and_target_pr
     assert_eq!(first_continuation.path_route, "people");
     assert_eq!(
         first_continuation.root_record_identifier,
-        household.value.data.record_identifier
+        household.value.data.record_id
     );
     assert_eq!(
         first_continuation.collection.record_type_identifier,
@@ -154,7 +154,7 @@ async fn sdk_relationship_continuation_keeps_source_path_authority_and_target_pr
         assert_eq!(page.value.value.meta.record_type_identifier, "person");
         assert_eq!(page.value.value.items.len(), 1);
         let record = &page.value.value.items[0];
-        assert!(seen.insert(record.record_identifier.clone()));
+        assert!(seen.insert(record.record_id.clone()));
         assert_eq!(record.domain_data.len(), 1);
         assert!(record.domain_data.contains_key("personCode"));
         assert!(!record.domain_data.contains_key("sensitiveNote"));
@@ -167,7 +167,7 @@ async fn sdk_relationship_continuation_keeps_source_path_authority_and_target_pr
             .unwrap();
     }
     assert_eq!(seen, linked_ids);
-    assert!(!seen.contains(&unlinked.value.data.record_identifier));
+    assert!(!seen.contains(&unlinked.value.data.record_id));
     fixture.finish().await;
 }
 
@@ -207,8 +207,8 @@ async fn read_path_answers_when_the_profile_has_no_entry_for_its_target_entity()
         .create_record(
             &create_binding(&operator.value, "records.membership.create", "operator"),
             &create(json!({
-                "household": household.value.data.record_identifier,
-                "person": person.value.data.record_identifier
+                "household": household.value.data.record_id,
+                "person": person.value.data.record_id
             })),
             &key("ungranted-membership"),
             BRegRecordFormat::Json,
@@ -228,7 +228,7 @@ async fn read_path_answers_when_the_profile_has_no_entry_for_its_target_entity()
     let page = client
         .list_relationship_records(
             "households",
-            &household.value.data.record_identifier,
+            &household.value.data.record_id,
             "people",
             &relationship_request("operator", "personCode"),
         )
@@ -237,14 +237,8 @@ async fn read_path_answers_when_the_profile_has_no_entry_for_its_target_entity()
     assert_eq!(page.value.value.meta.record_type_identifier, "person");
     assert_eq!(page.value.value.items.len(), 1);
     let record = &page.value.value.items[0];
-    assert_eq!(
-        record.record_identifier,
-        person.value.data.record_identifier
-    );
-    assert_ne!(
-        record.record_identifier,
-        unlinked.value.data.record_identifier
-    );
+    assert_eq!(record.record_id, person.value.data.record_id);
+    assert_ne!(record.record_id, unlinked.value.data.record_id);
     assert_eq!(
         record.domain_data,
         BTreeMap::from([("personCode".into(), json!("P-1"))])
@@ -253,7 +247,7 @@ async fn read_path_answers_when_the_profile_has_no_entry_for_its_target_entity()
     let undeclared = client
         .list_relationship_records(
             "households",
-            &household.value.data.record_identifier,
+            &household.value.data.record_id,
             "people",
             &relationship_request("viewer", "personCode"),
         )
@@ -267,7 +261,7 @@ async fn read_path_answers_when_the_profile_has_no_entry_for_its_target_entity()
     let unknown = client
         .list_relationship_records(
             "households",
-            &household.value.data.record_identifier,
+            &household.value.data.record_id,
             "no-such-path",
             &relationship_request("operator", "personCode"),
         )

@@ -264,7 +264,7 @@ async fn seed_facility(fixture: &client_http::ClientFixture) -> (String, String)
         .unwrap()
         .value
         .data
-        .record_identifier;
+        .record_id;
     let registrar = fixture
         .client_for(claims(
             "registry:facility:register",

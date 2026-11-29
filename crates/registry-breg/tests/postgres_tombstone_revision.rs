@@ -724,7 +724,7 @@ fn response_fields() -> BTreeSet<String> {
 fn response_id(outcome: &MutationOutcome) -> String {
     let body: Value =
         serde_json::from_slice(outcome.response().body()).expect("mutation response is JSON");
-    body["data"]["recordIdentifier"]
+    body["data"]["recordId"]
         .as_str()
         .expect("response includes id")
         .to_owned()

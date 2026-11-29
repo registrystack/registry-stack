@@ -159,7 +159,7 @@ async fn adoption_hold_fences_old_lease(harness: &mut NativeTimerHarness) -> Res
     let created = harness
         .create_scheduled_service(&client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let armed = harness.timer_evidence(&record_id).await?;
     let (owner, owner_identity) = harness
         .wait_for_one_checkpoint(armed.occurrence_id, Duration::from_secs(10))
@@ -507,7 +507,7 @@ async fn operator_reads(harness: &mut NativeTimerHarness) -> Result<(), String> 
             database_now + chrono::Duration::seconds(60),
         )
         .await?;
-    let pending_record_id = pending.value.data.record_identifier.clone();
+    let pending_record_id = pending.value.data.record_id.clone();
     let pending_evidence = harness.timer_evidence(&pending_record_id).await?;
 
     let completing = harness
@@ -517,7 +517,7 @@ async fn operator_reads(harness: &mut NativeTimerHarness) -> Result<(), String> 
             database_now + chrono::Duration::seconds(3),
         )
         .await?;
-    let completed_record_id = completing.value.data.record_identifier.clone();
+    let completed_record_id = completing.value.data.record_id.clone();
     let completed_evidence = harness
         .wait_for_completion(&completed_record_id, Duration::from_secs(12))
         .await?;
@@ -708,7 +708,7 @@ async fn operator_pause_resume(harness: &mut NativeTimerHarness) -> Result<(), S
     let created = harness
         .create_scheduled_service(&client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let occurrence_id = harness.timer_evidence(&record_id).await?.occurrence_id;
     let config = harness.operator_runtime_config_path(0)?;
     let service = TimerOperatorService::from_runtime_config(&config, PRODUCTION_POSTURE)
@@ -878,7 +878,7 @@ async fn operator_pause_interlock(harness: &mut NativeTimerHarness) -> Result<()
     let created = harness
         .create_scheduled_service(&client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let armed = harness.timer_evidence(&record_id).await?;
     let (owner, owner_identity) = harness
         .wait_for_one_checkpoint(armed.occurrence_id, Duration::from_secs(10))
@@ -1019,10 +1019,10 @@ async fn operator_retry(harness: &mut NativeTimerHarness) -> Result<(), String> 
             database_now + chrono::Duration::seconds(3),
         )
         .await?;
-    let candidate_record = candidate.value.data.record_identifier.clone();
-    let configuration_record = configuration.value.data.record_identifier.clone();
-    let expired_record = expired.value.data.record_identifier.clone();
-    let terminal_record = terminal.value.data.record_identifier.clone();
+    let candidate_record = candidate.value.data.record_id.clone();
+    let configuration_record = configuration.value.data.record_id.clone();
+    let expired_record = expired.value.data.record_id.clone();
+    let terminal_record = terminal.value.data.record_id.clone();
     let candidate_occurrence = harness
         .timer_evidence(&candidate_record)
         .await?
@@ -1163,7 +1163,7 @@ async fn operator_retry_after_actual_exhaustion(
     let created = harness
         .create_scheduled_service(&client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let armed = harness.timer_evidence(&record_id).await?;
     let occurrence_id = armed.occurrence_id;
     let (owner, _) = harness
@@ -1358,8 +1358,8 @@ async fn built_bregctl_operator_journey(harness: &mut NativeTimerHarness) -> Res
     let completed = harness
         .create_scheduled_service(&client, &create, now + chrono::Duration::seconds(2))
         .await?;
-    let pending_record = pending.value.data.record_identifier.clone();
-    let completed_record = completed.value.data.record_identifier.clone();
+    let pending_record = pending.value.data.record_id.clone();
+    let completed_record = completed.value.data.record_id.clone();
     let pending_occurrence = harness.timer_evidence(&pending_record).await?.occurrence_id;
     let completed_occurrence = harness
         .wait_for_completion(&completed_record, Duration::from_secs(12))
@@ -1632,7 +1632,7 @@ async fn known_retained_technical_code(harness: &mut NativeTimerHarness) -> Resu
     let created = harness
         .create_scheduled_service(&client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let occurrence_id = harness
         .fixture_only_set_retained_technical_attempt(&record_id, "handler-failure")
         .await?;
@@ -1670,7 +1670,7 @@ async fn unknown_retained_technical_code(harness: &mut NativeTimerHarness) -> Re
     let created = harness
         .create_scheduled_service(&client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let occurrence_id = harness
         .fixture_only_set_retained_technical_attempt(&record_id, "unknown-technical-code-canary")
         .await?;
@@ -1697,7 +1697,7 @@ async fn removed_binding_projection(harness: &mut NativeTimerHarness) -> Result<
     let created = harness
         .create_scheduled_service(&client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let occurrence_id = harness.timer_evidence(&record_id).await?.occurrence_id;
     let config = harness.operator_runtime_config_path(0)?;
     let service = TimerOperatorService::from_runtime_config(&config, PRODUCTION_POSTURE)
@@ -1752,7 +1752,7 @@ async fn completed_revision_drift_projection(
     let created = harness
         .create_scheduled_service(&client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let completed = harness
         .wait_for_completion(&record_id, Duration::from_secs(12))
         .await?;
@@ -1799,7 +1799,7 @@ async fn activation_only_drift_projection(harness: &mut NativeTimerHarness) -> R
     let created = harness
         .create_scheduled_service(&client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let occurrence_id = harness.timer_evidence(&record_id).await?.occurrence_id;
 
     harness
@@ -1875,7 +1875,7 @@ async fn non_exhausted_technical_block_projection(
     let created = harness
         .create_scheduled_service(&client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let occurrence_id = harness.timer_evidence(&record_id).await?.occurrence_id;
     harness
         .fixture_only_set_non_exhausted_technical_block(&record_id)

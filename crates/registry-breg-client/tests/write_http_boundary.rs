@@ -402,7 +402,7 @@ fn metadata_fixture_with_create_batch() -> Value {
 fn record_body(format: BRegRecordFormat, record_identifier: &str) -> Value {
     let mut value = json!({
         "data": {
-            "recordIdentifier": record_identifier,
+            "recordId": record_identifier,
             "revisionIdentifier": "1",
             "domainData": {"legalName": "Example Ltd"}
         },
@@ -616,7 +616,7 @@ async fn metadata_selected_create_and_patch_use_the_exact_http_contract() {
         )
         .await
         .expect("Create succeeds");
-    assert_eq!(created.value.data.record_identifier, RECORD_ID);
+    assert_eq!(created.value.data.record_id, RECORD_ID);
     assert_eq!(created.metadata.etag().unwrap().as_str(), SERVER_ETAG);
     assert_eq!(
         created.metadata.location(),
@@ -1729,7 +1729,7 @@ async fn record_and_query_problem_paths_are_closed_bounded_and_retained_without_
         "/changeContext",
         "/items/3",
         "/items/3/operation",
-        "/items/3/recordIdentifier",
+        "/items/3/recordId",
         "/items/3/ifMatch",
         "/items/3/patch",
         "/items/3/data",
@@ -2303,7 +2303,7 @@ async fn a_create_answered_with_a_5xx_is_resent_byte_identically_under_the_same_
         )
         .await
         .expect("the resent Create settles");
-    assert_eq!(created.value.data.record_identifier, RECORD_ID);
+    assert_eq!(created.value.data.record_id, RECORD_ID);
 
     let requests = fixture.requests.lock().unwrap();
     assert_eq!(requests.len(), 3, "one metadata fetch and two Create sends");
@@ -3016,7 +3016,7 @@ async fn record_revisions_uses_bounded_native_route_and_refuses_invalid_selector
 async fn record_revisions_returns_the_proposal_member_as_the_server_sent_it() {
     let linked = json!({
         "revisionIdentifier": "2",
-        "recordIdentifier": RECORD_ID,
+        "recordId": RECORD_ID,
         "proposal": {
             "actionId": "correct-name",
             "proposalId": "00000000-0000-4000-8000-0000000000aa",
@@ -3093,7 +3093,7 @@ fn ingestion_receipt_wire() -> Value {
         "batch": {
             "snapshot": format!("breg1_{OTHER_RECORD_ID}"),
             "results": [
-                {"operation": "create", "recordIdentifier": RECORD_ID, "revisionIdentifier": "1", "etag": "\"breg-record-v1-abcdef012345\"", "domainData": {"legalName": "Example Ltd"}}
+                {"operation": "create", "recordId": RECORD_ID, "revisionIdentifier": "1", "etag": "\"breg-record-v1-abcdef012345\"", "domainData": {"legalName": "Example Ltd"}}
             ]
         }
     })

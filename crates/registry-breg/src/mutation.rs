@@ -2202,7 +2202,7 @@ impl MutationTransaction {
                 BatchMutationItem::Create(_) => "create",
                 BatchMutationItem::Patch { .. } => "patch",
             },
-            "recordIdentifier": current.record_id,
+            "recordId": current.record_id,
             "revisionIdentifier": current.record_revision.to_string(),
             "etag": etag,
             "domainData": data,
@@ -4216,7 +4216,7 @@ impl BatchMutationItem {
                 patch,
             } => json!({
                 "operation": "patch",
-                "recordIdentifier": record_id,
+                "recordId": record_id,
                 "ifMatch": expected_etag,
                 "patch": mutation_body_json(&MutationBody::Patch(patch.clone())),
             }),

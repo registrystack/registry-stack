@@ -225,14 +225,14 @@ rstack breg api '/v1/records/records:lookup?accessProfile=evidence-source&$selec
 ```
 
 A match exits 0 with one record, limited to `code` and `status`; read its UUID from
-`data.recordIdentifier`. A non-success status leaves the problem body in the output file and makes the
+`data.recordId`. A non-success status leaves the problem body in the output file and makes the
 command exit non-zero.
 
 Then ask for the same record through the `operator` profile, which the source client does not
-hold. Replace `<recordIdentifier>` with the UUID:
+hold. Replace `<recordId>` with the UUID:
 
 ```sh test-exit="1"
-rstack breg api '/v1/records/records/<recordIdentifier>?accessProfile=operator' \
+rstack breg api '/v1/records/records/<recordId>?accessProfile=operator' \
   --url https://registry.example.invalid \
   --header @./source-authorization.header \
   --output source-refusal.json

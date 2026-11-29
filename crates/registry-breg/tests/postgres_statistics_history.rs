@@ -436,10 +436,7 @@ async fn create(
     let value = response_json(response).await;
     assert_eq!(status, StatusCode::CREATED, "{collection}: {value}");
     CreatedRecord {
-        id: value["data"]["recordIdentifier"]
-            .as_str()
-            .unwrap()
-            .to_owned(),
+        id: value["data"]["recordId"].as_str().unwrap().to_owned(),
         etag,
     }
 }

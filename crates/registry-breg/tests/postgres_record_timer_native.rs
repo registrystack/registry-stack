@@ -339,7 +339,7 @@ async fn bounded_two_type_two_replica_fairness(
     let repeated =
         NativeTimerHarness::reschedule_activation(&client, &service_patch, &repeated, due_at)
             .await?;
-    let repeated_id = repeated.value.data.record_identifier.clone();
+    let repeated_id = repeated.value.data.record_id.clone();
     let repeated_current = harness.timer_evidence(&repeated_id).await?;
 
     let current_case = harness
@@ -351,7 +351,7 @@ async fn bounded_two_type_two_replica_fairness(
             false,
         )
         .await?;
-    let current_case_id = current_case.value.data.record_identifier.clone();
+    let current_case_id = current_case.value.data.record_id.clone();
     let current_case_evidence = harness
         .timer_evidence_for("case", "activate", &current_case_id)
         .await?;
@@ -365,7 +365,7 @@ async fn bounded_two_type_two_replica_fairness(
             true,
         )
         .await?;
-    let false_gate_id = false_gate.value.data.record_identifier.clone();
+    let false_gate_id = false_gate.value.data.record_id.clone();
     let false_gate_armed = harness.timer_evidence(&false_gate_id).await?;
 
     let elapsed_due = now - chrono::Duration::seconds(10);
@@ -378,7 +378,7 @@ async fn bounded_two_type_two_replica_fairness(
             false,
         )
         .await?;
-    let elapsed_id = elapsed.value.data.record_identifier.clone();
+    let elapsed_id = elapsed.value.data.record_id.clone();
 
     // Fixture-authored semantic staleness is deliberately ordered by
     // (record_type, occurrence_id): the busy `case` key sorts before the
@@ -392,7 +392,7 @@ async fn bounded_two_type_two_replica_fairness(
             false,
         )
         .await?;
-    let busy_id = busy.value.data.record_identifier.clone();
+    let busy_id = busy.value.data.record_id.clone();
     let busy_occurrence = harness
         .fixture_only_mark_current_timer_stale("case", "activate", &busy_id)
         .await?;
@@ -405,7 +405,7 @@ async fn bounded_two_type_two_replica_fairness(
             true,
         )
         .await?;
-    let available_id = available.value.data.record_identifier.clone();
+    let available_id = available.value.data.record_id.clone();
     let available_occurrence = harness
         .fixture_only_mark_current_timer_stale("service", "activate", &available_id)
         .await?;
@@ -637,7 +637,7 @@ async fn future_activation(harness: &mut NativeTimerHarness) -> Result<(), Strin
     let created = harness
         .create_scheduled_service(&client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
 
     let armed = harness.timer_evidence(&record_id).await?;
     if armed.state != "pending"
@@ -740,7 +740,7 @@ async fn exchange_outlasts_a_stall(harness: &mut NativeTimerHarness) -> Result<(
     let created = harness
         .create_scheduled_service(&client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
 
     harness.suspend_replica(0)?;
     let started = std::time::Instant::now();
@@ -757,7 +757,7 @@ async fn exchange_outlasts_a_stall(harness: &mut NativeTimerHarness) -> Result<(
     if started.elapsed() < STALL {
         return Err("scheduled service Get finished while the replica was suspended".to_owned());
     }
-    if fetched.value.data.record_identifier != record_id {
+    if fetched.value.data.record_id != record_id {
         return Err("stalled scheduled service Get returned a different Record".to_owned());
     }
     Ok(())
@@ -773,7 +773,7 @@ async fn terminal_refused_restart(harness: &mut NativeTimerHarness) -> Result<()
     let created = harness
         .create_scheduled_service(&client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let refused = wait_for_terminal_state(harness, &record_id, "refused").await?;
     if refused.outcome_code.as_deref() != Some("declared-refusal")
         || refused.executed_attempt_count != 1
@@ -827,7 +827,7 @@ async fn terminal_missed_restart(harness: &mut NativeTimerHarness) -> Result<(),
         due_at + chrono::Duration::seconds(1),
     )
     .await?;
-    let record_id = shortened.value.data.record_identifier.clone();
+    let record_id = shortened.value.data.record_id.clone();
     let missed = wait_for_terminal_state(harness, &record_id, "missed").await?;
     if missed.outcome_code.as_deref() != Some("execution-window-expired")
         || missed.executed_attempt_count != 0
@@ -866,7 +866,7 @@ async fn terminal_cancelled_restart(harness: &mut NativeTimerHarness) -> Result<
         .create_scheduled_service(&client, &create, due_at)
         .await?;
     let cancelled = NativeTimerHarness::clear_activation(&client, &patch, &created).await?;
-    let record_id = cancelled.value.data.record_identifier.clone();
+    let record_id = cancelled.value.data.record_id.clone();
     let terminal = harness.timer_evidence(&record_id).await?;
     if terminal.state != "cancelled"
         || terminal.outcome_code.as_deref() != Some("control-cleared")
@@ -912,7 +912,7 @@ async fn removed_timer_fences_predecessor_process(
     let created = harness
         .create_scheduled_service(&predecessor_client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let armed = harness.timer_evidence(&record_id).await?;
     let (predecessor, predecessor_process) = harness
         .wait_for_one_checkpoint(armed.occurrence_id, Duration::from_secs(10))
@@ -1010,7 +1010,7 @@ async fn historical_record_requires_material_rearm(
     let historical = harness
         .create_scheduled_service(&predecessor_client, &create, due_at)
         .await?;
-    let record_id = historical.value.data.record_identifier.clone();
+    let record_id = historical.value.data.record_id.clone();
     if harness.timer_metadata_counts(&record_id).await? != (0, 0) {
         return Err("timer-free predecessor unexpectedly created timer metadata".to_owned());
     }
@@ -1136,7 +1136,7 @@ async fn two_replica_contention_and_restart(
     let created = harness
         .create_scheduled_service(&first_client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let armed = harness.timer_evidence(&record_id).await?;
     assert_armed(&armed, due_at)?;
 
@@ -1198,7 +1198,7 @@ async fn three_replica_pause_resume_and_restart(
     let created = harness
         .create_scheduled_service(&client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let armed = harness.timer_evidence(&record_id).await?;
     assert_armed(&armed, due_at)?;
 
@@ -1383,7 +1383,7 @@ async fn stale_technical_failure_settlement_is_fenced(
     let created = harness
         .create_scheduled_service(&client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let armed = harness.timer_evidence(&record_id).await?;
     assert_armed(&armed, due_at)?;
 
@@ -1492,7 +1492,7 @@ async fn stale_business_refusal_settlement_is_fenced(
     let created = harness
         .create_scheduled_service(&client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let armed = harness.timer_evidence(&record_id).await?;
     assert_armed(&armed, due_at)?;
 
@@ -1812,7 +1812,7 @@ async fn prepare_fault_journey(
     let created = harness
         .create_scheduled_service(&client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let armed = harness.timer_evidence(&record_id).await?;
     assert_armed(&armed, due_at)?;
     let (owner, identity) = harness
@@ -1897,7 +1897,7 @@ async fn writer_first_race(harness: &mut NativeTimerHarness) -> Result<(), Strin
     let created = harness
         .create_scheduled_service(&setup_client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let armed = harness.timer_evidence(&record_id).await?;
     let fetched = harness.get_service(&setup_client, &record_id).await?;
     let replacement_due_at = due_at + chrono::Duration::seconds(60);
@@ -1985,7 +1985,7 @@ async fn writer_first_lifecycle(
     let created = harness
         .create_scheduled_service(&setup_client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let armed = harness.timer_evidence(&record_id).await?;
     let stale = harness.get_service(&writer_client, &record_id).await?;
     let operation = match mutation {
@@ -2107,7 +2107,7 @@ async fn predicate_release(harness: &mut NativeTimerHarness) -> Result<(), Strin
         .create_scheduled_service(&setup_client, &create, due_at)
         .await?;
     let held = NativeTimerHarness::set_paused(&setup_client, &setup_patch, &created, true).await?;
-    let record_id = held.value.data.record_identifier.clone();
+    let record_id = held.value.data.record_id.clone();
     let armed = harness.timer_evidence(&record_id).await?;
     if armed.state != "pending" || armed.gate_open || armed.executed_attempt_count != 0 {
         return Err(format!("predicate release fixture was not held: {armed:?}"));
@@ -2171,7 +2171,7 @@ async fn reviewed_successor_releases_cached_predicate(
         .create_scheduled_service(&predecessor_client, &create, due_at)
         .await?;
     let held = NativeTimerHarness::set_paused(&predecessor_client, &patch, &created, true).await?;
-    let record_id = held.value.data.record_identifier.clone();
+    let record_id = held.value.data.record_id.clone();
     let armed = harness.timer_evidence(&record_id).await?;
     if armed.state != "pending"
         || armed.status != "scheduled"
@@ -2330,7 +2330,7 @@ async fn timer_first_lifecycle(
     let created = harness
         .create_scheduled_service(&client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let armed = harness.timer_evidence(&record_id).await?;
     let (owner, _) = harness
         .wait_for_one_checkpoint(armed.occurrence_id, Duration::from_secs(10))
@@ -2433,7 +2433,7 @@ async fn timer_first_race(harness: &mut NativeTimerHarness) -> Result<(), String
     let created = harness
         .create_scheduled_service(&client, &create, due_at)
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
     let armed = harness.timer_evidence(&record_id).await?;
     let (owner, _) = harness
         .wait_for_one_checkpoint(armed.occurrence_id, Duration::from_secs(10))
@@ -2495,13 +2495,7 @@ async fn batch_writer_first(harness: &mut NativeTimerHarness) -> Result<(), Stri
         .create_scheduled_service(&setup_client, &create, due_at)
         .await?;
     let mut records = vec![first, second];
-    records.sort_by(|left, right| {
-        right
-            .value
-            .data
-            .record_identifier
-            .cmp(&left.value.data.record_identifier)
-    });
+    records.sort_by(|left, right| right.value.data.record_id.cmp(&left.value.data.record_id));
     let armed = bulk_timer_evidence(harness, &records).await?;
     let binding = harness.batch_binding(&writer_client).await?;
     let replacement_due_at = due_at + chrono::Duration::seconds(60);
@@ -2559,9 +2553,9 @@ async fn batch_timer_first(harness: &mut NativeTimerHarness) -> Result<(), Strin
             due_at + chrono::Duration::seconds(90),
         )
         .await?;
-    let due_record_id = due.value.data.record_identifier.clone();
+    let due_record_id = due.value.data.record_id.clone();
     let due_armed = harness.timer_evidence(&due_record_id).await?;
-    let future_record_id = future.value.data.record_identifier.clone();
+    let future_record_id = future.value.data.record_id.clone();
     let future_armed = harness.timer_evidence(&future_record_id).await?;
     let (owner, owner_process) = harness
         .wait_for_one_checkpoint(due_armed.occurrence_id, Duration::from_secs(10))
@@ -2636,13 +2630,7 @@ async fn ingestion_writer_first(harness: &mut NativeTimerHarness) -> Result<(), 
         .create_scheduled_service(&setup_client, &create, due_at)
         .await?;
     let mut records = vec![first, second];
-    records.sort_by(|left, right| {
-        right
-            .value
-            .data
-            .record_identifier
-            .cmp(&left.value.data.record_identifier)
-    });
+    records.sort_by(|left, right| right.value.data.record_id.cmp(&left.value.data.record_id));
     let armed = bulk_timer_evidence(harness, &records).await?;
     let replacement_due_at = due_at + chrono::Duration::seconds(60);
     let patch = harness
@@ -2744,9 +2732,9 @@ async fn ingestion_timer_first(harness: &mut NativeTimerHarness) -> Result<(), S
             due_at + chrono::Duration::seconds(90),
         )
         .await?;
-    let due_record_id = due.value.data.record_identifier.clone();
+    let due_record_id = due.value.data.record_id.clone();
     let due_armed = harness.timer_evidence(&due_record_id).await?;
-    let future_record_id = future.value.data.record_identifier.clone();
+    let future_record_id = future.value.data.record_id.clone();
     let future_armed = harness.timer_evidence(&future_record_id).await?;
     let (owner, owner_process) = harness
         .wait_for_one_checkpoint(due_armed.occurrence_id, Duration::from_secs(10))
@@ -2824,7 +2812,7 @@ async fn bulk_timer_evidence(
 ) -> Result<Vec<(String, TimerEvidence)>, String> {
     let mut evidence = Vec::with_capacity(records.len());
     for record in records {
-        let record_id = record.value.data.record_identifier.clone();
+        let record_id = record.value.data.record_id.clone();
         evidence.push((record_id.clone(), harness.timer_evidence(&record_id).await?));
     }
     Ok(evidence)

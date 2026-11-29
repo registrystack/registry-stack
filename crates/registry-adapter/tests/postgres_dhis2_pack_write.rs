@@ -43,7 +43,7 @@ const PROJECT_FORMAT: FormatSpec<'static> = FormatSpec {
 fn record(id: &str) -> Value {
     json!({
         "data": {
-            "recordIdentifier": id,
+            "recordId": id,
             "domainData": {
                 "tracked_entity_type": "cQWYtUfH6Vx",
                 "org_unit": "qfg4XUDJtgS",
@@ -227,7 +227,7 @@ async fn a_synchronous_update_uses_the_path_bound_uid_and_replays_without_a_seco
     missing_identity["data"]
         .as_object_mut()
         .expect("request data is an object")
-        .remove("recordIdentifier");
+        .remove("recordId");
     let schema = maintained_request_schema("person-update");
     let validator = jsonschema::JSONSchema::options()
         .with_draft(jsonschema::Draft::Draft202012)

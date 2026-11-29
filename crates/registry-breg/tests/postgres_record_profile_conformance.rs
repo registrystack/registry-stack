@@ -310,7 +310,7 @@ async fn breg_client_executes_metadata_bound_direct_writes_against_real_postgres
             "assetClass": "equipment"
         }),
     );
-    let record_identifier = Uuid::parse_str(&created.value.data.record_identifier)
+    let record_identifier = Uuid::parse_str(&created.value.data.record_id)
         .expect("BReg returns a canonical UUID record identifier");
     let create_etag = created
         .metadata
@@ -433,10 +433,7 @@ async fn breg_client_executes_metadata_bound_direct_writes_against_real_postgres
             "assetClass": "equipment"
         }),
     );
-    assert_eq!(
-        stored.value.data.record_identifier,
-        patched.value.data.record_identifier
-    );
+    assert_eq!(stored.value.data.record_id, patched.value.data.record_id);
     assert_eq!(stored.metadata.etag(), Some(&patch_etag));
 
     http_server.finish().await;
@@ -492,7 +489,7 @@ async fn create_record(
         document["data"]["revisionIdentifier"],
         gold_dataset["records"][0]["revisionIdentifier"]
     );
-    document["data"]["recordIdentifier"]
+    document["data"]["recordId"]
         .as_str()
         .expect("BReg assigns an opaque non-empty record identifier")
         .to_owned()
@@ -515,7 +512,7 @@ async fn create_additional_record(
         )
         .await;
     assert_eq!(response.status(), StatusCode::CREATED, "seed {route}");
-    response_json(response).await["data"]["recordIdentifier"]
+    response_json(response).await["data"]["recordId"]
         .as_str()
         .expect("BReg assigns an opaque non-empty record identifier")
         .to_owned()
@@ -584,10 +581,7 @@ async fn exercise_breg_client(
         .get_record("public-units", first_public_identifier, &public_options)
         .await
         .expect("public reader client decodes one JSON Registry Record");
-    assert_eq!(
-        public_json.value.data.record_identifier,
-        first_public_identifier
-    );
+    assert_eq!(public_json.value.data.record_id, first_public_identifier);
     assert_eq!(
         public_json.value.data.domain_data.get("label"),
         public["records"][0]["domainData"].get("label")
@@ -641,7 +635,7 @@ async fn exercise_breg_client(
         .items
         .iter()
         .chain(second_page.value.value.items.iter())
-        .map(|record| record.record_identifier.as_str())
+        .map(|record| record.record_id.as_str())
         .collect::<BTreeSet<_>>();
     assert_eq!(
         returned_identifiers,
@@ -726,7 +720,7 @@ fn assert_shared_single(document: &Value, gold: &Value, dataset: &Value, json_ld
         document["data"]["domainData"],
         dataset["records"][0]["domainData"]
     );
-    assert!(document["data"]["recordIdentifier"]
+    assert!(document["data"]["recordId"]
         .as_str()
         .is_some_and(|identifier| !identifier.is_empty()));
     if json_ld {

@@ -63,7 +63,7 @@ workflow:
           recordId:
             type: step
             step: lookup
-            path: /recordIdentifier
+            path: /recordId
       next: registered
     registered:
       type: finish
@@ -74,7 +74,7 @@ workflow:
           recordId:
             type: step
             step: read
-            path: /provenance/recordIdentifier
+            path: /provenance/recordId
           revisionIdentifier:
             type: step
             step: read

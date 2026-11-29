@@ -2224,7 +2224,7 @@ async fn availability_compares_a_current_date_guard_against_the_registry_local_d
             selected_fields: BTreeSet::from(["opens-on".into(), "region".into()]),
             response: Ok(Some(
                 HeldReadResponse::from_json(&json!({"data":{
-                    "recordIdentifier":id,"revisionIdentifier":"7",
+                    "recordId":id,"revisionIdentifier":"7",
                     "domainData":{"label":"Ready","region":"north","opensOn":opens_on}
                 }}))
                 .unwrap(),
@@ -2285,7 +2285,7 @@ async fn availability_never_probes_hidden_fields_or_borrows_another_profiles_rea
             selected_fields: BTreeSet::from(["label".into(), "region".into()]),
             response: Ok(Some(
                 HeldReadResponse::from_json(&json!({"data":{
-                    "recordIdentifier":id,"revisionIdentifier":"7",
+                    "recordId":id,"revisionIdentifier":"7",
                     "domainData":{"displayLabel":"Ready","region":"north"}
                 }}))
                 .unwrap(),

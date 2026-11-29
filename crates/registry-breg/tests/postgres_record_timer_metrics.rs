@@ -367,7 +367,7 @@ async fn timer_readiness(harness: &mut NativeTimerHarness) -> Result<(), String>
             harness.database_now().await? + chrono::Duration::seconds(60),
         )
         .await?;
-    let record_id = created.value.data.record_identifier.clone();
+    let record_id = created.value.data.record_id.clone();
 
     for state in ["paused", "adoption-hold"] {
         harness.fixture_only_set_timer_control(state, 1, 0).await?;

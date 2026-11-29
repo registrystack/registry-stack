@@ -11,7 +11,7 @@
           "format": "date-time",
           "type": "string"
         },
-        "recordIdentifier": {
+        "recordId": {
           "type": "string"
         },
         "revisionIdentifier": {
@@ -19,7 +19,7 @@
         }
       },
       "required": [
-        "recordIdentifier",
+        "recordId",
         "revisionIdentifier",
         "observedAt"
       ],
@@ -34,7 +34,7 @@
           "description": "Project-defined record data. An imported BReg record schema limits member names to the record type's API names. Fields may be hidden by access policy; value types remain open. Without a record import, any member name is accepted.",
           "type": "object"
         },
-        "recordIdentifier": {
+        "recordId": {
           "type": "string"
         },
         "revisionIdentifier": {
@@ -42,7 +42,7 @@
         }
       },
       "required": [
-        "recordIdentifier",
+        "recordId",
         "revisionIdentifier",
         "domainData"
       ],

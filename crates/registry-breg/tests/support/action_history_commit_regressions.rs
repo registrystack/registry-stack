@@ -208,7 +208,7 @@ async fn immediate_action_indexes_each_distinct_record_once_in_one_history_commi
     )
     .await;
     assert_eq!(snapshot.status, StatusCode::OK, "{}", snapshot.body);
-    assert_eq!(snapshot.body["items"][0]["recordIdentifier"], HOUSEHOLD_ID);
+    assert_eq!(snapshot.body["items"][0]["recordId"], HOUSEHOLD_ID);
     assert_eq!(snapshot.body["items"][0]["revisionIdentifier"], "2");
     assert_eq!(
         snapshot.body["items"][0]["domainData"]["householdCode"],

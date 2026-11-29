@@ -1012,7 +1012,7 @@
                 "format": "date",
                 "type": "string"
               },
-              "recordIdentifiers": {
+              "recordIds": {
                 "items": {
                   "type": "string"
                 },
@@ -1021,7 +1021,7 @@
             },
             "required": [
               "date",
-              "recordIdentifiers"
+              "recordIds"
             ],
             "type": "object"
           },

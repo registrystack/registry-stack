@@ -126,7 +126,7 @@ async fn sdk_bbox_geojson_and_continuations_use_real_postgis() {
         .await
         .unwrap();
     assert_eq!(native.value.value.items.len(), 1);
-    assert_eq!(native.value.value.items[0].record_identifier, ZERO_AREA);
+    assert_eq!(native.value.value.items[0].record_id, ZERO_AREA);
 
     let request = BRegGeoJsonListRequest::default()
         .options(
@@ -283,7 +283,7 @@ async fn polygon_records_validate_write_and_intersect_bbox_through_native_and_gi
         assert_eq!(status, StatusCode::CREATED, "{key}: {body}");
         assert_eq!(body["data"]["domainData"]["boundary"], geometry);
         if key == "visible-polygon" {
-            let id = body["data"]["recordIdentifier"].as_str().unwrap();
+            let id = body["data"]["recordId"].as_str().unwrap();
             patch_target = Some((id.to_owned(), etag.unwrap()));
         }
     }
@@ -1595,11 +1595,7 @@ fn assert_ids(body: &Value, expected: &[&str]) {
         .as_array()
         .expect("response carries items")
         .iter()
-        .map(|item| {
-            item["recordIdentifier"]
-                .as_str()
-                .expect("item record identifier")
-        })
+        .map(|item| item["recordId"].as_str().expect("item record identifier"))
         .collect::<Vec<_>>();
     assert_eq!(ids, expected);
 }

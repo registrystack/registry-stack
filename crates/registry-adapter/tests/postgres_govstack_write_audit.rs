@@ -327,7 +327,7 @@ fn batch_receipt(operation: &str, etag: &str) -> Response {
         200,
         &json!({"results": [{
             "operation": operation,
-            "recordIdentifier": RECORD_ID,
+            "recordId": RECORD_ID,
             "etag": etag,
             "domainData": {"name": "Ada", "email": "ada@example.test", "jurisdiction": "zone-a"}
         }]})

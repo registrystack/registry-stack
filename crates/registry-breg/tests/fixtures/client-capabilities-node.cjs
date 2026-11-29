@@ -17,11 +17,11 @@ const { breg } = require(process.env.BREG_TEST_NODE_PACKAGE);
   const restored = breg.BRegPreparedCreate.fromBytes(prepared.toBytes());
   const recovered = client.recoverCreate(currentBinding, restored);
   const replay = await client.executeRecoveredCreate(currentBinding, recovered);
-  assert.equal(replay.value.data.recordIdentifier, first.value.data.recordIdentifier);
+  assert.equal(replay.value.data.recordId, first.value.data.recordId);
   const historical = await client.listRecordsAsOf('entries', {
     accessProfile: 'operator', asOf: '2020-06-01T00:00:00Z',
   });
-  assert.equal(historical.value.items[0].recordIdentifier, first.value.data.recordIdentifier);
+  assert.equal(historical.value.items[0].recordId, first.value.data.recordId);
   const current = await client.listCurrentRecords('entries', { accessProfile: 'operator' });
   assert.equal(current.value.items.length, 1);
   const batch = fresh.selectBatch('entry', 'operator');
@@ -43,19 +43,19 @@ const { breg } = require(process.env.BREG_TEST_NODE_PACKAGE);
     accessProfile: 'operator', snapshot: snapshot.snapshot,
   });
   assert.equal(retained.value.items.length, 3);
-  const revision = await client.getRecordRevision('entries', first.value.data.recordIdentifier, 1, {
+  const revision = await client.getRecordRevision('entries', first.value.data.recordId, 1, {
     accessProfile: 'operator',
   });
   assert(Buffer.isBuffer(revision.body));
-  const revisions = await client.recordRevisions('entries', first.value.data.recordIdentifier, 'operator');
+  const revisions = await client.recordRevisions('entries', first.value.data.recordId, 'operator');
   assert(Buffer.isBuffer(revisions.body));
   const tombstone = fresh.selectTombstone('entry', 'operator');
-  const removed = await client.tombstoneRecord(tombstone, first.value.data.recordIdentifier,
+  const removed = await client.tombstoneRecord(tombstone, first.value.data.recordId,
     first.etag, 'node-package-tombstone');
-  assert.equal(removed.value.data.recordIdentifier, first.value.data.recordIdentifier);
-  const removedReplay = await client.tombstoneRecordJson(tombstone, first.value.data.recordIdentifier,
+  assert.equal(removed.value.data.recordId, first.value.data.recordId);
+  const removedReplay = await client.tombstoneRecordJson(tombstone, first.value.data.recordId,
     first.etag, 'node-package-tombstone');
-  assert.equal(JSON.parse(removedReplay.valueJson).data.recordIdentifier, first.value.data.recordIdentifier);
+  assert.equal(JSON.parse(removedReplay.valueJson).data.recordId, first.value.data.recordId);
   console.log('Installed public Node package completed real BREG reads, recovery, batch and tombstone mutations');
 })().catch(error => {
   console.error(error.name, error.kind, error.code);

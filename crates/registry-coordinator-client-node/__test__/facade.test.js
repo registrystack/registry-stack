@@ -160,7 +160,7 @@ test('inspect carries the records and date behind a held step and drops an unkno
   const held = {
     ...INSPECTION.steps[0],
     failureCode: 'in-force-ambiguous',
-    holdDetail: { date: '2026-06-05', recordIdentifiers: ['licence-a1', 'licence-a2'] },
+    holdDetail: { date: '2026-06-05', recordIds: ['licence-a1', 'licence-a2'] },
   };
   const document = { ...INSPECTION, steps: [held] };
   const unknown = {

@@ -78,7 +78,7 @@ entries:
         cache-control: no-store
       body:
         data:
-          recordIdentifier: EVT-SYNTHETIC-001
+          recordId: EVT-SYNTHETIC-001
           domainData:
             event_id: 00000000-0000-4000-8000-000000000001
             tracking_id: EVT-SYNTHETIC-001

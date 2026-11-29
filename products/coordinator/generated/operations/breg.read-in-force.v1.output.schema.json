@@ -14,7 +14,7 @@
       "format": "date-time",
       "type": "string"
     },
-    "recordIdentifier": {
+    "recordId": {
       "type": "string"
     },
     "revisionIdentifier": {
@@ -22,7 +22,7 @@
     }
   },
   "required": [
-    "recordIdentifier",
+    "recordId",
     "revisionIdentifier",
     "domainData",
     "asOf",

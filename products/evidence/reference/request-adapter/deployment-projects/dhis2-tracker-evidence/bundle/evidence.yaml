@@ -68,8 +68,8 @@ sources:
     pack:
       id: dhis2-tracker
       version: "1"
-      digest: sha256:1e20e01e74532ba953673aa30b7adf130f48fa13e346b2d723d070fa52de9fca
-      artifactPrefix: adapter-packs/dhis2-tracker/1e20e01e74532ba953673aa30b7adf130f48fa13e346b2d723d070fa52de9fca
+      digest: sha256:fe4046a9e53ee08c6a7eb4c0910662eac5ba4ae065384e4eb35c704155c5363e
+      artifactPrefix: adapter-packs/dhis2-tracker/fe4046a9e53ee08c6a7eb4c0910662eac5ba4ae065384e4eb35c704155c5363e
     route: evidence-adult-status
     connection: population-tracker
     inputs:
@@ -84,8 +84,8 @@ sources:
     pack:
       id: dhis2-tracker
       version: "1"
-      digest: sha256:1e20e01e74532ba953673aa30b7adf130f48fa13e346b2d723d070fa52de9fca
-      artifactPrefix: adapter-packs/dhis2-tracker/1e20e01e74532ba953673aa30b7adf130f48fa13e346b2d723d070fa52de9fca
+      digest: sha256:fe4046a9e53ee08c6a7eb4c0910662eac5ba4ae065384e4eb35c704155c5363e
+      artifactPrefix: adapter-packs/dhis2-tracker/fe4046a9e53ee08c6a7eb4c0910662eac5ba4ae065384e4eb35c704155c5363e
     route: evidence-professional-licence
     connection: population-tracker
     inputs:

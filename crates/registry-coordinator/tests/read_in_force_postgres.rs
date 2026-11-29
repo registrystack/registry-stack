@@ -80,7 +80,7 @@ fn record_schema() -> Value {
 
 fn row(identifier: &str) -> Value {
     json!({
-        "recordIdentifier": identifier,
+        "recordId": identifier,
         "revisionIdentifier": "1",
         "domainData": {"district": "Colombo", "officer": "synthetic-officer", "startsOn": "2026-01-01"}
     })
@@ -219,7 +219,7 @@ async fn two_records_in_force_hold_the_run_until_an_operator_retries() {
         serde_json::to_value(step).unwrap()["holdDetail"],
         json!({
             "date": "2026-06-05",
-            "recordIdentifiers": [
+            "recordIds": [
                 "00000000-0000-4000-8000-0000000000a1",
                 "00000000-0000-4000-8000-0000000000a2"
             ]

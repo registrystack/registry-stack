@@ -162,8 +162,8 @@ enum StoredReceiptResultShape {
     ImmediatePredecessor,
 }
 
-/// Read one retained batch answer written by this release or its immediate
-/// predecessor. The stored bytes stay immutable; only the in-memory value
+/// Read one retained batch answer in the current shape or the supported
+/// legacy shape with `id`, `revision` and `data`. Only the in-memory value
 /// reaching current projection and opening is adapted. A partial, mixed, or
 /// unknown shape is stored corruption and fails before any receipt release.
 fn normalize_stored_receipt_wire_shape(batch: &mut Value) -> Result<(), IngestionServiceError> {
@@ -210,7 +210,7 @@ fn normalize_stored_receipt_wire_shape(batch: &mut Value) -> Result<(), Ingestio
         let domain_data = object
             .remove("data")
             .ok_or(IngestionServiceError::Unavailable)?;
-        object.insert("recordIdentifier".to_owned(), record_identifier);
+        object.insert("recordId".to_owned(), record_identifier);
         object.insert(
             "revisionIdentifier".to_owned(),
             Value::String(revision.to_string()),
@@ -234,7 +234,7 @@ fn stored_receipt_result_shape(result: &Value) -> Option<StoredReceiptResultShap
     {
         return None;
     }
-    let current = canonical_record_identifier(object.get("recordIdentifier"))
+    let current = canonical_record_identifier(object.get("recordId"))
         && object
             .get("revisionIdentifier")
             .and_then(Value::as_str)
@@ -840,11 +840,11 @@ impl PostgresRecordMutationService {
             }
             Some("patch")
                 if object.len() == 4
-                    && object.contains_key("recordIdentifier")
+                    && object.contains_key("recordId")
                     && object.contains_key("ifMatch")
                     && object.contains_key("patch") =>
             {
-                let record_id = object.get("recordIdentifier")?.as_str()?;
+                let record_id = object.get("recordId")?.as_str()?;
                 let expected_etag = object.get("ifMatch")?.as_str()?;
                 if !Uuid::parse_str(record_id).is_ok_and(|id| id.to_string() == record_id)
                     || !valid_strong_etag(expected_etag)

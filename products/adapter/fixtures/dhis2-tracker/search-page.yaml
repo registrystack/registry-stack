@@ -205,31 +205,31 @@ entries:
         content-type: application/json
       body:
         items:
-          - recordIdentifier: EeBJ3Sn9uLg
+          - recordId: EeBJ3Sn9uLg
             domainData:
               tracked_entity_type: cQWYtUfH6Vx
               org_unit: slSrf7H9lMf
               created_at: "2017-01-20T10:44:02.770"
               updated_at: "2017-05-26T11:46:22.372"
-          - recordIdentifier: NdDm4A3gVXz
+          - recordId: NdDm4A3gVXz
             domainData:
               tracked_entity_type: cQWYtUfH6Vx
               org_unit: slSrf7H9lMf
               created_at: "2017-01-20T10:40:31.623"
               updated_at: "2017-01-20T10:40:31.913"
-          - recordIdentifier: z7uj4SZ7vMT
+          - recordId: z7uj4SZ7vMT
             domainData:
               tracked_entity_type: cQWYtUfH6Vx
               org_unit: slSrf7H9lMf
               created_at: "2017-01-20T10:37:57.638"
               updated_at: "2017-01-20T10:41:45.624"
-          - recordIdentifier: uxJIcRRlwv3
+          - recordId: uxJIcRRlwv3
             domainData:
               tracked_entity_type: cQWYtUfH6Vx
               org_unit: CXQG7JjTr0o
               created_at: "2015-08-07T15:47:29.301"
               updated_at: "2015-08-07T15:47:29.301"
-          - recordIdentifier: j7uNMgnyDoY
+          - recordId: j7uNMgnyDoY
             domainData:
               tracked_entity_type: cQWYtUfH6Vx
               org_unit: wE2MqLzAinF

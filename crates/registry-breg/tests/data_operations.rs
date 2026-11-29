@@ -129,7 +129,7 @@ fn wide_export_body(payload_length: usize, item_count: usize) -> Vec<u8> {
     let items = (0..item_count)
         .map(|index| {
             json!({
-                "recordIdentifier": format!("00000000-0000-4000-8000-{index:012}"),
+                "recordId": format!("00000000-0000-4000-8000-{index:012}"),
                 "revisionIdentifier": "1",
                 "domainData": {"payload": "x".repeat(payload_length)}
             })
@@ -276,7 +276,7 @@ fn data_validate_and_chunk_plan_reuse_runtime_rules_and_compiled_batch_bounds() 
             "{}\n",
             serde_json::to_string(&json!({
                 "operation":"patch",
-                "recordIdentifier":"018f06d6-0248-7c7f-8a7e-df9dfbd83d2c",
+                "recordId":"018f06d6-0248-7c7f-8a7e-df9dfbd83d2c",
                 "ifMatch":"\"breg-revision\"",
                 "patch":[operation]
             }))
@@ -423,7 +423,7 @@ fn data_lifecycle_uses_exact_compiled_api_names() {
         Err(DataError::InvalidItem)
     );
 
-    let patch = b"{\"operation\":\"patch\",\"recordIdentifier\":\"018f06d6-0248-7c7f-8a7e-df9dfbd83d2c\",\"ifMatch\":\"\\\"breg-revision\\\"\",\"patch\":[{\"op\":\"replace\",\"path\":\"/data/publicCode\",\"value\":\"BB\"}]}\n";
+    let patch = b"{\"operation\":\"patch\",\"recordId\":\"018f06d6-0248-7c7f-8a7e-df9dfbd83d2c\",\"ifMatch\":\"\\\"breg-revision\\\"\",\"patch\":[{\"op\":\"replace\",\"path\":\"/data/publicCode\",\"value\":\"BB\"}]}\n";
     DataImportPlan::from_jsonl(
         &registry,
         ENTITY,
@@ -432,7 +432,7 @@ fn data_lifecycle_uses_exact_compiled_api_names() {
         patch,
     )
     .unwrap();
-    let retired_patch = b"{\"operation\":\"patch\",\"recordId\":\"018f06d6-0248-7c7f-8a7e-df9dfbd83d2c\",\"ifMatch\":\"\\\"breg-revision\\\"\",\"patch\":[{\"op\":\"replace\",\"path\":\"/data/publicCode\",\"value\":\"BB\"}]}\n";
+    let retired_patch = b"{\"operation\":\"patch\",\"recordIdentifier\":\"018f06d6-0248-7c7f-8a7e-df9dfbd83d2c\",\"ifMatch\":\"\\\"breg-revision\\\"\",\"patch\":[{\"op\":\"replace\",\"path\":\"/data/publicCode\",\"value\":\"BB\"}]}\n";
     assert_eq!(
         DataImportPlan::from_jsonl(
             &registry,

@@ -164,7 +164,7 @@ impl Journey<'_> {
             .unwrap_or_else(|error| panic!("{record_type} create succeeds: {error:?}"))
             .value
             .data
-            .record_identifier
+            .record_id
     }
 
     /// The one generic projection: descriptor from metadata, record from a

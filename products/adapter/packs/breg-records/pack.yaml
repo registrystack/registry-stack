@@ -217,13 +217,13 @@ routeTemplates:
                   entrypoint: update_receipt
 scripts:
   - path: scripts/batch-receipt.rhai
-    digest: sha256:8c7e5022ebd776bf4f35c5adfd2665a526ce94d10d7804f44759af8423da4ac0
+    digest: sha256:90556300e9bd275fe9b3f9523dd22c8b59b7e31b63524e4c7aeb78efd06a1de6
   - path: scripts/batch-request.rhai
-    digest: sha256:d99aa3c7e03ca876ea616033abe03d079126568540f67800dda87f2432fe1658
+    digest: sha256:95d1a1444c8861f7b5b6001f273e7ffa3e5bfe66388120bc3f0d6283d35c9b24
   - path: scripts/not-found.rhai
     digest: sha256:c3ebff5545c34589c9e54cb8205c2835622cc03995d3525f7d327a538f05ac8e
   - path: scripts/source-read-one.rhai
-    digest: sha256:90c4076f798cd9bedf691af3f70516b19319dc439bcc9e34e140af76a44b4817
+    digest: sha256:de9e8933cf512a6ac20d63f603a15d3ee9916312168df79641a06f3da8dbe618
 capabilities:
   components:
     - http

@@ -65,7 +65,7 @@ test('the metadata accessor and the creation-revision read follow the declared c
   };
   const created = {
     data: {
-      recordIdentifier: recordId, revisionIdentifier: '1', domainData: {},
+      recordId: recordId, revisionIdentifier: '1', domainData: {},
       predecessorRevision: null, lifecycle: 'active', packageRevision: revision,
       operationIdentifier: 'records.incorporation.create', mutationKind: 'create',
       createdAt: '2026-10-26T08:15:30.123456Z', actorReference: 'actor-ref-1',

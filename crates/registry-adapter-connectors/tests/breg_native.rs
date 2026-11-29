@@ -110,7 +110,7 @@ fn observe_item(connector: &Arc<BregConnector>, record_identifier: &str) -> Obse
         .get_record(record_identifier)
         .expect("record read");
     Observed {
-        id: read.value.data.record_identifier.clone(),
+        id: read.value.data.record_id.clone(),
         etag: read
             .metadata
             .etag()

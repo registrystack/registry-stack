@@ -1133,7 +1133,7 @@ fn receipt_records(receipt: &[u8]) -> Option<Vec<(Uuid, i64)>> {
     let results = value.get("results")?.as_array()?;
     let mut records = Vec::with_capacity(results.len());
     for result in results {
-        let id = result.get("recordIdentifier")?.as_str()?;
+        let id = result.get("recordId")?.as_str()?;
         let revision_identifier = result.get("revisionIdentifier")?.as_str()?;
         let revision = revision_identifier
             .parse::<i64>()
@@ -1640,7 +1640,7 @@ mod tests {
         let registry = bindings_registry();
         let entity = registry.entities().get("entry").expect("fixture entity");
         let receipt = br#"{"results":[
-            {"recordIdentifier":"11111111-1111-4111-8111-111111111111",
+            {"recordId":"11111111-1111-4111-8111-111111111111",
              "revisionIdentifier":"1","domainData":{"serialNumber":"SN-1","tenant":"a"}}]}"#;
         let bindings = receipt_field_bindings(entity, receipt).expect("the map derives");
         assert_eq!(
@@ -1663,7 +1663,7 @@ mod tests {
         assert_eq!(
             receipt_field_bindings(
                 entity,
-                br#"{"results":[{"recordIdentifier":"11111111-1111-4111-8111-111111111111",
+                br#"{"results":[{"recordId":"11111111-1111-4111-8111-111111111111",
                      "revisionIdentifier":"1","domainData":{"ghost":"x"}}]}"#,
             ),
             None,
@@ -1772,7 +1772,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         let receipt = format!(
-            r#"{{"results":[{{"recordIdentifier":"11111111-1111-4111-8111-111111111111","revisionIdentifier":"1","domainData":{{{members}}}}}]}}"#
+            r#"{{"results":[{{"recordId":"11111111-1111-4111-8111-111111111111","revisionIdentifier":"1","domainData":{{{members}}}}}]}}"#
         );
         let bindings = receipt_field_bindings(entity, receipt.as_bytes()).expect("the map derives");
         // Every entry is a quoted 64-byte api name, a colon, a quoted 64-byte

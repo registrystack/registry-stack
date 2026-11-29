@@ -146,7 +146,7 @@ async fn compact_reviewed_change_uses_fresh_external_approval_and_recovers_recei
         )
         .await
         .unwrap();
-    let id = record.value.data.record_identifier.clone();
+    let id = record.value.data.record_id.clone();
     let options = BRegRecordOptions::default()
         .access_profile("directory-editor")
         .unwrap();
@@ -469,7 +469,7 @@ async fn exact_submission_observation_rejects_revised_and_rebased_successors() {
             .value
             .select_action("correct-name", "directory-editor")
             .unwrap();
-        let values = json!({"contactId":record.value.data.record_identifier,"name":"After"});
+        let values = json!({"contactId":record.value.data.record_id,"name":"After"});
         let input = BRegActionInvocationRequest::new(&action, map(values.clone()), None).unwrap();
         let draft = client
             .start_proposal(&action, &input, &key("observation-start"))

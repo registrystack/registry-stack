@@ -165,10 +165,10 @@ fn well_formed() -> Value {
 
 fn reply() -> Value {
     json!({
-        "recordIdentifier": "00000000-0000-4000-8000-0000000000a1", "revisionIdentifier": "7",
+        "recordId": "00000000-0000-4000-8000-0000000000a1", "revisionIdentifier": "7",
         "domainData": {"name": "Synthetic Registrant"},
         "provenance": {
-            "recordIdentifier": "00000000-0000-4000-8000-0000000000a1",
+            "recordId": "00000000-0000-4000-8000-0000000000a1",
             "revisionIdentifier": "7", "observedAt": "2026-10-09T09:00:00Z"
         }
     })

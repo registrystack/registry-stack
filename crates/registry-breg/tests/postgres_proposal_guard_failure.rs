@@ -155,7 +155,7 @@ async fn draft(
         )
         .await
         .unwrap();
-    let record_id = record.value.data.record_identifier.clone();
+    let record_id = record.value.data.record_id.clone();
     let action = metadata
         .value
         .select_action("correct-name", "clerk")

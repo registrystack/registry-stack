@@ -20,12 +20,12 @@ replies:
   lookup-revised:
   - type: success
     value:
-      recordIdentifier: 00000000-0000-4000-8000-0000000000a1
+      recordId: 00000000-0000-4000-8000-0000000000a1
       revisionIdentifier: '7'
       domainData:
         name: Amina Example
       provenance:
-        recordIdentifier: 00000000-0000-4000-8000-0000000000a1
+        recordId: 00000000-0000-4000-8000-0000000000a1
         revisionIdentifier: '7'
         observedAt: '2026-10-12T09:00:00Z'
   review-resolved:

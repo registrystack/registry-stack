@@ -864,12 +864,12 @@ fn current_domain_data(result: &Value) -> &Value {
             "domainData",
             "etag",
             "operation",
-            "recordIdentifier",
+            "recordId",
             "revisionIdentifier",
         ]),
         "a released receipt uses exactly the current batch-result shape"
     );
-    assert!(result["recordIdentifier"].is_string());
+    assert!(result["recordId"].is_string());
     assert_eq!(
         result["revisionIdentifier"], "1",
         "the predecessor's exact numeric revision becomes the current canonical string"
@@ -932,15 +932,13 @@ fn receipt_with_v044_results(receipt: &[u8], result_count: usize) -> Vec<u8> {
                 "domainData",
                 "etag",
                 "operation",
-                "recordIdentifier",
+                "recordId",
                 "revisionIdentifier",
             ]),
             "the source result is the exact current wire shape"
         );
         let operation = object.remove("operation").expect("operation");
-        let id = object
-            .remove("recordIdentifier")
-            .expect("record identifier");
+        let id = object.remove("recordId").expect("record identifier");
         let revision_identifier = object
             .remove("revisionIdentifier")
             .and_then(|value| value.as_str().map(str::to_owned))

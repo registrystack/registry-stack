@@ -2281,9 +2281,11 @@ fn batch_route_requires_explicit_bounds_and_compiles_bounded_openapi() {
         .expect("the Patch batch item schema renders");
     assert_eq!(
         patch_item_schema["required"],
-        json!(["operation", "recordIdentifier", "ifMatch", "patch"])
+        json!(["operation", "recordId", "ifMatch", "patch"])
     );
-    assert!(patch_item_schema["properties"].get("recordId").is_none());
+    assert!(patch_item_schema["properties"]
+        .get("recordIdentifier")
+        .is_none());
     let batch_response_schema =
         &batch_operation["responses"]["200"]["content"]["application/json"]["schema"];
     assert!(batch_response_schema["required"]
@@ -2306,7 +2308,7 @@ fn batch_route_requires_explicit_bounds_and_compiles_bounded_openapi() {
         batch_result["required"],
         json!([
             "operation",
-            "recordIdentifier",
+            "recordId",
             "revisionIdentifier",
             "etag",
             "domainData"
@@ -2340,7 +2342,7 @@ fn batch_route_requires_explicit_bounds_and_compiles_bounded_openapi() {
         let record = &schema["properties"]["data"];
         assert_eq!(
             record["required"],
-            json!(["recordIdentifier", "revisionIdentifier", "domainData"])
+            json!(["recordId", "revisionIdentifier", "domainData"])
         );
         assert!(record["properties"].get("snapshot").is_none());
     }
@@ -6637,9 +6639,9 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
         json!({
             "type": "object",
             "additionalProperties": false,
-            "required": ["recordIdentifier", "revisionIdentifier", "domainData"],
+            "required": ["recordId", "revisionIdentifier", "domainData"],
             "properties": {
-                "recordIdentifier": {"type": "string", "format": "uuid"},
+                "recordId": {"type": "string", "format": "uuid"},
                 "revisionIdentifier": {"type": "string", "pattern": "^[1-9][0-9]*$"},
                 "domainData": {"type":"object","additionalProperties":false,"properties":value["components"]["schemas"]["asset-item"]["properties"].clone()}
             }
@@ -6766,9 +6768,9 @@ fn generated_openapi_separates_security_and_mutation_input_from_read_schema() {
         json!({
             "type": "object",
             "additionalProperties": false,
-            "required": ["recordIdentifier", "revisionIdentifier", "domainData"],
+            "required": ["recordId", "revisionIdentifier", "domainData"],
             "properties": {
-                "recordIdentifier": {"type": "string", "format": "uuid"},
+                "recordId": {"type": "string", "format": "uuid"},
                 "revisionIdentifier": {"type": "string", "pattern": "^[1-9][0-9]*$"},
                 "domainData": {"$ref": "#/components/schemas/business-record"}
             }

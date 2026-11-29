@@ -2741,7 +2741,7 @@ journeys: []
             "id": "read.v1", "product": "breg", "as": "operator",
             "method": "GET", "path": "/v1/records",
             "expect": {"status": [200, 202]},
-            "capture": {"draftEtag": {"type": "pointer", "pointer": "/recordIdentifier"}},
+            "capture": {"draftEtag": {"type": "pointer", "pointer": "/recordId"}},
             "poll": {"maximumWaitMilliseconds": 500, "pollIntervalMilliseconds": 50}
         }));
         let mut value = serde_json::to_value(&plan).unwrap();
@@ -2757,7 +2757,7 @@ journeys: []
                 "id": "read.v1", "product": "breg", "as": "date_of_birth",
                 "method": "GET", "path": "/v1/records",
                 "expect": {"status": [200, 202]},
-                "capture": {"draftEtag": {"type": "pointer", "pointer": "/recordIdentifier"}},
+                "capture": {"draftEtag": {"type": "pointer", "pointer": "/recordId"}},
                 "poll": {"maximumWaitMilliseconds": 500, "pollIntervalMilliseconds": 50}
             },
             {
@@ -2938,7 +2938,7 @@ journeys: []
             "id": "read", "product": "breg", "as": "operator",
             "method": "GET", "path": "/v1/records/{{later}}",
             "expect": {"status": 200},
-            "capture": {"later": {"type": "pointer", "pointer": "/recordIdentifier"}}
+            "capture": {"later": {"type": "pointer", "pointer": "/recordId"}}
         }));
         let error = format!("{:#}", validate_all(&canonical(&root), &plan).unwrap_err());
         assert!(error.contains("earlier capture"), "{error}");
@@ -2951,10 +2951,10 @@ journeys: []
             "method": "GET", "path": "/v1/records",
             "expect": {"status": 200},
             "capture": {
-                "first": {"type": "pointer", "pointer": "/items/0/recordIdentifier"},
+                "first": {"type": "pointer", "pointer": "/items/0/recordId"},
                 "second": {
                     "type": "find", "find": "/items",
-                    "where": {"pointer": "/recordIdentifier", "equals": "{{first}}"},
+                    "where": {"pointer": "/recordId", "equals": "{{first}}"},
                     "pointer": "/status"
                 }
             }

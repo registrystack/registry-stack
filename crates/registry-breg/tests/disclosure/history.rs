@@ -234,7 +234,7 @@ impl History {
             )
             .await;
         assert_eq!(reply.status, 201, "create {route}: {}", reply.text());
-        reply.body["data"]["recordIdentifier"]
+        reply.body["data"]["recordId"]
             .as_str()
             .expect("created record is named")
             .to_owned()
@@ -319,7 +319,7 @@ impl History {
             .as_array()
             .expect("a snapshot lists items")
             .iter()
-            .map(|item| item["recordIdentifier"].as_str().unwrap().to_owned())
+            .map(|item| item["recordId"].as_str().unwrap().to_owned())
             .collect()
     }
 }
@@ -406,7 +406,7 @@ async fn snapshots_withhold_flagged_records_and_match_a_random_identifier() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|item| item["recordIdentifier"] == seeded.f.as_str())
+        .find(|item| item["recordId"] == seeded.f.as_str())
         .unwrap();
     assert_eq!(
         shielded["domainData"].get("emailAddress"),
@@ -421,7 +421,7 @@ async fn snapshots_withhold_flagged_records_and_match_a_random_identifier() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|item| item["recordIdentifier"] == seeded.open.as_str())
+        .find(|item| item["recordId"] == seeded.open.as_str())
         .unwrap();
     assert_eq!(open["domainData"]["emailAddress"], "open@example.invalid");
 
@@ -887,7 +887,7 @@ async fn an_old_snapshot_reference_does_not_read_a_record_marked_since() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|item| item["recordIdentifier"] == f.as_str())
+        .find(|item| item["recordId"] == f.as_str())
         .expect("the shielded person is listed");
     assert_eq!(
         shielded["domainData"].get("emailAddress"),
@@ -936,7 +936,7 @@ async fn a_commit_context_shared_with_a_marked_record_is_withheld() {
                 .as_array()
                 .expect("a batch lists its results")
                 .iter()
-                .map(|item| item["recordIdentifier"].as_str().unwrap().to_owned())
+                .map(|item| item["recordId"].as_str().unwrap().to_owned())
                 .collect::<Vec<_>>()
         }
     };

@@ -94,7 +94,7 @@ async fn snapshot_http_reconstructs_before_filters_and_keeps_pages_pinned() {
     assert_eq!(old["meta"]["datasetIdentifier"], "test-dataset");
     assert_eq!(old["meta"]["recordTypeIdentifier"], "membership");
     assert!(old.get("@context").is_none());
-    assert_eq!(old["items"][0]["recordIdentifier"], MEMBERSHIP);
+    assert_eq!(old["items"][0]["recordId"], MEMBERSHIP);
     assert_eq!(old["items"][0]["revisionIdentifier"], "1");
     assert_eq!(
         old["items"][0]["domainData"],
@@ -149,7 +149,7 @@ async fn snapshot_http_reconstructs_before_filters_and_keeps_pages_pinned() {
     assert_eq!(corrected.status(), StatusCode::OK);
     let corrected = body_json(corrected).await;
     assert_eq!(corrected["items"].as_array().unwrap().len(), 1);
-    assert_eq!(corrected["items"][0]["recordIdentifier"], MEMBERSHIP);
+    assert_eq!(corrected["items"][0]["recordId"], MEMBERSHIP);
     assert_eq!(
         corrected["items"][0]["revisionIdentifier"], "3",
         "the highest revision in the same commit wins before filters run"
@@ -215,7 +215,7 @@ async fn snapshot_http_reconstructs_before_filters_and_keeps_pages_pinned() {
     let first_page = body_json(first_page).await;
     assert_eq!(first_page["snapshot"], snapshot_ref(LATEST_REFERENCE_UUID));
     assert_eq!(first_page["count"], 2);
-    assert_eq!(first_page["items"][0]["recordIdentifier"], MEMBERSHIP);
+    assert_eq!(first_page["items"][0]["recordId"], MEMBERSHIP);
     let cursor = first_page["pageInfo"]["nextCursor"]
         .as_str()
         .expect("first page carries continuation")
@@ -432,10 +432,7 @@ async fn snapshot_row_authority_uses_selected_historical_row_values() {
         .await
         .unwrap();
     assert_eq!(old_zone_a.value.value.items.len(), 1);
-    assert_eq!(
-        old_zone_a.value.value.items[0].record_identifier,
-        AUTHORITY_CHANGED
-    );
+    assert_eq!(old_zone_a.value.value.items[0].record_id, AUTHORITY_CHANGED);
     assert_eq!(old_zone_a.value.value.items[0].revision_identifier, "1");
 
     let old_zone_b = zone_b
@@ -459,7 +456,7 @@ async fn snapshot_row_authority_uses_selected_historical_row_values() {
         .unwrap();
     assert_eq!(latest_zone_b.value.value.items.len(), 1);
     assert_eq!(
-        latest_zone_b.value.value.items[0].record_identifier,
+        latest_zone_b.value.value.items[0].record_id,
         AUTHORITY_CHANGED
     );
     assert_eq!(latest_zone_b.value.value.items[0].revision_identifier, "2");
@@ -1715,11 +1712,7 @@ fn item_ids(body: &Value) -> Vec<&str> {
         .as_array()
         .expect("items are an array")
         .iter()
-        .map(|item| {
-            item["recordIdentifier"]
-                .as_str()
-                .expect("item id is a string")
-        })
+        .map(|item| item["recordId"].as_str().expect("item id is a string"))
         .collect()
 }
 

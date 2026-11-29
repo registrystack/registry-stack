@@ -88,7 +88,7 @@ fn failed_response() -> Response {
 fn generated_record(case_id: usize, entity: u32, org_unit: u32, revision: u16) -> Value {
     json!({
         "data": {
-            "recordIdentifier": format!("P{case_id:04}{entity:06}"),
+            "recordId": format!("P{case_id:04}{entity:06}"),
             "domainData": {
                 "tracked_entity_type": format!("T{entity:010}"),
                 "org_unit": format!("O{org_unit:010}"),

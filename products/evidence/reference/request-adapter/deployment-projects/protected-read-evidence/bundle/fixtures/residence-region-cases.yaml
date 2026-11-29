@@ -56,7 +56,7 @@ cases:
         body:
           items:
           - registryIdentifier: urn:example:registry:residence-records
-            recordIdentifier: SYNTHETIC-RECORD
+            recordId: SYNTHETIC-RECORD
             revisionIdentifier: '1'
             lifecycleState: ACTIVE
             schemaReference: https://registry-api.gov.example/v2/artifacts/residence-record.schema.json
@@ -108,7 +108,7 @@ cases:
         body:
           items:
           - registryIdentifier: urn:example:registry:residence-records
-            recordIdentifier: SYNTHETIC-RECORD
+            recordId: SYNTHETIC-RECORD
             revisionIdentifier: '1'
             lifecycleState: ACTIVE
             schemaReference: https://registry-api.gov.example/v2/artifacts/residence-record.schema.json
@@ -157,7 +157,7 @@ cases:
         body:
           items:
           - registryIdentifier: urn:example:registry:residence-records
-            recordIdentifier: SYNTHETIC-RECORD
+            recordId: SYNTHETIC-RECORD
             revisionIdentifier: '1'
             lifecycleState: ACTIVE
             schemaReference: https://registry-api.gov.example/v2/artifacts/residence-record.schema.json
@@ -209,7 +209,7 @@ cases:
         body:
           items:
           - registryIdentifier: urn:example:registry:residence-records
-            recordIdentifier: SYNTHETIC-RECORD
+            recordId: SYNTHETIC-RECORD
             revisionIdentifier: '1'
             lifecycleState: ACTIVE
             schemaReference: https://registry-api.gov.example/v2/artifacts/residence-record.schema.json
@@ -260,7 +260,7 @@ cases:
         body:
           items:
           - registryIdentifier: urn:example:registry:residence-records
-            recordIdentifier: SYNTHETIC-RECORD
+            recordId: SYNTHETIC-RECORD
             revisionIdentifier: '1'
             lifecycleState: ACTIVE
             schemaReference: https://registry-api.gov.example/v2/artifacts/residence-record.schema.json
@@ -347,7 +347,7 @@ cases:
         body:
           items:
           - registryIdentifier: urn:example:registry:residence-records
-            recordIdentifier: SYNTHETIC-RECORD
+            recordId: SYNTHETIC-RECORD
             revisionIdentifier: '1'
             lifecycleState: ACTIVE
             schemaReference: https://registry-api.gov.example/v2/artifacts/residence-record.schema.json
@@ -358,7 +358,7 @@ cases:
               recordReference: REC-0001
               region: R-101
           - registryIdentifier: urn:example:registry:residence-records
-            recordIdentifier: SYNTHETIC-RECORD
+            recordId: SYNTHETIC-RECORD
             revisionIdentifier: '1'
             lifecycleState: ACTIVE
             schemaReference: https://registry-api.gov.example/v2/artifacts/residence-record.schema.json
@@ -411,7 +411,7 @@ cases:
         body:
           items:
           - registryIdentifier: urn:example:registry:residence-records
-            recordIdentifier: SYNTHETIC-RECORD
+            recordId: SYNTHETIC-RECORD
             revisionIdentifier: '1'
             lifecycleState: ACTIVE
             schemaReference: https://registry-api.gov.example/v2/artifacts/residence-record.schema.json
@@ -496,7 +496,7 @@ cases:
         body:
           items:
           - registryIdentifier: urn:example:registry:residence-records
-            recordIdentifier: SYNTHETIC-RECORD
+            recordId: SYNTHETIC-RECORD
             revisionIdentifier: '1'
             lifecycleState: ACTIVE
             schemaReference: https://registry-api.gov.example/v2/artifacts/residence-record.schema.json
@@ -543,7 +543,7 @@ cases:
         body:
           items:
           - registryIdentifier: urn:example:registry:residence-records
-            recordIdentifier: SYNTHETIC-RECORD
+            recordId: SYNTHETIC-RECORD
             revisionIdentifier: '1'
             lifecycleState: ACTIVE
             schemaReference: https://registry-api.gov.example/v2/artifacts/residence-record.schema.json
@@ -593,7 +593,7 @@ cases:
         body:
           items:
           - registryIdentifier: urn:example:registry:residence-records
-            recordIdentifier: SYNTHETIC-RECORD
+            recordId: SYNTHETIC-RECORD
             revisionIdentifier: '1'
             lifecycleState: ACTIVE
             schemaReference: https://registry-api.gov.example/v2/artifacts/residence-record.schema.json
@@ -604,7 +604,7 @@ cases:
               recordReference: REC-0001
               region: R-101
           - registryIdentifier: urn:example:registry:residence-records
-            recordIdentifier: SYNTHETIC-RECORD
+            recordId: SYNTHETIC-RECORD
             revisionIdentifier: '1'
             lifecycleState: ACTIVE
             schemaReference: https://registry-api.gov.example/v2/artifacts/residence-record.schema.json
@@ -615,7 +615,7 @@ cases:
               recordReference: REC-0002
               region: R-201
           - registryIdentifier: urn:example:registry:residence-records
-            recordIdentifier: SYNTHETIC-RECORD
+            recordId: SYNTHETIC-RECORD
             revisionIdentifier: '1'
             lifecycleState: ACTIVE
             schemaReference: https://registry-api.gov.example/v2/artifacts/residence-record.schema.json
@@ -668,7 +668,7 @@ cases:
         body:
           items:
           - registryIdentifier: urn:example:registry:residence-records
-            recordIdentifier: SYNTHETIC-RECORD
+            recordId: SYNTHETIC-RECORD
             revisionIdentifier: '1'
             lifecycleState: ACTIVE
             schemaReference: https://registry-api.gov.example/v2/artifacts/residence-record.schema.json

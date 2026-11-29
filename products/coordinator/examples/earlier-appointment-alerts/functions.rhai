@@ -59,7 +59,7 @@ fn claim_route(args) {
 fn claim_request(args) {
     let subscription = args["subscription"];
     #{ input: #{
-        subscriptionId: subscription.data.recordIdentifier,
+        subscriptionId: subscription.data.recordId,
         conditionId: subscription.data.domainData.conditionId
     } }
 }
@@ -79,7 +79,7 @@ fn final_route(args) {
 fn authorize_request(args) {
     let subscription = args["subscription"];
     #{ input: #{
-        subscriptionId: subscription.data.recordIdentifier,
+        subscriptionId: subscription.data.recordId,
         conditionId: subscription.data.domainData.conditionId
     } }
 }
@@ -112,7 +112,7 @@ fn notice_request(args) {
 fn completion_request(args) {
     let subscription = args["subscription"];
     #{ input: #{
-        subscriptionId: subscription.data.recordIdentifier,
+        subscriptionId: subscription.data.recordId,
         conditionId: subscription.data.domainData.conditionId,
         messageId: args["message"].id
     } }
