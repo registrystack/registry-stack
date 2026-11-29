@@ -1856,6 +1856,10 @@ formats:
         whenOmitted: open
       - pointer: /taskGrantStatus
         whenOmitted: refused
+      - pointer: /destinations/hooks/*/transport
+        whenOmitted: closed
+      - pointer: /destinations/hooks/*/allowedPrivateCidrs
+        whenOmitted: closed
     restrictingMembers: [/authentication/oidc/issuers/*/allowedClients, /authentication/oidc/issuers/*/assertionIssuers, /taskGrantStatus]
   - id: scheduling/ctl-report
     product: scheduling
