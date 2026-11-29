@@ -246,7 +246,7 @@ clap = { version = "4", features = ["derive", "env"] }
 criterion = { version = "0.8", features = ["html_reports", "async_tokio"] }
 deadpool-postgres = { version = "=0.14.2", default-features = false, features = ["rt_tokio_1"] }
 der = { version = "0.8.2", default-features = false, features = ["alloc", "derive", "oid", "pem", "std"] }
-ed25519-dalek = { version = "2", features = ["pkcs8", "rand_core"] }
+ed25519-dalek = { version = "3", features = ["alloc", "pkcs8", "rand_core"] }
 fake = { version = "=4.4.0", default-features = false }
 fs2 = { version = "0.4" }
 futures = { version = "0.3" }
