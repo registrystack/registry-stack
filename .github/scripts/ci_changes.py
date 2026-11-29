@@ -1656,6 +1656,7 @@ def classify(
         complete
         or bool(affected & NATIVE_BINDING_PACKAGES)
         or unified_client_changed
+        or "scripts/normalize-napi-loader.js" in changed_paths
         or any(path.startswith((
             "products/platform/examples/python-composition/",
             "products/coordinator/examples/reviewed-notice/",

@@ -28,10 +28,11 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "build": "napi build --platform --release",
+    "build": "napi build --platform --release && npm run normalize:loader",
     "build:debug": "napi build --platform --no-js --dts index.d.ts.check && rm -f index.d.ts.check",
     "test": "node ../../scripts/run-node-tests.mjs __test__/*.test.js",
-    "check:types": "napi build --platform --js index.js.check --dts index.d.ts.check && cmp index.js index.js.check && cmp index.d.ts index.d.ts.check && rm -f index.js.check index.d.ts.check && tsc --noEmit --strict --skipLibCheck false --types node --moduleResolution node16 --module node16 --target es2022 client.d.ts index.d.ts"
+    "check:types": "napi build --platform --js index.js.check --dts index.d.ts.check && npm run normalize:loader -- index.js.check && cmp index.js index.js.check && cmp index.d.ts index.d.ts.check && rm -f index.js.check index.d.ts.check && tsc --noEmit --strict --skipLibCheck false --types node --moduleResolution node16 --module node16 --target es2022 client.d.ts index.d.ts",
+    "normalize:loader": "node ../../scripts/normalize-napi-loader.js"
   },
   "devDependencies": {
     "@napi-rs/cli": "3.10.12",

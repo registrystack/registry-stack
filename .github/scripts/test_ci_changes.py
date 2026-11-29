@@ -3236,6 +3236,10 @@ class CiChangesTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(classify(self.workspace, (path,))["client_bindings"])
 
+    def test_shared_napi_loader_normalizer_runs_native_clients(self) -> None:
+        outputs = classify(self.workspace, ("scripts/normalize-napi-loader.js",))
+        self.assertTrue(outputs["client_bindings"])
+
     def test_casework_bindings_run_the_native_client_job(self) -> None:
         # The Casework bindings are covered only by the shared native-client
         # job, and the Python one also ships in the assembled package the

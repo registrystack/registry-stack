@@ -153,8 +153,8 @@ or `index.d.ts`, and `check:types` generates both into ignored `.check` files an
 requires them to match the committed ones byte for byte. When a napi-rs CLI bump
 changes that output, `check:types` fails. Run `npm ci && npm run build` in each
 of the eight `-client-node` directories, which rewrites both files with the
-pinned CLI (Discovery's loader normalizer included), and commit every
-`index.js` and `index.d.ts` together with the bump.
+pinned CLI (with the shared loader normalizer for Discovery and Render), and
+commit every `index.js` and `index.d.ts` together with the bump.
 
 For Python bindings, run from the changed `-client-py` directory, replacing
 `<product>` with `breg`, `casework`, `coordinator`, `discovery`, `evidence`,
