@@ -353,7 +353,7 @@ fn branch_timestamp_schema_and_missing_values_refuse_without_values() {
             .evaluate("notify", &input(), &BTreeMap::new())
             .unwrap_err()
             .code,
-        "mapping.missing_output"
+        "mapping.missing-output"
     );
     let outputs = BTreeMap::from([("notify".into(), json!({"id": CANARY}))]);
     let error = definition
@@ -405,7 +405,7 @@ fn pure_profile_has_no_clock_sleep_or_io_and_limits_computation() {
                 .evaluate("due", &input(), &BTreeMap::new())
                 .unwrap_err()
                 .code,
-            "function.resource_limit"
+            "function.resource-limit"
         );
     }
     let definition = load(
@@ -636,14 +636,14 @@ fn resource_limits_include_recursion_input_values_and_non_object_commands() {
             .evaluate("due", &input(), &BTreeMap::new())
             .unwrap_err()
             .code,
-        "function.resource_limit"
+        "function.resource-limit"
     );
     let definition = fixture();
     let mut excessive = input();
     excessive["sendAfter"] = json!("x".repeat(16385));
     assert_eq!(
         definition.validate_input(&excessive).unwrap_err().code,
-        "function.value_limit"
+        "function.value-limit"
     );
     let definition = load(
         &workflow,
@@ -1059,7 +1059,7 @@ fn canonical_snapshot_boundary_and_fitting_noncanonical_inputs_restore_unchanged
         } else {
             assert_eq!(
                 refused(Definition::from_snapshot(&format!("{snapshot} "))).code,
-                "definition.snapshot_limit"
+                "definition.snapshot-limit"
             );
         }
     }
@@ -1083,7 +1083,7 @@ fn bounded_noncanonical_input_cannot_expand_into_an_unrestorable_snapshot() {
     assert!(compact.len() <= snapshot_boundary::SNAPSHOT_BOUND);
     assert_eq!(
         refused(Definition::from_snapshot(&compact)).code,
-        "definition.snapshot_limit"
+        "definition.snapshot-limit"
     );
 }
 

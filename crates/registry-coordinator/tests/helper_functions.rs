@@ -131,7 +131,7 @@ fn helpers_that_make_longer_strings_stay_inside_the_string_budget() {
     ] {
         let source = body.replace("aaaaaaaa", &"a".repeat(1024));
         let error = run(&source, json!({})).unwrap_err();
-        assert_eq!(error.code, "function.resource_limit", "{body}");
+        assert_eq!(error.code, "function.resource-limit", "{body}");
     }
 }
 
@@ -147,7 +147,7 @@ fn an_oversized_replace_reaches_a_loaded_project_as_a_resource_limit_refusal() {
         json!({"big": big}),
     )
     .unwrap_err();
-    assert_eq!(error.code, "function.resource_limit");
+    assert_eq!(error.code, "function.resource-limit");
 }
 
 #[test]
@@ -332,7 +332,7 @@ fn pad_with_a_string_fills_to_the_length_and_stops_at_the_budget() {
         r#"let s = ""; s.pad(9223372036854775807, "ab"); s"#,
     ] {
         let error = within(10, move || run(body, json!({}))).unwrap_err();
-        assert_eq!(error.code, "function.resource_limit", "{body}");
+        assert_eq!(error.code, "function.resource-limit", "{body}");
     }
 }
 
@@ -414,7 +414,7 @@ fn package_string_helpers_end_on_empty_zero_and_extreme_arguments() {
             assert!(
                 [
                     "function.execution",
-                    "function.resource_limit",
+                    "function.resource-limit",
                     "function.output"
                 ]
                 .contains(&error.code.as_ref()),

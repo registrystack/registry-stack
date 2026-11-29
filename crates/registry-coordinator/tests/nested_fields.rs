@@ -411,7 +411,7 @@ fn a_nested_mapping_freezes_the_input_a_function_would_build() {
     let error = declarative
         .evaluate("lookup", &input(), &BTreeMap::new())
         .unwrap_err();
-    assert_eq!(error.code, "mapping.missing_output");
+    assert_eq!(error.code, "mapping.missing-output");
     assert_eq!(
         error.field.as_deref(),
         Some("steps.lookup.input.fields.query.fields.record")

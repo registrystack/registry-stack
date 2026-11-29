@@ -718,13 +718,13 @@ impl Definition {
 
     pub fn from_snapshot(snapshot: &str) -> Result<Self> {
         if snapshot.len() > MAX_SNAPSHOT_BYTES {
-            return Err(fail("definition.snapshot_limit"));
+            return Err(fail("definition.snapshot-limit"));
         }
         let value = registry_platform_canonical_json::parse_json_strict(snapshot.as_bytes())
             .map_err(|_| fail("definition.snapshot"))?;
         if let Some(removed) = unregistered_operation(&value) {
             return Err(CoordinatorError::new(
-                "definition.operation_removed",
+                "definition.operation-removed",
                 format!("the sealed workflow snapshot uses operation `{removed}`, which this Coordinator does not provide"),
             )
             .suggest(format!("Remove `{removed}` from the workflow project, rerun check, reseal it with coordinatorctl package, and apply the new package.")));
@@ -1250,7 +1250,7 @@ impl Definition {
             }
             Step::Call { call, .. } if !value.is_object() => {
                 return Err(refused(
-                    fail("mapping.call_shape").at("workflow.yaml", &field),
+                    fail("mapping.call-shape").at("workflow.yaml", &field),
                     &format!(
                         "expected a JSON object for the {} input",
                         call.operation.as_str()
@@ -1541,7 +1541,7 @@ fn resolve<'a>(
         Reference::Step { step, path } => (
             outputs
                 .get(step)
-                .ok_or_else(|| fail("mapping.missing_output"))?,
+                .ok_or_else(|| fail("mapping.missing-output"))?,
             path,
         ),
         Reference::Literal { value } => return Ok(value),
@@ -1618,7 +1618,7 @@ fn snapshot_bytes(snapshot: &Snapshot) -> Result<Vec<u8>> {
     let bytes = registry_platform_canonical_json::canonicalize_json(&value)
         .map_err(|_| fail("definition.canonical"))?;
     if bytes.len() > MAX_SNAPSHOT_BYTES {
-        return Err(fail("definition.snapshot_limit"));
+        return Err(fail("definition.snapshot-limit"));
     }
     Ok(bytes)
 }
@@ -2531,7 +2531,7 @@ pub(crate) fn read_bytes(path: &Path, maximum: usize) -> Result<Vec<u8>> {
 }
 
 fn fail(code: &'static str) -> CoordinatorError {
-    if code == "definition.snapshot_limit" {
+    if code == "definition.snapshot-limit" {
         return CoordinatorError::new(code, "the workflow snapshot exceeds the 393216-byte limit")
             .suggest("Reduce workflow/schema annotations or functions.rhai source until the canonical snapshot is at most 393216 bytes, then rerun check and package. Admitted runs keep their original snapshot.");
     }
@@ -2541,9 +2541,9 @@ fn fail(code: &'static str) -> CoordinatorError {
         "definition.deadline" => "deadline must be a positive s, m, h or d duration no longer than 365 days",
         "mapping.branch" => "the function did not return a declared branch label",
         "mapping.timestamp" => "waitUntil did not return an RFC 3339 instant",
-        "mapping.missing_output" => "a declared prior call output is absent",
+        "mapping.missing-output" => "a declared prior call output is absent",
         "mapping.path" => "the reference path names no member of the value it reads",
-        "mapping.call_shape" => "the call input function did not return an object",
+        "mapping.call-shape" => "the call input function did not return an object",
         "definition.input" => "the start input does not satisfy its authored schema",
         "definition.outcome" => "the final output does not satisfy the declared outcome schema",
         "definition.schema" => "the schema is invalid or uses an unsupported format or external reference",

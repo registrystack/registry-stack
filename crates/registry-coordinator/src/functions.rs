@@ -124,7 +124,7 @@ impl Functions {
                 }
                 let ast = platform::compile_entrypoint(&profile(function), source, &function.entrypoint, &[1])
                     .map_err(|error| match error {
-                        platform::RhaiCompileError::SourceBound => failure("function.source_limit").at(&function.source, "/"),
+                        platform::RhaiCompileError::SourceBound => failure("function.source-limit").at(&function.source, "/"),
                         platform::RhaiCompileError::Parse(position) if refused_only_for_curry(source) => CoordinatorError::new("function.definition", "function source uses `curry`, which Coordinator Functions do not offer")
                             .at(&function.source, format!("line {} column {}", position.line().unwrap_or(0), position.position().unwrap_or(0)))
                             .suggest("Pass the value as an argument where the function is called, for example add(1, x) instead of Fn(\"add\").curry(1).call(x)."),
@@ -221,7 +221,7 @@ impl Functions {
         let value = platform::call_with_fresh_scope(&engine, &function.ast, &function.definition.entrypoint, arguments)
             .map_err(|error| {
                 let refusal = failure(match platform::classify_failure(&error) {
-                    platform::RhaiFailureCategory::ResourceExhausted => "function.resource_limit",
+                    platform::RhaiFailureCategory::ResourceExhausted => "function.resource-limit",
                     platform::RhaiFailureCategory::Other => "function.execution",
                 });
                 if synthetic { CoordinatorError { message: format!("function {name} failed: {}", located(&function.definition.entrypoint, &error)), ..refusal }
@@ -376,22 +376,22 @@ pub(crate) fn check_value(value: &Value) -> Result<()> {
         }
     }
     if !walk(value, 0, &mut 0) {
-        return Err(failure("function.value_limit"));
+        return Err(failure("function.value-limit"));
     }
     let bytes = registry_platform_canonical_json::canonicalize_json(value)
         .map_err(|_| failure("function.json"))?;
     if bytes.len() > MAXIMUM_VALUE_BYTES {
-        return Err(failure("function.value_limit"));
+        return Err(failure("function.value-limit"));
     }
     Ok(())
 }
 
 fn failure(code: &'static str) -> CoordinatorError {
     CoordinatorError::new(code, match code {
-        "function.resource_limit" => "the function exceeded its operation, call-depth or value-size budget",
-        "function.value_limit" => "the structured value exceeded its size or depth budget",
+        "function.resource-limit" => "the function exceeded its operation, call-depth or value-size budget",
+        "function.value-limit" => "the structured value exceeded its size or depth budget",
         "function.execution" => "the function could not evaluate its supplied values",
-        "function.source_limit" => "functions.rhai exceeds the 65536-byte source budget",
+        "function.source-limit" => "functions.rhai exceeds the 65536-byte source budget",
         _ => "the pure function boundary refused the definition or value",
     }).suggest("Inspect the named mapping and reduce bounded work or correct its declared arguments; values are omitted.")
 }
