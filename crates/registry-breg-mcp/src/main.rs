@@ -108,11 +108,20 @@ fn main() -> ExitCode {
         command: GenerateCommand::IdentityFacts { output, issuer },
     } = &cli.command
     {
-        let loaded = match RuntimeConfig::load_with_posture(&runtime_config, declared) {
+        let Some(absolute) = check::absolute_lexical(&runtime_config) else {
+            eprintln!("the configuration path cannot be resolved");
+            return ExitCode::from(3);
+        };
+        let loaded = match RuntimeConfig::load_with_posture(&absolute, declared) {
             Ok(loaded) => loaded,
-            Err(error) => {
+            Err(mut error) => {
+                check::restore_diagnostic_path(&mut error.diagnostics, &absolute, &runtime_config);
                 eprintln!("{error}");
-                return ExitCode::FAILURE;
+                return if error.unavailable {
+                    ExitCode::from(3)
+                } else {
+                    ExitCode::FAILURE
+                };
             }
         };
         let result = loaded

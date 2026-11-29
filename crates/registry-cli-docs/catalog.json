@@ -2544,12 +2544,12 @@
       "invocation": "breg-mcp",
       "about": "Serve a citizen-facing MCP gateway over a Base Registry Engine",
       "long_about": null,
-      "usage": "breg-mcp [OPTIONS] <COMMAND>",
+      "usage": "breg-mcp [OPTIONS] --runtime-config <FILE> <COMMAND>",
       "arguments": [],
       "options": [
         {
           "display": "--runtime-config <FILE>",
-          "description": "Runtime configuration file",
+          "description": "Runtime configuration file. Required for every command",
           "always_required": true,
           "repeatable": false,
           "default_values": [],
@@ -2591,7 +2591,7 @@
           "invocation": "breg-mcp check",
           "about": "Check the runtime file offline, reading no secret and opening no socket",
           "long_about": "Check the runtime file offline, reading no secret and opening no socket. The check reads the runtime file as `serve` does, with no secret material, network call, audit file, or listener. It does not prove that a secret the file names resolves or that the audit directory can be opened: `serve` proves both when it starts.",
-          "usage": "breg-mcp check [OPTIONS]",
+          "usage": "breg-mcp check [OPTIONS] --runtime-config <FILE>",
           "arguments": [],
           "options": [
             {
@@ -2637,8 +2637,8 @@
             },
             {
               "display": "--runtime-config <FILE>",
-              "description": "Runtime configuration file",
-              "always_required": false,
+              "description": "Runtime configuration file. Required for every command",
+              "always_required": true,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
@@ -2671,13 +2671,13 @@
           "invocation": "breg-mcp generate",
           "about": "Write authoring artifacts for the gateway",
           "long_about": null,
-          "usage": "breg-mcp generate [OPTIONS] <COMMAND>",
+          "usage": "breg-mcp generate [OPTIONS] --runtime-config <FILE> <COMMAND>",
           "arguments": [],
           "options": [
             {
               "display": "--runtime-config <FILE>",
-              "description": "Runtime configuration file",
-              "always_required": false,
+              "description": "Runtime configuration file. Required for every command",
+              "always_required": true,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
@@ -2709,7 +2709,7 @@
               "invocation": "breg-mcp generate identity-facts",
               "about": "Write identity facts for one inbound resourceServer issuer",
               "long_about": null,
-              "usage": "breg-mcp generate identity-facts [OPTIONS] --output <FILE>",
+              "usage": "breg-mcp generate identity-facts [OPTIONS] --runtime-config <FILE> --output <FILE>",
               "arguments": [],
               "options": [
                 {
@@ -2732,8 +2732,8 @@
                 },
                 {
                   "display": "--runtime-config <FILE>",
-                  "description": "Runtime configuration file",
-                  "always_required": false,
+                  "description": "Runtime configuration file. Required for every command",
+                  "always_required": true,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
@@ -2768,13 +2768,13 @@
           "invocation": "breg-mcp serve",
           "about": "Serve the gateway until it is terminated",
           "long_about": null,
-          "usage": "breg-mcp serve [OPTIONS]",
+          "usage": "breg-mcp serve [OPTIONS] --runtime-config <FILE>",
           "arguments": [],
           "options": [
             {
               "display": "--runtime-config <FILE>",
-              "description": "Runtime configuration file",
-              "always_required": false,
+              "description": "Runtime configuration file. Required for every command",
+              "always_required": true,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
@@ -18481,7 +18481,7 @@
                 },
                 {
                   "display": "--issuer <ID>",
-                  "description": "Issuer entry id. Required when the selected role declares several issuers",
+                  "description": "Issuer entry id. Required when offers.issuers has several entries",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -26037,12 +26037,12 @@
       "invocation": "registry-mcp",
       "about": "Serve explicitly configured native and adapter MCP capabilities",
       "long_about": null,
-      "usage": "registry-mcp [OPTIONS] <COMMAND>",
+      "usage": "registry-mcp [OPTIONS] --runtime-config <FILE> <COMMAND>",
       "arguments": [],
       "options": [
         {
           "display": "--runtime-config <FILE>",
-          "description": "Runtime configuration file",
+          "description": "Runtime configuration file. Required for every command",
           "always_required": true,
           "repeatable": false,
           "default_values": [],
@@ -26084,7 +26084,7 @@
           "invocation": "registry-mcp check",
           "about": "Check configuration offline, without credentials, sockets or audit writes",
           "long_about": null,
-          "usage": "registry-mcp check [OPTIONS]",
+          "usage": "registry-mcp check [OPTIONS] --runtime-config <FILE>",
           "arguments": [],
           "options": [
             {
@@ -26130,8 +26130,8 @@
             },
             {
               "display": "--runtime-config <FILE>",
-              "description": "Runtime configuration file",
-              "always_required": false,
+              "description": "Runtime configuration file. Required for every command",
+              "always_required": true,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
@@ -26164,13 +26164,13 @@
           "invocation": "registry-mcp generate",
           "about": "Write authoring artifacts for the gateway",
           "long_about": null,
-          "usage": "registry-mcp generate [OPTIONS] <COMMAND>",
+          "usage": "registry-mcp generate [OPTIONS] --runtime-config <FILE> <COMMAND>",
           "arguments": [],
           "options": [
             {
               "display": "--runtime-config <FILE>",
-              "description": "Runtime configuration file",
-              "always_required": false,
+              "description": "Runtime configuration file. Required for every command",
+              "always_required": true,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
@@ -26202,7 +26202,7 @@
               "invocation": "registry-mcp generate identity-facts",
               "about": "Write identity facts for one inbound resourceServer issuer",
               "long_about": null,
-              "usage": "registry-mcp generate identity-facts [OPTIONS] --output <FILE>",
+              "usage": "registry-mcp generate identity-facts [OPTIONS] --runtime-config <FILE> --output <FILE>",
               "arguments": [],
               "options": [
                 {
@@ -26225,8 +26225,8 @@
                 },
                 {
                   "display": "--runtime-config <FILE>",
-                  "description": "Runtime configuration file",
-                  "always_required": false,
+                  "description": "Runtime configuration file. Required for every command",
+                  "always_required": true,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
@@ -26261,13 +26261,13 @@
           "invocation": "registry-mcp serve",
           "about": "Serve the configured MCP gateway until it is terminated",
           "long_about": null,
-          "usage": "registry-mcp serve [OPTIONS]",
+          "usage": "registry-mcp serve [OPTIONS] --runtime-config <FILE>",
           "arguments": [],
           "options": [
             {
               "display": "--runtime-config <FILE>",
-              "description": "Runtime configuration file",
-              "always_required": false,
+              "description": "Runtime configuration file. Required for every command",
+              "always_required": true,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
@@ -28357,15 +28357,6 @@
                       "environment": null
                     },
                     {
-                      "display": "--documents-runtime-config <FILE>",
-                      "description": "Document Store runtime configuration file",
-                      "always_required": false,
-                      "repeatable": false,
-                      "default_values": [],
-                      "possible_values": [],
-                      "environment": null
-                    },
-                    {
                       "display": "--evidence-project <DIR>",
                       "description": "Evidence project directory",
                       "always_required": false,
@@ -28793,16 +28784,8 @@
                     },
                     {
                       "kind": "requires-all",
-                      "when": "--documents-runtime-config <FILE>",
-                      "arguments": [
-                        "--documents-project <DIR>"
-                      ]
-                    },
-                    {
-                      "kind": "requires-all",
                       "when": "--documents-issuer <ID>",
                       "arguments": [
-                        "--documents-project <DIR>",
                         "--documents-runtime-config <FILE>"
                       ]
                     },

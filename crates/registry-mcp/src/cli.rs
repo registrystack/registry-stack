@@ -10,12 +10,13 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 /// Serve explicitly configured native and adapter MCP capabilities.
 #[derive(Debug, Parser)]
 #[command(
+    override_usage = "registry-mcp [OPTIONS] --runtime-config <FILE> <COMMAND>",
     name = "registry-mcp",
     version = registry_platform_buildinfo::DISPLAY_VERSION,
     about = "Serve explicitly configured native and adapter MCP capabilities"
 )]
 pub struct Cli {
-    /// Runtime configuration file.
+    /// Runtime configuration file. Required for every command.
     #[arg(long, value_name = "FILE", global = true)]
     pub runtime_config: Option<PathBuf>,
     /// Declared posture: development or production. Unset means production.
@@ -28,19 +29,27 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Check configuration offline, without credentials, sockets or audit writes.
+    #[command(override_usage = "registry-mcp check [OPTIONS] --runtime-config <FILE>")]
     Check(CheckArgs),
     /// Write authoring artifacts for the gateway.
+    #[command(
+        override_usage = "registry-mcp generate [OPTIONS] --runtime-config <FILE> <COMMAND>"
+    )]
     Generate {
         #[command(subcommand)]
         command: GenerateCommand,
     },
     /// Serve the configured MCP gateway until it is terminated.
+    #[command(override_usage = "registry-mcp serve [OPTIONS] --runtime-config <FILE>")]
     Serve,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum GenerateCommand {
     /// Write identity facts for one inbound resourceServer issuer.
+    #[command(
+        override_usage = "registry-mcp generate identity-facts [OPTIONS] --runtime-config <FILE> --output <FILE>"
+    )]
     IdentityFacts {
         /// Write a new identity facts document to this file.
         #[arg(long, value_name = "FILE")]

@@ -106,7 +106,7 @@ pub enum GenerateCommand {
         /// Write a new identity facts document to this file.
         #[arg(long, value_name = "FILE")]
         output: PathBuf,
-        /// Issuer entry id. Required when the selected role declares several issuers.
+        /// Issuer entry id. Required when offers.issuers has several entries.
         #[arg(long, value_name = "ID")]
         issuer: Option<String>,
         /// Declared posture: development or production. Unset means production.

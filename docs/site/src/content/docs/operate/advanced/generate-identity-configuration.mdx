@@ -52,7 +52,8 @@ file, and renders the result.
   For delegated staff reads, put the represented person's claim and value in `representedHuman` on
   that reader binding. Evidence refuses a member of `authentication.oidc.claims` that renames the
   actor kind, the purpose, the approver or a `registry_grant_` claim, because the issuer writes
-  them under those names only. Evidence also refuses two task authorities whose issuers differ but
+  them under those names only. Evidence OID4VCI also requires the default names in
+  `offers.claims` when writing facts. Evidence refuses two task authorities whose issuers differ but
   derive the same assertion issuer id, and merging refuses two products that state different
   issuers under one id. Casework admits a profile only for a person when the profile does not act as
   a requester, or when it initiates reviews; its facts require a human for those profiles, so a
@@ -156,18 +157,28 @@ its selection. Writers refuse an omitted id when several entries are present, an
 an id absent from their issuer set. The refusal names the product and the tool. Human and JSON
 reports list the effective ids you supplied.
 
+{/* Evidence: crates/registry-rstack/src/identity.rs, write_facts(), generate_report_human(), and generate_report_json(). */}
+
 Use `--expected-issuer HTTPS_URL` to verify the exact issuer URL before the launcher writes the
 output directory. `--oid4vp-applicant-runtime-config` and `--oid4vp-evidence-runtime-config`
 can refer to the same file. Each role must have a distinct audience when you generate facts
 for both. The merge refuses a repeated audience with
 `identity.facts.duplicate-audience`.
 
+{/* Evidence: crates/registry-thunderid-tooling/src/identity_generate.rs, generate_to_directory_with_expected_issuer();
+    crates/registry-platform-config/src/identity_facts.rs, identity.facts.duplicate-audience. */}
+
 BReg MCP and Registry MCP facts describe inbound caller admission from
 `resourceServer.issuers.<id>` and `resourceServer.requiredScopes`. Outbound RFC 8693
 `actor_token` delegation in `exchange`, and the downstream `trustedActors` in BReg and
 `delegatedReaders` in Casework, are configured outside hosted generation. BReg facts cover
 the target resource that `breg-review` calls. The review service signs people in with a
-confidential `private_key_jwt` client.
+confidential `private_key_jwt` client. Evidence OID4VCI facts describe inbound offer callers.
+Declare the adapter's outbound machine client and its Evidence grants in the deployment file.
+Set the adapter's connection and key reference in its runtime `tokenClient` block.
+
+{/* Evidence: crates/registry-mcp-edge/src/config.rs, identity_facts();
+    crates/registry-evidence-oid4vci/src/main.rs, main(). */}
 
 ```bash
 rstack identity generate thunderid \
@@ -177,8 +188,9 @@ rstack identity generate thunderid \
   --messaging-runtime-config ./messaging-runtime.yaml
 ```
 
-The output directory must not exist; an existing path is refused and nothing is run. Standard
-output lists the directory, the files written and counts. It carries no value read from an input.
+Choose an output directory that does not exist. The launcher refuses an existing path before
+running any product tools. Standard output lists the directory, the files written, counts,
+and any effective issuer entry IDs you supplied on the command line.
 The facts the products write go to a private scratch directory that is removed whether the command
 succeeds or fails.
 

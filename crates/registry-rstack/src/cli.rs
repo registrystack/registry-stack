@@ -498,7 +498,7 @@ impl ThunderidArguments {
             &self.casework_runtime_config,
             &self.casework_issuer,
         );
-            push(
+        push(
             "evidence",
             &self.evidence_project,
             &self.evidence_target,

@@ -124,3 +124,41 @@ fn unrestricted_applicant_client_actor_kinds_cannot_be_stated() {
     );
     assert!(!output.exists());
 }
+
+#[test]
+fn config_read_failures_and_invalid_input_have_distinct_exits() {
+    let work = tempfile::tempdir().unwrap();
+    let config = work.path().join("runtime.yaml");
+    let output = work.path().join("facts.yaml");
+    fs::create_dir(work.path().join("unreadable-as-file")).unwrap();
+    fs::write(&config, "apiVersion: invalid-schema-canary\n").unwrap();
+    for (path, exit) in [
+        ("missing.yaml", 3),
+        ("unreadable-as-file", 1),
+        ("runtime.yaml", 1),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_evidence-oid4vp"))
+            .current_dir(work.path())
+            .args([
+                "generate",
+                "identity-facts",
+                "--role",
+                "applicant",
+                "--runtime-config",
+                path,
+            ])
+            .arg("--output")
+            .arg(&output)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(exit), "{stderr}");
+        assert!(
+            !stderr.contains(&*work.path().to_string_lossy()),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("invalid-schema-canary"), "{stderr}");
+        assert!(result.stdout.is_empty());
+        assert!(!output.exists());
+    }
+}

@@ -53,13 +53,20 @@ pub fn catalog() -> Catalog {
 /// the value from a nested command.
 fn mcp_reference(command: clap::Command) -> CommandReference {
     let mut reference = command_reference(command, None, None);
+    require_gateway_config(&mut reference);
+    reference
+}
+
+fn require_gateway_config(reference: &mut CommandReference) {
     reference
         .options
         .iter_mut()
         .find(|option| option.display == "--runtime-config <FILE>")
         .expect("the gateway requires a runtime file")
         .always_required = true;
-    reference
+    for subcommand in &mut reference.subcommands {
+        require_gateway_config(subcommand);
+    }
 }
 
 /// BReg authoring paths use descriptor-relative resolution; shared API and
@@ -202,6 +209,42 @@ mod tests {
                 "schedulingctl",
             ]
         );
+    }
+
+    #[test]
+    fn identity_facts_reference_matches_the_gateway_config_and_offer_issuer_requirements() {
+        let catalog = catalog();
+        for binary in ["breg-mcp", "registry-mcp"] {
+            for suffix in [
+                "",
+                " check",
+                " generate",
+                " generate identity-facts",
+                " serve",
+            ] {
+                let invocation = format!("{binary}{suffix}");
+                let command = find_command(&catalog.binaries, &invocation);
+                assert!(
+                    command.usage.contains("--runtime-config <FILE>"),
+                    "{invocation}"
+                );
+                assert!(
+                    command.options.iter().any(|option| {
+                        option.display == "--runtime-config <FILE>" && option.always_required
+                    }),
+                    "{invocation}"
+                );
+            }
+        }
+        let command = find_command(
+            &catalog.binaries,
+            "evidence-oid4vci generate identity-facts",
+        );
+        assert!(command.options.iter().any(|option| {
+            option.display == "--issuer <ID>"
+                && option.description.contains("offers.issuers")
+                && !option.description.contains("selected role")
+        }));
     }
 
     #[test]

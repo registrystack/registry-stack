@@ -84,14 +84,14 @@ fn main() -> ExitCode {
             },
     } = &cli.command
     {
-        let config = match absolute_lexical(config) {
+        let absolute = match absolute_lexical(config) {
             Ok(path) => path,
             Err(_) => {
                 eprintln!("the configuration path cannot be resolved");
                 return ExitCode::from(3);
             }
         };
-        let config = match DeliveryConfig::load(&config, declared) {
+        let config = match DeliveryConfig::load(&absolute, declared) {
             Ok(config) => config,
             Err(error)
                 if error.diagnostics().iter().any(|diagnostic| {
@@ -102,7 +102,11 @@ fn main() -> ExitCode {
                 return finish_facts(Err(unstated_offer_scopes()))
             }
             Err(error) => {
-                eprint!("{}", error.report().render_human());
+                eprint!(
+                    "{}",
+                    Report::new(as_given(error.diagnostics().to_vec(), &absolute, config))
+                        .render_human()
+                );
                 return if error.is_unavailable() {
                     ExitCode::from(3)
                 } else {
@@ -125,6 +129,11 @@ fn main() -> ExitCode {
                         "offers.requiredScopes must name at least one concrete scope",
                     ),
                 );
+            }
+            if config.offers.claims != registry_platform_oidc::ClaimNames::default() {
+                return Err(FactsError::Unstatable(
+                    "offers.claims must use the default claim names",
+                ));
             }
             write_facts(output, &facts)
         });

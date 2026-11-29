@@ -1123,15 +1123,18 @@ async fn copied_config_checks_starts_and_completes_the_real_binary_journey() {
         .send()
         .await
         .expect("task-bound offer refusal responds");
-    assert_eq!(task_bound.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert_eq!(task_bound.status(), reqwest::StatusCode::FORBIDDEN);
+    assert!(!task_bound
+        .headers()
+        .contains_key(reqwest::header::WWW_AUTHENTICATE));
     let refusal: Value = task_bound
         .json()
         .await
         .expect("task-bound offer refusal is JSON");
-    assert_eq!(refusal["error"], "invalid_token");
+    assert_eq!(refusal["error"], "access_denied");
     assert_eq!(
         refusal["error_description"],
-        "the presented credential was refused"
+        "the caller is not authorized to create offers"
     );
     println!("TASK GRANT REFUSED: deferred wallet state was not created");
 

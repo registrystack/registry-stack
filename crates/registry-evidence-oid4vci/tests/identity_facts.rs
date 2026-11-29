@@ -91,3 +91,48 @@ fn unrestricted_offer_scopes_cannot_be_stated_as_facts() {
         assert!(!output.exists());
     }
 }
+
+#[test]
+fn renamed_offer_claims_cannot_be_stated_as_facts() {
+    let work = tempfile::tempdir().unwrap();
+    let config = work.path().join("runtime.yaml");
+    let output = work.path().join("facts.yaml");
+    for member in ["actorKind", "purpose", "grantId", "approver"] {
+        fs::write(
+            &config,
+            EXAMPLE.replace(
+                "offers:\n",
+                &format!("offers:\n  claims: {{{member}: renamed_claim_canary}}\n"),
+            ),
+        )
+        .unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_evidence-oid4vci"))
+            .args(["generate", "identity-facts", "--runtime-config"])
+            .arg(&config)
+            .arg("--output")
+            .arg(&output)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains("identity.facts.unstatable") && stderr.contains("offers.claims"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("renamed_claim_canary"), "{stderr}");
+        assert!(result.stdout.is_empty());
+        assert!(!output.exists());
+    }
+}
+
+#[test]
+fn issuer_help_names_the_offer_issuers() {
+    let result = Command::new(env!("CARGO_BIN_EXE_evidence-oid4vci"))
+        .args(["generate", "identity-facts", "--help"])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let help = String::from_utf8(result.stdout).unwrap();
+    assert!(help.contains("offers.issuers"), "{help}");
+    assert!(!help.contains("selected role"), "{help}");
+}
