@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +23,10 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../..');
 const pagePath = resolve(here, '../src/content/docs/configure/casework.mdx');
 const page = readFileSync(pagePath, 'utf8');
+const pairedTutorial = readFileSync(
+  resolve(here, '../src/content/docs/tutorials/review-breg-changes-in-casework.mdx'),
+  'utf8',
+);
 const examples = 'products/casework/examples';
 const tutorialProject = 'tutorial-work/casework/';
 const copiedFiles = new Map([
@@ -172,24 +178,68 @@ test('the page renders the authoring contracts and leaves the runtime contract t
 });
 
 test('the paired tutorial aligns the managed runtime routing key with the authored provider ID', () => {
-  const tutorial = readFileSync(
-    resolve(here, '../src/content/docs/tutorials/review-breg-changes-in-casework.mdx'),
-    'utf8',
-  );
   const starter = parse(
     readFileSync(resolve(repoRoot, examples, 'canonical-review/casework.yaml'), 'utf8'),
   );
   const providerId = starter.reviewPolicies['facility-address-review'].context.provider;
   const provider = starter.contextProviders[providerId];
-  const snippets = new Map(yamlFences(tutorial).map(({ title, body }) => [title, body]));
+  const snippets = new Map(yamlFences(pairedTutorial).map(({ title, body }) => [title, body]));
   assert.ok(snippets.has('review-local/casework.yaml'), 'show the local provider routing edit');
   assert.ok(snippets.has('dev.yaml'), 'show the managed-run plan binding');
   const local = parse(snippets.get('review-local/casework.yaml'));
   const plan = parse(snippets.get('dev.yaml'));
   assert.deepEqual(local.contextProviders, {
-    [providerId]: { ...provider, deploymentRef: providerId },
+    [providerId]: {
+      ...provider,
+      deploymentRef: providerId,
+      description: `context-providers/${providerId}.json`,
+    },
   });
   assert.equal(plan.bindings.caseworkContextProvider.id, providerId);
   assert.equal(plan.bindings.caseworkContextProvider.action, 'correct-address');
-  assert.match(tutorial, new RegExp(`contextProviders\\.${provider.deploymentRef}\\b`, 'u'));
+  assert.match(pairedTutorial, new RegExp(`contextProviders\\.${provider.deploymentRef}\\b`, 'u'));
+});
+
+test('the paired tutorial uses the active managed BReg package on first start and reuse', (t) => {
+  const commands = [...pairedTutorial.matchAll(/^```sh[^\n]*\n([\s\S]*?)\n```$/gmu)]
+    .map(([, body]) => body);
+  const setup = commands.find((body) => body.startsWith('casework_project='));
+  const start = commands.find((body) => body.startsWith('rstack dev check ./facility'));
+  const pair = commands.find((body) => body.startsWith('caseworkctl provider pair '));
+  assert.ok(setup && start && pair, 'show the literal setup, managed start and pairing commands');
+  assert.ok(commands.indexOf(setup) < commands.indexOf(start) && commands.indexOf(start) < commands.indexOf(pair),
+    'set variables before starting BReg and pair with the package selected by the start');
+
+  const dir = mkdtempSync(resolve(tmpdir(), 'paired-casework-'));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const packageRoot = resolve(dir, 'development-project-key/breg-package-digest');
+  mkdirSync(packageRoot, { recursive: true });
+  writeFileSync(resolve(packageRoot, 'SHA256SUMS'), '');
+
+  for (const run of ['first', 'reuse']) {
+    const runDir = resolve(dir, `${run} run`);
+    mkdirSync(runDir);
+    const runtime = resolve(runDir, 'breg-runtime.yaml');
+    writeFileSync(runtime, JSON.stringify({ package: { root: packageRoot } }));
+    if (run === 'first') writeFileSync(resolve(runDir, 'schema-test-receipt.json'), '{}');
+    const report = JSON.stringify({ status: 'ready', runtimeConfigs: { breg: runtime } });
+
+    const output = execFileSync('bash', ['-eu', '-c', `
+rstack() {
+  case "$*" in
+    'dev check ./facility') ;;
+    '--format json dev start ./facility') printf '%s\\n' "$START_REPORT" ;;
+    *) return 2 ;;
+  esac
+}
+caseworkctl() {
+  test "$#" -eq 9 && test "$6" = --breg-package && test -f "$7/SHA256SUMS" || return 2
+  printf '%s\\n' "$7"
+}
+${setup}
+${start}
+${pair}
+`], { cwd: runDir, encoding: 'utf8', env: { ...process.env, START_REPORT: report } });
+    assert.equal(output.trim(), packageRoot, run);
+  }
 });
