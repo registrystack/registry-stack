@@ -297,12 +297,20 @@
       "description": "Report of the shared `provision` command that creates a product's PostgreSQL roles, database, schemas and extensions."
     },
     {
-      "glob": "products/platform/generated/session-runtime/*.schema.json",
+      "glob": "products/platform/generated/session-runtime/session-runtime.schema.json",
       "sourcePath": "crates/registry-session/src/schema.rs",
       "owner": "platform",
       "status": "active",
       "compatibilityLine": "v1alpha1",
       "description": "Registry Stack session service runtime configuration JSON Schema."
+    },
+    {
+      "glob": "products/platform/generated/session-runtime/session-checked-routes.schema.json",
+      "sourcePath": "crates/registry-session/src/schema.rs",
+      "owner": "platform",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "description": "Checked public Session route declarations for client generation."
     },
     {
       "glob": "products/platform/generated/mcp-runtime/*.schema.json",
