@@ -438,7 +438,9 @@ export interface EvidenceDefinitionsFixture {
  * requirement for `evidence-oid4vci serve` startup discovery. Matches the
  * maintained `registry.evidence-definitions/v1` contract.
  */
-export async function startEvidenceDefinitionsFixture(audience: string): Promise<EvidenceDefinitionsFixture> {
+export function createEvidenceDefinitionsFixture(audience: string): { server: Server; configurationId: string } {
+  const traceId = '4bf92f3577b34da6a3ce929d0e0e4736'
+  const traceparent = `00-${traceId}-00f067aa0ba902b7-01`
   const configurationId = 'urn:example:requirement:holder-bound'
   const definitions = {
     schema: 'registry.evidence-definitions/v1',
@@ -478,19 +480,30 @@ export async function startEvidenceDefinitionsFixture(audience: string): Promise
           type: 'https://id.registrystack.org/problems/registry-evidence/auth/invalid-credential',
           title: 'Bearer access token is invalid',
           status: 401,
+          detail: 'bearer access token validation failed',
           code: 'auth.invalid-credential',
-        }, { 'content-type': 'application/problem+json', 'registry-posture': 'development' })
+          traceId,
+        }, {
+          'content-type': 'application/problem+json',
+          'registry-posture': 'development',
+          traceparent,
+        })
         return
       }
       sendJson(response, 200, definitions, {
         'registry-posture': 'development',
-        traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+        traceparent,
       })
       return
     }
     sendJson(response, 404, { status: 404, title: 'Not found' })
   })
 
+  return { server, configurationId }
+}
+
+export async function startEvidenceDefinitionsFixture(audience: string): Promise<EvidenceDefinitionsFixture> {
+  const { server, configurationId } = createEvidenceDefinitionsFixture(audience)
   const origin = await listen(server)
   return { origin, configurationId, close: () => closeServer(server) }
 }
