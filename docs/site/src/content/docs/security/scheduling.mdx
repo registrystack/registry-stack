@@ -73,7 +73,6 @@ callers holding bearer tokens from a configured issuer.
   Neither the counter nor the line holds a token, claim, client, subject, scope or identifier. In
   production recording a refusal changes nothing the caller receives, and in development a JSON
   refusal body also carries `failedCheck`.
-  A hook or reminder destination in plain `http` must be on loopback.
   Loopback means an address in `127.0.0.0/8`, `::1` or an IPv4-mapped form of a `127.0.0.0/8` address, or the name `localhost` in any letter case, which Scheduling connects to only through the loopback addresses it resolved. `a.localhost` and `localhost.` are ordinary named hosts.
 
 {/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-03,
@@ -324,7 +323,12 @@ it is listed with them.
   reminder, and receivers get no ordering across processes.
   One worker serves each runtime process.
 - Operator mitigation: deduplicate by `webhook-id`, which is the outbox id for reminders, and
-  treat reminders as advisory. Configure a distinct signing key for each reminder and hook
+  treat reminders as advisory. Use TLS when the network path requires confidentiality or
+  receiver authentication. With explicit private-network HTTP, every reminder purpose and the
+  fallback share the same destination origin and private CIDR allowlist. Trust the network path
+  and receiver to handle appointment data. Standard Webhooks authenticates the signed message to
+  the receiver. Plaintext exposes the payload and signature to anyone who can observe that path.
+  Configure a distinct signing key for each reminder and hook
   destination, including each configured reminder purpose. See the
   [delivery signing guide](../../reference/delivery-signing/) for destination key isolation,
   key generation without trailing newlines, and rotation.
@@ -333,7 +337,8 @@ it is listed with them.
 {/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-24,
     SCHEDULING-SEC-38;
     crates/registry-scheduling/tests/postgres_commitments.rs
-    a_signed_reminder_uses_the_standard_webhooks_delivery_contract. */}
+    a_signed_reminder_uses_the_standard_webhooks_delivery_contract;
+    crates/registry-scheduling/src/config.rs signed_reminder_transport_applies_to_fallback_and_purposes_in_both_postures. */}
 
 ### SCHEDULING-RES-08: an open activation race fails closed with an availability cost
 

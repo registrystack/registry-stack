@@ -72,6 +72,9 @@ entries:
       - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: the_ledger_refuses_a_claim_or_an_allocation_without_an_operational_mode}
   - id: SCHEDULING-SEC-38
     tests:
+      - {path: crates/registry-scheduling/src/config.rs, name: signed_reminder_transport_applies_to_fallback_and_purposes_in_both_postures}
+      - {path: crates/registry-scheduling/src/config.rs, name: signed_reminder_transport_refusals_match_offline_and_startup}
+      - {path: crates/registry-scheduling/src/runtime.rs, name: reminder_prepares_every_written_path_before_resolving_keys}
       - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: a_signed_reminder_uses_the_standard_webhooks_delivery_contract}
       - {path: crates/registry-scheduling/src/config.rs, name: a_reminder_destination_without_a_key_is_refused_with_its_fix}
       - {path: crates/registry-scheduling/src/config.rs, name: a_reminder_purpose_without_its_own_key_is_refused}

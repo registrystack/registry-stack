@@ -809,6 +809,18 @@
       "additionalProperties": false,
       "description": "Fallback destination for reminder delivery.",
       "properties": {
+        "allowedPrivateCidrs": {
+          "default": [],
+          "description": "The private ranges allowed for the common origin. Empty admits none.",
+          "items": {
+            "description": "A private network address and prefix length, such as 172.16.0.0/12. The address has no host bits set and lies inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 or fc00::/7. A single cloud metadata address is not a range.",
+            "pattern": "^[0-9a-fA-F.:]+/(0|[1-9][0-9]{0,2})$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array",
+          "uniqueItems": true
+        },
         "hmacSha256KeyRef": {
           "$ref": "#/$defs/SecretReference",
           "description": "Reference to 32 to 64 exact key bytes used only for this destination."
@@ -821,9 +833,16 @@
           "$ref": "#/$defs/ReminderPurposes",
           "description": "Purpose-specific destinations on the fallback URL's origin."
         },
+        "transport": {
+          "$ref": "#/$defs/DestinationTransport",
+          "description": "Shared by the fallback and every purpose. HTTPS and loopback HTTP\nkeep their defaults. Private HTTP requires an explicit selection.",
+          "x-registry-explicit-production": [
+            "platform.posture.destination-private-plaintext"
+          ]
+        },
         "url": {
           "$ref": "#/$defs/Url",
-          "description": "An https URL, or http on 127.0.0.1, localhost, or [::1], without a\nquery or fragment."
+          "description": "A fixed absolute URL without user information, query, or fragment."
         }
       },
       "required": [

@@ -49,9 +49,8 @@ use registry_platform_dispatch::postgres::{DispatchOutcome, DispatchWorker, Work
 use registry_platform_hooks::delivery::ActivatedUrlHookDestinations;
 use registry_platform_hooks::{Causation, EnvelopeLimits, EventSubject, HookEnvelope};
 use registry_platform_httputil::destination::{
-    DataDestinationPolicy, DataDestinationRequest, DataDestinationRequestTemplate,
-    DestinationAuthorizationTemplate, DestinationBodyTemplate, DestinationMethod,
-    DestinationProfile, DestinationRequestError, FixedDestinationPolicy,
+    DestinationRequestError, EventDestinationPolicy, EventDestinationRequest,
+    EventDestinationRequestTemplate, SignedEventHeaders,
 };
 use registry_platform_oidc::task_grant::TaskGrantStatusRegistry;
 use thiserror::Error;
@@ -62,8 +61,8 @@ use tokio::time::{Interval, MissedTickBehavior};
 use crate::audit::SchedulingAudit;
 use crate::auth::SchedulingAuthenticator;
 use crate::config::{
-    reminder_destination_origin_and_path, same_reminder_destination_origin,
-    ReminderDestinationConfig, RuntimeConfig, RuntimeConfigError, TaskGrantStatus,
+    ReminderDestinationConfig, ReminderRoutes, RuntimeConfig, RuntimeConfigError, TaskGrantStatus,
+    REMINDER_MAXIMUM_BODY_BYTES,
 };
 use crate::hooks::{
     invalid_delivery_key, repeated_delivery_key, repeated_rotation_key, ActivatedHooks,
@@ -87,8 +86,6 @@ const HOLD_EXPIRY_BATCH: i64 = 100;
 /// The most intents one test dispatch pass carries before it stops.
 const INTENT_DRAIN_LIMIT: usize = 1024;
 /// One rendered reminder event is bounded, as is the whole request.
-const REMINDER_MAXIMUM_BODY_BYTES: usize = 16 * 1024;
-const REMINDER_MAXIMUM_REQUEST_BYTES: usize = 32 * 1024;
 const REMINDER_CONFIG_PATH: &str = "destinations.reminders";
 
 #[must_use]
@@ -689,13 +686,13 @@ pub fn secret_resolver(config: &RuntimeConfig) -> Result<SecretResolver, Runtime
 /// sends, and how it reads each answer back, is only observable against a
 /// destination that answers.
 pub struct ReminderTransport {
-    policy: DataDestinationPolicy,
+    policy: EventDestinationPolicy,
     fallback: ReminderRequestTarget,
     purposes: BTreeMap<&'static str, ReminderRequestTarget>,
 }
 
 struct ReminderRequestTarget {
-    template: DataDestinationRequestTemplate,
+    template: EventDestinationRequestTemplate,
     keys: DeliveryKeys,
 }
 
@@ -704,24 +701,20 @@ impl ReminderRequestTarget {
         &self,
         event: RenderedReminderEvent,
         attempt_started_at: SystemTime,
-    ) -> Result<DataDestinationRequest, DestinationRequestError> {
+    ) -> Result<EventDestinationRequest, DestinationRequestError> {
         let timestamp = attempt_started_at
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_err(|_| DestinationRequestError::InvalidHeaderValue)?
             .as_secs();
         let signature = sign(&self.keys, &event.id, timestamp, &event.body)
             .map_err(|_| DestinationRequestError::InvalidHeaderValue)?;
-        self.template.render(
-            &[],
-            &[
-                b"application/json",
-                b"application/json",
-                event.id.as_bytes(),
-                timestamp.to_string().as_bytes(),
-                signature.as_bytes(),
-            ],
-            None,
-            Some(event.body),
+        self.template.render_signed_event(
+            SignedEventHeaders {
+                id: event.id.as_bytes(),
+                timestamp: timestamp.to_string().as_bytes(),
+                signature: signature.as_bytes(),
+            },
+            event.body,
         )
     }
 }
@@ -825,27 +818,28 @@ pub fn reminder_transport(
     secrets: &SecretResolver,
     peer_policy: registry_platform_httputil::PeerPolicy,
 ) -> Result<ReminderTransport, String> {
-    let (origin, _) = reminder_destination_origin_and_path(&destination.url)
-        .ok_or_else(|| "destinations.reminders.url is not a safe destination URL".to_owned())?;
-    let profile = if origin.starts_with("https://") {
-        DestinationProfile::ProductionHttps
-    } else {
-        DestinationProfile::LoopbackHttp
-    };
-    let policy = FixedDestinationPolicy::new("scheduling-reminders", &origin, profile, &[])
-        .map_err(|_| "the destination could not be frozen as a fixed origin".to_owned())?
-        .with_peer_policy(peer_policy);
-    let compile_target = |config_path: &str,
-                          url: &str,
-                          reference: &SecretReference,
-                          previous: Option<&SecretReference>| {
-        let (_, path) = reminder_destination_origin_and_path(url)
-            .ok_or_else(|| format!("{config_path}.url is not a safe destination URL"))?;
-        if !same_reminder_destination_origin(&destination.url, url) {
-            return Err(format!(
-                "{config_path}.url must use the fallback URL origin"
-            ));
-        }
+    let ReminderRoutes {
+        policy,
+        fallback,
+        mut purposes,
+    } = destination
+        .prepare_routes(|_| false)
+        .map_err(|errors| {
+            errors
+                .iter()
+                .map(|error| format!("{}: {error}. {}", error.pointer(), error.suggested_action()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?
+        .ok_or_else(|| {
+            "destinations.reminders.allowedPrivateCidrs must contain valid private ranges"
+                .to_owned()
+        })?;
+    let load_target = |config_path: &str,
+                       template: EventDestinationRequestTemplate,
+                       reference: &SecretReference,
+                       previous: Option<&SecretReference>|
+     -> Result<_, String> {
         let current_path = format!("{config_path}.{CURRENT_KEY_MEMBER}");
         let previous_path = format!("{config_path}.{PREVIOUS_KEY_MEMBER}");
         let current = resolve_delivery_key(secrets, &current_path, reference)?;
@@ -854,41 +848,24 @@ pub fn reminder_transport(
             .transpose()?;
         let keys = DeliveryKeys::new(current, previous)
             .map_err(|_| repeated_rotation_key(&previous_path, &current_path))?;
-        let template = DataDestinationRequestTemplate::new(
-            DestinationMethod::ReviewedReadOnlyPost,
-            &path,
-            &[],
-            &[
-                ("accept", 16),
-                ("content-type", 16),
-                ("webhook-id", 256),
-                ("webhook-timestamp", 20),
-                ("webhook-signature", 256),
-            ],
-            DestinationAuthorizationTemplate::Forbidden,
-            DestinationBodyTemplate::Required {
-                max_bytes: REMINDER_MAXIMUM_BODY_BYTES,
-            },
-            REMINDER_MAXIMUM_REQUEST_BYTES,
-        )
-        .map_err(|error| {
-            format!("{config_path}.url could not be compiled as a signed reminder request: {error}")
-        })?;
         Ok(ReminderRequestTarget { template, keys })
     };
-    let fallback = compile_target(
+    let fallback = load_target(
         REMINDER_CONFIG_PATH,
-        &destination.url,
+        fallback,
         &destination.hmac_sha256_key_ref,
         destination.previous_hmac_sha256_key_ref.as_ref(),
     )?;
-    let purposes = destination
+    let purpose_targets = destination
         .purposes
         .iter()
         .map(|(purpose, entry)| {
-            compile_target(
+            let template = purposes.remove(purpose).ok_or_else(|| {
+                format!("{REMINDER_CONFIG_PATH}.purposes.{purpose} has no compiled target")
+            })?;
+            load_target(
                 &format!("{REMINDER_CONFIG_PATH}.purposes.{purpose}"),
-                &entry.url,
+                template,
                 &entry.hmac_sha256_key_ref,
                 entry.previous_hmac_sha256_key_ref.as_ref(),
             )
@@ -896,9 +873,9 @@ pub fn reminder_transport(
         })
         .collect::<Result<_, _>>()?;
     Ok(ReminderTransport {
-        policy,
+        policy: policy.with_peer_policy(peer_policy),
         fallback,
-        purposes,
+        purposes: purpose_targets,
     })
 }
 
@@ -1466,24 +1443,6 @@ mod tests {
     }
 
     #[test]
-    fn a_destination_url_splits_into_origin_and_fixed_path() {
-        let (origin, path) =
-            reminder_destination_origin_and_path("https://bus.example/reminders").unwrap();
-        assert_eq!(origin, "https://bus.example/");
-        assert_eq!(path, "/reminders");
-        let (origin, path) =
-            reminder_destination_origin_and_path("http://127.0.0.1:9000/outbox").unwrap();
-        assert_eq!(origin, "http://127.0.0.1:9000/");
-        assert_eq!(path, "/outbox");
-        let (_, path) =
-            reminder_destination_origin_and_path("https://bus.example/alpha/../reminders").unwrap();
-        assert_eq!(path, "/reminders");
-        assert!(reminder_destination_origin_and_path("https://bus.example/r?wide=1").is_none());
-        assert!(reminder_destination_origin_and_path("https://bus.example/r#f").is_none());
-        assert!(reminder_destination_origin_and_path("not a url").is_none());
-    }
-
-    #[test]
     fn the_offering_pool_anchors_are_collected_without_duplicates() {
         use registry_platform_yaml::{LocalId, ProjectIdentity};
         use registry_scheduling_core::{
@@ -1567,10 +1526,39 @@ mod tests {
     }
 
     #[test]
+    fn reminder_prepares_every_written_path_before_resolving_keys() {
+        let (_directory, secrets) = reminder_secrets(&[]);
+        let mut destination = reminder_destination("https://receivers.example.test");
+        destination.purposes.confirmation = Some(
+            serde_json::from_value(serde_json::json!({
+                "url": "https://receivers.example.test/one/../confirmation",
+                "hmacSha256KeyRef": "secret:file/missing-purpose"
+            }))
+            .unwrap(),
+        );
+        let error = reminder_transport(
+            &destination,
+            &secrets,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+        )
+        .err()
+        .expect("the written path is refused");
+        assert!(
+            error.contains("/destinations/reminders/purposes/confirmation/url"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn production_reminder_transport_accepts_only_loopback_plaintext() {
         let (_directory, secrets) = reminder_secrets(&[("current", &TEST_CURRENT[..])]);
-        for (host, accepted) in [("127.0.0.1", true), ("10.0.0.5", false)] {
-            let destination = reminder_destination(&format!("http://{host}:8080"));
+        for (origin, accepted) in [
+            ("http://127.0.0.1:8080", true),
+            ("http://10.0.0.5:8080", false),
+            ("https://receiver.example.test", true),
+            ("https://localhost", false),
+        ] {
+            let destination = reminder_destination(origin);
             assert_eq!(
                 reminder_transport(
                     &destination,

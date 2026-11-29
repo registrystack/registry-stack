@@ -618,10 +618,17 @@ destinations:
         hmacSha256KeyRef: secret:file/confirmation-signing-key
 ```
 
-Each URL is one reviewed absolute endpoint without userinfo, query, or fragment and with a safe
-parsed path.
-Plain `http` is accepted only for an explicit loopback host, so a plaintext destination can never
-silently point at another machine.
+Write each URL as an absolute endpoint with its final slash-separated path. Omit user information,
+queries, fragments, percent escapes, and dot segments. Scheduling checks the written paths before
+loading any reminder signing key.
+
+Set `transport` and `allowedPrivateCidrs` once under `destinations.reminders`. The fallback and
+every purpose use that policy. When you omit `transport`, HTTPS selects `verified-tls` and an
+explicit loopback HTTP URL selects `loopback-plaintext`. For private-network HTTP, set
+`transport: private-network-plaintext` and give `allowedPrivateCidrs` a nonempty list of the
+receiver's private network ranges. Scheduling reports that transport as an explicit production
+setting. See the [Scheduling security model](../../security/scheduling/) for the network trust
+this choice requires.
 
 Delivery runs on the shared dispatch core, with a five-second attempt timeout and a fixed back-off
 of thirty seconds doubling to 1920 seconds.
@@ -641,7 +648,9 @@ and are set aside as local, never pretended delivered.
 
 {/* Evidence: crates/registry-scheduling/src/config.rs ReminderDestinationConfig,
     ReminderPurposes, reminder_purposes_are_typed_and_optional,
-    invalid_reminder_purpose_urls_are_refused_without_repeating_values, valid_destination_url;
+    invalid_reminder_purpose_urls_are_refused_without_repeating_values, written_reminder_url,
+    signed_reminder_transport_applies_to_fallback_and_purposes_in_both_postures,
+    signed_reminder_transport_refusals_match_offline_and_startup;
     crates/registry-scheduling/src/runtime.rs; crates/registry-platform-dispatch/src/retry.rs. */}
 
 ### Hook destinations
