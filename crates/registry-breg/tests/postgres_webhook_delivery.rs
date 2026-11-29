@@ -8,8 +8,10 @@ mod postgres_harness;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -118,6 +120,7 @@ async fn production_hook_replays_through_configured_bregctl() {
 async fn exercise_production_hook_replay(operator: Option<(&Path, url::Url)>) {
     use registry_platform_config::Posture::Production;
 
+    let configured_operator = operator.is_some();
     let receiver = HttpsReceiver::start().await;
     let fixture = DestinationFixture::new(&receiver);
     let database = TestDatabase::create(12).await;
@@ -126,7 +129,7 @@ async fn exercise_production_hook_replay(operator: Option<(&Path, url::Url)>) {
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs delivery state with the compiled schema");
-    let package_digest = if operator.is_some() {
+    let package_digest = if configured_operator {
         let fingerprint = managed_schema_fingerprint(
             &migration,
             &database.runtime_role,
@@ -316,6 +319,13 @@ async fn exercise_production_hook_replay(operator: Option<(&Path, url::Url)>) {
         assert_exact_request(&receiver.request(index).await, &event).await;
     }
     assert_webhook_audits_are_closed_and_value_free(&database).await;
+    if configured_operator {
+        assert_eq!(
+            receiver.accepted_count(),
+            request_count,
+            "only worker deliveries opened receiver connections"
+        );
+    }
     receiver.stop().await;
     drop(mutation_client);
     database.cleanup().await;
@@ -3394,7 +3404,8 @@ impl DestinationFixture {
         write_secret(&config, config_text.as_bytes());
 
         let run_replay = |expected_generation: &str| {
-            Command::new(binary)
+            let mut command = Command::new(binary);
+            command
                 .env_clear()
                 .stdin(Stdio::null())
                 .args([
@@ -3411,9 +3422,8 @@ impl DestinationFixture {
                 .arg(event.event_id.to_string())
                 .arg("--delivery-id")
                 .arg(&event.compiled_delivery_id)
-                .args(["--expected-generation", expected_generation])
-                .output()
-                .expect("the source-built bregctl runs")
+                .args(["--expected-generation", expected_generation]);
+            wait_for_replay_output(command, self.root.path())
         };
         let audit_path = audit_directory.join("audit.bregctl.jsonl");
         let audit_count = || match fs::read_to_string(&audit_path) {
@@ -3422,9 +3432,11 @@ impl DestinationFixture {
             Err(error) => panic!("read the operator audit: {error}"),
         };
         let audit_before = audit_count();
+        let connections_before = receiver.accepted_count();
         let requests_before = receiver.count().await;
+        assert_eq!(connections_before, 2);
         assert_eq!(requests_before, 2);
-        let mismatch = run_replay("2");
+        let mismatch = run_replay("2").await;
         assert_eq!(
             mismatch.status.code(),
             Some(1),
@@ -3450,9 +3462,24 @@ impl DestinationFixture {
             requests_before,
             "the mismatch sent nothing"
         );
+        assert_eq!(
+            receiver.accepted_count(),
+            connections_before,
+            "the mismatch opened no receiver connection"
+        );
 
-        let first = run_replay("1");
-        let stale = run_replay("1");
+        let first = run_replay("1").await;
+        let stale = run_replay("1").await;
+        assert_eq!(
+            receiver.count().await,
+            requests_before,
+            "no operator invocation completed a receiver request"
+        );
+        assert_eq!(
+            receiver.accepted_count(),
+            connections_before,
+            "no operator invocation opened a receiver connection"
+        );
         let audit = fs::read_to_string(&audit_path).expect("the operator audit is persisted");
         for bytes in [
             &mismatch.stdout[..],
@@ -3696,10 +3723,51 @@ struct ReceivedRequest {
     body: Vec<u8>,
 }
 
+async fn wait_for_replay_output(mut command: Command, scratch: &Path) -> Output {
+    // Private file captures let the child write independently while the
+    // single-threaded test runtime continues to drive the TLS receiver.
+    let capture = || tempfile::tempfile_in(scratch).expect("a private output capture opens");
+    let read_capture = |mut file: fs::File| {
+        file.rewind().expect("the output capture rewinds");
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .expect("the output capture reads");
+        bytes
+    };
+    let stdout = capture();
+    let stderr = capture();
+    let mut child = command
+        .stdout(stdout.try_clone().expect("the stdout capture clones"))
+        .stderr(stderr.try_clone().expect("the stderr capture clones"))
+        .spawn()
+        .expect("the source-built bregctl starts");
+    let status = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok::<_, std::io::Error>(status);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    if !matches!(&status, Ok(Ok(_))) {
+        child.kill().expect("the unfinished bregctl is killed");
+        child.wait().expect("the terminated bregctl is reaped");
+    }
+    Output {
+        status: status
+            .expect("bregctl exits within the replay timeout")
+            .expect("bregctl exit status is available"),
+        stdout: read_capture(stdout),
+        stderr: read_capture(stderr),
+    }
+}
+
 struct HttpsReceiver {
     address: std::net::SocketAddr,
     certificate_pem: String,
     plans: Arc<Mutex<VecDeque<ResponsePlan>>>,
+    accepted_connections: Arc<AtomicUsize>,
     requests: Arc<Mutex<Vec<ReceivedRequest>>>,
     notify: Arc<Notify>,
     shutdown: Option<oneshot::Sender<()>>,
@@ -3728,10 +3796,12 @@ impl HttpsReceiver {
             .local_addr()
             .expect("receiver address is available");
         let plans = Arc::new(Mutex::new(VecDeque::new()));
+        let accepted_connections = Arc::new(AtomicUsize::new(0));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let notify = Arc::new(Notify::new());
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
         let task_plans = Arc::clone(&plans);
+        let task_accepted_connections = Arc::clone(&accepted_connections);
         let task_requests = Arc::clone(&requests);
         let task_notify = Arc::clone(&notify);
         let task = tokio::spawn(async move {
@@ -3743,6 +3813,7 @@ impl HttpsReceiver {
                 let Ok((stream, _)) = accepted else {
                     return;
                 };
+                task_accepted_connections.fetch_add(1, Ordering::Relaxed);
                 let acceptor = acceptor.clone();
                 let plans = Arc::clone(&task_plans);
                 let requests = Arc::clone(&task_requests);
@@ -3805,6 +3876,7 @@ impl HttpsReceiver {
             address,
             certificate_pem,
             plans,
+            accepted_connections,
             requests,
             notify,
             shutdown: Some(shutdown_tx),
@@ -3818,6 +3890,10 @@ impl HttpsReceiver {
 
     async fn count(&self) -> usize {
         self.requests.lock().await.len()
+    }
+
+    fn accepted_count(&self) -> usize {
+        self.accepted_connections.load(Ordering::Relaxed)
     }
 
     async fn request(&self, index: usize) -> ReceivedRequest {
