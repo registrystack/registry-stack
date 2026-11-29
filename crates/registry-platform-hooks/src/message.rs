@@ -354,11 +354,11 @@ impl HookMessageError {
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
-            Self::OutputTooLarge { .. } => "hook.message.output_too_large",
-            Self::Json(_) => "hook.message.not_strict_json",
-            Self::NotCanonical => "hook.message.not_canonical",
-            Self::Shape(_) => "hook.message.bad_shape",
-            Self::Canonical(_) => "hook.message.not_canonicalizable",
+            Self::OutputTooLarge { .. } => "hook.message.output-too-large",
+            Self::Json(_) => "hook.message.not-strict-json",
+            Self::NotCanonical => "hook.message.not-canonical",
+            Self::Shape(_) => "hook.message.bad-shape",
+            Self::Canonical(_) => "hook.message.not-canonicalizable",
         }
     }
 
@@ -568,7 +568,7 @@ mod tests {
         let tight = HandlerOutputLimits::tightened_to(bytes.len() - 1);
         let error = HookMessage::from_canonical_json(&bytes, &tight)
             .expect_err("refused above the non-default ceiling");
-        assert_eq!(error.code(), "hook.message.output_too_large");
+        assert_eq!(error.code(), "hook.message.output-too-large");
         assert_eq!(error.category(), ErrorCategory::Resource);
         assert!(
             error.to_string().contains("byte output ceiling"),
@@ -592,7 +592,7 @@ mod tests {
         let error = message
             .to_canonical_json(&tight)
             .expect_err("refused above the non-default ceiling");
-        assert_eq!(error.code(), "hook.message.output_too_large");
+        assert_eq!(error.code(), "hook.message.output-too-large");
         assert_eq!(error.category(), ErrorCategory::Resource);
 
         let generous = HandlerOutputLimits::tightened_to(bytes.len());
@@ -624,7 +624,7 @@ mod tests {
         ] {
             let error = HookMessage::from_canonical_json(raw, &limits)
                 .expect_err("handler output must arrive canonical");
-            assert_eq!(error.code(), "hook.message.not_canonical");
+            assert_eq!(error.code(), "hook.message.not-canonical");
             assert_eq!(error.category(), ErrorCategory::Source);
         }
     }
@@ -634,7 +634,7 @@ mod tests {
         let limits = HandlerOutputLimits::default();
         let raw = br#"{"answer":"refusal","code":"a","code":"b","summary":"s"}"#;
         let error = HookMessage::from_canonical_json(raw, &limits).expect_err("duplicate refused");
-        assert_eq!(error.code(), "hook.message.not_strict_json");
+        assert_eq!(error.code(), "hook.message.not-strict-json");
     }
 
     #[test]
@@ -643,7 +643,7 @@ mod tests {
         let raw = br#"{"answer":"proposal","document":{"count":9007199254740993}}"#;
         let error = HookMessage::from_canonical_json(raw, &limits)
             .expect_err("lossy integers must be strings");
-        assert_eq!(error.code(), "hook.message.not_strict_json");
+        assert_eq!(error.code(), "hook.message.not-strict-json");
     }
 
     #[test]
@@ -652,11 +652,11 @@ mod tests {
         let unknown = canonical_bytes(&json!({"answer": "maybe"}));
         let error = HookMessage::from_canonical_json(&unknown, &limits)
             .expect_err("the answer set is closed");
-        assert_eq!(error.code(), "hook.message.bad_shape");
+        assert_eq!(error.code(), "hook.message.bad-shape");
 
         let extra = canonical_bytes(&json!({"answer": "none", "extra": true}));
         let error = HookMessage::from_canonical_json(&extra, &limits).expect_err("no extra fields");
-        assert_eq!(error.code(), "hook.message.bad_shape");
+        assert_eq!(error.code(), "hook.message.bad-shape");
 
         let extra_on_refusal = canonical_bytes(&json!({
             "answer": "refusal",
@@ -666,7 +666,7 @@ mod tests {
         }));
         let error = HookMessage::from_canonical_json(&extra_on_refusal, &limits)
             .expect_err("no extra fields on a refusal either");
-        assert_eq!(error.code(), "hook.message.bad_shape");
+        assert_eq!(error.code(), "hook.message.bad-shape");
     }
 
     #[test]
@@ -703,7 +703,7 @@ mod tests {
         let oversized = vec![b' '; MAX_OUTPUT_BYTES + 1];
         let error = HookMessage::from_canonical_json(&oversized, &widened)
             .expect_err("the clamp holds on the decode path");
-        assert_eq!(error.code(), "hook.message.output_too_large");
+        assert_eq!(error.code(), "hook.message.output-too-large");
     }
 
     #[test]
@@ -808,7 +808,7 @@ mod tests {
             HookMessage::from_canonical_json(b"{}", &limits)
                 .expect_err("empty object has no answer")
                 .code(),
-            "hook.message.bad_shape"
+            "hook.message.bad-shape"
         );
     }
 }

@@ -130,11 +130,11 @@ impl HookValidationError {
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
-            Self::EmptyHookId { .. } => "hook.declaration.id_empty",
-            Self::DuplicateHookId { .. } => "hook.declaration.id_duplicate",
-            Self::BeforePhaseRemoteHandler { .. } => "hook.declaration.before_phase_remote_handler",
-            Self::AbiMissing { .. } => "hook.declaration.abi_missing",
-            Self::AbiUnknown { .. } => "hook.declaration.abi_unknown",
+            Self::EmptyHookId { .. } => "hook.declaration.id-empty",
+            Self::DuplicateHookId { .. } => "hook.declaration.id-duplicate",
+            Self::BeforePhaseRemoteHandler { .. } => "hook.declaration.before-phase-remote-handler",
+            Self::AbiMissing { .. } => "hook.declaration.abi-missing",
+            Self::AbiUnknown { .. } => "hook.declaration.abi-unknown",
         }
     }
 
@@ -232,7 +232,7 @@ mod tests {
                 id: "remote-guard".to_owned(),
             }
         );
-        assert_eq!(error.code(), "hook.declaration.before_phase_remote_handler");
+        assert_eq!(error.code(), "hook.declaration.before-phase-remote-handler");
         assert!(error.to_string().contains("row locks"), "{error}");
     }
 
@@ -272,7 +272,7 @@ mod tests {
                 id: "followup".to_owned(),
             }
         );
-        assert_eq!(error.code(), "hook.declaration.id_duplicate");
+        assert_eq!(error.code(), "hook.declaration.id-duplicate");
         assert_eq!(error.index(), Some(1));
     }
 
@@ -281,7 +281,7 @@ mod tests {
         let hooks = [valid_hook("")];
         let error = validate_hooks(&hooks).expect_err("empty id refused");
         assert_eq!(error, HookValidationError::EmptyHookId { index: 0 });
-        assert_eq!(error.code(), "hook.declaration.id_empty");
+        assert_eq!(error.code(), "hook.declaration.id-empty");
     }
 
     #[test]
@@ -312,7 +312,7 @@ mod tests {
                     required_abi: HOOK_HANDLER_ABI_V1,
                 }
             );
-            assert_eq!(error.code(), "hook.declaration.abi_missing");
+            assert_eq!(error.code(), "hook.declaration.abi-missing");
         }
     }
 
@@ -339,7 +339,7 @@ mod tests {
                     required_abi: HOOK_HANDLER_ABI_V1,
                 }
             );
-            assert_eq!(error.code(), "hook.declaration.abi_unknown");
+            assert_eq!(error.code(), "hook.declaration.abi-unknown");
         }
     }
 
@@ -386,12 +386,12 @@ mod tests {
             unknown_abi.clone(),
         ])
         .expect_err("the second hook is refused");
-        assert_eq!(error.code(), "hook.declaration.before_phase_remote_handler");
+        assert_eq!(error.code(), "hook.declaration.before-phase-remote-handler");
         assert_eq!(error.index(), Some(1));
 
         let error = validate_hooks(&[valid_hook("runnable"), unknown_abi, remote_before])
             .expect_err("the second hook is refused");
-        assert_eq!(error.code(), "hook.declaration.abi_unknown");
+        assert_eq!(error.code(), "hook.declaration.abi-unknown");
         assert_eq!(error.index(), Some(1));
     }
 

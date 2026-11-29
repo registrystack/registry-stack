@@ -1118,7 +1118,7 @@ impl MutationTransaction {
         // proposal can never name an authority, so it dead-letters.
         let Some(principal) = delivery.principal.as_deref() else {
             return dead_lettered_proposal(
-                "hook.proposal.no_principal",
+                "hook.proposal.no-principal",
                 "The hook declares no principal, so its proposal names no authority to apply under.",
             );
         };
@@ -1216,7 +1216,7 @@ impl MutationTransaction {
         let outcome_document = json_document(outcome_value.clone());
         if bound_document(&outcome_document, action.maximum_snapshot_bytes).is_err() {
             return refused_proposal(
-                "hook.proposal.outcome_refused",
+                "hook.proposal.outcome-refused",
                 "The proposed outcome exceeds the action's snapshot bound.",
             );
         }
@@ -1224,7 +1224,7 @@ impl MutationTransaction {
             Ok(proposed) => proposed,
             Err(_) => {
                 return refused_proposal(
-                    "hook.proposal.outcome_refused",
+                    "hook.proposal.outcome-refused",
                     "The proposed outcome is not a valid effects or refusal document.",
                 );
             }
@@ -1241,7 +1241,7 @@ impl MutationTransaction {
                 );
             }
             Err(diagnostic) => {
-                return refused_proposal("hook.proposal.outcome_refused", diagnostic.message);
+                return refused_proposal("hook.proposal.outcome-refused", diagnostic.message);
             }
         };
 
@@ -1252,7 +1252,7 @@ impl MutationTransaction {
             Ok(causation) => causation,
             Err(error) => {
                 return dead_lettered_proposal(
-                    "hook.causation.hop_beyond_ceiling",
+                    "hook.causation.hop-beyond-ceiling",
                     error.to_string(),
                 );
             }
@@ -3047,7 +3047,7 @@ fn dead_lettered_proposal(
 
 fn conflicting_hook_answer() -> Result<HookChangeOutcome, UncertainApply> {
     dead_lettered_proposal(
-        "hook.proposal.answer_conflict",
+        "hook.proposal.answer-conflict",
         "This delivery already applied a different answer; the first application stands.",
     )
 }

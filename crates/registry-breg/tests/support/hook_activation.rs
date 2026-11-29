@@ -853,13 +853,13 @@ async fn classified_proposal_across_activation(
                 HookWorkOutcome::Delivered,
                 "delivered",
                 "refused",
-                Some("hook.proposal.outcome_refused"),
+                Some("hook.proposal.outcome-refused"),
             ),
             CompletionKind::DeadLettered => (
                 HookWorkOutcome::DeadLettered,
                 "dead-lettered",
                 "dead-lettered",
-                Some("hook.proposal.no_principal"),
+                Some("hook.proposal.no-principal"),
             ),
         };
         assert_eq!(
