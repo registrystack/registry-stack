@@ -3609,7 +3609,7 @@
         "additionalProperties": false,
         "properties": {
           "destinationId": {
-            "type": "string"
+            "$ref": "#/components/schemas/LocalId"
           },
           "recipientBinding": {
             "type": "string"

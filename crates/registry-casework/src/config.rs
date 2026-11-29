@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use registry_casework_core::{CaseworkProject, ConfigLoadError};
+use registry_casework_core::{valid_hook_destination_id, CaseworkProject, ConfigLoadError};
 use registry_platform_audit::{
     AuditDestination, AuditDestinationError, AuditDestinationKind, MAX_AUDIT_RETAIN_DAYS,
     MIN_AUDIT_ROTATE_BYTES,
@@ -11,11 +11,12 @@ pub(crate) use registry_platform_config::describe_secret_failure;
 use registry_platform_config::package::is_envelope_file;
 use registry_platform_config::{
     sha256_uri, CallerIssuers, ConfigBlockError, ConfigBlockErrorKind, DatabaseTransportError,
-    DeclaredPosture, DevelopmentOnlyRefused, DevelopmentWitness, FoundExplicitSetting,
-    FoundSetting, LoadedRuntimeConfig, MetricsBindError, PackageConfig, PackageDigestMismatch,
-    PackageError, PackageErrorKind, PackageLimits, PostureReport, RemovedKey, RuntimeConfigLoader,
-    RuntimeEnvelope, RuntimeFileCheck, SecretReference, SecretResolver, SettingOrigin,
-    VerifiedPackage, DEFAULT_STAND_IN,
+    DeclaredPosture, DestinationTransport, DevelopmentOnlyRefused, DevelopmentWitness,
+    FoundExplicitSetting, FoundSetting, LoadedRuntimeConfig, MetricsBindError, PackageConfig,
+    PackageDigestMismatch, PackageError, PackageErrorKind, PackageLimits, PostureReport,
+    RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, SecretReference,
+    SecretResolver, SettingOrigin, UrlHookDestinationConfig, VerifiedPackage, DEFAULT_STAND_IN,
+    MAX_HOOK_ATTEMPT_TIMEOUT_MILLISECONDS, MIN_HOOK_ATTEMPT_TIMEOUT_MILLISECONDS,
 };
 pub use registry_platform_config::{
     AuditKeyConfig, DatabaseConfig, EnvironmentSecretProviderConfig, FileSecretProviderConfig,
@@ -23,7 +24,13 @@ pub use registry_platform_config::{
     OidcIssuerConfig, PrivateListenerConfig as ListenerConfig, SecretProvidersConfig,
     TlsTermination,
 };
-use registry_platform_httputil::loopback;
+use registry_platform_httputil::destination::{
+    DestinationPolicyError, EventDestinationPolicy, EventDestinationRequestTemplate,
+    MAX_DESTINATION_REQUEST_HEADER_BYTES, MAX_DESTINATION_TARGET_BYTES,
+};
+use registry_platform_httputil::select::{
+    select_destination, DestinationSelectionError, TransportClass,
+};
 use registry_platform_oidc::{
     fetch_discovery_for_issuer, parse_static_jwks, AccessTokenAlgorithm, ClaimNames, DeclaredKinds,
     IssuerNetworkPolicy, JwksFetcher, JwksFetcherConfig, OidcDiscoveryConfig, OidcError,
@@ -125,22 +132,6 @@ pub const CASEWORK_REMOVED_KEYS: &[RemovedKey] = &[
         replacement: "Rename audit.retainDays to audit.retentionDays",
     },
     RemovedKey {
-        path: "reviewCompletionDestinations.*.bearerTokenRef",
-        replacement: "Configure hmacSha256KeyRef with a Standard Webhooks signing key",
-    },
-    RemovedKey {
-        path: "reviewCompletionDestinations.*.auth",
-        replacement: "Configure hmacSha256KeyRef with a Standard Webhooks signing key",
-    },
-    RemovedKey {
-        path: "reviewCompletionDestinations.*.timeoutMilliseconds",
-        replacement: "Rename timeoutMilliseconds to attemptTimeoutMilliseconds",
-    },
-    RemovedKey {
-        path: "reviewCompletionDestinations.*.retrySeconds",
-        replacement: "Rename retrySeconds to retryDelaySeconds",
-    },
-    RemovedKey {
         path: "package.expectedPolicyDigest",
         replacement: "Write package.expectedDigest, the digest `caseworkctl package` reports.",
     },
@@ -148,12 +139,15 @@ pub const CASEWORK_REMOVED_KEYS: &[RemovedKey] = &[
 const MAXIMUM_PACKAGE_FILE_BYTES: usize = 1024 * 1024;
 /// The largest `audit.rotateBytes` the shared audit writer accepts.
 const MAXIMUM_AUDIT_ROTATE_BYTES: u64 = u32::MAX as u64;
-pub(crate) const MINIMUM_REVIEW_COMPLETION_TIMEOUT_MILLISECONDS: u64 = 100;
-pub(crate) const MAXIMUM_REVIEW_COMPLETION_TIMEOUT_MILLISECONDS: u64 = 30_000;
-pub(crate) const MINIMUM_REVIEW_COMPLETION_ATTEMPTS: u32 = 1;
-pub(crate) const MAXIMUM_REVIEW_COMPLETION_ATTEMPTS: u32 = 100;
-pub(crate) const MINIMUM_REVIEW_COMPLETION_RETRY_SECONDS: u64 = 1;
-pub(crate) const MAXIMUM_REVIEW_COMPLETION_RETRY_SECONDS: u64 = 86_400;
+pub(crate) const MINIMUM_REVIEW_COMPLETION_TIMEOUT_MILLISECONDS: u64 =
+    MIN_HOOK_ATTEMPT_TIMEOUT_MILLISECONDS as u64;
+pub(crate) const MAXIMUM_REVIEW_COMPLETION_TIMEOUT_MILLISECONDS: u64 =
+    MAX_HOOK_ATTEMPT_TIMEOUT_MILLISECONDS as u64;
+#[cfg(all(test, feature = "schema"))]
+pub(crate) const MINIMUM_REVIEW_COMPLETION_ATTEMPTS: u8 = 1;
+#[cfg(all(test, feature = "schema"))]
+pub(crate) const MAXIMUM_REVIEW_COMPLETION_ATTEMPTS: u8 =
+    registry_platform_config::MAX_HOOK_ATTEMPTS;
 
 /// The bounds a Casework package holds to: each file at most one MiB.
 #[must_use]
@@ -340,19 +334,29 @@ pub struct RuntimeConfig {
         )
     )]
     pub context_providers: BTreeMap<String, registry_casework_breg::BregBinding>,
-    /// Completion destinations keyed by the destination id a review producer
-    /// names in `casework.yaml`, kept as written.
+    /// Outbound destinations, keyed by the destination id a review producer
+    /// names in `casework.yaml`.
+    #[serde(default)]
+    pub destinations: DestinationsConfig,
+}
+
+/// Outbound destinations bound by this deployment.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DestinationsConfig {
+    /// Logical URL hook destinations for review completions, keyed by the
+    /// destination id a review producer names in `casework.yaml`. At most 128
+    /// are bound, each keyed by a local identifier.
     #[serde(
         default,
-        deserialize_with = "registry_casework_core::typed::external_id_keys"
+        deserialize_with = "registry_platform_config::url_hook_destinations"
     )]
     #[cfg_attr(
         feature = "schema",
-        schemars(
-            with = "BTreeMap<registry_platform_yaml::ExternalId, ReviewCompletionRuntimeConfig>"
-        )
+        schemars(schema_with = "registry_platform_config::url_hook_destinations_schema")
     )]
-    pub review_completion_destinations: BTreeMap<String, ReviewCompletionRuntimeConfig>,
+    pub hooks: BTreeMap<String, UrlHookDestinationConfig>,
 }
 
 /// The longest `identity.databaseId` accepted, in bytes. It matches the bound
@@ -395,78 +399,11 @@ where
 pub(crate) const CURRENT_COMPLETION_KEY: &str = "hmacSha256KeyRef";
 pub(crate) const PREVIOUS_COMPLETION_KEY: &str = "previousHmacSha256KeyRef";
 
-fn optional_secret_reference<'de, D>(deserializer: D) -> Result<Option<SecretReference>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    SecretReference::deserialize(deserializer).map(Some)
-}
-
 fn valid_database_id(value: &str) -> bool {
     !value.trim().is_empty()
         && value.trim() == value
         && value.len() <= MAX_DATABASE_ID_BYTES
         && !value.chars().any(char::is_control)
-}
-
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ReviewCompletionRuntimeConfig {
-    #[serde(deserialize_with = "registry_casework_core::typed::url")]
-    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::Url"))]
-    pub url: String,
-    /// Exact bytes of the current Standard Webhooks signing key.
-    pub hmac_sha256_key_ref: SecretReference,
-    /// Exact bytes of the previous signing key during rotation.
-    #[serde(default, deserialize_with = "optional_secret_reference")]
-    pub previous_hmac_sha256_key_ref: Option<SecretReference>,
-    #[serde(
-        default = "default_review_completion_timeout_ms",
-        deserialize_with = "registry_casework_core::typed::bounded_u64::<_, MINIMUM_REVIEW_COMPLETION_TIMEOUT_MILLISECONDS, MAXIMUM_REVIEW_COMPLETION_TIMEOUT_MILLISECONDS>"
-    )]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(range(
-            min = MINIMUM_REVIEW_COMPLETION_TIMEOUT_MILLISECONDS,
-            max = MAXIMUM_REVIEW_COMPLETION_TIMEOUT_MILLISECONDS
-        ))
-    )]
-    pub attempt_timeout_milliseconds: u64,
-    #[serde(
-        default = "default_review_completion_attempts",
-        deserialize_with = "registry_casework_core::typed::bounded_u32::<_, MINIMUM_REVIEW_COMPLETION_ATTEMPTS, MAXIMUM_REVIEW_COMPLETION_ATTEMPTS>"
-    )]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(range(
-            min = MINIMUM_REVIEW_COMPLETION_ATTEMPTS,
-            max = MAXIMUM_REVIEW_COMPLETION_ATTEMPTS
-        ))
-    )]
-    pub maximum_attempts: u32,
-    #[serde(
-        default = "default_review_completion_retry_seconds",
-        deserialize_with = "registry_casework_core::typed::bounded_u64::<_, MINIMUM_REVIEW_COMPLETION_RETRY_SECONDS, MAXIMUM_REVIEW_COMPLETION_RETRY_SECONDS>"
-    )]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(range(
-            min = MINIMUM_REVIEW_COMPLETION_RETRY_SECONDS,
-            max = MAXIMUM_REVIEW_COMPLETION_RETRY_SECONDS
-        ))
-    )]
-    pub retry_delay_seconds: u64,
-}
-
-fn default_review_completion_timeout_ms() -> u64 {
-    5_000
-}
-fn default_review_completion_attempts() -> u32 {
-    12
-}
-fn default_review_completion_retry_seconds() -> u64 {
-    30
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1032,6 +969,13 @@ impl RuntimeConfig {
         {
             findings.push(RuntimeConfigError::ContextProviderIdCollision);
         }
+        if !registry_platform_yaml::lookalike_local_id_pairs(
+            self.destinations.hooks.keys().map(String::as_str),
+        )
+        .is_empty()
+        {
+            findings.push(RuntimeConfigError::HookDestinationIdCollision);
+        }
     }
 
     fn check_package_block(&self, findings: &mut Vec<RuntimeConfigError>) {
@@ -1112,8 +1056,9 @@ impl RuntimeConfig {
         references
     }
 
-    fn completion_key_references(&self) -> impl Iterator<Item = ([&str; 3], &SecretReference)> {
-        self.review_completion_destinations
+    fn completion_key_references(&self) -> impl Iterator<Item = ([&str; 4], &SecretReference)> {
+        self.destinations
+            .hooks
             .iter()
             .flat_map(|(id, destination)| {
                 [
@@ -1129,10 +1074,7 @@ impl RuntimeConfig {
                 .into_iter()
                 .filter_map(move |(member, reference)| {
                     reference.map(|reference| {
-                        (
-                            ["reviewCompletionDestinations", id.as_str(), member],
-                            reference,
-                        )
+                        (["destinations", "hooks", id.as_str(), member], reference)
                     })
                 })
             })
@@ -1165,31 +1107,46 @@ impl RuntimeConfig {
                 ));
             }
         }
-        if let Err(errors) = crate::runtime::review_completion_targets(
-            &self.review_completion_destinations,
-            resolver,
-        ) {
+        if let Err(errors) =
+            crate::runtime::review_completion_targets(&self.destinations.hooks, resolver)
+        {
             use crate::runtime::CompletionKeyError;
 
             for error in errors {
-                let (field, code) = match &error {
+                match &error {
+                    CompletionKeyError::Destination {
+                        pointer,
+                        suggested_action,
+                        ..
+                    } => {
+                        diagnostics.push(Diagnostic::error(
+                            "casework.runtime.invalid-review-completion-destination",
+                            pointer.clone(),
+                            error.to_string(),
+                            *suggested_action,
+                        ));
+                    }
                     CompletionKeyError::Unavailable { path, .. } => {
-                        (path, "casework.runtime.secret-unavailable")
+                        let segments: Vec<&str> = path.split('.').collect();
+                        diagnostics.push(Diagnostic::error(
+                            "casework.runtime.secret-unavailable",
+                            pointer_to(&segments),
+                            error.to_string(),
+                            "Retry doctor after correcting the completion signing key configuration.",
+                        ));
                     }
                     CompletionKeyError::Invalid { path, .. }
                     | CompletionKeyError::Repeated { second: path, .. }
                     | CompletionKeyError::PreviousEqualsCurrent { previous: path, .. } => {
-                        (path, "casework.runtime.invalid-completion-key")
+                        let segments: Vec<&str> = path.split('.').collect();
+                        diagnostics.push(Diagnostic::error(
+                            "casework.runtime.invalid-completion-key",
+                            pointer_to(&segments),
+                            error.to_string(),
+                            "Retry doctor after correcting the completion signing key configuration.",
+                        ));
                     }
-                };
-                let (section, field) = field.split_once('.').expect("completion key section");
-                let (destination, member) = field.rsplit_once('.').expect("completion key member");
-                diagnostics.push(Diagnostic::error(
-                    code,
-                    pointer_to(&[section, destination, member]),
-                    error.to_string(),
-                    "Retry doctor after correcting the completion signing key configuration.",
-                ));
+                }
             }
         }
         if diagnostics.is_empty() {
@@ -1399,22 +1356,16 @@ impl RuntimeConfig {
     }
 
     fn check_review_completion_destinations(&self, findings: &mut Vec<RuntimeConfigError>) {
-        for (destination_id, destination) in &self.review_completion_destinations {
-            if destination_id.is_empty() {
-                findings.push(RuntimeConfigError::InvalidReviewCompletionDestination {
-                    path: "reviewCompletionDestinations".to_owned(),
-                    pointer: "/reviewCompletionDestinations".to_owned(),
-                    reason: "must not hold an empty destination id",
-                });
-            }
-            if !valid_review_completion_url(&destination.url) {
-                let segments = ["reviewCompletionDestinations", destination_id, "url"];
-                findings.push(RuntimeConfigError::InvalidReviewCompletionDestination {
-                    path: segments.join("."),
-                    pointer: pointer_to(&segments),
-                    reason: "must be an https URL with a host, or an http URL on a loopback literal (127.0.0.0/8, ::1 or ::ffff:127.0.0.0/104), without userinfo, query, or fragment",
-                });
-            }
+        for (destination_id, destination) in &self.destinations.hooks {
+            let pointer = format!(
+                "/destinations/hooks/{}",
+                escape_pointer_segment(destination_id)
+            );
+            findings.extend(
+                check_hook_destination(destination_id, destination, &pointer)
+                    .into_iter()
+                    .map(|diagnostic| RuntimeConfigError::HookDestination(Box::new(diagnostic))),
+            );
         }
     }
 
@@ -1757,7 +1708,8 @@ impl RuntimeConfig {
             .filter_map(|producer| producer.completion.as_ref())
             .any(|completion| {
                 !self
-                    .review_completion_destinations
+                    .destinations
+                    .hooks
                     .contains_key(&completion.destination_id)
             })
         {
@@ -2024,24 +1976,235 @@ fn valid_delegated_scope(scope: &str) -> bool {
             .all(|byte| (0x21..=0x7e).contains(&byte) && byte != b'"' && byte != b'\\')
 }
 
-fn valid_review_completion_url(raw: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(raw) else {
-        return false;
-    };
+pub(crate) fn declared_hook_transport(config: &UrlHookDestinationConfig) -> Option<TransportClass> {
+    config
+        .transport
+        .as_ref()
+        .map(|transport| match transport.get() {
+            DestinationTransport::VerifiedTls => TransportClass::VerifiedTls,
+            DestinationTransport::LoopbackPlaintext => TransportClass::LoopbackPlaintext,
+            DestinationTransport::PrivateNetworkPlaintext => {
+                TransportClass::PrivateNetworkPlaintext
+            }
+        })
+}
+
+/// Largest serialized review completion body accepted by the outbound template.
+pub(crate) const MAX_COMPLETION_BODY_BYTES: usize = 16 * 1024;
+
+pub(crate) struct HookDestinationRefusal {
+    pub(crate) code: &'static str,
+    pub(crate) member: String,
+    pub(crate) dotted_path: String,
+    pub(crate) at_key: bool,
+    pub(crate) message: String,
+    pub(crate) suggested_action: &'static str,
+}
+
+fn check_hook_destination_id(id: &str, pointer: &str) -> Result<(), HookDestinationRefusal> {
+    if !valid_hook_destination_id(id) {
+        return Err(HookDestinationRefusal {
+            code: "config.invalid-value",
+            member: pointer.to_owned(),
+            dotted_path: format!("destinations.hooks.{id}"),
+            at_key: true,
+            message:
+                "hook destination identifier must be a lowercase local identifier ending with a letter or digit"
+                    .to_owned(),
+            suggested_action:
+                "Rename the hook destination under destinations.hooks so it starts with a lowercase letter and ends with a lowercase letter or digit.",
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn build_hook_destination(
+    id: &str,
+    config: &UrlHookDestinationConfig,
+    pointer: &str,
+) -> Result<(EventDestinationPolicy, EventDestinationRequestTemplate), HookDestinationRefusal> {
+    check_hook_destination_id(id, pointer)?;
+    let url = config.url.to_url();
     if !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
+        || url.host_str().is_none()
     {
-        return false;
+        return Err(HookDestinationRefusal {
+            code: "config.invalid-value",
+            member: format!("{pointer}/url"),
+            dotted_path: format!("destinations.hooks.{id}.url"),
+            at_key: false,
+            message:
+                "the hook destination URL must have a host and no userinfo, query, or fragment"
+                    .to_owned(),
+            suggested_action:
+                "Write an absolute https or http URL without userinfo, query, or fragment.",
+        });
     }
-    match url.scheme() {
-        "https" => url.host_str().is_some(),
-        "http" => url
-            .host_str()
-            .is_some_and(|host| loopback::loopback_literal(host).is_some()),
-        _ => false,
+    let ranges = config
+        .allowed_private_cidrs
+        .ranges()
+        .map_err(|_| HookDestinationRefusal {
+            code: "config.invalid-value",
+            member: format!("{pointer}/allowedPrivateCidrs"),
+            dotted_path: format!("destinations.hooks.{id}.allowedPrivateCidrs"),
+            at_key: false,
+            message: "allowedPrivateCidrs contains an invalid private CIDR range".to_owned(),
+            suggested_action: "Write canonical RFC 1918, RFC 6598, or IPv6 ULA CIDR ranges.",
+        })?;
+    let selected =
+        select_destination(&url, declared_hook_transport(config), &ranges).map_err(|error| {
+            let member = match error {
+                DestinationSelectionError::TransportSchemeMismatch
+                | DestinationSelectionError::TransportHostMismatch
+                | DestinationSelectionError::PrivateNetworkRequiresRanges => "transport",
+                _ => "url",
+            };
+            HookDestinationRefusal {
+                code: error.code(),
+                member: format!("{pointer}/{member}"),
+                dotted_path: format!("destinations.hooks.{id}.{member}"),
+                at_key: false,
+                message: error.to_string(),
+                suggested_action: error.fix(),
+            }
+        })?;
+    let policy = EventDestinationPolicy::from_selected(id, &selected).map_err(|error| {
+        if matches!(
+            error,
+            DestinationPolicyError::OriginIdTooLong | DestinationPolicyError::InvalidOriginId
+        ) {
+            HookDestinationRefusal {
+                code: "config.invalid-value",
+                member: pointer.to_owned(),
+                dotted_path: format!("destinations.hooks.{id}"),
+                at_key: true,
+                message: error.to_string(),
+                suggested_action:
+                    "Rename the hook destination under destinations.hooks so it starts with a lowercase letter and ends with a lowercase letter or digit.",
+            }
+        } else {
+            HookDestinationRefusal {
+                code: "config.invalid-value",
+                member: format!("{pointer}/url"),
+                dotted_path: format!("destinations.hooks.{id}.url"),
+                at_key: false,
+                message: error.to_string(),
+                suggested_action: "Use an https URL, a loopback http URL, or http with transport: private-network-plaintext and allowedPrivateCidrs.",
+            }
+        }
+    })?;
+    let path = if url.path().is_empty() {
+        "/"
+    } else {
+        url.path()
+    };
+    let request_template = EventDestinationRequestTemplate::signed_recipient_event_delivery(
+        path,
+        MAX_COMPLETION_BODY_BYTES,
+        MAX_DESTINATION_TARGET_BYTES
+            + MAX_DESTINATION_REQUEST_HEADER_BYTES
+            + MAX_COMPLETION_BODY_BYTES,
+    )
+    .map_err(|error| HookDestinationRefusal {
+        code: "config.invalid-value",
+        member: format!("{pointer}/url"),
+        dotted_path: format!("destinations.hooks.{id}.url"),
+        at_key: false,
+        message: format!("hook destination URL path is not an admissible fixed path: {error}"),
+        suggested_action:
+            "Use a canonical ASCII URL path without empty segments ('//'), dot segments, semicolons, or percent-encoding.",
+    })?;
+    Ok((policy, request_template))
+}
+
+fn check_hook_destination(
+    id: &str,
+    config: &UrlHookDestinationConfig,
+    pointer: &str,
+) -> Vec<Diagnostic> {
+    let mut found = Vec::new();
+    if let Err(refusal) = check_hook_destination_id(id, pointer) {
+        found.push(Diagnostic::error(
+            refusal.code,
+            refusal.member,
+            refusal.message,
+            refusal.suggested_action,
+        ));
     }
+    found.extend(
+        config
+            .allowed_private_cidrs
+            .check(&format!("{pointer}/allowedPrivateCidrs")),
+    );
+    if found.is_empty() {
+        if let Err(refusal) = build_hook_destination(id, config, pointer) {
+            found.push(Diagnostic::error(
+                refusal.code,
+                refusal.member,
+                refusal.message,
+                refusal.suggested_action,
+            ));
+        }
+    }
+    found
+}
+
+fn hook_destination_diagnostics(
+    check: &RuntimeFileCheck<RuntimeConfig>,
+    config: &RuntimeConfig,
+) -> Vec<Diagnostic> {
+    let mut found = Vec::new();
+    for (id, destination) in &config.destinations.hooks {
+        let pointer = format!("/destinations/hooks/{}", escape_pointer_segment(id));
+        let has_id_error = if let Err(refusal) = check_hook_destination_id(id, &pointer) {
+            found.push(check.error_at_key(
+                RUNTIME_CONFIG_KIND,
+                refusal.code,
+                &refusal.member,
+                refusal.message,
+                refusal.suggested_action,
+            ));
+            true
+        } else {
+            false
+        };
+        let ranges = format!("{pointer}/allowedPrivateCidrs");
+        let range_errors =
+            destination
+                .allowed_private_cidrs
+                .check_file(&ranges, check, RUNTIME_CONFIG_KIND);
+        let has_range_errors = !range_errors.is_empty();
+        found.extend(range_errors);
+        let deferred = check.defers(&format!("{pointer}/url"))
+            || check.defers(&format!("{pointer}/transport"))
+            || check.defers_within(&ranges);
+        if !has_id_error && !has_range_errors && !deferred {
+            if let Err(refusal) = build_hook_destination(id, destination, &pointer) {
+                let diagnostic = if refusal.at_key {
+                    check.error_at_key(
+                        RUNTIME_CONFIG_KIND,
+                        refusal.code,
+                        &refusal.member,
+                        refusal.message,
+                        refusal.suggested_action,
+                    )
+                } else {
+                    check.error_at(
+                        RUNTIME_CONFIG_KIND,
+                        refusal.code,
+                        &refusal.member,
+                        refusal.message,
+                        refusal.suggested_action,
+                    )
+                };
+                found.push(diagnostic);
+            }
+        }
+    }
+    found
 }
 
 /// What an offline check of one runtime file found (CFG-CHECK-1).
@@ -2061,40 +2224,54 @@ fn runtime_identifier_collision_diagnostics(
     check: &RuntimeFileCheck<RuntimeConfig>,
     config: &RuntimeConfig,
 ) -> Vec<Diagnostic> {
-    let ids = config
-        .context_providers
-        .keys()
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    registry_platform_yaml::lookalike_local_id_pairs(ids.iter().copied())
-        .into_iter()
-        .map(|(first, second)| {
-            let first_pointer = format!(
-                "/contextProviders/{}",
-                escape_pointer_segment(ids[first])
-            );
-            let second_pointer = format!(
-                "/contextProviders/{}",
-                escape_pointer_segment(ids[second])
-            );
+    let namespaces: [(&str, &str, &str, Vec<&str>); 2] = [
+        (
+            "/contextProviders",
+            "casework.runtime.context-provider-id-collision",
+            "Rename one context provider identifier so the definitions remain distinct after separator normalization.",
+            config
+                .context_providers
+                .keys()
+                .map(String::as_str)
+                .collect(),
+        ),
+        (
+            "/destinations/hooks",
+            "casework.runtime.hook-destination-id-collision",
+            "Rename one hook destination identifier so the definitions remain distinct after separator normalization.",
+            config
+                .destinations
+                .hooks
+                .keys()
+                .map(String::as_str)
+                .collect(),
+        ),
+    ];
+    let mut diagnostics = Vec::new();
+    for (prefix, code, action, ids) in namespaces {
+        for (first, second) in registry_platform_yaml::lookalike_local_id_pairs(ids.iter().copied())
+        {
+            let first_pointer = format!("{prefix}/{}", escape_pointer_segment(ids[first]));
+            let second_pointer = format!("{prefix}/{}", escape_pointer_segment(ids[second]));
             let mut diagnostic = check.error_at_key(
                 RUNTIME_CONFIG_KIND,
-                "casework.runtime.context-provider-id-collision",
+                code,
                 &second_pointer,
                 format!(
                     "local identifiers `{}` and `{}` differ only by `-` versus `_`",
                     ids[first], ids[second]
                 ),
-                "Rename one context provider identifier so the definitions remain distinct after separator normalization.",
+                action,
             );
             check.add_related_key(
                 &mut diagnostic,
                 &first_pointer,
                 format!("the other definition is `{}`", ids[first]),
             );
-            diagnostic
-        })
-        .collect()
+            diagnostics.push(diagnostic);
+        }
+    }
+    diagnostics
 }
 
 /// Check the runtime file at the absolute `path` as `casework serve` reads
@@ -2134,6 +2311,7 @@ pub fn check_runtime(
                 .map(|finding| positioned(&check, finding)),
         );
         diagnostics.extend(issuer_set_diagnostics(&check, &loaded.config));
+        diagnostics.extend(hook_destination_diagnostics(&check, &loaded.config));
         diagnostics.extend(runtime_identifier_collision_diagnostics(
             &check,
             &loaded.config,
@@ -2156,7 +2334,11 @@ pub fn check_runtime(
 /// problem of the issuer set are each placed by their own check, which also
 /// names the other location involved.
 fn positioned_here(finding: &RuntimeConfigError) -> bool {
-    !finding.is_identifier_collision() && !matches!(finding, RuntimeConfigError::IssuerSet(_))
+    !finding.is_identifier_collision()
+        && !matches!(
+            finding,
+            RuntimeConfigError::IssuerSet(_) | RuntimeConfigError::HookDestination(_)
+        )
 }
 
 /// The issuer set's own findings, each at its position, with any other entry
@@ -2200,6 +2382,7 @@ pub fn startup_report(
         .map(|finding| positioned(&check, finding))
         .collect();
     diagnostics.extend(issuer_set_diagnostics(&check, config));
+    diagnostics.extend(hook_destination_diagnostics(&check, config));
     diagnostics.extend(runtime_identifier_collision_diagnostics(&check, config));
     let report = check.report_with(RUNTIME_CONFIG_KIND, diagnostics);
     (!report.is_empty()).then_some(report)
@@ -2280,7 +2463,9 @@ fn stand_in_for(pointer: &str) -> &'static str {
         | ["taskAuthority", "issuer" | "exchangeAudience"]
         | ["taskAuthority", "statusClients", _]
         | ["contextProviders", _, "baseUrl" | "tokenEndpoint" | "clientAssertionAudience" | "resource"]
-        | ["reviewCompletionDestinations", _, "url"] => "https://deferred.invalid",
+        | ["destinations", "hooks", _, "url"] => "https://deferred.invalid",
+        ["destinations", "hooks", _, "transport"] => "verified-tls",
+        ["destinations", "hooks", _, "allowedPrivateCidrs", _] => "10.0.0.0/8",
         ["contextProviders", _, "humanSourceAuthentication", "audience"] => {
             "https://deferred-human-source.invalid"
         }
@@ -2687,18 +2872,29 @@ mod tests {
 
     #[test]
     fn a_review_completion_destination_may_use_http_only_on_a_loopback_address() {
+        let admitted_url = |url: &str| {
+            serde_json::from_value::<UrlHookDestinationConfig>(json!({
+                "url": url,
+                "hmacSha256KeyRef": "secret:file/completion-key",
+            }))
+            .ok()
+            .is_some_and(|destination| {
+                build_hook_destination("receiver", &destination, "/destinations/hooks/receiver")
+                    .is_ok()
+            })
+        };
         for admitted in [
             "https://completion.example.test/reviews",
             "http://127.0.0.1:9000/reviews",
             "http://127.0.0.2/reviews",
             "http://[::1]:9000/reviews",
             "http://[::ffff:127.0.0.1]/reviews",
-        ] {
-            assert!(valid_review_completion_url(admitted), "{admitted}");
-        }
-        for refused in [
             "http://localhost/reviews",
             "http://LOCALHOST:9000/reviews",
+        ] {
+            assert!(admitted_url(admitted), "{admitted}");
+        }
+        for refused in [
             "http://localhost./reviews",
             "http://app.localhost/reviews",
             "http://10.0.0.1/reviews",
@@ -2706,8 +2902,85 @@ mod tests {
             "http://completion.example.test/reviews",
             "http://127.0.0.1@example.test/reviews",
         ] {
-            assert!(!valid_review_completion_url(refused), "{refused}");
+            assert!(!admitted_url(refused), "{refused}");
         }
+    }
+
+    #[test]
+    fn hook_destinations_honour_transport_and_allowed_private_cidrs() {
+        let directory = tempfile::tempdir().unwrap();
+        let (_, _, project) = referenced_policy();
+        let hook_findings = |hook: serde_json::Value| {
+            let mut value = operator_value(directory.path(), directory.path());
+            value["destinations"] = json!({"hooks": {"receiver": hook}});
+            read_operator(&value, directory.path())
+                .findings(Some(&project))
+                .into_iter()
+                .filter(|finding| {
+                    finding
+                        .pointer()
+                        .starts_with("/destinations/hooks/receiver")
+                })
+                .map(|finding| (finding.code().to_owned(), finding.pointer()))
+                .collect::<Vec<_>>()
+        };
+
+        assert!(
+            hook_findings(json!({
+                "url": "http://10.0.0.5/reviews",
+                "transport": "private-network-plaintext",
+                "allowedPrivateCidrs": ["10.0.0.0/24"],
+                "hmacSha256KeyRef": "secret:file/completion-key",
+            }))
+            .is_empty(),
+            "private-network-plaintext with matching CIDR is admitted"
+        );
+        assert!(
+            !hook_findings(json!({
+                "url": "http://10.0.0.5/reviews",
+                "transport": "private-network-plaintext",
+                "hmacSha256KeyRef": "secret:file/completion-key",
+            }))
+            .is_empty(),
+            "private-network-plaintext without allowedPrivateCidrs is refused"
+        );
+        assert!(
+            !hook_findings(json!({
+                "url": "http://10.0.0.5/reviews",
+                "transport": "private-network-plaintext",
+                "allowedPrivateCidrs": ["192.168.0.0/24"],
+                "hmacSha256KeyRef": "secret:file/completion-key",
+            }))
+            .is_empty(),
+            "private-network-plaintext with literal outside allowedPrivateCidrs is refused"
+        );
+        assert!(
+            !hook_findings(json!({
+                "url": "http://127.0.0.1:9000/reviews",
+                "transport": "verified-tls",
+                "hmacSha256KeyRef": "secret:file/completion-key",
+            }))
+            .is_empty(),
+            "verified-tls refuses plaintext loopback"
+        );
+        assert!(
+            hook_findings(json!({
+                "url": "https://completion.example.test/reviews",
+                "transport": "verified-tls",
+                "allowedPrivateCidrs": ["10.0.0.0/24"],
+                "hmacSha256KeyRef": "secret:file/completion-key",
+            }))
+            .is_empty(),
+            "verified-tls with allowedPrivateCidrs is admitted for private HTTPS targets"
+        );
+        assert!(
+            !hook_findings(json!({
+                "url": "http://10.0.0.5/reviews",
+                "hmacSha256KeyRef": "secret:file/completion-key",
+            }))
+            .is_empty(),
+            "omitted transport refuses private plaintext"
+        );
     }
 
     #[test]
@@ -3187,8 +3460,10 @@ mod tests {
                 "generation":"test-generation"
             }
         }});
-        value["reviewCompletionDestinations"] = json!({
-            "receiver./key":{"url":"https://completion.example.test/reviews","hmacSha256KeyRef":"secret:file/current","previousHmacSha256KeyRef":"secret:file/previous"}
+        value["destinations"] = json!({
+            "hooks": {
+                "receiver-key": {"url":"https://completion.example.test/reviews","hmacSha256KeyRef":"secret:file/current","previousHmacSha256KeyRef":"secret:file/previous"}
+            }
         });
         let config = read_operator(&value, root.path());
         let resolver = SecretResolver::new(
@@ -3214,8 +3489,8 @@ mod tests {
                 "/contextProviders/facility/clientAssertionKeyRef",
                 "/contextProviders/facility/delegatedDisplayExchange/clientIdRef",
                 "/contextProviders/facility/delegatedDisplayExchange/clientAssertionKeyRef",
-                "/reviewCompletionDestinations/receiver.~1key/hmacSha256KeyRef",
-                "/reviewCompletionDestinations/receiver.~1key/previousHmacSha256KeyRef"
+                "/destinations/hooks/receiver-key/hmacSha256KeyRef",
+                "/destinations/hooks/receiver-key/previousHmacSha256KeyRef"
             ]
         );
         assert!(!report.render_human().contains("secret:file/"));
@@ -3300,14 +3575,210 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("registry_main");
-        value["reviewCompletionDestinations"] = json!({
-            "registry_main": {"url": "https://completion.example.test/reviews"}
+        value["destinations"] = json!({
+            "hooks": {
+                "registry_main": {
+                    "url": "https://completion.example.test/reviews",
+                    "hmacSha256KeyRef": "secret:file/completion-key"
+                }
+            }
         });
         let path = write_operator(&value, directory.path());
         assert!(check_runtime(&path, None, false, TEST_POSTURE)
             .diagnostics
             .iter()
             .all(|diagnostic| !diagnostic.code.ends_with("-id-collision")));
+    }
+
+    #[test]
+    fn hook_destination_ids_refuse_separator_collisions() {
+        fn key_position(text: &str, id: &str) -> (usize, usize) {
+            text.lines()
+                .enumerate()
+                .find_map(|(line, text)| {
+                    (text.trim_start() == format!("{id}:")).then(|| {
+                        (
+                            line + 1,
+                            text.find(id).expect("key begins on its source line") + 1,
+                        )
+                    })
+                })
+                .expect("runtime key is authored")
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut value = operator_value(directory.path(), directory.path());
+        value["destinations"] = json!({
+            "hooks": {
+                "review-out": {
+                    "url": "https://completion.example.test/reviews",
+                    "hmacSha256KeyRef": "secret:file/first-key"
+                },
+                "review_out": {
+                    "url": "https://completion.example.test/other",
+                    "hmacSha256KeyRef": "secret:file/second-key"
+                }
+            }
+        });
+        let config = read_operator(&value, directory.path());
+        assert!(config
+            .findings(None)
+            .iter()
+            .any(|finding| matches!(finding, RuntimeConfigError::HookDestinationIdCollision)));
+        let path = write_operator(&value, directory.path());
+        let text = std::fs::read_to_string(&path).unwrap();
+        let check = check_runtime(&path, None, false, TEST_POSTURE);
+        let collisions = check
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.code == "casework.runtime.hook-destination-id-collision"
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(collisions.len(), 1, "{collisions:?}");
+        let diagnostic = collisions[0];
+        assert_eq!(diagnostic.path, "/destinations/hooks/review_out");
+        assert_eq!(diagnostic.related.len(), 1);
+        assert_eq!(diagnostic.related[0].path, "/destinations/hooks/review-out");
+        let source = diagnostic.source.as_ref().expect("primary source");
+        assert_eq!(
+            (source.line.unwrap(), source.column.unwrap()),
+            key_position(&text, "review_out")
+        );
+        assert_eq!(
+            (
+                diagnostic.related[0].line.unwrap(),
+                diagnostic.related[0].column.unwrap(),
+            ),
+            key_position(&text, "review-out")
+        );
+        let startup = startup_report(
+            &path,
+            &RuntimeConfigError::HookDestinationIdCollision,
+            TEST_POSTURE,
+        )
+        .expect("startup report includes hook destination collision");
+        assert!(startup.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "casework.runtime.hook-destination-id-collision"
+                && diagnostic.path == "/destinations/hooks/review_out"
+        }));
+    }
+
+    #[test]
+    fn check_runtime_startup_and_doctor_agree_on_hook_destination_id_and_fixed_path() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let secrets = root.path().join("secrets");
+        std::fs::create_dir(&secrets).unwrap();
+        std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let key_file = secrets.join("completion-key");
+        std::fs::write(&key_file, [0x42_u8; 32]).unwrap();
+        std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let resolver =
+            SecretResolver::new([registry_platform_config::SecretProvider::File], &secrets)
+                .unwrap();
+
+        let cases = [
+            (
+                "coordinator_",
+                "https://coordinator.example.org/v1/review-completions",
+                "/destinations/hooks/coordinator_",
+            ),
+            (
+                "coordinator",
+                "https://coordinator.example.org/v1//review-completions",
+                "/destinations/hooks/coordinator/url",
+            ),
+            (
+                "coordinator",
+                "https://coordinator.example.org/v1/review%2Dcompletions",
+                "/destinations/hooks/coordinator/url",
+            ),
+            (
+                "coordinator",
+                "https://coordinator.example.org/v1/review;a=1",
+                "/destinations/hooks/coordinator/url",
+            ),
+        ];
+
+        for (id, url, expected_pointer) in cases {
+            let mut value = operator_value(root.path(), root.path());
+            value["destinations"] = json!({
+                "hooks": {
+                    id: {
+                        "url": url,
+                        "hmacSha256KeyRef": "secret:file/completion-key"
+                    }
+                }
+            });
+            let config = read_operator(&value, root.path());
+            let finding = config
+                .findings(None)
+                .into_iter()
+                .find(|finding| matches!(finding, RuntimeConfigError::HookDestination(_)))
+                .unwrap_or_else(|| panic!("expected HookDestination refusal for {id} {url}"));
+            assert_eq!(finding.pointer(), expected_pointer, "{id} {url}");
+
+            let path = write_operator(&value, root.path());
+            let check = check_runtime(&path, None, false, TEST_POSTURE);
+            assert!(
+                check.diagnostics.iter().any(|diagnostic| {
+                    diagnostic.code == "config.invalid-value" && diagnostic.path == expected_pointer
+                }),
+                "check_runtime missed {id} {url}: {:?}",
+                check.diagnostics
+            );
+            let startup = startup_report(&path, &finding, TEST_POSTURE)
+                .expect("startup report positions hook destination refusal");
+            assert!(
+                startup.diagnostics().iter().any(|diagnostic| {
+                    diagnostic.code == "config.invalid-value" && diagnostic.path == expected_pointer
+                }),
+                "startup_report missed {id} {url}: {:?}",
+                startup.diagnostics()
+            );
+
+            let doctor = config
+                .check_runtime_secrets(&resolver)
+                .expect_err("doctor must refuse invalid hook destination");
+            let destination_diagnostic = doctor
+                .diagnostics()
+                .iter()
+                .find(|diagnostic| {
+                    diagnostic.code == "casework.runtime.invalid-review-completion-destination"
+                })
+                .unwrap_or_else(|| panic!("doctor missed destination refusal for {id} {url}"));
+            assert_eq!(destination_diagnostic.path, expected_pointer, "{id} {url}");
+            assert!(
+                !destination_diagnostic
+                    .suggested_action
+                    .contains("signing key"),
+                "doctor must not blame signing keys for destination policy refusal: {}",
+                destination_diagnostic.suggested_action
+            );
+        }
+
+        // Trailing-separator destination id is refused offline even when url is deferred.
+        let mut deferred = operator_value(root.path(), root.path());
+        deferred["destinations"] = json!({
+            "hooks": {
+                "coordinator_": {
+                    "url": "${COMPLETION_URL}",
+                    "hmacSha256KeyRef": "secret:file/completion-key"
+                }
+            }
+        });
+        let path = write_operator(&deferred, root.path());
+        let check = check_runtime(&path, None, false, TEST_POSTURE);
+        assert!(
+            check.diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == "config.invalid-value"
+                    && diagnostic.path == "/destinations/hooks/coordinator_"
+            }),
+            "deferred URL must not hide invalid hook destination id: {:?}",
+            check.diagnostics
+        );
     }
 
     #[test]
@@ -4203,6 +4674,8 @@ pub enum RuntimeConfigError {
     InvalidDatabaseId,
     #[error("contextProviders contains identifiers that differ only by `-` versus `_`")]
     ContextProviderIdCollision,
+    #[error("destinations.hooks contains identifiers that differ only by `-` versus `_`")]
+    HookDestinationIdCollision,
     #[error("the operated runtime path {0} must be absolute")]
     RelativeOperatedPath(&'static str),
     #[error("the Casework project is invalid")]
@@ -4286,14 +4759,12 @@ pub enum RuntimeConfigError {
         pointer: String,
         reason: String,
     },
-    #[error("{path} {reason}")]
-    InvalidReviewCompletionDestination {
-        path: String,
-        pointer: String,
-        reason: &'static str,
-    },
+    /// A problem of a hook destination binding, as the shared transport and
+    /// range checks report it.
+    #[error("{}", .0.message)]
+    HookDestination(Box<Diagnostic>),
     #[error(
-        "reviewCompletionDestinations must configure every destination casework.yaml trustedProducers.PRODUCER_ID.completion.destinationId names"
+        "destinations.hooks must configure every destination casework.yaml trustedProducers.PRODUCER_ID.completion.destinationId names"
     )]
     UnconfiguredReviewCompletionDestination,
     #[error(transparent)]
@@ -4312,7 +4783,10 @@ const REBUILD_PACKAGE: &str =
 
 impl RuntimeConfigError {
     fn is_identifier_collision(&self) -> bool {
-        matches!(self, Self::ContextProviderIdCollision)
+        matches!(
+            self,
+            Self::ContextProviderIdCollision | Self::HookDestinationIdCollision
+        )
     }
 
     /// The dotted member path of a refusal that carries no pointer of its
@@ -4324,6 +4798,7 @@ impl RuntimeConfigError {
             Self::InvalidKind => "kind",
             Self::InvalidDatabaseId => "identity.databaseId",
             Self::ContextProviderIdCollision => "contextProviders",
+            Self::HookDestinationIdCollision => "destinations.hooks",
             Self::RelativeOperatedPath(path) => path,
             Self::Oidc => "authentication.oidc",
             Self::InvalidListener => "listener.bind",
@@ -4338,18 +4813,18 @@ impl RuntimeConfigError {
             Self::DevelopmentOnly(_) => "authentication.oidc.issuers",
             Self::InvalidAuditDestination(error) => audit_field(error),
             Self::InvalidContextProviders => "contextProviders",
-            Self::UnconfiguredReviewCompletionDestination => "reviewCompletionDestinations",
+            Self::UnconfiguredReviewCompletionDestination => "destinations.hooks",
             Self::PackageDigest(_) => "package.expectedDigest",
             // Located by `pointer` itself.
             Self::Load(_)
             | Self::ReadReport(_)
             | Self::IssuerSet(_)
+            | Self::HookDestination(_)
             | Self::PrincipalClaimConflict
             | Self::AllowedClientsRequired { .. }
             | Self::UnknownIssuerAccessProfile { .. }
             | Self::OidcJwksSecret { .. }
             | Self::BindingSecret { .. }
-            | Self::InvalidReviewCompletionDestination { .. }
             | Self::InvalidContextProvider { .. }
             | Self::InvalidTaskAuthority { .. }
             | Self::InvalidDelegatedStaffReader { .. }
@@ -4377,12 +4852,13 @@ impl RuntimeConfigError {
                     .unwrap_or_default()
             }
             Self::BindingSecret { pointer, .. }
-            | Self::InvalidReviewCompletionDestination { pointer, .. }
             | Self::InvalidContextProvider { pointer, .. }
             | Self::InvalidTaskAuthority { pointer, .. }
             | Self::InvalidDelegatedStaffReader { pointer, .. } => pointer.clone(),
             Self::MissingIdentity => "/identity".to_owned(),
-            Self::IssuerSet(diagnostic) => diagnostic.path.clone(),
+            Self::IssuerSet(diagnostic) | Self::HookDestination(diagnostic) => {
+                diagnostic.path.clone()
+            }
             Self::AllowedClientsRequired { issuer } => pointer_to(&[
                 "authentication",
                 "oidc",
@@ -4432,13 +4908,14 @@ impl RuntimeConfigError {
                         diagnostic.code.as_str()
                     })
             }
-            Self::IssuerSet(diagnostic) => &diagnostic.code,
+            Self::IssuerSet(diagnostic) | Self::HookDestination(diagnostic) => &diagnostic.code,
             Self::Block(error) | Self::BindingSecret { error, .. } => block_finding(error).0,
             Self::InvalidApiVersion => "casework.runtime.unsupported-api-version",
             Self::InvalidKind => "casework.runtime.wrong-kind",
             Self::MissingIdentity => "casework.runtime.missing-identity",
             Self::InvalidDatabaseId => "casework.runtime.invalid-database-id",
             Self::ContextProviderIdCollision => "casework.runtime.context-provider-id-collision",
+            Self::HookDestinationIdCollision => "casework.runtime.hook-destination-id-collision",
             Self::RelativeOperatedPath(_) => "casework.runtime.relative-path",
             Self::Project(_) => "casework.package.invalid-project",
             Self::PolicyUnreadable => "casework.package.unreadable-project",
@@ -4463,9 +4940,6 @@ impl RuntimeConfigError {
             Self::InvalidAuditDestination(_) => "casework.runtime.invalid-audit",
             Self::InvalidContextProviders => "casework.runtime.context-providers-mismatch",
             Self::InvalidContextProvider { .. } => "casework.runtime.invalid-context-provider",
-            Self::InvalidReviewCompletionDestination { .. } => {
-                "casework.runtime.invalid-review-completion-destination"
-            }
             Self::UnconfiguredReviewCompletionDestination => {
                 "casework.runtime.unconfigured-review-completion-destination"
             }
@@ -4485,7 +4959,9 @@ impl RuntimeConfigError {
                 return registry_platform_config::deciding_diagnostic(report.diagnostics())
                     .map_or_else(|| Self::Invalid.suggested_action(), |diagnostic| diagnostic.suggested_action.clone())
             }
-            Self::IssuerSet(diagnostic) => return diagnostic.suggested_action.clone(),
+            Self::IssuerSet(diagnostic) | Self::HookDestination(diagnostic) => {
+                return diagnostic.suggested_action.clone()
+            }
             Self::Block(error) | Self::BindingSecret { error, .. } => block_finding(error).1,
             Self::InvalidApiVersion => {
                 "Write apiVersion: id.registrystack.org/formats/casework/runtime/v1alpha1."
@@ -4499,6 +4975,9 @@ impl RuntimeConfigError {
             }
             Self::ContextProviderIdCollision => {
                 "Rename one context provider identifier so the definitions remain distinct after separator normalization."
+            }
+            Self::HookDestinationIdCollision => {
+                "Rename one hook destination identifier so the definitions remain distinct after separator normalization."
             }
             Self::RelativeOperatedPath(path) => {
                 return format!("Write {path} as an absolute path.");
@@ -4544,11 +5023,8 @@ impl RuntimeConfigError {
             Self::InvalidContextProvider { .. } => {
                 "Correct the context provider member so it meets the rule the message names."
             }
-            Self::InvalidReviewCompletionDestination { .. } => {
-                "Give the destination a non-empty id and an https URL with a host, or an http URL on a loopback literal (127.0.0.0/8, ::1 or ::ffff:127.0.0.0/104) for local development."
-            }
             Self::UnconfiguredReviewCompletionDestination => {
-                "Add a reviewCompletionDestinations entry for each destination casework.yaml trustedProducers.PRODUCER_ID.completion.destinationId names."
+                "Add a destinations.hooks entry for each destination casework.yaml trustedProducers.PRODUCER_ID.completion.destinationId names."
             }
             Self::DatabaseTransport(error) => error.suggested_action(),
             Self::DevelopmentOnly(error) => {

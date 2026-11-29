@@ -1776,9 +1776,9 @@ class Journey:
                 "jwksSource": {"type": "static", "documentRef": "secret:file/casework-jwks"}}}}},
             "audit": {"path": str(self.root / "audit/review-casework.ndjson"), "hashKeyRef": "secret:file/casework-audit-key"},
             "contextProviders": {},
-            "reviewCompletionDestinations": {"coordinator": {
+            "destinations": {"hooks": {"coordinator": {
                 "url": completion_url, "hmacSha256KeyRef": "secret:file/reviewed-notice-completion-key",
-                "attemptTimeoutMilliseconds": 5000, "maximumAttempts": 10, "retryDelaySeconds": 1}},
+                "attemptTimeoutMilliseconds": 5000, "maximumAttempts": 10}}},
         })
         self.ctl("caseworkctl", "apply", "--runtime-config", runtime)
         child = self.spawn("casework", runtime, "review-casework")

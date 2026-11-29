@@ -10,12 +10,21 @@ use registry_casework_core::ReviewContextProvider;
 use registry_platform_audit::{AuditProfile, AuditWriter};
 use registry_platform_config::{
     DeclaredPosture, Posture, SecretError, SecretReference, SecretResolver,
+    UrlHookDestinationConfig,
 };
 use registry_platform_crypto::delivery_signature::{self, DeliveryKey, DeliveryKeys};
 #[cfg(feature = "postgres-test")]
 use registry_platform_dispatch::postgres::DispatchOutcome;
 use registry_platform_dispatch::postgres::{DispatchWorker, Disposition, WorkerConfig};
-use registry_platform_httputil::{OutboundClientBuilder, PeerPolicy};
+use registry_platform_httputil::destination::{
+    EventDestinationPolicy, EventDestinationRequestTemplate, SignedEventHeaders,
+};
+#[cfg(any(test, feature = "postgres-test"))]
+use registry_platform_httputil::destination::{
+    MAX_DESTINATION_REQUEST_HEADER_BYTES, MAX_DESTINATION_TARGET_BYTES,
+};
+use registry_platform_httputil::PeerPolicy;
+use registry_platform_yaml::escape_pointer_segment;
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -28,16 +37,58 @@ use crate::{
     router, CaseworkAuthenticator, CaseworkService, HttpState, PostgresStore, RuntimeConfig,
 };
 
+/// Fixed delay between retry attempts for review completion deliveries.
+const DEFAULT_COMPLETION_RETRY_DELAY: Duration = Duration::from_secs(30);
+
 pub(crate) struct ReviewCompletionTarget {
-    url: String,
+    policy: EventDestinationPolicy,
+    request_template: EventDestinationRequestTemplate,
     keys: DeliveryKeys,
     timeout: Duration,
     maximum_attempts: u32,
     retry: Duration,
 }
 
+impl ReviewCompletionTarget {
+    #[cfg(any(test, feature = "postgres-test"))]
+    pub(crate) fn for_test(
+        url: &str,
+        keys: DeliveryKeys,
+        timeout: Duration,
+        maximum_attempts: u32,
+        retry: Duration,
+    ) -> Self {
+        let parsed = reqwest::Url::parse(url).expect("test completion URL");
+        let selected = registry_platform_httputil::select::select_destination(&parsed, None, &[])
+            .expect("test completion destination");
+        let policy = EventDestinationPolicy::from_selected("test-completion", &selected)
+            .expect("test completion policy");
+        let path = if parsed.path().is_empty() {
+            "/"
+        } else {
+            parsed.path()
+        };
+        let request_template = EventDestinationRequestTemplate::signed_recipient_event_delivery(
+            path,
+            crate::config::MAX_COMPLETION_BODY_BYTES,
+            MAX_DESTINATION_TARGET_BYTES
+                + MAX_DESTINATION_REQUEST_HEADER_BYTES
+                + crate::config::MAX_COMPLETION_BODY_BYTES,
+        )
+        .expect("test completion template");
+        Self {
+            policy,
+            request_template,
+            keys,
+            timeout,
+            maximum_attempts,
+            retry,
+        }
+    }
+}
+
 fn completion_key_path(id: &str, member: &str) -> String {
-    format!("reviewCompletionDestinations.{id}.{member}")
+    format!("destinations.hooks.{id}.{member}")
 }
 
 fn resolve_completion_key(
@@ -62,10 +113,10 @@ fn resolve_completion_key(
 
 /// Resolve every configured completion destination and its signing keys.
 pub(crate) fn review_completion_targets(
-    configured: &BTreeMap<String, crate::ReviewCompletionRuntimeConfig>,
+    configured: &BTreeMap<String, UrlHookDestinationConfig>,
     secrets: &SecretResolver,
 ) -> Result<BTreeMap<String, Arc<ReviewCompletionTarget>>, Vec<CompletionKeyError>> {
-    use crate::config::{CURRENT_COMPLETION_KEY, PREVIOUS_COMPLETION_KEY};
+    use crate::config::{build_hook_destination, CURRENT_COMPLETION_KEY, PREVIOUS_COMPLETION_KEY};
 
     let mut targets = BTreeMap::new();
     let mut errors = Vec::new();
@@ -90,14 +141,28 @@ pub(crate) fn review_completion_targets(
             });
             continue;
         };
+        let pointer = format!("/destinations/hooks/{}", escape_pointer_segment(id));
+        let (policy, request_template) = match build_hook_destination(id, target, &pointer) {
+            Ok(built) => built,
+            Err(refusal) => {
+                errors.push(CompletionKeyError::Destination {
+                    path: refusal.dotted_path,
+                    pointer: refusal.member,
+                    reason: refusal.message,
+                    suggested_action: refusal.suggested_action,
+                });
+                continue;
+            }
+        };
         targets.insert(
             id.clone(),
             Arc::new(ReviewCompletionTarget {
-                url: target.url.clone(),
+                policy,
+                request_template,
                 keys,
-                timeout: Duration::from_millis(target.attempt_timeout_milliseconds),
-                maximum_attempts: target.maximum_attempts,
-                retry: Duration::from_secs(target.retry_delay_seconds),
+                timeout: Duration::from_millis(u64::from(target.attempt_timeout_milliseconds)),
+                maximum_attempts: u32::from(target.maximum_attempts),
+                retry: DEFAULT_COMPLETION_RETRY_DELAY,
             }),
         );
     }
@@ -131,12 +196,6 @@ pub(crate) fn review_completion_targets(
     }
 }
 
-fn review_completion_client() -> Result<reqwest::Client, RuntimeError> {
-    OutboundClientBuilder::new()
-        .try_build()
-        .map_err(|_| RuntimeError::CompletionConfiguration)
-}
-
 /// The completion delivery worker: one lane, so each delivery is leased
 /// immediately before its remote call and a slow receiver never holds a
 /// lease on the rows behind it.
@@ -149,7 +208,7 @@ async fn review_completion_worker(
 > {
     let targets = Arc::new(targets);
     let dispatcher = completion::completion_dispatcher(store, Arc::clone(&targets)).await?;
-    let transport = completion::CompletionTransport::new(review_completion_client()?, targets);
+    let transport = completion::CompletionTransport::new(targets);
     Ok(DispatchWorker::new(
         dispatcher,
         Arc::new(transport),
@@ -182,7 +241,7 @@ fn completion_failure_diagnostic(destination: &str, attempt: i32, disposition: D
 
 async fn validate_retained_completion_destinations(
     store: &PostgresStore,
-    configured: &BTreeMap<String, crate::ReviewCompletionRuntimeConfig>,
+    configured: &BTreeMap<String, UrlHookDestinationConfig>,
 ) -> Result<(), RuntimeError> {
     let client = store.client().await?;
     let retained = client
@@ -216,13 +275,14 @@ pub async fn validate_retained_completion_destinations_for_test(
         .map(|id| {
             (
                 (*id).to_owned(),
-                crate::ReviewCompletionRuntimeConfig {
-                    url: "http://127.0.0.1/completion".to_owned(),
+                UrlHookDestinationConfig {
+                    url: registry_platform_yaml::Url::new("http://127.0.0.1/completion").unwrap(),
+                    transport: None,
+                    allowed_private_cidrs: Default::default(),
                     hmac_sha256_key_ref: SecretReference::parse("secret:env/TEST").unwrap(),
                     previous_hmac_sha256_key_ref: None,
                     attempt_timeout_milliseconds: 1_000,
                     maximum_attempts: 1,
-                    retry_delay_seconds: 1,
                 },
             )
         })
@@ -239,18 +299,18 @@ fn test_completion_targets(
 ) -> Result<completion::CompletionTargets, crate::ReviewRuntimeError> {
     Ok(Arc::new(BTreeMap::from([(
         destination_id.to_owned(),
-        Arc::new(ReviewCompletionTarget {
-            url,
-            keys: DeliveryKeys::new(
+        Arc::new(ReviewCompletionTarget::for_test(
+            &url,
+            DeliveryKeys::new(
                 DeliveryKey::new(signing_key.as_bytes())
                     .map_err(|_| crate::ReviewRuntimeError::Invalid)?,
                 None,
             )
             .expect("one validated key"),
-            timeout: Duration::from_secs(30),
+            Duration::from_secs(10),
             maximum_attempts,
-            retry: Duration::from_secs(1),
-        }),
+            Duration::from_secs(1),
+        )),
     )])))
 }
 
@@ -266,8 +326,7 @@ pub async fn dispatch_review_completions_once_for_test(
 ) -> Result<(), crate::ReviewRuntimeError> {
     let targets = test_completion_targets(destination_id, url, signing_key, 3)?;
     let dispatcher = completion::completion_dispatcher(store, Arc::clone(&targets)).await?;
-    let client = review_completion_client().map_err(|_| crate::ReviewRuntimeError::Invalid)?;
-    let transport = completion::CompletionTransport::new(client, targets);
+    let transport = completion::CompletionTransport::new(targets);
     for _ in 0..50 {
         match dispatcher.dispatch_once(&transport).await {
             Ok(DispatchOutcome::Idle) => break,
@@ -370,34 +429,36 @@ pub async fn finish_review_completion_for_test(
 }
 
 async fn deliver_review_completion(
-    client: &reqwest::Client,
     target: &ReviewCompletionTarget,
     delivery: &crate::LeasedReviewCompletion,
 ) -> bool {
-    let Ok(body) = serde_json::to_vec(&delivery.event) else {
+    let Ok(event_value) = serde_json::to_value(&delivery.event) else {
+        return false;
+    };
+    let Ok(body) = registry_platform_canonical_json::canonicalize_json(&event_value) else {
         return false;
     };
     let Ok(now) = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) else {
         return false;
     };
     let timestamp = now.as_secs();
+    let timestamp_str = timestamp.to_string();
     let id = delivery.event.event_id.to_string();
     let Ok(signature) = delivery_signature::sign(&target.keys, &id, timestamp, &body) else {
         return false;
     };
-    let Ok(response) = client
-        .post(&target.url)
-        .timeout(target.timeout)
-        .header("accept", "application/json")
-        .header("content-type", "application/json")
-        .header("webhook-id", id)
-        .header("webhook-timestamp", timestamp.to_string())
-        .header("webhook-signature", signature)
-        .header("registry-recipient-binding", &delivery.recipient_binding)
-        .body(body)
-        .send()
-        .await
-    else {
+    let Ok(request) = target.request_template.render_signed_recipient_event(
+        SignedEventHeaders {
+            id: id.as_bytes(),
+            timestamp: timestamp_str.as_bytes(),
+            signature: signature.as_bytes(),
+        },
+        delivery.recipient_binding.as_bytes(),
+        body,
+    ) else {
+        return false;
+    };
+    let Ok(response) = target.policy.send(request, target.timeout).await else {
         return false;
     };
     // Acknowledgement is decided from the status line. Dropping the response
@@ -602,8 +663,7 @@ pub async fn serve_from_path(
         PostgresStore::connect_runtime(&config.database, &secrets, loaded.development.as_ref())?
             .with_audit(audit.clone());
     store.ready().await?;
-    validate_retained_completion_destinations(&store, &config.review_completion_destinations)
-        .await?;
+    validate_retained_completion_destinations(&store, &config.destinations.hooks).await?;
 
     let providers = build_context_providers(&config, &package, &secrets, declared.posture)?;
     let provider_refs = providers
@@ -665,14 +725,12 @@ pub async fn serve_from_path(
         .with_task_authority(task_authority);
     let completion_worker = review_completion_worker(
         store.clone(),
-        review_completion_targets(&config.review_completion_destinations, &secrets).map_err(
-            |errors| {
-                errors
-                    .into_iter()
-                    .next()
-                    .expect("completion target refusal")
-            },
-        )?,
+        review_completion_targets(&config.destinations.hooks, &secrets).map_err(|errors| {
+            errors
+                .into_iter()
+                .next()
+                .expect("completion target refusal")
+        })?,
     )
     .await?;
 
@@ -913,10 +971,7 @@ mod tests {
         DeliveryKeys::new(DeliveryKey::new(&[b'k'; 32]).unwrap(), None).unwrap()
     }
 
-    fn completion_config(
-        current: &str,
-        previous: Option<&str>,
-    ) -> crate::ReviewCompletionRuntimeConfig {
+    fn completion_config(current: &str, previous: Option<&str>) -> UrlHookDestinationConfig {
         let mut value = serde_json::json!({
             "url": "https://receiver.example.test/completions",
             "hmacSha256KeyRef": current,
@@ -948,7 +1003,7 @@ mod tests {
         completion_key_file(root.path(), "other", &[1; 32]);
         completion_key_file(root.path(), "previous", &[0; 32]);
         let secrets = SecretResolver::new([SecretProvider::File], root.path()).unwrap();
-        let current_path = "reviewCompletionDestinations.first.hmacSha256KeyRef";
+        let current_path = "destinations.hooks.first.hmacSha256KeyRef";
         for (destinations, second_path) in [
             (
                 BTreeMap::from([
@@ -961,7 +1016,7 @@ mod tests {
                         completion_config("secret:file/other", Some("secret:file/previous")),
                     ),
                 ]),
-                "reviewCompletionDestinations.second.previousHmacSha256KeyRef",
+                "destinations.hooks.second.previousHmacSha256KeyRef",
             ),
             (
                 BTreeMap::from([
@@ -974,7 +1029,7 @@ mod tests {
                         completion_config("secret:file/previous", None),
                     ),
                 ]),
-                "reviewCompletionDestinations.second.hmacSha256KeyRef",
+                "destinations.hooks.second.hmacSha256KeyRef",
             ),
         ] {
             let errors = review_completion_targets(&destinations, &secrets)
@@ -989,7 +1044,7 @@ mod tests {
             );
         }
 
-        let previous_path = "reviewCompletionDestinations.first.previousHmacSha256KeyRef";
+        let previous_path = "destinations.hooks.first.previousHmacSha256KeyRef";
         let destinations = BTreeMap::from([(
             "first".to_owned(),
             completion_config("secret:file/current", Some("secret:file/previous")),
@@ -1038,7 +1093,10 @@ mod tests {
         };
         assert_eq!(
             error.to_string(),
-            format!("could not resolve reviewCompletionDestinations.receiver.hmacSha256KeyRef: {reason}. {}", reason.suggested_action())
+            format!(
+                "could not resolve destinations.hooks.receiver.hmacSha256KeyRef: {reason}. {}",
+                reason.suggested_action()
+            )
         );
     }
 
@@ -1061,7 +1119,7 @@ mod tests {
         };
         assert!(matches!(error, CompletionKeyError::Invalid { .. }));
         let message = error.to_string();
-        assert!(message.contains("reviewCompletionDestinations.receiver.hmacSha256KeyRef"));
+        assert!(message.contains("destinations.hooks.receiver.hmacSha256KeyRef"));
         assert!(message.contains("65 bytes"));
         assert!(message.contains("trailing newline: true"));
     }
@@ -1085,13 +1143,13 @@ mod tests {
                     .unwrap();
                 std::future::pending::<()>().await;
             });
-            let target = ReviewCompletionTarget {
-                url: format!("http://{address}/completion"),
-                keys: completion_test_keys(),
-                timeout: Duration::from_secs(5),
-                maximum_attempts: 3,
-                retry: Duration::from_secs(1),
-            };
+            let target = ReviewCompletionTarget::for_test(
+                &format!("http://{address}/completion"),
+                completion_test_keys(),
+                Duration::from_secs(5),
+                3,
+                Duration::from_secs(1),
+            );
             let delivery = crate::LeasedReviewCompletion {
                 event: registry_casework_core::ReviewCompletion {
                     event_type: registry_casework_core::ReviewCompletionType::ReviewCompleted,
@@ -1103,10 +1161,9 @@ mod tests {
                 destination_id: "receiver".to_owned(),
                 recipient_binding: "canary-subject".to_owned(),
             };
-            let client = OutboundClientBuilder::new().try_build().unwrap();
             let result = tokio::time::timeout(
                 Duration::from_secs(1),
-                deliver_review_completion(&client, &target, &delivery),
+                deliver_review_completion(&target, &delivery),
             )
             .await;
             server.abort();
@@ -1151,24 +1208,21 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let client = OutboundClientBuilder::new()
-            .try_build()
-            .expect("completion client");
-        let target = ReviewCompletionTarget {
-            url: format!("{}/completion", server.uri()),
-            keys: completion_test_keys(),
-            timeout: Duration::from_secs(1),
-            maximum_attempts: 3,
-            retry: Duration::from_secs(1),
-        };
+        let target = ReviewCompletionTarget::for_test(
+            &format!("{}/completion", server.uri()),
+            completion_test_keys(),
+            Duration::from_secs(1),
+            3,
+            Duration::from_secs(1),
+        );
         let delivery = crate::LeasedReviewCompletion {
             event,
             destination_id: "registry-completion".to_owned(),
             recipient_binding: "registry-service".to_owned(),
         };
 
-        assert!(!deliver_review_completion(&client, &target, &delivery).await);
-        assert!(deliver_review_completion(&client, &target, &delivery).await);
+        assert!(!deliver_review_completion(&target, &delivery).await);
+        assert!(deliver_review_completion(&target, &delivery).await);
 
         let attempts = server.received_requests().await.expect("recorded requests");
         let [first, second] = attempts.as_slice() else {
@@ -1198,15 +1252,15 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let nonempty_success_target = ReviewCompletionTarget {
-            url: format!("{}/nonempty-success", server.uri()),
-            keys: completion_test_keys(),
-            timeout: Duration::from_secs(1),
-            maximum_attempts: 3,
-            retry: Duration::from_secs(1),
-        };
+        let nonempty_success_target = ReviewCompletionTarget::for_test(
+            &format!("{}/nonempty-success", server.uri()),
+            completion_test_keys(),
+            Duration::from_secs(1),
+            3,
+            Duration::from_secs(1),
+        );
         assert!(
-            deliver_review_completion(&client, &nonempty_success_target, &delivery).await,
+            deliver_review_completion(&nonempty_success_target, &delivery).await,
             "any 2xx acknowledges completion regardless of its body"
         );
         for status in [200, 202, 204, 299] {
@@ -1230,14 +1284,14 @@ mod tests {
             .expect(0)
             .mount(&server)
             .await;
-        let redirect_target = ReviewCompletionTarget {
-            url: format!("{}/redirect", server.uri()),
-            keys: completion_test_keys(),
-            timeout: Duration::from_secs(1),
-            maximum_attempts: 3,
-            retry: Duration::from_secs(1),
-        };
-        assert!(!deliver_review_completion(&client, &redirect_target, &delivery).await);
+        let redirect_target = ReviewCompletionTarget::for_test(
+            &format!("{}/redirect", server.uri()),
+            completion_test_keys(),
+            Duration::from_secs(1),
+            3,
+            Duration::from_secs(1),
+        );
+        assert!(!deliver_review_completion(&redirect_target, &delivery).await);
     }
 
     #[tokio::test]
@@ -1255,9 +1309,6 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let client = OutboundClientBuilder::new()
-            .try_build()
-            .expect("completion client");
         let root = tempfile::tempdir().unwrap();
         let current_bytes = [0; 32];
         let previous_bytes = [0xff; 32];
@@ -1265,7 +1316,8 @@ mod tests {
         completion_key_file(root.path(), "previous", &previous_bytes);
         let secrets = SecretResolver::new([SecretProvider::File], root.path()).unwrap();
         let mut configured = completion_config("secret:file/current", Some("secret:file/previous"));
-        configured.url = format!("{}/completion", server.uri());
+        configured.url =
+            registry_platform_yaml::Url::new(format!("{}/completion", server.uri())).unwrap();
         let targets = review_completion_targets(
             &BTreeMap::from([("receiver".to_owned(), configured)]),
             &secrets,
@@ -1290,7 +1342,7 @@ mod tests {
             recipient_binding: "registry-service".to_owned(),
         };
 
-        assert!(deliver_review_completion(&client, target, &delivery).await);
+        assert!(deliver_review_completion(target, &delivery).await);
         let received = server.received_requests().await.expect("recorded requests");
         assert_eq!(received.len(), 1);
         let request = &received[0];
@@ -1343,6 +1395,109 @@ mod tests {
             DELIVERY_TOLERANCE,
         )
         .is_err());
+    }
+
+    #[test]
+    fn review_completion_targets_honour_hook_transport_and_private_cidrs() {
+        let root = tempfile::tempdir().unwrap();
+        completion_key_file(root.path(), "current", &[0x11; 32]);
+        let secrets = SecretResolver::new([SecretProvider::File], root.path()).unwrap();
+
+        let private: UrlHookDestinationConfig = serde_json::from_value(serde_json::json!({
+            "url": "http://10.0.0.5:8080/completion",
+            "transport": "private-network-plaintext",
+            "allowedPrivateCidrs": ["10.0.0.0/24"],
+            "hmacSha256KeyRef": "secret:file/current",
+        }))
+        .unwrap();
+        assert!(
+            review_completion_targets(
+                &BTreeMap::from([("receiver".to_owned(), private)]),
+                &secrets,
+            )
+            .is_ok(),
+            "private-network-plaintext with declared CIDR builds a delivery target"
+        );
+
+        let undeclared_private: UrlHookDestinationConfig =
+            serde_json::from_value(serde_json::json!({
+                "url": "http://10.0.0.5:8080/completion",
+                "hmacSha256KeyRef": "secret:file/current",
+            }))
+            .unwrap();
+        let errors = review_completion_targets(
+            &BTreeMap::from([("receiver".to_owned(), undeclared_private)]),
+            &secrets,
+        )
+        .err()
+        .expect("private plaintext without transport declaration is refused");
+        assert!(matches!(
+            errors.as_slice(),
+            [CompletionKeyError::Destination { path, pointer, .. }]
+                if path == "destinations.hooks.receiver.url"
+                    && pointer == "/destinations/hooks/receiver/url"
+        ));
+
+        let strict_tls: UrlHookDestinationConfig = serde_json::from_value(serde_json::json!({
+            "url": "http://127.0.0.1:9000/completion",
+            "transport": "verified-tls",
+            "hmacSha256KeyRef": "secret:file/current",
+        }))
+        .unwrap();
+        let errors = review_completion_targets(
+            &BTreeMap::from([("receiver".to_owned(), strict_tls)]),
+            &secrets,
+        )
+        .err()
+        .expect("verified-tls refuses loopback http");
+        assert!(matches!(
+            errors.as_slice(),
+            [CompletionKeyError::Destination { path, pointer, .. }]
+                if path == "destinations.hooks.receiver.transport"
+                    && pointer == "/destinations/hooks/receiver/transport"
+        ));
+
+        let valid_url: UrlHookDestinationConfig = serde_json::from_value(serde_json::json!({
+            "url": "https://coordinator.example.org/v1/review-completions",
+            "hmacSha256KeyRef": "secret:file/current",
+        }))
+        .unwrap();
+        let errors = review_completion_targets(
+            &BTreeMap::from([("coordinator_".to_owned(), valid_url)]),
+            &secrets,
+        )
+        .err()
+        .expect("trailing underscore hook id is refused");
+        assert!(matches!(
+            errors.as_slice(),
+            [CompletionKeyError::Destination { path, pointer, .. }]
+                if path == "destinations.hooks.coordinator_"
+                    && pointer == "/destinations/hooks/coordinator_"
+        ));
+
+        for bad_path_url in [
+            "https://coordinator.example.org/v1//review-completions",
+            "https://coordinator.example.org/v1/review%2Dcompletions",
+            "https://coordinator.example.org/v1/review;a=1",
+        ] {
+            let bad_path: UrlHookDestinationConfig = serde_json::from_value(serde_json::json!({
+                "url": bad_path_url,
+                "hmacSha256KeyRef": "secret:file/current",
+            }))
+            .unwrap();
+            let errors = review_completion_targets(
+                &BTreeMap::from([("coordinator".to_owned(), bad_path)]),
+                &secrets,
+            )
+            .err()
+            .expect("non-canonical fixed path is refused");
+            assert!(matches!(
+                errors.as_slice(),
+                [CompletionKeyError::Destination { path, pointer, .. }]
+                    if path == "destinations.hooks.coordinator.url"
+                        && pointer == "/destinations/hooks/coordinator/url"
+            ));
+        }
     }
 
     #[test]
@@ -1647,6 +1802,13 @@ pub enum CompletionKeyError {
     Repeated { first: String, second: String },
     #[error("{previous} holds the same bytes as {current}. To rotate, write 32 new random bytes to the secret {current} references and keep the old bytes behind {previous}.")]
     PreviousEqualsCurrent { current: String, previous: String },
+    #[error("{path} violates outbound destination policy: {reason}")]
+    Destination {
+        path: String,
+        pointer: String,
+        reason: String,
+        suggested_action: &'static str,
+    },
 }
 
 impl RuntimeError {

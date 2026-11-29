@@ -70,6 +70,12 @@ fn deployment(urls: &DatabaseUrls<'_>) -> Deployment {
         "--template",
         "standalone-decision",
     ]);
+    let authored = project.join("casework.yaml");
+    let mut project_text = fs::read_to_string(&authored).unwrap();
+    project_text.push_str(
+        "    completion:\n      destinationId: coordinator\n      recipientBinding: coordinator-v1\n",
+    );
+    fs::write(&authored, project_text).unwrap();
     let package = root.join("package");
     ctl_ok(&[
         "package",
@@ -85,6 +91,10 @@ fn deployment(urls: &DatabaseUrls<'_>) -> Deployment {
     secret(
         &secrets.join("audit-key"),
         "provision-test-audit-key-canary-0123456789",
+    );
+    secret(
+        &secrets.join("completion-key"),
+        "provision-test-completion-key-0123456789",
     );
     // The issuer's public key is read from a secret, so serving needs no network.
     secret(
@@ -111,7 +121,13 @@ fn deployment(urls: &DatabaseUrls<'_>) -> Deployment {
         "authentication":{"oidc":{"issuers":{"main":{"issuer":"https://identity.example.test","audience":"urn:example:casework",
             "jwksSource":{"type":"static","documentRef":"secret:file/jwks"},
             "allowedClients":["provision-test"]}}}},
-        "audit":{"path":root.join("audit.ndjson"),"hashKeyRef":"secret:file/audit-key"}
+        "audit":{"path":root.join("audit.ndjson"),"hashKeyRef":"secret:file/audit-key"},
+        "destinations":{"hooks":{"coordinator":{
+            "url":"http://127.0.0.1:9300/v1/review-completions",
+            "hmacSha256KeyRef":"secret:file/completion-key",
+            "attemptTimeoutMilliseconds":5000,
+            "maximumAttempts":3
+        }}}
     });
     let runtime = root.join("runtime.yaml");
     fs::write(&runtime, serde_norway::to_string(&config).unwrap()).unwrap();

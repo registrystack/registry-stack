@@ -205,11 +205,15 @@ fn absent_secret_provider_requirement(provider: &str, reference_pattern: &str) -
                         }
                     }
                 },
-                "reviewCompletionDestinations": {
-                    "additionalProperties": {
-                        "properties": {
-                            "hmacSha256KeyRef": forbidden,
-                            "previousHmacSha256KeyRef": forbidden
+                "destinations": {
+                    "properties": {
+                        "hooks": {
+                            "additionalProperties": {
+                                "properties": {
+                                    "hmacSha256KeyRef": forbidden,
+                                    "previousHmacSha256KeyRef": forbidden
+                                }
+                            }
                         }
                     }
                 }
@@ -628,8 +632,8 @@ mod tests {
         let schema = runtime_schema();
         let with = |destination: Value| {
             let mut instance = runtime_instance("secret:file/jwks.json", "file");
-            instance["reviewCompletionDestinations"] =
-                serde_json::json!({ "review-requester": destination });
+            instance["destinations"] =
+                serde_json::json!({ "hooks": { "review-requester": destination } });
             instance
         };
         let url = "https://requester.example.test/completions";
@@ -637,6 +641,10 @@ mod tests {
             serde_json::json!({"url": url, "hmacSha256KeyRef": "secret:file/current"}),
             serde_json::json!({"url": url, "hmacSha256KeyRef": "secret:file/current",
                 "previousHmacSha256KeyRef": "secret:file/previous"}),
+            serde_json::json!({"url": "http://10.0.0.5:8108/v1/review-completions",
+                "transport": "private-network-plaintext",
+                "allowedPrivateCidrs": ["10.0.0.0/8"],
+                "hmacSha256KeyRef": "secret:file/current"}),
         ] {
             let instance = with(accepted);
             assert!(schema.is_valid(&instance));
@@ -650,25 +658,33 @@ mod tests {
                 "previousHmacSha256KeyRef": null}),
             serde_json::json!({"url": url, "hmacSha256KeyRef": "secret:file/current", "bearerTokenRef": "secret:file/retired"}),
             serde_json::json!({"url": url, "auth": {"secretRef": "secret:file/retired"}}),
+            serde_json::json!({"url": url, "hmacSha256KeyRef": "secret:file/current", "retryDelaySeconds": 30}),
         ] {
             let instance = with(refused);
             assert!(!schema.is_valid(&instance));
             assert!(read(&instance).is_err());
         }
+        let mut legacy = runtime_instance("secret:file/jwks.json", "file");
+        legacy["reviewCompletionDestinations"] = serde_json::json!({
+            "review-requester": {"url": url, "hmacSha256KeyRef": "secret:file/current"}
+        });
+        assert!(!schema.is_valid(&legacy));
+        assert!(read(&legacy).is_err());
     }
 
     #[test]
     fn completion_destination_schema_states_the_bounds_the_runtime_enforces() {
         let schema = runtime_schema();
-        let with = |timeout_milliseconds, maximum_attempts, retry_seconds| {
+        let with = |timeout_milliseconds, maximum_attempts| {
             let mut instance = runtime_instance("secret:file/jwks.json", "file");
-            instance["reviewCompletionDestinations"] = serde_json::json!({
-                "review-requester": {
-                    "url": "https://requester.example.test/completions",
-                    "hmacSha256KeyRef": "secret:file/completion-key",
-                    "attemptTimeoutMilliseconds": timeout_milliseconds,
-                    "maximumAttempts": maximum_attempts,
-                    "retryDelaySeconds": retry_seconds
+            instance["destinations"] = serde_json::json!({
+                "hooks": {
+                    "review-requester": {
+                        "url": "https://requester.example.test/completions",
+                        "hmacSha256KeyRef": "secret:file/completion-key",
+                        "attemptTimeoutMilliseconds": timeout_milliseconds,
+                        "maximumAttempts": maximum_attempts
+                    }
                 }
             });
             instance
@@ -680,7 +696,6 @@ mod tests {
                 with(
                     crate::config::MINIMUM_REVIEW_COMPLETION_TIMEOUT_MILLISECONDS - 1,
                     1,
-                    1,
                 ),
             ),
             (
@@ -688,40 +703,15 @@ mod tests {
                 with(
                     crate::config::MAXIMUM_REVIEW_COMPLETION_TIMEOUT_MILLISECONDS + 1,
                     1,
-                    1,
                 ),
             ),
             (
                 "attempts below minimum",
-                with(
-                    100,
-                    crate::config::MINIMUM_REVIEW_COMPLETION_ATTEMPTS - 1,
-                    1,
-                ),
+                with(100, crate::config::MINIMUM_REVIEW_COMPLETION_ATTEMPTS - 1),
             ),
             (
                 "attempts above maximum",
-                with(
-                    100,
-                    crate::config::MAXIMUM_REVIEW_COMPLETION_ATTEMPTS + 1,
-                    1,
-                ),
-            ),
-            (
-                "retry below minimum",
-                with(
-                    100,
-                    1,
-                    crate::config::MINIMUM_REVIEW_COMPLETION_RETRY_SECONDS - 1,
-                ),
-            ),
-            (
-                "retry above maximum",
-                with(
-                    100,
-                    1,
-                    crate::config::MAXIMUM_REVIEW_COMPLETION_RETRY_SECONDS + 1,
-                ),
+                with(100, crate::config::MAXIMUM_REVIEW_COMPLETION_ATTEMPTS + 1),
             ),
         ] {
             assert!(
@@ -733,12 +723,10 @@ mod tests {
         assert!(schema.is_valid(&with(
             crate::config::MINIMUM_REVIEW_COMPLETION_TIMEOUT_MILLISECONDS,
             crate::config::MINIMUM_REVIEW_COMPLETION_ATTEMPTS,
-            crate::config::MINIMUM_REVIEW_COMPLETION_RETRY_SECONDS,
         )));
         assert!(schema.is_valid(&with(
             crate::config::MAXIMUM_REVIEW_COMPLETION_TIMEOUT_MILLISECONDS,
             crate::config::MAXIMUM_REVIEW_COMPLETION_ATTEMPTS,
-            crate::config::MAXIMUM_REVIEW_COMPLETION_RETRY_SECONDS,
         )));
     }
 
@@ -819,11 +807,13 @@ mod tests {
                 }
             }
         });
-        instance["reviewCompletionDestinations"] = serde_json::json!({
-            "receiver": {
-                "url": "https://producer.example.test/completions",
-                "hmacSha256KeyRef": "secret:file/completion-key",
-                "previousHmacSha256KeyRef": "secret:env/PREVIOUS_COMPLETION_KEY"
+        instance["destinations"] = serde_json::json!({
+            "hooks": {
+                "receiver": {
+                    "url": "https://producer.example.test/completions",
+                    "hmacSha256KeyRef": "secret:file/completion-key",
+                    "previousHmacSha256KeyRef": "secret:env/PREVIOUS_COMPLETION_KEY"
+                }
             }
         });
         instance["taskAuthority"] = serde_json::json!({
@@ -863,7 +853,7 @@ mod tests {
         optional_references_absent
             .as_object_mut()
             .unwrap()
-            .remove("reviewCompletionDestinations");
+            .remove("destinations");
         assert!(schema.is_valid(&optional_references_absent));
         assert!(read(&optional_references_absent).is_ok());
 
@@ -877,8 +867,8 @@ mod tests {
             "/contextProviders/facility-registry/clientAssertionKeyRef",
             "/contextProviders/facility-registry/delegatedDisplayExchange/clientIdRef",
             "/contextProviders/facility-registry/delegatedDisplayExchange/clientAssertionKeyRef",
-            "/reviewCompletionDestinations/receiver/hmacSha256KeyRef",
-            "/reviewCompletionDestinations/receiver/previousHmacSha256KeyRef",
+            "/destinations/hooks/receiver/hmacSha256KeyRef",
+            "/destinations/hooks/receiver/previousHmacSha256KeyRef",
             "/taskAuthority/signingKeyRef",
         ];
         for &pointer in &pointers {

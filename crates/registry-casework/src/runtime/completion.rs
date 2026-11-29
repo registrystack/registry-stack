@@ -526,13 +526,12 @@ impl DispatchStore for CompletionStore {
 
 /// The send half: one wake-up to one configured destination.
 pub(super) struct CompletionTransport {
-    client: reqwest::Client,
     targets: CompletionTargets,
 }
 
 impl CompletionTransport {
-    pub(super) fn new(client: reqwest::Client, targets: CompletionTargets) -> Self {
-        Self { client, targets }
+    pub(super) fn new(targets: CompletionTargets) -> Self {
+        Self { targets }
     }
 }
 
@@ -554,7 +553,7 @@ impl DispatchTransport for CompletionTransport {
                 detail: (),
             });
         };
-        let outcome = if deliver_review_completion(&self.client, target, &job.job).await {
+        let outcome = if deliver_review_completion(target, &job.job).await {
             SendOutcome::Accepted {
                 receiver_reference: None,
             }
@@ -593,13 +592,13 @@ mod tests {
     }
 
     fn target(maximum_attempts: u32, retry: Duration) -> ReviewCompletionTarget {
-        ReviewCompletionTarget {
-            url: "http://127.0.0.1/completion".to_owned(),
-            keys: DeliveryKeys::new(DeliveryKey::new(&[0; 32]).unwrap(), None).unwrap(),
-            timeout: Duration::from_secs(30),
+        ReviewCompletionTarget::for_test(
+            "http://127.0.0.1/completion",
+            DeliveryKeys::new(DeliveryKey::new(&[0; 32]).unwrap(), None).unwrap(),
+            Duration::from_secs(10),
             maximum_attempts,
             retry,
-        }
+        )
     }
 
     #[test]
@@ -609,7 +608,7 @@ mod tests {
         for (attempts, retry) in [
             (1, Duration::from_secs(1)),
             (3, Duration::from_secs(30)),
-            (100, Duration::from_secs(86_400)),
+            (20, Duration::from_secs(30)),
         ] {
             let policy = completion_policy(&target(attempts, retry), retained_until)
                 .expect("a configured destination policy");

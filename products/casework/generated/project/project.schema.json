@@ -257,7 +257,7 @@
       "additionalProperties": false,
       "properties": {
         "destinationId": {
-          "type": "string"
+          "$ref": "#/$defs/LocalId"
         },
         "recipientBinding": {
           "type": "string"

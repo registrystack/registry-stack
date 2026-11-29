@@ -482,16 +482,17 @@ trustedProducers:
       recipientBinding: coordinator-v1
 ```
 
-In the Casework runtime file, `reviewCompletionDestinations.<destinationId>` binds that destination to the Coordinator's route and to Casework's own reference to the same key file.
+In the Casework runtime file, `destinations.hooks.<destinationId>` binds that destination to the Coordinator's route and to Casework's own reference to the same key file.
 
 ```yaml
-reviewCompletionDestinations:
-  coordinator:
-    url: https://coordinator.example.org/v1/review-completions
-    hmacSha256KeyRef: secret:file/review-completion-key
+destinations:
+  hooks:
+    coordinator:
+      url: https://coordinator.example.org/v1/review-completions
+      hmacSha256KeyRef: secret:file/review-completion-key
 ```
 
-[Completion destinations](../casework-retention/#completion-destinations) describes those keys, including the delivery bounds `attemptTimeoutMilliseconds`, `maximumAttempts`, and `retryDelaySeconds`.
+[Completion destinations](../casework-retention/#completion-destinations) describes those keys, including the delivery bounds `attemptTimeoutMilliseconds` and `maximumAttempts`.
 The [reviewed notice example](https://github.com/registrystack/registry-stack/tree/main/products/coordinator/examples) lists the full set of Casework prerequisites for one review producer.
 
 Coordinator accepts Casework's completion events at `POST /v1/review-completions` on the service listener.

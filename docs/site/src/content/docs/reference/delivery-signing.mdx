@@ -108,17 +108,16 @@ Retries and operator replays reuse `webhook-id`.
 Before acting, store the authenticated sender identity and `webhook-id` with a digest of the body.
 Refuse a different body under a stored ID.
 Keep the IDs for at least the sender's retry span, which can exceed the verification window.
-By default, Casework allows 12 completion wake attempts 30 seconds apart.
-You can configure up to 100 attempts with up to 86,400 seconds between them.
+By default, Casework allows eight completion wake attempts 30 seconds apart.
+Set `maximumAttempts` on the destination to allow up to 20 attempts.
 
 You can skip the store when acting twice is harmless, for example when a wake only prompts you to
 read an authoritative result.
 Without a store, the timestamp window bounds how long someone can replay a captured delivery.
 
 {/* Evidence: crates/registry-platform-hooks/src/delivery/service.rs delivery_header_values();
-    crates/registry-casework/src/config.rs default_review_completion_attempts(),
-    default_review_completion_retry_seconds(), MAXIMUM_REVIEW_COMPLETION_ATTEMPTS,
-    MAXIMUM_REVIEW_COMPLETION_RETRY_SECONDS;
+    crates/registry-platform-config/src/blocks.rs DEFAULT_HOOK_MAXIMUM_ATTEMPTS, MAX_HOOK_ATTEMPTS;
+    crates/registry-casework/src/runtime.rs DEFAULT_COMPLETION_RETRY_DELAY;
     products/platform/examples/delivery-receiver-go/main_test.go TestRepeatedIDIsProcessedOnce(),
     TestAChangedBodyUnderTheSameIDIsRefused(). */}
 

@@ -292,13 +292,12 @@ impl Casework {
                 }}}},
                 "audit": {"path": root.path().join("audit.ndjson"), "hashKeyRef": "secret:file/audit-key"},
                 "contextProviders": {},
-                "reviewCompletionDestinations": {"coordinator": {
+                "destinations": {"hooks": {"coordinator": {
                     "url": format!("{coordinator_origin}/v1/review-completions"),
                     "hmacSha256KeyRef": "secret:file/completion-key",
                     "attemptTimeoutMilliseconds": 5000,
-                    "maximumAttempts": 10,
-                    "retryDelaySeconds": 1
-                }}
+                    "maximumAttempts": 10
+                }}}
             }),
         );
         operator(

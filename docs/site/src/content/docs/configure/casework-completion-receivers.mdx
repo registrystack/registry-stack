@@ -82,12 +82,12 @@ Store the verified event ID and payload durably before acknowledging, and use th
 
 ### Retry bounds
 
-Three settings on the completion destination control retries:
+Two settings on the completion destination control retries:
 
-- `attemptTimeoutMilliseconds` defaults to 5000 and accepts 100 through 30000.
-- `retryDelaySeconds` defaults to 30 and accepts 1 through 86400.
-- `maximumAttempts` defaults to 12 and accepts 1 through 100.
+- `attemptTimeoutMilliseconds` defaults to 5000 and accepts 100 through 10000.
+- `maximumAttempts` defaults to 8 and accepts 1 through 20.
 
+Casework waits 30 seconds between retry attempts.
 A failed attempt returns to pending until the configured attempt bound or the retention deadline exhausts it.
 Exhausted work is terminal for this dispatcher.
 Recover missed work through the producer's authenticated result feed.
@@ -97,9 +97,9 @@ Only the destination identifier, the attempt number and fixed failure or termina
 URLs, credentials, payloads and subject identifiers stay absent.
 A stale lease owner cannot settle or log another owner's attempt as exhausted.
 
-{/* Evidence: crates/registry-casework/src/config.rs ReviewCompletionRuntimeConfig, MAXIMUM_REVIEW_COMPLETION_ATTEMPTS;
+{/* Evidence: crates/registry-platform-config/src/blocks.rs UrlHookDestinationConfig;
+    crates/registry-casework/src/config.rs DestinationsConfig;
     crates/registry-casework/tests/review_postgres.rs completion_dispatcher_leases_one_at_a_time_and_fences_a_stale_owner */}
-{/* TODO[evidence]: defaults 5000, 30 and 12 are in default_review_completion_* functions; no test asserts the default values */}
 
 ## Persist the wake
 

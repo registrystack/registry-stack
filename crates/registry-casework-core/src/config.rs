@@ -410,7 +410,7 @@ impl AuthoredSubstitution {
         let suggested_action = if issuer {
             "Write the issuer in casework.yaml directly; runtime.yaml binds no issuer of an authored principal, so a deployment that trusts a different issuer builds its own package."
         } else {
-            "Write the value in casework.yaml directly; substitution applies to runtime.yaml only, where sources.<id> binds a source endpoint and its credentials and reviewCompletionDestinations.<id> binds a completion destination."
+            "Write the value in casework.yaml directly; substitution applies to runtime.yaml only, where sources.<id> binds a source endpoint and its credentials and destinations.hooks.<id> binds a completion destination."
         };
         Err(Refusal {
             code: "config.substitution-not-allowed".to_owned(),
@@ -2178,18 +2178,34 @@ fn name_list_findings(
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReviewCompletionDestinationPolicy {
+    #[serde(deserialize_with = "crate::typed::local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub destination_id: String,
     pub recipient_binding: String,
 }
 
+/// Whether `value` is both a valid local identifier (`CFG-ID-1`) and an
+/// outbound destination origin identifier accepted by `EventDestinationPolicy`:
+/// 1 to 64 ASCII bytes, starting with a lowercase letter, ending with a
+/// lowercase letter or digit, and containing only lowercase letters, digits,
+/// `-`, or `_`.
+#[must_use]
+pub fn valid_hook_destination_id(value: &str) -> bool {
+    crate::typed::valid_local_identifier(value)
+        && value
+            .as_bytes()
+            .last()
+            .is_some_and(u8::is_ascii_alphanumeric)
+}
+
 impl ReviewCompletionDestinationPolicy {
     fn findings(&self, findings: &mut Findings, at: &str) {
-        if !valid_review_name(&self.destination_id) {
+        if !valid_hook_destination_id(&self.destination_id) {
             findings.push(
                 "casework.review-producer.invalid-completion-destination",
                 format!("{at}/destinationId"),
-                REVIEW_NAME_MESSAGE,
-                "Name the completion destination runtime.yaml binds under reviewCompletionDestinations.",
+                "expected a local identifier of 1 to 64 lowercase letters, digits, `-`, or `_` starting with a lowercase letter and ending with a letter or digit",
+                "Name a lowercase completion destination identifier ending with a letter or digit that runtime.yaml binds under destinations.hooks.",
             );
         }
         if self.recipient_binding.is_empty()
