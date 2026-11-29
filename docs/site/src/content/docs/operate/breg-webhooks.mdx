@@ -239,17 +239,29 @@ Some values need a decision:
   Replace `loopback-development-http` with `loopback-http`. Retained deliveries
   keep their destination binding.
   {/* Evidence: crates/registry-breg/tests/runtime_config.rs, event_destination_profiles_are_written_in_kebab_case_and_keep_their_binding_digest. */}
-- For a receiver on a private network, list its address ranges in `allowedPrivateCidrs`. Use
-  `dnsFamily: ipv4-only` only on a network without IPv6.
-- For a receiver behind a private certificate authority, or one that requires mutual TLS, name the
-  PEM material with `tls.caBundleRef` and `tls.clientIdentityRef`.
+- Prefer `production-https` and list any private receiver ranges in `allowedPrivateCidrs`.
+  For an isolated private network where operators deliberately use HTTP beyond loopback, select
+  `private-network-plaintext` and list at least one canonical private CIDR in address order,
+  without repeats. Every admitted receiver address must be inside those ranges. This opt-in is
+  available in both postures and is reported by runtime configuration check and startup.
+  Use `dnsFamily: ipv4-only` only for a hostname on a network without IPv6.
+- For HTTPS with a private certificate authority or mutual TLS, name the PEM material with
+  `tls.caBundleRef` and `tls.clientIdentityRef`. Omit `tls` with either HTTP profile.
+  BReg sends the fixed signed webhook POST with Standard Webhooks headers. The binding has
+  no HTTP application credential or custom header fields.
 - `deliveryCeilings` may tighten what the package compiled, never widen it. This example tightens
   both values.
 
 `bregctl --format json explain events <project>` shows what the package compiled for each
 delivery: by default five attempts of five seconds each, retried after 1, 2, 4, and 8 seconds, then
-a dead letter. Retries and replays keep the event ID, sent as `webhook-id`. A `2xx` response that
-passes the response-header checks acknowledges delivery. Redirects, timeouts, and refusals are
+a dead letter. Retries and replays keep the event ID, sent as `webhook-id`.
+A `2xx` acknowledgement must pass the response-header checks and have either an empty body
+or a valid bounded canonical hook handler answer. An empty `204 No Content` is the simplest
+acknowledgement for an observer.
+{/* Evidence: crates/registry-platform-hooks/src/delivery/destination.rs, send_delivery;
+    crates/registry-platform-hooks/src/delivery/service.rs, accept_handler_answer;
+    crates/registry-platform-hooks/src/message.rs, from_canonical_json. */}
+Redirects, timeouts, and refusals are
 retried. Production refuses responses declaring development under the
 [shared peer policy](../deployment-posture/). The receiver may already have accepted the request,
 so deduplicate by event ID. The
