@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use std::{fs, process::Command};
+
+const EXAMPLE: &str =
+    include_str!("../../../products/evidence/examples/oid4vci-runtime/runtime.yaml");
+const ENTRY: &str = "    primary:\n      issuer: https://mint.example.org\n      jwksSource: {type: uri, uri: https://mint.example.org/.well-known/jwks.json}\n      audience: \"https://wallet.example.org\"\n      allowedClients: [adopter-front-end]\n";
+
+#[test]
+fn selects_one_issuer_and_refuses_ambiguous_or_unknown_ids() {
+    let work = tempfile::tempdir().unwrap();
+    let config = work.path().join("runtime.yaml");
+    let output = work.path().join("facts.yaml");
+    let second = ENTRY
+        .replacen("    primary:", "    partner:", 1)
+        .replace("https://mint.example.org", "https://partner.example")
+        .replace("[adopter-front-end]", "[partner-client]");
+    fs::write(
+        &config,
+        EXAMPLE.replacen(ENTRY, &format!("{ENTRY}{second}"), 1),
+    )
+    .unwrap();
+
+    for (selection, code, diagnostic) in [
+        (None, 1, "identity.facts.issuer-required"),
+        (Some("absent"), 1, "identity.facts.unknown-issuer"),
+        (Some("primary"), 0, ""),
+    ] {
+        let mut tool = Command::new(env!("CARGO_BIN_EXE_evidence-oid4vci"));
+        tool.args(["generate", "identity-facts", "--runtime-config"])
+            .arg(&config)
+            .arg("--output")
+            .arg(&output);
+        if let Some(id) = selection {
+            tool.args(["--issuer", id]);
+        }
+        let result = tool.output().unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(code), "{stderr}");
+        if code == 0 {
+            assert!(stderr.is_empty(), "{stderr}");
+            let facts = fs::read_to_string(&output).unwrap();
+            assert!(facts.contains("product: oid4vci"), "{facts}");
+            assert!(
+                facts.contains("issuer: https://mint.example.org"),
+                "{facts}"
+            );
+            assert!(facts.contains("oid4vci:offer"), "{facts}");
+            assert!(!facts.contains("partner.example"), "{facts}");
+        } else {
+            assert!(stderr.contains(diagnostic), "{stderr}");
+            assert!(!output.exists());
+        }
+    }
+}
+
+#[test]
+fn unrestricted_offer_scopes_cannot_be_stated_as_facts() {
+    let work = tempfile::tempdir().unwrap();
+    let config = work.path().join("runtime.yaml");
+    fs::write(
+        &config,
+        EXAMPLE.replace(
+            "requiredScopes: [oid4vci:offer]",
+            "requiredScopes: unrestricted",
+        ),
+    )
+    .unwrap();
+    let output = work.path().join("facts.yaml");
+    for posture in ["development", "production"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_evidence-oid4vci"))
+            .args([
+                "generate",
+                "identity-facts",
+                "--posture",
+                posture,
+                "--runtime-config",
+            ])
+            .arg(&config)
+            .arg("--output")
+            .arg(&output)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains("identity.facts.unstatable")
+                && stderr.contains("offers.requiredScopes"),
+            "{stderr}"
+        );
+        assert!(!output.exists());
+    }
+}
