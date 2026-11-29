@@ -179,6 +179,11 @@
       "$defs": {
         "BRegActionResultReference": {
           "description": "One disclosed effect reference in a successful action receipt.",
+          "not": {
+            "required": [
+              "recordIdentifier"
+            ]
+          },
           "properties": {
             "recordId": {
               "format": "uuid",

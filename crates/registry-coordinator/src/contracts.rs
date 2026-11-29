@@ -1193,7 +1193,9 @@ mod derived {
     }
 
     pub(super) fn invoke_breg_action() -> (Value, Value) {
-        (input::<ActionInput>(), output::<BRegActionReceipt>())
+        let mut receipt = output::<BRegActionReceipt>();
+        reject_retired_record_identity(&mut receipt["$defs"]["BRegActionResultReference"]);
+        (input::<ActionInput>(), receipt)
     }
 
     pub(super) fn read_in_force() -> (Value, Value) {
@@ -1918,6 +1920,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn generic_breg_action_output_rejects_retired_identity_in_result_references() {
+        let contract = contract(Operation::InvokeBregAction);
+        let mut output = json!({
+            "action": "register",
+            "applicationId": "af30d460-22d0-4b75-8cf0-a76c39177ed4",
+            "results": {
+                "recordIdentifier": {
+                    "recordType": "example",
+                    "recordId": "97184354-1790-4fbf-82ea-37a87ee411f3",
+                    "revision": 1,
+                    "extra": {"recordIdentifier": "extension-defined"}
+                }
+            },
+            "domainOutput": {"recordIdentifier": {"value": "action-defined"}}
+        });
+        assert_eq!(contract.check_output(&output), Ok(()));
+
+        output["results"]["recordIdentifier"]["recordIdentifier"] =
+            output["results"]["recordIdentifier"]["recordId"].clone();
+        let mixed = contract.check_output(&output);
+        output["results"]["recordIdentifier"]
+            .as_object_mut()
+            .unwrap()
+            .remove("recordId");
+        assert!(
+            contract.check_output(&output).is_err(),
+            "accepted retired-only identity"
+        );
+        assert!(mixed.is_err(), "accepted mixed identity");
     }
 
     #[test]
