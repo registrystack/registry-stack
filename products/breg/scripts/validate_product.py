@@ -86,12 +86,14 @@ POSTGRES_POSTURE_TEST_COMMAND = (
     "cargo test --locked -p registry-bregctl --features postgres-test --test cli "
     "posture_tests::"
 )
-POSTGRES_POSTURE_COMMANDS = (
+POSTGRES_FILTERED_COMMANDS = (
     POSTGRES_POSTURE_TEST_COMMAND,
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --lib postgres_posture_",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+    "--test postgres_webhook_delivery -- --ignored --exact production_hook_replays_through_configured_bregctl",
 )
 POSTGRES_TEST_COMMANDS = (
-    *POSTGRES_POSTURE_COMMANDS,
+    *POSTGRES_FILTERED_COMMANDS,
     "cargo test --locked -p registry-breg --features runtime,tooling,schema --test http_auth",
     "cargo test --locked -p registry-breg --features runtime,tooling,schema --test http_read_only",
     "cargo test --locked -p registry-breg --features runtime,tooling,schema --test runtime_config",
@@ -581,7 +583,7 @@ def validate_postgres_entrypoint(errors: list[str]) -> None:
                 errors.append("PostgreSQL entrypoint: invalid Cargo command quoting")
                 continue
             command = " ".join(arguments)
-            if command in POSTGRES_POSTURE_COMMANDS:
+            if command in POSTGRES_FILTERED_COMMANDS:
                 cargo_commands.append(command)
                 continue
             if arguments == serial_record_timers_arguments:

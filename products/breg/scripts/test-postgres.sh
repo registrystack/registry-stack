@@ -235,8 +235,8 @@ if [[ "$lane" == all || "$lane" == postgres ]]; then
     cargo test --locked -p registry-bregctl --features postgres-test --test cli \
       posture_tests::
 
-    # The operator proof drives the actual bregctl binary. Build it once and
-    # pass Cargo's reported executable explicitly; the test must never find a
+    # The operator proofs drive the actual bregctl binary. Build it once and
+    # pass Cargo's reported executable explicitly; the tests must never find a
     # different development binary on PATH or silently skip the CLI journey.
     bregctl_binary=$(cargo build --locked -p registry-bregctl --bin bregctl --features registry-breg/postgres-test --message-format=json | python3 -c '
 import json, sys
@@ -253,6 +253,8 @@ print(binaries[0])
     export BREG_TEST_BREGCTL_BINARY="$bregctl_binary"
     cargo test --locked -p registry-breg --features postgres-test,tooling,schema \
       --test postgres_record_timer_operator
+    cargo test --locked -p registry-breg --features postgres-test,tooling,schema \
+      --test postgres_webhook_delivery -- --ignored --exact production_hook_replays_through_configured_bregctl
 
     # Use Cargo's reported executable so configured target directories work too.
     evidence_binary=$(cargo build --locked -p registry-evidence --bin evidence --message-format=json | python3 -c '
