@@ -515,12 +515,13 @@ driver_containers() {
 }
 
 driver_takeover() {
-	local from
+	local from secret_path
 	journey_option_value from from
 	journey_take_over_run "$from"
 	driver_binaries
 	journey_cell_begin alpha
-	journey_step prepare -- "$alpha" cat "$from/secrets/db-password"
+	journey_secret_path db-password secret_path
+	journey_step prepare -- "$alpha" cat "$secret_path"
 	journey_pass prepare
 	journey_pass start
 	journey_pass call
@@ -605,7 +606,12 @@ driver_http() {
 	# The token is held in a variable named step, a word journey_http also uses,
 	# to show the caller's variable is the one set and read.
 	report token-length "${#step}"
-	if ! journey_http call --bearer step --header 'Accept: application/json' GET http://127.0.0.1:38001/records; then
+	if [[ "${EXPECT_REFUSAL:-0}" == 1 ]]; then
+		journey_http call --bearer step --expect-status 401 GET http://127.0.0.1:38001/records
+		[[ "$JOURNEY_HTTP_PROBLEM_CODE" == auth.issuer-refused ]]
+		journey_pass call
+		journey_pass stop
+	elif ! journey_http call --bearer step --header 'Accept: application/json' GET http://127.0.0.1:38001/records; then
 		report http-status "$JOURNEY_HTTP_STATUS"
 		report problem-code "$JOURNEY_HTTP_PROBLEM_CODE"
 		journey_fail call "http.$JOURNEY_HTTP_STATUS.issuer"
@@ -1780,6 +1786,15 @@ case_http() {
 	check "a cookie jar is kept among the secrets and given to curl both ways" \
 		has "--cookie $out/secrets/cookies-session --cookie-jar $out/secrets/cookies-session" "$state/curl.argv"
 	check "and deleted with them" no_file "$out/secrets"
+
+	begin_case expected-http-status
+	printf '{"access_token":"%s"}\n' "$token" >"$state/http-body.1"
+	printf '%s\n' "$token" >>"$patterns"
+	printf '401\n' >"$state/http-status.2"
+	printf '{"code":"auth.issuer-refused"}\n' >"$state/http-body.2"
+	drive 0 SCENARIO=http EXPECT_REFUSAL=1 -- --product alpha
+	check "the observed 401 remains in the HTTP transcript" has "HTTP/1.1 401" "$out/alpha/call.http"
+	check "the checked refusal passes the journey step" has $'alpha\tcall\tpass\t-' "$out/cells.tsv"
 
 	begin_case step-and-http-options
 	: >"$state/curl-fails"

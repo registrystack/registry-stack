@@ -924,11 +924,15 @@ journey_secret_new() {
 
 # journey_secret_path NAME VAR
 journey_secret_path() {
-	local _jr_name=${1:-} _jr_target=${2:-}
+	local _jr_name=${1:-} _jr_target=${2:-} _jr_secret
 	journey__check_var "$_jr_target"
 	journey__check_id "secret name" "$_jr_name"
-	[[ -f "$JOURNEY_OUT/secrets/$_jr_name" ]] || journey__script_error "no secret named $_jr_name"
-	printf -v "$_jr_target" '%s' "$JOURNEY_OUT/secrets/$_jr_name"
+	_jr_secret=$JOURNEY_OUT/secrets/$_jr_name
+	if [[ ! -f "$_jr_secret" && -n "$_journey_taken_over" ]]; then
+		_jr_secret=$_journey_taken_over/secrets/$_jr_name
+	fi
+	[[ -f "$_jr_secret" ]] || journey__script_error "no secret named $_jr_name"
+	printf -v "$_jr_target" '%s' "$_jr_secret"
 }
 
 # journey_secret_env_file NAME VAR ENV=SECRET...: write an env file of mode
@@ -1652,9 +1656,42 @@ journey__http_headers() {
 	done
 }
 
+# journey_claim_names VARIABLE: the names of the claims in the token held in VARIABLE,
+# sorted, one per line. The token reaches perl through a pipe.
+journey_claim_names() {
+	local variable=$1
+	printf '%s' "${!variable}" | perl -MMIME::Base64 -MJSON::PP -e '
+		local $/; my $token = <STDIN>;
+		my $payload = (split /\./, $token)[1] // "";
+		$payload =~ tr{-_}{+/};
+		$payload .= "=" x ((4 - length($payload) % 4) % 4);
+		print "$_\n" for sort keys %{ decode_json(decode_base64($payload)) };' ||
+		journey_harness_failure "cannot read the claim names of the captured token"
+}
+
+# journey_request_contract METHOD PATH [--header VALUE | --data-file PATH]...
+# Save the exact request options without retaining local filenames or bodies.
+journey_request_contract() {
+	local method=$1 path=$2 digest
+	shift 2
+	printf '%s %s\n' "$method" "$path"
+	while [[ $# -gt 0 ]]; do
+		case "$1" in
+		--header) printf '%s\n' "$2" ;;
+		--data-file)
+			digest=$(perl -MDigest::SHA -e 'print Digest::SHA->new(256)->addfile($ARGV[0], "b")->hexdigest' "$2") ||
+				journey_harness_failure "cannot digest the request body"
+			printf 'Body SHA-256 %s\n' "$digest"
+			;;
+		*) journey__script_error "unrecordable request option: $1" ;;
+		esac
+		shift 2
+	done
+}
+
 # journey_http STEP [--bearer VAR] [--header 'Name: value']... [--form K=V]...
 #   [--form-secret K=SECRET]... [--data-file FILE] [--cookie-jar NAME]
-#   [--location] [--capture FILTER VAR]... [--capture-secret FILTER VAR]...
+#   [--location] [--expect-status NNN] [--capture FILTER VAR]... [--capture-secret FILTER VAR]...
 #   [--timeout S] [--concepts A,B] [--doc-words N] [--typed TEXT] METHOD URL
 # One HTTP request as part of STEP. The token in VAR and every --form-secret
 # value reach curl through a file descriptor or a file path, never as an
@@ -1662,10 +1699,10 @@ journey__http_headers() {
 # (body) and .stderr, all redacted; request headers are never saved. Sets
 # JOURNEY_HTTP_STATUS (000 when no answer came) and JOURNEY_HTTP_PROBLEM_CODE
 # (the body's "code" member, or empty). --capture and --capture-secret set VAR
-# from a jq filter on a 2xx body; --capture-secret also registers the value
-# for redaction. Returns 0 for a 2xx answer whose captures all succeeded.
+# from a jq filter on the matched response body; --capture-secret also registers the value
+# for redaction. Returns 0 when HTTP status matches (2xx by default) and all captures succeeded.
 journey_http() {
-	local _jh_step=${1:-} _jh_bearer='' _jh_cookie='' _jh_location=0 _jh_data_file='' _jh_timeout=30
+	local _jh_step=${1:-} _jh_bearer='' _jh_cookie='' _jh_location=0 _jh_data_file='' _jh_timeout=30 _jh_expected='2[0-9][0-9]'
 	local _jh_method _jh_url _jh_base _jh_raw_headers _jh_raw_body _jh_raw_err _jh_raw_status
 	local _jh_started _jh_ended _jh_curl_status=0 _jh_code _jh_problem _jh_value _jh_result=0 _jh_index _jh_path
 	local -a _jh_headers=() _jh_data=() _jh_capture_filters=() _jh_capture_vars=() _jh_capture_secret=() _jh_args=()
@@ -1677,6 +1714,13 @@ journey_http() {
 	_jo_typed_set=0
 	while [[ $# -gt 0 && "$1" == --* ]]; do
 		case "$1" in
+		--expect-status)
+			[[ $# -ge 2 && "$2" =~ ^[1-5][0-9][0-9]$ ]] ||
+				journey__script_error "--expect-status requires an HTTP status"
+			_jh_expected=$2
+			shift 2
+			continue
+			;;
 		--location)
 			_jh_location=1
 			shift
@@ -1782,7 +1826,7 @@ journey_http() {
 	# not an error, so jq's refusal is not reported.
 	_jh_problem="$(jq -r 'if type == "object" and (.code | type) == "string" then .code else empty end' "$_jh_raw_body" 2>/dev/null)" || _jh_problem=''
 	JOURNEY_HTTP_PROBLEM_CODE=$_jh_problem
-	if [[ $_jh_curl_status -ne 0 || ! "$_jh_code" =~ ^2 ]]; then
+	if [[ $_jh_curl_status -ne 0 || ! "$_jh_code" =~ ^$_jh_expected$ ]]; then
 		_jh_result=1
 	else
 		for ((_jh_index = 0; _jh_index < ${#_jh_capture_filters[@]}; _jh_index++)); do

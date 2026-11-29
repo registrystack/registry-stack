@@ -20,9 +20,9 @@
 #   refusals             the list of diagnostic codes from the product's
 #                        production check and the list from the start. The two
 #                        lists must be equal, or the run stops as a harness
-#                        failure. An empty list stops the cell with
-#                        journey.promote.nothing-refused. The count goes to
-#                        refusalsMet in summary.json.
+#                        failure. The explicit production-compatible cases can continue
+#                        with zero diagnostics. The count goes to refusalsMet
+#                        in summary.json.
 #   fix                  each refusal is fixed by the function fix_<code>. A
 #                        code with no function is a harness failure that names
 #                        it, so a new refusal is looked at and never recorded
@@ -35,10 +35,8 @@
 #                        development journey. A refusal stops the cell with
 #                        http.<status>.<stage>.
 #   same-contract        the request line, the headers other than the token
-#                        and the token's claim names equal those the files gave
-#                        before the fixes. The development journey saves no
-#                        request, so the request is rebuilt from the same
-#                        recipe and only the claim names are a real comparison.
+#                        and the token's claim names equal the original authenticated
+#                        call's recorded contract and claim names.
 #
 # The input. --from RUN_DIR is a run directory of own-provider.sh that ended
 # with --keep, under the same JOURNEY_CONTAINER_PREFIX. Without --from this run
@@ -86,7 +84,10 @@ prepare_input() {
 		"$JOURNEY_LIB_DIR/own-provider.sh" --keep --bin-dir "$JOURNEY_BIN_DIR" --out "$FROM" ${arguments[@]+"${arguments[@]}"} || status=$?
 		# Exit 1 is the development journey's own answer on main: some cell
 		# did not finish. Anything else is a harness or usage failure.
-		[[ $status -le 1 ]] || journey_harness_failure "own-provider.sh, run as the input, exited with status $status; see its output above"
+		if [[ $status -gt 1 ]]; then
+			[[ ! -f "$FROM/kept" ]] || journey_take_over_run "$FROM"
+			journey_harness_failure "own-provider.sh, run as the input, exited with status $status; see its output above"
+		fi
 		INPUT_MADE=1
 	else
 		[[ -d "$option" ]] || journey_usage_error "--from $option is not a directory"
@@ -288,6 +289,23 @@ production_check() {
 	printf 'check exit status %s\n' "$status" >&2
 }
 
+# The stock own-provider paths for these products use narrow loopback transport
+# and explicit clients, both permitted in production. Any actual refusal still
+# takes the remediation path, even for these products.
+production_outcome() {
+	local product=$1 state=$2 status=$3 codes=$4
+	if [[ "$state" == refused && "$status" =~ ^[1-9][0-9]*$ && -n "$codes" ]]; then
+		printf '%s\n' remediate
+	elif [[ "$state" == started && "$status" == 0 && -z "$codes" ]]; then
+		case "$product" in
+		casework | messaging | scheduling | documents | coordinator) printf '%s\n' compatible ;;
+		*) printf '%s\n' missing-refusal ;;
+		esac
+	else
+		printf '%s\n' invalid
+	fi
+}
+
 # FIX_TABLE: the fix for each diagnostic code a production refusal may carry,
 # applied to the reader's files. A function per code, named
 # fix_<code with dots and dashes as underscores>, is looked up here. The table
@@ -318,7 +336,7 @@ call_recipe() {
 		;;
 	casework)
 		CLIENT="casework-client"
-		CALL_PATH=/v1/review-policies
+		CALL_PATH='/v1/review-policies?accessProfile=requester'
 		;;
 	messaging)
 		CLIENT="case-system"
@@ -333,7 +351,7 @@ call_recipe() {
 		CALL_PATH=/v1/locations
 		;;
 	documents)
-		CLIENT="case-portal"
+		CLIENT="civil-registry-app"
 		CALL_PATH=/v1/document-policies
 		;;
 	coordinator)
@@ -363,19 +381,6 @@ fetch_token() {
 		--form grant_type=client_credentials --form "client_id=$CLIENT" --form-secret "client_secret=client-$CELL" \
 		--capture-secret .access_token "$variable" POST "$token_url" ||
 		journey_harness_failure "the identity provider refused the client credentials of $CLIENT (HTTP $JOURNEY_HTTP_STATUS); see $JOURNEY_STEP_STDOUT"
-}
-
-# claim_names VARIABLE: the names of the claims in the token held in VARIABLE,
-# sorted, one per line. The token reaches perl through a pipe.
-claim_names() {
-	local variable=$1
-	printf '%s' "${!variable}" | perl -MMIME::Base64 -MJSON::PP -e '
-		local $/; my $token = <STDIN>;
-		my $payload = (split /\./, $token)[1] // "";
-		$payload =~ tr{-_}{+/};
-		$payload .= "=" x ((4 - length($payload) % 4) % 4);
-		print "$_\n" for sort keys %{ decode_json(decode_base64($payload)) };' ||
-		journey_harness_failure "cannot read the claims of the token of $CELL"
 }
 
 # logged_stage FILE...: the stage word for the `failed_check` label of the last
@@ -414,16 +419,6 @@ logged_stage() {
 		print $stage;' "$@"
 }
 
-# The request as the development journey made it and as promote makes it: the
-# method, the path and the headers other than the token's. The development
-# journey does not save its request, so the contract is rebuilt from the same
-# recipe, and the token's claim names are read from a token fetched from the
-# same source before the fixes.
-request_contract() {
-	printf '%s %s\n' "$CALL_METHOD" "$CALL_PATH"
-	printf '%s\n' "${CALL_OPTIONS[@]+"${CALL_OPTIONS[@]}"}" | LC_ALL=C sort
-}
-
 # promote_call_failure: the call after the fixes was refused. The cell stops
 # with the status and the authentication stage the product logged, or with the
 # problem code when its log names no stage.
@@ -447,7 +442,7 @@ promote_call_failure() {
 }
 
 walk_product() {
-	local product=$1 tier outcome count code dev_claims dev_contract
+	local product=$1 tier outcome count code dev_claims dev_contract check_status production_case
 	journey_product_field "$product" tier tier
 	CELL=$product
 	journey_cell_begin "$product"
@@ -489,27 +484,51 @@ walk_product() {
 	# refusals
 	journey_step refusals --typed "${CHECK_COMMAND[*]##*/}" -- production_check ||
 		journey_harness_failure "the production check of $product did not run; see $JOURNEY_STEP_STDERR"
-	CHECK_CODES=$(diagnostic_codes "$JOURNEY_STEP_STDOUT")
+	CHECK_CODES=$(diagnostic_codes "$JOURNEY_STEP_STDOUT" "$JOURNEY_STEP_STDERR")
 	if [[ "$CHECK_CODES" != "$START_CODES" ]]; then
 		journey_harness_failure "the production check of $product lists [${CHECK_CODES//$'\n'/ }] and its start lists [${START_CODES//$'\n'/ }]; the two lists must be equal (see $JOURNEY_STEP_STDOUT)"
 	fi
-	if [[ -z "$CHECK_CODES" ]]; then
+	check_status=$(sed -n 's/^check exit status \([0-9][0-9]*\)$/\1/p' "$JOURNEY_STEP_STDERR")
+	production_case=$(production_outcome "$product" "$(<"$STATE_FILE")" "$check_status" "$CHECK_CODES")
+	case "$production_case" in
+	invalid)
+		journey_harness_failure "the production check of $product returned status $check_status for diagnostic codes [$CHECK_CODES]; see $JOURNEY_STEP_STDERR"
+		;;
+	missing-refusal)
 		journey_fail refusals journey.promote.nothing-refused
 		journey_cell_end
 		return 0
-	fi
-	count=$(printf '%s\n' "$CHECK_CODES" | wc -l | tr -d ' ')
+		;;
+	compatible)
+		count=0
+		printf 'promote: %s passed the production check with zero diagnostics; no remediation required\n' "$product"
+		;;
+	remediate)
+		count=$(printf '%s\n' "$CHECK_CODES" | wc -l | tr -d ' ')
+		;;
+	esac
 	journey_count refusals "$count"
 	journey_pass refusals
 
 	# fix: first the contract as the development files give it (the claim names
 	# of a token from the same source and the request), then each refusal's fix.
 	fetch_token fix DEV_TOKEN
-	dev_claims=$(claim_names DEV_TOKEN)
-	dev_contract=$(request_contract)
-	while IFS= read -r code; do
-		apply_fix "$code"
-	done <<<"$CHECK_CODES"
+	dev_claims=$(journey_claim_names DEV_TOKEN)
+	dev_contract=$(journey_request_contract "$CALL_METHOD" "$CALL_PATH" "${CALL_OPTIONS[@]+"${CALL_OPTIONS[@]}"}")
+	local recorded=$FROM/work/$product
+	if [[ -f "$recorded/call.contract" && -f "$recorded/call.claims" ]]; then
+		[[ "$dev_contract" == "$(<"$recorded/call.contract")" ]] ||
+			journey_harness_failure "the promotion recipe for $product differs from the recorded development request"
+		[[ "$dev_claims" == "$(<"$recorded/call.claims")" ]] ||
+			journey_harness_failure "the issuer's claim names differ from the recorded development token for $product"
+	elif [[ "$production_case" == compatible ]]; then
+		journey_harness_failure "the production-compatible case for $product requires the original development request and claim names; rerun own-provider"
+	fi
+	if [[ "$production_case" == remediate ]]; then
+		while IFS= read -r code; do
+			apply_fix "$code"
+		done <<<"$CHECK_CODES"
+	fi
 	journey_pass fix
 
 	# start: the fixed files, started as production. Any refusal now is the
@@ -542,16 +561,17 @@ walk_product() {
 
 	# same-contract: the request and the token's claim names are those the
 	# development files gave. Stopping the server is part of this step.
-	if [[ "$(claim_names TOKEN)" != "$dev_claims" ]]; then
+	if [[ "$(journey_claim_names TOKEN)" != "$dev_claims" ]]; then
 		journey_harness_failure "the token claims of $product differ between the development files and the production start"
 	fi
-	[[ "$(request_contract)" == "$dev_contract" ]] || journey_harness_failure "the request of $product changed between the development files and the production start"
+	[[ "$(journey_request_contract "$CALL_METHOD" "$CALL_PATH" "${CALL_OPTIONS[@]+"${CALL_OPTIONS[@]}"}")" == "$dev_contract" ]] || journey_harness_failure "the request of $product changed between the development files and the production start"
 	journey_stop same-contract server || journey_harness_failure "the server of $product ignored SIGTERM"
 	journey_pass same-contract
 	journey_cell_end
 }
 
 prepare_input
+unset REGISTRY_STACK_POSTURE
 if [[ $INPUT_MADE -eq 1 ]]; then
 	take_over_input
 fi

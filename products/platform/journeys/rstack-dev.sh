@@ -559,7 +559,9 @@ walk_product() {
 	else
 		journey_step issuer --concepts issuer-url,jwks-uri,audience,allowed-clients,scope-claim \
 			--typed "jq read issuer settings $runtime_file" -- \
-			jq '(.authentication.oidc // .deployment.authentication.oidc // .oidc // {}) | {issuer, audience, allowedClients, scopeClaim, jwksSource: .jwksSource.type}' "$runtime_file" ||
+			jq -e '(.authentication.oidc // .deployment.authentication // .oidc).issuers
+				| select(type == "object" and length > 0)
+				| map_values({issuer, audience, allowedClients, scopeClaim, jwksSource: .jwksSource.type})' "$runtime_file" ||
 			journey_harness_failure "cannot read the issuer of $product from $runtime_file"
 	fi
 	journey_pass issuer

@@ -11,10 +11,16 @@ with the same layout, which is how the test is shown to fail on a broken copy.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import importlib.util
+import json
 import os
 import re
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -276,6 +282,140 @@ class JourneyFiles(unittest.TestCase):
         realm = TABLES / "keycloak" / "realm.json"
         if realm.is_file():
             self.assertNotIn("protocolMappers", realm.read_text(encoding="utf-8"))
+
+
+class KeycloakRecipe(unittest.TestCase):
+    def test_documents_realm_provisions_custodian_and_wrong_kind_service_clients(self):
+        realm = json.loads((TABLES / "keycloak" / "realm.json").read_text(encoding="utf-8"))
+        clients = {client["clientId"]: client for client in realm["clients"]}
+        accounts = {user["serviceAccountClientId"]: user for user in realm["users"]}
+        for name in ("civil-registry-app", "case-portal"):
+            self.assertTrue(clients[name]["serviceAccountsEnabled"])
+            self.assertFalse(clients[name]["directAccessGrantsEnabled"])
+            self.assertEqual(accounts[name]["clientRoles"]["urn:example:documents"], ["access"])
+
+    def test_own_provider_writes_only_the_documented_recipe(self):
+        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        match = re.search(r"^write_keycloak_recipe\(\) \{\n.*?^\}\n", script, re.S | re.M)
+        self.assertIsNotNone(match, "own-provider must write the stock Keycloak recipe")
+        cases = (
+            ("breg", "directory-client", ["directory-client"]),
+            ("casework", "casework-client", ["casework-client"]),
+            ("messaging", "case-system", ["case-system", "operations-console"]),
+            ("scheduling", "scheduling-booking-agent", ["scheduling-booking-agent"]),
+            ("documents", "civil-registry-app", ["civil-registry-app", "citizen-portal", "case-portal", "partner-portal"]),
+            ("coordinator", "coordinator-producer", "from-policies"),
+            ("adapter", "registry-adapter-example-client", ["registry-adapter-example-client"]),
+            ("evidence", "evidence-client", None),
+            ("render", "portal", ["portal"]),
+        )
+        for product, client, clients in cases:
+            with self.subTest(product=product), tempfile.TemporaryDirectory() as directory:
+                original = {
+                    "issuer": "https://identity.example.test",
+                    "audience": "urn:example:api",
+                    "jwksSource": {"type": "discovery"},
+                }
+                entry = {**original, "scopeClaim": "scp", "accessTokenType": "at+jwt"}
+                if clients is not None:
+                    entry["allowedClients"] = clients
+                oidc = {"issuers": {"main": entry}}
+                if product == "adapter":
+                    runtime = {"oidc": oidc}
+                elif product == "coordinator":
+                    runtime = {"deployment": {"authentication": oidc}}
+                else:
+                    runtime = {"authentication": {"oidc": oidc}}
+                runtime_file = Path(directory) / "runtime.yaml"
+                runtime_file.write_text(yaml.safe_dump(runtime, sort_keys=False), encoding="utf-8")
+                edit = """edit() {
+                    perl -0777 -i -pe 'BEGIN { ($from, $to) = splice @ARGV, 0, 2 }
+                        die "missing edit" unless s/\\Q$from\\E/$to/;' "$2" "$3" "$1"
+                }
+                journey_harness_failure() { printf '%s\\n' "$*" >&2; exit 1; }
+                """
+                subprocess.run(
+                    ["bash", "-eu", "-c",
+                     match.group(0) + edit +
+                     'RUNTIME_FILE=$1 CLIENT=$2 CELL=$4 KC_ISSUER=https://keycloak.example.test; write_keycloak_recipe "$3"',
+                     "bash", str(runtime_file), client, original["issuer"], product],
+                    check=True,
+                )
+                entry.clear()
+                entry.update(original, accessTokenType="JWT", scopeClaim="scope",
+                             allowedClients=clients or [client], clientActorKinds={client: "service"})
+                if product == "documents":
+                    entry["clientActorKinds"]["case-portal"] = "service"
+                entry["issuer"] = "https://keycloak.example.test"
+                self.assertEqual(yaml.safe_load(runtime_file.read_text(encoding="utf-8")), runtime)
+
+
+class DocumentsReceiver(unittest.TestCase):
+    def test_signature_binds_the_event_id_timestamp_and_exact_request_bytes(self):
+        spec = importlib.util.spec_from_file_location(
+            "documents_receiver", TABLES / "projects" / "documents-receiver.py",
+        )
+        receiver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(receiver)
+        key = b"disposable test verifier key only"
+        body = b'{"id":"journey-document"}'
+        timestamp = str(int(time.time()))
+        signed = f"journey-document.{timestamp}.".encode() + body
+        signature = base64.b64encode(hmac.digest(key, signed, "sha256")).decode()
+        headers = {"webhook-id": "journey-document", "webhook-timestamp": timestamp,
+                   "webhook-signature": f"v1,{signature}"}
+        self.assertTrue(receiver.valid_signature(headers, body, key))
+        self.assertFalse(receiver.valid_signature(headers, body + b" ", key))
+        self.assertFalse(receiver.valid_signature({**headers, "webhook-id": "substitute"}, body, key))
+        self.assertFalse(receiver.valid_signature({**headers, "webhook-timestamp": "0"}, body, key))
+
+
+class RequestContract(unittest.TestCase):
+    def test_change_in_request_bytes_changes_contract_without_exposing_body(self):
+        script = (TABLES / "lib.sh").read_text(encoding="utf-8")
+        function = re.search(r"^journey_request_contract\(\) \{\n.*?^\}\n", script, re.S | re.M)
+        self.assertIsNotNone(function)
+        with tempfile.TemporaryDirectory() as directory:
+            for name, body in (("dev", b'{"k":1}'), ("prod", b'{"k":2}')):
+                path = Path(directory) / name
+                path.write_bytes(body)
+                contract = subprocess.check_output(
+                    ["bash", "-eu", "-c", function.group(0) + 'journey_request_contract "$@"',
+                     "bash", "POST", "/v1/messages", "--header", "Idempotency-Key: journey",
+                     "--data-file", str(path)], text=True,
+                )
+                self.assertEqual(contract.splitlines(), [
+                    "POST /v1/messages",
+                    "Idempotency-Key: journey",
+                    f"Body SHA-256 {hashlib.sha256(body).hexdigest()}",
+                ])
+
+
+class ProductionOutcome(unittest.TestCase):
+    def test_zero_diagnostics_requires_a_successful_check_and_an_explicit_case(self):
+        script = (TABLES / "promote.sh").read_text(encoding="utf-8")
+        function = re.search(r"^production_outcome\(\) \{\n.*?^\}\n", script, re.S | re.M)
+        self.assertIsNotNone(function)
+        cases = (
+            ("casework", "started", 0, "", "compatible"),
+            ("documents", "started", 0, "", "compatible"),
+            ("messaging", "started", 0, "", "compatible"),
+            ("scheduling", "started", 0, "", "compatible"),
+            ("coordinator", "started", 0, "", "compatible"),
+            ("render", "started", 0, "", "missing-refusal"),
+            ("messaging", "started", 1, "", "invalid"),
+            ("scheduling", "refused", 1, "", "invalid"),
+            ("coordinator", "refused", 1, "config.dev-only", "remediate"),
+            ("messaging", "refused", 0, "config.dev-only", "invalid"),
+            ("messaging", "started", 1, "config.dev-only", "invalid"),
+        )
+        for product, state, status, codes, expected in cases:
+            with self.subTest(product=product, state=state, status=status, codes=codes):
+                result = subprocess.check_output(
+                    ["bash", "-eu", "-c", function.group(0) + 'production_outcome "$@"',
+                     "bash", product, state, str(status), codes], text=True,
+                )
+                self.assertEqual(result.strip(), expected)
 
 
 class LoggedStage(unittest.TestCase):

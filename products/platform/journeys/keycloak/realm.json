@@ -44,7 +44,10 @@
 
     {"clientId": "urn:example:documents", "name": "Documents API", "enabled": true, "protocol": "openid-connect", "publicClient": false,
      "standardFlowEnabled": false, "implicitFlowEnabled": false, "directAccessGrantsEnabled": false, "serviceAccountsEnabled": false},
-    {"clientId": "case-portal", "name": "Documents caller", "enabled": true, "protocol": "openid-connect", "publicClient": false,
+    {"clientId": "case-portal", "name": "Documents wrong-kind service caller", "enabled": true, "protocol": "openid-connect", "publicClient": false,
+     "secret": "${JOURNEY_CLIENT_SECRET_DOCUMENTS_WRONG_KIND}", "standardFlowEnabled": false, "implicitFlowEnabled": false,
+     "directAccessGrantsEnabled": false, "serviceAccountsEnabled": true},
+    {"clientId": "civil-registry-app", "name": "Documents custodian", "enabled": true, "protocol": "openid-connect", "publicClient": false,
      "secret": "${JOURNEY_CLIENT_SECRET_DOCUMENTS}", "standardFlowEnabled": false, "implicitFlowEnabled": false,
      "directAccessGrantsEnabled": false, "serviceAccountsEnabled": true},
 
@@ -82,6 +85,8 @@
     {"username": "service-account-scheduling-booking-agent", "enabled": true, "serviceAccountClientId": "scheduling-booking-agent",
      "clientRoles": {"urn:example:scheduling": ["access"]}},
     {"username": "service-account-case-portal", "enabled": true, "serviceAccountClientId": "case-portal",
+     "clientRoles": {"urn:example:documents": ["access"]}},
+    {"username": "service-account-civil-registry-app", "enabled": true, "serviceAccountClientId": "civil-registry-app",
      "clientRoles": {"urn:example:documents": ["access"]}},
     {"username": "service-account-coordinator-producer", "enabled": true, "serviceAccountClientId": "coordinator-producer",
      "clientRoles": {"urn:example:coordinator": ["access"]}},

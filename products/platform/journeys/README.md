@@ -33,9 +33,24 @@ issuer the run starts and does not start an identity provider.
 | `rstack-dev.sh` | The `rstack dev` journey, with a recipe per product for the steps from `start` on. |
 | `own-provider.sh` | The own-provider journey: a stock Keycloak and a stock PostgreSQL started on loopback, then each product from its starter to a first authenticated call. |
 | `lib-assists.sh` | The assists, sourced only when `--assist` names one: `sql` (provisioning statements through psql), `certificate` (a private CA and a TLS server certificate for the pg container), `token-type` (Keycloak's at+jwt header setting) and `mapper` (a hardcoded actor-kind claim mapper). The only journey file allowed to call psql, openssl or docker exec. Each use counts as a pass-rule violation. |
-| `promote.sh` | The promote journey: `promote.sh --from RUN_DIR --bin-dir DIR`, where RUN_DIR is a run directory of a development journey (an `own-provider.sh` run ended with `--keep` when any cell finished). It starts the files in place with no development declaration, lists the refusals and applies each fix. A product whose development cell did not finish stops at `input`. |
-| `keycloak/realm.json` | The realm the own-provider journey imports: per product, one caller client with a service account and one API client for the product's audience. It holds no protocol mappers. |
+| `promote.sh` | The promote journey: `promote.sh --from RUN_DIR --bin-dir DIR`, where RUN_DIR is a run directory of a development journey (an `own-provider.sh` run ended with `--keep` when any cell finished). It tries the files in place with no development declaration, compares startup and check diagnostics, and applies each remedy. Casework, Messaging, Scheduling, Documents, and Coordinator inputs that start successfully and pass the production check with zero diagnostics continue to a fresh production process and repeat the authenticated call. A product whose development cell did not finish stops at `input`. |
+| `keycloak/realm.json` | The realm the own-provider journey imports: per product, one caller client with a service account and one API client for the product's audience. Documents also has a service-account client that exercises the human staff profile’s refusal. The realm holds no protocol mappers. |
 | `projects/` | The runtime files the own-provider journey gives the products whose starter has none (Render, Coordinator). |
+
+## Casework and Documents service accounts
+
+Casework uses the starter requester profile and reads `GET /v1/review-policies?accessProfile=requester`.
+Before packaging, bind the starter’s trusted producer to the local issuer URL and the exact subject
+Keycloak assigns to `casework-client`. Give that service account the `casework:request` scope.
+The journey also gives it the `casework:staff` scope to check that explicitly selecting the human
+staff profile still returns HTTP 403 and `profile.not-human`.
+
+Documents uses the starter’s `civil-registry-app` custodian, with `documents:custody`, to list
+the policies it may reserve under at `GET /v1/document-policies`. A separate service account for
+`case-portal` requests with `documents:staff` and must receive HTTP 403 and `profile.not-authorized`.
+Both clients are declared as services because they use Keycloak’s client-credentials grant. The hook step requires Python 3. It uploads a disposable document under institutional custody, obtains a rejection from a loopback verifier, and checks the exact signed rejection event at the loopback observer.
+
+Scheduling’s stock Keycloak service account can read the catalogue. The signed hook requires an appointment committed with an approved Casework grant exchanged for Scheduling, which this realm does not issue.
 
 ## Reading the ratchet table
 
