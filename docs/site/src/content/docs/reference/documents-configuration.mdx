@@ -187,12 +187,18 @@ The other blocks are checked, so a deployment written now keeps its meaning when
   Each entry takes `url`, `hmacSha256KeyRef`, `attemptTimeoutMilliseconds` (100 to 10000, 5000 when omitted), and `maximumAttempts` (1 to 20, 8 when omitted), with at most 128 destinations.
   Set the optional `previousHmacSha256KeyRef` to keep signing with the previous key during rotation.
   Startup refuses a project hook whose destination is not bound here and any unavailable, invalid, or repeated signing key.
-  S3, verifier and hook URLs accept HTTPS or HTTP over loopback in either posture. Other HTTP hosts are refused with `documents.runtime.insecure-url`.
+  S3 and verifier URLs require HTTPS or HTTP over loopback in either posture.
+  Signed observers accept HTTPS and loopback HTTP by default.
+  For a signed observer on a private network, you can set `transport: private-network-plaintext` with a nonempty `allowedPrivateCidrs` list.
+  Use canonical private network prefixes. Every resolved address must be in a listed range before delivery.
+  The check reports this choice as an explicit production setting in either posture.
+  The worker sends a fixed Standard Webhooks request. The binding refuses bearer tokens and custom headers.
   An `https` URL to a loopback address or the exact name `localhost`, such as `https://localhost:9443/hooks`, is accepted in either posture.
   `localhost` is delivered to only when every address it resolves to is loopback.
   A name under `localhost`, the absolute name `localhost.`, or port zero is refused by `documentsctl check` and at startup with `config.invalid-value` at the destination's `url`, for example `/destinations/hooks/owning-system-events/url`.
   Startup names the same code and pointer as `documentsctl check` for a refused hook destination `url`, `transport` or private range.
-  A pending or leased delivery pins the binding it was captured under (id, URL, current key reference, timeout, attempts), so startup refuses while one remains whose binding is no longer here.
+  A pending or leased delivery pins its binding, including the private transport and ranges when configured.
+  Startup refuses while a delivery remains whose binding is no longer configured.
   To move a hook, bind a new destination id, point the hook at it and apply, and remove the old entry once its deliveries have drained or expired.
 - `retention.receiptRetentionDays` is 1 to 365, default 7: how long a replay of an `Idempotency-Key` on a reservation or a grant is answered with the original outcome.
   After it the key stays spent: a replay answers `idempotency.expired`, and the row keeps only the key and request digests and the resource id.

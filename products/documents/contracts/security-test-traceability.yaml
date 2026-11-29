@@ -44,6 +44,8 @@ entries:
   - id: DOCUMENTS-SEC-08
     tests:
       - {path: crates/registry-documents/src/config.rs, name: a_non_loopback_plaintext_hook_destination_is_refused_in_both_postures}
+      - {path: crates/registry-documents/src/config.rs, name: private_hook_settings_have_positioned_offline_diagnostics}
+      - {path: crates/registry-documents/src/config.rs, name: signed_hook_configuration_refuses_bearer_and_custom_headers}
       - {path: crates/registry-documentsctl/src/lib.rs, name: a_refused_runtime_configuration_names_the_finding_without_the_value}
   - id: DOCUMENTS-SEC-09
     tests:

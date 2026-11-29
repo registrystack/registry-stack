@@ -133,14 +133,19 @@ invariants:
   - id: DOCUMENTS-SEC-08
     state: enforced
     threat: >-
-      A hook or verifier destination uses plaintext HTTP beyond loopback,
-      sending document events or verifier credentials over the network
-      unprotected.
+      A credentialed S3 or verifier request uses plaintext HTTP beyond
+      loopback, or a signed observer event reaches a private plaintext
+      destination without the operator's explicit transport and ranges.
     enforcementPoint: >-
-      The runtime configuration reads every outbound URL through the shared
-      checked URL type and refuses HTTP beyond loopback in both postures.
+      Runtime configuration checks S3 and verifier URLs for credential-safe
+      transport. It checks observer URLs with the shared signed destination
+      admission before resolving protected material. The sender uses the
+      selected policy to check and pin private addresses and sends a fixed
+      Standard Webhooks request.
     refusal: >-
-      Refuse with documents.runtime.insecure-url at the destination's url.
+      Refuse insecure S3 and verifier URLs with documents.runtime.insecure-url.
+      Report the shared destination refusal at the hook's URL, transport,
+      or range.
     negativeTest:
       path: crates/registry-documents/src/config.rs
       name: a_non_loopback_plaintext_hook_destination_is_refused_in_both_postures

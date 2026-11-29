@@ -4179,6 +4179,10 @@ formats:
         whenOmitted: open
       - pointer: /contentVerification
         whenOmitted: refused
+      - pointer: /destinations/hooks/*/transport
+        whenOmitted: closed
+      - pointer: /destinations/hooks/*/allowedPrivateCidrs
+        whenOmitted: closed
       - pointer: /package/expectedDigest
         whenOmitted: open
     restrictingMembers: [/authentication/oidc/issuers/*/allowedClients, /authentication/oidc/issuers/*/assertionIssuers]
