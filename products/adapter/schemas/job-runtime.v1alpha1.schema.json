@@ -342,11 +342,15 @@
     },
     "JobStore": {
       "additionalProperties": false,
-      "description": "The job store block: the item table's single connection reference.\nSecret references only, resolved by the job host.",
+      "description": "The job store block: the item table's connection references.\nSecret references only, resolved by the job host.",
       "properties": {
         "caBundleRef": {
           "$ref": "#/$defs/SecretReference",
           "description": "The root certificate the connection trusts beside the platform\nroots; absent, the platform roots alone."
+        },
+        "migrationUrlRef": {
+          "$ref": "#/$defs/SecretReference",
+          "description": "The migration connection reference. Omission uses the runtime connection."
         },
         "runtimeUrlRef": {
           "$ref": "#/$defs/SecretReference",

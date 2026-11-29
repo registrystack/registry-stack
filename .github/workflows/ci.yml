@@ -2135,6 +2135,13 @@ jobs:
             | tee "${RUNNER_TEMP}/provision-journey-registry-messagingctl.log"
           cargo test --locked -p registry-schedulingctl --features postgres-test --test provision_postgres \
             | tee "${RUNNER_TEMP}/provision-journey-registry-schedulingctl.log"
+          cargo build --locked -p registry-adapter-job --bin adapter-job
+          ADAPTER_JOB_BIN="${CARGO_TARGET_DIR:-${GITHUB_WORKSPACE}/target}/debug/adapter-job" \
+            cargo test --locked -p registry-adapterctl --features postgres-test --test job_provision_postgres \
+            | tee "${RUNNER_TEMP}/provision-journey-adapter-job.log"
+          job_log="${RUNNER_TEMP}/provision-journey-adapter-job.log"
+          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored' "${job_log}" || { echo "::error::expected one passing Adapter job provisioning journey"; exit 1; }
+          grep -Fxq 'test provision_then_initialize_and_run_with_split_roles ... ok' "${job_log}" || { echo "::error::expected the Adapter job provisioning journey to run and pass"; exit 1; }
           # A run that selected no test still exits 0, so every log needs a
           # pass count, no ignored test, and the journey's own line.
           for package in registry-adapterctl registry-bregctl registry-caseworkctl registry-coordinator registry-documentsctl registry-messagingctl registry-schedulingctl; do

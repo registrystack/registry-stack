@@ -533,6 +533,14 @@ change it, restart with no retry outstanding and write to a fresh `audit.path`.
 
 ### Keep the audit journal
 
+Both MCP gateways write tool-call audit events through the shared audit writer.
+It writes to a configured JSON Lines file or standard output.
+Neither gateway needs a PostgreSQL database.
+
+{/* Evidence: crates/registry-mcp/src/runtime.rs, AuditWriter::open;
+    crates/registry-breg-mcp/src/runtime.rs, AuditWriter::open;
+    crates/registry-platform-audit/src/writer.rs, AuditDestinationKind. */}
+
 Each service writes its own journal through the
 [shared audit writer](../../security/hardening-checklist/#audit-destination-and-retention), which
 owns rotation, retention, and fail-closed behaviour. BReg audits the delegated calls separately.

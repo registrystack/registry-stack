@@ -38,6 +38,8 @@ pub enum JobCommand {
     /// Compute and write the job's digest pins from the files beside the
     /// job document.
     Lock(JobLockArgs),
+    /// Provision the PostgreSQL database and login roles for the job store.
+    Provision(registry_platform_provision::ProvisionArgs),
 }
 
 /// The arguments of `job lock`.

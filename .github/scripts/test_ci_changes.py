@@ -4527,6 +4527,14 @@ on:
         paths = [
             *(f"crates/{package}/src/provision.rs" for package in journeys),
             *(f"crates/{package}/tests/{target}.rs" for package, (target, _) in journeys.items()),
+            "crates/registry-adapterctl/src/job_provision.rs",
+            "crates/registry-adapterctl/tests/job_provision_postgres.rs",
+            "crates/registry-adapter-job/src/main.rs",
+            "crates/registry-adapter-job/src/store.rs",
+            "crates/registry-adapter-job/src/store/migrations/0100_job_items.sql",
+            "crates/registry-adapter-job/tests/support/fixture_receiver.rs",
+            "crates/registry-adapter-job/tests/support/job_fixture.rs",
+            "crates/registry-adapter-engine/src/job_sources.rs",
             "crates/registry-casework/migrations/0001_review_baseline.sql",
             "crates/registry-documents/migrations/0001_documents.sql",
             "crates/registry-messaging/migrations/0001_messaging.sql",
@@ -4611,6 +4619,16 @@ on:
                     f'--test {target} | tee "${{RUNNER_TEMP}}/provision-journey-{package}.log"',
                     command,
                 )
+        self.assertIn("cargo build --locked -p registry-adapter-job --bin adapter-job", command)
+        self.assertIn(
+            "cargo test --locked -p registry-adapterctl --features postgres-test "
+            '--test job_provision_postgres | tee "${RUNNER_TEMP}/provision-journey-adapter-job.log"',
+            command,
+        )
+        self.assertIn(
+            "grep -Fxq 'test provision_then_initialize_and_run_with_split_roles ... ok'",
+            command,
+        )
         # A run that selected no test still exits 0, so every log needs a pass
         # count, no ignored test, and the journey's own line.
         self.assertIn(f"for package in {' '.join(journeys)}; do", command)

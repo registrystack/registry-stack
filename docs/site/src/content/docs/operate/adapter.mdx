@@ -301,15 +301,7 @@ libraries.
     crates/registry-adapter/tests/adapter_job.rs the_default_build_refuses_a_file_job,
     the_default_build_refuses_a_postgres_job. */}
 
-### Prepare the store, the source, and the destination
-
-Provision a dedicated PostgreSQL database, schema, and role outside `adapter-job`.
-The command does not create or drop a database, schema namespace, role, or grant.
-The role named by `store.runtimeUrlRef` must connect over verified TLS, create and alter the job
-tables, and perform the runtime reads and writes.
-The same reference serves the job and applies compatible migrations, so the role retains data
-definition authority.
-The job runtime does not implement separate migration and serving roles.
+### Prepare the source and the destination
 
 Prepare the source and one destination:
 
@@ -377,6 +369,26 @@ The commands that follow use these placeholders:
 
 {/* Evidence: crates/registry-adapter-job/tests/cli.rs pass_and_rescan_accept_explicit_workspace_artifacts. */}
 
+### Provision the job database
+
+Use a dedicated PostgreSQL database for the job store.
+Set `store.migrationUrlRef` and `store.runtimeUrlRef` to secret references for distinct login roles
+on that database. Run the command with an administrator who can create roles and databases.
+
+```sh
+adapterctl job provision --runtime-config "<runtime-file>" --admin-url-file "<admin-url-file>"
+```
+
+The command validates the runtime file under the declared posture.
+It uses verified TLS by default and trusts the CA specified by `store.caBundleRef`, if configured.
+It also supports `store.transport: loopback-plaintext` for a local server.
+Use `--print-sql` in place of `--admin-url-file` to review the plan offline.
+After provisioning succeeds, run [`init-store`](#initialise-the-store) to apply the schema and grant table access.
+
+{/* Evidence: crates/registry-adapterctl/src/job_provision.rs, load;
+    crates/registry-adapterctl/tests/job_provision_cli.rs, print_sql_writes_the_script_and_no_password;
+    crates/registry-adapterctl/tests/job_provision_postgres.rs, provision_then_initialize_and_run_with_split_roles. */}
+
 ### Initialise the store
 
 Initialise the existing PostgreSQL database before a preview or an observational command:
@@ -387,9 +399,16 @@ adapter-job init-store --runtime "<runtime-file>"
 
 `init-store` requires only `--runtime`; it needs no job, pack, profile, or project.
 CLI-wide flags remain accepted, but initialisation output stays value-free.
-The command parses the complete runtime document, resolves only the store connection and the
-optional store trust reference, and applies the embedded schema versions `100` through the highest
-this release supports, under the migration lock.
+The command parses the complete runtime document and resolves only the store credentials and
+optional store trust reference. It applies the embedded schema versions starting at `100` under
+the migration lock.
+
+With split roles, the migration role owns the tables in `public`.
+The runtime role receives `SELECT` on the schema version table.
+It receives `SELECT`, `INSERT`, and `UPDATE` on the item and job state tables.
+Run `init-store` before starting a pass against a split-role store or upgrading it.
+If you omit `store.migrationUrlRef`, the runtime role applies migrations and needs permission to
+create and alter its tables.
 Run `status` before `init-store` to see which version applies.
 The command is idempotent and creates no job-state or item row.
 It does not resolve source or destination credentials and causes no source or destination effect.

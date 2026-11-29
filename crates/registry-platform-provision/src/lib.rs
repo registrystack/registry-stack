@@ -42,4 +42,6 @@ pub use plan::{
 };
 
 #[cfg(feature = "cli")]
-pub use cli::{provision_transport, run_provision, ProvisionArgs, ProvisionInput};
+pub use cli::{
+    provision_transport, run_provision, run_provision_in_section, ProvisionArgs, ProvisionInput,
+};

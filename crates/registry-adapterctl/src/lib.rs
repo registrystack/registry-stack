@@ -21,6 +21,7 @@ mod compile;
 mod fixtures;
 mod identity_facts;
 mod job;
+mod job_provision;
 mod job_runtime;
 mod mapping;
 mod payment_fixtures;
@@ -157,23 +158,12 @@ where
         }
     };
     let Cli { format, command } = cli;
-    if let Command::Provision(args) = &command {
-        let declared = match check_posture(args.posture.as_deref(), false) {
-            Ok(declared) => declared,
-            Err((code, message, action)) => {
-                return write_posture_usage(
-                    "provision",
-                    format,
-                    stdout,
-                    stderr,
-                    code,
-                    message,
-                    action,
-                )
-                .unwrap_or_else(|()| output_failed(stderr));
-            }
-        };
-        return provision(args, format, declared);
+    match &command {
+        Command::Provision(args) => return provision(args, format, stdout, stderr, false),
+        Command::Job(job::JobArgs {
+            command: job::JobCommand::Provision(args),
+        }) => return provision(args, format, stdout, stderr, true),
+        _ => {}
     }
     if let Command::RstackDev(args) = command {
         return registry_rstack_dev::run(args, stdout, stderr);
@@ -186,6 +176,7 @@ where
         Command::Job(job) => match job.command {
             job::JobCommand::Check(_) => "job check",
             job::JobCommand::Lock(_) => "job lock",
+            job::JobCommand::Provision(_) => unreachable!("provision writes its own report above"),
         },
         Command::Mapping(mapping) => mapping::command_name(&mapping.command),
         Command::Project(project) => match project.command {
@@ -239,6 +230,7 @@ where
             job::JobCommand::Lock(args) => {
                 job_lock_command(args, format, command_name, stdout, stderr)
             }
+            job::JobCommand::Provision(_) => unreachable!("provision writes its own report above"),
         },
         Command::Mapping(args) => mapping_command(args, format, command_name, stdout, stderr),
         Command::Project(args) => project_command(args, format, command_name, stdout, stderr),
@@ -300,20 +292,46 @@ fn init(directory: &std::path::Path) -> Result<(), String> {
 fn provision(
     args: &registry_platform_provision::ProvisionArgs,
     format: OutputFormat,
-    declared: registry_platform_config::DeclaredPosture,
+    stdout: &mut dyn io::Write,
+    stderr: &mut dyn io::Write,
+    job_store: bool,
 ) -> ExitCode {
+    let (tool, command) = if job_store {
+        ("adapterctl job", "job provision")
+    } else {
+        ("adapterctl", "provision")
+    };
+    let declared = match check_posture(args.posture.as_deref(), false) {
+        Ok(declared) => declared,
+        Err((code, message, action)) => {
+            return write_posture_usage(command, format, stdout, stderr, code, message, action)
+                .unwrap_or_else(|()| output_failed(stderr));
+        }
+    };
     let shared = match format {
         OutputFormat::Human => registry_platform_provision::cli::OutputFormat::Human,
         OutputFormat::Json => registry_platform_provision::cli::OutputFormat::Json,
     };
-    registry_platform_provision::run_provision(
-        "adapterctl",
-        registry_platform_buildinfo::DISPLAY_VERSION,
-        args,
-        shared,
-        declared,
-        |path| provision::load(path, declared),
-    )
+    if job_store {
+        registry_platform_provision::run_provision_in_section(
+            tool,
+            "store",
+            registry_platform_buildinfo::DISPLAY_VERSION,
+            args,
+            shared,
+            declared,
+            |path| job_provision::load(path, declared),
+        )
+    } else {
+        registry_platform_provision::run_provision(
+            tool,
+            registry_platform_buildinfo::DISPLAY_VERSION,
+            args,
+            shared,
+            declared,
+            |path| provision::load(path, declared),
+        )
+    }
 }
 
 fn usage_failure(message: String) -> Value {

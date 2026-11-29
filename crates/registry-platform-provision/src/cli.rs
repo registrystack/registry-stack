@@ -290,36 +290,37 @@ fn target_invalid_with(message: &str, action: &str) -> Refusal {
     )
 }
 
-fn target_invalid(message: &str) -> Refusal {
+fn target_invalid(section: &str, message: &str) -> Refusal {
     target_invalid_with(
         message,
-        "Correct database.migrationUrlRef and database.runtimeUrlRef in the runtime file, then \
-         run provision again.",
+        &format!(
+            "Correct {section}.migrationUrlRef and {section}.runtimeUrlRef in the runtime file, \
+             then run provision again."
+        ),
     )
 }
 
 /// A name the plan refuses. The action names the URL member to correct and
 /// never quotes its value.
-fn plan_refusal(error: &PlanError) -> Refusal {
+fn plan_refusal(section: &str, error: &PlanError) -> Refusal {
     let rule = "A role name must not hold a control character, a backslash or a bidirectional \
                 formatting character, and must not be public, none or start with pg_.";
     let action = match error {
         PlanError::InvalidName {
             what: "database name",
-        } => "Change the database name, the path of database.migrationUrlRef and \
-              database.runtimeUrlRef. It must not hold a control character, a backslash, a \
+        } => format!(
+            "Change the database name, the path of {section}.migrationUrlRef and \
+              {section}.runtimeUrlRef. It must not hold a control character, a backslash, a \
               bidirectional formatting character or =, must not start with postgresql:// or \
               postgres://, and must not be postgres, template0 or template1."
-            .to_owned(),
+        ),
         PlanError::InvalidName {
             what: "migration role name",
-        } => format!("Change the user in the migration URL (database.migrationUrlRef). {rule}"),
+        } => format!("Change the user in the migration URL ({section}.migrationUrlRef). {rule}"),
         PlanError::InvalidName {
             what: "runtime role name",
-        } => format!("Change the user in the runtime URL (database.runtimeUrlRef). {rule}"),
-        _ => "Correct database.migrationUrlRef and database.runtimeUrlRef in the runtime file, \
-             then run provision again."
-            .to_owned(),
+        } => format!("Change the user in the runtime URL ({section}.runtimeUrlRef). {rule}"),
+        _ => return target_invalid(section, &error.to_string()),
     };
     target_invalid_with(&error.to_string(), &action)
 }
@@ -420,12 +421,13 @@ fn read_admin_url(args: &ProvisionArgs) -> Result<Zeroizing<String>, Refusal> {
     Ok(Zeroizing::new(url.to_owned()))
 }
 
-fn admin_refusal(error: AdminConfigError) -> Refusal {
+fn admin_refusal(section: &str, error: AdminConfigError) -> Refusal {
+    let dotted_section = section.replace('/', ".");
     match error {
         AdminConfigError::UnsupportedTransport => refuse(
             ReportStatus::DomainRefusal,
             error.code(),
-            "/database/transport",
+            &format!("/{section}/transport"),
             error.to_string(),
             "Use verified-tls or loopback-plaintext, or run provision --print-sql and give the \
              script to the database administrator.",
@@ -437,16 +439,26 @@ fn admin_refusal(error: AdminConfigError) -> Refusal {
             error.code(),
             "",
             error.to_string(),
-            "Correct database.caBundleRef in the runtime file, or install the CA in the system \
-             trust store, then run provision again.",
+            format!(
+                "Correct {dotted_section}.caBundleRef in the runtime file, or install the CA in the \
+                 system trust store, then run provision again."
+            ),
         ),
-        _ => refuse(
-            ReportStatus::UsageError,
-            error.code(),
-            "",
-            error.to_string(),
-            "Correct the administrator URL, then run provision again.",
-        ),
+        _ => {
+            let message = match error {
+                AdminConfigError::SslModeDisagreesWithTransport => {
+                    format!("the PostgreSQL admin URL sslmode disagrees with {dotted_section}.transport")
+                }
+                _ => error.to_string(),
+            };
+            refuse(
+                ReportStatus::UsageError,
+                error.code(),
+                "",
+                message,
+                "Correct the administrator URL, then run provision again.",
+            )
+        }
     }
 }
 
@@ -735,6 +747,7 @@ impl Output<'_> {
 #[allow(clippy::too_many_arguments)]
 fn run_with(
     tool: &'static str,
+    section: &'static str,
     version: &'static str,
     args: &ProvisionArgs,
     format: OutputFormat,
@@ -784,6 +797,7 @@ fn run_with(
         }
     };
     report.product = Some(input.product.product.to_owned());
+    let dotted_section = section.replace('/', ".");
     let (Some(migration), Some(runtime)) = (
         parse_endpoint(&input.migration_url),
         parse_endpoint(&input.runtime_url),
@@ -791,6 +805,7 @@ fn run_with(
         refused(
             &mut report,
             target_invalid(
+                &dotted_section,
                 "the migration and runtime URLs must each be a postgres:// URL with a host, \
                  role, password and database, and no host, port, user, password or dbname \
                  in the query",
@@ -829,7 +844,7 @@ fn run_with(
             report.database = None;
             report.migration_role = None;
             report.runtime_role = None;
-            refused(&mut report, plan_refusal(&error));
+            refused(&mut report, plan_refusal(&dotted_section, &error));
             return output.refusal(&report);
         }
     };
@@ -851,7 +866,7 @@ fn run_with(
     if input.transport == DatabaseTransport::PrivateNetworkPlaintext {
         refused(
             &mut report,
-            admin_refusal(AdminConfigError::UnsupportedTransport),
+            admin_refusal(section, AdminConfigError::UnsupportedTransport),
         );
         return output.refusal(&report);
     }
@@ -867,7 +882,7 @@ fn run_with(
         match admin_config_with_transport(&admin_url, input.ca_pem.as_deref(), input.transport) {
             Ok(admin) => admin,
             Err(error) => {
-                refused(&mut report, admin_refusal(error));
+                refused(&mut report, admin_refusal(section, error));
                 return output.refusal(&report);
             }
         };
@@ -984,6 +999,21 @@ pub fn run_provision(
     declared: DeclaredPosture,
     load: impl FnOnce(&Path) -> Result<ProvisionInput, Vec<Diagnostic>>,
 ) -> ExitCode {
+    run_provision_in_section(tool, "database", version, args, format, declared, load)
+}
+
+/// Runs provisioning with diagnostics for a caller's runtime configuration
+/// section. Pass static document keys separated by slashes, without a leading
+/// slash, such as `store`.
+pub fn run_provision_in_section(
+    tool: &'static str,
+    section: &'static str,
+    version: &'static str,
+    args: &ProvisionArgs,
+    format: OutputFormat,
+    declared: DeclaredPosture,
+    load: impl FnOnce(&Path) -> Result<ProvisionInput, Vec<Diagnostic>>,
+) -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -996,6 +1026,7 @@ pub fn run_provision(
     };
     let exit = run_with(
         tool,
+        section,
         version,
         args,
         format,
@@ -1206,6 +1237,7 @@ mod tests {
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let exit = run_with(
             "casectl",
+            "database",
             "1.2.3-test",
             &args,
             format,
@@ -2122,6 +2154,7 @@ mod tests {
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let exit = run_with(
             "casectl",
+            "database",
             "1",
             &args,
             OutputFormat::Json,
@@ -2155,6 +2188,7 @@ mod tests {
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let exit = run_with(
             "casectl",
+            "database",
             "1",
             &args,
             OutputFormat::Json,
@@ -2184,6 +2218,7 @@ mod tests {
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let exit = run_with(
             "casectl",
+            "database",
             "1",
             &args,
             OutputFormat::Json,
@@ -2217,6 +2252,12 @@ mod tests {
             first_diagnostic(&run)["code"],
             "platform.provision.admin-ca-invalid"
         );
+        let diagnostic = first_diagnostic(&run);
+        assert_eq!(diagnostic["path"], "");
+        assert!(diagnostic["suggestedAction"]
+            .as_str()
+            .unwrap()
+            .contains("database.caBundleRef"));
         assert_eq!(run.exit, 1);
         assert_eq!(run.json()["status"], "domain-refusal");
     }
@@ -2362,6 +2403,9 @@ mod tests {
             first_diagnostic(&run)["code"],
             "platform.provision.target-invalid"
         );
+        let diagnostic = first_diagnostic(&run);
+        assert_eq!(diagnostic["path"], "");
+        assert_eq!(diagnostic["suggestedAction"], "Correct database.migrationUrlRef and database.runtimeUrlRef in the runtime file, then run provision again.");
         assert!(!run.stdout.contains("pw1") && !run.stdout.contains("pw2"));
     }
 
@@ -2526,6 +2570,7 @@ mod tests {
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let exit = run_with(
             "casectl",
+            "database",
             "1",
             &args,
             OutputFormat::Json,
@@ -2570,6 +2615,7 @@ mod tests {
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let exit = run_with(
             "casectl",
+            "database",
             "1",
             &args,
             OutputFormat::Json,
@@ -2684,6 +2730,16 @@ mod tests {
         assert_eq!(
             first_diagnostic(&run)["code"],
             "platform.provision.admin-url-invalid"
+        );
+        let diagnostic = first_diagnostic(&run);
+        assert_eq!(diagnostic["path"], "");
+        assert_eq!(
+            diagnostic["message"],
+            "the PostgreSQL admin URL sslmode disagrees with database.transport"
+        );
+        assert_eq!(
+            diagnostic["suggestedAction"],
+            "Correct the administrator URL, then run provision again."
         );
         assert!(!run.all_output().contains(ADMIN_PASSWORD));
     }
@@ -2840,6 +2896,7 @@ mod postgres_tests {
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let exit = run_with(
             "casectl",
+            "database",
             "1.2.3-test",
             &args,
             format,

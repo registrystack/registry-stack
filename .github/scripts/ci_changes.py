@@ -653,6 +653,14 @@ PROVISION_JOURNEY_INPUTS = (
         for package in PROVISION_JOURNEY_PACKAGES
         if package != "registry-caseworkctl"
     ),
+    "crates/registry-adapterctl/src/job_provision.rs",
+    "crates/registry-adapterctl/tests/job_provision_postgres.rs",
+    "crates/registry-adapter-job/src/main.rs",
+    "crates/registry-adapter-job/src/store.rs",
+    "crates/registry-adapter-job/src/store/migrations/**",
+    "crates/registry-adapter-job/tests/support/fixture_receiver.rs",
+    "crates/registry-adapter-job/tests/support/job_fixture.rs",
+    "crates/registry-adapter-engine/src/job_sources.rs",
     "crates/registry-caseworkctl/tests/provision.rs",
     "crates/registry-casework/migrations/**",
     "crates/registry-documents/migrations/**",
