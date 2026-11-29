@@ -4191,6 +4191,7 @@ on:
             *sorted(path.as_posix() for path in JOURNEYS.iterdir() if path.is_file()),
             "products/platform/journeys/own-provider.sh",
             "products/platform/journeys/keycloak/realm.json",
+            "crates/registry-thunderid-tooling/thunderid-version.json",
             "products/platform/journeys/projects/scheduling/runtime.yaml",
             "crates/registry-bregctl/src/starters.rs",
             "crates/registry-documentsctl/src/starter.rs",
@@ -4227,6 +4228,10 @@ on:
         self.assertEqual(
             [
                 {"leg": "own-provider", "title": "own-provider and promote"},
+                {
+                    "leg": "own-provider-thunderid",
+                    "title": "own-provider ThunderID",
+                },
                 {"leg": "rstack-dev", "title": "rstack dev"},
             ],
             job["strategy"]["matrix"]["include"],
@@ -4249,7 +4254,7 @@ on:
         # The build covers the product column's packages and features and
         # rstack, so every binary the journeys start comes from this commit.
         products = journey_products()
-        build = index_of(lambda step: folded_command(step).startswith("cargo build "))
+        build = index_of(lambda step: step.get("name") == "Build the journey binaries")
         words = shlex.split(folded_command(steps[build]))
         self.assertEqual(["cargo", "build", "--locked"], words[:3])
         self.assertEqual("--bins", words[-1])
@@ -4291,10 +4296,12 @@ on:
 
         calls = {
             script: index_of(
-                lambda step, script=script: f"products/platform/journeys/{script} "
-                in folded_command(step)
+                lambda step, script=script, leg=leg: (
+                    step.get("if") == f"matrix.leg == '{leg}'"
+                    and f"products/platform/journeys/{script} " in folded_command(step)
+                )
             )
-            for script in JOURNEY_SCRIPTS
+            for script, leg in JOURNEY_SCRIPTS.items()
         }
         for script, leg in JOURNEY_SCRIPTS.items():
             command = folded_command(steps[calls[script]])
@@ -4315,6 +4322,37 @@ on:
         )
         self.assertLess(pull, calls["own-provider.sh"])
         self.assertLess(calls["own-provider.sh"], calls["promote.sh"])
+
+        thunderid = index_of(
+            lambda step: "--issuer thunderid" in folded_command(step)
+        )
+        fixture = index_of(
+            lambda step: step.get("name") == "Build the ThunderID journey fixture"
+        )
+        thunderid_pull = index_of(
+            lambda step: step.get("name") == "Pull the ThunderID issuer image"
+        )
+        for index in (thunderid, fixture, thunderid_pull):
+            self.assertEqual("matrix.leg == 'own-provider-thunderid'", steps[index]["if"])
+        self.assertLess(thunderid_pull, thunderid)
+        self.assertLess(build, thunderid)
+        self.assertLess(fixture, thunderid)
+        pin = Path("crates/registry-thunderid-tooling/thunderid-version.json")
+        self.assertRegex(json.loads(pin.read_text())["image"], r"@sha256:[0-9a-f]{64}$")
+        self.assertIn(str(pin), steps[thunderid_pull]["run"])
+        self.assertIn('docker pull "$image"', steps[thunderid_pull]["run"])
+        self.assertEqual(
+            "cargo build --locked -p registry-thunderid-tooling "
+            "--features session --example journey-issuer",
+            folded_command(steps[fixture]),
+        )
+        self.assertEqual(
+            "products/platform/journeys/own-provider.sh --all --issuer thunderid "
+            '--bin-dir "${GITHUB_WORKSPACE}/target/debug" '
+            "--expected products/platform/journeys/expected-failures-thunderid.yaml --strict "
+            '--out "${RUNNER_TEMP}/journeys/own-provider-thunderid"',
+            folded_command(steps[thunderid]),
+        )
 
     def test_changes_job_checks_the_journey_tables_on_every_pull_request(self) -> None:
         steps = self.workflow_jobs["changes"]["steps"]

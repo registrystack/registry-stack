@@ -120,6 +120,73 @@ class ProductsTable(unittest.TestCase):
         self.assertEqual(issuer["image"], match.group(1))
 
 
+class SchedulingAcceptance(unittest.TestCase):
+    def test_stock_table_stops_at_hook_and_thunderid_requires_pass(self):
+        stock = load("expected-failures.yaml")
+        self.assertFalse(any(cell(row) == ("own-provider", "scheduling")
+                             for row in stock["expectedFailures"]))
+        self.assertEqual(
+            ["hook"],
+            [row["step"] for row in stock["unreached"]
+             if cell(row) == ("own-provider", "scheduling")],
+        )
+        self.assertTrue(any(cell(row) == ("own-provider-thunderid", "scheduling")
+                            for row in load("expected-failures-thunderid.yaml")["passes"]))
+
+    def test_scheduling_rejects_missing_proof_even_when_stop_passes(self):
+        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        functions = []
+        for name in ("step_hook", "walk_product"):
+            match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.M | re.S)
+            self.assertIsNotNone(match, name)
+            functions.append(match.group(0))
+        driver = r"""
+ISSUER_KIND=$1
+catalogue=$2 hook=$3
+field() {
+    case "$2" in
+    tier) printf '%s\n' primary ;;
+    verifiesTokens|usesPostgres) printf '%s\n' true ;;
+    esac
+}
+recipe() { :; }
+journey_workdir() { WORK=/unused; }
+journey_cell_begin() { :; }
+journey_cell_end() { printf '%s\n' 'cell ended'; }
+journey_harness_failure() { printf '%s\n' "$1" >&2; exit 3; }
+journey_unreached() { printf '%s\n' "$1 unreached"; }
+journey_pass() { printf '%s\n' "$1 passed"; }
+stop_server_after_failure() { :; }
+step_prepare() { :; }
+step_issuer() { :; }
+step_database() { :; }
+step_start() { :; }
+step_token() { :; }
+step_call() { scheduling_catalogue_ok=$catalogue; }
+step_stop() { journey_pass stop; }
+composed_scheduling_hook() { scheduling_hook_verified=$hook; }
+walk_product scheduling
+"""
+        # The fake steps deliver only the selected witnesses. They start no
+        # service. The real walk decides whether the cell may finish.
+        for issuer, catalogue, hook, code, diagnostic in (
+            ("keycloak", 0, 0, 3, "Scheduling catalogue"),
+            ("keycloak", 1, 0, 0, "hook unreached"),
+            ("thunderid", 1, 0, 3, "Scheduling signed hook"),
+            ("thunderid", 0, 1, 3, "Scheduling catalogue"),
+            ("thunderid", 1, 1, 0, "stop passed"),
+        ):
+            with self.subTest(issuer=issuer, catalogue=catalogue, hook=hook):
+                result = subprocess.run(
+                    ["bash", "-eu", "-c", "\n".join(functions) + driver,
+                     "scheduling-proof", issuer, str(catalogue), str(hook)],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertIn(diagnostic, result.stdout + result.stderr)
+                self.assertEqual("cell ended" in result.stdout, code == 0)
+
+
 class PassRule(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

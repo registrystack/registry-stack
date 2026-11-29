@@ -1873,6 +1873,9 @@ call_request() {
 	local status=0
 	journey_http call --bearer ACCESS_TOKEN "${options[@]+"${options[@]}"}" "$CALL_METHOD" "http://127.0.0.1:$PORT$CALL_PATH" || status=$?
 	[[ $status -eq 0 ]] || return "$status"
+	if [[ "$CELL" == scheduling && "$CALL_METHOD" == GET && "$CALL_PATH" == /v1/locations && "$JOURNEY_HTTP_STATUS" == 200 ]]; then
+		scheduling_catalogue_ok=1
+	fi
 	if [[ "$ISSUER_KIND" == thunderid && "$CELL" == adapter && "$JOURNEY_HTTP_STATUS" != 201 ]]; then
 		journey_harness_failure "Adapter POST /v1/records/person returned HTTP $JOURNEY_HTTP_STATUS instead of 201"
 	fi
@@ -2719,6 +2722,7 @@ JSON
 	TID_PORT=$saved_tid_port
 	TID_ISSUER=$saved_tid_issuer
 	ACTIVE_ISSUER=$saved_active_issuer
+	scheduling_hook_verified=1
 }
 
 # hook: the products whose runtime format has hook destinations need a hook
@@ -2736,11 +2740,13 @@ step_hook() {
 		fi
 		;;
 	scheduling)
+		[[ $scheduling_catalogue_ok -eq 1 ]] ||
+			journey_harness_failure "Scheduling catalogue proof requires an authenticated GET /v1/locations with HTTP 200"
 		if [[ "$ISSUER_KIND" == thunderid ]]; then
 			composed_scheduling_hook
 			journey_pass hook
 		else
-			journey_unreached hook "Stock Keycloak supplies the service catalogue token. A Scheduling event needs an appointment committed with a real approved and exchanged task grant, which this realm does not issue."
+			journey_unreached hook "Stock Keycloak has no supported exact-resource exchange for the Casework-approved assertion required to commit the appointment and deliver its signed hook."
 			CELL_OVER=1
 		fi
 		;;
@@ -2767,6 +2773,8 @@ step_stop() {
 # walk_product PRODUCT: walk one product through the steps.
 walk_product() {
 	local product=$1 step
+	# Only the authenticated catalogue call and completed composition can set these witnesses.
+	local scheduling_catalogue_ok=0 scheduling_hook_verified=0
 	CELL=$product
 	CELL_OVER=0
 	RUNTIME_FILE=''
@@ -2794,6 +2802,10 @@ walk_product() {
 		"step_$step" "$product"
 		[[ $CELL_OVER -eq 0 ]] || break
 	done
+	if [[ "$product" == scheduling && "$ISSUER_KIND" == thunderid && $CELL_OVER -eq 0 ]]; then
+		[[ $scheduling_hook_verified -eq 1 ]] ||
+			journey_harness_failure "Scheduling signed hook proof did not complete"
+	fi
 	stop_server_after_failure
 	journey_cell_end
 }

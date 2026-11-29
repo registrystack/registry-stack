@@ -60,14 +60,6 @@ expectedFailures:
     observedOn: "journey run 20261128141250-8151"
     reason: "prepare, issuer, and database.provision pass (bregctl provision accepts loopback-plaintext on the reader's plain PostgreSQL server). database.connect runs bregctl test to produce the receipt bregctl package requires, and bregctl test refuses because the package.root directory in runtime.yaml does not exist yet before bregctl package creates it."
   - journey: own-provider
-    product: scheduling
-    step: call
-    code: http.401.token-type
-    removedBy: caller-contract
-    basis: observed
-    observedOn: "journey run 20261128141250-8151"
-    reason: "prepare, issuer, database.provision, database.connect (schedulingctl apply), start, ready, and token pass over loopback-plaintext PostgreSQL. GET /v1/locations answers 401 with failed_check=token-type because Scheduling defaults to accessTokenType at+jwt against Keycloak's typ JWT."
-  - journey: own-provider
     product: adapter
     step: database.provision
     code: product.config.refused
@@ -126,6 +118,12 @@ expectedFailures:
     reason: "The own-provider cell of discovery is unreached (it verifies no token and keeps no database), so there are no files to promote."
 
 unreached:
+  - journey: own-provider
+    product: scheduling
+    step: hook
+    basis: observed
+    observedOn: "journey run 20261129132222-a6e1"
+    reason: "Authenticated GET /v1/locations returns HTTP 200. The stock Keycloak configuration has no supported exact-resource exchange for the Casework-approved assertion, so this journey stops at the signed appointment hook."
   - journey: own-provider
     product: discovery
     step: prepare
