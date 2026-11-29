@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use registry_mcp::{
-    cli::{Cli, Command, Format},
+    cli::{Cli, Command, Format, GenerateCommand},
     config::RuntimeConfig,
     runtime,
 };
@@ -20,6 +20,16 @@ fn operational_targets(level: Level) -> Targets {
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+    // Clap propagates global arguments from nested commands, but requires
+    // global arguments to be optional in its parser.
+    let Some(runtime_config) = cli.runtime_config else {
+        Cli::command()
+            .error(
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "--runtime-config <FILE> is required",
+            )
+            .exit();
+    };
     let flag = cli.posture.as_deref();
     let production = matches!(&cli.command, Command::Check(arguments) if arguments.production);
     let usage_error = |code: &str, message: &str, action: &str| {
@@ -62,9 +72,30 @@ async fn main() -> ExitCode {
         Err(error) => return usage_error(error.code(), error.message(), error.suggested_action()),
     };
 
+    if let Command::Generate {
+        command: GenerateCommand::IdentityFacts { output, issuer },
+    } = &cli.command
+    {
+        let loaded = match RuntimeConfig::load_with_posture(&runtime_config, declared) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let result = loaded
+            .config
+            .resource_server
+            .identity_facts("mcp", issuer.as_deref())
+            .and_then(|facts| {
+                registry_platform_config::identity_authoring::write_facts(output, &facts)
+            });
+        return registry_platform_config::identity_authoring::finish(result);
+    }
+
     if let Command::Check(arguments) = cli.command {
         let check_path =
-            std::path::absolute(&cli.runtime_config).unwrap_or_else(|_| cli.runtime_config.clone());
+            std::path::absolute(&runtime_config).unwrap_or_else(|_| runtime_config.clone());
         let (report, unavailable) =
             RuntimeConfig::check_status_with_posture(&check_path, arguments.environment, declared);
         let failed = unavailable
@@ -99,7 +130,7 @@ async fn main() -> ExitCode {
             ExitCode::SUCCESS
         };
     }
-    let loaded = match RuntimeConfig::load_with_posture(&cli.runtime_config, declared) {
+    let loaded = match RuntimeConfig::load_with_posture(&runtime_config, declared) {
         Ok(config) => config,
         Err(error) => {
             eprintln!("{error}");

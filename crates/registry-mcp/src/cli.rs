@@ -16,8 +16,8 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 )]
 pub struct Cli {
     /// Runtime configuration file.
-    #[arg(long, value_name = "FILE")]
-    pub runtime_config: PathBuf,
+    #[arg(long, value_name = "FILE", global = true)]
+    pub runtime_config: Option<PathBuf>,
     /// Declared posture: development or production. Unset means production.
     #[arg(long = "posture", value_name = "POSTURE", global = true)]
     pub posture: Option<String>,
@@ -29,8 +29,26 @@ pub struct Cli {
 pub enum Command {
     /// Check configuration offline, without credentials, sockets or audit writes.
     Check(CheckArgs),
+    /// Write authoring artifacts for the gateway.
+    Generate {
+        #[command(subcommand)]
+        command: GenerateCommand,
+    },
     /// Serve the configured MCP gateway until it is terminated.
     Serve,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GenerateCommand {
+    /// Write identity facts for one inbound resourceServer issuer.
+    IdentityFacts {
+        /// Write a new identity facts document to this file.
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+        /// Issuer entry id. Required when resourceServer declares several issuers.
+        #[arg(long, value_name = "ID")]
+        issuer: Option<String>,
+    },
 }
 
 #[derive(Debug, Args)]
