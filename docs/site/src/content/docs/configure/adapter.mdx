@@ -692,7 +692,11 @@ Response custody and terminal audit remain one PostgreSQL transaction.
 Every facade operation call is authenticated with an OIDC bearer token through the platform block, as in every Registry Stack product.
 It is authorised by the Adapter's own access profiles: named bindings of scopes to concrete facade operations and record types, declared in the project.
 The facade accepts no API keys, no Basic authentication and no anonymous operation calls.
-The one exception is the two listener probes, `GET /health` and `GET /ready`, which return service status and readiness information to any caller. [Probe health and readiness](../../operate/adapter/#probe-health-and-readiness) describes them.
+The listener exposes `/health` and `/ready` to unauthenticated `GET` and `HEAD` requests.
+See [Probe health and readiness](../../operate/adapter/#probe-health-and-readiness).
+
+{/* Evidence: crates/registry-adapter/src/facade.rs, probe_routes;
+    crates/registry-adapter/tests/health_routes.rs. */}
 The Adapter inherits no authorisation from any product and grants none to any source.
 
 The caller's token is never forwarded upstream.
@@ -709,11 +713,16 @@ Record-level authorisation is not built.
 Admitting a client means trusting it with the full reach of the deployment credential.
 Review that reach before adding a client. See the [Adapter security model](../../security/adapter/).
 
-A refused facade or payment request is counted and logged under the check that refused it, never under a caller value.
-`adapter_request_refusals_total{check}` rises by one and the log carries one `request refused` line with the fixed `failed_check` label, for example `credential-missing`, `token-signature`, `token-client`, `scope`, `operation` or `ownership`.
-The answer to the caller is unchanged.
-The line is rate limited per check, so a flood of one kind of refusal cannot fill the log.
+For recorded facade and payment refusals, `adapter_request_refusals_total{check}` rises by one.
+The rate-limited `request refused` log uses fixed `failed_check` labels such as
+`credential-missing`, `token-signature`, `token-client`, `scope`, `operation` and `ownership`.
+The counter and log omit caller values. In development, instrumented JSON refusal bodies also
+include `failedCheck`.
 See [Scrape metrics](../../operate/adapter/#scrape-metrics).
+
+{/* Evidence: crates/registry-adapter/src/metrics.rs, record_refusals;
+    crates/registry-adapter/src/payments/http.rs, payment_router, run_only;
+    crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check. */}
 
 ### Plain HTTP, private ranges and loopback
 

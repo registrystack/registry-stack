@@ -249,8 +249,14 @@ Payment-only deployments use the refusal log. See the
 The shared MCP edge records host and origin refusals. It also records authentication and scope
 refusals, key-source unavailability and rate-limit refusals. The delegation check records rejected
 inbound tokens carrying `act` or `may_act` claims.
-The MCP gateway binaries keep these counters internal. Use their rate-limited refusal log to
-investigate.
+The MCP gateways (`registry-mcp` and `breg-mcp`) keep `mcp_edge_request_refusals_total{check}`
+in memory. Use their rate-limited refusal log to investigate.
+
+Evidence wallet delivery and verification services expose
+`evidence_oid4vci_request_refusals_total{check}` and `evidence_oid4vp_request_refusals_total{check}`
+on their private metrics listeners.
+Public read-only `discovery`, browser sign-in (`breg-review`), and the browser session service
+([Session](session/)) do not use the bearer `FailedCheck` vocabulary.
 
 {/* Evidence: crates/registry-platform-authcommon/src/refusal.rs;
     crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check;
@@ -264,7 +270,13 @@ investigate.
     crates/registry-mcp-edge/src/inbound/refusal_tests.rs, each_refusal_counts_once_under_its_check,
     every_development_refusal_names_its_failed_check, a_refusal_writes_one_line_with_its_check_and_no_caller_value;
     crates/registry-breg-mcp/src/runtime.rs, serve(), build_with_posture;
-    crates/registry-mcp/src/runtime.rs, serve(), build_with_posture, assemble_router. */}
+    crates/registry-mcp/src/runtime.rs, serve(), build_with_posture, assemble_router;
+    crates/registry-evidence-oid4vci/src/observability.rs, RefusalRecorder::new;
+    crates/registry-evidence-oid4vci/src/observability/golden-scrape.txt, evidence_oid4vci_request_refusals_total;
+    crates/registry-evidence-oid4vp/src/metrics.rs, evidence_oid4vp_request_refusals_total;
+    crates/registry-discovery/src/server.rs;
+    crates/registry-breg-review/src/signin.rs;
+    crates/registry-session/src/check.rs. */}
 
 ## Operator responsibilities
 
