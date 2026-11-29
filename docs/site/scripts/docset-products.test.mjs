@@ -96,6 +96,7 @@ test('the latest docset publishes the Registry Adapter and no locked archive doe
     latest.products?.['registry-adapter'],
     { version: 'main source (unreleased)', ref: 'HEAD' },
   );
+  assert.equal(isEntryGatedOut('security/adapter', latest), false);
   const locked = manifest.docsets.filter((docset) => {
     const match = /^v0\.(\d+)\.\d+$/.exec(docset.id);
     return match !== null && Number(match[1]) <= 46;
@@ -103,6 +104,7 @@ test('the latest docset publishes the Registry Adapter and no locked archive doe
   assert.ok(locked.length > 0, 'docsets.yaml must keep archived docsets');
   for (const docset of locked) {
     assert.equal(docset.products?.['registry-adapter'], undefined, docset.id);
+    assert.equal(isEntryGatedOut('security/adapter', docset), true, docset.id);
   }
 });
 
@@ -283,6 +285,7 @@ test('every gated page exists and maps to its route', () => {
     '/configure/adapter-packs/',
     '/operate/adapter/',
     '/reference/adapter-effective-contract/',
+    '/security/adapter/',
   ]);
   assert.deepEqual(productRoutes('registry-unknown'), []);
 });

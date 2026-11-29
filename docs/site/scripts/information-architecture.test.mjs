@@ -296,6 +296,7 @@ const adapterPageRoutes = [
   '/configure/adapter-packs/',
   '/operate/adapter/',
   '/reference/adapter-effective-contract/',
+  '/security/adapter/',
 ];
 
 function section(label) {

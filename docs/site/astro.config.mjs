@@ -1009,6 +1009,7 @@ export default defineConfig({
             { label: 'Job packs', slug: 'configure/adapter-packs' },
             { label: 'Operate the Adapter', slug: 'operate/adapter' },
             { label: 'Effective operation contract', slug: 'reference/adapter-effective-contract' },
+            { label: 'Security model', slug: 'security/adapter' },
           ],
         }] : []),
         {
