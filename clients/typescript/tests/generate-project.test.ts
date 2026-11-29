@@ -410,3 +410,98 @@ for (const scenario of ['ambiguous manifests', 'non-adapter project.yaml', 'unco
     assert.match(result.stderr, expected)
   })
 }
+
+for (const [label, manifest] of [
+  ['double-quoted scalars', 'apiVersion: "id.registrystack.org/formats/adapter/project/v1alpha1"\nkind: "AdapterProject"\n'],
+  ['single-quoted keys and document markers', '---\n# comment\n\'apiVersion\': \'id.registrystack.org/formats/adapter/project/v1alpha1\' # inline\n"kind": \'AdapterProject\'\n...\n'],
+  ['indented block mapping', '  apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\n  kind: "AdapterProject"\n  project:\n    id: sample\n'],
+  ['flow mapping JSON form', '{"apiVersion":"id.registrystack.org/formats/adapter/project/v1alpha1","kind":"AdapterProject"}\n'],
+  ['next-line and block scalar values', 'apiVersion:\n  "id.registrystack.org/formats/adapter/project/v1alpha1"\nkind: >-\n  AdapterProject\n'],
+  ['unicode escape after multiline sibling', 'notes: |\n  apiVersion: wrong\n  kind: Wrong\napiVersion: "id.registrystack.org/formats/adapter/project/v1alpha1"\nkind: "\\u0041dapterProject"\n'],
+] as const) {
+  test('project generator: selects Adapter project from parsed YAML (' + label + ')', t => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-adapter-yaml-')))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    installLocalPackage(dir, false)
+    const project = join(dir, 'adapter')
+    mkdirSync(join(project, 'generated'), { recursive: true })
+    writeFileSync(join(project, 'project.yaml'), manifest)
+    cpSync(join(adapterExample, 'generated', 'openapi.json'), join(project, 'generated', 'openapi.json'))
+    const output = join(dir, 'app', 'service.ts')
+    const result = spawnSync(process.execPath, [cli, '--register', 'tracker=' + project, '--output', output], {
+      encoding: 'utf8',
+      env: { ...process.env, RSTACK_BREGCTL_BIN: join(dir, 'missing-bregctl'), RSTACK_ADAPTERCTL_BIN: join(dir, 'missing-adapterctl') },
+    })
+    assert.equal(result.status, 0, result.stderr)
+    const service = readFileSync(output, 'utf8')
+    assert.match(service, /function serverRegisterMembers/u)
+    assert.doesNotMatch(service, /function registerMembers/u)
+    assert.ok(existsSync(join(dir, 'app', 'service.tracker.ts')))
+  })
+}
+
+for (const [label, manifest] of [
+  ['nested header fields', 'nested:\n  apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\n  kind: AdapterProject\n'],
+  ['header lines inside block scalar', 'notes: |\n  apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\n  kind: AdapterProject\n'],
+  ['header lines inside multiline quoted string', 'notes: "line\napiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\n"\n'],
+  ['duplicate top-level kind', 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: OtherProject\nkind: AdapterProject\n'],
+  ['multi-document stream', '---\napiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\n---\nkind: Second\n'],
+  ['non-string kind value', 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: [AdapterProject]\n'],
+] as const) {
+  test('project generator: refuses invalid or non-top-level Adapter manifest (' + label + ')', t => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-adapter-yaml-refuse-')))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    installLocalPackage(dir, false)
+    const project = join(dir, 'project')
+    mkdirSync(join(project, 'generated'), { recursive: true })
+    writeFileSync(join(project, 'project.yaml'), manifest)
+    cpSync(join(adapterExample, 'generated', 'openapi.json'), join(project, 'generated', 'openapi.json'))
+    const result = spawnSync(process.execPath, [cli, '--register', 'tracker=' + project, '--output', join(dir, 'app', 'service.ts')], {
+      encoding: 'utf8',
+      env: { ...process.env, RSTACK_BREGCTL_BIN: join(dir, 'missing-bregctl'), RSTACK_ADAPTERCTL_BIN: join(dir, 'missing-adapterctl') },
+    })
+    assert.equal(result.status, 1, result.stdout + result.stderr)
+    assert.match(result.stderr, /AdapterProject/u)
+  })
+}
+
+test('project generator: quoted Adapter YAML falls back to adapterctl and keeps ambiguity refusal', t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-adapter-yaml-fallback-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  installLocalPackage(dir, false)
+  const quotedManifest = '"apiVersion": "id.registrystack.org/formats/adapter/project/v1alpha1"\n\'kind\': "AdapterProject"\n'
+
+  const project = join(dir, 'adapter')
+  mkdirSync(project)
+  writeFileSync(join(project, 'project.yaml'), quotedManifest)
+  writeFileSync(join(project, 'pack.yaml'), 'apiVersion: id.registrystack.org/formats/adapter/pack/v1alpha1\nkind: AdapterPack\n')
+  const stub = join(dir, 'adapterctl')
+  writeFileSync(stub, [
+    '#!/bin/sh',
+    'set -eu',
+    '[ "$1" != --version ] || { printf "adapterctl %s\\n" "$ADAPTER_TEST_VERSION"; exit 0; }',
+    '[ "$1" = compile ] && [ -d "$2" ] && [ "$3" = --output ] || exit 2',
+    'cp "$ADAPTER_TEST_OPENAPI" "$4"',
+  ].join('\n'), { mode: 0o755 })
+  const output = join(dir, 'app', 'service.ts')
+  const compiled = spawnSync(process.execPath, [cli, '--register', 'tracker=' + project, '--output', output], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      RSTACK_BREGCTL_BIN: join(dir, 'missing-bregctl'),
+      RSTACK_ADAPTERCTL_BIN: stub,
+      ADAPTER_TEST_OPENAPI: join(adapterExample, 'generated', 'openapi.json'),
+      ADAPTER_TEST_VERSION: version,
+    },
+  })
+  assert.equal(compiled.status, 0, compiled.stderr)
+  assert.ok(existsSync(join(dir, 'app', 'service.tracker.ts')))
+
+  writeFileSync(join(project, 'registry.yaml'), 'kind: RegistryProject\n')
+  const ambiguous = spawnSync(process.execPath, [cli, '--register', 'tracker=' + project, '--output', join(dir, 'ambiguous', 'service.ts')], {
+    encoding: 'utf8',
+    env: { ...process.env, RSTACK_BREGCTL_BIN: join(dir, 'missing-bregctl'), RSTACK_ADAPTERCTL_BIN: stub },
+  })
+  assert.equal(ambiguous.status, 1, ambiguous.stdout + ambiguous.stderr)
+  assert.match(ambiguous.stderr, /both registry\.yaml and project\.yaml/u)
+})
