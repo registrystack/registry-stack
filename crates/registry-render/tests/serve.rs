@@ -346,6 +346,14 @@ fn serve_health_and_ready() {
     )
     .unwrap();
     let server = start_server(&runtime);
+    fn media(reply: &Reply) -> &str {
+        reply
+            .headers
+            .iter()
+            .find(|(name, _)| name == "content-type")
+            .map(|(_, value)| value.as_str())
+            .expect("content type")
+    }
     let health = request(server.port, "GET", "/health", &[], None);
     assert_eq!(health.status, 200);
     let body: serde_json::Value = serde_json::from_slice(&health.body).expect("health json");
@@ -922,7 +930,27 @@ fn the_openapi_document_declares_what_the_render_route_answers() {
     assert_eq!(json.status, 200);
     let openapi = request(server.port, "GET", "/openapi.json", &[], None);
     let openapi: serde_json::Value = serde_json::from_slice(&openapi.body).expect("openapi json");
-    let answer = &openapi["paths"]["/v1/render/{type}"]["post"]["responses"]["200"];
+    let health = request(server.port, "GET", "/health", &[], None);
+    let health_content = &openapi["paths"]["/health"]["get"]["responses"]["200"]["content"];
+    assert!(health_content.get(media(&health)).is_some());
+    let operation = &openapi["paths"]["/v1/render/{type}"]["post"];
+    assert!(operation["parameters"].as_array().unwrap().iter().any(|parameter| {
+        parameter["name"] == "type" && parameter["in"] == "path" && parameter["required"] == true
+    }));
+    let refused = request(
+        server.port,
+        "POST",
+        "/v1/render/receipt",
+        &[("Content-Type", "application/json")],
+        Some(&body),
+    );
+    assert_eq!(refused.status, 401);
+    assert!(
+        operation["responses"]["401"]["content"]
+            .get(media(&refused))
+            .is_some()
+    );
+    let answer = &operation["responses"]["200"];
 
     let declared: BTreeMap<String, bool> = answer["headers"]
         .as_object()

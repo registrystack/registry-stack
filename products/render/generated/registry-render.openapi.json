@@ -5,11 +5,12 @@
     "version": "1.0.0",
     "description": "Governed, byte-stable PDF documents from registry data. Deterministic rendering: the same bundle, data, and issuedAt produce the same bytes, so retries are always safe."
   },
+  "security": [],
   "paths": {
     "/health": {
       "get": {
         "summary": "Liveness (value-free: status, project version and package hash, renderer version, Typst pin)",
-        "responses": { "200": { "description": "ok" } }
+        "responses": { "200": { "description": "ok", "content": { "application/json": { "schema": {"type": "object", "required": ["status", "projectVersion", "bundleHash", "rendererVersion", "typstPin"], "properties": {"status": {"const": "ok"}, "projectVersion": {"type": "string"}, "bundleHash": {"type": "string"}, "rendererVersion": {"type": "string"}, "typstPin": {"type": "string"}}} } } } }
       }
     },
     "/ready": {
@@ -38,6 +39,7 @@
         "summary": "Render one document",
         "security": [{ "bearerAuth": [] }],
         "parameters": [
+          { "name": "type", "in": "path", "required": true, "schema": { "type": "string" } },
           {
             "name": "Idempotency-Key",
             "in": "header",
@@ -103,14 +105,14 @@
               }
             }
           },
-          "400": { "description": "Invalid request, data, or assets (problem+json with JSON pointers)" },
-          "401": { "description": "Missing or invalid bearer credential; Bearer challenge" },
-          "403": { "description": "Verified credential is not admitted (client, actor kind, or missing render:render scope)" },
-          "422": { "description": "Compile failure, strict warnings, or oversized output" },
-          "413": { "description": "Request body over the configured limit (problem+json; audited, after authentication)" },
-          "500": { "description": "Render panicked" },
-          "503": { "description": "Audit failure or credential verifier unavailable without usable cached keys" },
-          "504": { "description": "Render timeout" }
+          "400": { "description": "Invalid request, data, or assets (problem+json with JSON pointers)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "401": { "description": "Missing or invalid bearer credential; Bearer challenge", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "403": { "description": "Verified credential is not admitted (client, actor kind, or missing render:render scope)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "422": { "description": "Compile failure, strict warnings, or oversized output", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "413": { "description": "Request body over the configured limit (problem+json; audited, after authentication)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "500": { "description": "Render panicked", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "503": { "description": "Audit failure or credential verifier unavailable without usable cached keys", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "504": { "description": "Render timeout", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } }
         }
       }
     },
@@ -120,6 +122,7 @@
         "description": "The render route's request body. The document type must name a seal in the bundle manifest; the payload the template reads carries a signing member {mode: seal, signerName, testOnly}. Requires the render:seal scope, which render:render does not imply, from a client the seal's allowedClients names; the legacy API key never seals. The signing time is the server's clock, truncated to seconds.",
         "security": [{ "bearerAuth": [] }],
         "parameters": [
+          { "name": "type", "in": "path", "required": true, "schema": { "type": "string" } },
           {
             "name": "Idempotency-Key",
             "in": "header",
@@ -234,22 +237,35 @@
               }
             }
           },
-          "400": { "description": "Invalid request, data, or assets; or document-not-sealable, a document type that names no seal" },
-          "401": { "description": "Missing or invalid bearer credential; Bearer challenge" },
-          "403": { "description": "forbidden: the verified credential is not admitted (client, actor kind, or missing render:seal scope), or is the legacy API key; seal-client-not-allowed: the verified client is not in the seal's allowedClients" },
-          "413": { "description": "Request body over the configured limit (problem+json; audited, after authentication)" },
-          "422": { "description": "Compile failure, strict warnings, or oversized output" },
-          "429": { "description": "rate-limited: as many seals as render slots are already in flight; refused, not queued; retry later" },
-          "500": { "description": "Render panicked, or the prepared file was refused" },
-          "502": { "description": "timestamp-failed: the timestamp authority could not be reached, refused, returned an invalid token, or answered too large; one attempt, never retried, never sealed without the timestamp" },
-          "503": { "description": "signing-unavailable or seal-certificate-invalid (the seal cannot sign now, plain rendering unaffected); audit failure; or credential verifier unavailable" },
-          "504": { "description": "Render timeout" }
+          "400": { "description": "Invalid request, data, or assets; or document-not-sealable, a document type that names no seal", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "401": { "description": "Missing or invalid bearer credential; Bearer challenge", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "403": { "description": "forbidden: the verified credential is not admitted (client, actor kind, or missing render:seal scope), or is the legacy API key; seal-client-not-allowed: the verified client is not in the seal's allowedClients", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "413": { "description": "Request body over the configured limit (problem+json; audited, after authentication)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "422": { "description": "Compile failure, strict warnings, or oversized output", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "429": { "description": "rate-limited: as many seals as render slots are already in flight; refused, not queued; retry later", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "500": { "description": "Render panicked, or the prepared file was refused", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "502": { "description": "timestamp-failed: the timestamp authority could not be reached, refused, returned an invalid token, or answered too large; one attempt, never retried, never sealed without the timestamp", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "503": { "description": "signing-unavailable or seal-certificate-invalid (the seal cannot sign now, plain rendering unaffected); audit failure; or credential verifier unavailable", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "504": { "description": "Render timeout", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } }
         }
       }
     }
   },
   "components": {
     "schemas": {
+      "Problem": {
+        "type": "object",
+        "required": ["type", "title", "status", "detail", "code", "traceId"],
+        "properties": {
+          "type": { "type": "string", "format": "uri" },
+          "title": { "type": "string" },
+          "status": { "type": "integer" },
+          "detail": { "type": "string" },
+          "code": { "type": "string" },
+          "traceId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+          "pointers": { "type": "array", "maxItems": 32, "items": { "type": "string", "maxLength": 256 } }
+        }
+      },
       "Digest": {
         "description": "A labelled SHA-256 digest: sha256: and 64 lowercase hex digits.",
         "type": "string",
