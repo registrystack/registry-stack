@@ -8,9 +8,10 @@ mod postgres_harness;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -26,10 +27,14 @@ use registry_breg::hooks::{
 };
 use registry_breg::model::CompiledRegistry;
 use registry_breg::mutation::{MutationBody, MutationPlan, MutationRequest, MutationTransaction};
+use registry_breg::package::{
+    prepare_package, PackageBuildRequest, PackageMigrationPlanInput, PackageSourceFile,
+    FIXTURE_JOURNEYS_PATH,
+};
 use registry_breg::postgres::{
     initialize_compiled_registry_state_with_posture_for_test, install_compiled_schema,
-    ClaimContext, ExpectedRegistryIdentity, RegistryLockKey, RegistryStateTestIdentity,
-    RowBoundaryContext,
+    managed_schema_fingerprint, ClaimContext, ExpectedManagedCatalog, ExpectedRegistryIdentity,
+    RegistryLockKey, RegistryStateTestIdentity, RowBoundaryContext,
 };
 use registry_breg::runtime_config::parse_runtime_config;
 use registry_platform_audit::AuditProfile;
@@ -60,6 +65,7 @@ const EVENT_SOURCE: &str =
 const DESTINATION_ID: &str = "case-operations";
 const DELIVERY_PATH: &str = "/registry-events";
 const HMAC_KEY: &[u8] = b"webhook-delivery-signing-key-0123456789abcdef";
+const POSTURE_AUDIT_KEY: [u8; 32] = [0x6b; 32];
 const RECORD_VALUE_CANARY: &str = "restricted-record-value-canary";
 const KEY_REF_CANARY: &str = "webhook-signing-key-canary";
 const CA_REF_CANARY: &str = "webhook-ca-bundle-canary";
@@ -84,28 +90,71 @@ fn hook_handlers(
 
 #[tokio::test]
 async fn production_hook_refuses_a_development_response_and_replays_exactly() {
+    exercise_production_hook_replay(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the source-built BREG_TEST_BREGCTL_BINARY supplied by the PostgreSQL runner"]
+async fn production_hook_replays_through_configured_bregctl() {
+    let binary = PathBuf::from(
+        std::env::var_os("BREG_TEST_BREGCTL_BINARY")
+            .expect("the source-built bregctl path is required"),
+    );
+    assert!(binary.is_absolute() && binary.is_file());
+    let database_url = std::env::var("BREG_TEST_DATABASE_URL")
+        .expect("a disposable loopback PostgreSQL URL is required");
+    let database_url = url::Url::parse(&database_url).expect("the test database URL is valid");
+    assert!(
+        matches!(
+            database_url.host_str(),
+            Some("localhost" | "127.0.0.1" | "[::1]")
+        ) && matches!(database_url.scheme(), "postgres" | "postgresql")
+            && database_url.query().is_none(),
+        "the operator fixture requires a loopback PostgreSQL URL without connection overrides"
+    );
+    exercise_production_hook_replay(Some((&binary, database_url))).await;
+}
+
+async fn exercise_production_hook_replay(operator: Option<(&Path, url::Url)>) {
+    use registry_platform_config::Posture::Production;
+
     let receiver = HttpsReceiver::start().await;
+    let fixture = DestinationFixture::new(&receiver);
     let database = TestDatabase::create(12).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = compiled_registry();
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs delivery state with the compiled schema");
+    let package_digest = if operator.is_some() {
+        let fingerprint = managed_schema_fingerprint(
+            &migration,
+            &database.runtime_role,
+            &ExpectedManagedCatalog::compiled(&compiled),
+        )
+        .await
+        .expect("the operator fixture schema fingerprint is available");
+        fixture.publish_operator_package(fingerprint)
+    } else {
+        PACKAGE_REVISION.to_owned()
+    };
     let identity = initialize_compiled_registry_state_with_posture_for_test(
         &migration,
         &database.runtime_role,
         &compiled,
-        registry_state_test_identity(),
-        registry_platform_config::Posture::Production,
+        RegistryStateTestIdentity {
+            label: &package_digest,
+            ..registry_state_test_identity()
+        },
+        Production,
     )
     .await
     .expect("migration initializes active package identity with empty history");
     migration_task.abort();
 
-    let fixture = DestinationFixture::new(&receiver);
     let destinations = Arc::new(
         fixture
-            .runtime_config_with_hooks("", registry_platform_config::Posture::Production)
+            .runtime_config_with_hooks("", Production)
             .activate_event_destinations_with_review_authorities(&compiled, None)
             .expect("serving activation accepts the synthetic destination"),
     );
@@ -113,11 +162,12 @@ async fn production_hook_refuses_a_development_response_and_replays_exactly() {
         .runtime_config
         .build_pool()
         .expect("bounded runtime pool builds");
-    let audit_profile = AuditProfile::production_from_secret_bytes(vec![0x6b; 32].into())
-        .expect("test owns a keyed audit profile");
+    let audit_profile =
+        AuditProfile::production_from_secret_bytes(POSTURE_AUDIT_KEY.to_vec().into())
+            .expect("test owns a keyed audit profile");
     let lock_key = RegistryLockKey::derive("webhook-delivery-registry")
         .expect("test lock identity is bounded")
-        .for_posture(registry_platform_config::Posture::Production);
+        .for_posture(Production);
     let coordinator = MutationTransaction::new_with_event_destinations(
         lock_key,
         Duration::from_secs(2),
@@ -154,6 +204,7 @@ async fn production_hook_refuses_a_development_response_and_replays_exactly() {
         "posture",
     )
     .await;
+    assert_eq!(event.package_revision, package_digest);
     receiver.enqueue(ResponsePlan::Development(204)).await;
     receiver.enqueue(ResponsePlan::Development(400)).await;
     assert_eq!(
@@ -194,24 +245,75 @@ async fn production_hook_refuses_a_development_response_and_replays_exactly() {
         .await;
     }
 
-    assert_eq!(
-        service
-            .replay(event.event_id, &event.compiled_delivery_id, 1)
-            .await,
-        Ok(2)
-    );
-    assert_eq!(
-        service
-            .replay(event.event_id, &event.compiled_delivery_id, 1)
-            .await,
-        Err(HookDeliveryError::Unavailable)
-    );
+    let final_attempt = if let Some((binary, database_url)) = operator {
+        fixture.replay_with_bregctl(binary, database_url, &database, &event);
+        assert_eq!(receiver.count().await, 2, "the operator queues the resend");
+        assert_eq!(
+            delivery_state(&database, &event).await,
+            (2, "pending".to_owned(), 0),
+            "the new generation is durable after the operator exits"
+        );
+        assert!(outbox_payload_available(&database, &event).await);
+
+        receiver.enqueue(ResponsePlan::Development(204)).await;
+        assert_eq!(
+            service.deliver_once().await,
+            Ok(HookWorkOutcome::RetryScheduled)
+        );
+        assert_eq!(
+            delivery_state(&database, &event).await,
+            (2, "pending".to_owned(), 1)
+        );
+        assert_exact_audit_outcome(
+            &database,
+            &audit_profile,
+            &event,
+            2,
+            1,
+            "terminal",
+            "destination-policy-refused",
+        )
+        .await;
+        wait_until_retry_is_due(&database, &event).await;
+        2
+    } else {
+        assert_eq!(
+            service
+                .replay(event.event_id, &event.compiled_delivery_id, 1)
+                .await,
+            Ok(2)
+        );
+        assert_eq!(
+            service
+                .replay(event.event_id, &event.compiled_delivery_id, 1)
+                .await,
+            Err(HookDeliveryError::Unavailable)
+        );
+        1
+    };
     receiver.enqueue(ResponsePlan::Status(204)).await;
     assert_eq!(service.deliver_once().await, Ok(HookWorkOutcome::Delivered));
-    receiver.wait_for_count(3).await;
-    for index in 0..3 {
+    assert_eq!(
+        delivery_state(&database, &event).await,
+        (2, "delivered".to_owned(), final_attempt)
+    );
+    assert!(!outbox_payload_available(&database, &event).await);
+    assert_exact_audit_outcome(
+        &database,
+        &audit_profile,
+        &event,
+        2,
+        i64::from(final_attempt),
+        "terminal",
+        "delivered",
+    )
+    .await;
+    let request_count = 2 + usize::try_from(final_attempt).unwrap();
+    assert_eq!(receiver.count().await, request_count);
+    for index in 0..request_count {
         assert_exact_request(&receiver.request(index).await, &event).await;
     }
+    assert_webhook_audits_are_closed_and_value_free(&database).await;
     receiver.stop().await;
     drop(mutation_client);
     database.cleanup().await;
@@ -2727,7 +2829,7 @@ async fn create_event(
                 "recordId": record_id,
                 "revision": 1,
                 "trigger": "created",
-                "packageRevision": PACKAGE_REVISION,
+                "packageRevision": captured.package_revision,
                 "values": {
                     "label": label,
                     "restricted_note": RECORD_VALUE_CANARY,
@@ -3080,10 +3182,16 @@ fn verify_request(request: &ReceivedRequest, key: &[u8]) {
 }
 
 fn compiled_registry() -> registry_breg::CompiledRegistry {
-    let project = parse_project_json(
-        br#"{"datasets":{"test-dataset": {}},
+    let project = parse_project_json(WEBHOOK_PROJECT).expect("hook delivery fixture parses");
+    compile_project(&project, &[], CompileProfile::Production)
+        .expect("hook delivery fixture compiles")
+}
+
+const WEBHOOK_SOURCE_REVISION: &str = "webhook-delivery-fixture";
+const WEBHOOK_PROJECT: &[u8] = br#"{"datasets":{"test-dataset": {}},
           "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
           "kind":"BRegProject",
+          "package":{"sourceRevision":"webhook-delivery-fixture"},
           "project":{"id":"webhook-delivery-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"case": {"primaryDataset":"test-dataset","route":"cases","mutationMode":"create-only","classification":"restricted",
             "fields":[
@@ -3109,12 +3217,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
               "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
             }]}
           }}
-        }"#,
-    )
-    .expect("hook delivery fixture parses");
-    compile_project(&project, &[], CompileProfile::Authoring)
-        .expect("hook delivery fixture compiles")
-}
+        }"#;
 
 /// The same registry as [`compiled_registry`], with its one hook bound to a
 /// reviewed local script instead of an operator destination.
@@ -3189,7 +3292,7 @@ fn mutation_claims(registry: &registry_breg::CompiledRegistry) -> ClaimContext {
 }
 
 struct DestinationFixture {
-    root: PathBuf,
+    root: tempfile::TempDir,
     secret_root: PathBuf,
     package_root: PathBuf,
     receiver_port: u16,
@@ -3197,21 +3300,16 @@ struct DestinationFixture {
 
 impl DestinationFixture {
     fn new(receiver: &HttpsReceiver) -> Self {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock is after epoch")
-            .as_nanos();
-        let root = std::env::temp_dir()
+        let parent = std::env::temp_dir()
             .canonicalize()
-            .expect("temporary parent canonicalizes")
-            .join(format!(
-                "breg-webhook-delivery-{suffix}-{}",
-                std::process::id()
-            ));
-        let secret_root = root.join("secrets");
-        let package_root = root.join("package");
-        fs::create_dir_all(&secret_root).expect("secret root creates");
-        fs::create_dir(&package_root).expect("package root creates");
+            .expect("temporary parent canonicalizes");
+        let root = tempfile::Builder::new()
+            .prefix("breg-webhook-delivery-")
+            .tempdir_in(parent)
+            .expect("the private webhook fixture directory creates");
+        let secret_root = root.path().join("secrets");
+        let package_root = root.path().join("package");
+        fs::create_dir(&secret_root).expect("secret root creates");
         write_secret(&secret_root.join(KEY_REF_CANARY), HMAC_KEY);
         write_secret(
             &secret_root.join(CA_REF_CANARY),
@@ -3223,6 +3321,157 @@ impl DestinationFixture {
             package_root,
             receiver_port: receiver.address.port(),
         }
+    }
+
+    fn publish_operator_package(&self, schema_fingerprint: String) -> String {
+        prepare_package(PackageBuildRequest {
+            from_package_digest: None,
+            compiler_source_revision: WEBHOOK_SOURCE_REVISION.to_owned(),
+            schema_fingerprint,
+            project: PackageSourceFile {
+                path: "source/registry.yaml".to_owned(),
+                bytes: WEBHOOK_PROJECT.to_vec(),
+            },
+            modules: Vec::new(),
+            fixture_journeys: PackageSourceFile {
+                path: FIXTURE_JOURNEYS_PATH.to_owned(),
+                bytes: b"apiVersion: id.registrystack.org/formats/breg/journeys/v1\nkind: BRegJourneys\njourneys: []\n"
+                    .to_vec(),
+            },
+            migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+        })
+        .expect("the webhook fixture prepares a package")
+        .publish_to_directory(&self.package_root)
+        .expect("the webhook fixture publishes its package")
+        .digest()
+        .to_owned()
+    }
+
+    fn replay_with_bregctl(
+        &self,
+        binary: &Path,
+        mut database_url: url::Url,
+        database: &TestDatabase,
+        event: &CapturedEvent,
+    ) {
+        let runtime = database.runtime_raw_config();
+        let password =
+            std::str::from_utf8(runtime.get_password().expect("test role has a password"))
+                .expect("test role password is UTF-8");
+        database_url
+            .set_username(database.runtime_role.as_str())
+            .expect("test runtime role fits the URL");
+        database_url
+            .set_password(Some(password))
+            .expect("test role password fits the URL");
+        database_url.set_path(runtime.get_dbname().expect("test database is named"));
+        write_secret(
+            &self.secret_root.join("database-url"),
+            database_url.as_str().as_bytes(),
+        );
+        write_secret(&self.secret_root.join("audit-key"), &POSTURE_AUDIT_KEY);
+        let audit_directory = self.root.path().join("audit");
+        fs::create_dir(&audit_directory).expect("operator audit directory creates");
+        let config = self.root.path().join("runtime.yaml");
+        let config_text = self
+            .runtime_config_with_hooks_yaml("")
+            .replace("  pool:\n", "  testOnlyPlaintext: true\n  pool:\n")
+            .replace(
+                "package:\n",
+                &format!("package:\n  expectedDigest: {}\n", event.package_revision),
+            )
+            .replace(
+                "migration: registry_migration",
+                &format!("migration: {}", database.migration_role.as_str()),
+            )
+            .replace(
+                "runtime: registry_runtime",
+                &format!("runtime: {}", database.runtime_role.as_str()),
+            );
+        write_secret(&config, config_text.as_bytes());
+
+        let run_replay = || {
+            Command::new(binary)
+                .env_clear()
+                .stdin(Stdio::null())
+                .args([
+                    "--format",
+                    "json",
+                    "hook",
+                    "replay",
+                    "--posture",
+                    "production",
+                ])
+                .arg("--runtime-config")
+                .arg(&config)
+                .arg("--event-id")
+                .arg(event.event_id.to_string())
+                .arg("--delivery-id")
+                .arg(&event.compiled_delivery_id)
+                .args(["--expected-generation", "1"])
+                .output()
+                .expect("the source-built bregctl runs")
+        };
+        let first = run_replay();
+        let stale = run_replay();
+        let audit = fs::read_to_string(audit_directory.join("audit.bregctl.jsonl"))
+            .expect("the operator audit is persisted");
+        for bytes in [
+            &first.stdout[..],
+            &first.stderr,
+            &stale.stdout,
+            &stale.stderr,
+            audit.as_bytes(),
+        ] {
+            let output = std::str::from_utf8(bytes).expect("operator output is UTF-8");
+            for forbidden in [
+                password,
+                database_url.as_str(),
+                std::str::from_utf8(HMAC_KEY).unwrap(),
+                std::str::from_utf8(&POSTURE_AUDIT_KEY).unwrap(),
+                KEY_REF_CANARY,
+                CA_REF_CANARY,
+                RECORD_VALUE_CANARY,
+                "webhook-signature",
+            ] {
+                assert!(
+                    !output.contains(forbidden),
+                    "operator output and audit are value-free"
+                );
+            }
+        }
+        assert!(first.status.success(), "the configured replay succeeds");
+        assert_eq!(
+            stale.status.code(),
+            Some(1),
+            "the stale generation is refused"
+        );
+        assert!(first.stderr.is_empty() && stale.stderr.is_empty());
+        let report: Value = serde_json::from_slice(&first.stdout).expect("replay report is JSON");
+        assert_eq!(report["ok"], true);
+        assert_eq!(report["command"], "hook replay");
+        assert_eq!(report["eventId"], event.event_id.to_string());
+        assert_eq!(report["deliveryId"], event.compiled_delivery_id);
+        assert_eq!(report["generation"], 2);
+        let report: Value = serde_json::from_slice(&stale.stdout).expect("replay refusal is JSON");
+        assert_eq!(report["diagnostics"][0]["code"], "hook.operation.refused");
+        assert_eq!(report["diagnostics"][0]["path"], "hook");
+        let outcomes = audit
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("operator audit entry is JSON"))
+            .filter(|entry| entry["schema"] == HOOK_AUDIT_SCHEMA)
+            .map(|entry| {
+                let record = &entry["record"];
+                assert_eq!(record["phase"], "replay");
+                assert_eq!(record["generation"], 2);
+                assert_eq!(record["attempt"], 0);
+                record["outcome"]
+                    .as_str()
+                    .expect("replay audit has an outcome")
+                    .to_owned()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(outcomes, ["replay-requested", "replay-committed"]);
     }
 
     fn activate(
@@ -3248,8 +3497,18 @@ impl DestinationFixture {
         posture: registry_platform_config::Posture,
     ) -> registry_breg::runtime_config::RuntimeConfig {
         parse_runtime_config(
-            &self.runtime_config(&format!(
-                r#"destinations:
+            &self.runtime_config_with_hooks_yaml(previous),
+            registry_platform_config::DeclaredPosture {
+                posture,
+                source: registry_platform_config::PostureSource::Flag,
+            },
+        )
+        .expect("strict pinned-loopback HTTPS config parses")
+    }
+
+    fn runtime_config_with_hooks_yaml(&self, previous: &str) -> String {
+        self.runtime_config(&format!(
+            r#"destinations:
   hooks:
     {DESTINATION_ID}:
       origin: https://localhost:{}/
@@ -3269,14 +3528,8 @@ impl DestinationFixture {
         attemptTimeoutMilliseconds: 2000
         maximumAttempts: 2
 "#,
-                self.receiver_port,
-            )),
-            registry_platform_config::DeclaredPosture {
-                posture,
-                source: registry_platform_config::PostureSource::Flag,
-            },
-        )
-        .expect("strict pinned-loopback HTTPS config parses")
+            self.receiver_port,
+        ))
     }
 
     /// The same deployment with no destination configured at all, for a
@@ -3369,12 +3622,6 @@ cursor:
             self.secret_root.display(),
             self.package_root.display(),
         )
-    }
-}
-
-impl Drop for DestinationFixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
