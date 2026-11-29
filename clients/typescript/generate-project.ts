@@ -9,6 +9,7 @@ import { generate } from './generate.ts'
 import { checkRegisterMember, generateService, type RegisterDescription, type ServiceSettings } from './generate-service.ts'
 import { compatibleClientVersions } from './version.ts'
 import { checkInstalledClient, packageFile, packageVersion } from './generator-package.ts'
+import { parseYamlManifestHeader } from './manifest-yaml.ts'
 
 const packageRoot = dirname(realpathSync(fileURLToPath(packageFile)))
 const usage = 'Usage: registry-generate --register member=/path/to/project [--register member=/other/project] '
@@ -33,6 +34,9 @@ function outsidePackage(path: string): void {
   if (inside(path) || inside(physicalPath(path))) throw new Error('The output is inside the package: ' + path)
 }
 
+const ADAPTER_PROJECT_API_VERSION = 'id.registrystack.org/formats/adapter/project/v1alpha1'
+const ADAPTER_PROJECT_KIND = 'AdapterProject'
+
 type ProjectSource =
   | { kind: 'breg' }
   | { kind: 'adapter'; compiledOpenApi?: string }
@@ -53,10 +57,8 @@ function selectProjectSource(member: string, project: string): ProjectSource {
     throw new Error('Project directory for ' + member + ' contains both registry.yaml and project.yaml: ' + project)
   }
   if (!hasProject) return { kind: 'breg' }
-  const manifest = readFileSync(projectManifest, 'utf8')
-  const isAdapterApi = /^apiVersion:\s*id\.registrystack\.org\/formats\/adapter\/project\/v1alpha1(?:\s+#.*|\s*)$/mu.test(manifest)
-  const isAdapterKind = /^kind:\s*AdapterProject(?:\s+#.*|\s*)$/mu.test(manifest)
-  if (!isAdapterApi || !isAdapterKind) {
+  const manifest = parseYamlManifestHeader(readFileSync(projectManifest, 'utf8'))
+  if (manifest?.apiVersion !== ADAPTER_PROJECT_API_VERSION || manifest.kind !== ADAPTER_PROJECT_KIND) {
     throw new Error('Unsupported project.yaml for ' + member + ': expected AdapterProject (' + projectManifest + ').')
   }
   const compiled = join(project, 'generated', 'openapi.json')
