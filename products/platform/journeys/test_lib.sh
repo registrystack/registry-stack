@@ -611,6 +611,14 @@ driver_http() {
 		[[ "$JOURNEY_HTTP_PROBLEM_CODE" == auth.issuer-refused ]]
 		journey_pass call
 		journey_pass stop
+	elif [[ "${USE_SOURCE_BEARER:-0}" == 1 ]]; then
+		local source_token
+		source_token="srctok$(random_hex 12)"
+		remember "$source_token"
+		journey_secret_register source-token source_token
+		journey_http call --bearer step --source-bearer source_token GET http://127.0.0.1:38001/records
+		journey_pass call
+		journey_pass stop
 	elif ! journey_http call --bearer step --header 'Accept: application/json' GET http://127.0.0.1:38001/records; then
 		report http-status "$JOURNEY_HTTP_STATUS"
 		report problem-code "$JOURNEY_HTTP_PROBLEM_CODE"
@@ -803,7 +811,11 @@ driver_replay() {
 
 driver_main() {
 	local short_value
-	journey_init "${TEST_JOURNEY:-sample}" --value-option from -- "$@"
+	local -a init_opts=(--value-option from)
+	if [[ -n "${TEST_DEFAULT_EXPECTED:-}" ]]; then
+		init_opts+=(--default-expected "$TEST_DEFAULT_EXPECTED")
+	fi
+	journey_init "${TEST_JOURNEY:-sample}" "${init_opts[@]}" -- "$@"
 	report out "$JOURNEY_OUT"
 	report run "$JOURNEY_RUN_ID"
 	case "${SCENARIO:-cells}" in
@@ -1796,6 +1808,14 @@ case_http() {
 	check "the observed 401 remains in the HTTP transcript" has "HTTP/1.1 401" "$out/alpha/call.http"
 	check "the checked refusal passes the journey step" has $'alpha\tcall\tpass\t-' "$out/cells.tsv"
 
+	begin_case http-source-bearer
+	printf '{"access_token":"%s"}\n' "$token" >"$state/http-body.1"
+	printf '%s\n' "$token" >>"$patterns"
+	drive 0 SCENARIO=http USE_SOURCE_BEARER=1 -- --product alpha
+	check "the source bearer reached curl via header file" grep -q '^Registry-Source-Authorization: Bearer srctok' "$state/curl.headers"
+	check "no curl argument list holds the source bearer" no_secret_in "$state/curl.argv"
+	check "no saved output holds the source bearer" no_secret_in "$out"
+
 	begin_case step-and-http-options
 	: >"$state/curl-fails"
 	drive 1 SCENARIO=options -- --product alpha --bin-dir "$work/bins/debug"
@@ -1992,6 +2012,12 @@ case_real_tables() {
 		check_equal "every product has a cell" "$(value replayed)" "$(json '.cells | length' "$out/summary.json")"
 		check_equal "every cell equals its row" 0 "$(json '[.cells[] | select(.verdict != "ok")] | length' "$out/summary.json")"
 	done
+	begin_case "real-table-own-provider-thunderid"
+	drive 0 TEST_JOURNEY="own-provider-thunderid" TEST_DEFAULT_EXPECTED="$lib_dir/expected-failures-thunderid.yaml" \
+		SCENARIO=replay JOURNEY_TABLES_DIR= -- --expected "$lib_dir/expected-failures-thunderid.yaml" --strict
+	check "the ThunderID table names at least one product" test "$(value replayed)" -gt 0
+	check_equal "every product has a cell" "$(value replayed)" "$(json '.cells | length' "$out/summary.json")"
+	check_equal "every cell equals its row" 0 "$(json '[.cells[] | select(.verdict != "ok")] | length' "$out/summary.json")"
 }
 
 cleanup_work() {

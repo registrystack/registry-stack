@@ -14,10 +14,20 @@ for each product today and which change removes the stop.
 | `rstack-dev` | Starts the product with `rstack dev` and uses its own issuer, with no identity provider to set up. | init, plan, start, issuer, token, call, hook, keep, attach, stop |
 | `promote` | Takes the files a development journey ended with and starts them as production. | input, start-as-production, refusals, fix, start, call, same-contract |
 
-The own-provider journey uses Keycloak. The image is the one
-`products/breg/scripts/test-issuer-portability.py` pins, and `products.yaml`
-repeats it so the test can compare the two. The `rstack dev` journey uses the
-issuer the run starts and does not start an identity provider.
+The own-provider journey supports two identity providers through `--issuer`:
+
+- `--issuer keycloak` (default): runs against the Keycloak image pinned in
+  `products/breg/scripts/test-issuer-portability.py` and repeated in
+  `products.yaml`, using the ratchet table `expected-failures.yaml` under the
+  journey name `own-provider`.
+- `--issuer thunderid`: runs against the ThunderID image pinned in
+  `crates/registry-thunderid-tooling/thunderid-version.json` through the
+  `journey-issuer` fixture, using the separate same-schema ratchet table
+  `expected-failures-thunderid.yaml` under the journey name
+  `own-provider-thunderid`.
+
+The `rstack dev` journey uses the issuer the run starts and does not start an
+identity provider.
 
 ## Files
 
@@ -26,31 +36,69 @@ issuer the run starts and does not start an identity provider.
 | `products.yaml` | The product column: the sixteen runtimes that load a runtime file, with their crate, binary, tool, and whether they use PostgreSQL or verify tokens. Ten are primary and six are supporting. A supporting runtime starts beside its parent, so a journey records it as unreached. |
 | `first-hour-pass-rule.yaml` | What counts as a pass for a first hour: six hard conditions, ten counters with a threshold for each path, and the model that turns effort into reader time. |
 | `concepts.yaml` | The closed list of concepts that counter 6 counts. |
-| `expected-failures.yaml` | The ratchet table. Every cell (a journey and a product) is listed once, as an expected failure, as unreached, or as a pass. |
+| `expected-failures.yaml` | The ratchet table for Keycloak (`own-provider`), `rstack-dev`, and `promote`. Every cell (a journey and a product) is listed once, as an expected failure, as unreached, or as a pass. |
+| `expected-failures-thunderid.yaml` | The separate same-schema ratchet table for `--issuer thunderid` (`own-provider-thunderid`). Every primary token-verifying product is covered; intentional exclusions (`discovery` and the six supporting runtimes) are recorded under `unreached`. |
 | `test_journey_tables.py` | The static check. |
 | `lib.sh` | The shared library every journey script sources: options, binaries, generated secrets and redaction, containers and their cleanup, steps, outcomes and the ratchet comparison. |
 | `test_lib.sh` | The library's self-test. It runs against fake `docker`, `curl` and `cargo` commands, so it starts no container and builds nothing: `bash products/platform/journeys/test_lib.sh`. |
 | `rstack-dev.sh` | The `rstack dev` journey, with a recipe per product for the steps from `start` on. |
-| `own-provider.sh` | The own-provider journey: a stock Keycloak and a stock PostgreSQL started on loopback, then each product from its starter to a first authenticated call. |
+| `own-provider.sh` | The own-provider journey: a stock Keycloak (`--issuer keycloak`) or pinned ThunderID (`--issuer thunderid`) plus a stock PostgreSQL started on loopback, then each product from its starter to authenticated calls and hooks. |
 | `lib-assists.sh` | The assists, sourced only when `--assist` names one: `sql` (provisioning statements through psql), `certificate` (a private CA and a TLS server certificate for the pg container), `token-type` (Keycloak's at+jwt header setting) and `mapper` (a hardcoded actor-kind claim mapper). The only journey file allowed to call psql, openssl or docker exec. Each use counts as a pass-rule violation. |
-| `promote.sh` | The promote journey: `promote.sh --from RUN_DIR --bin-dir DIR`, where RUN_DIR is a run directory of a development journey (an `own-provider.sh` run ended with `--keep` when any cell finished). It tries the files in place with no development declaration, compares startup and check diagnostics, and applies each remedy. Casework, Messaging, Scheduling, Documents, and Coordinator inputs that start successfully and pass the production check with zero diagnostics continue to a fresh production process and repeat the authenticated call. A product whose development cell did not finish stops at `input`. |
-| `keycloak/realm.json` | The realm the own-provider journey imports: per product, one caller client with a service account and one API client for the product's audience. Documents also has a service-account client that exercises the human staff profile’s refusal. The realm holds no protocol mappers. |
-| `projects/` | The runtime files the own-provider journey gives the products whose starter has none (Render, Coordinator). |
+| `promote.sh` | The promote journey: `promote.sh --from RUN_DIR --bin-dir DIR`, paired with a kept Keycloak `own-provider.sh` run directory (`run.json` journey `own-provider` and `own-provider.json` issuer `keycloak`). Mismatched provider run directories (such as `--issuer thunderid`) are refused explicitly. It tries the files in place with no development declaration, compares startup and check diagnostics, and applies each remedy. Casework, Messaging, Scheduling, Documents, and Coordinator inputs that start successfully and pass the production check with zero diagnostics continue to a fresh production process and repeat the authenticated call. A product whose development cell did not finish stops at `input`. |
+| `keycloak/realm.json` | The realm the Keycloak own-provider journey imports: per product, one caller client with a service account and one API client for the product's audience. Documents also has a service-account client that exercises the human staff profile's refusal. The realm holds no protocol mappers. |
+| `projects/` | The runtime files and pure-data fixture helpers the own-provider journey uses (Render, Coordinator, loopback hook and source receivers, and the composed BReg + Casework + Scheduling fixture writer). |
+
+## ThunderID configuration and coverage
+
+When invoked with `--issuer thunderid`, `own-provider.sh` configures each
+product's OIDC issuer entry with `accessTokenType: at+jwt`, `scopeClaim: scope`,
+and explicit `allowedClients`, without `clientActorKinds` fallbacks. ThunderID
+tokens are asserted to carry a JSON string scalar `aud` claim (rejecting arrays,
+including one-element arrays), whereas the Keycloak comparator accounts
+separately for Keycloak's documented client-role audience shape (string or array
+of strings containing the target audience). Every
+primary token-verifying product (`breg`, `casework`, `messaging`, `evidence`,
+`scheduling`, `documents`, `coordinator`, `adapter`, and `render`) is exercised
+through positive authenticated requests plus closed refusals on missing bearer
+and wrong-audience tokens:
+
+- **Evidence** runs under its local development posture (`--posture development`)
+  only after proving that default production `evidencectl check` and
+  `evidence check` still refuse local assurance settings (`evidence.posture.*`).
+- **BReg** exercises a signed Standard Webhooks `contact-created` hook delivered
+  to a loopback verifier (`projects/hook-receiver.py`) that requires receiver
+  HMAC-SHA256 authority and refuses inbound bearer or credential headers.
+- **Adapter** exercises `POST /v1/records/person` over a loopback Basic-Auth
+  source (`projects/adapter-source.py`) using colon-delimited scopes
+  (`records:write`) and URI audience (`urn:example:adapter`).
+- **Scheduling** reads `GET /v1/locations` standalone and, in its `hook` step,
+  runs a live BReg + Casework + Scheduling composition on a dedicated session so
+  Scheduling commits a hold and appointment with an approved, exchanged Casework
+  task grant and delivers a signed `appointment-observer` hook verified under
+  receiver HMAC-SHA256 authority without inbound bearer credentials. Before the
+  positive exchange, the journey verifies that a distinct wrong-agent client can
+  acquire its own valid Casework bootstrap credential and that its grant
+  assertion attempt is refused specifically by Casework with value-free
+  `failed_check: "task-grant-binding"`.
 
 ## Casework and Documents service accounts
 
 Casework uses the starter requester profile and reads `GET /v1/review-policies?accessProfile=requester`.
-Before packaging, bind the starter’s trusted producer to the local issuer URL and the exact subject
-Keycloak assigns to `casework-client`. Give that service account the `casework:request` scope.
+Before packaging, bind the starter's trusted producer to the local issuer URL and the exact subject
+the provider assigns to `casework-client`. Give that service account the `casework:request` scope.
 The journey also gives it the `casework:staff` scope to check that explicitly selecting the human
 staff profile still returns HTTP 403 and `profile.not-human`.
 
-Documents uses the starter’s `civil-registry-app` custodian, with `documents:custody`, to list
+Documents uses the starter's `civil-registry-app` custodian, with `documents:custody`, to list
 the policies it may reserve under at `GET /v1/document-policies`. A separate service account for
 `case-portal` requests with `documents:staff` and must receive HTTP 403 and `profile.not-authorized`.
-Both clients are declared as services because they use Keycloak’s client-credentials grant. The hook step requires Python 3. It uploads a disposable document under institutional custody, obtains a rejection from a loopback verifier, and checks the exact signed rejection event at the loopback observer.
+The hook step requires Python 3. It uploads a disposable document under institutional custody,
+obtains a rejection from a loopback verifier, and checks the exact signed rejection event at the
+loopback observer.
 
-Scheduling’s stock Keycloak service account can read the catalogue. The signed hook requires an appointment committed with an approved Casework grant exchanged for Scheduling, which this realm does not issue.
+Scheduling's stock Keycloak service account can read the catalogue. Its signed hook requires an
+appointment committed with an approved Casework grant exchanged for Scheduling, which the Keycloak
+realm does not issue and which `--issuer thunderid` exercises through the live composition above.
 
 ## Reading the ratchet table
 

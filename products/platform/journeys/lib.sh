@@ -124,6 +124,7 @@ _journey_products_json=''
 _journey_concepts_json=''
 _journey_concept_ids=''
 _journey_expected_json=''
+_journey_default_expected=''
 _journey_model_json=''
 _journey_steps=''
 _journey_last_step=''
@@ -444,7 +445,7 @@ journey__check_prerequisites() {
 }
 
 journey__load_tables() {
-	local expected="$JOURNEY_TABLES_DIR/expected-failures.yaml"
+	local expected="${_journey_default_expected:-$JOURNEY_TABLES_DIR/expected-failures.yaml}"
 	journey__yaml_json "$JOURNEY_TABLES_DIR/products.yaml" _journey_products_json
 	journey__require_schema "$_journey_products_json" registry.journey-products/v1 "$JOURNEY_TABLES_DIR/products.yaml"
 	journey__yaml_json "$JOURNEY_TABLES_DIR/concepts.yaml" _journey_concepts_json
@@ -660,7 +661,7 @@ journey__install_traps() {
 	trap 'exit 143' TERM
 }
 
-# journey_init JOURNEY [--value-option NAME]... -- "$@"
+# journey_init JOURNEY [--value-option NAME]... [--default-expected FILE] -- "$@"
 # Parses the shared options (see --help) and the journey's own value options,
 # checks prerequisites, reads the tables, creates the run directory, installs
 # the cleanup trap and writes run.json.
@@ -676,6 +677,11 @@ journey_init() {
 			[[ $# -ge 2 ]] || journey__script_error "--value-option needs a name"
 			journey__check_id option "$2"
 			_journey_value_options+=("$2")
+			shift 2
+			;;
+		--default-expected)
+			[[ $# -ge 2 && -n "$2" ]] || journey__script_error "--default-expected needs a file path"
+			_journey_default_expected=$2
 			shift 2
 			;;
 		*) journey__script_error "journey_init: unknown declaration $1; end the declarations with --" ;;
@@ -866,6 +872,41 @@ journey_bin() {
 	[[ -x "$JOURNEY_BIN_DIR/$_jr_name" && -f "$JOURNEY_BIN_DIR/$_jr_name" ]] ||
 		journey_usage_error "no executable $_jr_name in $JOURNEY_BIN_DIR"
 	printf -v "$_jr_target" '%s' "$JOURNEY_BIN_DIR/$_jr_name"
+}
+
+# journey_resolve_example PACKAGE FEATURE EXAMPLE VAR: resolve an example
+# executable into VAR. With --bin-dir, accept DIR/EXAMPLE or DIR/examples/EXAMPLE.
+# Otherwise build it with --locked into CARGO_TARGET_DIR.
+journey_resolve_example() {
+	local _jr_package=${1:-} _jr_feature=${2:-} _jr_example=${3:-} _jr_target=${4:-} _jr_path target
+	local -a arguments=()
+	journey__check_var "$_jr_target"
+	[[ -n "$JOURNEY_BIN_DIR" ]] || journey__script_error "call journey_resolve_binaries before journey_resolve_example"
+	[[ "$_jr_package" =~ ^[A-Za-z0-9_-]+$ && "$_jr_example" =~ ^[A-Za-z0-9_-]+$ ]] ||
+		journey__script_error "journey_resolve_example needs package and example names"
+	if [[ -n "$_journey_bin_dir_option" ]]; then
+		if [[ -x "$JOURNEY_BIN_DIR/$_jr_example" && -f "$JOURNEY_BIN_DIR/$_jr_example" ]]; then
+			_jr_path="$JOURNEY_BIN_DIR/$_jr_example"
+		elif [[ -x "$JOURNEY_BIN_DIR/examples/$_jr_example" && -f "$JOURNEY_BIN_DIR/examples/$_jr_example" ]]; then
+			_jr_path="$JOURNEY_BIN_DIR/examples/$_jr_example"
+		else
+			journey_usage_error "no executable $_jr_example in $JOURNEY_BIN_DIR or $JOURNEY_BIN_DIR/examples"
+		fi
+		printf -v "$_jr_target" '%s' "$_jr_path"
+		return 0
+	fi
+	target=$CARGO_TARGET_DIR
+	[[ "$target" == /* ]] || target="$PWD/$target"
+	arguments=(--locked --manifest-path "$JOURNEY_ROOT/Cargo.toml" -p "$_jr_package" --example "$_jr_example")
+	[[ -z "$_jr_feature" ]] || arguments+=(--features "$_jr_feature")
+	# shellcheck source=/dev/null
+	source "$JOURNEY_ROOT/scripts/cargo-runtime-library-path.sh"
+	export CARGO_TARGET_DIR="$target"
+	registry_cargo_build "$JOURNEY_ROOT" "${arguments[@]}" ||
+		journey_usage_error "the build of example $_jr_example ($_jr_package) failed; fix it or pass --bin-dir"
+	_jr_path="$target/debug/examples/$_jr_example"
+	[[ -x "$_jr_path" && -f "$_jr_path" ]] || journey_usage_error "no executable $_jr_example at $_jr_path"
+	printf -v "$_jr_target" '%s' "$_jr_path"
 }
 
 # ---------------------------------------------------------------------------
@@ -1650,7 +1691,10 @@ journey__http_headers() {
 	if [[ -n "$1" ]]; then
 		printf 'Authorization: Bearer %s\n' "${!1}"
 	fi
-	shift
+	if [[ -n "$2" ]]; then
+		printf 'Registry-Source-Authorization: Bearer %s\n' "${!2}"
+	fi
+	shift 2
 	for _jh_header in "$@"; do
 		printf '%s\n' "$_jh_header"
 	done
@@ -1702,7 +1746,7 @@ journey_request_contract() {
 # from a jq filter on the matched response body; --capture-secret also registers the value
 # for redaction. Returns 0 when HTTP status matches (2xx by default) and all captures succeeded.
 journey_http() {
-	local _jh_step=${1:-} _jh_bearer='' _jh_cookie='' _jh_location=0 _jh_data_file='' _jh_timeout=30 _jh_expected='2[0-9][0-9]'
+	local _jh_step=${1:-} _jh_bearer='' _jh_source_bearer='' _jh_cookie='' _jh_location=0 _jh_data_file='' _jh_timeout=30 _jh_expected='2[0-9][0-9]'
 	local _jh_method _jh_url _jh_base _jh_raw_headers _jh_raw_body _jh_raw_err _jh_raw_status
 	local _jh_started _jh_ended _jh_curl_status=0 _jh_code _jh_problem _jh_value _jh_result=0 _jh_index _jh_path
 	local -a _jh_headers=() _jh_data=() _jh_capture_filters=() _jh_capture_vars=() _jh_capture_secret=() _jh_args=()
@@ -1744,6 +1788,12 @@ journey_http() {
 			[[ "$2" != _jh_* ]] || journey__script_error "'$2' is not a variable name journey_http can read (names starting with _jh_ are its own)"
 			[[ -n "${!2-}" ]] || journey__script_error "the bearer token variable $2 is empty"
 			_jh_bearer=$2
+			;;
+		--source-bearer)
+			journey__check_var "$2"
+			[[ "$2" != _jh_* ]] || journey__script_error "'$2' is not a variable name journey_http can read (names starting with _jh_ are its own)"
+			[[ -n "${!2-}" ]] || journey__script_error "the source bearer token variable $2 is empty"
+			_jh_source_bearer=$2
 			;;
 		--header)
 			[[ "$2" =~ $_journey_re_header ]] || journey__script_error "a header is 'Name: value', not '$2'"
@@ -1813,7 +1863,7 @@ journey_http() {
 	[[ -z "$_jh_data_file" ]] || _jh_args+=(--data-binary "@$_jh_data_file")
 	journey__now _jh_started
 	curl "${_jh_args[@]}" ${_jh_data[@]+"${_jh_data[@]}"} \
-		-H "@"<(journey__http_headers "$_jh_bearer" ${_jh_headers[@]+"${_jh_headers[@]}"}) \
+		-H "@"<(journey__http_headers "$_jh_bearer" "$_jh_source_bearer" ${_jh_headers[@]+"${_jh_headers[@]}"}) \
 		"$_jh_url" </dev/null >"$_jh_raw_status" 2>"$_jh_raw_err" || _jh_curl_status=$?
 	journey__now _jh_ended
 	_jh_code="$(<"$_jh_raw_status")"
