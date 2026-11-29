@@ -5372,8 +5372,8 @@
               "environment": null
             },
             {
-              "display": "--selector-profile <SELECTOR_PROFILE>",
-              "description": "Fresh selector profile ID for the selected unique identifier",
+              "display": "--lookup <LOOKUP>",
+              "description": "Fresh lookup ID for the selected unique identifier",
               "always_required": false,
               "repeatable": false,
               "default_values": [

@@ -5497,7 +5497,7 @@
       "description": "Base Registry Engine portable Action contract export schema, reproduced from the canonical compiled project.",
       "source": {
         "path": "crates/registry-breg/src/artifacts.rs",
-        "sha256": "d22f4fecdb77c69ddaab07a7847901cf8ad70a32619e1a5e77cb5fd505e8aeff"
+        "sha256": "d9adb6f52662e9ed2414aab9ce12d3c2ff5328ebec450f610f69408bb43e96b0"
       },
       "artifact": {
         "path": "products/breg/generated/facility/generated/action-contracts.schema.json",
@@ -5515,11 +5515,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ActionsExplanation.schema.json",
-        "sha256": "3fc1b6d9dbca09ae7c76767210359adb54d8261a5bc1919abbdb062d9d50cdc5"
+        "sha256": "37bb80468191278addfb3e107ec55b4db49c7ea8c6e991947612597c7e1c2b11"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ActionsExplanation.schema.json",
-        "sha256": "3fc1b6d9dbca09ae7c76767210359adb54d8261a5bc1919abbdb062d9d50cdc5",
+        "sha256": "37bb80468191278addfb3e107ec55b4db49c7ea8c6e991947612597c7e1c2b11",
         "mediaType": "application/schema+json"
       }
     },
@@ -5677,11 +5677,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ModelExplanation.schema.json",
-        "sha256": "a07db73a872aae519163607a5e2018ec1806b2f867de721627dee717d6b81b98"
+        "sha256": "a8f4a74292aeaec2dc2f43f29b5f7cd128eaa7d76125e9a54612925d9042e936"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ModelExplanation.schema.json",
-        "sha256": "a07db73a872aae519163607a5e2018ec1806b2f867de721627dee717d6b81b98",
+        "sha256": "a8f4a74292aeaec2dc2f43f29b5f7cd128eaa7d76125e9a54612925d9042e936",
         "mediaType": "application/schema+json"
       }
     },
@@ -5717,7 +5717,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-module.schema.json",
-        "sha256": "4731bfc5893e72e2dabc063fdf3d9faeebbdc24662b292dca78b1e4d4b16ce37",
+        "sha256": "543316774c84e783eda4a79f87a037ecc2c94d2df14a906feaacdd9552cfc7e0",
         "mediaType": "application/schema+json"
       }
     },
@@ -5735,7 +5735,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-project.schema.json",
-        "sha256": "307e44aeb162493357c2b0b5fcc3ae446e33607a49e73c90edc42b380c543a84",
+        "sha256": "940c6e30dadf260f209ad059d9bc21239f43fe7d3b58fdbc9f941bf91aa28822",
         "mediaType": "application/schema+json"
       }
     },
@@ -6181,11 +6181,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "67333285d4cc252c83dc131cb26362ebaa129295298c57f1e316f9b327bb33cc"
+        "sha256": "07ae79b3c5ec88a3c320e4d1f39aedfe83c868897da58ff9b53960cb6e0915cb"
       },
       "artifact": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "67333285d4cc252c83dc131cb26362ebaa129295298c57f1e316f9b327bb33cc",
+        "sha256": "07ae79b3c5ec88a3c320e4d1f39aedfe83c868897da58ff9b53960cb6e0915cb",
         "mediaType": "application/yaml"
       }
     },
@@ -6347,7 +6347,7 @@
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/project.schema.json",
-        "sha256": "370766110be921eea02fe1e17aa195e1f63352bf8b5c93aa5b078de3a4b214c8",
+        "sha256": "e5ad46aace0be445b0a89f19eb3a36a4e178db8bce8b25bdd89e1f3c697cd558",
         "mediaType": "application/schema+json"
       }
     },
@@ -6401,7 +6401,7 @@
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/target-authority.schema.json",
-        "sha256": "4a4b93a4cca9568c089166b2d7f2ee13306b4abcba7289f4b5290d55ef44d644",
+        "sha256": "68f5b04941f700dd39922cdbe2c547713b4d22a1cb882c9d50303f38a3ec4e9f",
         "mediaType": "application/schema+json"
       }
     },
