@@ -121,6 +121,9 @@ undeclared secret providers. Findings name the member and rule.
     plaintext_database_is_refused_outside_test_builds,
     disabled_content_verification_requires_declared_development,
     a_non_loopback_plaintext_hook_destination_is_refused_in_both_postures,
+    explicit_private_signed_hook_loads_in_both_postures,
+    private_hook_settings_have_positioned_offline_diagnostics,
+    signed_hook_configuration_refuses_bearer_and_custom_headers,
     shared_runtime_loader_refuses_environment_expressions_in_secret_references;
     crates/registry-documents/tests/postgres_documents.rs the_storage_binding_is_pinned_at_the_first_write,
     under_institutional_custody_the_named_person_has_no_standing_without_a_grant,
@@ -132,6 +135,9 @@ Use one posture across a deployment. Development responses carry
 `Registry-Posture: development`, which the Document Store Rust client refuses. Development can
 approve finalized versions with `contentVerification: {type: disabled}`.
 Loopback HTTP storage, verifier and hook URLs are valid in either posture.
+If you opt a signed hook into private HTTP, list the receiver's private ranges in its binding.
+The worker validates every resolved address against the configured ranges and pins the connection to a checked address.
+Standard Webhooks authenticates the event. Private HTTP exposes its contents to peers that can observe the connection.
 Production refuses development-marked observer hook responses before treating them
 as acknowledgements. Signed hook deliveries use the same canonical envelope in both postures.
 The worker checks the stored envelope before signing or sending those same bytes.
@@ -145,9 +151,9 @@ The worker checks the stored envelope before signing or sending those same bytes
     verify_hook_delivery_refuses_a_signed_envelope_with_a_posture_member. */}
 
 {/* Evidence: crates/registry-documents/src/config.rs
-    disabled_content_verification_requires_declared_development, check_hook_destinations;
+    disabled_content_verification_requires_declared_development, hook_destination_findings;
     crates/registry-platform-hooks/src/delivery/destination.rs
-    url_address_accepts_https_and_loopback_http_only;
+    url_address_accepts_https_and_loopback_http_only, url_address_selects_the_declared_transport_and_ranges;
     crates/registry-documents/tests/postgres_startup.rs
     a_prepared_runtime_serves_documents_only_to_a_verified_caller. */}
 

@@ -33,6 +33,9 @@ pub use registry_platform_config::{
     PrivateListenerConfig as ListenerConfig, SecretProvidersConfig, TlsTermination,
     UrlHookDestinationConfig,
 };
+use registry_platform_hooks::delivery::{
+    check_url_hook_destination, check_url_hook_destination_file,
+};
 use registry_platform_httputil::{client::transport_protects_the_credential, PeerPolicy};
 use registry_platform_objectstore::{s3::S3Settings, verifier::HttpVerifierSettings};
 use registry_platform_oidc::{
@@ -867,14 +870,13 @@ impl RuntimeConfig {
     #[must_use]
     pub fn findings(&self) -> Vec<Finding> {
         let mut findings = self.own_findings();
+        findings.extend(self.hook_destination_findings());
         findings.extend(self.issuer_findings());
         findings
     }
 
-    /// Every rule this document breaks except the ones the shared issuer
-    /// block holds about its entries together. An offline check reports those
-    /// through [`CallerIssuers::check_file`], at their positions and with the
-    /// entry each involves.
+    /// Product checks shared by load and offline checking. The shared issuer
+    /// and hook destination checks supply their own file-aware diagnostics.
     fn own_findings(&self) -> Vec<Finding> {
         let mut findings = Vec::new();
         self.check_identity(&mut findings);
@@ -889,7 +891,6 @@ impl RuntimeConfig {
         self.check_audit(&mut findings);
         self.check_storage(&mut findings);
         self.check_content_verification(&mut findings);
-        self.check_hook_destinations(&mut findings);
         findings
     }
 
@@ -1113,17 +1114,21 @@ impl RuntimeConfig {
         }
     }
 
-    fn check_hook_destinations(&self, findings: &mut Vec<Finding>) {
-        for (id, destination) in &self.destinations.hooks {
-            if !transport_protects_the_credential(&destination.url.to_url()) {
-                findings.push(Finding::new(
-                    "documents.runtime.insecure-url",
-                    &format!("/destinations/hooks/{}/url", escape(id)),
-                    format!("destinations.hooks.{id}.url must use HTTPS or HTTP on loopback"),
-                    "Write an HTTPS URL or use HTTP with a loopback host.",
-                ));
-            }
-        }
+    fn hook_destination_findings(&self) -> impl Iterator<Item = Finding> + '_ {
+        self.destinations
+            .hooks
+            .iter()
+            .flat_map(|(id, destination)| {
+                check_url_hook_destination(destination, &hook_destination_pointer(id))
+            })
+            .map(|diagnostic| {
+                Finding::new(
+                    diagnostic.code,
+                    &diagnostic.path,
+                    diagnostic.message,
+                    diagnostic.suggested_action,
+                )
+            })
     }
 }
 
@@ -1486,8 +1491,7 @@ pub fn check_runtime_file_with_posture(
                 &check,
                 DOCUMENTS_RUNTIME_KIND,
             ));
-            let hook_destinations = hook_destination_diagnostics(&check, &loaded.config);
-            extend_unreported(&mut diagnostics, hook_destinations);
+            diagnostics.extend(hook_destination_diagnostics(&check, &loaded.config));
             (
                 diagnostics,
                 Some(loaded.posture.explicit_settings().to_vec()),
@@ -1513,9 +1517,9 @@ fn hook_destination_diagnostics(
         .hooks
         .iter()
         .flat_map(|(id, destination)| {
-            registry_platform_hooks::delivery::check_url_hook_destination_file(
+            check_url_hook_destination_file(
                 destination,
-                &format!("/destinations/hooks/{}", escape(id)),
+                &hook_destination_pointer(id),
                 check,
                 DOCUMENTS_RUNTIME_KIND,
             )
@@ -1523,17 +1527,8 @@ fn hook_destination_diagnostics(
         .collect()
 }
 
-/// Add each of `shared` at a member no diagnostic in `diagnostics` already
-/// names, so a refusal the product reports in its own words is not repeated.
-fn extend_unreported(diagnostics: &mut Vec<Diagnostic>, shared: Vec<Diagnostic>) {
-    for diagnostic in shared {
-        if !diagnostics
-            .iter()
-            .any(|known| known.path == diagnostic.path)
-        {
-            diagnostics.push(diagnostic);
-        }
-    }
+fn hook_destination_pointer(id: &str) -> String {
+    format!("/destinations/hooks/{}", escape(id))
 }
 
 /// Whether `finding` reads a member the check left as an expression, so a
@@ -2586,12 +2581,19 @@ pub(crate) mod tests {
     #[test]
     fn plain_http_transport_accepts_only_loopback() {
         for (host, accepted) in [("127.0.0.1", true), ("10.0.0.5", false)] {
-            for text in [
-                with_s3(&format!("http://{host}"), ""),
-                STARTER_RUNTIME.replace("https://scanner.example.test", &format!("http://{host}")),
-                STARTER_RUNTIME.replace(
-                    "https://civil-registry.example.test",
-                    &format!("http://{host}"),
+            for (text, refusal) in [
+                (
+                    with_s3(&format!("http://{host}"), ""),
+                    "documents.runtime.insecure-url",
+                ),
+                (
+                    STARTER_RUNTIME
+                        .replace("https://scanner.example.test", &format!("http://{host}")),
+                    "documents.runtime.insecure-url",
+                ),
+                (
+                    with_hook_destination(&format!("http://{host}/document-events"), ""),
+                    "platform.destination.private-network-not-declared",
                 ),
             ] {
                 for posture in [Posture::Production, Posture::Development] {
@@ -2603,7 +2605,7 @@ pub(crate) mod tests {
                         Ok(_) => assert!(accepted, "{host}"),
                         Err(error) => {
                             assert!(!accepted, "{host}: {error}");
-                            assert_eq!(codes(error), ["documents.runtime.insecure-url"]);
+                            assert_eq!(codes(error), [refusal]);
                         }
                     }
                 }
@@ -2802,9 +2804,46 @@ pub(crate) mod tests {
             };
             assert_eq!(
                 codes(parse_with_posture(&text, declared).unwrap_err()),
-                ["documents.runtime.insecure-url"]
+                ["platform.destination.private-network-not-declared"]
             );
         }
+    }
+
+    const PRIVATE_HOOK_URL: &str = "http://10.20.30.40:8080/document-events";
+    const PRIVATE_HOOK_TRANSPORT: &str = "\n      transport: private-network-plaintext";
+    const HOOK_POINTER: &str = "/destinations/hooks/owning-system-events";
+
+    fn with_hook_destination(url: &str, settings: &str) -> String {
+        STARTER_RUNTIME.replace(
+            "url: https://civil-registry.example.test/document-events",
+            &format!("url: {url}{settings}"),
+        )
+    }
+
+    #[test]
+    fn explicit_private_signed_hook_loads_in_both_postures() {
+        let text = with_hook_destination(
+            PRIVATE_HOOK_URL,
+            &format!("{PRIVATE_HOOK_TRANSPORT}\n      allowedPrivateCidrs: [10.20.30.0/24]"),
+        );
+        for posture in [Posture::Production, Posture::Development] {
+            let declared = DeclaredPosture {
+                posture,
+                source: PostureSource::Flag,
+            };
+            assert!(parse_with_posture(&text, declared).is_ok(), "{posture:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn explicit_private_signed_hook_activates_with_a_fixed_binding() {
+        let text = with_hook_destination(
+            PRIVATE_HOOK_URL,
+            &format!("{PRIVATE_HOOK_TRANSPORT}\n      allowedPrivateCidrs: [10.20.30.0/24]"),
+        );
+        activate_test_hook_keys(&text, &[("owning-system-events-hmac", CURRENT_HOOK_KEY)])
+            .expect("the private signed hook binding activates");
     }
 
     const HTTP_VERIFIER: &str = "  type: http\n  url: https://scanner.example.test/v1/verify\n  authorizationRef: secret:file/content-verifier-authorization\n  policyId: documents-default\n  attemptTimeoutMilliseconds: 10000\n";
@@ -3196,6 +3235,100 @@ pub(crate) mod tests {
             .collect()
     }
 
+    #[test]
+    fn private_hook_settings_have_positioned_offline_diagnostics() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("runtime.yaml");
+        let allowed = "\n      allowedPrivateCidrs: [10.20.30.0/24]";
+        for (url, settings, refusal) in [
+            (
+                PRIVATE_HOOK_URL,
+                format!("{PRIVATE_HOOK_TRANSPORT}{allowed}"),
+                None,
+            ),
+            (
+                "${DOCUMENTS_HOOK_URL}",
+                format!("{PRIVATE_HOOK_TRANSPORT}{allowed}"),
+                None,
+            ),
+            (
+                PRIVATE_HOOK_URL,
+                PRIVATE_HOOK_TRANSPORT.to_owned(),
+                Some((
+                    "platform.destination.private-network-requires-ranges",
+                    "transport",
+                )),
+            ),
+            (
+                PRIVATE_HOOK_URL,
+                format!("{PRIVATE_HOOK_TRANSPORT}\n      allowedPrivateCidrs: [10.20.30.40/24]"),
+                Some((
+                    "platform.destination.range-not-canonical",
+                    "allowedPrivateCidrs/0",
+                )),
+            ),
+            (
+                PRIVATE_HOOK_URL,
+                format!("{PRIVATE_HOOK_TRANSPORT}\n      allowedPrivateCidrs: [10.20.31.0/24]"),
+                Some(("platform.destination.literal-outside-ranges", "url")),
+            ),
+            (
+                "https://observer.example.test/events",
+                format!("{PRIVATE_HOOK_TRANSPORT}{allowed}"),
+                Some((
+                    "platform.destination.transport-scheme-mismatch",
+                    "transport",
+                )),
+            ),
+        ] {
+            let text = with_hook_destination(url, &settings);
+            std::fs::write(&path, &text).unwrap();
+            let checked = check_runtime_file(&path, false, None);
+            let settings = checked.explicit_settings.unwrap();
+            assert_eq!(settings.len(), 1);
+            assert_eq!(
+                settings[0].setting.code,
+                "platform.posture.destination-private-plaintext"
+            );
+            assert_eq!(
+                settings[0].pointer.as_deref(),
+                Some(format!("{HOOK_POINTER}/transport").as_str())
+            );
+            assert!(settings[0].position.is_some());
+
+            let diagnostics = checked.report.diagnostics();
+            if let Some((code, member)) = refusal {
+                let pointer = format!("{HOOK_POINTER}/{member}");
+                assert_eq!(diagnostics.len(), 1);
+                assert_eq!(diagnostics[0].code, code);
+                assert_eq!(diagnostics[0].path, pointer);
+                assert!(diagnostics[0].source.as_ref().unwrap().line.is_some());
+                // Refuse during the config load, before startup can resolve
+                // the starter's protected references.
+                let RuntimeConfigError::Refused(findings) = RuntimeConfig::load(&path).unwrap_err()
+                else {
+                    panic!("expected a config load refusal");
+                };
+                assert_eq!(findings.len(), 1);
+                assert_eq!(findings[0].code, code);
+                assert_eq!(findings[0].pointer, pointer);
+            } else {
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn signed_hook_configuration_refuses_bearer_and_custom_headers() {
+        for member in ["bearerTokenRef: secret:file/unused", "headers: {}"] {
+            let text = with_hook_destination(
+                PRIVATE_HOOK_URL,
+                &format!("{PRIVATE_HOOK_TRANSPORT}\n      allowedPrivateCidrs: [10.20.30.0/24]\n      {member}"),
+            );
+            assert!(matches!(parse(&text), Err(RuntimeConfigError::Load(_))));
+        }
+    }
+
     /// The offline check runs the shared hook destination check, so it
     /// refuses at the destination's own URL what activation refuses.
     #[cfg(unix)]
@@ -3225,16 +3358,14 @@ pub(crate) mod tests {
                 "{admitted}"
             );
         }
-        // A finding the product already makes at the URL is not repeated.
         assert_eq!(
             offline_codes(&with_hook("http://receiver.example.test/hooks")),
-            ["documents.runtime.insecure-url /destinations/hooks/owning-system-events/url"]
+            ["platform.destination.private-network-not-declared /destinations/hooks/owning-system-events/url"]
         );
     }
 
-    /// Startup names the code and the pointer the offline check reports for
-    /// the same runtime document: from the load when the product refuses the
-    /// member itself, and from hook activation otherwise.
+    /// Startup names the code and pointer the offline check reports for
+    /// the same runtime document before resolving its protected material.
     #[cfg(unix)]
     #[test]
     fn startup_reports_the_hook_refusal_the_offline_check_reports() {
@@ -3258,43 +3389,20 @@ pub(crate) mod tests {
         }
     }
 
-    /// What startup reports for `text`: the load's refusals, or the code and
-    /// pointer of the hook activation refusal.
+    /// What the startup config load refuses for `text`.
     #[cfg(unix)]
     fn startup_refusal(text: &str) -> Vec<String> {
-        let config = match parse(text) {
-            Ok(config) => config,
-            Err(RuntimeConfigError::Refused(findings)) => {
-                return findings
-                    .iter()
-                    .map(|finding| format!("{} {}", finding.code, finding.pointer))
-                    .collect();
-            }
-            Err(RuntimeConfigError::Load(error)) => {
-                return error
-                    .diagnostics()
-                    .iter()
-                    .map(|diagnostic| format!("{} {}", diagnostic.code, diagnostic.path))
-                    .collect();
-            }
-            Err(other) => panic!("an unexpected load refusal: {other}"),
-        };
-        let secrets = registry_platform_config::SecretResolver::new(
-            [registry_platform_config::SecretProvider::Environment],
-            "/",
-        )
-        .expect("the test secret resolver");
-        let error = crate::hooks::activate_destinations(
-            &std::collections::BTreeSet::new(),
-            &config.destinations.hooks,
-            &secrets,
-            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
-        )
-        .map(drop)
-        .expect_err("startup refuses the destination");
-        match (error.code(), error.pointer()) {
-            (Some(code), Some(pointer)) => vec![format!("{code} {pointer}")],
-            _ => panic!("an unpositioned activation refusal: {error}"),
+        match parse(text).unwrap_err() {
+            RuntimeConfigError::Refused(findings) => findings
+                .iter()
+                .map(|finding| format!("{} {}", finding.code, finding.pointer))
+                .collect(),
+            RuntimeConfigError::Load(error) => error
+                .diagnostics()
+                .iter()
+                .map(|diagnostic| format!("{} {}", diagnostic.code, diagnostic.path))
+                .collect(),
+            other => panic!("an unexpected load refusal: {other}"),
         }
     }
 

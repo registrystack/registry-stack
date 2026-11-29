@@ -123,7 +123,7 @@ expect_refusal environment-in-credential --runtime-config /database/runtimeUrlRe
 expect_refusal unrestricted-clients --runtime-config /authentication/oidc/issuers/main/allowedClients \
   documents.runtime.allowed-clients-required
 expect_refusal plaintext-hook --runtime-config /destinations/hooks/owning-system-events/url \
-  documents.runtime.insecure-url
+  platform.destination.private-network-not-declared
 expect_refusal verification-disabled --runtime-config /contentVerification \
   documents.posture.content-verification-disabled
 expect_refusal unknown-project-key --project /owner config.unknown-key

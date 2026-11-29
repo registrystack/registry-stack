@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Signed observer hooks accept private HTTP when you explicitly set `transport: private-network-plaintext` and supply allowed private CIDRs. Runtime load checks hook transport before resolving protected material. An undeclared private HTTP hook now reports `platform.destination.private-network-not-declared` at its URL.
+
 - `documentsctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
 - BREAKING: A valid token whose caller is not admitted (its actor kind or its client) answers HTTP 403 `profile.not-authorized` instead of HTTP 401 `authentication.refused`, an exchanged token without declared assertion authority answers HTTP 401 `authentication.refused` with a `Bearer` challenge instead of HTTP 403 `profile.not-authorized`, and configuration-refused issuer key sources (`KeySourceUnavailable`) answer HTTP 503 `service.unavailable` alongside live key-source outages. Migration: Treat HTTP 403 on valid tokens as caller admission failure, HTTP 401 on undeclared token exchanges as credential refusal, and inspect issuer key-source configuration alongside network availability when diagnosing HTTP 503 key-source refusals.
 - BREAKING: Production runtimes refuse bearer tokens carrying `registry_posture: development` on every route with HTTP 401 `authentication.refused`. Development runtimes accept them. Migration: Point production Document Store deployments at production token issuers.
