@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
-import http, { type RequestOptions } from 'node:http'
+import { EventEmitter } from 'node:events'
+import http, { type IncomingMessage, type RequestOptions } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
 import { startLocalIssuer } from './live/fixtures.ts'
 import { fetchFixtureStats, fixtureOrigin } from './live/fixture-http.ts'
@@ -33,6 +35,7 @@ test('stats requests use the fixed route without credentials and reject redirect
 })
 
 test('credentialed contract dispatch uses its own empty-proxy Node agent', async ({ mock }) => {
+  mock.timers.enable({ apis: ['setTimeout'] })
   const stopped = new Error('stop before opening a connection')
   const get = mock.method(http, 'get', (_url: string, _options: RequestOptions) => { throw stopped })
   const fetch = mock.method(globalThis, 'fetch', () => { throw stopped })
@@ -49,7 +52,8 @@ test('credentialed contract dispatch uses its own empty-proxy Node agent', async
   assert.ok(agent instanceof http.Agent)
   assert.notEqual(agent, http.globalAgent)
   assert.deepEqual(Reflect.get(agent, 'options').proxyEnv, {})
-  assert.equal(options.signal, signal)
+  mock.timers.tick(20_000)
+  assert.equal(options.signal?.aborted, false)
   assert.deepEqual(options.headers, { authorization: 'Bearer synthetic', 'accept-encoding': 'identity' })
 })
 
@@ -76,6 +80,39 @@ const document = {
   digest: 'sha256:' + 'a'.repeat(64),
   contract: { operations: [{ id: 'read' }] },
   readiness: { ready: true, configuration: 'loaded', journal: 'available' },
+}
+
+for (const phase of ['headers', 'body']) {
+  test(`contract deadline tears down a request waiting for ${phase}`, async ({ mock }) => {
+    mock.timers.enable({ apis: ['setTimeout'] })
+    const response = Object.assign(new PassThrough(), { statusCode: 200, headers: {} })
+    const request = Object.assign(new EventEmitter(), { destroy: mock.fn() })
+    const destroyAgent = mock.method(http.Agent.prototype, 'destroy', () => {})
+    let requestSignal: RequestOptions['signal']
+    mock.method(http, 'get', (_url: string, options: RequestOptions, onResponse: (value: IncomingMessage) => void) => {
+      requestSignal = options.signal
+      requestSignal?.addEventListener('abort', () => {
+        if (phase === 'headers') request.emit('error', requestSignal?.reason)
+        else response.destroy(requestSignal?.reason)
+      }, { once: true })
+      if (phase === 'body') {
+        onResponse(response as unknown as IncomingMessage)
+        response.write('{')
+      }
+      return request
+    })
+
+    const result = fetchFixtureContract('http://127.0.0.1:49152', 'synthetic')
+    await Promise.resolve()
+    mock.timers.tick(19_999)
+    assert.equal(requestSignal?.aborted, false)
+    if (phase === 'body') response.write(' ')
+    mock.timers.tick(1)
+    assert.equal(requestSignal?.aborted, true)
+    await assert.rejects(result, /effective contract timed out after 20000ms/)
+    assert.equal(request.destroy.mock.callCount(), 1)
+    assert.equal(destroyAgent.mock.callCount(), 1)
+  })
 }
 
 test('fixture contract reader preserves the full document bytes and digest', async () => {
