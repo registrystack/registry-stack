@@ -179,9 +179,11 @@ enum Command {
 #[derive(Subcommand)]
 enum ClientCommand {
     /// Run the registry-generate bin installed in the application project.
-    #[command(
-        after_help = "When an installed release is selected, rstack sets RSTACK_BREGCTL_BIN to that release's bregctl."
-    )]
+    ///
+    /// The generator uses bregctl for BReg projects and adapterctl for Adapter
+    /// projects without generated/openapi.json. A selected release supplies
+    /// any required compiler. Otherwise, set RSTACK_BREGCTL_BIN or
+    /// RSTACK_ADAPTERCTL_BIN, or put the compiler on PATH.
     Generate(ClientGenerate),
 }
 
@@ -1128,21 +1130,22 @@ fn generate_client(cli: &Cli, arguments: &ClientGenerate) -> Result<(), CliFailu
     let selected = selected_state(cli)?;
     if let Some((lease, selection, manifest)) = &selected {
         set_selected_generation_environment(&mut command, lease.path(), selection, manifest)?;
-        if !command.get_envs().any(|(name, value)| {
-            name == BREG_DEV_HOST.tool_variable
-                && value.is_some_and(|path| std::path::Path::new(path).is_file())
-        }) {
-            return Err(CliFailure::domain(
-                "rstack.client.bregctl-missing: component breg is missing; run rstack install breg"
-                    .into(),
-            ));
+        for (variable, tool) in [
+            ("RSTACK_BREGCTL_BIN", "bregctl"),
+            ("RSTACK_ADAPTERCTL_BIN", "adapterctl"),
+        ] {
+            if !command
+                .get_envs()
+                .any(|(name, value)| name == variable && value.is_some())
+            {
+                // An absolute, unusable path also prevents older generators from
+                // interpreting an absent override as permission to search PATH.
+                command.env(variable, PathBuf::from("/dev/null").join(tool));
+            }
         }
         inherit_invocation_lease(lease)?;
-    } else if source_dev_binary(BREG_DEV_HOST.tool_variable).is_none() {
-        return Err(CliFailure::domain(
-            "rstack.client.bregctl-missing: run rstack install breg or set RSTACK_BREGCTL_BIN to an existing bregctl binary"
-                .into(),
-        ));
+    } else {
+        command.env_remove("RSTACK_GENERATION_DIR");
     }
 
     command.arg(generator);

@@ -137,11 +137,22 @@ function selectProjectSource(member: string, project: string): ProjectSource {
   throw new Error('Adapter project ' + member + ' has no generated/openapi.json and no pack.yaml beside project.yaml. Run adapterctl compile first.')
 }
 
-function checkCompilerVersion(tool: 'bregctl' | 'adapterctl', compiler: string, envVar: string): void {
-  const result = spawnSync(compiler, ['--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
-  if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
-    throw new Error('Cannot find ' + tool + ' on PATH or at ' + envVar + '.')
+function missingCompiler(tool: 'bregctl' | 'adapterctl', error: NodeJS.ErrnoException | undefined): Error | undefined {
+  const selected = process.env.RSTACK_GENERATION_DIR
+  if (error?.code !== 'ENOENT' && !(selected && error?.code === 'ENOTDIR')) return
+  const product = tool === 'bregctl' ? 'breg' : 'adapter'
+  if (selected) {
+    return new Error('rstack.client.' + tool + '-missing: cannot find ' + tool
+      + ' in the selected release. Run rstack install ' + product + '.')
   }
+  const variable = tool === 'bregctl' ? 'RSTACK_BREGCTL_BIN' : 'RSTACK_ADAPTERCTL_BIN'
+  return new Error('Cannot find ' + tool + ' on PATH or at ' + variable + '.')
+}
+
+function checkCompilerVersion(tool: 'bregctl' | 'adapterctl', compiler: string): void {
+  const result = spawnSync(compiler, ['--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+  const missing = missingCompiler(tool, result.error)
+  if (missing) throw missing
   if (result.error || result.status !== 0) throw new Error('Cannot read the ' + tool + ' version. Run ' + tool + ' --version.')
   const reported = new RegExp('^' + tool + ' (\\S+)$', 'u').exec(result.stdout.trim())?.[1]
   if (!reported) throw new Error('Cannot read the ' + tool + ' version. Run ' + tool + ' --version.')
@@ -195,10 +206,10 @@ function generateProject(): void {
   const bregCompiler = process.env.RSTACK_BREGCTL_BIN || 'bregctl'
   const adapterCompiler = process.env.RSTACK_ADAPTERCTL_BIN || 'adapterctl'
   if ([...requested.values()].some(({ source }) => source.kind === 'breg')) {
-    checkCompilerVersion('bregctl', bregCompiler, 'RSTACK_BREGCTL_BIN')
+    checkCompilerVersion('bregctl', bregCompiler)
   }
   if ([...requested.values()].some(({ source }) => source.kind === 'adapter' && source.compiledOpenApi === undefined)) {
-    checkCompilerVersion('adapterctl', adapterCompiler, 'RSTACK_ADAPTERCTL_BIN')
+    checkCompilerVersion('adapterctl', adapterCompiler)
   }
   const workspace = mkdtempSync(join(tmpdir(), 'registry-openapi-'))
   const registers: Record<string, RegisterDescription> = Object.create(null)
@@ -214,12 +225,7 @@ function generateProject(): void {
           openapi = join(workspace, member + '.openapi.json')
           const result = spawnSync(adapterCompiler,
             ['compile', project, '--output', openapi], { stdio: ['ignore', 'inherit', 'inherit'] })
-          if (result.error) {
-            if ((result.error as NodeJS.ErrnoException).code === 'ENOENT') {
-              throw new Error('Cannot find adapterctl on PATH or at RSTACK_ADAPTERCTL_BIN.')
-            }
-            throw result.error
-          }
+          if (result.error) throw missingCompiler('adapterctl', result.error) ?? result.error
           if (result.status !== 0) {
             throw new Error('adapterctl could not compile adapter ' + member + ' (' + (result.status ?? result.signal) + ').')
           }
@@ -228,12 +234,7 @@ function generateProject(): void {
         const artifacts = join(workspace, member)
         const result = spawnSync(bregCompiler,
           ['generate', 'openapi', project, '--output', artifacts], { stdio: ['ignore', 'inherit', 'inherit'] })
-        if (result.error) {
-          if ((result.error as NodeJS.ErrnoException).code === 'ENOENT') {
-            throw new Error('Cannot find bregctl on PATH or at RSTACK_BREGCTL_BIN.')
-          }
-          throw result.error
-        }
+        if (result.error) throw missingCompiler('bregctl', result.error) ?? result.error
         if (result.status !== 0) {
           throw new Error('bregctl could not compile register ' + member + ' (' + (result.status ?? result.signal) + ').')
         }
