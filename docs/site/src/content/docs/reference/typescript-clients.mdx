@@ -151,8 +151,10 @@ const registry = createRegistryServerClient({
 Register methods live under their member names, such as `registry.facility.call(...)`, even for a service with one register.
 Each installed product's typed operation client is at `registry.<product>`, such as `registry.casework.call(...)`.
 Every module of one service shares one transport.
-They share one base URL, make one `token` call for each request and keep the same deadlines.
+They share one base URL and the same deadlines.
 Each register member is typed to its own operations and Proposal author profiles.
+
+The request header and cookie settings below describe protected calls.
 
 | | `createRegistryClient` | `createRegistryServerClient` |
 | --- | --- | --- |
@@ -161,7 +163,7 @@ Each register member is typed to its own operations and Proposal author profiles
 | Cookies | `credentials: 'same-origin'`. | `credentials: 'omit'`. |
 | `Registry-Client: page` | Sent on every call. | Not sent. |
 | Coordinator, Messaging and OID4VCI | Absent in the type and at run time. | Present when installed. |
-| Where it runs | Anywhere. | Refuses to construct where `globalThis.document` exists, with a `TypeError` that says to use `createRegistryClient` in a page. |
+| Where it runs | Page calls use their own origin. | Refuses to construct in a browser document, with a `TypeError` that says to use `createRegistryClient` in a page. |
 
 Both entry points accept `registers.<member>.routePrefix` for the member's path under the gateway base. Products use the gateway base directly. Both entry points accept `registers.<member>.profile` as a default for routes with an `accessProfile` query parameter.
 Choose an ID from the register's generated `profiles` tuple.
@@ -185,57 +187,67 @@ Each profile keeps its own command object and write queue within that client, an
 A service without the Document Store has no `documents` member, in the type and at run time.
 {/* Evidence: clients/typescript/generate-service.ts; clients/typescript/tests/service.test.ts. */}
 
-The `token` function runs on every call.
-A token that changes between calls needs no new client.
+For each protected server call, the client reads the current token from the `token` function.
 
-Other options:
+### Transport options
 
-| Option | Behaviour |
-| --- | --- |
-| `allowInsecureHttp` | Allows `http:` for a client with no `token` to a host that cannot be on the public internet: a private IP address, or a host name without a dot. Loopback hosts accept `http:` without it, with or without a token. |
-| `refuseDevelopmentPeer` | Refuses any answer whose `Registry-Posture` header carries `development` with a `RegistryError` (`kind: 'refused'`, `reason: 'development-peer'`) before reading its body. Default `false` (development answers are accepted and marked on `answer.developmentPeer`). |
-| `timeoutMs` | Deadline for the whole call. Default 10 seconds. A [byte transfer](#byte-transfers) uses it as an idle deadline. |
-| `maxResponseBytes` | Largest response body read. Default 8 MiB. A byte transfer ignores it. A call can set its own. |
-| `fetch` | The Fetch function to use. Default `globalThis.fetch`. |
+Both factories accept the same destination settings.
 
-The base URL must use HTTPS, with two exceptions for plain HTTP:
+- Use an HTTPS base URL for remote services, including services on private or container networks.
+  The client infers `transport: 'verified-tls'` for HTTPS and accepts that value explicitly.
+  The default Fetch function uses the runtime's certificate verification.
+  If you supply a custom `fetch`, keep certificate verification enabled.
+  For a private CA, configure the runtime to trust the CA or use a gateway with an HTTPS listener the runtime already trusts.
+- For local development, the client accepts HTTP for `localhost`, IPv4 loopback (`127.0.0.0/8`) and IPv6 loopback (`[::1]`), with or without a token source.
+  It infers `transport: 'loopback-plaintext'` for these bases and accepts that value explicitly.
+  The URL parser normalises the host before the loopback check.
+  The runtime resolves `localhost`, and an IPv4-mapped IPv6 loopback literal requires HTTPS.
 
-- A loopback host: `localhost`, `127.0.0.0/8` or `[::1]`.
-- With `allowInsecureHttp: true` and no `token`, a host that cannot be on the public internet.
-  That is an IP address in `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` or `fc00::/7`, or a host name without a dot, such as a container name on a compose network.
-  The client does not resolve names or check what they resolve to.
+The client refuses all other HTTP bases during construction, before invoking Fetch or a token function.
+The options type includes `transport: 'private-network-plaintext'` and `allowedPrivateCidrs`.
+Fetch cannot pin a connection to an address in those ranges.
+Construction refuses this mode even with valid ranges and a custom `fetch`.
+Leave `allowedPrivateCidrs` unset or empty for HTTPS and loopback HTTP.
 
-A client with a `token` never sends it over plain HTTP beyond loopback.
-That configuration is refused when the client is built, before the `token` function runs.
-Link-local addresses (`169.254.0.0/16`, `fe80::/10`) are refused over HTTP in every mode.
-A base that names a cloud metadata literal (`169.254.169.254`, `100.100.100.200`, `fd00:ec2::254`), the `0.0.0.0/8` block, `::` or a multicast address is refused under HTTPS too, in its IPv4-mapped, NAT64 and IPv4-compatible IPv6 spellings as well.
-Loopback means `127.0.0.0/8`, `::1` and `localhost` as written, so an IPv4-mapped loopback literal such as `[::ffff:7f00:1]` is not loopback.
-Plain HTTP to any other host is refused when the client is built, with or without the option.
+The client rejects blocked cloud metadata literals, the `0.0.0.0/8` block, the unspecified IPv6 address and multicast destinations under either scheme.
+The block also covers equivalent IPv4-mapped, NAT64 and IPv4-compatible IPv6 spellings.
 
-The way out for a client with a token is HTTPS or loopback.
-On a container network (Compose), put a TLS hop in front of the module and give the runtime its CA, or call through a gateway's HTTPS listener.
-In Supabase's edge runtime, set `DENO_TLS_CA_STORE=mozilla,system` and `SSL_CERT_FILE=/ca/ca.crt` on the functions service, with the deployment's CA mounted read-only at `/ca/ca.crt`.
-No function code changes.
-`DENO_CERT` does not work, and `SSL_CERT_FILE` alone does not work without the store setting.
-As a code fallback, use `Deno.createHttpClient({ caCerts: [pem] })` with the PEM taken from an environment variable, because a user worker cannot read a mounted file.
+- `refuseDevelopmentPeer` defaults to `false` and marks development answers on `answer.developmentPeer`.
+  Set it to `true` to refuse an answer with `Registry-Posture: development` before reading its body.
+  The resulting `RegistryError` has `kind: 'refused'` and `reason: 'development-peer'`.
+- `timeoutMs` defaults to 10 seconds for the whole call.
+  A [byte transfer](#byte-transfers) uses it as an idle deadline.
+- `maxResponseBytes` defaults to 8 MiB.
+  A call can set its own cap. See [byte transfers](#byte-transfers) for transfer limits.
+- `fetch` selects the Fetch function. The default is `globalThis.fetch`.
 
 The base URL must not carry credentials, a query, a fragment, or a `.` or `..` segment, plain or percent-encoded.
 A path prefix is kept.
 A base path such as `/registry` resolves on the same origin as the page.
 Page calls can also use an absolute URL on that origin.
 A runtime without a page origin, such as Node or Deno without `location`, refuses a base path.
-A refused base throws `TypeError` with the message `Invalid registry base URL` and nothing else.
+Invalid base URLs or incompatible destination settings throw a `TypeError` during construction.
 Every call accepts an `AbortSignal` in `signal`, including page methods, Actions and byte transfers.
-A server client's calls omit ambient credentials.
-No call follows a redirect.
+Fetch calls use manual redirect handling. See [byte transfers](#byte-transfers) for the browser upload path.
 A successful call returns `data`, `status` and `headers`, plus `idempotencyKey` when the operation sends one.
 
-{/* Evidence: clients/typescript/core.ts ClientOptions, Transport, baseAddress, Answer;
+{/* Evidence: clients/typescript/core.ts ClientOptions, Transport, baseAddress, deniedHost, validatePrivateRanges, Answer;
     clients/typescript/generate-service.ts generateService;
     clients/typescript/generated/services/breg-facility-all-products.ts;
     clients/typescript/tests/service.test.ts; clients/typescript/tests/core.test.ts;
     clients/typescript/tests/screens.test.ts; clients/typescript/tests/page.test.ts;
     clients/typescript/tests/acceptance.test.ts. */}
+
+### Registry MCP transport
+
+Import `McpClient` from `@registrystack/client/mcp` in a back end or script.
+It uses the same HTTPS and loopback HTTP rules, including refusal of private plaintext.
+Give it the gateway base URL and a `token` function.
+Each POST goes to `/mcp` under that base and reads a bearer token from the function.
+The client omits cookies and refuses construction in a browser document.
+
+{/* Evidence: clients/typescript/package.json; clients/typescript/mcp.ts McpClient, McpClientOptions;
+    clients/typescript/core.ts Transport, baseAddress; clients/typescript/tests/mcp.test.ts. */}
 
 ## Byte transfers
 
@@ -305,17 +317,13 @@ import { createRegistryClient } from './generated/services/breg-facility-documen
 const registry = createRegistryClient({ baseUrl: '/registry' })
 ```
 
-Page mode works only on the page's own origin.
+Protected page calls use the page's own origin, including its scheme and port.
 The page calls its own origin's session part, which forwards the call to the registry with the bearer token.
-No registry answers a cross-origin page call, and the browser refuses one.
-A page client whose base is an absolute URL on another origin refuses the call with a `TypeError` before anything is sent.
-The page's own origin must not redirect a registry route to another place.
-A redirect would carry the request, its body and its `Idempotency-Key` along with it.
-The client refuses a redirected answer.
-For a keyed operation, the idempotency key makes a 307 or 308 replay to the same URL harmless.
-A 303 replays as a GET with no body.
+A page client with a base on another origin refuses a protected call before sending it.
+Keep registry routes on the page's origin free of redirects.
+See [byte transfers](#byte-transfers) for how the browser upload path handles redirects.
 
-In a page:
+For protected calls in a page:
 
 - The client sends no `Authorization` header.
 - Fetch sends cookies with `credentials: 'same-origin'`, so they go to the page's own origin only.
