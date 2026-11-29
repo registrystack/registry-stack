@@ -30,6 +30,16 @@ Use a narrower source credential or a restricted source view when the client nee
     crates/registry-adapter/tests/effective_contract_live.rs, authentication_and_admission_precede_the_pin_which_precedes_body_and_source;
     crates/registry-adapter-engine/src/effective_contract.rs, AuthorityBoundary. */}
 
+The facade, standalone payments, and job hook listeners expose unauthenticated `GET` and `HEAD`
+probes on `/health` and `/ready`. See [Probe health and readiness](../../operate/adapter/#probe-health-and-readiness)
+for the checks each listener performs.
+
+{/* Evidence: crates/registry-adapter/src/facade.rs, probe_routes;
+    crates/registry-adapter/src/payments/http.rs, run_only;
+    crates/registry-adapter-job/src/hook_ingress.rs, HookIngressPlan::bind;
+    crates/registry-adapter/tests/postgres_journal_retention_served.rs, payments_only_probes_follow_the_payment_store;
+    crates/registry-adapter-job/tests/hook_ingress_postgres.rs, hook_listener_probes_follow_the_read_only_job_store_checks. */}
+
 ## Source access
 
 The caller's token stays at the facade. Each upstream call uses the endpoint's configured
@@ -60,9 +70,9 @@ and co-hosted payment refusals. A payment-only deployment emits the rate-limited
 serves no metrics listener.
 
 The job host serves metrics with `metricsListener` configured while `adapter-job pass --loop` runs.
-The `job-hook` build feature adds `adapter_job_request_refusals_total` for credential and rate-limit
-refusals when you configure hook ingress. The separate `adapter_job_hook_refusals_total` also counts
-hook refusals such as an oversized body.
+A build with the `job-hook` feature exposes `adapter_job_request_refusals_total` on that listener.
+Configured hook ingress increments it for credential and rate-limit refusals. The separate
+`adapter_job_hook_refusals_total` also counts hook refusals such as an oversized body.
 
 {/* Evidence: crates/registry-adapter/src/facade.rs, journal_failure, append_all;
     crates/registry-adapter/tests/postgres_security_boundaries.rs, assert_no_markers;
