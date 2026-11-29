@@ -919,13 +919,16 @@ def verify_provisioning_deadline(bin_dir, pg, checkout, state, env, pg_env):
         report = dev(bin_dir, env, checkout, "start", ".", expected=3)
         assert report["error"]["class"] == "operational", report
         error = report["error"]["message"]
-        assert "cannot create an isolated PostgreSQL database" in error, report
-        assert "statement deadline" in error, report
+        message, logs_marker, _ = error.partition("; logs kept at ")
+        assert message == (
+            "PostgreSQL provisioning failed at database.create: "
+            "step database.create failed on the server (SQLSTATE 57014)"
+        ), report
         assert psql(pg, pg_env, lock_query).strip() == "t"
         assert inventory(pg, pg_env) == baseline
         assert administrator_locks(pg, pg_env) == baseline_locks
         assert live_runs(state) == []
-        if "logs kept at " in error:
+        if logs_marker:
             kept_logs(state, error)
     finally:
         lock.stdin.close()
@@ -1372,10 +1375,19 @@ def verify_spatial_refusal(root, bin_dir, pg, state, env, pg_env):
     supported = bool(offered) and tuple(map(int, offered.split(".")[:2])) >= (3, 5)
     report = dev(bin_dir, env, checkout, "start", ".", expected=3)
     assert report["error"]["class"] == "operational", report
+    error = report["error"]["message"]
     if supported:
-        assert "must be allowed to CREATE EXTENSION postgis" in report["error"]["message"], report
+        message, logs_marker, _ = error.partition("; logs kept at ")
+        assert re.fullmatch(
+            r'PostgreSQL provisioning failed at extension\.postgis: '
+            r'the administrator role cannot run CREATE EXTENSION postgis in database '
+            r'"rstack_[0-9a-f]{32}_breg"; it needs a superuser',
+            message,
+        ), report
+        if logs_marker:
+            kept_logs(state, error)
     else:
-        assert "PostGIS 3.5 or later installed" in report["error"]["message"], report
+        assert "PostGIS 3.5 or later installed" in error, report
     assert inventory(pg, pg_env) == baseline, report
     assert live_runs(state) == [], report
     print("A spatial start without PostGIS rights was refused and left nothing behind")

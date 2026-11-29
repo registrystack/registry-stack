@@ -23,6 +23,32 @@ const GOLDEN: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/golden/payment_refusals.json"
 );
+const REFUSAL_TEST_CHILD: &str = "REGISTRY_ADAPTER_REFUSAL_TEST_CHILD";
+
+// The real payment router uses a process-wide recorder. Run exact counter
+// assertions in a fresh process so other libtest threads cannot change it.
+fn run_in_isolated_process(test_name: &str) -> bool {
+    let test = format!("{}::{test_name}", module_path!());
+    let test = test.split_once("::").expect("crate and module path").1;
+    if std::env::var(REFUSAL_TEST_CHILD).as_deref() == Ok(test) {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", test, "--color", "never"])
+        .env(REFUSAL_TEST_CHILD, test)
+        .output()
+        .expect("run the isolated payment refusal test");
+    let passed = format!("test {test} ... ok");
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|line| line == passed),
+        "isolated payment refusal test {test} did not pass ({})",
+        output.status
+    );
+    true
+}
 
 fn runtime() -> AdapterRuntimeConfig {
     crate::serve::test_runtime(json!({
@@ -174,6 +200,11 @@ fn frozen(status: u16, head: &str, body: &Value) -> Value {
 
 #[tokio::test]
 async fn every_payment_refusal_keeps_its_answer_and_is_counted_under_its_check() {
+    if run_in_isolated_process(
+        "every_payment_refusal_keeps_its_answer_and_is_counted_under_its_check",
+    ) {
+        return;
+    }
     let signing_key = access_token_test_key(jsonwebtoken::Algorithm::ES256);
     let directory = tempfile::tempdir().expect("a scratch directory");
     let root = directory.path().canonicalize().expect("physical directory");
@@ -512,6 +543,11 @@ async fn production_payment_router_refuses_a_development_marked_token_and_develo
     use registry_platform_config::Posture;
     use registry_platform_oidc::POSTURE_CLAIM;
 
+    if run_in_isolated_process(
+        "production_payment_router_refuses_a_development_marked_token_and_development_admits_it",
+    ) {
+        return;
+    }
     let signing_key = access_token_test_key(jsonwebtoken::Algorithm::ES256);
     let directory = tempfile::tempdir().expect("a scratch directory");
     let root = directory.path().canonicalize().expect("physical directory");

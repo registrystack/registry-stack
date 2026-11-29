@@ -6073,7 +6073,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "f49c885761fa36aeaf233e575fc5ba3998e9a5c17626df094a4fc2fbcc6d5359"
+        "sha256": "639160259116646ee57f1193bab60be8e0c35843eecd62b4c767e55edf44dca4"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-grant-changed.schema.json",
@@ -6091,7 +6091,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "f49c885761fa36aeaf233e575fc5ba3998e9a5c17626df094a4fc2fbcc6d5359"
+        "sha256": "639160259116646ee57f1193bab60be8e0c35843eecd62b4c767e55edf44dca4"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-version-ready.schema.json",
@@ -6109,7 +6109,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "f49c885761fa36aeaf233e575fc5ba3998e9a5c17626df094a4fc2fbcc6d5359"
+        "sha256": "639160259116646ee57f1193bab60be8e0c35843eecd62b4c767e55edf44dca4"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-version-rejected.schema.json",
@@ -6127,7 +6127,7 @@
       "description": "Registry Document Store project JSON Schema.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "f49c885761fa36aeaf233e575fc5ba3998e9a5c17626df094a4fc2fbcc6d5359"
+        "sha256": "639160259116646ee57f1193bab60be8e0c35843eecd62b4c767e55edf44dca4"
       },
       "artifact": {
         "path": "products/documents/generated/project/project.schema.json",
@@ -6145,7 +6145,7 @@
       "description": "Registry Document Store runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "f49c885761fa36aeaf233e575fc5ba3998e9a5c17626df094a4fc2fbcc6d5359"
+        "sha256": "639160259116646ee57f1193bab60be8e0c35843eecd62b4c767e55edf44dca4"
       },
       "artifact": {
         "path": "products/documents/generated/runtime/runtime.schema.json",

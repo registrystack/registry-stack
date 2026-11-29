@@ -233,7 +233,16 @@ async fn a_runtime_that_admits_the_package_clients_serves_a_call_from_each() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
+    assert!(!response.headers().contains_key("www-authenticate"));
+    assert_eq!(
+        response.headers()["content-type"],
+        "application/problem+json"
+    );
+    let problem: serde_json::Value = response.json().await.unwrap();
+    let code = ProblemCode::ProfileNotAuthorized.code();
+    assert_eq!(problem["type"], registry_documents_client::type_uri(code));
+    assert_eq!(problem["code"], code);
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
 }
