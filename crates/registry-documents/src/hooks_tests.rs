@@ -468,8 +468,13 @@ fn hook_destination_binding_digests_are_pinned() {
     }));
     let expected = ["owning-system-events".to_owned()].into_iter().collect();
 
-    let activated = activate_destinations(&expected, &configured, &secrets)
-        .expect("the pinned hook destinations activate");
+    let activated = activate_destinations(
+        &expected,
+        &configured,
+        &secrets,
+        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+    )
+    .expect("the pinned hook destinations activate");
 
     assert_eq!(
         [
