@@ -232,3 +232,16 @@ decisions:
       - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: claim_owner_retention_clears_only_elapsed_claims_and_preserves_the_ledger}
       - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: a_cleared_claim_owner_cannot_read_list_or_observe_a_retained_receipt}
       - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: a_mutation_waiting_on_owner_erasure_rechecks_ownership_before_writing}
+  - id: SCHEDULING-DEC-12
+    subject: Reminder purposes share one outbound transport
+    decision: >-
+      The fallback and every typed reminder purpose use the same origin and
+      destination transport selection. Scheduling admits non-loopback HTTP
+      only with the explicit private transport and an applicable CIDR list.
+    alsoTrue: >-
+      A purpose can vary the fixed path and signing key. Configuration checks
+      and activation use the same route preparation, before reminder key
+      resolution.
+    evidence:
+      - {path: crates/registry-scheduling/src/config.rs, name: signed_reminder_transport_applies_to_fallback_and_purposes_in_both_postures}
+      - {path: crates/registry-scheduling/src/runtime.rs, name: reminder_prepares_every_written_path_before_resolving_keys}

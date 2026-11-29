@@ -1,6 +1,8 @@
 # Registry Scheduling changelog
 
 ## Unreleased
+- Allow signed reminder delivery over a trusted private network when `destinations.reminders.transport` is `private-network-plaintext` and `allowedPrivateCidrs` names the receiver's private ranges. The fallback and all purpose URLs share this policy.
+- BREAKING: Reminder URLs must now spell the exact fixed path. Replace any dot segments or other URL-parser-normalized path spelling in the fallback or a purpose URL with the final path before running `schedulingctl check`. For transport refusals, use the shared `platform.destination.*` code and pointer printed by the check.
 - Admit signed observer hooks over HTTP in both postures when the binding explicitly selects `private-network-plaintext` and declares the receiver's private CIDR ranges. Startup and offline checks use the same destination and fixed-path rules as activation. For observer URL refusals, use the shared diagnostic code and pointer printed by the check.
 - BREAKING: Remove the duplicate `/healthz` and `/readyz` probe routes and the corresponding `getLiveness` and `getReadiness` operations in the generated Scheduling TypeScript client. Migration: use `/health` and `getHealth` for liveness, and `/ready` and `getReady` for readiness.
 - `schedulingctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
