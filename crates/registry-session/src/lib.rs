@@ -142,6 +142,7 @@ pub fn command() -> Command {
                                 .long("emit-checked-routes")
                                 .action(ArgAction::SetTrue)
                                 .requires_all(["verify-assembled", "checked-route"])
+                                .conflicts_with_all(["out", "check"])
                                 .help("Emit checked public route metadata after assembled verification"),
                         )
                         .arg(

@@ -231,7 +231,7 @@ pub struct IssuerConfig {
 }
 
 impl IssuerConfig {
-    fn endpoints(&self) -> [(&'static str, &Url); 5] {
+    pub(crate) fn endpoints(&self) -> [(&'static str, &Url); 5] {
         [
             ("/issuer/authorization", &self.authorization),
             ("/issuer/endSession", &self.end_session),

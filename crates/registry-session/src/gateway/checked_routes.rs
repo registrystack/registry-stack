@@ -6,7 +6,9 @@ use registry_platform_posture::DeclaredPosture;
 use registry_platform_yaml::{Diagnostic, LocalId, Report, Severity, Source};
 use serde::Serialize;
 
-use super::{load_for_gateway, verify, GatewayError, GatewayRuntime};
+use super::{
+    checked_transport, finish_gateway_load, read_runtime_file, verify, GatewayError, GatewayRuntime,
+};
 use crate::config::{prefix_holds, ModuleConfig, ModuleProduct, RUNTIME_KIND, SESSION_PREFIX};
 
 pub(crate) const API_VERSION: &str =
@@ -34,7 +36,7 @@ struct CheckedRoute {
 }
 
 #[derive(Clone, Copy)]
-enum Finding {
+pub(super) enum Finding {
     Usage,
     PostureUsage,
     RuntimeUnavailable,
@@ -46,6 +48,14 @@ enum Finding {
     AssemblyUnavailable,
     AssemblySyntax,
     AssemblyMismatch,
+    AssemblyProfile,
+    ClusterInventory,
+    RuntimeInventory,
+    ReservedClusters,
+    PublicOrigin,
+    SessionSocket,
+    TransportSettings,
+    RuntimeFilters,
     Selection,
     Product,
     Pair,
@@ -71,6 +81,14 @@ impl Finding {
             Self::AssemblyUnavailable => ("assembly", "assembly-unavailable", "assembled input cannot be read", "Supply a readable assembled Envoy file."),
             Self::AssemblySyntax => ("assembly", "assembly-syntax", "assembled input cannot be parsed", "Correct the assembled Envoy document at the marked position."),
             Self::AssemblyMismatch => ("assembly", "assembly-mismatch", "assembly does not match the Session gateway contract", "Assemble the fragments from this runtime and verify the full Envoy configuration."),
+            Self::AssemblyProfile => ("assembly", "transport-profile", "assembly is outside the checked transport profile", "Use the dedicated single-listener HTTPS assembly with closed TLS, filter and route wrappers, or use ordinary --verify-assembled without checked export."),
+            Self::ClusterInventory => ("assembly", "cluster-inventory", "cluster inventory or destination is outside the checked transport profile", "Give each declared module and page its own single-endpoint STATIC cluster with connect_timeout: 2s and a distinct numeric IPv4 loopback socket. Supply exactly the referenced inventory."),
+            Self::RuntimeInventory => ("runtime", "cluster-inventory", "a declared route lacks an exclusive upstream cluster name", "Give each module and page its own upstream.cluster name distinct from both generated Session clusters."),
+            Self::ReservedClusters => ("assembly", "reserved-clusters", "a generated Session cluster is missing, repeated or altered", "Splice both complete generated Session clusters from this runtime, once each."),
+            Self::PublicOrigin => ("runtime", "public-origin", "browser origin or authority is outside the checked transport profile", "Write a canonical HTTPS numeric IPv4 loopback publicOrigin and match or omit gateway.authority, or use ordinary --verify-assembled without checked export."),
+            Self::SessionSocket => ("runtime", "session-socket", "Session sockets are outside the checked transport profile", "Configure one canonical numeric IPv4 loopback gateway service host and two distinct ports. Write each matching Session bind literally in canonical host:port form."),
+            Self::TransportSettings => ("runtime", "transport-settings", "transport settings must be literal and use the checked HTTPS layout", "Write the listener and issuer settings literally. Use an HTTPS browser origin and HTTPS issuer endpoints, with loopback-plaintext or operator-controlled-upstream and private-address exposure."),
+            Self::RuntimeFilters => ("runtime", "host-filters", "checked export admits no host filters", "Omit hostFilters and keepHostFilters or supply empty lists in a dedicated checked deployment. Use ordinary --verify-assembled for deployments that require host filters."),
             Self::Selection => ("arguments", "selection", "invalid, unknown, or repeated module selection", "Select one to 64 distinct declared module IDs."),
             Self::Product => ("runtime", "product", "selected module has no declared product", "Declare the module's product or omit the selection."),
             Self::Pair => ("runtime", "source-module", "Casework selection needs its paired BReg source", "Select exactly one BReg module and use it as the Casework sourceModule."),
@@ -172,12 +190,36 @@ fn structural_runtime_path(original: &Diagnostic) -> String {
                 _ => row,
             }
         }
-        "listener" if parts.next() == Some("tlsTermination") => {
-            "/listener/tlsTermination".to_owned()
-        }
-        "apiVersion" | "kind" | "publicOrigin" | "gateway" | "signIns" | "personAudience"
-        | "issuer" | "listener" | "checkListener" | "secretProviders" | "audit" | "session"
-        | "me" | "rateLimits" => format!("/{root}"),
+        "listener" => match parts.next() {
+            Some(field @ ("bind" | "tlsTermination" | "networkExposure")) => {
+                format!("/listener/{field}")
+            }
+            _ => "/listener".to_owned(),
+        },
+        "issuer" => match parts.next() {
+            Some(
+                field @ ("id"
+                | "authorization"
+                | "endSession"
+                | "token"
+                | "revocation"
+                | "jwks"
+                | "attemptTimeoutMilliseconds"),
+            ) => format!("/issuer/{field}"),
+            _ => "/issuer".to_owned(),
+        },
+        "gateway" => match parts.next() {
+            Some(field @ ("authority" | "hostFilters")) => format!("/gateway/{field}"),
+            Some("service") => match parts.next() {
+                Some(field @ ("host" | "publicPort" | "checkPort")) => {
+                    format!("/gateway/service/{field}")
+                }
+                _ => "/gateway/service".to_owned(),
+            },
+            _ => "/gateway".to_owned(),
+        },
+        "apiVersion" | "kind" | "publicOrigin" | "signIns" | "personAudience" | "checkListener"
+        | "secretProviders" | "audit" | "session" | "me" | "rateLimits" => format!("/{root}"),
         _ => String::new(),
     }
 }
@@ -185,6 +227,39 @@ fn structural_runtime_path(original: &Diagnostic) -> String {
 fn safe_runtime_diagnostic(original: &Diagnostic) -> Diagnostic {
     let finding = match original.code.as_str() {
         "config.unknown-key" => Finding::UnknownKey,
+        "platform.session-runtime.public-origin-not-canonical"
+        | "platform.session-runtime.public-origin-not-origin"
+        | "platform.session-runtime.development-origin-not-loopback" => Finding::PublicOrigin,
+        "platform.session-runtime.plain-http-endpoint" if original.path == "/publicOrigin" => {
+            Finding::PublicOrigin
+        }
+        "platform.session-runtime.plain-http-endpoint" => Finding::TransportSettings,
+        "platform.session-runtime.public-bind"
+        | "platform.session-runtime.check-public-bind"
+        | "platform.session-runtime.check-listener-not-distinct"
+        | "platform.session-runtime.gateway-ports-equal" => Finding::SessionSocket,
+        "platform.session-runtime.source-module-upstream-shared"
+        | "platform.session-runtime.upstream-missing" => Finding::RuntimeInventory,
+        "platform.session-runtime.reserved-host-filter"
+        | "platform.session-runtime.unknown-host-filter"
+        | "platform.session-runtime.source-module-host-filters" => Finding::RuntimeFilters,
+        "config.invalid-value" | "config.invalid-type"
+            if original.path == "/publicOrigin" || original.path == "/gateway/authority" =>
+        {
+            Finding::PublicOrigin
+        }
+        "config.invalid-value" | "config.invalid-type"
+            if matches!(
+                original.path.as_str(),
+                "/listener/bind"
+                    | "/checkListener"
+                    | "/gateway/service/host"
+                    | "/gateway/service/publicPort"
+                    | "/gateway/service/checkPort"
+            ) =>
+        {
+            Finding::SessionSocket
+        }
         "config.substitution-not-allowed" => Finding::Deferred,
         registry_platform_config::INCOMPLETE_CODE => Finding::Incomplete,
         "platform.posture.session-development-loopback" => Finding::Posture,
@@ -244,7 +319,7 @@ fn gateway_failure(out: &mut dyn Write, error: GatewayError) -> u8 {
     }
 }
 
-fn checked_prefix(prefix: &str) -> bool {
+pub(super) fn checked_prefix(prefix: &str) -> bool {
     prefix.len() <= 256
         && !overlaps(prefix, SESSION_PREFIX)
         && prefix
@@ -416,7 +491,18 @@ pub fn emit_checked_routes(
     output: &mut dyn Write,
     diagnostics: &mut dyn Write,
 ) -> u8 {
-    let runtime = match load_for_gateway(runtime_config, posture) {
+    let (file, check) = read_runtime_file(runtime_config, false, posture);
+    if let Some(path) = checked_transport::ineligible_authored_transport(&file) {
+        let source = file.error_at(RUNTIME_KIND, "", path, "", "");
+        let diagnostic =
+            Finding::TransportSettings.diagnostic(path, Some(&source), Severity::Error);
+        return if write_diagnostics(diagnostics, vec![diagnostic]).is_ok() {
+            1
+        } else {
+            3
+        };
+    }
+    let runtime = match finish_gateway_load(file, check) {
         Ok(runtime) => runtime,
         Err(error) => return gateway_failure(diagnostics, error),
     };
@@ -428,8 +514,43 @@ pub fn emit_checked_routes(
     if !warnings.is_empty() && write_diagnostics(diagnostics, warnings).is_err() {
         return 3;
     }
-    if let Err(error) = verify::verify_loaded(&runtime.loaded.config, assembled) {
-        return gateway_failure(diagnostics, error);
+    let sockets = match checked_transport::runtime_sockets(&runtime) {
+        Ok(sockets) => sockets,
+        Err((finding, path)) => return write_failure(diagnostics, finding, &path, 1),
+    };
+    let expected = match verify::Expected::new(&runtime.loaded.config) {
+        Ok(expected) => expected,
+        Err(error) => return gateway_failure(diagnostics, error),
+    };
+    let document = match verify::read_assembly(assembled) {
+        Ok(document) => document,
+        Err(GatewayError::Assembled(_)) => {
+            return write_failure(diagnostics, Finding::AssemblyProfile, "", 1)
+        }
+        Err(error) => return gateway_failure(diagnostics, error),
+    };
+    let strip_matching_port = runtime
+        .loaded
+        .config
+        .public_origin
+        .to_url()
+        .port()
+        .is_none();
+    if let Err((finding, path)) =
+        checked_transport::verify_profile(&expected, &document, sockets, strip_matching_port)
+    {
+        return write_failure(diagnostics, finding, &path, 1);
+    }
+    if let Err(error) = verify::verify_document(&expected, &document) {
+        return match error {
+            GatewayError::Assembled(_) => write_failure(
+                diagnostics,
+                Finding::AssemblyProfile,
+                "/static_resources",
+                1,
+            ),
+            error => gateway_failure(diagnostics, error),
+        };
     }
     let declaration = match checked_routes(&runtime, selections) {
         Ok(declaration) => declaration,

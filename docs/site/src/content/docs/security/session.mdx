@@ -86,7 +86,7 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
    Use it for local HTTP in a browser that supports `Secure` cookies on loopback.
 6. Name every host HTTP filter in `gateway.hostFilters`.
    Retain a filter on a module or page only through `upstream.keepHostFilters`.
-   A retained filter must preserve the path, route cache and authorization header.
+   A retained filter must preserve the path, route cache and authorisation header.
 7. Limit sign-in requests per client address in a proxy in front of this gateway.
    The service's global sign-in bucket does not distinguish source addresses.
 8. Use a top-level form post for sign-out.
@@ -112,18 +112,25 @@ Derive browser paths from the runtime and fully verified Envoy assembly you
 intend to deploy. The export includes public paths, declared product names,
 module IDs and sign-in kinds. Keep the declaration in the build stage and
 consume its staged bytes after exit 0. The live gateway, Session check and
-product policies continue to enforce authorization.
+product policies continue to enforce authorisation.
+
+The checked profile restricts the configured first hops to distinct IPv4
+loopback sockets in a single HTTPS Envoy assembly. Before sending credentials,
+verify the certificates and peer identities used by the browser, Session and
+each product. Establish that the pinned Envoy dials both numeric Session
+sockets without name-service dependence. Verify process ownership, network
+namespace, check listener isolation and the destination of every onward hop.
 
 When you retire a prefix, compare it against the final runtime's full module
 and page tree using the previous declaration. Check equality, ancestors and
 descendants, including case aliases and unselected routes. Verify the final
-assembly with an explicit unmarked static 404 for each retired prefix, ahead
-of any host catch-all. Confirm old browser calls receive that response with no
+assembly with an explicit unmarked static 404 for each retired prefix after
+the generated routes. Confirm old browser calls receive that response with no
 Session check and no upstream forwarding.
-See the [operator rollout steps](/configure/session/#retire-a-prefix-during-a-route-move).
+See the [operator rollout steps](../../configure/session/#retire-a-prefix-during-a-route-move).
 
 {/* Evidence: crates/registry-session/src/gateway/checked_routes.rs emit_checked_routes, checked_routes;
-    crates/registry-session/src/gateway/verify.rs verify_host_route, lies_under;
+    crates/registry-session/src/gateway/checked_transport.rs verify_profile, verify_clusters;
     clients/typescript/generate-service.ts. */}
 
 ## Accepted residuals
