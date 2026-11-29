@@ -1272,6 +1272,34 @@ class EmptyTests(ConventionsTestCase):
         self.assertFinding(report, "CFG-EMPTY-4", P, at(PROJECT_SCHEMA, "/properties/queues"))
         self.assertFinding(report, "CFG-EMPTY-4", P, at(PROJECT_SCHEMA, "/$defs/Queue/properties/mode"))
 
+    def test_cfg_empty_4_refuses_an_uncheckable_pattern(self) -> None:
+        self.repo.project["properties"]["description"].update(default="green", pattern="[")
+        code, stdout, stderr = self.repo.main()
+        self.assertEqual(code, 1, stdout + stderr)
+        self.assertIn(
+            f"error: CFG-EMPTY-4 {at(PROJECT_SCHEMA, '/properties/description/pattern')} "
+            "cannot check default using Python re: unterminated character set",
+            stdout,
+        )
+
+    def test_cfg_empty_4_reports_the_pattern_location_through_a_reference_and_union(self) -> None:
+        self.repo.project["$defs"]["Label"] = {
+            "anyOf": [{"type": "string", "pattern": "["}, {"const": "green"}]
+        }
+        self.repo.project["properties"]["description"].update(default="green", **{"$ref": "#/$defs/Label"})
+        report = self.repo.run()
+        self.assertError(report, at(PROJECT_SCHEMA, "/$defs/Label/anyOf/0/pattern"))
+        self.assertNoFinding(report, "CFG-EMPTY-4")
+
+    def test_cfg_empty_4_checks_supported_patterns(self) -> None:
+        description = self.repo.project["properties"]["description"]
+        description.update(default="green", pattern="^[a-z]+$")
+        report = self.repo.run()
+        self.assertEqual(report.errors, [])
+        self.assertNoFinding(report, "CFG-EMPTY-4")
+        description["default"] = "123"
+        self.assertFinding(self.repo.run(), "CFG-EMPTY-4", P, at(PROJECT_SCHEMA, "/properties/description"))
+
 
 class SecretTests(ConventionsTestCase):
     def test_cfg_sec_1_reports_inline_secrets_key_files_and_untyped_references(self) -> None:
