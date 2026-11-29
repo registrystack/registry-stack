@@ -67,6 +67,11 @@ pub enum Command {
         )]
         posture: Option<String>,
     },
+    /// Write authoring artifacts for the service.
+    Generate {
+        #[command(subcommand)]
+        command: GenerateCommand,
+    },
     /// Render the deterministic OpenAPI 3.1 contract, then exit.
     Openapi {
         /// Write to a file instead of stdout.
@@ -87,6 +92,25 @@ pub enum Command {
             value_name = "POSTURE",
             help = "Declared posture: development or production. Unset means production."
         )]
+        posture: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GenerateCommand {
+    /// Write identity facts for one inbound issuer.
+    IdentityFacts {
+        /// Runtime configuration file.
+        #[arg(long = "runtime-config", value_name = "FILE")]
+        config: PathBuf,
+        /// Write a new identity facts document to this file.
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+        /// Issuer entry id. Required when the selected role declares several issuers.
+        #[arg(long, value_name = "ID")]
+        issuer: Option<String>,
+        /// Declared posture: development or production. Unset means production.
+        #[arg(long, value_name = "POSTURE")]
         posture: Option<String>,
     },
 }

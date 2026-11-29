@@ -13,9 +13,12 @@ use std::{
 
 use clap::Parser;
 use registry_evidence_oid4vci::{
-    cli::{Cli, Command, OutputFormat},
+    cli::{Cli, Command, GenerateCommand, OutputFormat},
     config::{check_file, DeliveryConfig},
     service::{inspect as inspect_service, serve, DeliveryService},
+};
+use registry_platform_config::identity_authoring::{
+    finish as finish_facts, inbound_facts, write_facts, FactsError,
 };
 use registry_platform_config::{declared, DeclaredPosture, Posture, PostureSource};
 use registry_platform_yaml::{Diagnostic, Report};
@@ -25,7 +28,10 @@ fn main() -> ExitCode {
     let posture = match &cli.command {
         Command::Check { posture, .. }
         | Command::Serve { posture, .. }
-        | Command::Inspect { posture, .. } => posture.as_deref(),
+        | Command::Inspect { posture, .. }
+        | Command::Generate {
+            command: GenerateCommand::IdentityFacts { posture, .. },
+        } => posture.as_deref(),
         Command::Openapi { .. } => None,
     };
     let resolved = match declared(posture) {
@@ -68,6 +74,63 @@ fn main() -> ExitCode {
         );
     }
 
+    if let Command::Generate {
+        command:
+            GenerateCommand::IdentityFacts {
+                config,
+                output,
+                issuer,
+                ..
+            },
+    } = &cli.command
+    {
+        let config = match absolute_lexical(config) {
+            Ok(path) => path,
+            Err(_) => {
+                eprintln!("the configuration path cannot be resolved");
+                return ExitCode::from(3);
+            }
+        };
+        let config = match DeliveryConfig::load(&config, declared) {
+            Ok(config) => config,
+            Err(error)
+                if error.diagnostics().iter().any(|diagnostic| {
+                    diagnostic.code == "evidence.posture.unrestricted-offer-gate"
+                        && diagnostic.path == "/offers/requiredScopes"
+                }) =>
+            {
+                return finish_facts(Err(unstated_offer_scopes()))
+            }
+            Err(error) => {
+                eprint!("{}", error.report().render_human());
+                return if error.is_unavailable() {
+                    ExitCode::from(3)
+                } else {
+                    ExitCode::FAILURE
+                };
+            }
+        };
+        let result = inbound_facts(
+            "oid4vci",
+            "offers",
+            &config.offers.issuers,
+            issuer.as_deref(),
+            config.offers.required_scopes.items().to_vec(),
+            false,
+        )
+        .and_then(|facts| {
+            if config.offers.required_scopes.items().is_empty() {
+                return Err(
+                    registry_platform_config::identity_authoring::FactsError::Unstatable(
+                        "offers.requiredScopes must name at least one concrete scope",
+                    ),
+                );
+            }
+            write_facts(output, &facts)
+        });
+        return finish_facts(result);
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -85,6 +148,10 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn unstated_offer_scopes() -> FactsError {
+    FactsError::Unstatable("offers.requiredScopes must name at least one concrete scope")
 }
 
 fn run(cli: Cli, declared: DeclaredPosture) -> Result<(), String> {
@@ -105,6 +172,7 @@ fn run(cli: Cli, declared: DeclaredPosture) -> Result<(), String> {
                 Err("the configuration check did not pass".to_owned())
             }
         }
+        Command::Generate { .. } => unreachable!("authoring returns before runtime startup"),
         Command::Inspect { config, .. } => {
             let config = load_config(&config, declared)?;
             let runtime = runtime()?;
