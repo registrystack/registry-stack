@@ -1,5 +1,5 @@
 // Generated for Stack version 0.49.0, client version 0.49.0.
-// Source SHA-256 238af5ee18e68cc18892d9823bf562d5c456dea5748ee1a31ad5823924e67536
+// Source SHA-256 aedf1cb0402eee9fb30e3a0606bfa6ba209102a612174716cf006c8fab5e7b96
 import { assertClientVersion, type Transport, type Answer, type CallOptions, type JsonValue, type Operation, type Page, type RequestValues, type ResponseVariant, type WireBytes, type WireText } from "../core.ts"
 import { validator } from "../schema.ts"
 
