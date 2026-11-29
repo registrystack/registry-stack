@@ -272,7 +272,7 @@ The provider collapses those codes, so a relying party never learns whether an i
 | BReg answers | When | Provider reports |
 |---|---|---|
 | `401` `authentication.refused` | The token's signature, issuer, type, lifetime, or audience fails, its client is not in `allowedClients`, or it lacks the principal claim. | `registry_auth_unavailable`, after dropping its cached token |
-| `404` `resource.not_found` | The token lacks the profile's scope, principal claim, or row claim; the profile does not exist or grant `lookup`; or `$select` names a field it cannot read. | `registry_auth_subject_denied` |
+| `404` `resource.not-found` | The token lacks the profile's scope, principal claim, or row claim; the profile does not exist or grant `lookup`; or `$select` names a field it cannot read. | `registry_auth_subject_denied` |
 | `404` `lookup.unresolved` | No single Record matches inside the row boundary, or the profile has no `lookups` entry for the selector. | `registry_auth_subject_denied` |
 | `400` `request.invalid` | The `values` keys in the request body are not the selector's API names. | `registry_auth_unavailable` |
 

@@ -223,9 +223,9 @@ async fn assembled_bindings_accept_development_responses_only_in_development() {
                     ("content-type", "application/problem+json"),
                 ],
                 json!({
-                    "type":"https://id.registrystack.org/problems/registry-breg/resource/not_found",
+                    "type":"https://id.registrystack.org/problems/registry-breg/resource/not-found",
                     "title":"Not found", "status":404, "detail":"Not found.",
-                    "code":"resource.not_found", "traceId":TRACE
+                    "code":"resource.not-found", "traceId":TRACE
                 }).to_string(),
             )
             }),

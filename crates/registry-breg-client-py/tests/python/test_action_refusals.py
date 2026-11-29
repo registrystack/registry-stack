@@ -49,11 +49,11 @@ def refusal(**extra: Any) -> dict[str, Any]:
 
 def guard_failure(**extra: Any) -> dict[str, Any]:
     document = {
-        "type": "https://id.registrystack.org/problems/registry-breg/action/guard_failed",
+        "type": "https://id.registrystack.org/problems/registry-breg/action/guard-failed",
         "title": "Precondition Failed",
         "status": 412,
         "detail": "The action guard was not satisfied.",
-        "code": "action.guard_failed",
+        "code": "action.guard-failed",
         "traceId": TRACE_ID,
         "guardReason": "legal_name_unchanged",
     }
@@ -119,7 +119,7 @@ class ActionRefusalTests(unittest.TestCase):
                 error = self.answer(guard_failure(guardReason=reason))
                 self.assertEqual(error.kind, "problem")
                 self.assertEqual(error.status, 412)
-                self.assertEqual(error.code, "action.guard_failed")
+                self.assertEqual(error.code, "action.guard-failed")
                 self.assertEqual(error.guard_reason, reason)
                 self.assertIsNone(error.refusal_code)
                 self.assertIsNone(error.reason_code)

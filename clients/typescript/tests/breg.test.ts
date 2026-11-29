@@ -1,7 +1,7 @@
 import test from 'node:test'
 import { make } from './helpers.ts'
 import assert from 'node:assert/strict'
-import { allPages } from '../core.ts'
+import { allPages, RegistryError } from '../core.ts'
 import { Client } from '../generated/breg-minimal.ts'
 import { Client as FacilityClient } from '../generated/breg-facility.ts'
 
@@ -30,6 +30,30 @@ test('BReg continuation keeps the same route and just the profile and skiptoken'
     query: { accessProfile: 'directory-editor', $top: 1, $filter: "name eq 'Alice'" },
   }, cursor))
   assert.equal(count, 2)
+})
+
+test('BReg trusts only the current problem code and type together', async () => {
+  for (const [code, leaf, accepted] of [
+    ['resource.not-found', 'not-found', true],
+    ['resource.not_found', 'not_found', false],
+    ['resource.not-found', 'not_found', false],
+    ['resource.not_found', 'not-found', false],
+  ] as const) {
+    const client = make(Client, {
+      baseUrl: 'http://localhost', token: () => 'fixture',
+      fetch: async () => new Response(JSON.stringify({
+        code, type: 'https://id.registrystack.org/problems/registry-breg/resource/not-found'.replace('not-found', leaf),
+        title: 'Not Found', status: 404, detail: 'The requested resource was not found.',
+        traceId: '1'.repeat(32),
+      }), { status: 404, headers: { 'Content-Type': 'application/problem+json' } }),
+    })
+    await assert.rejects(client.read('contact', id), (error: unknown) => {
+      assert.ok(error instanceof RegistryError)
+      assert.equal(error.status, 404)
+      assert.equal(error.problem?.code, accepted ? code : undefined)
+      return true
+    })
+  }
 })
 
 test('BReg resends the exact key, input and target conditions', async () => {

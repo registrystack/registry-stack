@@ -44,11 +44,11 @@ REVISION = {
 
 TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736"
 NOT_FOUND = {
-    "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found",
+    "type": "https://id.registrystack.org/problems/registry-breg/resource/not-found",
     "title": "Not Found",
     "status": 404,
     "detail": "The requested resource was not found.",
-    "code": "resource.not_found",
+    "code": "resource.not-found",
     "traceId": TRACE_ID,
 }
 
@@ -148,7 +148,7 @@ class RecordAttachmentTests(unittest.TestCase):
             self.client.download_record_attachment("applications", RECORD_ID, SLOT)
         self.assertEqual(refused.exception.kind, "not-found")
         self.assertEqual(refused.exception.status, 404)
-        self.assertEqual(refused.exception.code, "resource.not_found")
+        self.assertEqual(refused.exception.code, "resource.not-found")
         self.assertEqual(refused.exception.trace_id, TRACE_ID)
 
     def test_a_file_larger_than_the_response_bound_is_refused_unread(self) -> None:

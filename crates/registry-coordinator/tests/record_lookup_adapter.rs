@@ -240,9 +240,9 @@ async fn the_unresolved_refusal_admits_no_other_code() {
 #[tokio::test]
 async fn other_lookup_failures_are_failures_not_absences() {
     for (answer, expected) in [
-        (problem(404, "resource.not_found"), "product-not-found"),
+        (problem(404, "resource.not-found"), "product-not-found"),
         (
-            problem(403, "ingestion.profile_mismatch"),
+            problem(403, "ingestion.profile-mismatch"),
             "product-forbidden",
         ),
         (problem(401, "authentication.refused"), "product-forbidden"),
@@ -395,9 +395,9 @@ async fn read_record_v2_refuses_an_answer_that_already_carries_a_provenance_memb
 #[tokio::test]
 async fn read_record_v2_failures_map_like_version_one() {
     for (answer, expected) in [
-        (problem(404, "resource.not_found"), "product-not-found"),
+        (problem(404, "resource.not-found"), "product-not-found"),
         (
-            problem(403, "ingestion.profile_mismatch"),
+            problem(403, "ingestion.profile-mismatch"),
             "product-forbidden",
         ),
         (

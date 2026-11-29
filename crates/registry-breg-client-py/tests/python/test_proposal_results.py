@@ -383,12 +383,12 @@ class ProposalResultTests(unittest.TestCase):
         self.assertEqual(len(self.requests), count)
         self.reply_status = 410
         self.content_type = 'application/problem+json'
-        self.value = {'type': 'https://id.registrystack.org/problems/registry-breg/proposal/submission_expired', 'title': 'Gone',
-                      'status': 410, 'code': 'proposal.submission_expired', 'traceId': '4bf92f3577b34da6a3ce929d0e0e4736',
+        self.value = {'type': 'https://id.registrystack.org/problems/registry-breg/proposal/submission-expired', 'title': 'Gone',
+                      'status': 410, 'code': 'proposal.submission-expired', 'traceId': '4bf92f3577b34da6a3ce929d0e0e4736',
                       'detail': 'The review result and application receipt of the submission are no longer retained.'}
         with self.assertRaises(BaseRegistryClientError) as raised:
             self.client.read_proposal_submission(proposal, 1)
-        self.assertEqual((raised.exception.kind, raised.exception.code), ('problem', 'proposal.submission_expired'))
+        self.assertEqual((raised.exception.kind, raised.exception.code), ('problem', 'proposal.submission-expired'))
         self.reply_status = 200
         self.content_type = 'application/json'
         for invalid in [dict(decision, publicReason='x' * 2001), dict(decision, publicReason=''), dict(decision, decidedAt='yesterday')]:

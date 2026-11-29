@@ -22,4 +22,4 @@ journeys:
         as: facility-south-operator
         method: GET
         path: "/v1/records/facilities/{{facility}}"
-        expect: {status: 404, code: resource.not_found}
+        expect: {status: 404, code: resource.not-found}

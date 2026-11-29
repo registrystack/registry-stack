@@ -818,7 +818,7 @@ async fn discovery_conceals_the_registry_from_callers_without_a_visible_surface(
         let response = send_to(&app, Method::GET, uri, Some(public_claims())).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
         let shape = problem_shape(response).await;
-        assert_eq!(shape["code"], "resource.not_found", "{uri}");
+        assert_eq!(shape["code"], "resource.not-found", "{uri}");
         if let Some(expected) = &concealed_shape {
             assert_eq!(&shape, expected, "{uri}");
         } else {
@@ -1651,7 +1651,7 @@ async fn lookup_route_conceals_a_substituted_access_profile_selection() {
         .await;
     assert_eq!(unknown_resource.status(), StatusCode::NOT_FOUND);
     let concealed = problem_shape(unknown_resource).await;
-    assert_eq!(concealed["code"], "resource.not_found");
+    assert_eq!(concealed["code"], "resource.not-found");
 
     let before = harness.records.calls();
     let mut refused_shape = None;
@@ -1788,7 +1788,7 @@ async fn relationship_route_uses_path_grant_not_direct_target_rights() {
         problem_shape(ungranted).await["code"],
         "profile.not-authorized"
     );
-    assert_eq!(unknown_path_body["code"], "resource.not_found");
+    assert_eq!(unknown_path_body["code"], "resource.not-found");
     assert_eq!(harness.records.calls(), before);
 }
 
@@ -2334,10 +2334,10 @@ async fn a_list_that_pins_no_alternative_is_refused_before_any_query() {
         let response = required_filters_list(&harness, query).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
         let body = body_json(response).await;
-        assert_eq!(body["code"], "query.filter_required", "{query}");
+        assert_eq!(body["code"], "query.filter-required", "{query}");
         assert_eq!(
             body["type"],
-            "https://id.registrystack.org/problems/registry-breg/query/filter_required"
+            "https://id.registrystack.org/problems/registry-breg/query/filter-required"
         );
         assert_eq!(
             body["requiredFilters"],
@@ -2372,7 +2372,7 @@ async fn the_refusal_and_its_example_fit_the_documented_problem_schema() {
         .compile(&openapi["components"]["schemas"]["Problem"])
         .expect("the Problem schema compiles");
     let example = &openapi["paths"]["/v1/records/cases"]["get"]["responses"]["400"]["content"]
-        ["application/problem+json"]["examples"]["query.filter_required"]["value"];
+        ["application/problem+json"]["examples"]["query.filter-required"]["value"];
     assert_eq!(
         example["requiredFilters"],
         json!([["label"], ["jurisdiction"]]),
@@ -2413,7 +2413,7 @@ async fn count_is_refused_without_the_required_criteria_and_runs_with_them() {
     let harness = required_filters_harness();
     let refused = required_filters_list(&harness, "&$count=true").await;
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(body_json(refused).await["code"], "query.filter_required");
+    assert_eq!(body_json(refused).await["code"], "query.filter-required");
     assert_eq!(harness.records.calls(), 0);
 
     let allowed =
@@ -2482,7 +2482,7 @@ async fn continuation_keeps_the_criteria_and_cannot_drop_them() {
     let calls = harness.records.calls();
     let refused = required_filters_list(&harness, &format!("&$skiptoken={forged}")).await;
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(body_json(refused).await["code"], "query.cursor_invalid");
+    assert_eq!(body_json(refused).await["code"], "query.cursor-invalid");
     assert_eq!(harness.records.calls(), calls);
 }
 
@@ -3101,7 +3101,7 @@ async fn health_and_readiness_are_operational_and_independent() {
 
     let not_ready = harness.send(Method::GET, "/ready", None).await;
     assert_eq!(not_ready.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(body_json(not_ready).await["code"], "runtime.not_ready");
+    assert_eq!(body_json(not_ready).await["code"], "runtime.not-ready");
 
     harness.readiness.0.store(true, Ordering::SeqCst);
     let ready = harness.send(Method::GET, "/ready", None).await;
@@ -3230,7 +3230,7 @@ async fn profile_and_resource_concealment_complete_before_record_io() {
     assert_eq!(unauthorized["code"], "profile.not-authorized");
     assert_eq!(
         problem_shape(unknown_resource).await["code"],
-        "resource.not_found"
+        "resource.not-found"
     );
     assert!(!unauthorized.to_string().contains("caseworker"));
     assert!(!unauthorized.to_string().contains("another-purpose"));
@@ -4246,7 +4246,7 @@ async fn every_compiled_mutation_route_is_absent_from_the_served_router() {
     ] {
         let response = harness.send(method, uri, claims.clone()).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
-        assert_eq!(body_json(response).await["code"], "resource.not_found");
+        assert_eq!(body_json(response).await["code"], "resource.not-found");
     }
     assert_eq!(harness.records.calls(), 0);
 }
@@ -4853,14 +4853,14 @@ async fn public_refusals_name_a_resolvable_problem_type() {
     let not_ready = Harness::new(false);
     assert_problem_type(
         not_ready.send(Method::GET, "/ready", None).await,
-        "runtime.not_ready",
+        "runtime.not-ready",
     )
     .await;
 
     let harness = Harness::new(true);
     assert_problem_type(
         harness.send(Method::GET, "/missing", None).await,
-        "resource.not_found",
+        "resource.not-found",
     )
     .await;
     assert_problem_type(
@@ -4998,7 +4998,7 @@ async fn encrypted_entities_fail_closed_without_key_state_while_others_serve() {
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{uri}");
         let problem = problem_shape(response).await;
         assert_eq!(
-            problem["code"], "runtime.field_encryption.unavailable",
+            problem["code"], "runtime.field-encryption.unavailable",
             "{uri}"
         );
         assert_eq!(problem["status"], 503, "{uri}");

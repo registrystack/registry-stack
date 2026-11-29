@@ -1564,7 +1564,7 @@ async fn every_refusal_leaves_no_record_and_no_file() {
             closed,
             Some(json!({"evidence":file("text/plain", EVIDENCE)})),
             StatusCode::PRECONDITION_FAILED,
-            "action.guard_failed",
+            "action.guard-failed",
         ),
     ];
     for (name, programme, attachments, status, code) in cases {

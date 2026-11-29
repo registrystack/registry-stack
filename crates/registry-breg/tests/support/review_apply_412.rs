@@ -84,7 +84,7 @@ async fn changed_approved_result_id_has_a_specific_412_and_never_applies() {
     match &error {
         registry_breg_client::BaseRegistryClientError::Problem { status, code, .. } => {
             assert_eq!(*status, 412);
-            assert_eq!(code.to_string(), "proposal.review_result_mismatch");
+            assert_eq!(code.to_string(), "proposal.review-result-mismatch");
         }
         _ => panic!("expected a typed result-mismatch refusal, got {error:?}"),
     }

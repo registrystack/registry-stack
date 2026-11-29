@@ -4181,7 +4181,7 @@ operationalTimeouts:
                 let code = record
                     .pointer("/fields/code")
                     .and_then(serde_json::Value::as_str);
-                if code == Some("postgres.pg_stat_statements.unavailable") {
+                if code == Some("postgres.pg-stat-statements.unavailable") {
                     pg_stat_unavailable += 1;
                 }
                 if matches!(level, "WARN" | "ERROR") {
@@ -4234,7 +4234,7 @@ operationalTimeouts:
                 );
             }
             println!(
-                "record-timer-native instance_id={} diagnostic=postgres.pg_stat_statements.unavailable count={pg_stat_unavailable}",
+                "record-timer-native instance_id={} diagnostic=postgres.pg-stat-statements.unavailable count={pg_stat_unavailable}",
                 replica.command.instance_id
             );
         }

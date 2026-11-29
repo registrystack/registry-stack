@@ -88,7 +88,7 @@ jurisdiction:
           purpose: facility-administration
           directClaims: {jurisdiction: zone-b}
         request: {type: get, recordCapture: facility}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
 ```
 
 Keep the success and the refusal; add a step for each invariant your change affects.

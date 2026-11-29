@@ -3260,7 +3260,7 @@ mod postgres_tests {
         served.fixture.fail(&served.scope, "second", "denied").await;
         let (status, problem) = served.get("&$count=true", caller.clone()).await;
         assert_eq!(status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(problem["code"], "external_view.incomplete", "{problem}");
+        assert_eq!(problem["code"], "external-view.incomplete", "{problem}");
         // A per-key outcome never invalidates cursors over the rest of the scope.
         assert_eq!(served.generation().await, generation);
         served
@@ -3273,7 +3273,7 @@ mod postgres_tests {
             .await;
         let (status, problem) = served.get("&$count=true", caller).await;
         assert_eq!(status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(problem["code"], "external_view.incomplete", "{problem}");
+        assert_eq!(problem["code"], "external-view.incomplete", "{problem}");
         served.fixture.cleanup().await;
     }
 
@@ -3329,7 +3329,7 @@ mod postgres_tests {
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,
                 "{query}: {problem}"
             );
-            assert_eq!(problem["code"], "external_view.incomplete", "{query}");
+            assert_eq!(problem["code"], "external-view.incomplete", "{query}");
         }
         served.fixture.cleanup().await;
     }
@@ -3489,7 +3489,7 @@ mod postgres_tests {
                 "{authority}: {problem}"
             );
             assert_eq!(
-                problem["code"], "query.cursor_invalid",
+                problem["code"], "query.cursor-invalid",
                 "{authority}: {problem}"
             );
         }
@@ -3631,7 +3631,7 @@ mod postgres_tests {
         let (status, content_type, problem) =
             served.send(&detail(ROOTS[3].0, ""), caller.clone()).await;
         assert_eq!(status, axum::http::StatusCode::NOT_FOUND, "{problem}");
-        assert_problem(&content_type, &problem, "resource.not_found");
+        assert_problem(&content_type, &problem, "resource.not-found");
         let (status, content_type, problem) = served
             .send(&detail(ROOTS[0].0, "&$count=true"), caller)
             .await;
@@ -4007,7 +4007,7 @@ mod postgres_tests {
             )
             .await;
         assert_eq!(status, axum::http::StatusCode::NOT_FOUND, "{problem}");
-        assert_problem(&content_type, &problem, "resource.not_found");
+        assert_problem(&content_type, &problem, "resource.not-found");
         let (status, page) = served
             .get("&$count=true", reader("reader-principal", &["other"]))
             .await;

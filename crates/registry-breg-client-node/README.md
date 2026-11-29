@@ -122,8 +122,8 @@ whose outcome is unknown is resent identically under the same key up to
 `maximumMutationRetries` additional times: 0 to 2, default 2, and 0 sends it
 once, while the default permits up to three total attempts. The
 outcome is unknown after a timeout or broken exchange once the request was
-sent, an unusable answer, or a 5xx other than `action.handler_failed` and
-`statistical_dataset.domain_violation`, which the engine returns only with the
+sent, an unusable answer, or a 5xx other than `action.handler-failed` and
+`statistical-dataset.domain-violation`, which the engine returns only with the
 attempt rolled back. When the returned error still reports `outcomeUnknown`,
 the mutation may have taken effect, and the caller must explicitly choose
 whether to retry the same action with the same idempotency key; a new key
@@ -172,7 +172,7 @@ When the selected immediate Action advertises `availabilityPath`, call
 It accepts a validated subset of the Action inputs and is a single unkeyed POST.
 The answer can be available, guard-not-satisfied, input-required with missing
 API input names, or not-disclosed. It is a current hint; `invokeAction` still
-performs the authoritative guard check and may return `action.guard_failed`.
+performs the authoritative guard check and may return `action.guard-failed`.
 Proposal submit and apply return the same problem for a readable field-guard
 failure; a stale Record revision stays `precondition.failed`.
 
@@ -241,7 +241,7 @@ document carries a derived `turn` (`party`, `official` or `nobody`) and, once a
 review has decided, a `decision` with its status, `decidedAt` and optional
 `publicReason`. `readProposalSubmission(proposal, version)` reads one retained
 submission version, its review, application receipt and decision, with the
-Proposal Get authority; an expired version is the `proposal.submission_expired`
+Proposal Get authority; an expired version is the `proposal.submission-expired`
 problem.
 When that profile also holds `get-application-actor`, Proposal Get and the
 submission read include `appliedBy` and `appliedAt` together in the application

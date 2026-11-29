@@ -233,7 +233,7 @@ async fn additions_refuse_an_owner_outside_the_row_boundary() {
     assert_eq!(refused.status(), 404);
     assert_eq!(
         refused.json::<Value>().await.unwrap()["code"],
-        "resource.not_found"
+        "resource.not-found"
     );
     assert_eq!(count(&fixture).await, 0);
     fixture.finish().await;
@@ -303,7 +303,7 @@ async fn additions_conceal_unknown_non_owner_and_out_of_boundary_proposals_ident
             assert_eq!(resp.status(), 404, "{case} / {probe}");
             assert_eq!(
                 resp.json::<Value>().await.unwrap()["code"],
-                "resource.not_found",
+                "resource.not-found",
                 "{case} / {probe}"
             );
         }
@@ -363,7 +363,7 @@ async fn additions_conceal_unknown_non_owner_and_out_of_boundary_proposals_ident
         assert_eq!(resp.status(), 404, "out-of-boundary / {probe}");
         assert_eq!(
             resp.json::<Value>().await.unwrap()["code"],
-            "resource.not_found",
+            "resource.not-found",
             "out-of-boundary / {probe}"
         );
     }

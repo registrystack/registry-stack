@@ -100,11 +100,11 @@ before(async () => {
         response.setHeader('cache-control', 'no-store');
         response.statusCode = 410;
         return response.end(JSON.stringify({
-          type: 'https://id.registrystack.org/problems/registry-breg/ingestion/receipt_erased',
+          type: 'https://id.registrystack.org/problems/registry-breg/ingestion/receipt-erased',
           title: 'Gone',
           status: 410,
           detail: 'The stored receipt of the chunk was erased.',
-          code: 'ingestion.receipt_erased',
+          code: 'ingestion.receipt-erased',
           traceId: TRACE_ID,
         }));
       }
@@ -338,7 +338,7 @@ test('ingestionChunkReceipt reads one retained receipt and reports an erased one
   await assert.rejects(client.ingestionChunkReceipt('people', RUN_ID, 1, 'importer.v1'), (error) => (
     error instanceof BaseRegistryClientError
     && error.kind === 'problem'
-    && error.code === 'ingestion.receipt_erased'
+    && error.code === 'ingestion.receipt-erased'
     && error.status === 410
   ));
 });

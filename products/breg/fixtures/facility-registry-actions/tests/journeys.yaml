@@ -157,7 +157,7 @@ journeys:
           purpose: facility-administration
           directClaims: {registry_principal: owner-a}
         request: {type: get, recordCapture: facility}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
       - id: destination-owner-can-read
         recordType: facility
         accessProfile: facility-owner

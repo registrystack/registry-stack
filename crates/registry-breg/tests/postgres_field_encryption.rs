@@ -1944,7 +1944,7 @@ async fn tampered_envelope_fails_closed_and_sibling_entity_serves() {
     .await;
     assert_eq!(fetched.status(), StatusCode::SERVICE_UNAVAILABLE);
     let fetched = body_json(fetched).await;
-    assert_eq!(fetched["code"], "runtime.field_encryption.unavailable");
+    assert_eq!(fetched["code"], "runtime.field-encryption.unavailable");
     assert!(
         !fetched.to_string().contains("gamma"),
         "the refusal stays value-free"
@@ -2047,7 +2047,7 @@ async fn aad_binds_the_record_row() {
     .await;
     assert_eq!(moved.status(), StatusCode::SERVICE_UNAVAILABLE);
     let moved = body_json(moved).await;
-    assert_eq!(moved["code"], "runtime.field_encryption.unavailable");
+    assert_eq!(moved["code"], "runtime.field-encryption.unavailable");
     assert!(
         !moved.to_string().contains("secret"),
         "the refusal stays value-free"
@@ -2330,7 +2330,7 @@ async fn tampered_revision_snapshot_fails_closed_and_sibling_surfaces_serve() {
     .await;
     assert_eq!(listed.status(), StatusCode::SERVICE_UNAVAILABLE);
     let listed = body_json(listed).await;
-    assert_eq!(listed["code"], "runtime.field_encryption.unavailable");
+    assert_eq!(listed["code"], "runtime.field-encryption.unavailable");
     assert!(
         !listed.to_string().contains("gamma"),
         "the refusal stays value-free"
@@ -2350,7 +2350,7 @@ async fn tampered_revision_snapshot_fails_closed_and_sibling_surfaces_serve() {
     let tampered_detail = body_json(tampered_detail).await;
     assert_eq!(
         tampered_detail["code"],
-        "runtime.field_encryption.unavailable"
+        "runtime.field-encryption.unavailable"
     );
 
     let intact_detail = send(

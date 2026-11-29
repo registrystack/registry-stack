@@ -175,7 +175,7 @@ async fn breg_malformed_success_and_product_refusals_remain_permanent() {
             ResponseTemplate::new(404)
                 .insert_header("traceparent", TRACE)
                 .insert_header("cache-control", "no-store")
-                .set_body_raw(json!({"type":"https://id.registrystack.org/problems/registry-breg/resource/not_found", "title":"Not Found", "status":404, "detail":"The requested resource was not found.", "code":"resource.not_found", "traceId":"4bf92f3577b34da6a3ce929d0e0e4736"}).to_string(), "application/problem+json"),
+                .set_body_raw(json!({"type":"https://id.registrystack.org/problems/registry-breg/resource/not-found", "title":"Not Found", "status":404, "detail":"The requested resource was not found.", "code":"resource.not-found", "traceId":"4bf92f3577b34da6a3ce929d0e0e4736"}).to_string(), "application/problem+json"),
 
             "product-not-found",
         ),

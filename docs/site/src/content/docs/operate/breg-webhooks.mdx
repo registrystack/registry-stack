@@ -426,7 +426,7 @@ A URL receiver can acknowledge an event with `2xx` after a compatible successor 
 That acknowledgement does not mean the registry accepted the proposed change in its answer.
 An uncommitted proposal captured under the previous activation and first classified after go-live
 is dead-lettered with
-`proposalCode: hook.proposal.package_unavailable`.
+`proposalCode: hook.proposal.package-unavailable`.
 For this superseded-activation refusal, `proposalSummary` names the captured and active activation
 IDs, and `replayEligible` is false.
 Derive the change again from a fresh event; replay cannot give an old answer successor authority.
@@ -441,7 +441,7 @@ Explicit replay can remain eligible when the captured operator permission, produ
 policy, active binding, and retained, unexpired payload allow it. A replay sends the event
 to the receiver again, and that is all it can do for a delivery captured before go-live.
 Any proposal the receiver returns is classified under the successor and dead-lettered as
-`hook.proposal.package_unavailable`, so the replay never applies a change.
+`hook.proposal.package-unavailable`, so the replay never applies a change.
 Inspect the recovered delivery before deciding whether to replay or discard it.
 
 {/* Evidence: crates/registry-breg/src/mutation/action.rs;

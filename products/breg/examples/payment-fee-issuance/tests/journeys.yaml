@@ -50,7 +50,7 @@ journeys:
           idempotencyKey: issue-before-payment
           preconditions: {billId: {conditionCapture: issue-condition-after-create}}
           input: {billId: {recordCapture: bill}, billVersion: 1, requestId: request-001, paymentReceiptId: synthetic-receipt-001, issuanceId: 00000000-0000-4000-8000-000000000201}
-        expect: {outcome: refusal, status: 412, problemCode: action.guard_failed}
+        expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}
 
       - id: missing-scope-cannot-bind-attempt
         action: bind-payment-attempt
@@ -61,7 +61,7 @@ journeys:
           idempotencyKey: unauthorized-bind
           preconditions: {billId: {conditionCapture: bill-condition-after-create}}
           input: {billId: {recordCapture: bill}, billVersion: 1, billDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, institutionId: institution-a, serviceId: licence-issuance, requestId: request-001, tariffId: synthetic-licence-fee, tariffVersion: 1, tariffDigest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc, payerId: payer-001, payerFinancialAddress: "+99123456789", amountMinor: 2500, currency: USD, currencyScale: 2, simulation: true, paymentAttemptId: 00000000-0000-4000-8000-000000000001, providerBindingRevision: synthetic-binding-v1}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
 
       - id: changed-version-cannot-bind
         action: bind-payment-attempt
@@ -72,7 +72,7 @@ journeys:
           idempotencyKey: changed-version-bind
           preconditions: {billId: {conditionCapture: bill-condition-after-create}}
           input: {billId: {recordCapture: bill}, billVersion: 2, billDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, institutionId: institution-a, serviceId: licence-issuance, requestId: request-001, tariffId: synthetic-licence-fee, tariffVersion: 1, tariffDigest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc, payerId: payer-001, payerFinancialAddress: "+99123456789", amountMinor: 2500, currency: USD, currencyScale: 2, simulation: true, paymentAttemptId: 00000000-0000-4000-8000-000000000001, providerBindingRevision: synthetic-binding-v1}
-        expect: {outcome: refusal, status: 412, problemCode: action.guard_failed}
+        expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}
 
       - id: changed-digest-cannot-bind
         action: bind-payment-attempt
@@ -83,7 +83,7 @@ journeys:
           idempotencyKey: changed-digest-bind
           preconditions: {billId: {conditionCapture: bill-condition-after-create}}
           input: {billId: {recordCapture: bill}, billVersion: 1, billDigest: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, institutionId: institution-a, serviceId: licence-issuance, requestId: request-001, tariffId: synthetic-licence-fee, tariffVersion: 1, tariffDigest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc, payerId: payer-001, payerFinancialAddress: "+99123456789", amountMinor: 2500, currency: USD, currencyScale: 2, simulation: true, paymentAttemptId: 00000000-0000-4000-8000-000000000001, providerBindingRevision: synthetic-binding-v1}
-        expect: {outcome: refusal, status: 412, problemCode: action.guard_failed}
+        expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}
 
       - id: bind-exact-payment-attempt
         action: bind-payment-attempt
@@ -140,7 +140,7 @@ journeys:
           idempotencyKey: second-payment-attempt
           preconditions: {billId: {conditionCapture: bind-condition-after-bind}}
           input: {billId: {recordCapture: bill}, billVersion: 1, billDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, institutionId: institution-a, serviceId: licence-issuance, requestId: request-001, tariffId: synthetic-licence-fee, tariffVersion: 1, tariffDigest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc, payerId: payer-001, payerFinancialAddress: "+99123456789", amountMinor: 2500, currency: USD, currencyScale: 2, simulation: true, paymentAttemptId: 00000000-0000-4000-8000-000000000002, providerBindingRevision: synthetic-binding-v1}
-        expect: {outcome: refusal, status: 412, problemCode: action.guard_failed}
+        expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}
 
       - id: pending-or-unknown-cannot-issue
         action: issue-paid-service
@@ -151,7 +151,7 @@ journeys:
           idempotencyKey: issue-while-attempt-bound
           preconditions: {billId: {conditionCapture: issue-condition-after-bind}}
           input: {billId: {recordCapture: bill}, billVersion: 1, requestId: request-001, paymentReceiptId: synthetic-receipt-001, issuanceId: 00000000-0000-4000-8000-000000000201}
-        expect: {outcome: refusal, status: 412, problemCode: action.guard_failed}
+        expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}
 
       - id: missing-scope-cannot-report-receipt
         action: record-payment-receipt
@@ -162,7 +162,7 @@ journeys:
           idempotencyKey: unauthorized-receipt
           preconditions: {billId: {conditionCapture: bill-condition-after-bind}}
           input: {billId: {recordCapture: bill}, billVersion: 1, billDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, institutionId: institution-a, serviceId: licence-issuance, requestId: request-001, tariffId: synthetic-licence-fee, tariffVersion: 1, tariffDigest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc, payerId: payer-001, payerFinancialAddress: "+99123456789", amountMinor: 2500, currency: USD, currencyScale: 2, simulation: true, paymentAttemptId: 00000000-0000-4000-8000-000000000001, providerBindingRevision: synthetic-binding-v1, paymentReceiptId: synthetic-receipt-001, providerReference: SYNTHETIC-PAID-001, receiptDigest: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
 
       - id: changed-bill-fact-cannot-report-receipt
         action: record-payment-receipt
@@ -173,7 +173,7 @@ journeys:
           idempotencyKey: changed-bill-receipt
           preconditions: {billId: {conditionCapture: bill-condition-after-bind}}
           input: {billId: {recordCapture: bill}, billVersion: 1, billDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, institutionId: institution-b, serviceId: licence-issuance, requestId: request-001, tariffId: synthetic-licence-fee, tariffVersion: 1, tariffDigest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc, payerId: payer-001, payerFinancialAddress: "+99123456789", amountMinor: 2500, currency: USD, currencyScale: 2, simulation: true, paymentAttemptId: 00000000-0000-4000-8000-000000000001, providerBindingRevision: synthetic-binding-v1, paymentReceiptId: synthetic-receipt-001, providerReference: SYNTHETIC-PAID-001, receiptDigest: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd}
-        expect: {outcome: refusal, status: 412, problemCode: action.guard_failed}
+        expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}
 
       - id: changed-amount-cannot-report-receipt
         action: record-payment-receipt
@@ -184,7 +184,7 @@ journeys:
           idempotencyKey: changed-amount-receipt
           preconditions: {billId: {conditionCapture: bill-condition-after-bind}}
           input: {billId: {recordCapture: bill}, billVersion: 1, billDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, institutionId: institution-a, serviceId: licence-issuance, requestId: request-001, tariffId: synthetic-licence-fee, tariffVersion: 1, tariffDigest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc, payerId: payer-001, payerFinancialAddress: "+99123456789", amountMinor: 2501, currency: USD, currencyScale: 2, simulation: true, paymentAttemptId: 00000000-0000-4000-8000-000000000001, providerBindingRevision: synthetic-binding-v1, paymentReceiptId: synthetic-receipt-001, providerReference: SYNTHETIC-PAID-001, receiptDigest: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd}
-        expect: {outcome: refusal, status: 412, problemCode: action.guard_failed}
+        expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}
 
       - id: changed-attempt-cannot-report-receipt
         action: record-payment-receipt
@@ -195,7 +195,7 @@ journeys:
           idempotencyKey: changed-attempt-receipt
           preconditions: {billId: {conditionCapture: bill-condition-after-bind}}
           input: {billId: {recordCapture: bill}, billVersion: 1, billDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, institutionId: institution-a, serviceId: licence-issuance, requestId: request-001, tariffId: synthetic-licence-fee, tariffVersion: 1, tariffDigest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc, payerId: payer-001, payerFinancialAddress: "+99123456789", amountMinor: 2500, currency: USD, currencyScale: 2, simulation: true, paymentAttemptId: 00000000-0000-4000-8000-000000000002, providerBindingRevision: synthetic-binding-v1, paymentReceiptId: synthetic-receipt-001, providerReference: SYNTHETIC-PAID-001, receiptDigest: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd}
-        expect: {outcome: refusal, status: 412, problemCode: action.guard_failed}
+        expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}
 
       - id: changed-provider-binding-cannot-report-receipt
         action: record-payment-receipt
@@ -206,7 +206,7 @@ journeys:
           idempotencyKey: changed-provider-binding-receipt
           preconditions: {billId: {conditionCapture: bill-condition-after-bind}}
           input: {billId: {recordCapture: bill}, billVersion: 1, billDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, institutionId: institution-a, serviceId: licence-issuance, requestId: request-001, tariffId: synthetic-licence-fee, tariffVersion: 1, tariffDigest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc, payerId: payer-001, payerFinancialAddress: "+99123456789", amountMinor: 2500, currency: USD, currencyScale: 2, simulation: true, paymentAttemptId: 00000000-0000-4000-8000-000000000001, providerBindingRevision: other-binding-v1, paymentReceiptId: synthetic-receipt-001, providerReference: SYNTHETIC-PAID-001, receiptDigest: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd}
-        expect: {outcome: refusal, status: 412, problemCode: action.guard_failed}
+        expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}
 
       - id: simulation-mode-cannot-change-at-receipt
         action: record-payment-receipt
@@ -217,7 +217,7 @@ journeys:
           idempotencyKey: changed-simulation-receipt
           preconditions: {billId: {conditionCapture: bill-condition-after-bind}}
           input: {billId: {recordCapture: bill}, billVersion: 1, billDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, institutionId: institution-a, serviceId: licence-issuance, requestId: request-001, tariffId: synthetic-licence-fee, tariffVersion: 1, tariffDigest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc, payerId: payer-001, payerFinancialAddress: "+99123456789", amountMinor: 2500, currency: USD, currencyScale: 2, simulation: false, paymentAttemptId: 00000000-0000-4000-8000-000000000001, providerBindingRevision: synthetic-binding-v1, paymentReceiptId: synthetic-receipt-001, providerReference: SYNTHETIC-PAID-001, receiptDigest: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd}
-        expect: {outcome: refusal, status: 412, problemCode: action.guard_failed}
+        expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}
 
       - id: record-exact-synthetic-receipt
         action: record-payment-receipt
@@ -276,7 +276,7 @@ journeys:
           idempotencyKey: replacement-receipt
           preconditions: {billId: {conditionCapture: receipt-condition-after-receipt}}
           input: {billId: {recordCapture: bill}, billVersion: 1, billDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, institutionId: institution-a, serviceId: licence-issuance, requestId: request-001, tariffId: synthetic-licence-fee, tariffVersion: 1, tariffDigest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc, payerId: payer-001, payerFinancialAddress: "+99123456789", amountMinor: 2500, currency: USD, currencyScale: 2, simulation: true, paymentAttemptId: 00000000-0000-4000-8000-000000000001, providerBindingRevision: synthetic-binding-v1, paymentReceiptId: synthetic-receipt-002, providerReference: SYNTHETIC-PAID-002, receiptDigest: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee}
-        expect: {outcome: refusal, status: 412, problemCode: action.guard_failed}
+        expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}
 
       - id: issue-after-exact-receipt
         action: issue-paid-service
@@ -306,4 +306,4 @@ journeys:
           idempotencyKey: second-issuance
           preconditions: {billId: {conditionCapture: bill-condition-after-issuance}}
           input: {billId: {recordCapture: bill}, billVersion: 1, requestId: request-001, paymentReceiptId: synthetic-receipt-001, issuanceId: 00000000-0000-4000-8000-000000000202}
-        expect: {outcome: refusal, status: 412, problemCode: action.guard_failed}
+        expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}

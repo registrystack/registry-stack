@@ -651,7 +651,7 @@ async fn signed_evidence_actions_release_postgres_and_commit_atomic_transcripts(
         let failed = send(app.clone(), ACTION, mode, input(mode, true), true).await;
         assert!(!failed.0.is_success(), "{}", failed.1);
         if mode == "holder-presented" {
-            assert_eq!(failed.1["code"], "action.evidence_failed");
+            assert_eq!(failed.1["code"], "action.evidence-failed");
         }
         assert_eq!(counts(&database, &registry).await, committed);
     }
@@ -920,7 +920,7 @@ async fn verified_acquisition_expiring_during_sql_wait_cannot_commit() {
     };
     let (expired, ()) = tokio::join!(invocation, interfere);
     assert_eq!(expired.0, StatusCode::SERVICE_UNAVAILABLE, "{}", expired.1);
-    assert_eq!(expired.1["code"], "action.evidence_failed");
+    assert_eq!(expired.1["code"], "action.evidence-failed");
     assert_eq!(expired.1["fieldPath"], "/evidence/farmer-status");
     assert_eq!(provider.calls(), 1);
     assert_eq!(counts(&database, &registry).await, vec![0, 0, 0, 0, 0, 0]);
@@ -1095,7 +1095,7 @@ async fn real_evidence_service_resolves_exact_selector_and_commits_verified_post
     )
     .await;
     assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE, "{}", refused.1);
-    assert_eq!(refused.1["code"], "action.evidence_failed");
+    assert_eq!(refused.1["code"], "action.evidence-failed");
     assert_eq!(counts(&database, &registry).await, committed);
     database.assert_every_audit_request_answered_once();
     database.cleanup().await;

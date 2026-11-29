@@ -556,7 +556,7 @@ SELECT jsonb_build_object('version',current_setting('server_version'),
         expect(status == 201, "the native fixture could not insert the uncovered root")
         status, problem = observe(origin, PERSON_VIEW + "/records", initial, officer, timing, "coverage-deficit")
         expect(status == 503 and isinstance(problem, dict) and problem.get("status") == 503
-               and problem.get("code") == "external_view.incomplete",
+               and problem.get("code") == "external-view.incomplete",
                "the native predicate did not report incomplete indexed coverage")
         expect(source.status() == local_before, "indexed or concealed reads contacted the upstream source")
         expect(time.monotonic() - started < FRESHNESS_SECONDS, "indexed verification exceeded the freshness window")

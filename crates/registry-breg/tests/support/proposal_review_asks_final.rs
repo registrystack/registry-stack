@@ -33,7 +33,7 @@ async fn answering_requires_the_human_owner_operation_and_current_row_boundary()
             "clerk",
             caller_claims("other-applicant", ActorKind::Human),
             StatusCode::NOT_FOUND,
-            "resource.not_found",
+            "resource.not-found",
         ),
         (
             "agent",
@@ -71,7 +71,7 @@ async fn answering_requires_the_human_owner_operation_and_current_row_boundary()
     )
     .await;
     assert_eq!(foreign.0, StatusCode::NOT_FOUND, "{}", foreign.2);
-    assert_eq!(foreign.2["code"], "resource.not_found");
+    assert_eq!(foreign.2["code"], "resource.not-found");
     let target = Uuid::parse_str(before["input"]["target"].as_str().unwrap()).unwrap();
     let entity = &fixture.registry.entities()["target"];
     fixture
@@ -96,7 +96,7 @@ async fn answering_requires_the_human_owner_operation_and_current_row_boundary()
     )
     .await;
     assert_eq!(refused.0, StatusCode::NOT_FOUND, "{}", refused.2);
-    assert_eq!(refused.2["code"], "resource.not_found");
+    assert_eq!(refused.2["code"], "resource.not-found");
     let count: i64 = fixture.database.admin.query_one("SELECT count(*) FROM registry_internal.registry_proposal_review_ask_answers WHERE proposal_id=$1", &[&id]).await.unwrap().get(0);
     assert_eq!(count, 0);
     fixture.finish().await;
@@ -184,7 +184,7 @@ async fn answer_conceals_unknown_non_owner_and_out_of_boundary_proposals_identic
             let resp = req.body(body).send().await.unwrap();
             assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{case} / {probe}");
             let body: Value = resp.json().await.unwrap();
-            assert_eq!(body["code"], "resource.not_found", "{case} / {probe}");
+            assert_eq!(body["code"], "resource.not-found", "{case} / {probe}");
             match &concealed_problem {
                 Some(expected) => assert_eq!(&body, expected, "{case} / {probe}"),
                 None => concealed_problem = Some(body),
@@ -249,7 +249,7 @@ async fn answer_conceals_unknown_non_owner_and_out_of_boundary_proposals_identic
         );
         let body: Value = resp.json().await.unwrap();
         assert_eq!(
-            body["code"], "resource.not_found",
+            body["code"], "resource.not-found",
             "out-of-boundary / {probe}"
         );
         assert_eq!(
@@ -348,7 +348,7 @@ async fn only_an_explicit_display_read_serves_and_audits_intrinsic_answers() {
         .await;
         assert_eq!(invalid.0, StatusCode::NOT_FOUND, "{query}");
         let problem: Value = serde_json::from_slice(&invalid.2).unwrap();
-        assert_eq!(problem["code"], "resource.not_found");
+        assert_eq!(problem["code"], "resource.not-found");
     }
     let before = fixture.audit_capture.entries().len();
     let shown = reviewer_get(

@@ -635,7 +635,7 @@ impl BRegIngestionChunkReceipt {
     }
 
     /// Always false in a receipt body: an erased receipt answers with the
-    /// `ingestion.receipt_erased` problem instead.
+    /// `ingestion.receipt-erased` problem instead.
     #[must_use]
     pub const fn erased(&self) -> bool {
         self.erased
@@ -1652,7 +1652,7 @@ impl BaseRegistryClient {
 
     /// Read the retained receipt of one committed chunk under its run's
     /// access profile, selected as the `accessProfile` query pair. An erased
-    /// receipt answers with the `ingestion.receipt_erased` problem instead.
+    /// receipt answers with the `ingestion.receipt-erased` problem instead.
     pub async fn ingestion_chunk_receipt(
         &self,
         record_route: &str,

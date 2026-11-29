@@ -324,7 +324,7 @@ async fn a_negative_int64_value_refuses_the_dry_run_and_the_publication() {
     ] {
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let problem = body_json(response).await;
-        assert_eq!(problem["code"], "statistical_dataset.release_refused");
+        assert_eq!(problem["code"], "statistical-dataset.release-refused");
         assert_eq!(problem["refusalCode"], "negative-value");
     }
     assert_eq!(release_row_count(&database).await, 0);
@@ -357,7 +357,7 @@ async fn a_negative_decimal_stored_under_a_zero_minimum_refuses_the_release() {
     ] {
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let problem = body_json(response).await;
-        assert_eq!(problem["code"], "statistical_dataset.release_refused");
+        assert_eq!(problem["code"], "statistical-dataset.release-refused");
         assert_eq!(problem["refusalCode"], "negative-value");
     }
     assert_eq!(release_row_count(&database).await, 0);

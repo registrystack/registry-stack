@@ -191,7 +191,7 @@ A caller cannot mistake a presentation for a source read. Every assertion carrie
 when Evidence itself verified the presented credential against the pinned issuer allow-list, never
 against a key the presentation supplies, and holder binding is always required. A relying party's
 channel policy decides whether to accept one, and the default accepts `source` only. Base Registry Engine (BReg)
-refuses a correctly signed `holder-presented` assertion for a governed action with `action.evidence_failed`,
+refuses a correctly signed `holder-presented` assertion for a governed action with `action.evidence-failed`,
 and no configuration key changes that.
 
 {/* Evidence: crates/registry-evidence/src/kernel.rs, AssertionChannel;

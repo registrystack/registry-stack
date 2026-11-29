@@ -5255,7 +5255,7 @@ async fn submission_read_reports_each_version_separately_and_is_gone_after_its_w
     let before = fixture.audit_capture.entries().len();
     let (status, body) = read("1", "clerk").await;
     assert_eq!(status, reqwest::StatusCode::GONE);
-    assert_eq!(body["code"], "proposal.submission_expired");
+    assert_eq!(body["code"], "proposal.submission-expired");
     // The lapsed version returns nothing, so its read audits as empty.
     let entries = fixture.audit_capture.entries();
     let terminal = entries[before..]

@@ -178,11 +178,11 @@ async fn a_list_without_the_required_filter_is_refused() {
     let (database, app, idp) = setup().await;
     let (status, body) = list(&app, &idp, "").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(body["code"], "query.filter_required");
+    assert_eq!(body["code"], "query.filter-required");
     assert_eq!(body["requiredFilters"], json!([["label"]]));
     let (status, body) = list(&app, &idp, "?$filter=label%20ne%20'other'").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(body["code"], "query.filter_required");
+    assert_eq!(body["code"], "query.filter-required");
     database.cleanup().await;
 }
 

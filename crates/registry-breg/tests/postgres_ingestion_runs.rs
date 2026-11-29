@@ -279,7 +279,7 @@ async fn ingestion_run_journey_commits_resumes_and_replays_without_duplicates() 
         )
         .await;
     assert_eq!(refused.status(), StatusCode::CONFLICT);
-    assert_eq!(body_json(refused).await["code"], "ingestion.run_not_open");
+    assert_eq!(body_json(refused).await["code"], "ingestion.run-not-open");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -442,7 +442,7 @@ async fn divergent_chunk_submissions_are_refused_without_moving_the_checkpoint()
         .post_json(&uri, &claims, chunk_body(&chunks, 1))
         .await;
     assert_eq!(ahead.status(), StatusCode::CONFLICT);
-    assert_eq!(body_json(ahead).await["code"], "ingestion.chunk_mismatch");
+    assert_eq!(body_json(ahead).await["code"], "ingestion.chunk-mismatch");
 
     // Item bytes that do not hash to the announced digest are a mismatch.
     let mut swapped = chunk_body(&chunks, 0);
@@ -451,7 +451,7 @@ async fn divergent_chunk_submissions_are_refused_without_moving_the_checkpoint()
     assert_eq!(mismatch.status(), StatusCode::CONFLICT);
     assert_eq!(
         body_json(mismatch).await["code"],
-        "ingestion.chunk_mismatch"
+        "ingestion.chunk-mismatch"
     );
 
     // An item no chunk operation admits is an invalid request.
@@ -490,7 +490,7 @@ async fn divergent_chunk_submissions_are_refused_without_moving_the_checkpoint()
     assert_eq!(exceeded.status(), StatusCode::CONFLICT);
     assert_eq!(
         body_json(exceeded).await["code"],
-        "ingestion.chunk_mismatch"
+        "ingestion.chunk-mismatch"
     );
 
     // Replaying a committed chunk index with different bytes is a mismatch.
@@ -501,7 +501,7 @@ async fn divergent_chunk_submissions_are_refused_without_moving_the_checkpoint()
     assert_eq!(rewritten.status(), StatusCode::CONFLICT);
     assert_eq!(
         body_json(rewritten).await["code"],
-        "ingestion.chunk_mismatch"
+        "ingestion.chunk-mismatch"
     );
 }
 
@@ -819,7 +819,7 @@ async fn run_creation_refuses_mismatched_profiles_bindings_and_algorithms() {
     assert_eq!(profile.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         body_json(profile).await["code"],
-        "ingestion.profile_mismatch"
+        "ingestion.profile-mismatch"
     );
 
     let mut stale = harness.run_body("create", &chunks);
@@ -1004,7 +1004,7 @@ async fn package_change_blocks_the_run_and_keeps_it_inspectable() {
         )
         .await;
     assert_eq!(blocked.status(), StatusCode::CONFLICT);
-    assert_eq!(body_json(blocked).await["code"], "ingestion.run_blocked");
+    assert_eq!(body_json(blocked).await["code"], "ingestion.run-blocked");
 
     let inspected = changed
         .get_json(
@@ -1043,7 +1043,7 @@ async fn package_change_blocks_the_run_and_keeps_it_inspectable() {
         )
         .await;
     assert_eq!(refused.status(), StatusCode::CONFLICT);
-    assert_eq!(body_json(refused).await["code"], "ingestion.run_blocked");
+    assert_eq!(body_json(refused).await["code"], "ingestion.run-blocked");
 
     // The blocking audit record carries the blocked state it wrote.
     let blocked_records = blocked_run_records(&harness);
@@ -1093,7 +1093,7 @@ async fn cancel_closes_the_run_and_preserves_the_committed_prefix() {
         )
         .await;
     assert_eq!(refused.status(), StatusCode::CONFLICT);
-    assert_eq!(body_json(refused).await["code"], "ingestion.run_not_open");
+    assert_eq!(body_json(refused).await["code"], "ingestion.run-not-open");
 
     // Cancelling twice reports the already-closed state.
     let second = harness
@@ -1103,7 +1103,7 @@ async fn cancel_closes_the_run_and_preserves_the_committed_prefix() {
         )
         .await;
     assert_eq!(second.status(), StatusCode::CONFLICT);
-    assert_eq!(body_json(second).await["code"], "ingestion.run_not_open");
+    assert_eq!(body_json(second).await["code"], "ingestion.run-not-open");
 }
 
 /// A run creation refused after its ingestion request entry is answered in
@@ -1447,7 +1447,7 @@ async fn erasing_record_history_erases_the_receipt_that_describes_it() {
         )
         .await;
     assert_eq!(after.status(), StatusCode::GONE);
-    assert_eq!(body_json(after).await["code"], "ingestion.receipt_erased");
+    assert_eq!(body_json(after).await["code"], "ingestion.receipt-erased");
 
     // The refused recovery still closes the request entry it opened before
     // reading the erased chunk, with a response entry under the same
@@ -1481,7 +1481,7 @@ async fn erasing_record_history_erases_the_receipt_that_describes_it() {
         )
         .await;
     assert_eq!(replay.status(), StatusCode::GONE);
-    assert_eq!(body_json(replay).await["code"], "ingestion.receipt_erased");
+    assert_eq!(body_json(replay).await["code"], "ingestion.receipt-erased");
 }
 
 /// The recovery and the replay read the stored receipt inside the guarded
@@ -1576,7 +1576,7 @@ async fn an_erasure_committed_during_a_parked_recovery_refuses_the_release() {
         .expect("administrator commits the erasure");
     let receipt = recovered.await.expect("the recovery completes");
     assert_eq!(receipt.status(), StatusCode::GONE);
-    assert_eq!(body_json(receipt).await["code"], "ingestion.receipt_erased");
+    assert_eq!(body_json(receipt).await["code"], "ingestion.receipt-erased");
     assert!(
         receipt_disclosures(&harness, &run_id).await.is_empty(),
         "the erased receipt releases nothing and writes no disclosure record"
@@ -1683,7 +1683,7 @@ async fn an_erasure_committed_during_a_parked_replay_refuses_the_release() {
         .expect("administrator commits the erasure");
     let replay = replayed.await.expect("the replay completes");
     assert_eq!(replay.status(), StatusCode::GONE);
-    assert_eq!(body_json(replay).await["code"], "ingestion.receipt_erased");
+    assert_eq!(body_json(replay).await["code"], "ingestion.receipt-erased");
     assert!(
         receipt_disclosures(&harness, &run_id).await.is_empty(),
         "the erased receipt releases nothing and writes no disclosure record"
@@ -1785,7 +1785,7 @@ async fn a_cancellation_committed_during_a_parked_block_answers_the_stored_statu
     assert_eq!(refused.status(), StatusCode::CONFLICT);
     assert_eq!(
         body_json(refused).await["code"],
-        "ingestion.run_not_open",
+        "ingestion.run-not-open",
         "the stored status decides the answer, not the parked block"
     );
     let stored = harness
@@ -1868,7 +1868,7 @@ async fn receipt_recovery_enforces_the_runs_profile() {
     assert_eq!(mismatched.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         body_json(mismatched).await["code"],
-        "ingestion.profile_mismatch"
+        "ingestion.profile-mismatch"
     );
 
     let recovered = harness
@@ -1905,7 +1905,7 @@ async fn a_committed_chunk_replay_with_a_divergent_prefix_digest_is_a_mismatch()
     divergent["prefixDigest"] = json!("1".repeat(64));
     let refused = harness.post_json(&uri, &claims, divergent).await;
     assert_eq!(refused.status(), StatusCode::CONFLICT);
-    assert_eq!(body_json(refused).await["code"], "ingestion.chunk_mismatch");
+    assert_eq!(body_json(refused).await["code"], "ingestion.chunk-mismatch");
 
     // The exact replay still returns the original receipt's batch answer.
     let replay = harness
@@ -1941,7 +1941,7 @@ async fn terminal_chunks_must_satisfy_the_announced_operation_totals_and_prefix(
         )
         .await;
     assert_eq!(refused.status(), StatusCode::CONFLICT);
-    assert_eq!(body_json(refused).await["code"], "ingestion.chunk_mismatch");
+    assert_eq!(body_json(refused).await["code"], "ingestion.chunk-mismatch");
     let run = harness.read_run(&claims, &patch_run).await;
     assert_eq!(run["nextChunkIndex"], 0, "the checkpoint does not move");
 
@@ -1959,7 +1959,7 @@ async fn terminal_chunks_must_satisfy_the_announced_operation_totals_and_prefix(
         .post_json(&uri, &claims, chunk_body(&underrun, 1))
         .await;
     assert_eq!(short.status(), StatusCode::CONFLICT);
-    assert_eq!(body_json(short).await["code"], "ingestion.chunk_mismatch");
+    assert_eq!(body_json(short).await["code"], "ingestion.chunk-mismatch");
     let run = harness.read_run(&claims, &run_id).await;
     assert_eq!(run["status"], "open");
     assert_eq!(run["committedItems"], 2);
@@ -1972,7 +1972,7 @@ async fn terminal_chunks_must_satisfy_the_announced_operation_totals_and_prefix(
     wrong_prefix["prefixDigest"] = json!("2".repeat(64));
     let refused = harness.post_json(&uri, &claims, wrong_prefix).await;
     assert_eq!(refused.status(), StatusCode::CONFLICT);
-    assert_eq!(body_json(refused).await["code"], "ingestion.chunk_mismatch");
+    assert_eq!(body_json(refused).await["code"], "ingestion.chunk-mismatch");
 
     // The compliant terminal chunk completes the announced totals exactly.
     let final_chunk = harness
@@ -2122,7 +2122,7 @@ async fn run_receipts_replay_only_under_the_bound_access_context() {
     assert_eq!(refused_replay.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         body_json(refused_replay).await["code"],
-        "ingestion.profile_mismatch"
+        "ingestion.profile-mismatch"
     );
     let refused_receipt = harness
         .get_json(
@@ -2133,7 +2133,7 @@ async fn run_receipts_replay_only_under_the_bound_access_context() {
     assert_eq!(refused_receipt.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         body_json(refused_receipt).await["code"],
-        "ingestion.profile_mismatch"
+        "ingestion.profile-mismatch"
     );
     let refused_fresh = harness
         .post_json(
@@ -3548,7 +3548,7 @@ async fn a_stale_instance_reports_and_blocks_runs_against_the_durable_binding() 
         )
         .await;
     assert_eq!(refused.status(), StatusCode::CONFLICT);
-    assert_eq!(body_json(refused).await["code"], "ingestion.run_blocked");
+    assert_eq!(body_json(refused).await["code"], "ingestion.run-blocked");
 
     let after = successor
         .get_json(
@@ -3807,7 +3807,7 @@ async fn ingestion_operations_publish_their_producible_problem_responses() {
     let cancel = &paths["/v1/records/widgets/ingestion-runs/{run_id}/cancel"]["post"]["responses"];
     assert!(
         cancel["403"]["content"]["application/problem+json"]["examples"]
-            ["ingestion.profile_mismatch"]
+            ["ingestion.profile-mismatch"]
             .is_object(),
         "cancel publishes its profile-mismatch refusal"
     );
@@ -3853,7 +3853,7 @@ async fn run_cancellation_requires_the_runs_bound_access_context() {
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         body_json(refused).await["code"],
-        "ingestion.profile_mismatch"
+        "ingestion.profile-mismatch"
     );
     let run = harness.read_run(&claims, &run_id).await;
     assert_eq!(run["status"], "open");
@@ -3888,7 +3888,7 @@ async fn run_reading_requires_the_runs_bound_access_context() {
     assert_eq!(drifted.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         body_json(drifted).await["code"],
-        "ingestion.profile_mismatch"
+        "ingestion.profile-mismatch"
     );
 
     let bound = harness.read_run(&zone_a, &run_id).await;
@@ -3955,7 +3955,7 @@ async fn service_level_chunk_refusals_are_audited() {
         )
         .await;
     assert_eq!(refused.status(), StatusCode::CONFLICT);
-    assert_eq!(body_json(refused).await["code"], "ingestion.chunk_mismatch");
+    assert_eq!(body_json(refused).await["code"], "ingestion.chunk-mismatch");
 
     let rows = harness
         .database
@@ -4137,7 +4137,7 @@ async fn a_forged_digest_cannot_borrow_a_committed_receipt() {
         )
         .await;
     assert_eq!(refused.status(), StatusCode::CONFLICT);
-    assert_eq!(body_json(refused).await["code"], "ingestion.chunk_mismatch");
+    assert_eq!(body_json(refused).await["code"], "ingestion.chunk-mismatch");
     assert_eq!(durable_widget_count(&harness).await, 3);
 
     // The exact body still replays the retained receipt.
@@ -4187,7 +4187,7 @@ async fn a_terminal_run_whose_package_changed_answers_run_not_open() {
         )
         .await;
     assert_eq!(stale.status(), StatusCode::CONFLICT);
-    assert_eq!(body_json(stale).await["code"], "ingestion.run_not_open");
+    assert_eq!(body_json(stale).await["code"], "ingestion.run-not-open");
     let inspected = changed
         .get_json(
             &format!("/v1/records/widgets/ingestion-runs/{run_id}"),
@@ -4683,7 +4683,7 @@ async fn erasing_through_revision_one_keeps_the_revision_two_receipt() {
         )
         .await;
     assert_eq!(erased.status(), StatusCode::GONE);
-    assert_eq!(body_json(erased).await["code"], "ingestion.receipt_erased");
+    assert_eq!(body_json(erased).await["code"], "ingestion.receipt-erased");
 
     let retained = harness
         .get_json(
@@ -4721,7 +4721,7 @@ async fn chunk_admission_preserves_a_completable_item_budget() {
         )
         .await;
     assert_eq!(refused.status(), StatusCode::CONFLICT);
-    assert_eq!(body_json(refused).await["code"], "ingestion.chunk_mismatch");
+    assert_eq!(body_json(refused).await["code"], "ingestion.chunk-mismatch");
     let run = harness.read_run(&claims, &over_id).await;
     assert_eq!(run["nextChunkIndex"], 0, "the checkpoint does not move");
     assert_eq!(durable_widget_count(&harness).await, 0);
@@ -4739,7 +4739,7 @@ async fn chunk_admission_preserves_a_completable_item_budget() {
         )
         .await;
     assert_eq!(refused.status(), StatusCode::CONFLICT);
-    assert_eq!(body_json(refused).await["code"], "ingestion.chunk_mismatch");
+    assert_eq!(body_json(refused).await["code"], "ingestion.chunk-mismatch");
     let run = harness.read_run(&claims, &under_id).await;
     assert_eq!(run["nextChunkIndex"], 0, "the checkpoint does not move");
 

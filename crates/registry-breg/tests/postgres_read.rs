@@ -557,7 +557,7 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
     assert_eq!(refused_cursor.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         body_json(refused_cursor).await["code"],
-        "query.cursor_invalid"
+        "query.cursor-invalid"
     );
 
     let concealed = send(
@@ -568,7 +568,7 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
     .await;
     assert_eq!(concealed.status(), StatusCode::NOT_FOUND);
     let concealed_body = body_json(concealed).await;
-    assert_eq!(concealed_body["code"], "resource.not_found");
+    assert_eq!(concealed_body["code"], "resource.not-found");
     assert!(!concealed_body.to_string().contains("zone-b"));
     assert!(!concealed_body.to_string().contains(SECRET_CANARY));
 
@@ -594,7 +594,7 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
     )
     .await;
     assert_eq!(uppercase.status(), StatusCode::NOT_FOUND);
-    assert_eq!(body_json(uppercase).await["code"], "resource.not_found");
+    assert_eq!(body_json(uppercase).await["code"], "resource.not-found");
 
     let before_fault = audit_count(&database).await;
     let faulting_app = read_router(
@@ -1297,7 +1297,7 @@ async fn assert_cursor_invalid(
     let response = send(app, uri, claims).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = body_json(response).await;
-    assert_eq!(body["code"], "query.cursor_invalid");
+    assert_eq!(body["code"], "query.cursor-invalid");
     let text = body.to_string();
     for canary in [
         PRINCIPAL_CANARY,

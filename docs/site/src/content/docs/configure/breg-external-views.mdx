@@ -205,7 +205,7 @@ rows. A plain list, with no `$filter`, `$orderby` or `$count`, keeps serving whi
 lacks one: that licence reads with `availability` `unavailable` and no fields, and the page
 `status` is `unavailable`. A filter, a sort or a count reads the outside values of every licence,
 so until each one has a current copy it answers `503` with the problem code
-`external_view.incomplete`, never a partial result. A list over a related collection has no row to
+`external-view.incomplete`, never a partial result. A list over a related collection has no row to
 mark, so it answers the same way unless it reads one licence.
 
 {/* Evidence: products/breg/examples/external-views/registry.yaml;

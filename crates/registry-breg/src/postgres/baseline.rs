@@ -126,7 +126,7 @@ pub async fn inspect_baseline(client: &Client, pool_max_size: usize) -> Vec<Base
     match client.query_one(BASELINE_QUERY, &[]).await {
         Ok(row) => advise(&settings_from_row(&row), pool_max_size),
         Err(_) => vec![BaselineAdvisory::new(
-            "postgres.baseline.not_inspected",
+            "postgres.baseline.not-inspected",
             AdvisorySeverity::Information,
             "could not inspect the PostgreSQL server settings, so no baseline advisory was checked",
         )],
@@ -160,7 +160,7 @@ pub fn advise(settings: &BaselineSettings, pool_max_size: usize) -> Vec<Baseline
             "autovacuum is off, so dead rows left by updates and deletes accumulate and planner statistics go stale until an operator vacuums",
         ),
         BaselineAdvisory::new(
-            "postgres.autovacuum.not_inspected",
+            "postgres.autovacuum.not-inspected",
             AdvisorySeverity::Information,
             "could not inspect whether autovacuum is on",
         ),
@@ -168,12 +168,12 @@ pub fn advise(settings: &BaselineSettings, pool_max_size: usize) -> Vec<Baseline
     advisories.extend(switch(
         settings.track_counts.as_deref(),
         BaselineAdvisory::new(
-            "postgres.track_counts.off",
+            "postgres.track-counts.off",
             AdvisorySeverity::Warning,
             "track_counts is off, so autovacuum cannot tell which tables need vacuuming or analyzing",
         ),
         BaselineAdvisory::new(
-            "postgres.track_counts.not_inspected",
+            "postgres.track-counts.not-inspected",
             AdvisorySeverity::Information,
             "could not inspect whether track_counts is on",
         ),
@@ -188,22 +188,22 @@ pub fn advise(settings: &BaselineSettings, pool_max_size: usize) -> Vec<Baseline
     ) {
         (Some(true), Some(true), Some(true)) => {}
         (Some(false), Some(_), _) => advisories.push(BaselineAdvisory::new(
-            "postgres.pg_stat_statements.unavailable",
+            "postgres.pg-stat-statements.unavailable",
             AdvisorySeverity::Information,
             "pg_stat_statements is not installed in this database, so per-statement timings are unavailable when diagnosing load",
         )),
         (Some(true), Some(false), _) => advisories.push(BaselineAdvisory::new(
-            "postgres.pg_stat_statements.unavailable",
+            "postgres.pg-stat-statements.unavailable",
             AdvisorySeverity::Information,
             "pg_stat_statements is installed but not loaded through shared_preload_libraries, so per-statement timings are unavailable when diagnosing load",
         )),
         (Some(true), Some(true), Some(false)) => advisories.push(BaselineAdvisory::new(
-            "postgres.pg_stat_statements.unavailable",
+            "postgres.pg-stat-statements.unavailable",
             AdvisorySeverity::Information,
             "pg_stat_statements is loaded but records nothing while pg_stat_statements.track is none or compute_query_id is off, so per-statement timings are unavailable when diagnosing load",
         )),
         (_, _, _) => advisories.push(BaselineAdvisory::new(
-            "postgres.pg_stat_statements.not_inspected",
+            "postgres.pg-stat-statements.not-inspected",
             AdvisorySeverity::Information,
             "could not inspect whether pg_stat_statements is installed in this database",
         )),
@@ -224,7 +224,7 @@ fn connection_budget(settings: &BaselineSettings, pool_max_size: usize) -> Basel
         number(&settings.reserved_connections),
     ) else {
         return BaselineAdvisory::new(
-            "postgres.connections.not_inspected",
+            "postgres.connections.not-inspected",
             AdvisorySeverity::Information,
             "could not inspect how many connections the PostgreSQL server allows",
         )
@@ -242,7 +242,7 @@ fn connection_budget(settings: &BaselineSettings, pool_max_size: usize) -> Basel
     ];
     if pool.saturating_mul(2) > usable {
         BaselineAdvisory::new(
-            "postgres.connections.pool_over_half",
+            "postgres.connections.pool-over-half",
             AdvisorySeverity::Warning,
             "one replica's runtime pool may take more than half of the connections PostgreSQL leaves for ordinary roles, leaving too few for other replicas, operator tooling, and maintenance",
         )
@@ -317,7 +317,7 @@ mod tests {
         let fits = advise(&settings, 47);
         assert_eq!(fits[0].code(), "postgres.connections.budget");
         let over = advise(&settings, 48);
-        assert_eq!(over[0].code(), "postgres.connections.pool_over_half");
+        assert_eq!(over[0].code(), "postgres.connections.pool-over-half");
         assert_eq!(over[0].severity(), AdvisorySeverity::Warning);
         assert_eq!(over[0].observed()[4], ("usableConnections", 95));
     }
@@ -333,7 +333,7 @@ mod tests {
             [
                 "postgres.connections.budget",
                 "postgres.autovacuum.off",
-                "postgres.track_counts.off",
+                "postgres.track-counts.off",
             ]
         );
         assert!(advisories[1..]
@@ -355,7 +355,7 @@ mod tests {
         let advisories = advise(&settings, 4);
         assert_eq!(
             advisories[1].code(),
-            "postgres.pg_stat_statements.unavailable"
+            "postgres.pg-stat-statements.unavailable"
         );
         assert_eq!(advisories[1].severity(), AdvisorySeverity::Information);
         assert!(advisories[1].message().contains("not installed"));
@@ -368,7 +368,7 @@ mod tests {
         let advisories = advise(&settings, 4);
         assert_eq!(
             advisories[1].code(),
-            "postgres.pg_stat_statements.unavailable"
+            "postgres.pg-stat-statements.unavailable"
         );
         assert_eq!(advisories[1].severity(), AdvisorySeverity::Information);
         assert!(advisories[1].message().contains("shared_preload_libraries"));
@@ -381,7 +381,7 @@ mod tests {
         let advisories = advise(&settings, 4);
         assert_eq!(
             advisories[1].code(),
-            "postgres.pg_stat_statements.unavailable"
+            "postgres.pg-stat-statements.unavailable"
         );
         assert_eq!(advisories[1].severity(), AdvisorySeverity::Information);
         assert!(advisories[1].message().contains("pg_stat_statements.track"));
@@ -394,10 +394,10 @@ mod tests {
         assert_eq!(
             codes(&advisories),
             [
-                "postgres.connections.not_inspected",
-                "postgres.autovacuum.not_inspected",
-                "postgres.track_counts.not_inspected",
-                "postgres.pg_stat_statements.not_inspected",
+                "postgres.connections.not-inspected",
+                "postgres.autovacuum.not-inspected",
+                "postgres.track-counts.not-inspected",
+                "postgres.pg-stat-statements.not-inspected",
             ]
         );
         assert_eq!(advisories[0].observed(), [("poolMaxSize", 4)]);
@@ -405,7 +405,7 @@ mod tests {
         unparsable.max_connections = Some("many".to_owned());
         assert_eq!(
             advise(&unparsable, 4)[0].code(),
-            "postgres.connections.not_inspected"
+            "postgres.connections.not-inspected"
         );
     }
 
@@ -415,21 +415,21 @@ mod tests {
         installed_unknown.pg_stat_statements_installed = None;
         assert_eq!(
             advise(&installed_unknown, 4)[1].code(),
-            "postgres.pg_stat_statements.not_inspected"
+            "postgres.pg-stat-statements.not-inspected"
         );
 
         let mut loaded_unknown = healthy();
         loaded_unknown.pg_stat_statements_loaded = None;
         assert_eq!(
             advise(&loaded_unknown, 4)[1].code(),
-            "postgres.pg_stat_statements.not_inspected"
+            "postgres.pg-stat-statements.not-inspected"
         );
 
         let mut tracking_unknown = healthy();
         tracking_unknown.pg_stat_statements_tracking = None;
         assert_eq!(
             advise(&tracking_unknown, 4)[1].code(),
-            "postgres.pg_stat_statements.not_inspected"
+            "postgres.pg-stat-statements.not-inspected"
         );
     }
 }

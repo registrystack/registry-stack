@@ -504,8 +504,8 @@ test('Proposal turn, decision and the submission read decode exactly', async () 
       traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01'};
     if (request.url.startsWith(`/v1/proposals/${id}/submissions/1?`)) {
       response.writeHead(410, {...headers, 'content-type': 'application/problem+json'});
-      response.end(JSON.stringify({type: 'https://id.registrystack.org/problems/registry-breg/proposal/submission_expired',
-        title: 'Gone', status: 410, code: 'proposal.submission_expired', traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      response.end(JSON.stringify({type: 'https://id.registrystack.org/problems/registry-breg/proposal/submission-expired',
+        title: 'Gone', status: 410, code: 'proposal.submission-expired', traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
         detail: 'The review result and application receipt of the submission are no longer retained.'}));
       return;
     }
@@ -535,7 +535,7 @@ test('Proposal turn, decision and the submission read decode exactly', async () 
     await assert.rejects(client.readProposalSubmission(current, 2), error => error.kind === 'invalid-request');
     delete submission.handoffRefusal;
     await assert.rejects(client.readProposalSubmission(current, 1),
-      error => error.kind === 'problem' && error.code === 'proposal.submission_expired');
+      error => error.kind === 'problem' && error.code === 'proposal.submission-expired');
     await assert.rejects(client.readProposalSubmission(current, 0), error => error.kind === 'invalid-request');
     proposal.decision = {...proposal.decision, publicReason: 'x'.repeat(2001)};
     await assert.rejects(client.getProposal(binding, id), error => error.kind === 'invalid-request');

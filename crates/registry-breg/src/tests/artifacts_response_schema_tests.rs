@@ -1288,7 +1288,7 @@ fn compiled_record_condition_writer_registry(effect: &str) -> CompiledRegistry {
 fn the_required_filter_refusal_is_documented_only_where_a_profile_requires_a_filter() {
     let declares = |responses: &Value| {
         responses["400"]["content"]["application/problem+json"]["examples"]
-            .get("query.filter_required")
+            .get("query.filter-required")
             .is_some()
     };
     let static_list = |registry: &CompiledRegistry| {

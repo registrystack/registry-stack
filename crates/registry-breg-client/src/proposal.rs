@@ -521,7 +521,7 @@ pub struct BRegProposalReviewResult {
 }
 /// One retained submission of a Proposal, read by version. A version whose
 /// review result and application receipt are no longer retained is refused
-/// with `proposal.submission_expired`.
+/// with `proposal.submission-expired`.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -555,10 +555,10 @@ async fn action_handlers_compute_refuse_retry_recover_and_preserve_compiled_auth
     );
     let failed = call(simple, "handler-failure-retry", input("1123456789012")).await;
     assert_eq!(failed.0, StatusCode::INTERNAL_SERVER_ERROR, "{}", failed.1);
-    assert_eq!(failed.1["code"], "action.handler_failed");
+    assert_eq!(failed.1["code"], "action.handler-failed");
     assert_eq!(
         failed.1["type"],
-        "https://id.registrystack.org/problems/registry-breg/action/handler_failed"
+        "https://id.registrystack.org/problems/registry-breg/action/handler-failed"
     );
     assert!(problem_validator.is_valid(&failed.1), "{}", failed.1);
     assert_eq!(test_action_handler_invocation_count("register-person"), 1);
@@ -1221,7 +1221,7 @@ async fn action_handler_faults_log_only_compiled_locations_and_static_causes() {
         )
         .await;
         assert_eq!(failed.0, StatusCode::INTERNAL_SERVER_ERROR, "{}", failed.1);
-        assert_eq!(failed.1["code"], "action.handler_failed");
+        assert_eq!(failed.1["code"], "action.handler-failed");
         assert_eq!(
             failed.1["detail"],
             "The action handler could not produce an accepted result."
@@ -1311,7 +1311,7 @@ async fn malformed_handler_output_wins_over_a_failed_field_guard() {
     )
     .await;
     assert_eq!(failed.0, StatusCode::INTERNAL_SERVER_ERROR, "{}", failed.1);
-    assert_eq!(failed.1["code"], "action.handler_failed");
+    assert_eq!(failed.1["code"], "action.handler-failed");
     assert_eq!(before, counts(&database, &registry).await);
     database.assert_every_audit_request_answered_once();
     database.cleanup().await;
@@ -1352,7 +1352,7 @@ async fn wasm_handler_declaration_fails_typed_and_statelessly_without_the_execut
     )
     .await;
     assert_eq!(failed.0, StatusCode::INTERNAL_SERVER_ERROR, "{}", failed.1);
-    assert_eq!(failed.1["code"], "action.handler_failed");
+    assert_eq!(failed.1["code"], "action.handler-failed");
     assert_eq!(
         failed.1["detail"],
         "The action handler could not produce an accepted result."

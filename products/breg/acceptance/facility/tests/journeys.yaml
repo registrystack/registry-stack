@@ -98,7 +98,7 @@ journeys:
         expect:
           outcome: refusal
           status: 404
-          problemCode: resource.not_found
+          problemCode: resource.not-found
       - id: batch-refuses-out-of-bounds-installation
         recordType: installation
         accessProfile: facility-operator

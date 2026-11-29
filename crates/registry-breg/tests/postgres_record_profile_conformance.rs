@@ -777,7 +777,7 @@ async fn assert_concealed_equivalence(
     let unauthorized = json_from_response(unauthorized).await;
     let unknown = json_from_response(unknown).await;
     assert_eq!(unauthorized["code"], "profile.not-authorized");
-    assert_eq!(unknown["code"], "resource.not_found");
+    assert_eq!(unknown["code"], "resource.not-found");
     let rendered = unauthorized.to_string();
     assert!(!rendered.contains("protected-units"));
     assert!(!rendered.contains(

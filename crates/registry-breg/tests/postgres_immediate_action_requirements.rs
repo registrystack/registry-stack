@@ -501,7 +501,7 @@ async fn ordered_input_guards_compare_dates_and_instants_against_stored_fields()
             "{key}: {}",
             refused.1
         );
-        assert_eq!(refused.1["code"], "action.guard_failed", "{key}");
+        assert_eq!(refused.1["code"], "action.guard-failed", "{key}");
         assert_eq!(accepted, counts(&database, &registry).await, "{key}");
     }
 
@@ -661,7 +661,7 @@ async fn immediate_action_availability_preserves_disclosure_and_commit_boundarie
         "{}",
         visible_guard_failure.1
     );
-    assert_eq!(visible_guard_failure.1["code"], "action.guard_failed");
+    assert_eq!(visible_guard_failure.1["code"], "action.guard-failed");
     assert_eq!(before, counts(&database, &registry).await);
     database.cleanup().await;
 
@@ -793,7 +793,7 @@ async fn immediate_action_availability_preserves_disclosure_and_commit_boundarie
         "{}",
         input_guard_failure.1
     );
-    assert_eq!(input_guard_failure.1["code"], "action.guard_failed");
+    assert_eq!(input_guard_failure.1["code"], "action.guard-failed");
     assert!(counts(&database, &registry)
         .await
         .iter()
@@ -846,7 +846,7 @@ async fn immediate_action_availability_preserves_disclosure_and_commit_boundarie
     database.cleanup().await;
 
     // A second reference input sorts after the guarded one. A failed field
-    // guard is answered as `action.guard_failed` only when every other check
+    // guard is answered as `action.guard-failed` only when every other check
     // passed: a missing, foreign, or tombstoned second reference, or a stale
     // condition on it, still answers the generic refusal.
     let mut source = with_other_parent(with_parent_get(support::project(), &["status", "zone"]));
@@ -917,7 +917,7 @@ async fn immediate_action_availability_preserves_disclosure_and_commit_boundarie
         "{}",
         guard_failed.1
     );
-    assert_eq!(guard_failed.1["code"], "action.guard_failed");
+    assert_eq!(guard_failed.1["code"], "action.guard-failed");
     assert!(counts(&database, &registry)
         .await
         .iter()
@@ -1029,7 +1029,7 @@ async fn authored_guard_reason_requires_all_guard_and_boundary_facts_to_be_reada
         assert_eq!(refused.0, StatusCode::PRECONDITION_FAILED);
         if disclosed {
             assert_eq!(current.1["availability"]["guardReason"], "parent-inactive");
-            assert_eq!(refused.1["code"], "action.guard_failed");
+            assert_eq!(refused.1["code"], "action.guard-failed");
             assert_eq!(refused.1["guardReason"], "parent-inactive");
         } else {
             assert_eq!(current.1["availability"]["reason"], "not-disclosed");
@@ -1171,7 +1171,7 @@ async fn a_guard_label_rides_only_the_readable_guard_refusal_and_availability() 
 
     let refused = invoke(app.clone(), "labelled-guard", ID).await;
     assert_eq!(refused.0, StatusCode::PRECONDITION_FAILED, "{}", refused.1);
-    assert_eq!(refused.1["code"], "action.guard_failed");
+    assert_eq!(refused.1["code"], "action.guard-failed");
     assert_eq!(refused.1["guardReason"], "parent-inactive");
     assert_eq!(refused.1["detail"], GUARD_LABEL);
 

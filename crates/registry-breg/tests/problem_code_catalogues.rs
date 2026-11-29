@@ -190,3 +190,24 @@ fn the_client_matches_the_engine_sentence_for_every_fixed_detail_code() {
         );
     }
 }
+
+#[test]
+fn registered_problem_codes_follow_the_dotted_grammar() {
+    let invalid: Vec<_> = ProblemCode::ALL
+        .iter()
+        .map(|code| code.code())
+        .filter(|code| {
+            code.len() > 128
+                || !code.contains('.')
+                || !code.split('.').all(|segment| {
+                    let mut bytes = segment.bytes();
+                    bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
+                        && bytes.all(|byte| {
+                            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                        })
+                })
+        })
+        .collect();
+    assert!(invalid.is_empty(), "invalid problem codes: {invalid:?}");
+    assert_eq!(registered_statuses().len(), ProblemCode::ALL.len());
+}

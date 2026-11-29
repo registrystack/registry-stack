@@ -77,7 +77,7 @@ def directory(root: Path, action: str, name=None, email=None, record_id=None):
         path = f'{collection}/{urllib.parse.quote(record_id, safe="")}?{profile}'
         if action == 'refusal':
             doc = request(root, 'GET', path, expected=404, client='foreign-editor')
-            if doc.get('code') != 'resource.not_found' or 'data' in doc:
+            if doc.get('code') != 'resource.not-found' or 'data' in doc:
                 raise QuickstartError('cross-jurisdiction read did not return a concealed refusal')
         else:
             print(json.dumps(request(root, 'GET', path), indent=2, sort_keys=True))

@@ -519,7 +519,7 @@ for actor, token, expected in [
             problem_code = json.loads(body).get("code")
         except (json.JSONDecodeError, UnicodeDecodeError, AttributeError):
             problem_code = None
-        if actor == "service-coordinator" and problem_code != "resource.not_found":
+        if actor == "service-coordinator" and problem_code != "resource.not-found":
             raise SystemExit("coordinator probe did not conceal the Adapter Action")
         results.append({"actor": actor, "path": path, "status": status, "problemCode": problem_code})
 Path(output).write_text(json.dumps({"ok": True, "probes": results}, indent=2, sort_keys=True) + "\n", encoding="utf-8")

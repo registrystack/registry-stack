@@ -63,12 +63,12 @@ class StatisticsTests(unittest.TestCase):
                     "/versions?accessProfile=publisher"
                 )
                 failures = (
-                    ("/statistics/missing:live", 404, "resource.not_found", "The requested resource was not found.", {}),
-                    ("/statistics/missing:exact", 404, "resource.not_found", "The requested resource was not found.", {}),
-                    ("/statistics/release-refused/", 422, "statistical_dataset.release_refused", "The statistical dataset release operation is not eligible.", {"refusalCode": "period-not-ended"}),
-                    ("/statistics/version-conflict/", 409, "statistical_dataset.version_conflict", "The statistical dataset computation was superseded or its package changed.", {}),
-                    ("/statistics/version-withdrawn/", 410, "statistical_dataset.version_withdrawn", "The statistical dataset version was withdrawn.", {"reasonCode": "source-data-error"}),
-                    ("/statistics/domain-violation:live", 500, "statistical_dataset.domain_violation", "A statistical dataset contains a code outside its declared domain.", {"fieldPath": "statisticalDatasets[id=domain-violation].dimensions[id=category]"}),
+                    ("/statistics/missing:live", 404, "resource.not-found", "The requested resource was not found.", {}),
+                    ("/statistics/missing:exact", 404, "resource.not-found", "The requested resource was not found.", {}),
+                    ("/statistics/release-refused/", 422, "statistical-dataset.release-refused", "The statistical dataset release operation is not eligible.", {"refusalCode": "period-not-ended"}),
+                    ("/statistics/version-conflict/", 409, "statistical-dataset.version-conflict", "The statistical dataset computation was superseded or its package changed.", {}),
+                    ("/statistics/version-withdrawn/", 410, "statistical-dataset.version-withdrawn", "The statistical dataset version was withdrawn.", {"reasonCode": "source-data-error"}),
+                    ("/statistics/domain-violation:live", 500, "statistical-dataset.domain-violation", "A statistical dataset contains a code outside its declared domain.", {"fieldPath": "statisticalDatasets[id=domain-violation].dimensions[id=category]"}),
                 )
                 failure = next((item for item in failures if item[0] in self.path), None)
                 if failure is not None:
@@ -332,16 +332,16 @@ class StatisticsTests(unittest.TestCase):
         with self.assertRaises(BaseRegistryClientError) as missing:
             self.client.statistics_live("missing")
         self.assertEqual(missing.exception.kind, "not-found")
-        self.assertEqual(missing.exception.code, "resource.not_found")
+        self.assertEqual(missing.exception.code, "resource.not-found")
 
         with self.assertRaises(BaseRegistryClientError) as missing_exact:
             self.client.statistics_exact("missing", "2025-01", "2025-02")
         self.assertEqual(missing_exact.exception.kind, "not-found")
-        self.assertEqual(missing_exact.exception.code, "resource.not_found")
+        self.assertEqual(missing_exact.exception.code, "resource.not-found")
 
         with self.assertRaises(BaseRegistryClientError) as refused:
             self.client.statistics_publish("release-refused", "2025-01", "final", "publisher", "refusal-key")
-        self.assertEqual(refused.exception.code, "statistical_dataset.release_refused")
+        self.assertEqual(refused.exception.code, "statistical-dataset.release-refused")
         self.assertEqual(refused.exception.refusal_code, "period-not-ended")
 
         with self.assertRaises(BaseRegistryClientError) as dry_run_refused:
@@ -349,23 +349,23 @@ class StatisticsTests(unittest.TestCase):
                 "release-refused", "2025-01", "final", "publisher"
             )
         self.assertEqual(
-            dry_run_refused.exception.code, "statistical_dataset.release_refused"
+            dry_run_refused.exception.code, "statistical-dataset.release-refused"
         )
         self.assertEqual(dry_run_refused.exception.refusal_code, "period-not-ended")
 
         with self.assertRaises(BaseRegistryClientError) as conflict:
             self.client.statistics_publish("version-conflict", "2025-01", "final", "publisher", "conflict-key")
-        self.assertEqual(conflict.exception.code, "statistical_dataset.version_conflict")
+        self.assertEqual(conflict.exception.code, "statistical-dataset.version-conflict")
 
         with self.assertRaises(BaseRegistryClientError) as withdrawn:
             self.client.statistics_release_version("version-withdrawn", "2025-01", 7, access_profile="reader")
-        self.assertEqual(withdrawn.exception.code, "statistical_dataset.version_withdrawn")
+        self.assertEqual(withdrawn.exception.code, "statistical-dataset.version-withdrawn")
         self.assertEqual(withdrawn.exception.reason_code, "source-data-error")
         self.assertIsNone(withdrawn.exception.refusal_code)
 
         with self.assertRaises(BaseRegistryClientError) as domain:
             self.client.statistics_live("domain-violation", access_profile="reader")
-        self.assertEqual(domain.exception.code, "statistical_dataset.domain_violation")
+        self.assertEqual(domain.exception.code, "statistical-dataset.domain-violation")
         self.assertEqual(
             domain.exception.field_path,
             "statisticalDatasets[id=domain-violation].dimensions[id=category]",

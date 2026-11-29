@@ -141,7 +141,7 @@ def main() -> None:
                 {"data": {"identifier": "0123456789014", "displayName": "Synthetic direct create"}},
                 "person-live-no-crud",
             )
-            if status != 404 or denied.get("code") != "resource.not_found":
+            if status != 404 or denied.get("code") != "resource.not-found":
                 raise SystemExit("the action-only registrar unexpectedly obtained ordinary create authority")
             status, replay = request("/v1/actions/register-person", "registrar", body, "person-live-001")
             if status != 200 or replay != receipt:

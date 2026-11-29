@@ -284,7 +284,7 @@ if refusal.get("code") != "profile.not-authorized" or refusal.get("failedCheck")
 
 missing_path = "/v1/statistics/monthly-discharge-reports/releases/2025-01/versions/2?accessProfile=statistics-reader"
 missing_body, _ = get(missing_path, reader, expected=404)
-if json.loads(missing_body).get("code") != "resource.not_found":
+if json.loads(missing_body).get("code") != "resource.not-found":
     raise SystemExit("the missing release version did not receive the concealed response")
 PY
 
@@ -351,7 +351,7 @@ except urllib.error.HTTPError as error:
     problem = json.load(error)
 else:
     raise SystemExit("withdrawn release remained readable")
-if problem.get("code") != "statistical_dataset.version_withdrawn" or problem.get("reasonCode") != "source-data-error":
+if problem.get("code") != "statistical-dataset.version-withdrawn" or problem.get("reasonCode") != "source-data-error":
     raise SystemExit(f"withdrawn release returned the wrong Problem: {problem}")
 PY
 

@@ -290,7 +290,7 @@ async fn fixed_write_replay_normalizes_native_404_without_source_detail() {
         key,
         json!({"idempotency-key": key, "if-match": validator}),
         json!({"data": {"note": "Updated"}}),
-        json!({"status": 404, "code": "resource.not_found"}),
+        json!({"status": 404, "code": "resource.not-found"}),
         404,
     ))
     .await;
@@ -306,7 +306,7 @@ async fn fixed_write_replay_normalizes_native_404_without_source_detail() {
     let body = refused.body.expect("404 returns a problem");
     assert_eq!(body["status"], 404);
     assert_eq!(body["traceId"].as_str().map(str::len), Some(32));
-    assert!(!body.to_string().contains("resource.not_found"));
+    assert!(!body.to_string().contains("resource.not-found"));
 }
 
 #[tokio::test]

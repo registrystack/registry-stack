@@ -1084,7 +1084,7 @@ fn compile_requirements(
             .map_or(true, |bytes| bytes.len() > MAX_PLAN_SNAPSHOT_BYTES as usize)
     {
         errors.push(Diagnostic::error(
-            "breg.action.commit_guards.targets-bounds",
+            "breg.action.commit-guards.targets-bounds",
             "actions[].commitGuards.targets",
             "action requirements exceed the supported count or byte ceiling",
         ));
@@ -1099,7 +1099,7 @@ fn compile_requirements(
         if let Some(label) = &requirement.label {
             if requirement.reason.is_none() {
                 errors.push(Diagnostic::error(
-                    "breg.action.commit_guards.label-requires-reason",
+                    "breg.action.commit-guards.label-requires-reason",
                     "actions[].commitGuards.targets[].label",
                     "a guard label is the text of the refusal that names the guard's reason, so it requires a reason",
                 ));
@@ -1109,7 +1109,7 @@ fn compile_requirements(
                 || label.chars().any(char::is_control)
             {
                 errors.push(Diagnostic::error(
-                    "breg.action.commit_guards.label-invalid",
+                    "breg.action.commit-guards.label-invalid",
                     "actions[].commitGuards.targets[].label",
                     "a guard label must be non-empty display text of at most 256 bytes without control characters",
                 ));
@@ -1117,7 +1117,7 @@ fn compile_requirements(
         }
         if !seen.insert((&requirement.input, &requirement.field)) {
             errors.push(Diagnostic::error(
-                "breg.action.commit_guards.targets-duplicate",
+                "breg.action.commit-guards.targets-duplicate",
                 "actions[].commitGuards.targets",
                 "an action can require a target field only once per reference input",
             ));
@@ -1125,7 +1125,7 @@ fn compile_requirements(
         }
         let Some(input) = inputs.get(requirement.input.as_str()) else {
             errors.push(Diagnostic::error(
-                "breg.action.commit_guards.targets-input-unknown",
+                "breg.action.commit-guards.targets-input-unknown",
                 "actions[].commitGuards.targets[].input",
                 "an action requirement must name a declared reference input",
             ));
@@ -1133,7 +1133,7 @@ fn compile_requirements(
         };
         let FieldTypeSource::Reference { target, .. } = &input.field_type else {
             errors.push(Diagnostic::error(
-                "breg.action.commit_guards.targets-reference-required",
+                "breg.action.commit-guards.targets-reference-required",
                 "actions[].commitGuards.targets[].input",
                 "an action requirement must name a required reference input used by its effects",
             ));
@@ -1144,7 +1144,7 @@ fn compile_requirements(
                 && matches!(&target_use.source, CompiledActionTargetUseSource::Input { input } if input == &requirement.input)
         }) {
             errors.push(Diagnostic::error(
-                "breg.action.commit_guards.targets-reference-required",
+                "breg.action.commit-guards.targets-reference-required",
                 "actions[].commitGuards.targets[].input",
                 "an action requirement must name a required reference input used by its effects",
             ));
@@ -1203,7 +1203,7 @@ fn compile_requirements(
             .and_then(|entity| entity.fields.get(&requirement.field))
         else {
             errors.push(Diagnostic::error(
-                "breg.action.commit_guards.targets-field-unknown",
+                "breg.action.commit-guards.targets-field-unknown",
                 "actions[].commitGuards.targets[].field",
                 "an action requirement must name a stored field of its reference target",
             ));
@@ -1211,7 +1211,7 @@ fn compile_requirements(
         };
         if field.encryption.is_some() {
             errors.push(Diagnostic::error(
-                "breg.action.commit_guards.targets-field-encrypted",
+                "breg.action.commit-guards.targets-field-encrypted",
                 "actions[].commitGuards.targets[].field",
                 "an action requirement cannot name an encrypted field",
             ));
@@ -1230,7 +1230,7 @@ fn compile_requirements(
                 || !(-365_000..=365_000).contains(&requirement.current_date_offset_days))
         {
             errors.push(Diagnostic::error(
-                "breg.action.commit_guards.current-date-offset-invalid",
+                "breg.action.commit-guards.current-date-offset-invalid",
                 "actions[].commitGuards.targets[].currentDateOffsetDays",
                 "currentDateOffsetDays requires currentDate and must be from -365000 through 365000 whole days",
             ));
@@ -1242,7 +1242,7 @@ fn compile_requirements(
                 || !(-12_000..=12_000).contains(&requirement.current_date_offset_months))
         {
             errors.push(Diagnostic::error(
-                "breg.action.commit_guards.current-date-offset-invalid",
+                "breg.action.commit-guards.current-date-offset-invalid",
                 "actions[].commitGuards.targets[].currentDateOffsetMonths",
                 "currentDateOffsetMonths requires currentDate, cannot be combined with currentDateOffsetDays, and must be from -12000 through 12000 whole months",
             ));
@@ -1300,7 +1300,7 @@ fn compile_requirements(
             || (requirement.current_date.is_some() && field.field_type != FieldTypeSource::Date)
         {
             errors.push(Diagnostic::error(
-                "breg.action.commit_guards.targets-value-invalid",
+                "breg.action.commit-guards.targets-value-invalid",
                 "actions[].commitGuards.targets[]",
                 "a guard declares one typed equality, null check, input equality, integer bound, current-date comparison, or ordered comparison with a required input of the same date, instant, or integer type",
             ));

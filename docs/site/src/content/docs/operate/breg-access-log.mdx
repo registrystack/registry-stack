@@ -150,7 +150,7 @@ from the operational audit.
 ### Record why a record was read or written
 
 An access profile with `requireAccessReason: true` refuses every request that does not carry a
-`Registry-Access-Reason` header, with `400 request.access_reason_required`.
+`Registry-Access-Reason` header, with `400 request.access-reason-required`.
 The header is the reason as UTF-8 text, base64url-encoded without padding.
 It must be sent once, decode to at most 512 bytes, and be neither blank nor contain a control
 character.

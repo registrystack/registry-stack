@@ -33,12 +33,12 @@ def problem(code: str, status: int, detail: str, **extension: str) -> tuple[int,
 
 UNAVAILABLE = problem("service.unavailable", 503, "The Registry mutation service is unavailable.")
 VERSION_CONFLICT = problem(
-    "statistical_dataset.version_conflict",
+    "statistical-dataset.version-conflict",
     409,
     "The statistical dataset computation was superseded or its package changed.",
 )
 DOMAIN_VIOLATION = problem(
-    "statistical_dataset.domain_violation",
+    "statistical-dataset.domain-violation",
     500,
     "A statistical dataset contains a code outside its declared domain.",
     fieldPath="statisticalDatasets[id=enrolments].dimensions[id=category]",

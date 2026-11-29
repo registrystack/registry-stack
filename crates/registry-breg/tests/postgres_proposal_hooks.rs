@@ -482,7 +482,7 @@ async fn native_observers_refuse_callback_candidates_before_action_grant_lookup(
         .await
         .unwrap()
         .get(0);
-    assert_eq!(code, "hook.proposal.observer_only");
+    assert_eq!(code, "hook.proposal.observer-only");
     assert_eq!(count(&fixture, "registry_proposal_state").await, 1);
     assert_eq!(count(&fixture, "registry_proposal_applications").await, 0);
     fixture.finish().await;
@@ -510,14 +510,14 @@ async fn native_observer_candidates_have_no_application_authority_even_under_a_f
     assert_eq!(ordinary.get::<_, String>(0), "refused");
     assert_eq!(
         ordinary.get::<_, String>(1),
-        "hook.proposal.action_without_handler"
+        "hook.proposal.action-without-handler"
     );
     assert_eq!(
         service.deliver_once().await,
         Ok(HookWorkOutcome::DeadLettered)
     );
     let row=fixture.database.admin.query_one("SELECT s.proposal_code FROM registry_internal.registry_webhook_delivery_state s JOIN registry_internal.registry_outbox o USING(event_id) WHERE o.event_type='proposal.started'",&[]).await.unwrap();
-    assert_eq!(row.get::<_, String>(0), "hook.proposal.observer_only");
+    assert_eq!(row.get::<_, String>(0), "hook.proposal.observer-only");
     assert_eq!(count(&fixture, "registry_proposal_state").await, 1);
     assert_eq!(count(&fixture, "registry_proposal_applications").await, 0);
     assert_eq!(

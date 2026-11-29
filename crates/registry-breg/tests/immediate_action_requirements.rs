@@ -97,7 +97,7 @@ fn a_guard_label_is_a_bounded_constant_that_requires_a_reason() {
 
     refused(
         json!({"label": "A label without a reason."}),
-        "breg.action.commit_guards.label-requires-reason",
+        "breg.action.commit-guards.label-requires-reason",
     );
     for label in [
         "".to_owned(),
@@ -108,7 +108,7 @@ fn a_guard_label_is_a_bounded_constant_that_requires_a_reason() {
     ] {
         refused(
             json!({"reason": "parent-inactive", "label": label}),
-            "breg.action.commit_guards.label-invalid",
+            "breg.action.commit-guards.label-invalid",
         );
     }
 
@@ -177,7 +177,7 @@ fn action_requirements_can_compare_a_target_field_to_a_typed_action_input() {
         json!("label");
     let report = format!("{:?}", compile(wrong_type).unwrap_err());
     assert!(
-        report.contains("breg.action.commit_guards.targets-value-invalid"),
+        report.contains("breg.action.commit-guards.targets-value-invalid"),
         "{report}"
     );
 }
@@ -214,7 +214,7 @@ fn current_date_offsets_are_bounded_and_bound_to_current_date() {
     source["actions"]["register-child"]["commitGuards"]["targets"][0]["currentDateOffsetDays"] =
         json!(1);
     assert!(format!("{:?}", compile(source).unwrap_err())
-        .contains("breg.action.commit_guards.current-date-offset-invalid"));
+        .contains("breg.action.commit-guards.current-date-offset-invalid"));
 
     for offset in [-365_001, 365_001] {
         let mut source = ordered_guard_project();
@@ -224,7 +224,7 @@ fn current_date_offsets_are_bounded_and_bound_to_current_date() {
             "currentDateOffsetDays": offset
         }]);
         assert!(format!("{:?}", compile(source).unwrap_err())
-            .contains("breg.action.commit_guards.current-date-offset-invalid"));
+            .contains("breg.action.commit-guards.current-date-offset-invalid"));
     }
 }
 
@@ -243,7 +243,7 @@ fn current_date_month_offsets_are_bounded_bound_to_current_date_and_exclusive_wi
     let refused = |members: Value| {
         let report = format!("{:?}", compile(guard_project(members)).unwrap_err());
         assert!(
-            report.contains("breg.action.commit_guards.current-date-offset-invalid"),
+            report.contains("breg.action.commit-guards.current-date-offset-invalid"),
             "{report}"
         );
     };
@@ -357,7 +357,7 @@ fn the_action_fingerprint_binds_the_direction_and_input_of_an_ordered_guard() {
 
 #[test]
 fn ordered_input_guards_refuse_mismatched_types_unordered_fields_and_unusable_inputs() {
-    let invalid = "breg.action.commit_guards.targets-value-invalid";
+    let invalid = "breg.action.commit-guards.targets-value-invalid";
     for key in ["atLeastFromInput", "atMostFromInput"] {
         for (field, input) in [
             // A date field against an instant input, and the reverse.
@@ -437,7 +437,7 @@ fn action_inputs_can_narrow_a_target_vocabulary_for_values_and_requirements() {
     source["actions"]["register-child"]["commitGuards"]["targets"][0]["equalsFromInput"] =
         json!("expected-status");
     assert!(format!("{:?}", compile(source).unwrap_err())
-        .contains("breg.action.commit_guards.targets-value-invalid"));
+        .contains("breg.action.commit-guards.targets-value-invalid"));
 }
 
 #[test]
@@ -446,22 +446,22 @@ fn action_requirements_reject_unknown_fields_values_and_unbound_inputs() {
         (
             "field",
             json!("unknown-field-canary"),
-            "breg.action.commit_guards.targets-field-unknown",
+            "breg.action.commit-guards.targets-field-unknown",
         ),
         (
             "equals",
             json!("unknown-value-canary"),
-            "breg.action.commit_guards.targets-value-invalid",
+            "breg.action.commit-guards.targets-value-invalid",
         ),
         (
             "input",
             json!("unknown-input-canary"),
-            "breg.action.commit_guards.targets-input-unknown",
+            "breg.action.commit-guards.targets-input-unknown",
         ),
         (
             "input",
             json!("label"),
-            "breg.action.commit_guards.targets-reference-required",
+            "breg.action.commit-guards.targets-reference-required",
         ),
     ] {
         let mut source = support::project();
@@ -486,7 +486,7 @@ fn action_requirements_reject_unknown_fields_values_and_unbound_inputs() {
         }
         requirement.insert("isNull".to_owned(), json!(true));
         assert!(format!("{:?}", compile(source).unwrap_err())
-            .contains("breg.action.commit_guards.targets-value-invalid"));
+            .contains("breg.action.commit-guards.targets-value-invalid"));
     }
     let mut source = support::project();
     source["actions"]["register-child"]["commitGuards"]["targets"][0]["script"] = json!("true");
@@ -570,11 +570,11 @@ fn action_requirements_reject_duplicate_and_optional_reference_checks() {
         .unwrap()
         .push(requirement);
     assert!(format!("{:?}", compile(source).unwrap_err())
-        .contains("breg.action.commit_guards.targets-duplicate"));
+        .contains("breg.action.commit-guards.targets-duplicate"));
     let mut source = support::project();
     source["actions"]["register-child"]["inputs"][0]["required"] = json!(false);
     assert!(format!("{:?}", compile(source).unwrap_err())
-        .contains("breg.action.commit_guards.targets-reference-required"));
+        .contains("breg.action.commit-guards.targets-reference-required"));
 }
 
 #[test]
@@ -611,7 +611,7 @@ fn equality_inputs_must_be_required_and_an_unset_value_is_stated_explicitly() {
     source["actions"]["register-child"]["commitGuards"]["targets"][0]["equalsFromInput"] =
         json!("expected-status");
     assert!(format!("{:?}", compile(source).unwrap_err())
-        .contains("breg.action.commit_guards.targets-value-invalid"));
+        .contains("breg.action.commit-guards.targets-value-invalid"));
 
     let mut source = support::project();
     source["recordTypes"]["parent"]["fields"][0]["required"] = json!(false);
@@ -648,7 +648,7 @@ fn equality_inputs_must_be_required_and_an_unset_value_is_stated_explicitly() {
         .unwrap()
         .remove("isNull");
     assert!(format!("{:?}", compile(source).unwrap_err())
-        .contains("breg.action.commit_guards.targets-value-invalid"));
+        .contains("breg.action.commit-guards.targets-value-invalid"));
 }
 
 /// `support::project()` plus `deactivate-parent`, an immediate Action that

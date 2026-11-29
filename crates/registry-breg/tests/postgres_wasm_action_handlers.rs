@@ -450,7 +450,7 @@ async fn wasm_handlers_execute_refuse_replay_and_apply_multi_effect_effects() {
         "{}",
         missing_target.1
     );
-    assert_eq!(missing_target.1["code"], "resource.not_found");
+    assert_eq!(missing_target.1["code"], "resource.not-found");
     assert_eq!(after_accept, counts(&database, &registry).await);
 
     // The multi-effect guest wires fromEffect and fromInput references and

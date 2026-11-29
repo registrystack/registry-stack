@@ -956,6 +956,65 @@ async fn every_registered_problem_is_accepted_exactly_for_a_direct_write() {
 }
 
 #[tokio::test]
+async fn renamed_problem_requires_the_current_code_and_uri() {
+    let base = problem_response(BRegProblemCode::ResourceNotFound);
+    let code = "resource.not-found";
+    let former_code = "resource.not_found";
+    let uri = "https://id.registrystack.org/problems/registry-breg/resource/not-found";
+    let former_uri = "https://id.registrystack.org/problems/registry-breg/resource/not_found";
+    let cases = [
+        (code, uri, Some(BRegProblemCode::ResourceNotFound)),
+        (former_code, former_uri, None),
+        (code, former_uri, None),
+        (former_code, uri, None),
+    ];
+    let responses = cases.iter().map(|(code, uri, _)| {
+        let mut document: Value = serde_json::from_slice(&base.body).unwrap();
+        document["code"] = json!(code);
+        document["type"] = json!(uri);
+        MockResponse {
+            body: serde_json::to_vec(&document).unwrap(),
+            ..base.clone()
+        }
+    });
+    let fixture = single_attempt_client(
+        std::iter::once(metadata_response())
+            .chain(responses)
+            .collect(),
+    )
+    .await;
+    let metadata = fixture
+        .client
+        .registry_contract(Some("company-writer"))
+        .await
+        .unwrap()
+        .value;
+    let binding = create_binding(&metadata);
+    for (code, _, expected) in cases {
+        let error = fixture
+            .client
+            .create_record(
+                &binding,
+                &create_request(),
+                &key("problem-spelling"),
+                BRegRecordFormat::Json,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.problem_code(), expected, "{code}");
+        assert_eq!(
+            error.kind(),
+            if expected.is_some() {
+                "not-found"
+            } else {
+                "protocol"
+            }
+        );
+    }
+    assert_eq!(fixture.requests.lock().unwrap().len(), 5);
+}
+
+#[tokio::test]
 async fn retired_plan_problems_have_only_generic_unknown_problem_semantics() {
     let retired = MockResponse::json(StatusCode::BAD_REQUEST, json!({
         "type": "https://id.registrystack.org/problems/registry-breg/request/plan_refused",

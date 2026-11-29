@@ -2942,6 +2942,32 @@ fn valid_problem_text(value: &str, maximum_chars: usize) -> bool {
 
 fn valid_unrecognized_problem(document: &ProblemDocument) -> bool {
     !document.code.is_empty()
+        // Retired registered codes do not get the unknown problem fallback.
+        && !matches!(
+            document.code.as_str(),
+            "action.evidence_failed"
+                | "action.guard_failed"
+                | "action.handler_failed"
+                | "external_view.incomplete"
+                | "ingestion.chunk_mismatch"
+                | "ingestion.profile_mismatch"
+                | "ingestion.receipt_erased"
+                | "ingestion.run_blocked"
+                | "ingestion.run_not_open"
+                | "proposal.review_result_mismatch"
+                | "proposal.submission_expired"
+                | "query.cursor_invalid"
+                | "query.filter_required"
+                | "request.access_reason_required"
+                | "resource.not_found"
+                | "runtime.field_encryption.unavailable"
+                | "runtime.not_ready"
+                | "statistical_dataset.domain_violation"
+                | "statistical_dataset.release_refused"
+                | "statistical_dataset.version_conflict"
+                | "statistical_dataset.version_withdrawn"
+                | "unsupported.media_type"
+        )
         && valid_problem_text(&document.code, 128)
         && valid_problem_text(&document.title, 128)
         && valid_problem_text(&document.detail, 256)

@@ -89,8 +89,8 @@ test('a retry ceiling of zero sends a publication once and reports the outcome u
 
 test('a refusal or a failure before commit is never resent and reports the outcome known', async (context) => {
   for (const refusal of [
-    problem('statistical_dataset.version_conflict', 409, 'The statistical dataset computation was superseded or its package changed.'),
-    problem('statistical_dataset.domain_violation', 500, 'A statistical dataset contains a code outside its declared domain.', {
+    problem('statistical-dataset.version-conflict', 409, 'The statistical dataset computation was superseded or its package changed.'),
+    problem('statistical-dataset.domain-violation', 500, 'A statistical dataset contains a code outside its declared domain.', {
       fieldPath: 'statisticalDatasets[id=enrolments].dimensions[id=category]',
     }),
   ]) {

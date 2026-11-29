@@ -945,10 +945,10 @@ mod tests {
             "application/problem+json"
         );
         let problem = body(response).await;
-        assert_eq!(problem["code"], "external_view.incomplete");
+        assert_eq!(problem["code"], "external-view.incomplete");
         assert_eq!(
             problem["type"],
-            "https://id.registrystack.org/problems/registry-breg/external_view/incomplete"
+            "https://id.registrystack.org/problems/registry-breg/external-view/incomplete"
         );
         assert_eq!(problem["title"], "Service Unavailable");
         assert_eq!(problem["status"], 503);

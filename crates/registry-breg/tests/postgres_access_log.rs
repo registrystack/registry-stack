@@ -1396,7 +1396,7 @@ async fn a_request_without_its_required_access_reason_is_refused_before_any_reco
     let record = format!("/v1/records/entries/{RECORD_A}?accessProfile=reasoned");
     let (status, problem) = send_reasoned(&app, &agency, Method::GET, &record, None, None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
-    assert_eq!(problem["code"], "request.access_reason_required");
+    assert_eq!(problem["code"], "request.access-reason-required");
     let (status, problem) = send_reasoned(
         &app,
         &agency,
@@ -1407,7 +1407,7 @@ async fn a_request_without_its_required_access_reason_is_refused_before_any_reco
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
-    assert_eq!(problem["code"], "request.access_reason_required");
+    assert_eq!(problem["code"], "request.access-reason-required");
     let (status, problem) = send_reasoned(
         &app,
         &agency,
@@ -1418,7 +1418,7 @@ async fn a_request_without_its_required_access_reason_is_refused_before_any_reco
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
-    assert_eq!(problem["code"], "request.access_reason_required");
+    assert_eq!(problem["code"], "request.access-reason-required");
     assert_eq!(access_log_rows(&db).await, 0);
     drop(app);
     drop(idp);
@@ -1447,7 +1447,7 @@ async fn an_invalid_access_reason_is_refused_like_a_missing_one() {
         let (status, problem) =
             send_reasoned(&app, &agency, Method::GET, &record, None, Some(invalid)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid:?}: {problem}");
-        assert_eq!(problem["code"], "request.access_reason_required");
+        assert_eq!(problem["code"], "request.access-reason-required");
     }
     assert_eq!(access_log_rows(&db).await, 0);
     drop(app);
@@ -1499,7 +1499,7 @@ async fn the_access_log_route_requires_the_reason_under_a_profile_that_requires_
     let uri = format!("/v1/records/entries/{RECORD_A}/access-log?accessProfile=reasoned");
     let (status, problem) = send_reasoned(&app, &owner, Method::GET, &uri, None, None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
-    assert_eq!(problem["code"], "request.access_reason_required");
+    assert_eq!(problem["code"], "request.access-reason-required");
     let (status, page) = send_reasoned(
         &app,
         &owner,
@@ -2004,7 +2004,7 @@ async fn a_type_without_an_access_log_requires_the_reason_and_stores_nothing() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
-    assert_eq!(problem["code"], "request.access_reason_required");
+    assert_eq!(problem["code"], "request.access-reason-required");
     let (status, body, _) = write_as(
         &app,
         &clerk,

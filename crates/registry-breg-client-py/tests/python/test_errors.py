@@ -42,11 +42,11 @@ class _ProblemHandler(BaseHTTPRequestHandler):
         if record_id == MISSING_RECORD_ID:
             status = 404
             document = {
-                "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found",
+                "type": "https://id.registrystack.org/problems/registry-breg/resource/not-found",
                 "title": "Not Found",
                 "status": 404,
                 "detail": "The requested resource was not found.",
-                "code": "resource.not_found",
+                "code": "resource.not-found",
                 "traceId": TRACE_ID,
             }
         elif record_id == OUTSIDE_WRITE_BOUNDARY_ID:
@@ -109,7 +109,7 @@ class ProblemKindTests(unittest.TestCase):
             self.client.get_record("companies", MISSING_RECORD_ID)
         self.assertEqual(raised.exception.kind, "not-found")
         self.assertEqual(raised.exception.status, 404)
-        self.assertEqual(raised.exception.code, "resource.not_found")
+        self.assertEqual(raised.exception.code, "resource.not-found")
 
     def test_a_write_boundary_refusal_uses_the_core_problem_projection(self) -> None:
         with self.assertRaises(BaseRegistryClientError) as raised:

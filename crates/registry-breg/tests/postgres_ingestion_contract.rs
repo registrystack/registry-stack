@@ -123,7 +123,7 @@ async fn ingestion_operations_publish_exactly_their_producible_problem_codes() {
     }
 }
 
-/// The run read answers 403 `ingestion.profile_mismatch` when the run's
+/// The run read answers 403 `ingestion.profile-mismatch` when the run's
 /// selected profile or bound claim context no longer matches the caller, so
 /// the published read-run entry must carry that response: a producible
 /// refusal outside the published contract is invisible to generated clients
@@ -141,9 +141,9 @@ async fn read_run_publishes_the_profile_mismatch_response() {
         "the published read-run entry is the operation under test"
     );
     let example = &operation["responses"]["403"]["content"]["application/problem+json"]["examples"]
-        ["ingestion.profile_mismatch"];
+        ["ingestion.profile-mismatch"];
     assert_eq!(
-        example["value"]["code"], "ingestion.profile_mismatch",
+        example["value"]["code"], "ingestion.profile-mismatch",
         "the read-run operation publishes the profile-mismatch refusal it can answer with"
     );
     assert_eq!(example["value"]["status"], 403);

@@ -395,13 +395,13 @@ fn reference_target_actions_publish_bounded_availability_contracts() {
     let availability_examples = &openapi["paths"][&route.path]["post"]["responses"]["503"]
         ["content"]["application/problem+json"]["examples"];
     assert_eq!(
-        availability_examples["runtime.field_encryption.unavailable"]["value"],
+        availability_examples["runtime.field-encryption.unavailable"]["value"],
         json!({
-            "type": "https://id.registrystack.org/problems/registry-breg/runtime/field_encryption/unavailable",
+            "type": "https://id.registrystack.org/problems/registry-breg/runtime/field-encryption/unavailable",
             "title": "Service Unavailable",
             "status": 503,
             "detail": "The Registry field-encryption service is unavailable.",
-            "code": "runtime.field_encryption.unavailable",
+            "code": "runtime.field-encryption.unavailable",
             "traceId": "11111111111111111111111111111111",
         })
     );
@@ -418,16 +418,16 @@ fn reference_target_actions_publish_bounded_availability_contracts() {
         .unwrap();
     let invoke_examples = &openapi["paths"][&invoke.path]["post"]["responses"]["503"]["content"]
         ["application/problem+json"]["examples"];
-    assert!(invoke_examples["runtime.field_encryption.unavailable"].is_object());
+    assert!(invoke_examples["runtime.field-encryption.unavailable"].is_object());
     assert_eq!(
         openapi["paths"][&invoke.path]["post"]["responses"]["412"]["content"]
-            ["application/problem+json"]["examples"]["action.guard_failed"]["value"],
+            ["application/problem+json"]["examples"]["action.guard-failed"]["value"],
         json!({
-            "type": "https://id.registrystack.org/problems/registry-breg/action/guard_failed",
+            "type": "https://id.registrystack.org/problems/registry-breg/action/guard-failed",
             "title": "Precondition Failed",
             "status": 412,
             "detail": "The action guard was not satisfied.",
-            "code": "action.guard_failed",
+            "code": "action.guard-failed",
             "traceId": "11111111111111111111111111111111",
         })
     );
@@ -441,7 +441,7 @@ fn reference_target_actions_publish_bounded_availability_contracts() {
     let target_condition_examples = &openapi["paths"][&target_conditions.path]["post"]["responses"]
         ["503"]["content"]["application/problem+json"]["examples"];
     assert!(target_condition_examples
-        .get("runtime.field_encryption.unavailable")
+        .get("runtime.field-encryption.unavailable")
         .is_none());
     assert!(
         openapi["paths"][&target_conditions.path]["post"]["responses"]
@@ -470,14 +470,14 @@ fn reference_target_actions_publish_bounded_availability_contracts() {
     assert!(
         proposal_openapi["paths"][&proposal_route.path]["post"]["responses"]["503"]["content"]
             ["application/problem+json"]["examples"]
-            .get("runtime.field_encryption.unavailable")
+            .get("runtime.field-encryption.unavailable")
             .is_none()
     );
     let proposal_precondition_examples = &proposal_openapi["paths"][&proposal_route.path]["post"]
         ["responses"]["412"]["content"]["application/problem+json"]["examples"];
     assert!(proposal_precondition_examples["precondition.failed"].is_object());
     assert!(proposal_precondition_examples
-        .get("action.guard_failed")
+        .get("action.guard-failed")
         .is_none());
     let proposal_responses = &proposal_openapi["paths"][&proposal_route.path]["post"]["responses"];
     assert!(proposal_responses.get("200").is_none());
@@ -1071,7 +1071,7 @@ fn action_problem_examples_follow_the_execution_that_can_emit_them() {
     assert!(proposal_responses.get("422").is_none());
     assert!(
         proposal_responses["503"]["content"]["application/problem+json"]["examples"]
-            .get("action.evidence_failed")
+            .get("action.evidence-failed")
             .is_none()
     );
 
@@ -1097,7 +1097,7 @@ fn action_problem_examples_follow_the_execution_that_can_emit_them() {
     .unwrap();
     assert!(
         openapi["paths"][&invoke.path]["post"]["responses"]["503"]["content"]
-            ["application/problem+json"]["examples"]["action.evidence_failed"]
+            ["application/problem+json"]["examples"]["action.evidence-failed"]
             .is_object()
     );
 }

@@ -193,7 +193,7 @@ async fn a_refused_read_is_a_failure_never_none_in_force() {
         (
             problem(
                 403,
-                "ingestion.profile_mismatch",
+                "ingestion.profile-mismatch",
                 "Forbidden",
                 "The selected access profile does not match the run's bound profile.",
             ),
@@ -202,7 +202,7 @@ async fn a_refused_read_is_a_failure_never_none_in_force() {
         (
             problem(
                 404,
-                "resource.not_found",
+                "resource.not-found",
                 "Not Found",
                 "The requested resource was not found.",
             ),

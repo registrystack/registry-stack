@@ -820,7 +820,7 @@ fn operation_document(
             json!({"description":"Observed authority or lifecycle condition changed"});
     }
     if matches!(id, "proposals.submit" | "proposals.apply") {
-        document["responses"]["412"]["description"] = json!("Observed authority or lifecycle condition changed, or a Record revision guard failed (`precondition.failed`); a failed field commit guard answers `action.guard_failed` when the selected profile can read it");
+        document["responses"]["412"]["description"] = json!("Observed authority or lifecycle condition changed, or a Record revision guard failed (`precondition.failed`); a failed field commit guard answers `action.guard-failed` when the selected profile can read it");
     }
     if method != "get" && !collection {
         document["responses"]["409"] = json!({"description":"The Proposal was rejected, or the idempotency key was reused with a different request"});

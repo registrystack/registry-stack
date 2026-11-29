@@ -144,7 +144,7 @@ export declare class BaseRegistryClient {
   /**
    * Read the retained receipt of one committed chunk under the run's
    * access profile. An erased receipt answers with the
-   * `ingestion.receipt_erased` problem instead.
+   * `ingestion.receipt-erased` problem instead.
    */
   ingestionChunkReceipt(recordRoute: string, runId: string, chunkIndex: number, profileId: string): Promise<CompleteOutcome>
   /** Tombstone one record against its current strong ETag. */

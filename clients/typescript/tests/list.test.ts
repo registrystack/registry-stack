@@ -301,7 +301,7 @@ test('read refuses a private profile locally and preserves a 404 refusal', async
   const calls: string[] = []
   const client = make(FacilityClient, { baseUrl, token: () => 'fixture', fetch: async url => {
     calls.push(String(url))
-    return new Response(JSON.stringify({ type: 'https://id.registrystack.org/problems/registry-breg/resource/not_found', title: 'Not Found', status: 404, code: 'resource.not_found', detail: 'The requested resource was not found.', traceId: '11111111111111111111111111111111' }),
+    return new Response(JSON.stringify({ type: 'https://id.registrystack.org/problems/registry-breg/resource/not-found', title: 'Not Found', status: 404, code: 'resource.not-found', detail: 'The requested resource was not found.', traceId: '11111111111111111111111111111111' }),
       { status: 404, headers: { 'Content-Type': 'application/problem+json' } })
   } })
   await assert.rejects(client.read('facility', holderId, { accessProfile: 'private' } as never),
