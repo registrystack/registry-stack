@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use registry_adapter_core::{AdapterEndpointBindings, EvidenceConnectionPolicy};
+use registry_adapter_core::{AdapterEndpointBindings, EvidenceConnectionPolicy, RuntimeCredential};
 use registry_platform_audit::{AuditDestination, AuditDestinationError, AuditDestinationKind};
 pub use registry_platform_config::SecretReference;
 use registry_platform_config::{
@@ -21,6 +21,7 @@ use registry_platform_config::{
     RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, SecretProvidersConfig,
 };
 pub use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+use registry_platform_httputil::select::{select_destination, TransportClass};
 use registry_platform_yaml::{
     local_id_collision_diagnostics, AuthoredId, BoundedU32, BoundedU64, Diagnostic, Digest,
     DisplayText, Document, EnvelopeRule, Expect, ExternalId, FormatSpec, Invalid, LocalId, Reader,
@@ -2860,6 +2861,34 @@ impl RuntimeConfig {
             }
             for (endpoint_index, endpoint) in bindings.endpoints.iter().enumerate() {
                 let endpoint_pointer = format!("{pointer}/endpoints/{endpoint_index}");
+                if endpoint.tls_trust_profile.is_some() || endpoint.mtls_identity.is_some() {
+                    let token_destination = match &endpoint.credential {
+                        Some(RuntimeCredential::Oauth2ClientCredentials {
+                            token_endpoint, ..
+                        })
+                        | Some(RuntimeCredential::Oauth2PrivateKeyJwt { token_endpoint, .. }) => {
+                            Some(("credential/tokenEndpoint", token_endpoint))
+                        }
+                        _ => None,
+                    };
+                    // The same trust and client identity are used for the data
+                    // request and any token exchange. Check both before capture.
+                    let destinations = [Some(("baseUrl", &endpoint.base_url)), token_destination];
+                    for (member, url) in destinations.into_iter().flatten() {
+                        if select_destination(&url.to_url(), Some(TransportClass::VerifiedTls), &[])
+                            .is_err()
+                        {
+                            findings.push(RuntimeFinding::at_value(
+                                RUNTIME_SOURCE_CONNECTION_CODE,
+                                &format!("{endpoint_pointer}/{member}"),
+                                ConfigError::Invalid(
+                                    "the source destination must use https when TLS trust or client identity is configured",
+                                ),
+                                "Use an https URL for each destination that uses the configured TLS material.",
+                            ));
+                        }
+                    }
+                }
                 let mut check_reference = |member: &str, reference: &str| {
                     if providers_enabled
                         && self
@@ -2879,21 +2908,21 @@ impl RuntimeConfig {
                 };
                 if let Some(credential) = &endpoint.credential {
                     match credential {
-                        registry_adapter_core::RuntimeCredential::None {} => {}
-                        registry_adapter_core::RuntimeCredential::Basic {
+                        RuntimeCredential::None {} => {}
+                        RuntimeCredential::Basic {
                             username_ref,
                             password_ref,
                         } => {
                             check_reference("credential/usernameRef", username_ref.as_str());
                             check_reference("credential/passwordRef", password_ref.as_str());
                         }
-                        registry_adapter_core::RuntimeCredential::StaticAuthorization {
-                            token_ref,
-                        } => check_reference("credential/tokenRef", token_ref.as_str()),
-                        registry_adapter_core::RuntimeCredential::StaticApiKey { value_ref } => {
+                        RuntimeCredential::StaticAuthorization { token_ref } => {
+                            check_reference("credential/tokenRef", token_ref.as_str())
+                        }
+                        RuntimeCredential::StaticApiKey { value_ref } => {
                             check_reference("credential/valueRef", value_ref.as_str());
                         }
-                        registry_adapter_core::RuntimeCredential::Oauth2ClientCredentials {
+                        RuntimeCredential::Oauth2ClientCredentials {
                             client_id_ref,
                             client_secret_ref,
                             ..
@@ -2904,7 +2933,7 @@ impl RuntimeConfig {
                                 client_secret_ref.as_str(),
                             );
                         }
-                        registry_adapter_core::RuntimeCredential::Oauth2PrivateKeyJwt {
+                        RuntimeCredential::Oauth2PrivateKeyJwt {
                             client_id_ref,
                             client_assertion_key_ref,
                             ..
