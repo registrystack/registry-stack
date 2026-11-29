@@ -419,12 +419,13 @@ pub struct DestinationClient {
 }
 
 impl DestinationClient {
-    /// Send `request` when its URL has the selection's own origin and any
-    /// `Host` header it carries names the selection's own authority.
+    /// Send `request` when its URL has the selection's own origin and no user
+    /// information, and any `Host` header names the selection's authority.
     ///
     /// # Errors
     ///
-    /// [`DestinationClientError::OriginNotSelected`] for any other origin and
+    /// [`DestinationClientError::OriginNotSelected`] for any other origin or
+    /// URL user information and
     /// [`DestinationClientError::HostNotSelected`] for a `Host` header that
     /// names another authority, or for more than one `Host` header, both
     /// before anything is resolved or dialled, and
@@ -466,7 +467,7 @@ impl std::fmt::Debug for DestinationClient {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum DestinationClientError {
-    /// The request's URL is not the selection's own origin.
+    /// The request's URL carries user information or has a different origin.
     #[error("the request is not addressed to the selected destination's origin")]
     OriginNotSelected,
     /// The request's `Host` header names an authority other than the
@@ -703,7 +704,7 @@ impl FetchUrlPolicy {
             });
         }
 
-        if !url.username().is_empty() || url.password().is_some() {
+        if select::has_url_userinfo(url) {
             return Err(FetchUrlError::UserInfoDenied);
         }
 
@@ -1658,6 +1659,25 @@ mod tests {
             .expect("the selected origin is reached");
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_selected_client_refuses_url_user_information_before_resolution() {
+        let selected = selection("https://records.example.test/", None, &[]);
+        let client = OutboundClientBuilder::new()
+            .destination_resolved_by(&selected, std::sync::Arc::new(FixedAnswers(Vec::new())))
+            .try_build()
+            .expect("the TLS destination builds");
+        let mut request_url = selected.url().clone();
+        request_url
+            .set_username("fixture-user")
+            .expect("test URL has a host");
+        let error = client
+            .execute(reqwest::Request::new(reqwest::Method::GET, request_url))
+            .await
+            .expect_err("user information is refused");
+        assert!(matches!(error, DestinationClientError::OriginNotSelected));
+        assert!(!format!("{error:?} {error}").contains("fixture-user"));
     }
 
     /// The selected client confines the HTTP authority as well as the

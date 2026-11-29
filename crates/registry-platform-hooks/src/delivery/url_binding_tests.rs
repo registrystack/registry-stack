@@ -470,6 +470,29 @@ fn a_private_plain_text_destination_activates_under_its_ranges() {
     );
 }
 
+#[test]
+fn activation_refuses_an_out_of_bounds_hook_request_before_signing_key_lookup() {
+    let directory = tempfile::tempdir().expect("test directory");
+    let secrets = SecretResolver::new([SecretProvider::File], directory.path())
+        .expect("test resolver with a missing signing key");
+    let config = declared_destination(
+        "http://receiver:9000/hooks",
+        Some("private-network-plaintext"),
+        &["172.16.0.0/12"],
+    );
+    let result = activate_url_hook_destination(
+        SCHEDULING_BINDING_SCHEMA,
+        "events",
+        &config,
+        &secrets,
+        registry_platform_httputil::destination::MAX_DESTINATION_REQUEST_BODY_BYTES + 1,
+    );
+    assert!(matches!(
+        result,
+        Err(UrlHookActivationError::InvalidDestination)
+    ));
+}
+
 /// A retained delivery row is refused once its destination changed, so the
 /// ranges and a private plain-text transport enter the binding digest. A
 /// transport the URL already implies leaves the digest as it was.

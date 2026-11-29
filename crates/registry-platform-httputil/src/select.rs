@@ -76,12 +76,12 @@ impl SelectedDestination {
         profile_admits_credential_exchange(self.profile)
     }
 
-    /// Whether `url` has the selection's own origin: the same scheme, host
-    /// and port. A consumer that joins or follows URLs checks each one here
-    /// before a client confined to this selection sends to it.
+    /// Whether `url` has the selection's own scheme, host and port and
+    /// carries no user information. A consumer that joins or follows URLs
+    /// checks each one here before a client confined to this selection sends.
     #[must_use]
     pub fn admits_url(&self, url: &Url) -> bool {
-        url.origin() == self.url.origin()
+        !has_url_userinfo(url) && url.origin() == self.url.origin()
     }
 
     /// Whether `authority`, the value of a `Host` header, names the
@@ -150,6 +150,10 @@ impl SelectedDestination {
     pub(crate) fn url(&self) -> &Url {
         &self.url
     }
+}
+
+pub(crate) fn has_url_userinfo(url: &Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
 }
 
 /// The host of a `Host` header value, read by
@@ -268,7 +272,7 @@ impl fmt::Debug for SelectedDestination {
 ///
 /// The ranges are checked by the rule [`FixedDestinationPolicy::new`]
 /// applies: at most [`MAX_DESTINATION_PRIVATE_CIDRS`], never a single cloud
-/// metadata address.
+/// metadata address. Every transport refuses URL user information.
 ///
 /// [`FixedDestinationPolicy::new`]: crate::destination::FixedDestinationPolicy::new
 pub fn select_destination(
@@ -276,6 +280,9 @@ pub fn select_destination(
     declared: Option<TransportClass>,
     allowed_private_cidrs: &[PrivateRange],
 ) -> Result<SelectedDestination, DestinationSelectionError> {
+    if has_url_userinfo(url) {
+        return Err(DestinationSelectionError::UserInfoDenied);
+    }
     let https = match url.scheme() {
         "https" => true,
         "http" => false,
@@ -463,7 +470,7 @@ fn validate_selected_fetch_resolved_by(
     lookup: impl FnOnce(&Url) -> Result<Vec<SocketAddr>, crate::FetchUrlError>,
 ) -> Result<crate::ValidatedFetchUrl, crate::FetchUrlError> {
     let url = &selected.url;
-    if !url.username().is_empty() || url.password().is_some() {
+    if has_url_userinfo(url) {
         return Err(crate::FetchUrlError::UserInfoDenied);
     }
     let port = url
@@ -527,6 +534,8 @@ fn private_networks(ranges: &[PrivateRange]) -> Result<Vec<IpNet>, DestinationSe
 pub enum DestinationSelectionError {
     #[error("the destination URL uses a scheme other than http or https")]
     UnsupportedScheme,
+    #[error("the destination URL carries user information")]
+    UserInfoDenied,
     #[error("the destination uses http to a host that is not loopback")]
     PrivateNetworkNotDeclared,
     #[error("the destination is private plain text with no private range")]
@@ -557,6 +566,7 @@ impl DestinationSelectionError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::UnsupportedScheme => "platform.destination.unsupported-scheme",
+            Self::UserInfoDenied => "platform.destination.userinfo-denied",
             Self::PrivateNetworkNotDeclared => "platform.destination.private-network-not-declared",
             Self::PrivateNetworkRequiresRanges => {
                 "platform.destination.private-network-requires-ranges"
@@ -581,6 +591,7 @@ impl DestinationSelectionError {
             Self::UnsupportedScheme => {
                 "Use an https URL, or an http URL with the transport that matches its host."
             }
+            Self::UserInfoDenied => "Remove the user information from the destination URL.",
             Self::PrivateNetworkNotDeclared => {
                 "Write transport: private-network-plaintext and allowedPrivateCidrs with the receiver's range, or serve it over https."
             }
@@ -1362,9 +1373,31 @@ mod tests {
     }
 
     #[test]
+    fn the_selector_refuses_url_user_information_in_each_transport() {
+        for (raw, declared, ranges) in [
+            ("https://fixture-user@records.example.test/", None, &[][..]),
+            (
+                "http://:fixture-user@127.0.0.1:8080/",
+                Some(TransportClass::LoopbackPlaintext),
+                &[][..],
+            ),
+            (
+                "http://fixture-user@records:8080/",
+                Some(TransportClass::PrivateNetworkPlaintext),
+                &["10.0.0.0/8"][..],
+            ),
+        ] {
+            let error = refusal(raw, declared, ranges);
+            assert_eq!(error.code(), "platform.destination.userinfo-denied");
+            assert!(!format!("{error:?} {error}").contains("fixture-user"));
+        }
+    }
+
+    #[test]
     fn every_refusal_has_a_platform_code_and_a_value_free_fix() {
         let all = [
             DestinationSelectionError::UnsupportedScheme,
+            DestinationSelectionError::UserInfoDenied,
             DestinationSelectionError::PrivateNetworkNotDeclared,
             DestinationSelectionError::PrivateNetworkRequiresRanges,
             DestinationSelectionError::TransportSchemeMismatch,
@@ -1846,11 +1879,9 @@ mod tests {
 
     #[test]
     fn a_selected_fetch_refuses_userinfo_without_echoing_it() {
-        let selected = select(
-            "https://reader:fetch-canary@records.example.test/",
-            None,
-            &[],
-        );
+        let mut selected = select("https://records.example.test/", None, &[]);
+        // The selector refuses this URL. Exercise the fetch check separately.
+        selected.url = url("https://reader:fetch-canary@records.example.test/");
         let (result, asked) = fetch(&selected, &["93.184.216.34"]);
         let error = result.expect_err("userinfo is refused");
         assert!(

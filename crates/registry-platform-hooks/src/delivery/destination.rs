@@ -95,15 +95,38 @@ impl UrlDestination {
     ///
     /// [`UrlDestinationError`] names which part was refused, never a value.
     pub fn new(parts: UrlDestinationParts) -> Result<Self, UrlDestinationError> {
-        let request_template = EventDestinationRequestTemplate::signed_event_delivery(
+        let request_template = Self::prepare_request_template(
+            &parts.policy,
             &parts.request_target,
             parts.maximum_payload_bytes,
-            MAX_DESTINATION_TARGET_BYTES
-                + MAX_DESTINATION_REQUEST_HEADER_BYTES
-                + parts.maximum_payload_bytes,
+        )?;
+        Ok(Self::from_prepared_request(parts, request_template))
+    }
+
+    pub(super) fn prepare_request_template(
+        policy: &EventDestinationPolicy,
+        request_target: &str,
+        maximum_payload_bytes: usize,
+    ) -> Result<EventDestinationRequestTemplate, UrlDestinationError> {
+        let request_template = EventDestinationRequestTemplate::signed_event_delivery(
+            request_target,
+            maximum_payload_bytes,
+            maximum_payload_bytes.saturating_add(
+                MAX_DESTINATION_TARGET_BYTES + MAX_DESTINATION_REQUEST_HEADER_BYTES,
+            ),
         )
         .map_err(|_| UrlDestinationError::InvalidBinding)?;
-        Ok(Self {
+        policy
+            .validate_request_template(&request_template)
+            .map_err(|_| UrlDestinationError::InvalidBinding)?;
+        Ok(request_template)
+    }
+
+    pub(super) fn from_prepared_request(
+        parts: UrlDestinationParts,
+        request_template: EventDestinationRequestTemplate,
+    ) -> Self {
+        Self {
             binding_digest: parts.binding_digest,
             request_target: parts.request_target,
             policy: Arc::new(parts.policy),
@@ -111,7 +134,7 @@ impl UrlDestination {
             keys: parts.keys,
             attempt_timeout: parts.attempt_timeout,
             maximum_attempts: parts.maximum_attempts,
-        })
+        }
     }
 
     /// Digest of this destination's non-secret deployment binding.
