@@ -113,7 +113,7 @@ mod identity_facts;
 
 #[derive(Subcommand)]
 enum GenerateTopic {
-    /// Describe the clients and policies of one configured issuer.
+    /// Describe the clients and access profiles of one configured issuer.
     IdentityFacts {
         /// Output file to create.
         #[arg(long, value_name = "FILE")]
@@ -265,7 +265,7 @@ enum Command {
         #[command(flatten)]
         service: Service,
     },
-    /// List the runs the current caller policy permits, newest admission first.
+    /// List the runs the current access profile permits, newest admission first.
     List {
         #[arg(long,default_value_t=20,value_parser=clap::value_parser!(u32).range(1..=100))]
         /// Number of most recent runs to return, from 1 through 100.
@@ -892,9 +892,9 @@ fn escape_controls(text: &str) -> String {
 fn refusal_advice(problem: ProblemCode) -> Option<&'static str> {
     Some(match problem {
         ProblemCode::AuthenticationRefused => "Write a current access token, issued by the deployment's configured issuer to an admitted client, into the --token-file file.",
-        ProblemCode::OperationNotAuthorized => "Use a token whose client and scopes match a caller policy that lists this action and, for a run action, this workflow; deployment-wide actions need a policy with operator: true.",
+        ProblemCode::OperationNotAuthorized => "Use a token whose client and scopes match an access profile that lists this action and, for a run action, this workflow; deployment-wide actions need an access profile with operator: true.",
         ProblemCode::WorkflowNotServed => "Name a workflow this deployment serves; its operator lists them with coordinatorctl deployment-status.",
-        ProblemCode::RunNotVisible => "Check --run; without operator authority a caller reaches only the runs it started, and only in workflows its policy lists.",
+        ProblemCode::RunNotVisible => "Check --run; without operator authority a caller reaches only the runs it started, and only in workflows its access profile lists.",
         ProblemCode::InputInvalid => "Correct the --input file to satisfy the workflow's declared input schema and value bounds.",
         ProblemCode::IdempotencyKeyInvalid => "Write an idempotency key of 1 to 256 bytes into the --key-file file.",
         ProblemCode::IdempotencyKeyReused => "This idempotency key already started a run with different input; resend the original input to reach that run, or use another key for a different operation.",

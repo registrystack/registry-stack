@@ -84,13 +84,13 @@ async fn router_in_posture(
     let auth = &mut deployment["authentication"];
     auth.as_object_mut()
         .unwrap()
-        .retain(|key, _| key == "policies");
+        .retain(|key, _| key == "accessProfiles");
     auth["issuers"] = json!({"main": {
         "issuer": ISSUER, "audience": AUDIENCE,
         "jwksSource": {"type":"static", "documentRef":"secret:file/keys.json"},
-        "allowedClients": "from-policies", "scopeClaim": "scope",
+        "allowedClients": "from-access-profiles", "scopeClaim": "scope",
     }});
-    auth["policies"][CLIENT]["actions"] = json!(["status"]);
+    auth["accessProfiles"][CLIENT]["actions"] = json!(["status"]);
 
     let runtime_file = root.join("runtime.yaml");
     fs::write(&runtime_file, document.to_string()).unwrap();

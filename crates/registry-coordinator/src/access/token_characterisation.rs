@@ -61,7 +61,9 @@ async fn authenticator_in_posture(
     } else {
         "scope"
     };
-    let policy = ClientPolicy {
+    let client = client_of(&case.fixture).unwrap_or_else(|| PLACEHOLDER_CLIENT.into());
+    let policy = AccessProfile {
+        requester_clients: vec![client],
         subjects: vec![literal(&case.fixture, "sub").unwrap_or_else(|| PLACEHOLDER_SUBJECT.into())],
         required_scopes: vec![case
             .fixture
@@ -82,12 +84,11 @@ async fn authenticator_in_posture(
         actions: vec![Action::Start, Action::Status],
         operator: false,
     };
-    let client = client_of(&case.fixture).unwrap_or_else(|| PLACEHOLDER_CLIENT.into());
     let mut entry = json!({
         "issuer": case.issuer,
         "audience": case.audience,
         "jwksSource": {"type": "static", "documentRef": format!("secret:file/{KEY_FILE}")},
-        "allowedClients": "from-policies",
+        "allowedClients": "from-access-profiles",
     });
     if recipe {
         entry["scopeClaim"] = json!(scope_claim);
@@ -102,7 +103,7 @@ async fn authenticator_in_posture(
             entry["actorKind"] = json!(kind);
         }
     }
-    let access = json!({"issuers": {"main": entry}, "policies": {(client): policy}});
+    let access = json!({"issuers": {"main": entry}, "accessProfiles": {"caller": policy}});
     let runtime =
         include_str!("../../../../products/coordinator/examples/single-flow-runtime.yaml");
     let start = runtime

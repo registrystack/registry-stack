@@ -1375,18 +1375,17 @@ pub fn runtime_schema() -> Result<String> {
             {"required":["expectedDigest"], "properties":{"expectedDigest":{"$ref":"#/$defs/Digest"}}}
         ], "unevaluatedProperties":false}
     });
-    schema["$defs"]["ClientPolicy"]["properties"]["workflows"]["items"] = json!({
+    schema["$defs"]["AccessProfile"]["properties"]["workflows"]["items"] = json!({
         "$ref":"#/$defs/ExternalId", "maxLength":64, "pattern":"^[A-Za-z0-9_-]+$"
     });
     schema["$defs"]["AuthorizationConfig"]["properties"]["clientId"]["maxLength"] = json!(256);
-    schema["$defs"]["AccessConfig"]["properties"]["policies"] = json!({
-        "type":"object", "minProperties":1, "maxProperties":64,
-        "propertyNames":{"$ref":"#/$defs/ExternalId", "maxLength":128},
-        "additionalProperties":{"$ref":"#/$defs/ClientPolicy"}
-    });
+    schema["$defs"]["AccessConfig"]["properties"]["accessProfiles"]["propertyNames"] =
+        json!({"$ref":"#/$defs/LocalId"});
+    schema["$defs"]["AccessProfile"]["properties"]["requesterClients"]["items"] =
+        json!({"$ref":"#/$defs/ExternalId", "maxLength":128});
     schema["$defs"]["IssuerConfig"]["properties"]["assertionIssuers"] =
         shared["$defs"]["OidcClientsConfig"]["properties"]["assertionIssuers"].clone();
-    schema["$defs"]["ClientPolicy"]["allOf"] = json!([{
+    schema["$defs"]["AccessProfile"]["allOf"] = json!([{
         "if":{"properties":{"actions":{"items":{"enum":["doctor", "restore-hold", "release-restore-hold", "release-admission-hold", "complete-execution-recovery", "retain"]}}}},
         "then":{"not":{"required":["workflows"]}},
         "else":{"required":["workflows"]}

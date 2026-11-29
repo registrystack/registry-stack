@@ -160,12 +160,16 @@ fn removed_jwks_tag_names_the_shared_type_replacement_without_values() {
 }
 
 #[test]
-fn policies_and_the_issuer_client_rule_are_separate_members() {
+fn access_profiles_and_the_issuer_client_rule_are_separate_members() {
     let original = yaml_value(SCHEDULING_RUNTIME).unwrap();
     let config = load(&original.to_string()).unwrap();
     let access = &config.deployment.as_ref().unwrap().authentication;
-    assert!(access.policies.contains_key("institution-producer"));
-    assert!(access.policies.contains_key("institution-operator"));
+    assert!(access
+        .access_profiles
+        .contains_key(&registry_platform_yaml::LocalId::new("institution-producer").unwrap()));
+    assert!(access
+        .access_profiles
+        .contains_key(&registry_platform_yaml::LocalId::new("institution-operator").unwrap()));
     let roundtrip = config.document().unwrap();
     assert!(roundtrip["deployment"]["authentication"]
         .get("allowedClients")
@@ -180,7 +184,7 @@ fn policies_and_the_issuer_client_rule_are_separate_members() {
         .unwrap();
     for value in [json!({}), json!([]), json!("unrestricted"), Value::Null] {
         let mut document = original.clone();
-        document["deployment"]["authentication"]["policies"] = value;
+        document["deployment"]["authentication"]["accessProfiles"] = value;
         assert!(load(&document.to_string()).is_err());
         #[cfg(feature = "schema")]
         assert!(!validator.is_valid(&document));
@@ -195,36 +199,39 @@ fn policies_and_the_issuer_client_rule_are_separate_members() {
     #[cfg(feature = "schema")]
     assert!(!validator.is_valid(&legacy));
     let mut duplicated = original;
-    duplicated["deployment"]["authentication"]["policies"]["institution-producer"]["clientId"] =
-        json!(CANARY);
+    duplicated["deployment"]["authentication"]["accessProfiles"]["institution-producer"]
+        ["clientId"] = json!(CANARY);
     let error = refused(&duplicated.to_string());
     assert_eq!(
         error.field.as_deref(),
-        Some("/deployment/authentication/policies/institution-producer/clientId")
+        Some("/deployment/authentication/accessProfiles/institution-producer/clientId")
     );
     assert!(!error.to_string().contains(CANARY));
 }
 
 #[test]
-fn exact_client_keys_keep_external_identity_grammar_and_source_addressing() {
+fn requester_clients_keep_external_identity_grammar_and_profiles_use_local_ids() {
     let mut document = yaml_value(SCHEDULING_RUNTIME).unwrap();
-    let policies = document["deployment"]["authentication"]["policies"]
-        .as_object_mut()
-        .unwrap();
-    let policy = policies.remove("institution-producer").unwrap();
-    policies.insert("urn:client:institution.v1/producer~primary".into(), policy);
+    let client = "urn:client:institution.v1/producer~primary";
+    let profile =
+        &mut document["deployment"]["authentication"]["accessProfiles"]["institution-producer"];
+    profile["requesterClients"] = json!([client]);
     let config = load(&document.to_string()).unwrap();
-    assert!(config
-        .deployment
-        .as_ref()
-        .unwrap()
-        .authentication
-        .policies
-        .contains_key("urn:client:institution.v1/producer~primary"));
-    document["deployment"]["authentication"]["policies"]
-        ["urn:client:institution.v1/producer~primary"]["workflows"] = json!(["invalid.workflow"]);
+    let id = registry_platform_yaml::LocalId::new("institution-producer").unwrap();
+    assert_eq!(
+        config
+            .deployment
+            .as_ref()
+            .unwrap()
+            .authentication
+            .access_profiles[&id]
+            .requester_clients,
+        [client]
+    );
+    document["deployment"]["authentication"]["accessProfiles"]["institution-producer"]
+        ["workflows"] = json!(["invalid.workflow"]);
     let error = refused(&document.to_string());
-    let pointer = "/deployment/authentication/policies/urn:client:institution.v1~1producer~0primary/workflows";
+    let pointer = "/deployment/authentication/accessProfiles/institution-producer/workflows";
     assert_eq!(error.field.as_deref(), Some(pointer));
     let diagnostic = error
         .diagnostics
@@ -988,8 +995,8 @@ fn caller_policy_flow_ids_use_the_workflow_name_grammar() {
     ] {
         let mut document = original.clone();
         let invalid_type = invalid.chars().any(char::is_control);
-        document["deployment"]["authentication"]["policies"]["institution-producer"]["workflows"] =
-            json!([invalid]);
+        document["deployment"]["authentication"]["accessProfiles"]["institution-producer"]
+            ["workflows"] = json!([invalid]);
         let error = refused(&serde_norway::to_string(&document).unwrap());
         if invalid_type {
             assert!(matches!(
@@ -1004,8 +1011,8 @@ fn caller_policy_flow_ids_use_the_workflow_name_grammar() {
     // Policy entries may name other or retained workflows, not just the active
     // package. Offline syntax checks do not load a package or contact its issuer.
     let mut document = original;
-    document["deployment"]["authentication"]["policies"]["institution-producer"]["workflows"] =
-        json!(["a".repeat(64), "Retained_flow-1"]);
+    document["deployment"]["authentication"]["accessProfiles"]["institution-producer"]
+        ["workflows"] = json!(["a".repeat(64), "Retained_flow-1"]);
     load(&serde_norway::to_string(&document).unwrap()).unwrap();
 }
 
@@ -1025,7 +1032,7 @@ fn caller_policies_list_the_exact_subjects_they_admit() {
         .unwrap();
     let with_subjects = |policy: &str, subjects: Option<Value>| {
         let mut document = original.clone();
-        let entry = &mut document["deployment"]["authentication"]["policies"][policy];
+        let entry = &mut document["deployment"]["authentication"]["accessProfiles"][policy];
         match subjects {
             Some(subjects) => entry["subjects"] = subjects,
             None => {
@@ -1044,7 +1051,7 @@ fn caller_policies_list_the_exact_subjects_they_admit() {
         let accepted = with_subjects(policy, Some(listed.clone()));
         let config = load(&serde_norway::to_string(&accepted).unwrap()).unwrap();
         assert_eq!(
-            config.document().unwrap()["deployment"]["authentication"]["policies"][policy]
+            config.document().unwrap()["deployment"]["authentication"]["accessProfiles"][policy]
                 ["subjects"],
             listed,
             "{policy}"
@@ -1054,7 +1061,7 @@ fn caller_policies_list_the_exact_subjects_they_admit() {
     }
 
     for policy in ["institution-producer", "institution-operator"] {
-        let field = format!("/deployment/authentication/policies/{policy}");
+        let field = format!("/deployment/authentication/accessProfiles/{policy}");
 
         // Omitting the list fails closed.
         let missing = with_subjects(policy, None);
@@ -1174,11 +1181,12 @@ fn flows_scope_run_actions_and_deployment_operators_list_none() {
         .unwrap();
     let with_operator = |policy: Value| {
         let mut document = original.clone();
-        document["deployment"]["authentication"]["policies"]["institution-operator"] = policy;
+        document["deployment"]["authentication"]["accessProfiles"]["institution-operator"] = policy;
         document
     };
 
     let deployment_operator = with_operator(json!({
+        "requesterClients": ["institution-operator"],
         "subjects": ["platform-operator"],
         "requiredScopes": ["coordinator:operate"],
         "actions": DEPLOYMENT_ACTIONS,
@@ -1191,13 +1199,13 @@ fn flows_scope_run_actions_and_deployment_operators_list_none() {
     // A flow list on a policy without run actions would read as a limit it is
     // not, so it is refused rather than ignored.
     let mut listed = deployment_operator.clone();
-    listed["deployment"]["authentication"]["policies"]["institution-operator"]["workflows"] =
+    listed["deployment"]["authentication"]["accessProfiles"]["institution-operator"]["workflows"] =
         json!(["delayed-follow-up"]);
     let error = refused(&serde_norway::to_string(&listed).unwrap());
     assert_eq!(error.code, "coordinator.access.configuration");
     assert_eq!(
         error.field.as_deref(),
-        Some("/deployment/authentication/policies/institution-operator/workflows")
+        Some("/deployment/authentication/accessProfiles/institution-operator/workflows")
     );
     let advice = error.suggested_action.as_deref().unwrap();
     assert!(advice.contains("remove workflows"), "{advice}");
@@ -1210,7 +1218,7 @@ fn flows_scope_run_actions_and_deployment_operators_list_none() {
         ("institution-operator", json!(["doctor", "reconcile"]), true),
     ] {
         let mut document = original.clone();
-        let policy = &mut document["deployment"]["authentication"]["policies"][index];
+        let policy = &mut document["deployment"]["authentication"]["accessProfiles"][index];
         policy.as_object_mut().unwrap().remove("workflows");
         policy["actions"] = actions.clone();
         policy["operator"] = json!(operator);
@@ -1218,7 +1226,7 @@ fn flows_scope_run_actions_and_deployment_operators_list_none() {
         assert_eq!(error.code, "coordinator.access.configuration", "{actions}");
         assert_eq!(
             error.field.as_deref(),
-            Some(format!("/deployment/authentication/policies/{index}/workflows").as_str()),
+            Some(format!("/deployment/authentication/accessProfiles/{index}/workflows").as_str()),
             "{actions}"
         );
         let advice = error.suggested_action.as_deref().unwrap();
@@ -1227,13 +1235,13 @@ fn flows_scope_run_actions_and_deployment_operators_list_none() {
 
     // Deployment-wide actions stay an operator's, with or without flows.
     let mut not_operator = deployment_operator.clone();
-    not_operator["deployment"]["authentication"]["policies"]["institution-operator"]["operator"] =
-        json!(false);
+    not_operator["deployment"]["authentication"]["accessProfiles"]["institution-operator"]
+        ["operator"] = json!(false);
     let error = refused(&serde_norway::to_string(&not_operator).unwrap());
     assert_eq!(error.code, "coordinator.access.configuration");
     assert_eq!(
         error.field.as_deref(),
-        Some("/deployment/authentication/policies/institution-operator/actions")
+        Some("/deployment/authentication/accessProfiles/institution-operator/actions")
     );
     assert!(error
         .suggested_action
@@ -1658,7 +1666,7 @@ fn shared_runtime_reports_all_unknown_members_and_refuses_null_and_duplicate_set
         Some("/connections/applications/profile")
     );
     let mut document = yaml_value(SCHEDULING_RUNTIME).unwrap();
-    let policies = &mut document["deployment"]["authentication"]["policies"];
+    let policies = &mut document["deployment"]["authentication"]["accessProfiles"];
     policies["institution-producer"]["actions"] = json!(["start", "start"]);
     let error = refused(&document.to_string());
     assert_eq!(error.code, "config.duplicate-item");
@@ -1666,7 +1674,7 @@ fn shared_runtime_reports_all_unknown_members_and_refuses_null_and_duplicate_set
         .field
         .as_deref()
         .unwrap()
-        .starts_with("/deployment/authentication/policies/institution-producer/actions"));
+        .starts_with("/deployment/authentication/accessProfiles/institution-producer/actions"));
 }
 
 const SINGLE_FLOW: &str =
@@ -1805,7 +1813,8 @@ fn two_flow_example_serves_two_example_projects() {
         config.validate_workflow(&definition.workflow).unwrap();
         flows.push(definition.workflow.id.clone());
     }
-    let policies = yaml_value(&text).unwrap()["deployment"]["authentication"]["policies"].clone();
+    let policies =
+        yaml_value(&text).unwrap()["deployment"]["authentication"]["accessProfiles"].clone();
     for flow in &flows {
         assert!(
             policies
@@ -1904,7 +1913,7 @@ fn reviewed_notice_runtime_receives_completions_for_its_review_connection_on_the
         .is_none());
     let document = yaml_value(REVIEW_RUNTIME).unwrap();
     assert!(document["deployment"]["listener"]["bind"].is_string());
-    let policies = document["deployment"]["authentication"]["policies"]
+    let policies = document["deployment"]["authentication"]["accessProfiles"]
         .as_object()
         .unwrap();
     assert!(policies

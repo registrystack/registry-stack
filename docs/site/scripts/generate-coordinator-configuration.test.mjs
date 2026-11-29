@@ -39,6 +39,7 @@ test('Coordinator project and runtime references carry the keys authors and oper
     'connections',
     'deployment.databaseId',
     'deployment.packages[].expectedDigest',
+    'deployment.authentication.accessProfiles.*.requesterClients',
     // stateKeys is a map declared through patternProperties, not additionalProperties.
     'deployment.stateKeys.*.keyRef',
   ]) {
@@ -88,10 +89,13 @@ test('Coordinator map keys state the bound written beside the shared identifier'
     'propertyNames.pattern: ^[1-9][0-9]*$',
     'propertyNames.pattern: ^[^\\u0000-\\u001F\\u007F-\\u009F]+$',
   ]);
-  for (const keyPath of ['deployment.authentication.policies.*', 'deployment.authentication.issuers.*.assertionIssuers.*']) {
-    assert.ok(constraints(keyPath).includes('propertyNames.maxLength: 128'), keyPath);
-    assert.ok(!constraints(keyPath).includes('propertyNames.maxLength: 512'), keyPath);
-  }
+  assert.deepEqual(constraints('deployment.authentication.accessProfiles.*'), [
+    'propertyNames.pattern: ^[a-z][a-z0-9_-]{0,63}$',
+  ]);
+  assert.ok(constraints('deployment.authentication.accessProfiles.*.requesterClients[]').includes('maxLength: 128'));
+  const assertionIssuers = 'deployment.authentication.issuers.*.assertionIssuers.*';
+  assert.ok(constraints(assertionIssuers).includes('propertyNames.maxLength: 128'));
+  assert.ok(!constraints(assertionIssuers).includes('propertyNames.maxLength: 512'));
 });
 
 // The reference page prints every entry of `defaults`, so an entry that is not

@@ -85,6 +85,100 @@
         }
       ]
     },
+    "CallerIssuerCore_AccessProfileAllowedClients": {
+      "additionalProperties": false,
+      "description": "The members every issuer entry shares. A product's entry holds it through\nthe shared-block marker `registry-platform-yaml/shared-block/oidc-issuer-core`\nand keeps its own members beside it.",
+      "properties": {
+        "accessTokenType": {
+          "$ref": "#/$defs/AccessTokenType",
+          "default": "at+jwt",
+          "description": "The access-token type the entry admits. Absent reads `at+jwt`.",
+          "x-registry-explicit-production": [
+            "platform.posture.jwt-access-token"
+          ]
+        },
+        "actorKind": {
+          "$ref": "#/$defs/IssuerActorKind",
+          "description": "The kind every token from this issuer is treated as. Absent declares\nnone.",
+          "x-registry-explicit-production": [
+            "platform.posture.issuer-actor-kind"
+          ]
+        },
+        "allowInsecureHttp": {
+          "default": false,
+          "description": "Permit plain HTTP beyond loopback to the configured issuer and to a\nJWKS URI declared in configuration. Loopback needs no setting. The\nvalue `true` is a development-only setting: the loader records it, and\nproduction refuses it.",
+          "type": "boolean",
+          "x-registry-development-only": [
+            "platform.posture.insecure-issuer-http"
+          ]
+        },
+        "allowedClients": {
+          "anyOf": [
+            {
+              "const": "from-access-profiles",
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            }
+          ],
+          "description": "The clients whose tokens the entry admits."
+        },
+        "audience": {
+          "description": "The audience every accepted access token must carry in `aud`.",
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "clientActorKinds": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DeclaredActorKind"
+          },
+          "description": "The kind tokens from each named client are treated as. Absent declares\nnone. Not combined with `actorKind`.",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object",
+          "x-registry-explicit-production": [
+            "platform.posture.client-actor-kinds"
+          ]
+        },
+        "issuer": {
+          "$ref": "#/$defs/Url",
+          "description": "Exact issuer accepted in access-token `iss` claims, an absolute\n`https` URL, or a plain `http` URL when `allowInsecureHttp` is set."
+        },
+        "jwksSource": {
+          "$ref": "#/$defs/JwksSource",
+          "default": {
+            "type": "discovery"
+          },
+          "description": "Where the issuer's signing keys come from. Absent reads the issuer's\nOpenID Connect discovery document.",
+          "x-registry-development-only": [
+            "platform.posture.test-issuer"
+          ]
+        },
+        "scopeClaim": {
+          "$ref": "#/$defs/ScopeClaimName",
+          "default": "scope",
+          "description": "The claim that carries scopes. Absent reads `scope`.",
+          "x-registry-explicit-production": [
+            "platform.posture.scope-claim"
+          ]
+        }
+      },
+      "required": [
+        "issuer",
+        "audience",
+        "allowedClients"
+      ],
+      "type": "object"
+    },
     "CallerIssuerCore_ListedClients": {
       "additionalProperties": false,
       "description": "The members every issuer entry shares. A product's entry holds it through\nthe shared-block marker `registry-platform-yaml/shared-block/oidc-issuer-core`\nand keeps its own members beside it.",
@@ -309,100 +403,6 @@
             },
             {
               "description": "Admit a token only from a listed client.",
-              "items": {
-                "type": "string"
-              },
-              "minItems": 1,
-              "type": "array",
-              "uniqueItems": true
-            }
-          ],
-          "description": "The clients whose tokens the entry admits."
-        },
-        "audience": {
-          "description": "The audience every accepted access token must carry in `aud`.",
-          "maxLength": 512,
-          "minLength": 1,
-          "type": "string"
-        },
-        "clientActorKinds": {
-          "additionalProperties": {
-            "$ref": "#/$defs/DeclaredActorKind"
-          },
-          "description": "The kind tokens from each named client are treated as. Absent declares\nnone. Not combined with `actorKind`.",
-          "minProperties": 1,
-          "propertyNames": {
-            "$ref": "#/$defs/ExternalId"
-          },
-          "type": "object",
-          "x-registry-explicit-production": [
-            "platform.posture.client-actor-kinds"
-          ]
-        },
-        "issuer": {
-          "$ref": "#/$defs/Url",
-          "description": "Exact issuer accepted in access-token `iss` claims, an absolute\n`https` URL, or a plain `http` URL when `allowInsecureHttp` is set."
-        },
-        "jwksSource": {
-          "$ref": "#/$defs/JwksSource",
-          "default": {
-            "type": "discovery"
-          },
-          "description": "Where the issuer's signing keys come from. Absent reads the issuer's\nOpenID Connect discovery document.",
-          "x-registry-development-only": [
-            "platform.posture.test-issuer"
-          ]
-        },
-        "scopeClaim": {
-          "$ref": "#/$defs/ScopeClaimName",
-          "default": "scope",
-          "description": "The claim that carries scopes. Absent reads `scope`.",
-          "x-registry-explicit-production": [
-            "platform.posture.scope-claim"
-          ]
-        }
-      },
-      "required": [
-        "issuer",
-        "audience",
-        "allowedClients"
-      ],
-      "type": "object"
-    },
-    "CallerIssuerCore_PolicyAllowedClients": {
-      "additionalProperties": false,
-      "description": "The members every issuer entry shares. A product's entry holds it through\nthe shared-block marker `registry-platform-yaml/shared-block/oidc-issuer-core`\nand keeps its own members beside it.",
-      "properties": {
-        "accessTokenType": {
-          "$ref": "#/$defs/AccessTokenType",
-          "default": "at+jwt",
-          "description": "The access-token type the entry admits. Absent reads `at+jwt`.",
-          "x-registry-explicit-production": [
-            "platform.posture.jwt-access-token"
-          ]
-        },
-        "actorKind": {
-          "$ref": "#/$defs/IssuerActorKind",
-          "description": "The kind every token from this issuer is treated as. Absent declares\nnone.",
-          "x-registry-explicit-production": [
-            "platform.posture.issuer-actor-kind"
-          ]
-        },
-        "allowInsecureHttp": {
-          "default": false,
-          "description": "Permit plain HTTP beyond loopback to the configured issuer and to a\nJWKS URI declared in configuration. Loopback needs no setting. The\nvalue `true` is a development-only setting: the loader records it, and\nproduction refuses it.",
-          "type": "boolean",
-          "x-registry-development-only": [
-            "platform.posture.insecure-issuer-http"
-          ]
-        },
-        "allowedClients": {
-          "anyOf": [
-            {
-              "const": "from-policies",
-              "type": "string"
-            },
-            {
               "items": {
                 "type": "string"
               },

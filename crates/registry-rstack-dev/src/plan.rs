@@ -420,7 +420,7 @@ pub(super) struct TestPerson {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(super) struct Grant {
-    /// Local identifier of the product profile, the Coordinator caller policy, or a local label for a product without profiles.
+    /// Local identifier of the product access profile or a local label for a product without profiles. Coordinator grants use one profile per OAuth client.
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub profile: String,
     /// Distinct scopes written into the token, at most 32, each an OAuth scope-token of 1 to 256 bytes: printable ASCII without spaces, double quotes or backslashes.
@@ -1309,7 +1309,8 @@ impl Plan {
             "The plan must define test people for products that verify tokens.",
             "Add a test person with a grant for each product that verifies tokens.",
         )?;
-        let mut coordinator_scopes = BTreeMap::new();
+        let mut coordinator_profiles = BTreeMap::new();
+        let mut coordinator_clients = BTreeMap::new();
         for (name, person) in &self.people {
             require(
                 identifier(name),
@@ -1371,18 +1372,27 @@ impl Plan {
                     "Remove excess scopes, and keep each scope within 256 bytes of printable ASCII without spaces, double quotes or backslashes.",
                 )?;
                 if *product == Product::Coordinator {
-                    require(
-                        grant.profile == person.client,
-                        &format!("{field}/profile"),
-                        "The Coordinator grant's profile must match its client policy ID.",
-                        "Set profile to the person's client.",
-                    )?;
                     let scopes = grant.scopes.iter().collect::<BTreeSet<_>>();
-                    let expected = coordinator_scopes
+                    let (profile, expected_scopes) = coordinator_profiles
                         .entry(&person.client)
-                        .or_insert_with(|| scopes.clone());
+                        .or_insert_with(|| (&grant.profile, scopes.clone()));
                     require(
-                        *expected == scopes,
+                        *profile == &grant.profile,
+                        &format!("{field}/profile"),
+                        "Coordinator grants for the same client must use the same profile.",
+                        "Use one Coordinator profile per OAuth client.",
+                    )?;
+                    let client = coordinator_clients
+                        .entry(&grant.profile)
+                        .or_insert(&person.client);
+                    require(
+                        *client == &person.client,
+                        &format!("{field}/profile"),
+                        "A Coordinator profile can serve only one OAuth client in a development plan.",
+                        "Use a distinct Coordinator profile for each OAuth client.",
+                    )?;
+                    require(
+                        *expected_scopes == scopes,
                         &format!("{field}/scopes"),
                         "Coordinator grants for the same client must have the same scopes.",
                         "Align the scopes for every Coordinator grant using this client.",
@@ -3182,14 +3192,17 @@ journeys: []
             "issuer": "https://issuer.example.invalid",
             "products": [{"product": "coordinator", "project": ".", "audience": "coordinator"}],
             "people": {
-                "first": {"subject": "first", "client": "console",
-                    "grants": {"coordinator": {"profile": "console", "scopes": ["status"]}}},
-                "second": {"subject": "second", "client": "console",
+                "first": {"subject": "first", "client": "Console.Client/v1",
+                    "grants": {"coordinator": {"profile": "coordinator-console", "scopes": ["status"]}}},
+                "second": {"subject": "second", "client": "Console.Client/v1",
                     "grants": {"coordinator": {"profile": "reader", "scopes": ["start"]}}},
             },
             "journeyFile": "dev-journeys.yaml",
         });
-        for (field, fix) in [("profile", json!("console")), ("scopes", json!(["status"]))] {
+        for (field, fix) in [
+            ("profile", json!("coordinator-console")),
+            ("scopes", json!(["status"])),
+        ] {
             let pointer = format!("/people/second/grants/coordinator/{field}");
             fs::write(root.path().join("dev.yaml"), plan.to_string()).unwrap();
             let decoded = read_plan(root.path()).unwrap();
@@ -3197,6 +3210,19 @@ journeys: []
             assert!(format!("{error:#}").contains(&pointer), "{error:#}");
             *plan.pointer_mut(&pointer).unwrap() = fix;
         }
+        fs::write(root.path().join("dev.yaml"), plan.to_string()).unwrap();
+        validate_plan(root.path(), &read_plan(root.path()).unwrap()).unwrap();
+
+        plan["people"]["second"]["client"] = json!("Second.Client/v1");
+        fs::write(root.path().join("dev.yaml"), plan.to_string()).unwrap();
+        let decoded = read_plan(root.path()).unwrap();
+        let error = validate_plan(root.path(), &decoded).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("/people/second/grants/coordinator/profile"),
+            "{error:#}"
+        );
+
+        plan["people"]["second"]["grants"]["coordinator"]["profile"] = json!("second-console");
         fs::write(root.path().join("dev.yaml"), plan.to_string()).unwrap();
         validate_plan(root.path(), &read_plan(root.path()).unwrap()).unwrap();
     }

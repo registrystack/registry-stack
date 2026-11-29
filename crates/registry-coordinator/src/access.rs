@@ -3,9 +3,8 @@
 use crate::{store::Actor, CoordinatorError, Result};
 use registry_platform_authcommon::{DeclaredScope, FailedCheck};
 use registry_platform_config::{
-    AccessTokenType, Admitted, AdmittedClients, CallerIssuerCore, CallerIssuerEntry, CallerIssuers,
-    ClientRule, JwksSource, OidcClientsConfig, PolicyClients, RuntimeFileCheck,
-    SecretProvidersConfig,
+    AccessProfileClients, AccessTokenType, AdmittedClients, CallerIssuerCore, CallerIssuerEntry,
+    CallerIssuers, JwksSource, OidcClientsConfig, RuntimeFileCheck, SecretProvidersConfig,
 };
 use registry_platform_oidc::{
     fetch_discovery_for_issuer, parse_static_jwks, AccessTokenAlgorithm, CallerKind, ClaimNames,
@@ -13,10 +12,10 @@ use registry_platform_oidc::{
     OidcDiscoveryConfig, OidcError, PeerPolicy, TokenVerifier, TokenVerifierConfig,
     ASSERTION_ISSUER_CLAIM,
 };
-use registry_platform_yaml::{escape_pointer_segment, Diagnostic, Related};
+use registry_platform_yaml::{escape_pointer_segment, Diagnostic, ExternalId, LocalId, Related};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{btree_map::Entry, BTreeMap, BTreeSet},
     sync::Arc,
     time::Duration,
 };
@@ -56,10 +55,22 @@ impl Action {
 #[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ClientPolicy {
+pub struct AccessProfile {
+    /// Exact OAuth client identifiers admitted under this profile. All clients
+    /// in the profile must be admitted by one issuer entry and each receives
+    /// the same subjects, scopes, workflow and action rules.
+    #[serde(deserialize_with = "requester_clients")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            with = "registry_platform_yaml::UniqueList<ExternalId>",
+            length(min = 1, max = 64)
+        )
+    )]
+    pub requester_clients: Vec<String>,
     /// The exact token `sub` values this policy admits, compared byte for
     /// byte as the issuer writes them: the client's own service-account
-    /// subject, or the named operators an operator policy serves. Each is at
+    /// subject, or the named operators an operator profile serves. Each is at
     /// most 512 bytes. A verified token from this client whose subject is not
     /// listed is refused, and the list has no unrestricted form.
     #[serde(deserialize_with = "crate::runtime::unique_strings")]
@@ -80,8 +91,8 @@ pub struct ClientPolicy {
         )
     )]
     pub required_scopes: Vec<String>,
-    /// The workflows this policy's run actions reach: start, status, inspect,
-    /// retry-same, cancel and reconcile. Required when the policy lists a run
+    /// The workflows this profile's run actions reach: start, status, inspect,
+    /// retry-same, cancel and reconcile. Required when the profile lists a run
     /// action and refused when it lists none.
     #[serde(
         default,
@@ -115,19 +126,137 @@ pub struct AccessConfig {
     #[serde(rename(deserialize = "registry-platform-yaml/shared-block/oidc-issuers"))]
     #[cfg_attr(feature = "schema", schemars(flatten))]
     pub issuers: CallerIssuers<IssuerConfig>,
-    /// Exact verifier-established client IDs.
-    #[serde(deserialize_with = "client_policies")]
-    #[cfg_attr(feature = "schema", schemars(with = "BTreeMap<registry_platform_yaml::ExternalId, ClientPolicy>", extend("minProperties" = 1, "maxProperties" = 64)))]
-    pub policies: BTreeMap<String, ClientPolicy>,
+    /// Local access profile identifiers. Every requester client belongs to exactly one profile.
+    #[cfg_attr(feature = "schema", schemars(
+        with = "BTreeMap<String, AccessProfile>",
+        extend("minProperties" = 1, "maxProperties" = 64)
+    ))]
+    pub access_profiles: BTreeMap<LocalId, AccessProfile>,
 }
-fn client_policies<'de, D: Deserializer<'de>>(
+
+fn requester_clients<'de, D: Deserializer<'de>>(
     d: D,
-) -> std::result::Result<BTreeMap<String, ClientPolicy>, D::Error> {
-    BTreeMap::<registry_platform_yaml::ExternalId, ClientPolicy>::deserialize(d).map(|map| {
-        map.into_iter()
-            .map(|(id, policy)| (id.into_string(), policy))
+) -> std::result::Result<Vec<String>, D::Error> {
+    // Check duplicates against the authored positions, including across profiles.
+    Vec::<ExternalId>::deserialize(d)
+        .map(|ids| ids.into_iter().map(ExternalId::into_string).collect())
+}
+
+const ACCESS_PROFILES: &str = "/deployment/authentication/accessProfiles";
+const MAX_REQUESTER_CLIENTS: usize = 64;
+const PROFILE_ID_COLLISION: &str = "coordinator.access.profile-id-collision";
+
+struct RequesterIndex<'a> {
+    clients: BTreeMap<&'a str, (&'a LocalId, String)>,
+    items: Vec<(&'a str, &'a LocalId, String)>,
+    deferred: bool,
+}
+
+impl<'a> RequesterIndex<'a> {
+    fn build(
+        profiles: &'a BTreeMap<LocalId, AccessProfile>,
+        file: Option<&RuntimeFileCheck<crate::runtime::RuntimeConfig>>,
+    ) -> (Self, Vec<Diagnostic>) {
+        let ids: Vec<_> = match file {
+            Some(file) => file
+                .authored_keys(ACCESS_PROFILES)
+                .into_iter()
+                .filter_map(|key| LocalId::new(key).ok())
+                .filter_map(|id| profiles.get_key_value(&id))
+                .collect(),
+            None => profiles.iter().collect(),
+        };
+        let mut index = Self {
+            clients: BTreeMap::new(),
+            items: Vec::new(),
+            deferred: false,
+        };
+        let mut diagnostics = registry_platform_yaml::lookalike_local_id_pairs(
+            ids.iter().map(|(id, _)| id.as_str()),
+        )
+        .into_iter()
+        .map(|(first, second)| {
+            let first = ids[first].0;
+            let second = ids[second].0;
+            let mut diagnostic = Diagnostic::error(
+                PROFILE_ID_COLLISION,
+                format!("{ACCESS_PROFILES}/{second}"),
+                format!("local identifiers `{first}` and `{second}` differ only by `-` versus `_`"),
+                "Rename one access profile so its identifier remains distinct after separator normalization.",
+            );
+            diagnostic.related.push(related(
+                format!("{ACCESS_PROFILES}/{first}"),
+                "the other access profile".into(),
+            ));
+            diagnostic
+        })
+        .collect::<Vec<_>>();
+        for (id, profile) in ids {
+            for (item, client) in profile.requester_clients.iter().enumerate() {
+                let path = format!("{ACCESS_PROFILES}/{id}/requesterClients/{item}");
+                if file.is_some_and(|file| file.defers(&path)) {
+                    index.deferred = true;
+                    continue;
+                }
+                match index.clients.entry(client.as_str()) {
+                    Entry::Occupied(first) => {
+                        let mut diagnostic = Diagnostic::error(
+                            "config.duplicate-item",
+                            path,
+                            "the requester client is already listed",
+                            "List each requester client once across all access profiles.",
+                        );
+                        diagnostic.related.push(related(
+                            first.get().1.clone(),
+                            "the first occurrence of this requester client".into(),
+                        ));
+                        diagnostics.push(diagnostic);
+                    }
+                    Entry::Vacant(first) => {
+                        first.insert((id, path.clone()));
+                        index.items.push((client, id, path));
+                    }
+                }
+            }
+        }
+        if profiles
+            .values()
+            .map(|profile| profile.requester_clients.len())
+            .sum::<usize>()
+            > MAX_REQUESTER_CLIENTS
+        {
+            diagnostics.push(Diagnostic::error(
+                "coordinator.access.configuration",
+                ACCESS_PROFILES,
+                "access profiles contain more than sixty-four requester clients",
+                "List at most sixty-four requester clients across all access profiles.",
+            ));
+        }
+        (index, diagnostics)
+    }
+
+    fn into_owned(self) -> BTreeMap<String, LocalId> {
+        self.clients
+            .into_iter()
+            .map(|(client, (profile, _))| (client.to_owned(), profile.clone()))
             .collect()
-    })
+    }
+
+    fn clients_for(&self, issuer: &IssuerConfig) -> Vec<String> {
+        match &issuer.core.allowed_clients {
+            AccessProfileClients::FromAccessProfiles => self
+                .clients
+                .keys()
+                .map(|client| (*client).to_owned())
+                .collect(),
+            AccessProfileClients::Listed(clients) => clients.clone(),
+        }
+    }
+}
+
+pub(crate) struct IdentityAdmission<'a> {
+    pub clients: Vec<String>,
+    pub profiles: BTreeMap<&'a LocalId, Vec<String>>,
 }
 
 const ISSUERS: &str = "/deployment/authentication/issuers";
@@ -141,7 +270,7 @@ const CLIENT_CONFLICT_ACTION: &str =
 pub struct IssuerConfig {
     #[serde(rename(deserialize = "registry-platform-yaml/shared-block/oidc-issuer-core"))]
     #[cfg_attr(feature = "schema", schemars(flatten))]
-    pub core: CallerIssuerCore<PolicyClients>,
+    pub core: CallerIssuerCore<AccessProfileClients>,
     #[serde(
         default,
         deserialize_with = "registry_platform_config::non_empty_assertion_issuers"
@@ -154,7 +283,7 @@ pub struct IssuerConfig {
 }
 
 impl CallerIssuerEntry for IssuerConfig {
-    type Clients = PolicyClients;
+    type Clients = AccessProfileClients;
 
     fn core(&self) -> &CallerIssuerCore<Self::Clients> {
         &self.core
@@ -163,31 +292,43 @@ impl CallerIssuerEntry for IssuerConfig {
 
 impl AccessConfig {
     pub fn validate(&self, secrets: &SecretProvidersConfig) -> Result<()> {
-        let diagnostics = self.issuer_diagnostics(secrets, None);
+        self.validate_requesters(secrets).map(|_| ())
+    }
+
+    fn validate_requesters(&self, secrets: &SecretProvidersConfig) -> Result<RequesterIndex<'_>> {
+        let (requesters, diagnostics) = self.check_admission(secrets, None);
         if !diagnostics.is_empty() {
             return Err(CoordinatorError::from_diagnostics(&diagnostics));
         }
-        self.findings().into_iter().next().map_or(Ok(()), Err)
+        self.findings()
+            .into_iter()
+            .next()
+            .map_or(Ok(requesters), Err)
     }
 
     pub(crate) fn findings(&self) -> Vec<CoordinatorError> {
         let mut errors = Vec::new();
-        if self.policies.is_empty() || self.policies.len() > 64 {
+        if self.access_profiles.is_empty() || self.access_profiles.len() > MAX_REQUESTER_CLIENTS {
             errors.push(access_error(
-                "deployment.authentication.policies",
-                "declare one to sixty-four exact client policies",
+                ACCESS_PROFILES,
+                "declare one to sixty-four access profiles",
             ));
         }
-        for (client, p) in &self.policies {
-            let field = format!(
-                "/deployment/authentication/policies/{}",
-                client.replace('~', "~0").replace('/', "~1")
-            );
-            if client.is_empty() || client.len() > 128 || client.chars().any(char::is_control) {
+        for (id, p) in &self.access_profiles {
+            let field = format!("{ACCESS_PROFILES}/{id}");
+            if p.requester_clients.is_empty() || p.requester_clients.len() > MAX_REQUESTER_CLIENTS {
                 errors.push(access_error(
-                    &field,
-                    "use an exact client identity of at most 128 bytes without control characters",
+                    &format!("{field}/requesterClients"),
+                    "list one to sixty-four exact OAuth client identifiers",
                 ));
+            }
+            for (item, client) in p.requester_clients.iter().enumerate() {
+                if client.len() > 128 || ExternalId::new(client.as_str()).is_err() {
+                    errors.push(access_error(
+                        &format!("{field}/requesterClients/{item}"),
+                        "use an exact client identity of at most 128 bytes without control characters",
+                    ));
+                }
             }
             if p.actions.is_empty()
                 || p.actions.len() > 15
@@ -199,7 +340,7 @@ impl AccessConfig {
             if p.subjects.is_empty() || p.subjects.len() > 64 {
                 errors.push(access_error(
                     &format!("{field}/subjects"),
-                    "list one to sixty-four exact token subjects this client's tokens carry; the list has no unrestricted form because admission binds each policy to the identities it names",
+                    "list one to sixty-four exact token subjects the profile admits; the list has no unrestricted form",
                 ));
             }
             if let Some(index) = p.subjects.iter().position(|s| !admitted_subject(s)) {
@@ -235,7 +376,7 @@ impl AccessConfig {
             {
                 errors.push(access_error(
                     &format!("{field}/workflows"),
-                    "list one to sixty-four distinct exact workflow identifiers that this policy's run actions may reach",
+                    "list one to sixty-four distinct exact workflow identifiers that this profile's run actions may reach",
                 ));
             }
         }
@@ -246,28 +387,49 @@ impl AccessConfig {
         secrets: &SecretProvidersConfig,
         file: Option<&RuntimeFileCheck<crate::runtime::RuntimeConfig>>,
     ) -> Vec<Diagnostic> {
+        self.check_admission(secrets, file).1
+    }
+
+    fn check_admission(
+        &self,
+        secrets: &SecretProvidersConfig,
+        file: Option<&RuntimeFileCheck<crate::runtime::RuntimeConfig>>,
+    ) -> (RequesterIndex<'_>, Vec<Diagnostic>) {
         let mut diagnostics = file.map_or_else(
             || self.issuers.check(ISSUERS),
             |file| self.issuers.check_file(ISSUERS, file, crate::runtime::KIND),
         );
         let deferred = |path: &str| file.is_some_and(|file| file.defers_within(path));
         let entries: Vec<_> = self.issuers.iter().collect();
-        let any_clients_deferred = entries
+        let any_issuer_clients_deferred = entries
             .iter()
             .any(|(id, _)| deferred(&format!("{ISSUERS}/{id}/allowedClients")));
-        let reading = entries
-            .iter()
-            .find(|(_, entry)| matches!(entry.core.allowed_clients, PolicyClients::FromPolicies));
-        let mut product = Vec::new();
+        let reading = entries.iter().find(|(_, entry)| {
+            matches!(
+                entry.core.allowed_clients,
+                AccessProfileClients::FromAccessProfiles
+            )
+        });
+        let (requesters, mut product) = RequesterIndex::build(&self.access_profiles, file);
+        let mut listed_by = BTreeMap::new();
         for (id, entry) in &entries {
             let base = format!("{ISSUERS}/{id}");
             let clients_field = format!("{base}/allowedClients");
             let assertion_field = format!("{base}/assertionIssuers");
-            let (clients, from_policies) = match entry.core.allowed_clients.admitted() {
-                Admitted::FromPolicies => (self.policies.keys().cloned().collect(), true),
-                Admitted::Listed(clients) => (clients.to_vec(), false),
-                _ => continue,
-            };
+            let from_access_profiles = matches!(
+                entry.core.allowed_clients,
+                AccessProfileClients::FromAccessProfiles
+            );
+            let clients = requesters.clients_for(entry);
+            let clients_deferred =
+                deferred(&clients_field) || (from_access_profiles && requesters.deferred);
+            if !from_access_profiles {
+                for (item, client) in clients.iter().enumerate() {
+                    if !deferred(&format!("{clients_field}/{item}")) {
+                        listed_by.entry(client.clone()).or_insert(*id);
+                    }
+                }
+            }
             let provider = &entry.core.provider;
             if let Err(error) = provider.check("issuerEntry") {
                 let suffix = error
@@ -296,7 +458,7 @@ impl AccessConfig {
                     ));
                 }
             }
-            if !deferred(&clients_field) && !deferred(&assertion_field) {
+            if !clients_deferred && !deferred(&assertion_field) {
                 let config = OidcClientsConfig {
                     allowed_clients: clients.clone(),
                     assertion_issuers: entry.assertion_issuers.clone(),
@@ -321,7 +483,7 @@ impl AccessConfig {
                     ));
                 }
             }
-            if from_policies {
+            if from_access_profiles {
                 let audience = format!("{base}/audience");
                 if !deferred(&clients_field)
                     && !deferred(&audience)
@@ -340,13 +502,13 @@ impl AccessConfig {
                         .get()
                         .0
                         .keys()
-                        .filter(|client| !self.policies.contains_key(client.as_str()))
+                        .filter(|client| !requesters.clients.contains_key(client.as_str()))
                     {
                         let path = format!(
                             "{base}/clientActorKinds/{}",
                             escape_pointer_segment(client.as_str())
                         );
-                        if !deferred(&clients_field) && !deferred(&path) {
+                        if !clients_deferred && !deferred(&path) {
                             product.push(Diagnostic::error(
                                 "platform.oidc.actor-kind-for-unadmitted-client", path,
                                 "clientActorKinds names a client this entry does not admit",
@@ -360,20 +522,20 @@ impl AccessConfig {
                     && !deferred(&format!("{ISSUERS}/{reading}/allowedClients"))
             }) {
                 let mut diagnostic = Diagnostic::error(
-                    "coordinator.access.listed-clients-without-policy",
+                    "coordinator.access.mixed-issuer-client-rules",
                     &clients_field,
-                    format!("the entry {reading} already admits every client with a policy"),
-                    "Use from-policies on its own, or list clients explicitly in every issuer entry.",
+                    format!("the entry {reading} already admits every requester client"),
+                    "Use from-access-profiles on its own, or list clients explicitly in every issuer entry.",
                 );
                 diagnostic.related.push(related(
                     format!("{ISSUERS}/{reading}/allowedClients"),
-                    format!("the entry {reading} reads its clients from the policies"),
+                    format!("the entry {reading} reads its clients from the access profiles"),
                 ));
                 product.push(diagnostic);
                 for (index, _) in clients
                     .iter()
                     .enumerate()
-                    .filter(|(_, client)| self.policies.contains_key(*client))
+                    .filter(|(_, client)| requesters.clients.contains_key(client.as_str()))
                 {
                     let mut diagnostic = Diagnostic::error(
                         CLIENT_CONFLICT,
@@ -383,56 +545,105 @@ impl AccessConfig {
                     );
                     diagnostic.related.push(related(
                         format!("{ISSUERS}/{reading}/allowedClients"),
-                        format!("the entry {reading} reads its clients from the policies"),
+                        format!("the entry {reading} reads its clients from the access profiles"),
                     ));
                     product.push(diagnostic);
                 }
             }
         }
-        if reading.is_none() && !any_clients_deferred {
-            for client in self.policies.keys().filter(|client| {
-                !entries.iter().any(|(_, entry)| {
-                    matches!(entry.core.allowed_clients.admitted(), Admitted::Listed(list) if list.contains(client))
-                })
-            }) {
-                let mut diagnostic = Diagnostic::error(
-                    "coordinator.access.policy-client-not-allowed",
-                    format!("/deployment/authentication/policies/{}", escape_pointer_segment(client)),
-                    "the policy's client is not admitted by any issuer entry",
-                    "List the policy's client in one issuer entry's allowedClients.",
-                );
-                diagnostic.related.extend(entries.iter().map(|(id, _)| related(
-                    format!("{ISSUERS}/{id}/allowedClients"),
-                    format!("the entry {id} lists the clients it admits"),
-                )));
-                product.push(diagnostic);
+        if reading.is_none() {
+            let mut profile_issuer = BTreeMap::new();
+            for (client, profile, path) in &requesters.items {
+                match listed_by.get(*client) {
+                    Some(issuer) => {
+                        let (first_issuer, first_path) =
+                            profile_issuer.entry(*profile).or_insert((*issuer, path));
+                        if first_issuer != issuer {
+                            let mut diagnostic = Diagnostic::error(
+                                "coordinator.access.profile-spans-issuers",
+                                path,
+                                "the access profile contains clients admitted by different issuer entries",
+                                "Use a separate access profile for each issuer's clients.",
+                            );
+                            diagnostic.related.push(related(
+                                (*first_path).clone(),
+                                format!(
+                                    "this requester client is admitted by the entry {first_issuer}"
+                                ),
+                            ));
+                            product.push(diagnostic);
+                        }
+                    }
+                    None if !any_issuer_clients_deferred => {
+                        let mut diagnostic = Diagnostic::error(
+                            "coordinator.access.requester-client-not-allowed",
+                            path,
+                            "the requester client is not admitted by any issuer entry",
+                            "List the requester client in one issuer entry's allowedClients.",
+                        );
+                        diagnostic.related.extend(entries.iter().map(|(id, _)| {
+                            related(
+                                format!("{ISSUERS}/{id}/allowedClients"),
+                                format!("the entry {id} lists the clients it admits"),
+                            )
+                        }));
+                        product.push(diagnostic);
+                    }
+                    None => {}
+                }
             }
         }
         for diagnostic in product {
             if let Some(file) = file {
-                let mut positioned = file.error_at(
-                    crate::runtime::KIND,
-                    &diagnostic.code,
-                    &diagnostic.path,
-                    diagnostic.message,
-                    diagnostic.suggested_action,
-                );
+                let at_key = diagnostic.code == PROFILE_ID_COLLISION;
+                let mut positioned = if at_key {
+                    file.error_at_key(
+                        crate::runtime::KIND,
+                        &diagnostic.code,
+                        &diagnostic.path,
+                        diagnostic.message,
+                        diagnostic.suggested_action,
+                    )
+                } else {
+                    file.error_at(
+                        crate::runtime::KIND,
+                        &diagnostic.code,
+                        &diagnostic.path,
+                        diagnostic.message,
+                        diagnostic.suggested_action,
+                    )
+                };
                 for related in diagnostic.related {
-                    file.add_related_at(&mut positioned, &related.path, related.message);
+                    if at_key {
+                        file.add_related_key(&mut positioned, &related.path, related.message);
+                    } else {
+                        file.add_related_at(&mut positioned, &related.path, related.message);
+                    }
                 }
                 diagnostics.push(positioned);
             } else {
                 diagnostics.push(diagnostic);
             }
         }
-        diagnostics
+        (requesters, diagnostics)
     }
 
-    pub(crate) fn clients_for(&self, issuer: &IssuerConfig) -> Vec<String> {
-        match &issuer.core.allowed_clients {
-            PolicyClients::FromPolicies => self.policies.keys().cloned().collect(),
-            PolicyClients::Listed(clients) => clients.clone(),
+    pub(crate) fn identity_admission(
+        &self,
+        issuer: &IssuerConfig,
+    ) -> Result<IdentityAdmission<'_>> {
+        let (requesters, diagnostics) = RequesterIndex::build(&self.access_profiles, None);
+        if !diagnostics.is_empty() {
+            return Err(CoordinatorError::from_diagnostics(&diagnostics));
         }
+        let clients = requesters.clients_for(issuer);
+        let mut profiles = BTreeMap::<_, Vec<_>>::new();
+        for client in &clients {
+            if let Some((id, _)) = requesters.clients.get(client.as_str()) {
+                profiles.entry(*id).or_default().push(client.clone());
+            }
+        }
+        Ok(IdentityAdmission { clients, profiles })
     }
 
     pub async fn authenticator(
@@ -440,11 +651,14 @@ impl AccessConfig {
         secrets: &SecretProvidersConfig,
         development: Option<&registry_platform_config::DevelopmentWitness>,
     ) -> Result<Authenticator> {
-        self.validate(secrets)?;
+        let requesters = self.validate_requesters(secrets)?;
         let mut entries = Vec::new();
         for (id, entry) in self.issuers.iter() {
-            let resolved = if matches!(entry.core.allowed_clients, PolicyClients::FromPolicies) {
-                Some(AdmittedClients::new(self.clients_for(entry)).ok_or_else(refused)?)
+            let resolved = if matches!(
+                entry.core.allowed_clients,
+                AccessProfileClients::FromAccessProfiles
+            ) {
+                Some(AdmittedClients::new(requesters.clients_for(entry)).ok_or_else(refused)?)
             } else {
                 None
             };
@@ -471,7 +685,11 @@ impl AccessConfig {
                 !entry.assertion_issuers.is_empty(),
             ));
         }
-        Authenticator::new(entries, self.policies.clone())
+        Authenticator::from_resolved(
+            entries,
+            self.access_profiles.clone(),
+            requesters.into_owned(),
+        )
     }
 }
 
@@ -553,7 +771,8 @@ impl IssuerConfig {
 
 pub struct Authenticator {
     issuers: IssuerSet,
-    policies: BTreeMap<String, ClientPolicy>,
+    access_profiles: BTreeMap<LocalId, AccessProfile>,
+    requester_profiles: BTreeMap<String, LocalId>,
     settings: BTreeMap<Arc<str>, IssuerSettings>,
 }
 
@@ -564,7 +783,7 @@ struct IssuerSettings {
 pub struct Caller {
     pub actor: Actor,
     pub kind: CallerKind,
-    policy: ClientPolicy,
+    policy: AccessProfile,
 }
 impl Caller {
     pub fn authorized_workflows(&self, action: Action) -> Result<&[String]> {
@@ -607,7 +826,8 @@ pub(crate) fn synthetic_caller(actions: Vec<Action>, workflows: &[&str], operato
             client_id: "client".into(),
             operator,
         },
-        policy: ClientPolicy {
+        policy: AccessProfile {
+            requester_clients: vec!["client".into()],
             subjects: vec!["subject".into()],
             required_scopes: vec!["coordinator:operate".into()],
             workflows: workflows.iter().map(|w| (*w).to_owned()).collect(),
@@ -652,7 +872,20 @@ fn verification_error(refusal: registry_platform_oidc::CallerRefusal) -> Coordin
 impl Authenticator {
     pub fn new(
         entries: Vec<(IssuerEntry, String, bool)>,
-        policies: BTreeMap<String, ClientPolicy>,
+        access_profiles: BTreeMap<LocalId, AccessProfile>,
+    ) -> Result<Self> {
+        let (requesters, diagnostics) = RequesterIndex::build(&access_profiles, None);
+        if !diagnostics.is_empty() {
+            return Err(CoordinatorError::from_diagnostics(&diagnostics));
+        }
+        let requester_profiles = requesters.into_owned();
+        Self::from_resolved(entries, access_profiles, requester_profiles)
+    }
+
+    fn from_resolved(
+        entries: Vec<(IssuerEntry, String, bool)>,
+        access_profiles: BTreeMap<LocalId, AccessProfile>,
+        requester_profiles: BTreeMap<String, LocalId>,
     ) -> Result<Self> {
         let mut settings = BTreeMap::new();
         let mut verifiers = Vec::with_capacity(entries.len());
@@ -679,7 +912,8 @@ impl Authenticator {
             .with_peer_policy(PeerPolicy::RefuseDevelopmentPeer);
         Ok(Self {
             issuers,
-            policies,
+            access_profiles,
+            requester_profiles,
             settings,
         })
     }
@@ -728,8 +962,9 @@ impl Authenticator {
             return Err(unauthenticated(FailedCheck::Delegation));
         }
         let p = self
-            .policies
+            .requester_profiles
             .get(client)
+            .and_then(|profile| self.access_profiles.get(profile))
             .filter(|p| p.subjects.iter().any(|s| s == subject))
             .ok_or_else(|| denied(FailedCheck::AccessProfile))?;
         if let Some(missing) = p
@@ -756,7 +991,7 @@ impl Authenticator {
 fn refused() -> CoordinatorError {
     CoordinatorError::new(
         "access.configuration",
-        "configure an exact OIDC issuer, admitted clients and one bounded policy per client",
+        "configure an exact OIDC issuer, admitted clients and bounded access profiles for the requester clients",
     )
 }
 fn access_error(field: &str, advice: &str) -> CoordinatorError {
@@ -793,7 +1028,7 @@ impl Serialize for AccessConfig {
             .map(|(id, entry)| (id.as_str(), entry))
             .collect();
         map.serialize_entry("issuers", &issuers)?;
-        map.serialize_entry("policies", &self.policies)?;
+        map.serialize_entry("accessProfiles", &self.access_profiles)?;
         map.end()
     }
 }
@@ -922,8 +1157,9 @@ mod tests {
             vec![authority.to_owned()],
         )]));
         let policies = BTreeMap::from([(
-            "producer".to_owned(),
-            ClientPolicy {
+            LocalId::new("producer").unwrap(),
+            AccessProfile {
+                requester_clients: vec!["producer".into()],
                 subjects: vec!["producer-sub".to_owned()],
                 required_scopes: vec!["coordinator:start".to_owned()],
                 workflows: vec!["reviewed-notice".to_owned()],
@@ -1031,7 +1267,8 @@ mod tests {
                 TokenVerifier::new(verifier, Arc::clone(&keys)),
                 DeclaredKinds::None,
             );
-            let policy = ClientPolicy {
+            let policy = AccessProfile {
+                requester_clients: vec![CLIENT.to_owned()],
                 subjects: vec![SUBJECT.to_owned()],
                 required_scopes: vec!["coordinator:operate".to_owned()],
                 workflows: vec!["follow-up".to_owned()],
@@ -1040,7 +1277,7 @@ mod tests {
             };
             Authenticator::new(
                 vec![(entry, "scope".to_owned(), false)],
-                BTreeMap::from([(CLIENT.to_owned(), policy)]),
+                BTreeMap::from([(LocalId::new("caller").unwrap(), policy)]),
             )
             .expect("authenticator")
             .with_peer_policy(peer_policy)

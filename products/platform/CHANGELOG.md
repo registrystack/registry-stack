@@ -643,12 +643,14 @@
   entry whose audience differs from the first entry's. A product runs them
   only for a setting that checks every token against one audience, such as
   task-grant status. A product that resolves `from-package` or
-  `from-policies` clients runs the client kind and audience findings again
+  `from-access-profiles` clients runs the client kind and audience findings again
   over the resolved list. The client types are `AllowedClients` (list or
-  `unrestricted`), `ClientList`, `PolicyClients` (`from-policies` or a list)
+  `unrestricted`), `ClientList`, `AccessProfileClients` (`from-access-profiles` or a list, used by Coordinator)
   and the existing `PackageClients`, each a `ClientRule`. `clientActorKinds`
   keys are client identifiers, so an empty key is refused. The shared-blocks
   schema holds `CallerIssuerCore` over each client type and `CallerIssuers`.
+
+- Coordinator grants in `rstack dev` use one local profile per OAuth client. The profile ID and client ID are independent.
 
 - Caller contract: `registry-platform-httpsec` adds `bearer_challenge`, the
   `Bearer` value every 401 carries, and, with the `refusal-trace-id` feature,

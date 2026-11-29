@@ -77,18 +77,20 @@ deployment:
         issuer: https://issuer.example.org
         audience: urn:example:coordinator
         jwksSource: {type: discovery}
-        allowedClients: from-policies
+        allowedClients: from-access-profiles
     # Each policy lists the exact token `sub` values it admits, written as the
     # issuer writes them: a backend client's own service-account subject, or
     # the named people an operator policy serves. A token from a listed client
     # for any other subject, or any token carrying `act`, is refused.
-    policies:
+    accessProfiles:
       source-scheduler:
+        requesterClients: [source-scheduler]
         subjects: [source-scheduler-service-account]
         requiredScopes: [coordinator:earlier-alert]
         workflows: [earlier-appointment-alert]
         actions: [start, status]
       institution-operator:
+        requesterClients: [institution-operator]
         subjects: [operations-lead, on-call-operator]
         requiredScopes: [coordinator:operate]
         workflows: [earlier-appointment-alert]

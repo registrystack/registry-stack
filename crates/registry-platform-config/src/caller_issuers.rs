@@ -186,8 +186,8 @@ pub enum Admitted<'a> {
     Unrestricted,
     /// The clients the governed package names.
     FromPackage,
-    /// The clients the runtime's policies name.
-    FromPolicies,
+    /// The clients the runtime's access profiles name.
+    FromAccessProfiles,
 }
 
 /// The type of an entry's `allowedClients`. A product picks the one whose
@@ -296,95 +296,132 @@ impl ClientRule for ClientList {
     }
 }
 
-const FROM_POLICIES: &str = "from-policies";
+const FROM_ACCESS_PROFILES: &str = "from-access-profiles";
 
-/// `allowedClients` where the runtime's policies name the clients: the keyword
-/// `from-policies` or a list of at least one client.
+/// `allowedClients` where the runtime's access profiles name the clients: the keyword
+/// `from-access-profiles` or a list of at least one client.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum PolicyClients {
-    FromPolicies,
+pub enum AccessProfileClients {
+    FromAccessProfiles,
     Listed(Vec<String>),
 }
 
-/// The keyword `from-policies`.
-struct FromPoliciesKeyword;
+/// The keyword `from-access-profiles`.
+struct FromAccessProfilesKeyword;
 
-impl<'de> Deserialize<'de> for FromPoliciesKeyword {
+impl<'de> Deserialize<'de> for FromAccessProfilesKeyword {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if String::deserialize(deserializer)? == FROM_POLICIES {
+        if String::deserialize(deserializer)? == FROM_ACCESS_PROFILES {
             Ok(Self)
         } else {
-            Err(registry_platform_yaml::Invalid::expected(
-                "from-policies, or a list of at least one OAuth client",
-                "Write from-policies to admit the clients the policies name, or list the OAuth clients whose access tokens are admitted.",
-            )
-            .into_error())
+            Err(access_profile_clients_refused())
         }
     }
 }
 
+fn access_profile_clients_refused<E: serde::de::Error>() -> E {
+    registry_platform_yaml::Invalid::expected(
+        "from-access-profiles, or a list of at least one OAuth client",
+        "Write from-access-profiles to admit the requester clients named by the access profiles, or list the OAuth clients whose access tokens are admitted.",
+    )
+    .into_error()
+}
+
+struct AccessProfileClientList(Vec<String>);
+
+impl<'de> Deserialize<'de> for AccessProfileClientList {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let clients = registry_platform_yaml::UniqueList::<String>::deserialize(deserializer)?;
+        if clients.is_empty() {
+            return Err(access_profile_clients_refused());
+        }
+        Ok(Self(clients.into_vec()))
+    }
+}
+
 #[cfg(feature = "schema")]
-impl schemars::JsonSchema for FromPoliciesKeyword {
+impl schemars::JsonSchema for AccessProfileClientList {
+    fn inline_schema() -> bool {
+        ListedClients::inline_schema()
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        ListedClients::schema_name()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        ListedClients::json_schema(generator)
+    }
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for FromAccessProfilesKeyword {
     fn inline_schema() -> bool {
         true
     }
 
     fn schema_name() -> std::borrow::Cow<'static, str> {
-        "FromPoliciesKeyword".into()
+        "FromAccessProfilesKeyword".into()
     }
 
     fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        schemars::json_schema!({"type": "string", "const": FROM_POLICIES})
+        schemars::json_schema!({"type": "string", "const": FROM_ACCESS_PROFILES})
     }
 }
 
-/// The authored shape of [`PolicyClients`].
+/// The authored shape of [`AccessProfileClients`].
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(untagged))]
-enum PolicyAllowedClients {
-    Keyword(FromPoliciesKeyword),
-    Listed(ListedClients),
+enum AccessProfileAllowedClients {
+    Keyword(FromAccessProfilesKeyword),
+    Listed(AccessProfileClientList),
 }
 
-registry_platform_yaml::shape_union!(PolicyAllowedClients { scalar => Keyword, list => Listed });
+registry_platform_yaml::shape_union!(AccessProfileAllowedClients { scalar => Keyword, list => Listed });
 
-impl<'de> Deserialize<'de> for PolicyClients {
+impl<'de> Deserialize<'de> for AccessProfileClients {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(match PolicyAllowedClients::deserialize(deserializer)? {
-            PolicyAllowedClients::Keyword(FromPoliciesKeyword) => Self::FromPolicies,
-            PolicyAllowedClients::Listed(ListedClients(clients)) => Self::Listed(clients),
-        })
+        Ok(
+            match AccessProfileAllowedClients::deserialize(deserializer)? {
+                AccessProfileAllowedClients::Keyword(FromAccessProfilesKeyword) => {
+                    Self::FromAccessProfiles
+                }
+                AccessProfileAllowedClients::Listed(AccessProfileClientList(clients)) => {
+                    Self::Listed(clients)
+                }
+            },
+        )
     }
 }
 
-impl Serialize for PolicyClients {
+impl Serialize for AccessProfileClients {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            Self::FromPolicies => serializer.serialize_str(FROM_POLICIES),
+            Self::FromAccessProfiles => serializer.serialize_str(FROM_ACCESS_PROFILES),
             Self::Listed(clients) => clients.serialize(serializer),
         }
     }
 }
 
 #[cfg(feature = "schema")]
-impl schemars::JsonSchema for PolicyClients {
+impl schemars::JsonSchema for AccessProfileClients {
     fn inline_schema() -> bool {
         true
     }
 
     fn schema_name() -> std::borrow::Cow<'static, str> {
-        "PolicyAllowedClients".into()
+        "AccessProfileAllowedClients".into()
     }
 
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        <PolicyAllowedClients as schemars::JsonSchema>::json_schema(generator)
+        <AccessProfileAllowedClients as schemars::JsonSchema>::json_schema(generator)
     }
 }
 
-impl ClientRule for PolicyClients {
+impl ClientRule for AccessProfileClients {
     fn admitted(&self) -> Admitted<'_> {
         match self {
-            Self::FromPolicies => Admitted::FromPolicies,
+            Self::FromAccessProfiles => Admitted::FromAccessProfiles,
             Self::Listed(clients) => Admitted::Listed(clients),
         }
     }
@@ -608,7 +645,7 @@ impl<E: CallerIssuerEntry> CallerIssuers<E> {
     /// `accessTokenType: JWT`, and a scope claim that names an identity claim.
     ///
     /// The client kind rule and the audience rule read the entry's listed
-    /// clients. Where `allowedClients` is `from-package` or `from-policies`,
+    /// clients. Where `allowedClients` is `from-package` or `from-access-profiles`,
     /// the product runs both again once it has resolved the clients: an
     /// audience that is one of the resolved clients under
     /// `accessTokenType: JWT` is refused as
@@ -716,7 +753,7 @@ impl<E: CallerIssuerEntry> CallerIssuers<E> {
         let mut issuer_owner: BTreeMap<String, &LocalId> = BTreeMap::new();
         let mut client_owner: BTreeMap<&str, (&LocalId, String)> = BTreeMap::new();
         let mut package_owner: Option<&LocalId> = None;
-        let mut policies_owner: Option<&LocalId> = None;
+        let mut access_profiles_owner: Option<&LocalId> = None;
         for (id, entry) in &self.issuers {
             let core = entry.core();
             let base = base_of(id);
@@ -764,10 +801,10 @@ impl<E: CallerIssuerEntry> CallerIssuers<E> {
                         }
                     }
                 }
-                Admitted::FromPackage | Admitted::FromPolicies => {
+                Admitted::FromPackage | Admitted::FromAccessProfiles => {
                     let (owner, source) = match admitted {
                         Admitted::FromPackage => (&mut package_owner, "the package"),
-                        _ => (&mut policies_owner, "the policies"),
+                        _ => (&mut access_profiles_owner, "the access profiles"),
                     };
                     let taken: Option<&LocalId> = *owner;
                     match taken {

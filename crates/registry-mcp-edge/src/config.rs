@@ -392,7 +392,9 @@ impl ResourceServerConfig {
         self.issuers.iter().flat_map(|(id, entry)| {
             let clients: &[String] = match entry.core.allowed_clients.admitted() {
                 Admitted::Listed(listed) => listed,
-                Admitted::Unrestricted | Admitted::FromPackage | Admitted::FromPolicies => &[],
+                Admitted::Unrestricted | Admitted::FromPackage | Admitted::FromAccessProfiles => {
+                    &[]
+                }
             };
             clients
                 .iter()
@@ -469,7 +471,7 @@ impl ResourceServerConfig {
             }
             let allowed_clients = match entry.core.allowed_clients.admitted() {
                 Admitted::Listed(listed) => listed.to_vec(),
-                Admitted::Unrestricted | Admitted::FromPackage | Admitted::FromPolicies => {
+                Admitted::Unrestricted | Admitted::FromPackage | Admitted::FromAccessProfiles => {
                     Vec::new()
                 }
             };

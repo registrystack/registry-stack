@@ -273,9 +273,9 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
       packages: [{ root: packagePath, expectedDigest: packaged.packageDigest }], listener: { bind: `127.0.0.1:${coordinatorPort}`, tlsTermination: 'development-loopback' },
       authentication: { issuers: { main: {
         issuer: issuer.issuer, audience: 'urn:example:coordinator', scopeClaim: 'scope',
-        jwksSource: { type: 'static', documentRef: 'secret:file/jwks' }, allowedClients: 'from-policies' } },
-        policies: { 'licence-service': { subjects: ['licence-service'], requiredScopes: ['coordinator:start'], workflows: ['payment-collections'], actions: ['start', 'status'] },
-          'payment-operator': { subjects: ['payment-operator'], requiredScopes: ['coordinator:operate'], workflows: ['payment-collections'], actions: ['status', 'inspect', 'reconcile', 'retry-same'], operator: true } } },
+        jwksSource: { type: 'static', documentRef: 'secret:file/jwks' }, allowedClients: 'from-access-profiles' } },
+        accessProfiles: { 'licence-service': { requesterClients: ['licence-service'], subjects: ['licence-service'], requiredScopes: ['coordinator:start'], workflows: ['payment-collections'], actions: ['start', 'status'] },
+          'payment-operator': { requesterClients: ['payment-operator'], subjects: ['payment-operator'], requiredScopes: ['coordinator:operate'], workflows: ['payment-collections'], actions: ['status', 'inspect', 'reconcile', 'retry-same'], operator: true } } },
       auditFile: join(root, 'coordinator-audit.jsonl'), auditKeyRef: 'secret:file/audit-key', activeStateKey: 1, stateKeys: { '1': { keyRef: 'secret:file/state-key' } }, admissionKeyRef: 'secret:file/admission-key' } });
   ctl(['--runtime-config', coordinatorRuntime, 'check', '--deny-warnings']);
   ctl(['--runtime-config', coordinatorRuntime, 'plan']);

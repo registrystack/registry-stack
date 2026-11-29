@@ -2,7 +2,7 @@
 use chrono::Utc;
 use jsonwebtoken::Algorithm;
 use registry_coordinator::{
-    access::{Action, Authenticator, ClientPolicy},
+    access::{AccessProfile, Action, Authenticator},
     definition::Definition,
     deployment, project,
     runtime::RuntimeConfig,
@@ -14,12 +14,13 @@ use registry_platform_oidc::{
     TokenVerifier, TokenVerifierConfig,
 };
 use registry_platform_testing::{TestAuthorizationServerBuilder, TestClient};
+use registry_platform_yaml::LocalId;
 use std::{fs, sync::Arc};
 
 fn authenticator(
     profile: TokenVerifierConfig,
     keys: Arc<JwksFetcher>,
-    policies: std::collections::BTreeMap<String, ClientPolicy>,
+    policies: std::collections::BTreeMap<LocalId, AccessProfile>,
     assertion_issuers: bool,
 ) -> Authenticator {
     let scope_claim = profile.scope_claim.clone();
@@ -179,14 +180,20 @@ async fn verified_subject_owns_runs_and_exact_policy_restricts_flow_action() {
     )
     .with_scope_claim("scope")
     .with_allowed_clients(vec!["producer".into()]);
-    let policy = ClientPolicy {
+    let policy = AccessProfile {
+        requester_clients: vec!["producer".into()],
         subjects: vec!["actual-subject".into()],
         required_scopes: vec!["coordinator:start".into()],
         workflows: vec!["follow-up".into()],
         actions: Vec::from([Action::Start, Action::Status]),
         operator: false,
     };
-    let auth = authenticator(verifier, keys, [("producer".into(), policy)].into(), false);
+    let auth = authenticator(
+        verifier,
+        keys,
+        [(LocalId::new("producer-profile").unwrap(), policy)].into(),
+        false,
+    );
     let token = issuer.issue_access_token(
         "producer",
         "actual-subject",
@@ -254,14 +261,16 @@ async fn a_policy_admits_only_the_subjects_it_lists() {
     )
     .with_scope_claim("scope")
     .with_allowed_clients(vec!["producer".into(), "operator".into()]);
-    let producer = ClientPolicy {
+    let producer = AccessProfile {
+        requester_clients: vec!["producer".into()],
         subjects: vec!["producer-service-account".into()],
         required_scopes: vec!["coordinator:start".into()],
         workflows: vec!["follow-up".into()],
         actions: Vec::from([Action::Start, Action::Status]),
         operator: false,
     };
-    let operator = ClientPolicy {
+    let operator = AccessProfile {
+        requester_clients: vec!["operator".into()],
         subjects: vec!["operations-lead".into(), "on-call-operator".into()],
         required_scopes: vec!["coordinator:operate".into()],
         workflows: vec!["follow-up".into()],
@@ -271,7 +280,11 @@ async fn a_policy_admits_only_the_subjects_it_lists() {
     let auth = authenticator(
         verifier,
         keys,
-        [("producer".into(), producer), ("operator".into(), operator)].into(),
+        [
+            (LocalId::new("producer-profile").unwrap(), producer),
+            (LocalId::new("operator-profile").unwrap(), operator),
+        ]
+        .into(),
         false,
     );
     for (client, subject, scope, admitted) in [
@@ -408,14 +421,20 @@ async fn a_token_carrying_act_is_refused_and_an_exchange_without_one_is_not() {
     .with_allowed_clients(vec!["producer".into()])
     .with_assertion_issuers([("producer".into(), vec![issuer.issuer()])].into());
     // The policy lists both subjects, so only `act` decides the refusal.
-    let policy = ClientPolicy {
+    let policy = AccessProfile {
+        requester_clients: vec!["producer".into()],
         subjects: vec![SERVICE.into(), PERSON.into()],
         required_scopes: vec!["coordinator:start".into()],
         workflows: vec!["follow-up".into()],
         actions: Vec::from([Action::Start, Action::Status]),
         operator: false,
     };
-    let auth = authenticator(verifier, keys, [("producer".into(), policy)].into(), true);
+    let auth = authenticator(
+        verifier,
+        keys,
+        [(LocalId::new("producer-profile").unwrap(), policy)].into(),
+        true,
+    );
 
     let own = client_assertion(&key, "producer", &assertion_audience, "own");
     let service = granted_access_token(
@@ -682,7 +701,7 @@ fn flows_are_keyed_by_workflow_id_with_an_order_independent_set_digest() {
 }
 
 #[tokio::test]
-async fn runtime_authenticator_derives_exact_admission_from_policy_keys() {
+async fn runtime_authenticator_derives_exact_admission_from_requester_clients() {
     use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
     let issuer = TestAuthorizationServerBuilder::default()
         .with_signing_key(generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap())
@@ -703,16 +722,20 @@ async fn runtime_authenticator_derives_exact_admission_from_policy_keys() {
         "issuer": issuer.issuer(),
         "audience": "urn:coordinator:test",
         "jwksSource": {"type":"uri", "uri":issuer.jwks_uri()},
-        "allowedClients": "from-policies",
+        "allowedClients": "from-access-profiles",
         "scopeClaim": "scope",
     });
     fs::write(file.path(), document.to_string()).unwrap();
     let mut runtime = RuntimeConfig::load(&file.path().canonicalize().unwrap()).unwrap();
     let access = &mut runtime.deployment.as_mut().unwrap().authentication;
-    let mut policy = access.policies.remove("institution-producer").unwrap();
+    let mut policy = access
+        .access_profiles
+        .remove(&LocalId::new("institution-producer").unwrap())
+        .unwrap();
     policy.workflows = vec!["follow-up".into()];
     policy.subjects = vec!["actual-subject".into()];
-    access.policies = [("urn:client:producer.v1".into(), policy)].into();
+    policy.requester_clients = vec!["urn:client:producer.v1".into()];
+    access.access_profiles = [(LocalId::new("display-label").unwrap(), policy)].into();
     let auth = access
         .authenticator(&runtime.secret_providers, runtime.development.as_ref())
         .await

@@ -52,9 +52,10 @@ pub use blocks::{
     MIN_HOOK_ATTEMPT_TIMEOUT_MILLISECONDS,
 };
 pub use caller_issuers::{
-    default_access_token_type, default_scope_claim, AccessTokenType, Admitted, AllowedClients,
-    CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ClientActorKinds, ClientList, ClientRule,
-    DeclaredActorKind, IssuerActorKind, PolicyClients, ScopeClaimName, RESERVED_SCOPE_CLAIMS,
+    default_access_token_type, default_scope_claim, AccessProfileClients, AccessTokenType,
+    Admitted, AllowedClients, CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ClientActorKinds,
+    ClientList, ClientRule, DeclaredActorKind, IssuerActorKind, ScopeClaimName,
+    RESERVED_SCOPE_CLAIMS,
 };
 pub use check_acceptances::{apply_check_acceptances, read_project_check_acceptances};
 pub use destination::{

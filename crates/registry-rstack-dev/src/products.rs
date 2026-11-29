@@ -1384,22 +1384,22 @@ impl<'a> ProductRunner<'a> {
                     .context("coordinator workflow does not name an id")?;
                 let checksum =
                     registry_platform_config::sha256_uri(&fs::read(package.join("SHA256SUMS"))?);
-                let mut policies = serde_json::Map::new();
+                let mut profiles = serde_json::Map::new();
                 for person in self.input.plan.people.values() {
                     if let Some(grant) = person.grants.get(&product) {
-                        let policy = policies.entry(person.client.clone()).or_insert_with(|| json!({
-                            "subjects": [], "requiredScopes": grant.scopes, "workflows": [workflow_id],
+                        let profile = profiles.entry(grant.profile.clone()).or_insert_with(|| json!({
+                            "requesterClients": [person.client], "subjects": [], "requiredScopes": grant.scopes, "workflows": [workflow_id],
                             "actions": ["status", "start"]
                         }));
-                        let subjects = policy["subjects"].as_array_mut().expect("subjects array");
+                        let subjects = profile["subjects"].as_array_mut().expect("subjects array");
                         if !subjects.contains(&json!(person.subject)) {
                             subjects.push(json!(person.subject));
                         }
                     }
                 }
-                oidc["allowedClients"] = json!("from-policies");
+                oidc["allowedClients"] = json!("from-access-profiles");
                 let mut authentication = issuer_set(oidc);
-                authentication["policies"] = json!(policies);
+                authentication["accessProfiles"] = json!(profiles);
                 let key = |file| self.retained_secret(name, file, random_key_bytes()?.as_slice());
                 let mut connections = runtime["connections"].clone();
                 if let Some(connections) = connections.as_object_mut() {
@@ -5200,11 +5200,16 @@ mod tests {
             .unwrap();
             input.plan.people.clear();
             if product.verifies_tokens() {
+                let profile = if product == Product::Coordinator {
+                    "local-console"
+                } else {
+                    "console"
+                };
                 input.plan.people.insert(
                     "tester".to_owned(),
                     serde_json::from_value(json!({
                         "subject": "tester", "client": "console",
-                        "grants": {product.name(): {"profile": "console", "scopes": ["read"]}}
+                        "grants": {product.name(): {"profile": profile, "scopes": ["read"]}}
                     }))
                     .unwrap(),
                 );
@@ -5233,12 +5238,12 @@ mod tests {
             let auth = &issuer_set["issuers"]["main"];
             let clients = match product {
                 Product::Coordinator => {
-                    assert_eq!(auth["allowedClients"], "from-policies");
-                    json!(issuer_set["policies"]
-                        .as_object()
-                        .unwrap()
-                        .keys()
-                        .collect::<Vec<_>>())
+                    assert_eq!(auth["allowedClients"], "from-access-profiles");
+                    let profiles = issuer_set["accessProfiles"].as_object().unwrap();
+                    assert_eq!(profiles.len(), 1);
+                    assert_eq!(profiles["local-console"]["subjects"], json!(["tester"]));
+                    assert_eq!(profiles["local-console"]["requiredScopes"], json!(["read"]));
+                    profiles["local-console"]["requesterClients"].clone()
                 }
                 _ => auth["allowedClients"].clone(),
             };

@@ -100,7 +100,7 @@ coordinatorctl types --project ./my-follow-up --language python --output ./follo
 ```
 
 Package refuses existing output and failing scenarios. The deployment guide covers
-[the package digest, activation, and caller policies](https://docs.registrystack.org/operate/coordinator/#apply-and-start),
+[the package digest, activation, and access profiles](https://docs.registrystack.org/operate/coordinator/#apply-and-start),
 [run recovery](https://docs.registrystack.org/operate/coordinator/#recover-a-run), and
 [backup and restore](https://docs.registrystack.org/operate/coordinator/#back-up-and-restore).
 [Registry Coordinator configuration reference](https://docs.registrystack.org/reference/coordinator-configuration/)

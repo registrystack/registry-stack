@@ -602,10 +602,13 @@ fn at_most_one_entry_may_take_its_clients_from_the_package() {
 #[test]
 fn policy_clients_read_from_policies_or_a_list_and_refuse_the_rest() {
     for (text, expected) in [
-        ("from-policies", PolicyClients::FromPolicies),
+        (
+            "from-access-profiles",
+            AccessProfileClients::FromAccessProfiles,
+        ),
         (
             "[a, b]",
-            PolicyClients::Listed(vec!["a".into(), "b".into()]),
+            AccessProfileClients::Listed(vec!["a".into(), "b".into()]),
         ),
     ] {
         let parsed = RuntimeConfigLoader::new_without_posture(ENVELOPE)
@@ -623,7 +626,7 @@ fn policy_clients_read_from_policies_or_a_list_and_refuse_the_rest() {
 
 #[derive(Debug, Deserialize)]
 struct PolicyDoc {
-    clients: PolicyClients,
+    clients: AccessProfileClients,
 }
 
 #[test]

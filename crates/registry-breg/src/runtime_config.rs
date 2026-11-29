@@ -3114,7 +3114,7 @@ impl OidcVerifierConfig {
         let allowed_clients = match core.allowed_clients.admitted() {
             Admitted::Listed(clients) => clients.to_vec(),
             Admitted::Unrestricted => Vec::new(),
-            Admitted::FromPackage | Admitted::FromPolicies => {
+            Admitted::FromPackage | Admitted::FromAccessProfiles => {
                 return Err(RuntimeConfigError::InvalidOidc)
             }
         };

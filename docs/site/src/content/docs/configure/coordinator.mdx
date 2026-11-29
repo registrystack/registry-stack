@@ -17,7 +17,7 @@ tutorial_test:
 You know which product calls your process makes and in what order, and you want Registry
 Coordinator to make them, with waits in between that survive restarts. Write the process as a
 project, check and test it with no service running, and package it for the operator who serves
-it. Endpoints, credentials, and caller policies never enter the package;
+it. Endpoints, credentials, and access profiles never enter the package;
 [Deploy Registry Coordinator](../../operate/coordinator/) adds them.
 
 You need `coordinatorctl` on your `PATH`. Stack release packaging includes it from `v0.44.0`.
@@ -989,11 +989,11 @@ The [earlier appointment alert example](https://github.com/registrystack/registr
 
 ## Admit callers safely
 
-A caller policy that grants `start` names a confidential backend client the institution trusts, never a browser or other public client.
-Each policy lists in `subjects` the exact token `sub` values it admits: the client's own service-account subject, or the named people an operator policy serves.
-Admission accepts a verified token only when its client has a policy, its `sub` is one of that policy's `subjects`, and it carries every required scope.
+An access profile that grants `start` names a confidential backend client the institution trusts, never a browser or other public client.
+Each profile lists in `subjects` the exact token `sub` values it admits: the client's own service-account subject, or the named people an operator profile serves.
+Admission accepts a verified token only when its client has a profile, its `sub` is one of that profile's `subjects`, and it carries every required scope.
 Otherwise it answers 403 `operation.not-authorized`, the same answer as a missing scope, and creates no run.
-A token carrying an `act` claim is refused the same way whatever its subject, because it was issued for someone other than the client presenting it, typically a person delegated to that client.
+A token carrying an `act` claim receives 401 `authentication.refused` because it represents a delegated identity.
 A token exchanged without an actor keeps the client's own subject and carries no `act`, so it is admitted like the client's own token when the client's assertion issuer is declared.
 
 The verified `iss`, `sub`, and client decide run ownership and admission idempotency.

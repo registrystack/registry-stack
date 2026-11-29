@@ -806,7 +806,7 @@ mod problem_tests {
 
     #[tokio::test]
     async fn admission_refusals_answer_403_while_anonymous_and_concealed_keep_their_status() {
-        use crate::access::{Action, Authenticator, ClientPolicy};
+        use crate::access::{AccessProfile, Action, Authenticator};
         use base64::Engine as _;
         use jsonwebtoken::{Algorithm, EncodingKey, Header};
         use registry_platform_oidc::{
@@ -845,7 +845,8 @@ mod problem_tests {
                 TokenVerifier::new(verifier, Arc::clone(&keys)),
                 declared,
             );
-            let policy = ClientPolicy {
+            let policy = AccessProfile {
+                requester_clients: vec![CLIENT.to_owned()],
                 subjects: vec![SUBJECT.to_owned()],
                 required_scopes: vec!["coordinator:operate".to_owned()],
                 workflows: vec!["follow-up".to_owned()],
@@ -854,7 +855,10 @@ mod problem_tests {
             };
             Authenticator::new(
                 vec![(entry, "scope".to_owned(), false)],
-                BTreeMap::from([(CLIENT.to_owned(), policy)]),
+                BTreeMap::from([(
+                    registry_platform_yaml::LocalId::new("caller").unwrap(),
+                    policy,
+                )]),
             )
             .expect("authenticator")
         };

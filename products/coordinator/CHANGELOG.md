@@ -29,14 +29,14 @@
 - Typed remote `coordinatorctl` mutations probe the Coordinator API through an unauthenticated `GET /v1/doctor` before sending the mutation. The probe requires HTTP 401 or 200 and a valid `Registry-Posture` header if present. Production commands refuse a development Coordinator, and probe refusals point to `--url`, with `coordinator.command.probe-posture-invalid` for malformed or repeated posture headers.
 
 - Start a local development run from the starter with `rstack dev start`.
-- BREAKING: Configure OIDC issuer entries under `deployment.authentication.issuers` and keep the client policies under `deployment.authentication.policies`.
-  Migration: Move `issuer`, `audience`, `jwksSource`, `allowInsecureHttp`, `assertionIssuers`, and `scopeClaim` to a named entry and set its `allowedClients` to `from-policies` or list the clients explicitly.
+- BREAKING: Configure OIDC issuer entries under `deployment.authentication.issuers` and replace `deployment.authentication.policies` with `accessProfiles`.
+  Migration: Move `issuer`, `audience`, `jwksSource`, `allowInsecureHttp`, `assertionIssuers`, and `scopeClaim` to a named issuer entry. Set its `allowedClients` to `from-access-profiles` or list the clients explicitly. For each former client policy, choose a local profile ID, put the former key in `requesterClients` as the sole item, and copy `subjects`, `requiredScopes`, `workflows`, `actions`, and `operator` as authored.
 - BREAKING: An issuer entry reads scopes from `scope` by default.
   Migration: Write `scopeClaim: registry_scopes` in an entry if its issuer uses that claim.
 - BREAKING: An entry that states `accessTokenType: JWT` refuses tokens carrying ID-token markers.
   Migration: Present an access token addressed to the Coordinator.
 - BREAKING: Tokens without a caller kind and without a scope beyond OpenID Connect identity scopes are refused.
-  Migration: Have the issuer grant the scope the Coordinator policy requires or declare the caller kind for the appropriate issuer or client.
+  Migration: Have the issuer grant the scope the Coordinator access profile requires or declare the caller kind for the appropriate issuer or client.
 - `coordinatorctl generate identity-facts` writes the clients and access profiles of one configured issuer.
 - Development refusal bodies include `failedCheck`, the check that refused the request.
 

@@ -39,8 +39,8 @@ receives the call, which decides it under its own authorization.
 - Keep the canonical authoring separation: contracts, types, named pure Functions,
   local exact Operation aliases, and one Workflow graph. Functions take one typed
   object of named inputs and gain no I/O capability. Runtime uses one tagged
-  connections map. Caller policies are keyed by exact verified client identity and
-  scope run actions through workflows. Start requires the expected workflowRevision.
+  connections map. Each exact verified client identity resolves one access profile, which
+  scopes run actions through workflows. Start requires the expected workflowRevision.
 - BReg and its review authority decide a Proposal. Coordinator invokes immediate
   BReg Actions, reads, starts, submits and cancels Proposals of one pinned
   Proposal Action, follows a Proposal by its current Proposal Get, never

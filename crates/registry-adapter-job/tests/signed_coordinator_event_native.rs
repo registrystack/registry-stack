@@ -426,8 +426,8 @@ impl NativeCoordinator {
                 "authentication": {"issuers": {"main": {
                     "issuer": issuer.issuer(), "audience": "urn:adapter:coordinator-native",
                     "scopeClaim": "scope", "jwksSource": {"type": "uri", "uri": issuer.jwks_uri()},
-                    "allowedClients": "from-policies"}},
-                    "policies": {"operator": {"subjects": ["adapter-job-native"], "requiredScopes": ["coordinator:operate"],
+                    "allowedClients": "from-access-profiles"}},
+                    "accessProfiles": {"operator": {"requesterClients": ["operator"], "subjects": ["adapter-job-native"], "requiredScopes": ["coordinator:operate"],
                         "workflows": [WORKFLOW], "actions": ["status", "inspect"], "operator": true}}},
                 "auditFile": root.path().join("audit.jsonl"), "auditKeyRef": "secret:file/audit-key",
                 "activeStateKey": 1, "stateKeys": {"1": {"keyRef": "secret:file/state-key"}},

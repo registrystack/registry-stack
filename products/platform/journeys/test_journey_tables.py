@@ -304,7 +304,7 @@ class KeycloakRecipe(unittest.TestCase):
             ("messaging", "case-system", ["case-system", "operations-console"]),
             ("scheduling", "scheduling-booking-agent", ["scheduling-booking-agent"]),
             ("documents", "civil-registry-app", ["civil-registry-app", "citizen-portal", "case-portal", "partner-portal"]),
-            ("coordinator", "coordinator-producer", "from-policies"),
+            ("coordinator", "coordinator-producer", "from-access-profiles"),
             ("adapter", "registry-adapter-example-client", ["registry-adapter-example-client"]),
             ("evidence", "evidence-client", None),
             ("render", "portal", ["portal"]),
@@ -323,6 +323,13 @@ class KeycloakRecipe(unittest.TestCase):
                 if product == "adapter":
                     runtime = {"oidc": oidc}
                 elif product == "coordinator":
+                    oidc["accessProfiles"] = {"journey-producer": {
+                        "requesterClients": [client],
+                        "subjects": ["service-account"],
+                        "requiredScopes": ["coordinator:start"],
+                        "workflows": ["delayed-follow-up"],
+                        "actions": ["start", "status"],
+                    }}
                     runtime = {"deployment": {"authentication": oidc}}
                 else:
                     runtime = {"authentication": {"oidc": oidc}}
@@ -585,7 +592,7 @@ class ThunderIdRecipe(unittest.TestCase):
             ("messaging", "case-system", ["case-system", "operations-console"]),
             ("scheduling", "scheduling-booking-agent", ["scheduling-booking-agent"]),
             ("documents", "civil-registry-app", ["civil-registry-app", "citizen-portal", "case-portal", "partner-portal"]),
-            ("coordinator", "coordinator-producer", "from-policies"),
+            ("coordinator", "coordinator-producer", "from-access-profiles"),
             ("adapter", "registry-adapter-example-client", ["registry-adapter-example-client"]),
             ("evidence", "evidence-client", None),
             ("render", "portal", ["portal"]),
@@ -610,6 +617,13 @@ class ThunderIdRecipe(unittest.TestCase):
                 if product == "adapter":
                     runtime = {"oidc": oidc}
                 elif product == "coordinator":
+                    oidc["accessProfiles"] = {"journey-producer": {
+                        "requesterClients": [client],
+                        "subjects": ["service-account"],
+                        "requiredScopes": ["coordinator:start"],
+                        "workflows": ["delayed-follow-up"],
+                        "actions": ["start", "status"],
+                    }}
                     runtime = {"deployment": {"authentication": oidc}}
                 else:
                     runtime = {"authentication": {"oidc": oidc}}
