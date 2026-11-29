@@ -47,7 +47,7 @@ test('a generated base and its descendants are recognised', () => {
   assert.equal(isGeneratedApiDir('reference/apis/casework'), true);
   assert.equal(isGeneratedApiPath('/reference/apis/casework/operations/health/'), true);
   assert.equal(isGeneratedApiDir('reference/apis/scheduling'), true);
-  assert.equal(isGeneratedApiPath('/reference/apis/scheduling/operations/gethealthz/'), true);
+  assert.equal(isGeneratedApiPath('/reference/apis/scheduling/operations/gethealth/'), true);
   assert.equal(isGeneratedApiDir('reference/apis/messaging'), true);
   assert.equal(isGeneratedApiPath('/reference/apis/messaging/operations/gethealth/'), true);
   assert.equal(isGeneratedApiDir('reference/apis/coordinator'), true);

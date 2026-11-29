@@ -143,7 +143,7 @@ distinguish them from production:
 - **HTTP responses.** A development runtime adds `Registry-Posture: development` to its HTTP
   responses.
   A production runtime sends no `Registry-Posture` header.
-- **Readiness responses.** A successful `GET /ready` (or `GET /readyz` on Registry Scheduling)
+- **Readiness responses.** A successful `GET /ready`
   returns `posture` and `developmentSettings`, listing the code and configuration pointer of each
   active development-only setting.
 - **Refusal bodies.** In `development`, JSON refusal bodies include a `failedCheck` member naming

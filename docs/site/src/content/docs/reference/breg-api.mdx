@@ -41,7 +41,7 @@ replay, use [bind webhook receivers](../../operate/breg-webhooks/). For every YA
 
 ## Authentication and profile selection
 
-Every request except `/health`, `/healthz`, and `/ready` carries `Authorization: Bearer <token>`.
+Every request except `/health` and `/ready` carries `Authorization: Bearer <token>`.
 The token is a JWT from a configured issuer and carries `iss`, `aud`, and `exp`.
 Its scopes come from the claim named by `scopeClaim`, split on `scopeSeparator`.
 The principal and purpose claims are the ones named under `authorityClaims`.

@@ -202,7 +202,7 @@ async fn request_timeout_returns_value_free_problem() {
 }
 
 #[tokio::test]
-async fn trace_transport_health_aliases_and_request_ids_are_correlated() {
+async fn trace_transport_on_probes_and_removed_routes_and_request_ids_are_correlated() {
     let _request_logs = captured_request_logs();
     const INBOUND: &str = "00-11111111111111111111111111111111-2222222222222222-01";
     const SECOND: &str = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01";
@@ -256,14 +256,9 @@ async fn trace_transport_health_aliases_and_request_ids_are_correlated() {
         )
         .await
         .expect("healthz responds");
-    assert_eq!(healthz.status(), StatusCode::OK);
+    assert_eq!(healthz.status(), StatusCode::NOT_FOUND);
     assert!(healthz.headers().get("traceparent").is_some());
-    assert_eq!(
-        to_bytes(healthz.into_body(), 1024)
-            .await
-            .expect("healthz body reads"),
-        health_body
-    );
+    assert_eq!(health_body.as_ref(), br#"{"status":"alive"}"#);
 
     for inbound in [None, Some("invalid")] {
         let mut request = Request::builder()

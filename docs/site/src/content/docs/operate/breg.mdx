@@ -749,13 +749,13 @@ The successful response includes `status: ready`, `posture` and
 `developmentSettings`. Each selected development setting includes a code and
 configuration pointer.
 
-`GET /health` and `GET /healthz` report liveness only. Neither probe reflects the background
+`GET /health` reports liveness only. Neither `/health` nor `/ready` reflects the background
 workers that deliver webhooks and advance reviews: when one stops, `breg` exits with status 1, so
 run it under a supervisor that restarts it.
 [Watch the background workers](../breg-monitor/#watch-the-background-workers) covers what to alert
 on.
 
-{/* Evidence: crates/registry-breg/src/api/mod.rs, the /health, /healthz, and /ready routes;
+{/* Evidence: crates/registry-breg/src/api/mod.rs, the /health and /ready routes;
     crates/registry-breg/src/startup.rs, ActivePackageMismatch, SupervisedTask, finish_prepared_server(). */}
 
 ### Ledger rules and migration authority

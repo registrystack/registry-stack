@@ -49,7 +49,7 @@ WORKDIR /var/lib/registry-scheduling
 
 EXPOSE 8105
 
-# Scheduling serves GET /healthz and GET /readyz. Distroless has no shell or
+# Scheduling serves GET /health and GET /ready. Distroless has no shell or
 # HTTP client, so the deployment platform owns the probe.
 ENTRYPOINT ["/usr/local/bin/scheduling"]
 CMD ["--runtime-config", "/etc/registry-scheduling/runtime.yaml", "serve"]

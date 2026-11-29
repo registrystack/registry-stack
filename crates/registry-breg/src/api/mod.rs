@@ -256,7 +256,6 @@ fn route_set(service: Arc<HttpService>) -> Router {
 fn probe_routes(service: Arc<HttpService>) -> Router {
     Router::new()
         .route("/health", get(health))
-        .route("/healthz", get(health))
         .route("/ready", get(ready))
         .method_not_allowed_fallback(probe_method_not_allowed)
         .with_state(service)

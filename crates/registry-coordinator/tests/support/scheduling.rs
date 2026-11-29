@@ -267,7 +267,7 @@ impl Scheduling {
                 log_path.display()
             );
             if http
-                .get(format!("{}/readyz", service.base_url))
+                .get(format!("{}/ready", service.base_url))
                 .timeout(Duration::from_secs(3))
                 .send()
                 .await

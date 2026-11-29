@@ -214,7 +214,6 @@ recipe() {
 	render) SERVE_COMMAND=("$SERVER_BIN" serve --runtime-config "$RUNTIME_FILE") ;;
 	*) journey_harness_failure "no start recipe is written for $product; add one to recipe in promote.sh" ;;
 	esac
-	[[ "$product" != scheduling ]] || READY_PATH=/readyz
 	case "$product" in
 	breg | casework | scheduling) CHECK_COMMAND=("$TOOL_BIN" --format json check "$PROJECT" --runtime-config "$RUNTIME_FILE") ;;
 	messaging | documents) CHECK_COMMAND=("$TOOL_BIN" --format json check --runtime-config "$RUNTIME_FILE") ;;

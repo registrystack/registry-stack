@@ -359,8 +359,6 @@ class GeneratedOpenApiTests(unittest.TestCase):
         expected = {
             ("GET", "/health"): "unauthenticated",
             ("GET", "/ready"): "unauthenticated",
-            ("GET", "/healthz"): "unauthenticated",
-            ("GET", "/readyz"): "unauthenticated",
             ("GET", "/v1/scheduling"): "reads-scope",
             ("GET", "/v1/services"): "reads-scope",
             ("GET", "/v1/offerings"): "reads-scope",
@@ -397,7 +395,7 @@ class GeneratedOpenApiTests(unittest.TestCase):
             for item in path.values()
         ]
         self.assertEqual(1, authorities.count("explain-scope"))
-        self.assertEqual(4, authorities.count("unauthenticated"))
+        self.assertEqual(2, authorities.count("unauthenticated"))
         self.assertEqual(6, authorities.count("task-grant"))
         self.assertEqual(10, authorities.count("reads-scope"))
         self.assertEqual(2, authorities.count("busy-import-profile"))
@@ -600,20 +598,16 @@ class GeneratedOpenApiTests(unittest.TestCase):
             # Liveness is the one route that reaches neither the store nor the
             # issuer's key material. Every other route reaches at least one of
             # them, and an outage in either is answered with a retry.
-            if key in (("GET", "/health"), ("GET", "/healthz")):
+            if key == ("GET", "/health"):
                 self.assertNotIn("service.unavailable", codes, key)
             else:
                 self.assertIn("service.unavailable", codes, key)
                 self.assertIn("Retry-After", operation(self.openapi, key)["responses"]["503"]["headers"])
 
     def test_infrastructure_routes_are_open_and_distinguish_live_from_ready(self) -> None:
-        for health_key, ready_key in (
-            (("GET", "/health"), ("GET", "/ready")),
-            (("GET", "/healthz"), ("GET", "/readyz")),
-        ):
-            self.assert_infrastructure_routes_are_open(health_key, ready_key)
-
-    def assert_infrastructure_routes_are_open(self, health_key, ready_key) -> None:
+        self.assertNotIn("/healthz", self.openapi["paths"])
+        self.assertNotIn("/readyz", self.openapi["paths"])
+        health_key, ready_key = ("GET", "/health"), ("GET", "/ready")
         health = operation(self.openapi, health_key)
         ready = operation(self.openapi, ready_key)
         self.assertEqual([], health["security"])

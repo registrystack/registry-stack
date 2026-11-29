@@ -1,6 +1,7 @@
 # Base Registry Engine changelog
 
 ## Unreleased
+- BREAKING: Remove the duplicate `/healthz` liveness probe route. Migration: rename `/healthz` probes to `/health`.
 
 - BREAKING: BReg MCP gateway refuses a runtime configuration file that another account can change. Migration: make the file and its directories owned by root or the runtime account and not writable by others.
 - BREAKING: BReg review page refuses a runtime configuration file that another account can change. Migration: make the file and its directories owned by root or the runtime account and not writable by others.

@@ -6612,19 +6612,13 @@ async fn an_allowed_commitment_writes_its_request_before_and_its_response_after(
     }
 }
 
-/// The probe routes answer without a token. Both readiness spellings
-/// report the declared posture.
+/// The canonical probes answer without a token and the removed routes return 404.
 #[tokio::test]
-async fn probe_routes_answer_the_shared_bodies_and_the_older_spellings_still_answer() {
+async fn probe_routes_answer_the_shared_bodies_and_removed_spellings_return_404() {
     let fx = fixture().await;
     let ready =
         json!({"status":"ready","posture":"production","developmentSettings":[]}).to_string();
-    for (path, expected) in [
-        (HEALTH_PATH, Some(HEALTH_BODY)),
-        (READY_PATH, Some(ready.as_str())),
-        ("/healthz", None),
-        ("/readyz", Some(ready.as_str())),
-    ] {
+    for (path, expected) in [(HEALTH_PATH, HEALTH_BODY), (READY_PATH, ready.as_str())] {
         let response = fx
             .http
             .clone()
@@ -6636,13 +6630,22 @@ async fn probe_routes_answer_the_shared_bodies_and_the_older_spellings_still_ans
         let body = to_bytes(response.into_body(), 1024)
             .await
             .expect("a bounded test body");
-        match expected {
-            Some(expected) => {
-                assert_eq!(content_type.unwrap(), "application/json", "{path}");
-                assert_eq!(body.as_ref(), expected.as_bytes(), "{path}");
-            }
-            None => assert!(body.is_empty(), "{path}"),
-        }
+        assert_eq!(content_type.unwrap(), "application/json", "{path}");
+        assert_eq!(body.as_ref(), expected.as_bytes(), "{path}");
+    }
+    for path in ["/healthz", "/readyz"] {
+        let response = fx
+            .http
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .expect("an in-process request always answers");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        let body = to_bytes(response.into_body(), 4096)
+            .await
+            .expect("a bounded test body");
+        let problem: Value = serde_json::from_slice(&body).expect("problem JSON");
+        assert_eq!(problem["code"], "request.not-found", "{path}");
     }
 }
 
@@ -6670,17 +6673,11 @@ async fn a_refused_request_entry_opens_no_capacity_transaction() {
         !fx.audit.ready().await,
         "a refused line stops the destination"
     );
-    let (status, _) = fx.get("/readyz", &fx.reader).await;
-    assert_eq!(
-        status,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "readiness follows the audit destination"
-    );
     let (status, _) = fx.get(READY_PATH, &fx.reader).await;
     assert_eq!(
         status,
         StatusCode::SERVICE_UNAVAILABLE,
-        "the shared readiness route follows the audit destination"
+        "readiness follows the audit destination"
     );
 }
 

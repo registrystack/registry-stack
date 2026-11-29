@@ -874,7 +874,7 @@ recipe() {
 		;;
 	scheduling)
 		TOOL=schedulingctl CLIENT=scheduling-booking-agent AUDIENCE=urn:example:scheduling SCOPE=scheduling:read
-		READY_PATH=/readyz CALL_PATH=/v1/locations CLAIMS=registry_actor_kind
+		CALL_PATH=/v1/locations CLAIMS=registry_actor_kind
 		;;
 	documents)
 		TOOL=documentsctl CLIENT=civil-registry-app AUDIENCE=urn:example:documents SCOPE=documents:custody
@@ -2492,7 +2492,7 @@ JSON
 	journey_start hook comp-scheduling --settle 2 -- "$SERVER_BIN" --posture development --runtime-config "$sched_rt" serve ||
 		journey_harness_failure "composed Scheduling failed to start"
 	journey_ready hook comp-scheduling --timeout 90 -- \
-		curl --silent --show-error --fail --output /dev/null "$sched_url/readyz" ||
+		curl --silent --show-error --fail --output /dev/null "$sched_url/ready" ||
 		journey_harness_failure "composed Scheduling did not become ready"
 
 	# 7) Bootstrap Casework directory.
