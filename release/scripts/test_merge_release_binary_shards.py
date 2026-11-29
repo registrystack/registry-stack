@@ -596,8 +596,7 @@ class MergeReleaseBinaryShardsTest(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
         version = "0.36.0"
-        tag = f"v{version}"
-        fixture = self.root / "v0.36.0"
+        fixture = self.root / f"v{version}"
         fixture.mkdir()
         original_root = self.root
         self.root = fixture

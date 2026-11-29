@@ -108,7 +108,10 @@ class GeneratedGateTests(unittest.TestCase):
                 / "generated/action-schemas/correct-address.invoke.response.schema.json"
             ).read_text()
         )
-        self.assertTrue({"actionId", "submissionVersion", "state", "links"} <= response["properties"].keys())
+        self.assertLessEqual(
+            {"actionId", "submissionVersion", "state", "links"},
+            response["properties"].keys(),
+        )
         self.assertEqual(["draft", "submitted", "applied", "cancelled", "rejected"], response["properties"]["state"]["enum"])
 
     def test_action_contract_exports_are_required_and_compared_byte_for_byte(self) -> None:
@@ -224,12 +227,18 @@ class GeneratedGateTests(unittest.TestCase):
             self.assertNotIn("entities", properties)
             self.assertNotIn("extendEntities", properties)
             action = properties["actions"]["additionalProperties"]["properties"]
-            self.assertTrue({"plan", "execution", "commitGuards"} <= action.keys())
+            self.assertLessEqual({"plan", "execution", "commitGuards"}, action.keys())
             self.assertNotIn("handler", action)
             self.assertNotIn("effects", action)
             if name == "registry-project.schema.json":
                 permissions = schema["$defs"]["ProposalPermissionSource"]["properties"]
-                self.assertTrue({"action", "reviewAuthority", "readableInputs", "readableContextFields", "readableAttachments", "writableAttachments"} <= permissions.keys())
+                self.assertLessEqual(
+                    {
+                        "action", "reviewAuthority", "readableInputs", "readableContextFields",
+                        "readableAttachments", "writableAttachments",
+                    },
+                    permissions.keys(),
+                )
             record_type = properties["recordTypes"]["additionalProperties"]
             self.assertNotIn("id", record_type["properties"])
             self.assertNotIn("changeRequest", record_type["properties"])

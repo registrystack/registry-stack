@@ -931,7 +931,6 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *args])
             ],
             all_calls,
         )
-        rosters = MODULE.rosters(OPERATOR_TOOL_VERSION)
         expected = self.retained_builder_roster(
             OPERATOR_TOOL_VERSION,
             "core",

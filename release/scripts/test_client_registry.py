@@ -366,7 +366,6 @@ class ClientRegistryTest(unittest.TestCase):
             self.module.validate_npm_packages(
                 self.directory, self.version, "stack"
             )
-        wheel = self.module.wheel_paths(self.directory, self.version, "stack")[0]
         with self.assertRaisesRegex(
             self.module.ClientRegistryError,
             "unexpectedly contains the casework namespace",
