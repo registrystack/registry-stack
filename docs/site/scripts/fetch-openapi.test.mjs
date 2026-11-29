@@ -17,6 +17,7 @@ const run = promisify(execFile);
 const fetchOpenapi = resolve(import.meta.dirname, 'fetch-openapi.mjs');
 const caseworkPath = 'products/casework/generated/registry-casework.openapi.json';
 const discoveryPath = 'crates/registry-discovery/openapi.json';
+const renderPath = 'products/render/generated/registry-render.openapi.json';
 const evidencePath = 'products/evidence/generated/registry-evidence.openapi.json';
 const oid4vciPath = 'products/evidence/generated/registry-evidence-oid4vci.openapi.json';
 const oid4vpPath = 'products/evidence/generated/registry-evidence-oid4vp.openapi.json';
@@ -43,18 +44,21 @@ function docset(id, availability, evidenceRef, caseworkRef) {
   };
 }
 
-test('Discovery OpenAPI comes from the independently selected unit tag', async () => {
+test('OpenAPI uses the selected Discovery tag and includes Render in development', async () => {
   const source = await mkdtemp(join(tmpdir(), 'discovery-openapi-source-'));
   const root = join(source, 'docs/site');
   const data = join(root, 'src/data');
   const output = join(root, 'openapi/registry-discovery.openapi.json');
+  const renderOutput = join(root, 'openapi/registry-render.openapi.json');
   try {
     await mkdir(join(source, 'crates/registry-discovery'), { recursive: true });
+    await mkdir(join(source, 'products/render/generated'), { recursive: true });
     await mkdir(join(source, 'products/evidence/generated'), { recursive: true });
     await mkdir(join(source, 'products/breg/generated/facility/generated'), { recursive: true });
     await mkdir(data, { recursive: true });
     await run('git', ['init', '--quiet', source]);
     await writeFile(join(source, discoveryPath), '{"info":{"version":"selected"}}\n');
+    await writeFile(join(source, renderPath), '{"info":{"version":"render-development"}}\n');
     await writeFile(join(source, evidencePath), '{"info":{"version":"evidence"}}\n');
     await writeFile(join(source, oid4vciPath), '{"info":{"version":"oid4vci"}}\n');
     await writeFile(join(source, oid4vpPath), '{"info":{"version":"oid4vp"}}\n');
@@ -68,6 +72,7 @@ test('Discovery OpenAPI comes from the independently selected unit tag', async (
     await writeFile(join(source, discoveryPath), '{"info":{"version":"ambient-stack"}}\n');
 
     await writeFile(join(data, 'repo-docs.yaml'), YAML.stringify({ repos: {
+      'registry-render': { ref: 'HEAD', local: '../..', remote: source, openapi: renderPath },
       'registry-discovery': {
         ref: 'HEAD', local: '../..', remote: source, openapi: discoveryPath,
       },
@@ -85,6 +90,7 @@ test('Discovery OpenAPI comes from the independently selected unit tag', async (
       docsets: [
         { ...latest, products: { ...latest.products,
           'registry-stack': stackProduct('main source', 'HEAD'),
+          'registry-render': stackProduct('main source', 'HEAD'),
           'registry-discovery': stackProduct('main source', 'HEAD') } },
         { ...docset('v1.0.0', 'released', releasedRef), products: {
           ...docset('v1.0.0', 'released', releasedRef).products,
@@ -111,6 +117,12 @@ test('Discovery OpenAPI comes from the independently selected unit tag', async (
       'selected',
     );
     assert.match(log, /Fetched registry-discovery OpenAPI spec at discovery\/v1 \(clone\)/);
+    await assert.rejects(readFile(renderOutput), { code: 'ENOENT' });
+    await run(process.execPath, [fetchOpenapi], {
+      cwd: root,
+      env: { ...process.env, DOCS_DOCSET: 'latest' },
+    });
+    assert.equal(JSON.parse(await readFile(renderOutput, 'utf8')).info.version, 'render-development');
   } finally {
     await rm(source, { recursive: true, force: true });
   }
