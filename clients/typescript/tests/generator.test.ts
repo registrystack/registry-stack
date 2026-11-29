@@ -162,7 +162,7 @@ test('a receipt lookup keeps its classification when its operation is renamed', 
 
 test('the committed clients require an original key for exactly the two receipt lookups', () => {
   const found: string[] = []
-  for (const name of ['breg-facility', 'breg-minimal', 'casework', 'coordinator', 'documents', 'evidence', 'messaging', 'scheduling']) {
+  for (const name of ['adapter-dhis2-tracker', 'breg-facility', 'breg-minimal', 'casework', 'coordinator', 'documents', 'evidence', 'messaging', 'scheduling']) {
     const output = readFileSync(new URL('../generated/' + name + '.ts', import.meta.url), 'utf8')
     for (const [id, definition] of Object.entries(definitionsOf(output))) {
       if (definition.requiresExistingKey) found.push(name + ':' + id)
