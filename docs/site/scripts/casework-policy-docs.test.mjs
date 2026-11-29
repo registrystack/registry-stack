@@ -170,3 +170,26 @@ test('the page renders the authoring contracts and leaves the runtime contract t
   }
   assert.ok(!render[1].includes("'runtime'"), 'the runtime contract belongs to reference/casework-configuration');
 });
+
+test('the paired tutorial aligns the managed runtime routing key with the authored provider ID', () => {
+  const tutorial = readFileSync(
+    resolve(here, '../src/content/docs/tutorials/review-breg-changes-in-casework.mdx'),
+    'utf8',
+  );
+  const starter = parse(
+    readFileSync(resolve(repoRoot, examples, 'canonical-review/casework.yaml'), 'utf8'),
+  );
+  const providerId = starter.reviewPolicies['facility-address-review'].context.provider;
+  const provider = starter.contextProviders[providerId];
+  const snippets = new Map(yamlFences(tutorial).map(({ title, body }) => [title, body]));
+  assert.ok(snippets.has('review-local/casework.yaml'), 'show the local provider routing edit');
+  assert.ok(snippets.has('dev.yaml'), 'show the managed-run plan binding');
+  const local = parse(snippets.get('review-local/casework.yaml'));
+  const plan = parse(snippets.get('dev.yaml'));
+  assert.deepEqual(local.contextProviders, {
+    [providerId]: { ...provider, deploymentRef: providerId },
+  });
+  assert.equal(plan.bindings.caseworkContextProvider.id, providerId);
+  assert.equal(plan.bindings.caseworkContextProvider.action, 'correct-address');
+  assert.match(tutorial, new RegExp(`contextProviders\\.${provider.deploymentRef}\\b`, 'u'));
+});

@@ -28,7 +28,7 @@ records the decision and writes nothing to your registry.
   outcome="A checked Casework package paired with a registry Action, and Casework bound as that registry's review authority."
   time="About 20 minutes after both projects are ready"
   level="Authoring and package verification"
-  prerequisites={['Matching bregctl and caseworkctl binaries', 'A tested BReg package whose Action requires review', 'A Casework project with a matching ReviewPolicy and context provider', 'A shell']}
+  prerequisites={['Matching bregctl and caseworkctl binaries', 'A BReg project whose Action requires review', 'A Casework project with a matching ReviewPolicy and context provider', 'For a local run, rstack, both runtimes and disposable PostgreSQL']}
 />
 
 ## Start from two projects built to pair
@@ -47,15 +47,29 @@ lets reviewers see that Proposal: Casework reads it from your registry under eac
 access. For another Action, [create its approval project](#create-a-policy-for-another-action)
 with `provider add` after choosing its review grants.
 
-Pairing reads the built registry package, not your editable source. Before you go on, test
-`facility` against its own database and seal its package with
-[`bregctl package`](../../reference/cli/bregctl/package/), as
-[Check, test, package](../../operate/breg/#check-test-package) walks through. Then name the paths
-and identifiers once:
+Pairing reads the sealed BReg `package/` directory for the exact registry revision you intend to
+serve. Choose how to prepare it:
+
+- **Deployment.** Follow [Check, test, package](../../operate/breg/#check-test-package).
+  Check your serving runtime file, then use a separate schema-test runtime file that points to a
+  clean test database and an empty package directory. Supply the per-step test credentials to
+  `bregctl test` and pass its receipt to `bregctl package`. Use the resulting `build-1/package`
+  directory for pairing and activation.
+- **Local development.** Use the generated `facility/dev.yaml` with the matching BReg runtime and
+  CLI. Follow [Run one product on its own](../../configure/run-a-project-with-rstack-dev/#run-one-product-on-its-own)
+  to run `rstack dev check ./facility` and `rstack dev start ./facility`. The runner supplies the
+  clean test database and credentials, runs the schema test and seals the package.
+  In the run directory, use `breg-build/package` for pairing while the run is present.
+  The report's `runtimeConfigs.breg` points to the development serving file,
+  `breg-runtime.yaml`. The separate `breg-test-runtime.yaml` is for the schema test.
+  `schema-test-receipt.json` records that test. Keep the generated runtime settings and
+  credentials local to the run.
+
+Then name the paths and identifiers once:
 
 ```sh test-skip="the reader supplies the exact project and tested registry package"
 casework_project=/absolute/path/to/review
-breg_package=/absolute/path/to/facility-package
+breg_package=/absolute/path/to/build-1/package
 provider_id=facility-proposal-context
 action_id=correct-address
 ```
@@ -63,6 +77,8 @@ action_id=correct-address
 {/* Evidence: crates/registry-caseworkctl/src/lib.rs, Init and Provider;
     products/breg/examples/facility/registry.yaml;
     products/casework/examples/canonical-review/casework.yaml, contextProviders;
+    crates/registry-bregctl/src/lib.rs, CheckArgs, TestArgs, PackageArgs;
+    crates/registry-rstack-dev/src/products.rs, breg-build, schema-test-receipt.json, runtime_configs;
     crates/registry-breg/src/package.rs. */}
 
 ## Pair the Proposal context
@@ -78,7 +94,7 @@ caseworkctl provider pair "$casework_project" \
 
 A working pair reports `"ok": true`, the verified `contract`, and the package's
 `registryRevision`. Its `readerAuthority` names `get-review-status` with `"sourceWrites": false`:
-Casework only reads review status from your registry. Write the pair into the Casework project:
+the service credential checks review status. Write the pair into the Casework project:
 
 ```sh
 caseworkctl provider pair "$casework_project" \
@@ -146,6 +162,91 @@ before deployment.
 
 ## Bind Casework as the review authority
 
+### Bind the source in a development run
+
+For a synthetic rehearsal, copy the paired `review` project to `review-local`.
+In that copy's `casework.yaml`, set only the provider's `deploymentRef` to its existing provider ID:
+
+```yaml title="review-local/casework.yaml"
+contextProviders:
+  facility-proposal-context:
+    capabilities: [human-display, service-status]
+    sourceNamespace: facility-registry
+    deploymentRef: facility-proposal-context
+    serviceProfiles:
+      service-status: casework-review-status
+```
+
+Casework resolves the runtime binding by `deploymentRef`. For a native handoff, `rstack dev`
+selects the provider by its ID and writes that ID as the runtime map key.
+Matching both values gives the local run a route to BReg.
+Keep the authored provider ID, source namespace, capabilities and status profile as generated.
+
+Create a shared `dev.yaml` beside `facility` and `review-local`. Start from the generated facility
+plan, set its BReg project path to `facility`, and add `review-local` as a Casework product.
+Keep each product's audience and the facility plan's `schemaTestPeople`.
+Set `journeyFile` to `facility/dev-journeys.yaml` to load the synthetic facility.
+Use the [native review handoff](../../configure/run-a-project-with-rstack-dev/#native-review-handoff)
+plan layout and these bindings:
+
+```yaml title="dev.yaml"
+issuer: run
+bindings:
+  bregReviewAuthority:
+    id: casework
+    producer: facility-registry
+    identity: requester
+    runIssuerBinding:
+      producer:
+        expectedIssuer: https://identity.example.test
+        expectedProfile: requester
+        expectedSubject: facility-registry-review-producer
+      initiator:
+        expectedIssuer: https://identity.example.test
+        trust: run-test-people
+  caseworkContextProvider:
+    id: facility-proposal-context
+    identity: context-status
+    action: correct-address
+```
+
+Copy the generated Casework `requester`, `administrator` and `staff` people into the shared plan.
+The local `requester` must have the subject in the producer guard above.
+Give `staff` the facility plan's BReg `proposal-reviewer` grant for the same human and jurisdiction.
+For `context-status`, set subject `context-status` and client `casework-service`.
+Give it a BReg grant with profile `casework-review-status`, scope `registry:proposal:review-status`
+and claims `registry_actor_kind: service` and `registry_purpose: facility-review`.
+The [run issuer binding](../../configure/run-a-project-with-rstack-dev/#bind-an-existing-casework-producer-to-a-run)
+updates the guarded issuer values on the runner's private copy before it pairs and packages it.
+
+```sh test-skip="needs both projects, a shared development plan and a disposable PostgreSQL server"
+rstack dev check .
+rstack --format json dev start .
+```
+
+Look for both product URLs in the ready report. If start refuses with
+`casework.runtime.context-providers-mismatch`, check the plan's Casework project path.
+It must select the edited copy where the provider's `deploymentRef` matches the plan binding ID.
+The runner builds the packages for this run from the projects you list.
+Use the Casework administrator to [bootstrap the directory](../../configure/casework-directory/#bootstrap-a-deployments-directory)
+with queue `facility-addresses`, the plan's `staff` subject and the report's `issuer`.
+
+{/* Evidence: products/breg/examples/facility/{dev.yaml,dev-journeys.yaml,registry.yaml};
+    products/casework/examples/canonical-review/{casework.yaml,README.md};
+    crates/registry-caseworkctl/src/project.rs, development_plan;
+    crates/registry-casework/src/config.rs, check_context_provider_set;
+    crates/registry-casework/src/runtime.rs, build_context_providers;
+    crates/registry-rstack-dev/src/products.rs, validate_casework_binding_ids, casework-paired;
+    crates/registry-rstack-dev/src/lib.rs, issuer;
+    crates/registry-rstack-dev/src/bindings.rs, contextProviders, runIssuerBinding. */}
+
+### Bind the source and producer in a deployment
+
+For the original canonical project, configure Casework's runtime binding as
+`contextProviders.facility-registry`, using the generated `deploymentRef`.
+Follow [Add a current-source provider](../../operate/casework/#add-a-current-source-provider)
+to set the BReg endpoint, human source audience and service credential.
+
 A review authority is the service your registry asks for a decision. The registry project names
 it, and the registry's runtime configuration binds it to Casework's URL and a credential;
 [Review authorities, declared twice](../../configure/breg-actions/#review-authorities-declared-twice)
@@ -200,6 +301,25 @@ While Casework reviews it, the Proposal's `apply` link is unavailable with reaso
 and recovery `refresh`. A reviewer then finds the work as a
 [ReviewTask](../../reference/glossary/#review-task) in Casework.
 
+The `correct-address` Action uses the `facility-address-review` current-source policy.
+List open tasks with `GET /v1/review-tasks?queue=facility-addresses`.
+Read a task's context with `GET /v1/review-tasks/{taskId}/context`.
+For both calls, send the reviewer's Casework bearer in `Authorization`.
+Send a separate BReg-audience bearer for the same person in `Registry-Source-Authorization`
+and select `Registry-Source-Profile: proposal-reviewer`.
+Casework forwards the BReg bearer for current disclosure. The `casework-review-status` service
+credential checks reviewability. The starter's standalone `decision` policy uses submitted
+context and needs only the Casework credential.
+In a development run, `rstack dev token RUN --as staff` reports the `casework` and
+`casework-source` header files to use with the generated `approve-task.sh` procedure.
+For a decided task, that procedure reads the reviewer's retained receipt with the Casework
+credential alone.
+
+{/* Evidence: products/casework/examples/canonical-review/{casework.yaml,README.md,approve-task.sh};
+    crates/registry-casework/src/http/source_credentials.rs, require_source_authorization;
+    crates/registry-casework-breg/src/lib.rs, human_display;
+    crates/registry-rstack-dev/src/lib.rs, casework-source. */}
+
 Hand-off faults read differently:
 
 - A credential that matches no producer, or a policy or source namespace the producer does not
@@ -219,6 +339,9 @@ Hand-off faults read differently:
 After the decision, the Proposal follows its usual states: `applied`, `rejected`, or `submitted`
 with Revise offered when changes are requested. [Proposals](../../configure/breg-actions/#proposals)
 covers those states; a Casework decision never grants authority to apply.
+
+When you finish the local rehearsal, stop each development run with `rstack dev stop RUN`
+using its reported run ID.
 
 {/* Evidence: crates/registry-breg/src/mutation/proposal.rs, apply_refusal and review_progress;
     crates/registry-breg/src/review_store.rs, terminal_submission_error and public_refusal_code;
