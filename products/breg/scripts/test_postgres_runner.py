@@ -277,8 +277,8 @@ class PostgresRunnerTests(unittest.TestCase):
         ci_changes = self.load_ci_changes()
         shard_lanes = [
             lane for lane in ci_changes.BREG_CONTRACTS_LANES if lane.startswith("postgres:")
-        ]
-        self.assertGreaterEqual(len(shard_lanes), 2)
+        ] + [f"postgres:{ci_changes.BREG_POSTGRES_SHARDS}/{ci_changes.BREG_POSTGRES_SHARDS}"]
+        self.assertEqual(ci_changes.BREG_POSTGRES_SHARDS, len(shard_lanes))
         full_result, full_calls = self.run_lane("--lane", "postgres")
         self.assertEqual(0, full_result.returncode, full_result.stderr)
         expected = self.inventory(full_calls)
@@ -312,6 +312,15 @@ class PostgresRunnerTests(unittest.TestCase):
             for other in inventories[index + 1:]:
                 self.assertFalse(inventory & other)
 
+    def test_fourth_shard_owns_the_selected_long_postgres_harnesses(self):
+        result, calls = self.run_lane("--lane", "postgres:4/4")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([shlex.split(
+            "test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "--test postgres_hook_changes --test postgres_proposal_review_delivery "
+            "--test postgres_disclosure --test postgres_package"
+        )], calls)
+
     def test_runner_runs_under_the_bash_3_macos_ships(self):
         # A stock macOS `/usr/bin/env bash` finds bash 3.2, so the documented
         # local gate keeps to constructs it runs.
@@ -325,7 +334,7 @@ class PostgresRunnerTests(unittest.TestCase):
         ).stdout if stock_bash.exists() else ""
         if version != "3":
             self.skipTest("/bin/bash is not bash 3, so there is no stock macOS shell to run")
-        for lane in ("all", "postgres:1/3", "postgres:3/3", "immediate-actions"):
+        for lane in ("all", "postgres:1/4", "postgres:3/4", "postgres:4/4", "immediate-actions"):
             with self.subTest(lane=lane):
                 stock, stock_calls = self.run_lane("--lane", lane, shell=stock_bash)
                 current, current_calls = self.run_lane("--lane", lane)
@@ -355,7 +364,7 @@ class PostgresRunnerTests(unittest.TestCase):
                 self.assertEqual([], calls)
 
     def test_each_lane_requires_database_and_propagates_cargo_failure(self):
-        for lane in ("all", "postgres", "postgres:2/3", "immediate-actions"):
+        for lane in ("all", "postgres", "postgres:2/4", "postgres:4/4", "immediate-actions"):
             with self.subTest(lane=lane):
                 result, calls = self.run_lane("--lane", lane, database=False)
                 self.assertEqual(2, result.returncode)
@@ -440,18 +449,19 @@ class PostgresRunnerTests(unittest.TestCase):
         ci_changes = self.load_ci_changes()
         # The PostgreSQL lane runs as parallel shard lanes; the shard count is
         # pinned here so a change is a reviewed decision, not silent drift.
-        self.assertGreaterEqual(ci_changes.BREG_POSTGRES_SHARDS, 2)
+        self.assertEqual(4, ci_changes.BREG_POSTGRES_SHARDS)
         self.assertEqual(
             (
                 "contracts",
                 "contracts-journeys",
-                "postgres:1/3",
-                "postgres:2/3",
-                "postgres:3/3",
+                "postgres:1/4",
+                "postgres:2/4",
+                "postgres:3/4",
                 "immediate-actions",
             ),
             ci_changes.BREG_CONTRACTS_LANES,
         )
+        self.assertEqual(30, job["timeout-minutes"])
         self.assertFalse(job["strategy"]["fail-fast"])
         self.assertIn("postgres", job["services"])
         # Each single-copy proof is pinned to exactly one shard, balancing
@@ -459,9 +469,10 @@ class PostgresRunnerTests(unittest.TestCase):
         # on the second, worker and S3 runs on the third.
         steps = {step["name"]: step for step in job["steps"]}
         for name, condition in (
-            ("Native citizen gateway and review authority journey", "matrix.lane == 'postgres:2/3'"),
-            ("Base Registry Engine PostgreSQL worker and startup tests", "matrix.lane == 'postgres:3/3'"),
-            ("Base Registry Engine real S3 attachment storage", "matrix.lane == 'postgres:3/3'"),
+            ("Native citizen gateway and review authority journey", "matrix.lane == 'postgres:2/4'"),
+            ("Native delegated staff MCP authority journey", "matrix.lane == 'postgres:2/4'"),
+            ("Base Registry Engine PostgreSQL worker and startup tests", "matrix.lane == 'postgres:3/4'"),
+            ("Base Registry Engine real S3 attachment storage", "matrix.lane == 'postgres:3/4'"),
         ):
             self.assertEqual(condition, steps[name]["if"])
         runs = {step["run"]: step for step in job["steps"] if "run" in step}
@@ -502,6 +513,10 @@ class PostgresRunnerTests(unittest.TestCase):
             "startsWith(matrix.lane, 'postgres:') || matrix.lane == 'immediate-actions'", postgres["if"]
         )
         self.assertEqual("${{ matrix.lane }}", postgres["env"]["BREG_POSTGRES_LANE"])
+        final_shard = f"postgres:{ci_changes.BREG_POSTGRES_SHARDS}/{ci_changes.BREG_POSTGRES_SHARDS}"
+        long_journeys = runs[f"products/breg/scripts/test-postgres.sh --lane {final_shard}"]
+        self.assertEqual("matrix.lane == 'immediate-actions'", long_journeys["if"])
+        self.assertLess(job["steps"].index(postgres), job["steps"].index(long_journeys))
         # The step hands the runner exactly the lanes it accepts; a lane added
         # to the classifier cannot reach the runner by matching a negation.
         selected = {

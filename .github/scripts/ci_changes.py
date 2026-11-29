@@ -637,9 +637,9 @@ NATIVE_BINDING_PACKAGES = (
 # queue, the nightly sweep and a `ci:full` pull request run every lane. The
 # validator lane and the adopter-journeys lane split so their wall times run
 # in parallel instead of serially in one job, and the PostgreSQL journeys
-# spread across parallel `postgres:i/N` shard lanes — the runner's owned
-# target lists cover every test exactly once across the shard set.
-BREG_POSTGRES_SHARDS = 3
+# spread across parallel `postgres:i/N` shard lanes. The final partition
+# shares the immediate-actions job to reuse its PostgreSQL feature build.
+BREG_POSTGRES_SHARDS = 4
 # The packages whose provisioning journey runs against the contracts-journeys
 # lane's TLS-only PostgreSQL service, and the inputs that select that lane.
 PROVISION_JOURNEY_PACKAGES = (
@@ -694,7 +694,7 @@ PROVISION_JOURNEY_INPUTS = (
 BREG_CONTRACTS_LANES = (
     "contracts",
     "contracts-journeys",
-    *(f"postgres:{index}/{BREG_POSTGRES_SHARDS}" for index in range(1, BREG_POSTGRES_SHARDS + 1)),
+    *(f"postgres:{index}/{BREG_POSTGRES_SHARDS}" for index in range(1, BREG_POSTGRES_SHARDS)),
     "immediate-actions",
 )
 
