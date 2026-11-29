@@ -65,6 +65,7 @@ fn configured_algorithm(case: &FixtureCase) -> AccessTokenAlgorithm {
     }
 }
 
+#[cfg(test)]
 fn fixture_package() -> Value {
     Reader::new("evidence.yaml")
         .read(
@@ -133,6 +134,7 @@ fn row_package(case: &FixtureCase, jwks_uri: &str) -> Value {
     bundle
 }
 
+#[cfg(test)]
 fn load_package(
     mut package: Value,
     posture: Posture,
