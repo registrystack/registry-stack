@@ -93,7 +93,7 @@ test('statistics methods preserve route, representation, status and caller key',
         ['/statistics/release-refused/', 422, 'statistical-dataset.release-refused', 'The statistical dataset release operation is not eligible.', { refusalCode: 'period-not-ended' }],
         ['/statistics/version-conflict/', 409, 'statistical-dataset.version-conflict', 'The statistical dataset computation was superseded or its package changed.', {}],
         ['/statistics/version-withdrawn/', 410, 'statistical-dataset.version-withdrawn', 'The statistical dataset version was withdrawn.', { reasonCode: 'source-data-error' }],
-        ['/statistics/domain-violation:live', 500, 'statistical-dataset.domain-violation', 'A statistical dataset contains a code outside its declared domain.', { fieldPath: 'statisticalDatasets[id=domain-violation].dimensions[id=category]' }],
+        ['/statistics/dataset-disclosure-canary:live', 500, 'statistical-dataset.domain-violation', 'A statistical dataset contains a code outside its declared domain.', { fieldPath: 'statisticalDatasets[id=dataset-disclosure-canary].dimensions[id=category]' }],
       ];
       const failure = failures.find(([path]) => request.url.includes(path));
       if (failure) {
@@ -255,12 +255,12 @@ test('statistics methods preserve route, representation, status and caller key',
         && error.reasonCode === 'source-data-error' && error.refusalCode === undefined,
     );
     await assert.rejects(
-      client.statisticsLive('domain-violation', null, null, 'reader'),
+      client.statisticsLive('dataset-disclosure-canary', null, null, 'reader'),
       error => error.code === 'statistical-dataset.domain-violation'
-        && error.fieldPath === 'statisticalDatasets[id=domain-violation].dimensions[id=category]'
+        && error.fieldPath === 'statisticalDatasets[id=dataset-disclosure-canary].dimensions[id=category]'
         && Object.prototype.propertyIsEnumerable.call(error, 'fieldPath') === false
-        && String(error).includes('domain-violation') === false
-        && JSON.stringify(error).includes('domain-violation') === false,
+        && String(error).includes('dataset-disclosure-canary') === false
+        && JSON.stringify(error).includes('dataset-disclosure-canary') === false,
     );
   } finally {
     await new Promise(resolve => server.close(resolve));

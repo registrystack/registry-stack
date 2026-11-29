@@ -68,7 +68,7 @@ class StatisticsTests(unittest.TestCase):
                     ("/statistics/release-refused/", 422, "statistical-dataset.release-refused", "The statistical dataset release operation is not eligible.", {"refusalCode": "period-not-ended"}),
                     ("/statistics/version-conflict/", 409, "statistical-dataset.version-conflict", "The statistical dataset computation was superseded or its package changed.", {}),
                     ("/statistics/version-withdrawn/", 410, "statistical-dataset.version-withdrawn", "The statistical dataset version was withdrawn.", {"reasonCode": "source-data-error"}),
-                    ("/statistics/domain-violation:live", 500, "statistical-dataset.domain-violation", "A statistical dataset contains a code outside its declared domain.", {"fieldPath": "statisticalDatasets[id=domain-violation].dimensions[id=category]"}),
+                    ("/statistics/dataset-disclosure-canary:live", 500, "statistical-dataset.domain-violation", "A statistical dataset contains a code outside its declared domain.", {"fieldPath": "statisticalDatasets[id=dataset-disclosure-canary].dimensions[id=category]"}),
                 )
                 failure = next((item for item in failures if item[0] in self.path), None)
                 if failure is not None:
@@ -364,13 +364,13 @@ class StatisticsTests(unittest.TestCase):
         self.assertIsNone(withdrawn.exception.refusal_code)
 
         with self.assertRaises(BaseRegistryClientError) as domain:
-            self.client.statistics_live("domain-violation", access_profile="reader")
+            self.client.statistics_live("dataset-disclosure-canary", access_profile="reader")
         self.assertEqual(domain.exception.code, "statistical-dataset.domain-violation")
         self.assertEqual(
             domain.exception.field_path,
-            "statisticalDatasets[id=domain-violation].dimensions[id=category]",
+            "statisticalDatasets[id=dataset-disclosure-canary].dimensions[id=category]",
         )
-        self.assertNotIn("domain-violation", str(domain.exception))
+        self.assertNotIn("dataset-disclosure-canary", str(domain.exception))
 
 
 if __name__ == "__main__":
