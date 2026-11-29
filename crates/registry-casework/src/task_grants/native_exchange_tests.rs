@@ -424,8 +424,8 @@ fn rewrite_evidence_fixture(
             "  casework:\n    requesterClients: [evidence-task-agent, other-agent]\n    grantSourceIssuer: https://casework.example\n    kind: statutory",
         ),
         (
-            "        subjects:\n          - role: subject\n            selectorProfile: person-demographics-v1\n            valueOrigin: request\n",
-            "        subjects:\n          - role: subject\n            selectorProfile: person-demographics-v1\n            valueOrigin: authenticated-grant\n            valueClaims: {given_name: identity.given_name, family_name: identity.family_name, birth_date: identity.birth_date}\n",
+            "        subjects:\n          - role: subject\n            lookup: person-demographics-v1\n            valueOrigin: request\n",
+            "        subjects:\n          - role: subject\n            lookup: person-demographics-v1\n            valueOrigin: authenticated-grant\n            valueClaims: {given_name: identity.given_name, family_name: identity.family_name, birth_date: identity.birth_date}\n",
         ),
     ] {
         assert_eq!(document.matches(from).count(), 1, "fixture drift for {from}");
