@@ -47,38 +47,47 @@ lets reviewers see that Proposal: Casework reads it from your registry under eac
 access. For another Action, [create its approval project](#create-a-policy-for-another-action)
 with `provider add` after choosing its review grants.
 
-Pairing reads the sealed BReg `package/` directory for the exact registry revision you intend to
-serve. Choose how to prepare it:
+Name the Casework project and the Action you will pair:
+
+```sh test-skip="the reader prepares the exact tested registry package"
+casework_project=./review
+provider_id=facility-proposal-context
+action_id=correct-address
+```
+
+Pairing reads the sealed BReg package for the exact registry revision you intend to serve.
+Choose how to set `breg_package`:
 
 - **Deployment.** Follow [Check, test, package](../../operate/breg/#check-test-package).
   Check your serving runtime file, then use a separate schema-test runtime file that points to a
   clean test database and an empty package directory. Supply the per-step test credentials to
-  `bregctl test` and pass its receipt to `bregctl package`. Use the resulting `build-1/package`
-  directory for pairing and activation.
+  `bregctl test` and pass its receipt to `bregctl package`. Set `breg_package` to the resulting
+  `build-1/package` directory for pairing and activation.
 - **Local development.** Use the generated `facility/dev.yaml` with the matching BReg runtime and
   CLI. Follow [Run one product on its own](../../configure/run-a-project-with-rstack-dev/#run-one-product-on-its-own)
-  to run `rstack dev check ./facility` and `rstack dev start ./facility`. The runner supplies the
-  clean test database and credentials, runs the schema test and seals the package.
-  In the run directory, use `breg-build/package` for pairing while the run is present.
-  The report's `runtimeConfigs.breg` points to the development serving file,
-  `breg-runtime.yaml`. The separate `breg-test-runtime.yaml` is for the schema test.
-  `schema-test-receipt.json` records that test. Keep the generated runtime settings and
-  credentials local to the run.
+  to prepare the run. From the directory containing both projects, use `jq` to read
+  `package.root` from the serving file at `runtimeConfigs.breg`. The runner writes this file
+  as JSON under the name `breg-runtime.yaml`.
 
-Then name the paths and identifiers once:
-
-```sh test-skip="the reader supplies the exact project and tested registry package"
-casework_project=/absolute/path/to/review
-breg_package=/absolute/path/to/build-1/package
-provider_id=facility-proposal-context
-action_id=correct-address
+```sh test-skip="needs a managed development run for the facility project"
+rstack dev check ./facility &&
+  breg_run=$(rstack --format json dev start ./facility) &&
+  breg_runtime=$(printf '%s\n' "$breg_run" | jq -er '.runtimeConfigs.breg') &&
+  breg_package=$(jq -er '.package.root' "$breg_runtime")
 ```
+
+Pair while the development run is active. The serving file identifies the active package on a
+fresh start and when the runner reuses an unchanged package. When the runner executes the schema
+test, it supplies the clean database and credentials, writes `breg-test-runtime.yaml` and
+`schema-test-receipt.json` in the run directory, and seals the tested package.
+Keep the generated runtime settings and credentials local to the run.
 
 {/* Evidence: crates/registry-caseworkctl/src/lib.rs, Init and Provider;
     products/breg/examples/facility/registry.yaml;
     products/casework/examples/canonical-review/casework.yaml, contextProviders;
     crates/registry-bregctl/src/lib.rs, CheckArgs, TestArgs, PackageArgs;
-    crates/registry-rstack-dev/src/products.rs, breg-build, schema-test-receipt.json, runtime_configs;
+    crates/registry-rstack-dev/src/lib.rs, runtimeConfigs;
+    crates/registry-rstack-dev/src/products.rs, shared_config, config, schema-test-receipt.json;
     crates/registry-breg/src/package.rs. */}
 
 ## Pair the Proposal context
@@ -173,6 +182,7 @@ contextProviders:
     capabilities: [human-display, service-status]
     sourceNamespace: facility-registry
     deploymentRef: facility-proposal-context
+    description: context-providers/facility-proposal-context.json
     serviceProfiles:
       service-status: casework-review-status
 ```
@@ -218,6 +228,8 @@ Give it a BReg grant with profile `casework-review-status`, scope `registry:prop
 and claims `registry_actor_kind: service` and `registry_purpose: facility-review`.
 The [run issuer binding](../../configure/run-a-project-with-rstack-dev/#bind-an-existing-casework-producer-to-a-run)
 updates the guarded issuer values on the runner's private copy before it pairs and packages it.
+The local routing and issuer changes alter the compiled policy digest. If your registry Action
+pins a policy digest, use the digest from the Casework package you intend to serve in that environment.
 
 ```sh test-skip="needs both projects, a shared development plan and a disposable PostgreSQL server"
 rstack dev check .
@@ -234,6 +246,9 @@ with queue `facility-addresses`, the plan's `staff` subject and the report's `is
 {/* Evidence: products/breg/examples/facility/{dev.yaml,dev-journeys.yaml,registry.yaml};
     products/casework/examples/canonical-review/{casework.yaml,README.md};
     crates/registry-caseworkctl/src/project.rs, development_plan;
+    crates/registry-caseworkctl/src/provider_pair.rs, description;
+    crates/registry-casework-core/src/config.rs, ReviewPolicyDependencies;
+    crates/registry-casework-core/src/review.rs, digest_with;
     crates/registry-casework/src/config.rs, check_context_provider_set;
     crates/registry-casework/src/runtime.rs, build_context_providers;
     crates/registry-rstack-dev/src/products.rs, validate_casework_binding_ids, casework-paired;
