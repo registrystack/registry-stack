@@ -149,16 +149,21 @@ contextProviders:
       audience: urn:breg:facility-registry
 ```
 
-This Base Registry Engine (BReg) status reader checks reviewability only; its `statusProfile`
-must match the authored service-status profile. Human reads and mutations of current-source work
-require a separate source-audience bearer in `Registry-Source-Authorization` paired with
-`Registry-Source-Profile`. Casework verifies that both bearers belong to the same direct human
-against `humanSourceAuthentication.audience` and forwards only the source bearer to BReg, so
-source authorisation and disclosure still apply. A Casework approval never applies a BReg
-Proposal.
+This Base Registry Engine (BReg) status reader checks reviewability only. Its `statusProfile`
+must match the authored service-status profile. When a direct human call reads or preflights
+current source context, send a separate source-audience bearer in `Registry-Source-Authorization`
+alongside `Registry-Source-Profile`. Casework checks the source bearer's audience against
+`humanSourceAuthentication.audience` and verifies that both bearers belong to the same direct
+human. It forwards only the source bearer to BReg, where BReg's authorisation and disclosure
+rules apply. Task release touches only Casework state, even for current-source work. Omit both
+source headers on release. A Casework approval never applies a BReg Proposal.
 
 {/* Evidence: products/casework/examples/canonical-review/{casework.yaml,runtime.example.yaml};
-    crates/registry-casework-breg/src/config.rs;
+    crates/registry-casework-breg/src/{config,lib}.rs, human_display;
+    crates/registry-casework/src/auth.rs, verify_human_source_pair;
+    crates/registry-casework/src/http/source_credentials.rs, target, admit;
+    crates/registry-casework/src/{http,review}.rs, release_review_task, preflight_review_disclosure;
+    products/casework/generated/registry-casework.openapi.json, releaseReviewTask;
     crates/registry-casework/src/runtime.rs, build_context_providers(). */}
 
 ### Check the runtime file offline

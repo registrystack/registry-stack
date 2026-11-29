@@ -161,10 +161,12 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
   A single submitted-context task or request reads no source, so Casework ignores a well-formed
   pair from a staff caller there: it neither verifies nor forwards the source bearer, and the call
   is decided as without the pair, by the primary bearer, profile and ordinary authorisation.
-  Admission still refuses before the policy lookup, on a submitted-context target as on any other:
-  a source bearer that is not a well-formed compact token, a duplicated source authorisation,
-  primary authorisation, Casework profile or source profile header, a source bearer without a valid
-  `Registry-Source-Profile`, and a Requester caller.
+  Before looking up the target's policy, Casework refuses malformed source bearers and repeated
+  authorisation or source profile headers. It also refuses a source bearer without a valid
+  `Registry-Source-Profile` and requests from a requester. Casework refuses either retired header,
+  `Registry-Casework-Profile` or `Registry-Review-Profile`, even if it appears only once.
+  A repeated `accessProfile` query parameter or an invalid selector value is a separate refusal.
+  Both selector checks return `400` `request.invalid`.
   Source-free routes still reject the source header.
   Source authentication refusal on a single current-source task or request, and an unknown task or
   request id, use the same not-found response body as an absent or concealed row; normal header and
@@ -188,9 +190,13 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
   {/* Evidence: crates/registry-casework/tests/review_http.rs,
       separate_human_source_credentials_bind_before_empty_inbox_and_guard_mutations,
       current_source_targets_without_source_token_refuse_before_io_in_both_postures,
+      source_pair_refusals_before_policy_lookup_apply_to_submitted_context_targets,
       missing_source_token_conceals_unknown_and_invisible_targets_byte_identically_in_development;
-      crates/registry-casework/src/http/source_credentials.rs,
-      verified_provider_handles_do_not_forward_casework_or_mix_invocations. */}
+      crates/registry-casework/src/http/source_credentials.rs, admit,
+      verified_provider_handles_do_not_forward_casework_or_mix_invocations;
+      crates/registry-casework/src/http.rs, reject_retired_profile_headers, split_access_profile_query;
+      crates/registry-casework/tests/access_profile_selection.rs,
+      a_retired_profile_header_answers_400_request_invalid. */}
 - Casework counts every refused request by the check that refused it, in
   `casework_request_refusals_total{check}` on the private metrics listener
   ([metrics](../../operate/casework/#scrape-metrics-and-the-running-version)).
