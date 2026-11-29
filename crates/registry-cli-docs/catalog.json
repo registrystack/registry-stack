@@ -2544,7 +2544,7 @@
       "invocation": "breg-mcp",
       "about": "Serve a citizen-facing MCP gateway over a Base Registry Engine",
       "long_about": null,
-      "usage": "breg-mcp [OPTIONS] --runtime-config <FILE> <COMMAND>",
+      "usage": "breg-mcp [OPTIONS] <COMMAND>",
       "arguments": [],
       "options": [
         {
@@ -2591,7 +2591,7 @@
           "invocation": "breg-mcp check",
           "about": "Check the runtime file offline, reading no secret and opening no socket",
           "long_about": "Check the runtime file offline, reading no secret and opening no socket. The check reads the runtime file as `serve` does, with no secret material, network call, audit file, or listener. It does not prove that a secret the file names resolves or that the audit directory can be opened: `serve` proves both when it starts.",
-          "usage": "breg-mcp --runtime-config <FILE> check [OPTIONS]",
+          "usage": "breg-mcp check [OPTIONS]",
           "arguments": [],
           "options": [
             {
@@ -2636,6 +2636,15 @@
               "environment": null
             },
             {
+              "display": "--runtime-config <FILE>",
+              "description": "Runtime configuration file",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--posture <POSTURE>",
               "description": "Declared posture: development or production. Unset means production",
               "always_required": false,
@@ -2658,13 +2667,119 @@
           "subcommands": []
         },
         {
+          "name": "generate",
+          "invocation": "breg-mcp generate",
+          "about": "Write authoring artifacts for the gateway",
+          "long_about": null,
+          "usage": "breg-mcp generate [OPTIONS] <COMMAND>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--runtime-config <FILE>",
+              "description": "Runtime configuration file",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--posture <POSTURE>",
+              "description": "Declared posture: development or production. Unset means production",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": [
+            {
+              "name": "identity-facts",
+              "invocation": "breg-mcp generate identity-facts",
+              "about": "Write identity facts for one inbound resourceServer issuer",
+              "long_about": null,
+              "usage": "breg-mcp generate identity-facts [OPTIONS] --output <FILE>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--output <FILE>",
+                  "description": "Write a new identity facts document to this file",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--issuer <ID>",
+                  "description": "Issuer entry id. Required when resourceServer declares several issuers",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--runtime-config <FILE>",
+                  "description": "Runtime configuration file",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            }
+          ]
+        },
+        {
           "name": "serve",
           "invocation": "breg-mcp serve",
           "about": "Serve the gateway until it is terminated",
           "long_about": null,
-          "usage": "breg-mcp --runtime-config <FILE> serve [OPTIONS]",
+          "usage": "breg-mcp serve [OPTIONS]",
           "arguments": [],
           "options": [
+            {
+              "display": "--runtime-config <FILE>",
+              "description": "Runtime configuration file",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
             {
               "display": "--posture <POSTURE>",
               "description": "Declared posture: development or production. Unset means production",
@@ -18319,6 +18434,85 @@
           "subcommands": []
         },
         {
+          "name": "generate",
+          "invocation": "evidence-oid4vci generate",
+          "about": "Write authoring artifacts for the service",
+          "long_about": null,
+          "usage": "evidence-oid4vci generate <COMMAND>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": [
+            {
+              "name": "identity-facts",
+              "invocation": "evidence-oid4vci generate identity-facts",
+              "about": "Write identity facts for one inbound issuer",
+              "long_about": null,
+              "usage": "evidence-oid4vci generate identity-facts [OPTIONS] --runtime-config <FILE> --output <FILE>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--runtime-config <FILE>",
+                  "description": "Runtime configuration file",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--output <FILE>",
+                  "description": "Write a new identity facts document to this file",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--issuer <ID>",
+                  "description": "Issuer entry id. Required when the selected role declares several issuers",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            }
+          ]
+        },
+        {
           "name": "openapi",
           "invocation": "evidence-oid4vci openapi",
           "about": "Render the deterministic OpenAPI 3.1 contract, then exit",
@@ -18488,6 +18682,97 @@
           ],
           "constraints": [],
           "subcommands": []
+        },
+        {
+          "name": "generate",
+          "invocation": "evidence-oid4vp generate",
+          "about": "Write authoring artifacts for the service",
+          "long_about": null,
+          "usage": "evidence-oid4vp generate <COMMAND>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": [
+            {
+              "name": "identity-facts",
+              "invocation": "evidence-oid4vp generate identity-facts",
+              "about": "Write identity facts for one inbound issuer",
+              "long_about": null,
+              "usage": "evidence-oid4vp generate identity-facts [OPTIONS] --runtime-config <FILE> --output <FILE> --role <ROLE>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--runtime-config <FILE>",
+                  "description": "Runtime configuration file",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--output <FILE>",
+                  "description": "Write a new identity facts document to this file",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--role <ROLE>",
+                  "description": "Token role whose inbound admission to describe",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [
+                    "applicant",
+                    "evidence"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "--issuer <ID>",
+                  "description": "Issuer entry id. Required when the selected role declares several issuers",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help (see a summary with '-h')",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            }
+          ]
         },
         {
           "name": "openapi",
@@ -25752,7 +26037,7 @@
       "invocation": "registry-mcp",
       "about": "Serve explicitly configured native and adapter MCP capabilities",
       "long_about": null,
-      "usage": "registry-mcp [OPTIONS] --runtime-config <FILE> <COMMAND>",
+      "usage": "registry-mcp [OPTIONS] <COMMAND>",
       "arguments": [],
       "options": [
         {
@@ -25799,7 +26084,7 @@
           "invocation": "registry-mcp check",
           "about": "Check configuration offline, without credentials, sockets or audit writes",
           "long_about": null,
-          "usage": "registry-mcp --runtime-config <FILE> check [OPTIONS]",
+          "usage": "registry-mcp check [OPTIONS]",
           "arguments": [],
           "options": [
             {
@@ -25844,6 +26129,15 @@
               "environment": null
             },
             {
+              "display": "--runtime-config <FILE>",
+              "description": "Runtime configuration file",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--posture <POSTURE>",
               "description": "Declared posture: development or production. Unset means production",
               "always_required": false,
@@ -25866,13 +26160,119 @@
           "subcommands": []
         },
         {
+          "name": "generate",
+          "invocation": "registry-mcp generate",
+          "about": "Write authoring artifacts for the gateway",
+          "long_about": null,
+          "usage": "registry-mcp generate [OPTIONS] <COMMAND>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--runtime-config <FILE>",
+              "description": "Runtime configuration file",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--posture <POSTURE>",
+              "description": "Declared posture: development or production. Unset means production",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": [
+            {
+              "name": "identity-facts",
+              "invocation": "registry-mcp generate identity-facts",
+              "about": "Write identity facts for one inbound resourceServer issuer",
+              "long_about": null,
+              "usage": "registry-mcp generate identity-facts [OPTIONS] --output <FILE>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--output <FILE>",
+                  "description": "Write a new identity facts document to this file",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--issuer <ID>",
+                  "description": "Issuer entry id. Required when resourceServer declares several issuers",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--runtime-config <FILE>",
+                  "description": "Runtime configuration file",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            }
+          ]
+        },
+        {
           "name": "serve",
           "invocation": "registry-mcp serve",
           "about": "Serve the configured MCP gateway until it is terminated",
           "long_about": null,
-          "usage": "registry-mcp --runtime-config <FILE> serve [OPTIONS]",
+          "usage": "registry-mcp serve [OPTIONS]",
           "arguments": [],
           "options": [
+            {
+              "display": "--runtime-config <FILE>",
+              "description": "Runtime configuration file",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
             {
               "display": "--posture <POSTURE>",
               "description": "Declared posture: development or production. Unset means production",
@@ -27871,7 +28271,7 @@
                   "name": "thunderid",
                   "invocation": "rstack identity generate thunderid",
                   "about": "Generate ThunderID configuration into a new directory",
-                  "long_about": "Generate ThunderID configuration into a new directory. Runs each selected product's own `generate identity-facts` command and merges the facts with the deployment file. Select every product that admits tokens from the issuer with its flags; the deployment file never states the issuer.",
+                  "long_about": "Generate ThunderID configuration into a new directory. Runs each selected product's own `generate identity-facts` command and merges the facts with the deployment file. Select every product that admits tokens from the issuer with its flags. Supported services are BReg, Casework, Evidence, Messaging, Scheduling, Document Store, Render, Adapter, Coordinator, Evidence OID4VCI, both Evidence OID4VP roles, BReg MCP and Registry MCP.",
                   "usage": "rstack identity generate thunderid [OPTIONS] --deployment <FILE> --output <DIR>",
                   "arguments": [],
                   "options": [
@@ -27888,6 +28288,24 @@
                       "display": "--output <DIR>",
                       "description": "New directory to write; an existing path is refused",
                       "always_required": true,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--issuer <ID>",
+                      "description": "Default issuer entry id for the selected products. Without an id, each product must have exactly one issuer entry",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--expected-issuer <HTTPS_URL>",
+                      "description": "Refuse before writing when the selected issuer does not match this URL",
+                      "always_required": false,
                       "repeatable": false,
                       "default_values": [],
                       "possible_values": [],
@@ -27968,6 +28386,258 @@
                     {
                       "display": "--messaging-runtime-config <FILE>",
                       "description": "Messaging runtime configuration file",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--breg-issuer <ID>",
+                      "description": "Base Registry Engine issuer entry id, overriding --issuer",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--casework-issuer <ID>",
+                      "description": "Casework issuer entry id, overriding --issuer",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--evidence-issuer <ID>",
+                      "description": "Evidence issuer entry id, overriding --issuer",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--messaging-issuer <ID>",
+                      "description": "Messaging issuer entry id, overriding --issuer",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--scheduling-runtime-config <FILE>",
+                      "description": "Scheduling runtime configuration file",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--scheduling-issuer <ID>",
+                      "description": "Scheduling issuer entry id, overriding --issuer",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--documents-project <DIR>",
+                      "description": "Document Store project directory",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--documents-runtime-config <FILE>",
+                      "description": "Document Store runtime configuration file",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--documents-issuer <ID>",
+                      "description": "Document Store issuer entry id, overriding --issuer",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--render-package <DIR>",
+                      "description": "Render package directory",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--render-runtime-config <FILE>",
+                      "description": "Render runtime configuration file",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--render-issuer <ID>",
+                      "description": "Render issuer entry id, overriding --issuer",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--adapter-project <DIR>",
+                      "description": "Adapter project directory",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--adapter-runtime-config <FILE>",
+                      "description": "Adapter runtime configuration file",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--adapter-issuer <ID>",
+                      "description": "Adapter issuer entry id, overriding --issuer",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--coordinator-runtime-config <FILE>",
+                      "description": "Coordinator runtime configuration file",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--coordinator-issuer <ID>",
+                      "description": "Coordinator issuer entry id, overriding --issuer",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--oid4vci-runtime-config <FILE>",
+                      "description": "Evidence OID4VCI runtime configuration file",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--oid4vci-issuer <ID>",
+                      "description": "Evidence OID4VCI issuer entry id, overriding --issuer",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--oid4vp-applicant-runtime-config <FILE>",
+                      "description": "Evidence OID4VP applicant runtime configuration file",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--oid4vp-applicant-issuer <ID>",
+                      "description": "Evidence OID4VP applicant issuer entry id, overriding --issuer",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--oid4vp-evidence-runtime-config <FILE>",
+                      "description": "Evidence OID4VP Evidence runtime configuration file",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--oid4vp-evidence-issuer <ID>",
+                      "description": "Evidence OID4VP Evidence issuer entry id, overriding --issuer",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--breg-mcp-runtime-config <FILE>",
+                      "description": "BReg MCP runtime configuration file",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--breg-mcp-issuer <ID>",
+                      "description": "BReg MCP issuer entry id, overriding --issuer",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--mcp-runtime-config <FILE>",
+                      "description": "Registry MCP runtime configuration file",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--mcp-issuer <ID>",
+                      "description": "Registry MCP issuer entry id, overriding --issuer",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--adapter-payments-config <FILE>",
+                      "description": "Adapter payments runtime configuration file",
                       "always_required": false,
                       "repeatable": false,
                       "default_values": [],
@@ -28074,6 +28744,160 @@
                       "when": "--evidence-target <FILE>",
                       "arguments": [
                         "--evidence-project <DIR>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--breg-issuer <ID>",
+                      "arguments": [
+                        "--breg-project <DIR>",
+                        "--breg-runtime-config <FILE>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--casework-issuer <ID>",
+                      "arguments": [
+                        "--casework-project <DIR>",
+                        "--casework-runtime-config <FILE>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--evidence-issuer <ID>",
+                      "arguments": [
+                        "--evidence-project <DIR>",
+                        "--evidence-target <FILE>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--messaging-issuer <ID>",
+                      "arguments": [
+                        "--messaging-runtime-config <FILE>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--scheduling-issuer <ID>",
+                      "arguments": [
+                        "--scheduling-runtime-config <FILE>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--documents-project <DIR>",
+                      "arguments": [
+                        "--documents-runtime-config <FILE>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--documents-runtime-config <FILE>",
+                      "arguments": [
+                        "--documents-project <DIR>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--documents-issuer <ID>",
+                      "arguments": [
+                        "--documents-project <DIR>",
+                        "--documents-runtime-config <FILE>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--render-package <DIR>",
+                      "arguments": [
+                        "--render-runtime-config <FILE>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--render-runtime-config <FILE>",
+                      "arguments": [
+                        "--render-package <DIR>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--render-issuer <ID>",
+                      "arguments": [
+                        "--render-package <DIR>",
+                        "--render-runtime-config <FILE>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--adapter-project <DIR>",
+                      "arguments": [
+                        "--adapter-runtime-config <FILE>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--adapter-runtime-config <FILE>",
+                      "arguments": [
+                        "--adapter-project <DIR>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--adapter-issuer <ID>",
+                      "arguments": [
+                        "--adapter-project <DIR>",
+                        "--adapter-runtime-config <FILE>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--coordinator-issuer <ID>",
+                      "arguments": [
+                        "--coordinator-runtime-config <FILE>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--oid4vci-issuer <ID>",
+                      "arguments": [
+                        "--oid4vci-runtime-config <FILE>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--oid4vp-applicant-issuer <ID>",
+                      "arguments": [
+                        "--oid4vp-applicant-runtime-config <FILE>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--oid4vp-evidence-issuer <ID>",
+                      "arguments": [
+                        "--oid4vp-evidence-runtime-config <FILE>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--breg-mcp-issuer <ID>",
+                      "arguments": [
+                        "--breg-mcp-runtime-config <FILE>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--mcp-issuer <ID>",
+                      "arguments": [
+                        "--mcp-runtime-config <FILE>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--adapter-payments-config <FILE>",
+                      "arguments": [
+                        "--adapter-project <DIR>",
+                        "--adapter-runtime-config <FILE>"
                       ]
                     }
                   ],

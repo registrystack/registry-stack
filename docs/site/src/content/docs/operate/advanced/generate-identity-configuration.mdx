@@ -21,8 +21,9 @@ configuration the products already have. You write one file for what no product 
 
 Each product that admits tokens states its identity facts once, from its own configuration: the
 issuer, the audience, the clients it admits, the claims it reads, and its access profiles. The
-launcher runs each product's public `generate identity-facts` command and never reads another
-product's files. It merges the facts, reads your deployment file, and renders the result.
+launcher runs each product's public `generate identity-facts` command. The product chooses the
+issuer entry from its own configuration. The launcher merges the facts, reads your deployment
+file, and renders the result.
 
 - **The issuer** comes from the `issuer` of the products' issuer entries and is written as
   `server.public_url`.
@@ -107,13 +108,11 @@ product's files. It merges the facts, reads your deployment file, and renders th
 
 ## Prerequisites
 
-- An `rstack` installation that includes each product you select, from the same release as
-  `rstack`. A driven tool of any other version is refused. To use a tool outside the installation,
-  set `RSTACK_BREGCTL_BIN`, `RSTACK_CASEWORKCTL_BIN`, `RSTACK_EVIDENCECTL_BIN` or
-  `RSTACK_MESSAGINGCTL_BIN` to that binary. The version check guards against a mismatch between
-  tools and `rstack`; it is not proof of origin. A binary you name through one of those variables
-  is trusted to write the facts, so point them only at builds you have verified.
-- Each selected product's project directory and runtime configuration (Evidence: its target file).
+- A same-version binary for each product you select. If a binary is missing, the command names
+  the environment variable you can set to a verified binary. The launcher trusts that binary to
+  write the facts.
+- The configuration file for each selected product. Include a project or package where its
+  flags require one.
 - The deployment file and the public key files it names, for example
   `identity-deployment.yaml` and `keys/case-portal.jwks.json`.
 
@@ -143,13 +142,32 @@ prints the report as JSON.
 Select each product with its own flags. The form is explicit: a product is driven only when you
 name its configuration file.
 
-| Product | Flags |
-| --- | --- |
-| Base Registry Engine | `--breg-project DIR --breg-runtime-config FILE [--breg-production]` |
-| Casework | `--casework-project DIR --casework-runtime-config FILE` |
-| Document Store | `--documents-runtime-config FILE` |
-| Evidence | `--evidence-project DIR --evidence-target FILE` |
-| Messaging | `--messaging-runtime-config FILE` |
+The command covers BReg, Casework, Evidence, Messaging, Scheduling, Document Store, Render,
+Adapter, Coordinator, Evidence OID4VCI, both roles of Evidence OID4VP, BReg MCP and Registry MCP.
+Run `rstack identity generate thunderid --help` for the configuration flags. For Document Store, omit `--documents-project` to read
+the package named by its runtime configuration. Supply Render's
+package with `--render-package` and the Adapter's payment configuration with
+`--adapter-payments-config` when it applies.
+
+Set `--issuer ID` to select that issuer entry in each configured product. A product's
+`--<product>-issuer ID` takes precedence. For example, use `--oid4vp-applicant-issuer portal`
+when the applicant role calls the shared issuer `portal`. A writer with one entry can infer
+its selection. Writers refuse an omitted id when several entries are present, and they refuse
+an id absent from their issuer set. The refusal names the product and the tool. Human and JSON
+reports list the effective ids you supplied.
+
+Use `--expected-issuer HTTPS_URL` to verify the exact issuer URL before the launcher writes the
+output directory. `--oid4vp-applicant-runtime-config` and `--oid4vp-evidence-runtime-config`
+can refer to the same file. Each role must have a distinct audience when you generate facts
+for both. The merge refuses a repeated audience with
+`identity.facts.duplicate-audience`.
+
+BReg MCP and Registry MCP facts describe inbound caller admission from
+`resourceServer.issuers.<id>` and `resourceServer.requiredScopes`. Outbound RFC 8693
+`actor_token` delegation in `exchange`, and the downstream `trustedActors` in BReg and
+`delegatedReaders` in Casework, are configured outside hosted generation. BReg facts cover
+the target resource that `breg-review` calls. The review service signs people in with a
+confidential `private_key_jwt` client.
 
 ```bash
 rstack identity generate thunderid \

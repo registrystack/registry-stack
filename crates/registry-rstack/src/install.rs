@@ -1135,7 +1135,7 @@ fn smoke_binary(path: &Path, binary: &str, expected_version: &str) -> Result<(),
     Ok(())
 }
 
-fn version_output_matches(output: &[u8], binary: &str, expected_version: &str) -> bool {
+pub(crate) fn version_output_matches(output: &[u8], binary: &str, expected_version: &str) -> bool {
     let Ok(output) = std::str::from_utf8(output) else {
         return false;
     };

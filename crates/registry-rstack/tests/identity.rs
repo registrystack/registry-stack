@@ -60,11 +60,16 @@ impl Workspace {
 
     /// [`Self::stub`], writing the facts in `facts` to `--output`.
     fn stub_writing(&self, name: &str, version: &str, facts: &Path) -> PathBuf {
+        let version_suffix = if name == "registry-render" {
+            " (typst 0.15.1)"
+        } else {
+            ""
+        };
         let script = format!(
             "#!/usr/bin/env bash\n\
              set -euo pipefail\n\
              if [[ -n \"${{RSTACK_TEST_SECRET:-}}\" ]]; then echo 'secret reached the driven tool' >&2; exit 9; fi\n\
-             if [[ \"${{1:-}}\" == --version ]]; then printf '{name} %s\\n' '{version}'; exit 0; fi\n\
+             if [[ \"${{1:-}}\" == --version ]]; then printf '{name} %s\\n' '{version}{version_suffix}'; exit 0; fi\n\
              printf '%s\\n' \"$*\" >> '{log}'\n\
              printf '%s\\n' \"${{RSTACK_TEST_ISSUER:-unset}}\" > '{env}'\n\
              out=''\n\
@@ -869,7 +874,7 @@ fn an_installable_component_is_missing_with_the_install_command_unchanged() {
     let run = workspace.generate("out", None);
     assert_eq!(run.status.code(), Some(1));
     assert!(
-        text(&run.stderr).contains("component breg is missing; run rstack install breg"),
+        text(&run.stderr).contains("breg (bregctl) is missing. Run rstack install breg."),
         "{}",
         text(&run.stderr)
     );
@@ -902,4 +907,438 @@ fn a_missing_document_store_tool_names_the_variable_and_not_install() {
             && !stderr.contains("rstack install"),
         "{stderr}"
     );
+}
+
+fn identity_arguments() -> Vec<&'static str> {
+    vec![
+        "identity",
+        "generate",
+        "thunderid",
+        "--deployment",
+        "deployment/identity-deployment.yaml",
+        "--output",
+        "out",
+    ]
+}
+
+#[test]
+fn every_facts_command_is_called_with_the_selected_issuer() {
+    let workspace = Workspace::new();
+    let entries = [
+        (
+            "breg",
+            "bregctl",
+            "RSTACK_BREGCTL_BIN",
+            "--breg-runtime-config",
+            Some("--breg-project"),
+        ),
+        (
+            "casework",
+            "caseworkctl",
+            "RSTACK_CASEWORKCTL_BIN",
+            "--casework-runtime-config",
+            Some("--casework-project"),
+        ),
+        (
+            "evidence",
+            "evidencectl",
+            "RSTACK_EVIDENCECTL_BIN",
+            "--evidence-target",
+            Some("--evidence-project"),
+        ),
+        (
+            "messaging",
+            "messagingctl",
+            "RSTACK_MESSAGINGCTL_BIN",
+            "--messaging-runtime-config",
+            None,
+        ),
+        (
+            "scheduling",
+            "schedulingctl",
+            "RSTACK_SCHEDULINGCTL_BIN",
+            "--scheduling-runtime-config",
+            None,
+        ),
+        (
+            "documents",
+            "documentsctl",
+            "RSTACK_DOCUMENTSCTL_BIN",
+            "--documents-runtime-config",
+            Some("--documents-project"),
+        ),
+        (
+            "render",
+            "registry-render",
+            "RSTACK_RENDER_BIN",
+            "--render-runtime-config",
+            Some("--render-package"),
+        ),
+        (
+            "adapter",
+            "adapterctl",
+            "RSTACK_ADAPTERCTL_BIN",
+            "--adapter-runtime-config",
+            Some("--adapter-project"),
+        ),
+        (
+            "coordinator",
+            "coordinatorctl",
+            "RSTACK_COORDINATORCTL_BIN",
+            "--coordinator-runtime-config",
+            None,
+        ),
+        (
+            "oid4vci",
+            "evidence-oid4vci",
+            "RSTACK_EVIDENCE_OID4VCI_BIN",
+            "--oid4vci-runtime-config",
+            None,
+        ),
+        (
+            "oid4vp-applicant",
+            "evidence-oid4vp",
+            "RSTACK_EVIDENCE_OID4VP_BIN",
+            "--oid4vp-applicant-runtime-config",
+            None,
+        ),
+        (
+            "oid4vp-evidence",
+            "evidence-oid4vp",
+            "RSTACK_EVIDENCE_OID4VP_BIN",
+            "--oid4vp-evidence-runtime-config",
+            None,
+        ),
+        (
+            "breg-mcp",
+            "breg-mcp",
+            "RSTACK_BREG_MCP_BIN",
+            "--breg-mcp-runtime-config",
+            None,
+        ),
+        (
+            "mcp",
+            "registry-mcp",
+            "RSTACK_MCP_BIN",
+            "--mcp-runtime-config",
+            None,
+        ),
+    ];
+    let stubs: Vec<_> = entries
+        .iter()
+        .map(|(_, binary, _, _, _)| workspace.stub(binary, VERSION))
+        .collect();
+    let environment: Vec<_> = entries
+        .iter()
+        .zip(&stubs)
+        .map(|((_, _, variable, _, _), stub)| (*variable, stub.to_str().unwrap()))
+        .collect();
+    let override_flags: Vec<_> = entries
+        .iter()
+        .map(|(name, ..)| format!("--{name}-issuer"))
+        .collect();
+    let mut arguments = identity_arguments();
+    arguments.extend([
+        "--issuer",
+        "global",
+        "--adapter-payments-config",
+        "./payments.yaml",
+    ]);
+    for ((name, _, _, flag, project), issuer_flag) in entries.iter().zip(&override_flags) {
+        arguments.extend([*flag, "runtime.yaml"]);
+        if let Some(project) = project {
+            arguments.extend([*project, "project"]);
+        }
+        if *name != "breg" {
+            arguments.extend([issuer_flag.as_str(), *name]);
+        }
+    }
+    let run = workspace.rstack_with(&arguments, None, &environment);
+    // The stubs intentionally all write the same facts, so composition refuses.
+    assert_eq!(run.status.code(), Some(1), "{}", text(&run.stderr));
+    let adapter_log = workspace.log("adapterctl").unwrap();
+    let payment_path = adapter_log
+        .split_whitespace()
+        .skip_while(|word| *word != "--payments-config")
+        .nth(1)
+        .unwrap();
+    assert!(
+        Path::new(payment_path).is_absolute() && payment_path.ends_with("/payments.yaml"),
+        "{adapter_log}"
+    );
+    let render_log = workspace.log("registry-render").unwrap();
+    assert!(
+        render_log
+            .split_whitespace()
+            .nth(2)
+            .unwrap()
+            .ends_with("/project"),
+        "{render_log}"
+    );
+    let verifier_log = workspace.log("evidence-oid4vp").unwrap();
+    for role in ["applicant", "evidence"] {
+        assert!(
+            verifier_log
+                .lines()
+                .any(|line| line.contains(&format!("--role {role} --issuer oid4vp-{role}"))),
+            "{verifier_log}"
+        );
+    }
+    for (name, binary, ..) in entries {
+        let log = workspace
+            .log(binary)
+            .unwrap_or_else(|| panic!("{binary} did not run"));
+        let expected = if name == "breg" { "global" } else { name };
+        assert!(
+            log.lines().any(|line| line
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|args| args == ["--issuer", expected])),
+            "{log}"
+        );
+    }
+}
+
+#[test]
+fn a_runtime_file_without_the_selected_issuer_is_refused_with_its_product_named() {
+    let workspace = Workspace::new();
+    let stub = workspace.path("messagingctl");
+    fs::write(&stub, format!(
+        "#!/usr/bin/env bash\nset -euo pipefail\nif [[ \"$1\" == --version ]]; then printf 'messagingctl {VERSION}\\n'; exit 0; fi\nprintf 'identity.facts.unknown-issuer\\n' >&2\nexit 1\n"
+    )).unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut arguments = identity_arguments();
+    arguments.extend([
+        "--messaging-runtime-config",
+        "runtime.yaml",
+        "--issuer",
+        "absent",
+    ]);
+    let run = workspace.rstack_with(
+        &arguments,
+        None,
+        &[("RSTACK_MESSAGINGCTL_BIN", stub.to_str().unwrap())],
+    );
+    let stderr = text(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("messaging (messagingctl)")
+            && stderr.contains("identity.facts.unknown-issuer"),
+        "{stderr}"
+    );
+    assert!(!workspace.path("out").exists());
+}
+
+#[test]
+fn a_missing_product_binary_is_reported() {
+    let workspace = Workspace::new();
+    let mut arguments = identity_arguments();
+    arguments.extend([
+        "--documents-runtime-config",
+        "docs.yaml",
+        "--documents-project",
+        "project",
+        "--mcp-runtime-config",
+        "mcp.yaml",
+    ]);
+    let absent = workspace.path("no-registry-mcp");
+    let run = workspace.rstack_with(
+        &arguments,
+        None,
+        &[("RSTACK_MCP_BIN", absent.to_str().unwrap())],
+    );
+    let stderr = text(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("documentsctl") && stderr.contains("RSTACK_DOCUMENTSCTL_BIN"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("registry-mcp") && stderr.contains("RSTACK_MCP_BIN"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("rstack install"), "{stderr}");
+}
+
+#[test]
+fn unexpected_issuer_is_refused_before_output_is_published() {
+    let workspace = Workspace::new();
+    let stub = workspace.stub("bregctl", VERSION);
+    let mut arguments = identity_arguments();
+    arguments.extend([
+        "--breg-runtime-config",
+        "runtime.yaml",
+        "--breg-project",
+        "project",
+        "--expected-issuer",
+        "https://partner.example",
+    ]);
+    let run = workspace.rstack(&arguments, Some(&stub));
+    let stderr = text(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("--expected-issuer"), "{stderr}");
+    assert!(!stderr.contains("https://id.registry.example"), "{stderr}");
+    assert!(!workspace.path("out").exists());
+}
+
+#[test]
+#[ignore = "requires explicit paths to the matching OID4VCI, OID4VP and MCP binaries"]
+fn real_writers_generate_one_setup_from_distinct_issuer_entry_ids() {
+    let workspace = Workspace::new();
+    let environment: Vec<_> = [
+        "RSTACK_EVIDENCE_OID4VCI_BIN",
+        "RSTACK_EVIDENCE_OID4VP_BIN",
+        "RSTACK_MCP_BIN",
+    ]
+    .into_iter()
+    .map(|name| {
+        (
+            name,
+            std::env::var(name).unwrap_or_else(|_| panic!("set {name}")),
+        )
+    })
+    .collect();
+    let environment: Vec<_> = environment
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
+
+    let delivery = include_str!("../../../products/evidence/examples/oid4vci-runtime/runtime.yaml");
+    fs::write(workspace.path("delivery.yaml"), delivery.replace(
+        "    primary:\n",
+        "    partner:\n      issuer: https://partner.example\n      jwksSource: {type: uri, uri: https://partner.example/jwks}\n      audience: https://wallet.example.org\n      allowedClients: [partner-client]\n    delivery:\n",
+    ))
+    .unwrap();
+    let verifier = include_str!("../../../products/evidence/examples/oid4vp-runtime/runtime.yaml");
+    let (applicant, evidence) = verifier.split_once("evidenceCredentials:").unwrap();
+    let evidence = evidence.replace("    primary:", "    result-reader:");
+    let shared_audience = format!("{applicant}evidenceCredentials:{evidence}");
+    let applicant = applicant.replace("    primary:", "    portal:");
+    let evidence = evidence.replace(
+        "audience: https://verifier.example.org",
+        "audience: urn:example:read-result",
+    );
+    fs::write(
+        workspace.path("verifier.yaml"),
+        format!("{applicant}evidenceCredentials:{evidence}"),
+    )
+    .unwrap();
+
+    let mcp = include_str!("../../../products/platform/examples/mcp-runtime/runtime.example.yaml");
+    fs::write(
+        workspace.path("mcp.yaml"),
+        mcp.replacen(
+            "https://login.example.invalid",
+            "https://mint.example.org",
+            1,
+        ),
+    )
+    .unwrap();
+    fs::write(
+        workspace.deployment(),
+        concat!(
+            "apiVersion: id.registrystack.org/formats/platform/identity-deployment/v1\n",
+            "kind: PlatformIdentityDeployment\n",
+            "organizationUnit: {handle: registry, name: Registry}\n",
+            "clients:\n",
+            "  - id: evidence\n",
+            "    publicJwksFile: keys/case-portal.jwks.json\n",
+            "    grants:\n",
+            "      - product: oid4vp-evidence\n",
+            "        accessProfiles: [evidence]\n",
+        ),
+    )
+    .unwrap();
+
+    let mut args = identity_arguments();
+    args.extend([
+        "--oid4vci-runtime-config",
+        "delivery.yaml",
+        "--oid4vci-issuer",
+        "delivery",
+        "--oid4vp-applicant-runtime-config",
+        "verifier.yaml",
+        "--oid4vp-applicant-issuer",
+        "portal",
+        "--oid4vp-evidence-runtime-config",
+        "verifier.yaml",
+        "--oid4vp-evidence-issuer",
+        "result-reader",
+        "--mcp-runtime-config",
+        "mcp.yaml",
+        "--expected-issuer",
+        "https://mint.example.org",
+        "--format",
+        "json",
+    ]);
+    let run = workspace.rstack_with(&args, None, &environment);
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}{}",
+        text(&run.stdout),
+        text(&run.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(report["resourceServers"], 4);
+    assert_eq!(report["machineClients"], 1);
+    assert_eq!(
+        report["issuerEntries"],
+        serde_json::json!({
+            "oid4vci": "delivery",
+            "oid4vp-applicant": "portal",
+            "oid4vp-evidence": "result-reader"
+        })
+    );
+    let generated = tree(&workspace.path("out"));
+    assert!(generated.contains_key("identity-receipt.json"));
+    let deployment = text(&generated["deployment.yaml"]);
+    assert!(
+        deployment.contains("https://mint.example.org"),
+        "{deployment}"
+    );
+    assert!(!deployment.contains("partner.example"), "{deployment}");
+
+    let output = args.iter().position(|arg| *arg == "--output").unwrap() + 1;
+    args[output] = "mismatched";
+    let expected = args
+        .iter()
+        .position(|arg| *arg == "--expected-issuer")
+        .unwrap()
+        + 1;
+    args[expected] = "https://partner.example";
+    let run = workspace.rstack_with(&args, None, &environment);
+    assert_eq!(
+        run.status.code(),
+        Some(1),
+        "{}{}",
+        text(&run.stdout),
+        text(&run.stderr)
+    );
+    let refused = text(&run.stdout);
+    assert!(refused.contains("--expected-issuer"), "{refused}");
+    assert!(!workspace.path("mismatched").exists());
+
+    args[output] = "duplicate-audience";
+    args[expected] = "https://mint.example.org";
+    fs::write(
+        workspace.path("verifier.yaml"),
+        shared_audience.replace("    primary:", "    portal:"),
+    )
+    .unwrap();
+    let run = workspace.rstack_with(&args, None, &environment);
+    assert_eq!(
+        run.status.code(),
+        Some(1),
+        "{}{}",
+        text(&run.stdout),
+        text(&run.stderr)
+    );
+    assert!(
+        text(&run.stdout).contains("identity.facts.duplicate-audience"),
+        "{}",
+        text(&run.stdout)
+    );
+    assert!(!workspace.path("duplicate-audience").exists());
 }
