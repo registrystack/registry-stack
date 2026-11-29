@@ -69,6 +69,7 @@ export const PRODUCT_PAGES = Object.freeze({
     'configure/adapter-packs',
     'operate/adapter',
     'reference/adapter-effective-contract',
+    'security/adapter',
   ]),
 });
 

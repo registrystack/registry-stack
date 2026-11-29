@@ -240,25 +240,31 @@ The product pages say what each counter covers:
 
 <DocsetProduct product="registry-adapter">
 
-[Registry Adapter](adapter/#audit-and-refusal-monitoring) exposes facade and payment refusals and
-optional job hook refusals on private metrics listeners.
+The facade's private metrics listener exposes recorded facade and co-hosted payment refusals.
+Payment-only deployments use the refusal log. See the
+[Registry Adapter security model](adapter/#audit-and-refusal-monitoring) for job hook metrics.
 
 </DocsetProduct>
 
-The shared MCP edge records its host, origin, authentication, rate-limit and delegation refusals.
-The MCP gateway binaries keep these counters internal and emit the rate-limited refusal log.
-Use that log when investigating refusals at the MCP edge.
+The shared MCP edge records host and origin refusals. It also records authentication and scope
+refusals, key-source unavailability and rate-limit refusals. The delegation check records rejected
+inbound tokens carrying `act` or `may_act` claims.
+The MCP gateway binaries keep these counters internal. Use their rate-limited refusal log to
+investigate.
 
 {/* Evidence: crates/registry-platform-authcommon/src/refusal.rs;
     crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check;
     crates/registry-breg/tests/golden/authentication_refusals.json;
     crates/registry-messaging/tests/golden/refusals.json;
     crates/registry-scheduling/tests/golden/refusal-answers.json;
-    crates/registry-adapter/tests/facade_refusals.rs, every_refusal_keeps_its_answer_and_is_counted_and_logged_under_its_check;
-    crates/registry-adapter-job/src/hook_ingress.rs, each_refused_credential_is_counted_under_its_check_with_an_unchanged_answer;
-    crates/registry-mcp-edge/src/server.rs, router;
+    crates/registry-adapter/src/serve.rs, run_configured, run_facade;
+    crates/registry-adapter/src/payments/http.rs, payment_router, run_only;
+    crates/registry-mcp-edge/src/server.rs, router(), require_resource_host;
+    crates/registry-mcp-edge/src/inbound.rs, refusal_recorder, Refusal::note, caller();
     crates/registry-mcp-edge/src/inbound/refusal_tests.rs, each_refusal_counts_once_under_its_check,
-    a_refusal_writes_one_line_with_its_check_and_no_caller_value. */}
+    every_development_refusal_names_its_failed_check, a_refusal_writes_one_line_with_its_check_and_no_caller_value;
+    crates/registry-breg-mcp/src/runtime.rs, serve(), build_with_posture;
+    crates/registry-mcp/src/runtime.rs, serve(), build_with_posture, assemble_router. */}
 
 ## Operator responsibilities
 
