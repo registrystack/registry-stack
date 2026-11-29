@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- BREAKING: Statistical release lists accept `limit` and `cursor`. Migration: rename `$top` to `limit` and `$skiptoken` to `cursor`.
+- BREAKING: Statistical release lists accept `limit` and `cursor`. Migration: rename `$top` to `limit` and `$skiptoken` to `cursor`. In Python, rename `top=` to `limit=` and `skip_token=` to `cursor=`.
 
 - BREAKING: The pre-1.0 Registry Record v1 profile, schema and context, batch items and results, and client bindings use `recordId` under their existing contract identifiers. Migration: rename `recordIdentifier` to `recordId`, use `record_id` for Python batch items and keyword arguments, recompile packages with the retired key in their OpenAPI artifacts, and replay stored ingestion receipts with the retired key before upgrading.
 
