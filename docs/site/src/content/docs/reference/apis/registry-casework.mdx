@@ -25,9 +25,9 @@ the service does not serve that document. [API stability](../../api-stability/) 
 
 ## Routes
 
-The caller is the role of the access profile the call selects: `requester` for a producer,
-`staff` and `supervisor` for reviewers, `administrator` for the directory owner. A role that a row
-does not name is refused with `operation.not-authorized`.
+For ordinary profile-scoped routes, the caller is the role of the selected profile: `requester`
+for a producer, `staff` and `supervisor` for reviewers, `administrator` for the directory owner.
+A role that a row does not name is refused with `operation.not-authorized`.
 
 | Method | Path | Caller | Returns |
 | --- | --- | --- | --- |
@@ -48,6 +48,8 @@ does not name is refused with `operation.not-authorized`.
 | GET | `/v1/review-tasks`, `/next`, `/holdings`, `/own-decisions` | Staff, supervisor | ReviewTasks |
 | GET | `/v1/review-tasks/supervision` | Supervisor | Tasks in served queues |
 | GET | `/v1/review-tasks/{task_id}`, `/context` | Staff, supervisor | The task; its review context |
+| GET | `/v1/delegated-staff/review-tasks` | Configured delegated reader representing staff | A page of tasks assigned to the represented staff member, in due order |
+| GET | `/v1/delegated-staff/review-tasks/{task_id}/context` | Configured delegated reader representing the holder | The held task's review context |
 | POST | `/v1/review-tasks/{task_id}/claim`, `/release` | Staff, supervisor | The task |
 | POST | `/v1/review-tasks/{task_id}/assign` | Supervisor serving the queue | The task |
 | POST | `/v1/review-tasks/{task_id}/delegate` | A reviewer whose profile decides the stage | The task |
@@ -71,6 +73,7 @@ Activation has no HTTP route: [`caseworkctl apply`](../../cli/caseworkctl/apply/
 package ([Deploy Registry Casework](../../../operate/casework/)).
 
 {/* Evidence: crates/registry-casework/src/http.rs, router(), description(), task_client();
+    crates/registry-casework/src/auth/delegated.rs, delegated_review_tasks, delegated_review_task_context;
     crates/registry-casework/src/review.rs, review_history, review_clocks, add_review_note,
     review_accountability, supervisory_review_tasks, assign_review_task;
     crates/registry-casework/src/review/staffing.rs; crates/registry-casework/src/clocks.rs;
@@ -86,6 +89,7 @@ package ([Deploy Registry Casework](../../../operate/casework/)).
 | `Authorization: Bearer <token>` | Every route except `/health`, `/ready`, and the key set | A missing, invalid, or expired token is `authentication.refused` (401) |
 | [`Registry-Source-Authorization`](../../casework-configuration/#separate-source-credential) | Human reads of current-source work: tasks, context, drafts, task templates and grants, decisions, asks, history, clocks, notes, and collections | Separate source-audience bearer token for the same human; required for current-source reads (`source-authorization.required`, 401) and the only bearer forwarded to the source |
 | [`Registry-Source-Profile`](../../glossary/#registry-source-profile) | Current-source task operations other than release, reviewer history, clocks and notes, task grant previews, listings and approvals, caseload and clock recompute, and delegated task listings and context reads | Selects the source profile for the caller or the configured delegated reader policy |
+| [`Registry-Casework-Delegated-Reader`](../../casework-configuration/#delegated-staff-readers) | Both delegated staff reads | Required to select the configured delegated reader |
 | `If-Match: "<revision>"` | Task mutations and directory mutations | The revision you read, quoted; `"0"` creates a directory entry. Missing is `precondition.required` (428), stale is `precondition.failed` (412) |
 | `Idempotency-Key` | Every mutation except previews, the two `/apply` routes, and grant revocation | 1 to 128 printable ASCII bytes, kept with the request body for recovery |
 | `traceparent` | Any route, optional | W3C trace context; every response carries one |
@@ -97,6 +101,7 @@ Casework answers `access-profile.ambiguous` (400) with their sorted ids. A profi
 the token already holds and adds no scope; one that does not cover the route is
 `profile.not-authorized` (403). The `/v1/task-grants/*` routes take a bare service or agent token
 and accept no `accessProfile` selector.
+Both delegated staff routes refuse the `accessProfile` query parameter.
 Human current-source calls that read a provider require `Registry-Source-Profile`
 (`source-profile.required`).
 A lone `Registry-Source-Profile` returns `source-profile.not-applicable` (400) on the eight
@@ -113,7 +118,7 @@ carries `Cache-Control: no-store`.
     crates/registry-review-protocol/src/lib.rs, ACCESS_PROFILE_QUERY_PARAM;
     crates/registry-casework/src/http.rs, reject_retired_profile_headers, profile_header,
     reject_source_profile, source_profile_optional, if_match_with_minimum, idempotency_key,
-    task_client, http_boundary;
+    task_client, http_boundary, authenticate_delegated_staff_read, DELEGATED_READER_HEADER;
     crates/registry-casework/src/http/source_credentials.rs, target, admit;
     crates/registry-casework/src/review.rs, review_history, review_clocks, add_review_note;
     products/casework/scripts/generate_openapi.py, ENDPOINTS. */}
