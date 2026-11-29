@@ -6,11 +6,13 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { stringify } from 'yaml'
 import {
   startDhis2Upstream,
   startEvidenceDefinitionsFixture,
   startLocalIssuer,
   startSessionGateway,
+  type LocalIssuer,
 } from './fixtures.ts'
 import type { LiveManifest } from './manifest.ts'
 
@@ -114,6 +116,62 @@ async function freePort(): Promise<number> {
 function writePrivateFile(path: string, content: string | Buffer): void {
   writeFileSync(path, content, { mode: 0o600 })
   chmodSync(path, 0o600)
+}
+
+type IssuerEndpoints = Pick<LocalIssuer, 'origin' | 'jwksUri'>
+
+export function oid4vpTokenRoles(issuer: IssuerEndpoints, audience: string): string {
+  const entry = {
+    issuer: issuer.origin,
+    audience,
+    jwksSource: { type: 'uri', uri: issuer.jwksUri },
+    algorithms: ['EdDSA'],
+  }
+  return stringify({
+    applicantTokens: {
+      issuers: { primary: { ...entry, allowedClients: 'unrestricted' } },
+      requiredScope: 'oid4vp:session',
+    },
+    evidenceCredentials: {
+      issuers: { primary: { ...entry, allowedClients: ['evidence'] } },
+      requiredScope: 'oid4vp:read-result',
+    },
+  }, { aliasDuplicateObjects: false }).trimEnd()
+}
+
+export function oid4vciOffers(issuer: IssuerEndpoints, audience: string): string {
+  return stringify({
+    offers: {
+      issuers: {
+        primary: {
+          issuer: issuer.origin,
+          audience,
+          jwksSource: { type: 'uri', uri: issuer.jwksUri },
+          algorithms: ['ES256'],
+          allowedClients: ['adopter-front-end'],
+        },
+      },
+      requiredScopes: ['oid4vci:offer'],
+    },
+  }).trimEnd()
+}
+
+export function mcpResourceServer(issuer: IssuerEndpoints, resource: string) {
+  return {
+    resource,
+    issuers: {
+      main: {
+        issuer: issuer.origin,
+        audience: resource,
+        allowInsecureHttp: true,
+        jwksSource: { type: 'uri', uri: issuer.jwksUri },
+        algorithms: ['ES256'],
+        allowedClients: ['live-mcp-client'],
+        maximumTokenLifetimeSeconds: 3600,
+      },
+    },
+    requiredScopes: ['records:read'],
+  }
 }
 
 function captureChildLogs(child: ChildProcess): () => string {
@@ -1184,23 +1242,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
       '  destination: file',
       `  path: ${join(oid4vpDir, 'audit.jsonl')}`,
       '  hashKeyRef: secret:file/audit-hash-key',
-      'applicantTokens:',
-      `  issuer: ${issuer.origin}`,
-      `  audience: ${oid4vpAudience}`,
-      '  jwksSource:',
-      '    type: uri',
-      `    uri: ${issuer.jwksUri}`,
-      '  algorithms: [EdDSA]',
-      '  requiredScope: oid4vp:session',
-      'evidenceCredentials:',
-      `  issuer: ${issuer.origin}`,
-      `  audience: ${oid4vpAudience}`,
-      '  jwksSource:',
-      '    type: uri',
-      `    uri: ${issuer.jwksUri}`,
-      '  algorithms: [EdDSA]',
-      '  allowedClient: evidence',
-      '  requiredScope: oid4vp:read-result',
+      oid4vpTokenRoles(issuer, oid4vpAudience),
       'clientIdentifiers:',
       '  - id: verifier-did',
       '    type: decentralized-identifier',
@@ -1275,13 +1317,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
       '  privateKeyRef: secret:file/delivery-client.jwk.json',
       `  clientAssertionAudience: ${issuer.origin}`,
       '  resource: urn:example:oid4vci-evidence',
-      'offers:',
-      `  issuer: ${issuer.origin}`,
-      `  jwksUri: ${issuer.jwksUri}`,
-      `  audiences: ["${oid4vciOrigin}"]`,
-      '  algorithms: [ES256]',
-      '  allowedClients: [adopter-front-end]',
-      '  requiredScopes: [oid4vci:offer]',
+      oid4vciOffers(issuer, oid4vciOrigin),
       'store:',
       '  maximumOffers: 256',
       '',
@@ -1328,16 +1364,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
         tlsTermination: 'loopback-plaintext',
       },
       secretProviders: { file: { root: mcpSecrets } },
-      resourceServer: {
-        resource: mcpResource,
-        issuer: issuer.origin,
-        allowInsecureHttp: true,
-        jwksSource: { type: 'uri', uri: issuer.jwksUri },
-        algorithms: ['ES256'],
-        allowedClients: ['live-mcp-client'],
-        requiredScopes: ['records:read'],
-        maximumTokenLifetimeSeconds: 3600,
-      },
+      resourceServer: mcpResourceServer(issuer, mcpResource),
       audit: {
         hashKeyRef: 'secret:file/audit-key',
         destination: 'file',
