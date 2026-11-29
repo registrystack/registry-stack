@@ -395,6 +395,13 @@ intents: [{"appointmentRevision":1,"attempts":1,"deliveryState":"local","purpose
 
 ## Recover outbound deliveries
 
+When you configure a private HTTP observer, check its transport and ranges before activation.
+In production, look for `platform.posture.destination-private-plaintext` at the binding's
+`transport` member. See the [observer destination settings](../../reference/scheduling-configuration/#hook-destinations).
+
+{/* Evidence: crates/registry-scheduling/src/config.rs
+    signed_observer_private_transport_is_admitted_with_an_explicit_range. */}
+
 Production applies the [shared peer policy](../deployment-posture/) to appointment observer hooks,
 reminders, and delivery intents. An observer attempt refused because the receiver declares
 development records `destination-policy-refused` in the delivery audit. Reminder and intent

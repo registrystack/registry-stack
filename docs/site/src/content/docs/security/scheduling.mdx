@@ -120,6 +120,17 @@ Activate a fresh database to change the deployment posture.
     a_development_assertion_answers_with_one_bearer_challenge_and_claims_check;
     crates/registry-scheduling/src/store/activation.rs posture_mismatch. */}
 
+Production and development can send signed appointment observer events over private HTTP with
+explicit transport and range settings.
+The fixed Standard Webhooks signature authenticates the message. Private HTTP provides no TLS
+confidentiality. Scheduling sends the observer envelope and protocol headers without caller
+credentials or operator-supplied authentication headers.
+
+{/* Evidence: crates/registry-scheduling/src/config.rs
+    signed_observer_private_transport_is_admitted_with_an_explicit_range,
+    signed_observer_admission_reports_shared_refusals_before_key_lookup;
+    crates/registry-platform-hooks/src/delivery/url_binding.rs activate_url_hook_destination. */}
+
 ## Operator obligations
 
 The guarantees hold only when you meet these obligations.

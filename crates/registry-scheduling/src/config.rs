@@ -1214,7 +1214,7 @@ impl RuntimeConfig {
         }
     }
 
-    fn check_destinations(&self, findings: &mut Vec<RuntimeConfigError>) {
+    fn check_reminder_destinations(&self, findings: &mut Vec<RuntimeConfigError>) {
         if let Some(reminders) = &self.destinations.reminders {
             let fallback = reminder_destination_origin_and_path(&reminders.url);
             if fallback.is_none() {
@@ -1241,15 +1241,18 @@ impl RuntimeConfig {
                 }
             }
         }
+    }
+
+    fn check_hook_destinations(&self, findings: &mut Vec<RuntimeConfigError>) {
         for (id, destination) in &self.destinations.hooks {
-            if !valid_destination_url(&destination.url) {
-                findings.push(RuntimeConfigError::invalid_destination_url(&[
-                    "destinations",
-                    "hooks",
-                    id,
-                    "url",
-                ]));
-            }
+            findings.extend(
+                registry_platform_hooks::delivery::check_url_hook_destination(
+                    destination,
+                    &pointer_to(&["destinations", "hooks", id]),
+                )
+                .into_iter()
+                .map(|diagnostic| RuntimeConfigError::HookDestination(Box::new(diagnostic))),
+            );
         }
     }
 
@@ -1448,7 +1451,8 @@ const FILE_RULES: &[FileRule] = &[
     RuntimeConfig::check_oidc,
     RuntimeConfig::check_task_grant_status,
     RuntimeConfig::check_database,
-    RuntimeConfig::check_destinations,
+    RuntimeConfig::check_reminder_destinations,
+    RuntimeConfig::check_hook_destinations,
 ];
 
 /// The rules a runtime file satisfies against the policy it binds.
@@ -1582,7 +1586,7 @@ fn hook_destination_diagnostics(
         .flat_map(|(id, destination)| {
             registry_platform_hooks::delivery::check_url_hook_destination_file(
                 destination,
-                &format!("/destinations/hooks/{}", escape_pointer_segment(id)),
+                &pointer_to(&["destinations", "hooks", id]),
                 check,
                 SCHEDULING_RUNTIME_KIND,
             )
@@ -1661,7 +1665,7 @@ pub fn check_runtime(
                 .findings(policy)
                 .iter()
                 .filter(|finding| !finding.is_identifier_collision())
-                .filter(|finding| !finding.is_shared_issuer_rule())
+                .filter(|finding| !finding.is_positioned_by_shared_check())
                 .filter(|finding| !reads_deferred_value(&check, &loaded.config, finding))
                 .map(|finding| positioned(&check, finding)),
         );
@@ -1681,15 +1685,7 @@ pub fn check_runtime(
                 .cloned()
                 .collect(),
         );
-        for diagnostic in hook_destination_diagnostics(&check, &loaded.config) {
-            // A refusal scheduling reports in its own words is not repeated.
-            if !diagnostics
-                .iter()
-                .any(|known| known.path == diagnostic.path)
-            {
-                diagnostics.push(diagnostic);
-            }
-        }
+        diagnostics.extend(hook_destination_diagnostics(&check, &loaded.config));
     }
     let report = check.report_with(SCHEDULING_RUNTIME_KIND, diagnostics);
     RuntimeCheck {
@@ -1727,11 +1723,12 @@ pub fn startup_report(
         .findings(policy.as_ref().map(|loaded| &loaded.policy))
         .iter()
         .filter(|finding| !finding.is_identifier_collision())
-        .filter(|finding| !finding.is_shared_issuer_rule())
+        .filter(|finding| !finding.is_positioned_by_shared_check())
         .map(|finding| positioned(&check, finding))
         .collect();
     diagnostics.extend(runtime_identifier_collision_diagnostics(&check, config));
     diagnostics.extend(issuer_diagnostics(config, &check));
+    diagnostics.extend(hook_destination_diagnostics(&check, config));
     let report = check.report_with(SCHEDULING_RUNTIME_KIND, diagnostics);
     (!report.is_empty()).then_some(report)
 }
@@ -1985,6 +1982,9 @@ pub enum RuntimeConfigError {
         "{path} must be an https URL, or an http URL on 127.0.0.1, localhost, or [::1], with a nonzero port, a safe path, and no query or fragment"
     )]
     InvalidDestinationUrl { path: String, pointer: String },
+    /// A refusal from the shared signed observer destination check.
+    #[error("{}", .0.message)]
+    HookDestination(Box<Diagnostic>),
     #[error("{path} must use the same origin as destinations.reminders.url")]
     ReminderDestinationOriginMismatch { path: String, pointer: String },
     #[error(
@@ -2041,6 +2041,7 @@ impl RuntimeConfigError {
             Self::InvalidOperationalReadProfile { path, .. } => path,
             Self::InvalidBusyImportProfile => "authentication.oidc.busyImportProfiles",
             Self::InvalidDestinationUrl { path, .. } => path,
+            Self::HookDestination(diagnostic) => &diagnostic.path,
             Self::ReminderDestinationOriginMismatch { path, .. } => path,
             Self::Oidc => "authentication.oidc",
             Self::MissingTaskGrantStatus | Self::InvalidTaskGrantStatus => "taskGrantStatus",
@@ -2077,7 +2078,7 @@ impl RuntimeConfigError {
             Self::BindingSecret { pointer, .. }
             | Self::InvalidDestinationUrl { pointer, .. }
             | Self::ReminderDestinationOriginMismatch { pointer, .. } => pointer.clone(),
-            Self::Issuer(diagnostic) => diagnostic.path.clone(),
+            Self::Issuer(diagnostic) | Self::HookDestination(diagnostic) => diagnostic.path.clone(),
             Self::AllowedClientsRequired { issuer } => pointer_to(&[
                 "authentication",
                 "oidc",
@@ -2142,7 +2143,7 @@ impl RuntimeConfigError {
             Self::DatabaseTransport(error) => error.code(),
             Self::Oidc => "scheduling.runtime-dependency.unavailable",
             Self::OidcJwksSecret { .. } => "scheduling.runtime.unreadable-jwks-secret",
-            Self::Issuer(diagnostic) => &diagnostic.code,
+            Self::Issuer(diagnostic) | Self::HookDestination(diagnostic) => &diagnostic.code,
             Self::AllowedClientsRequired { .. } => "scheduling.runtime.allowed-clients-required",
             Self::InvalidIssuerSet { .. } => "scheduling.runtime.invalid-issuer-set",
         }
@@ -2223,7 +2224,9 @@ impl RuntimeConfigError {
                     "Make the secret authentication.oidc.issuers.{issuer}.jwksSource.documentRef names readable and hold a JWKS document."
                 );
             }
-            Self::Issuer(diagnostic) => return diagnostic.suggested_action.clone(),
+            Self::Issuer(diagnostic) | Self::HookDestination(diagnostic) => {
+                return diagnostic.suggested_action.clone();
+            }
             Self::AllowedClientsRequired { issuer } => {
                 return format!(
                     "List every client identifier the entry {issuer} admits in authentication.oidc.issuers.{issuer}.allowedClients, then retry."
@@ -2256,11 +2259,9 @@ impl RuntimeConfigError {
         )
     }
 
-    /// Whether the shared issuer-set check reported this refusal, which an
-    /// offline check reports through [`CallerIssuers::check_file`] so each
-    /// diagnostic carries its position and the entry it involves.
-    fn is_shared_issuer_rule(&self) -> bool {
-        matches!(self, Self::Issuer(_))
+    /// Whether a shared file check supplies the positioned form of this refusal.
+    fn is_positioned_by_shared_check(&self) -> bool {
+        matches!(self, Self::Issuer(_) | Self::HookDestination(_))
     }
 }
 
@@ -3227,8 +3228,8 @@ holdPolicy:
     }
 
     /// Startup names the code and the pointer the offline check reports for
-    /// the same runtime document: from the load when scheduling refuses the
-    /// member itself, and from hook activation otherwise.
+    /// the same runtime document. Activation independently uses that refusal
+    /// when a decoded destination cannot be prepared.
     #[test]
     fn startup_reports_the_hook_refusal_the_offline_check_reports() {
         const URL: &str = "/destinations/hooks/appointment-events/url";
@@ -3242,7 +3243,7 @@ holdPolicy:
             (
                 "appointment-events",
                 "https://localhost:0/hooks",
-                Some(("scheduling.runtime.invalid-destination-url", URL)),
+                Some(("config.invalid-value", URL)),
             ),
             (
                 "appointment-events",
@@ -3282,13 +3283,12 @@ holdPolicy:
             if let Some(expected) = expected {
                 assert_eq!(offline, expected, "{hooks}");
             }
-            assert_eq!(startup_refusal(&document), offline, "{hooks}");
+            assert_eq!(hook_activation_refusal(&document), offline, "{hooks}");
         }
     }
 
-    /// What startup reports for `document`: the load's refusals, or the code
-    /// and pointer of the hook activation refusal.
-    fn startup_refusal(document: &serde_json::Value) -> Vec<String> {
+    /// The reader's refusals, or the code and pointer of the hook activation refusal.
+    fn hook_activation_refusal(document: &serde_json::Value) -> Vec<String> {
         let config = match parse_runtime(document) {
             Ok(config) => config,
             Err(RuntimeConfigError::Load(error)) => {
@@ -3300,13 +3300,6 @@ holdPolicy:
             }
             Err(other) => panic!("an unexpected load refusal: {other}"),
         };
-        let findings = config.findings(None);
-        if !findings.is_empty() {
-            return findings
-                .iter()
-                .map(|finding| format!("{} {}", finding.code(), finding.pointer()))
-                .collect();
-        }
         let secrets = registry_platform_config::SecretResolver::new(
             [registry_platform_config::SecretProvider::Environment],
             "/",
@@ -3967,7 +3960,7 @@ holdPolicy:
             (
                 "destinations",
                 hook(serde_json::json!({"url": "https://events.example.test/hook#fragment"})),
-                "scheduling.runtime.invalid-destination-url",
+                "config.invalid-value",
                 "/destinations/hooks/appointment-events/url",
             ),
         ] {
@@ -4319,6 +4312,150 @@ holdPolicy:
         assert_eq!(binding.attempt_timeout_milliseconds, 5_000);
         assert_eq!(binding.maximum_attempts, 8);
         assert!(binding.within_delivery_budget());
+    }
+
+    #[test]
+    fn signed_observer_private_transport_is_admitted_with_an_explicit_range() {
+        let root = canonical_tempdir();
+        let (package, mut document) = development(root.path());
+        package_policy(&package, &format!("{POLICY}{OBSERVER}"));
+        document["destinations"]["hooks"]["appointment-events"] = serde_json::json!({
+            "url": "http://10.20.0.2:8080/scheduling",
+            "transport": "private-network-plaintext",
+            "allowedPrivateCidrs": ["10.20.0.0/24"],
+            "hmacSha256KeyRef": "secret:file/missing-hook-key"
+        });
+        let path = write_operator(root.path(), document);
+        for posture in [Posture::Production, Posture::Development] {
+            let declared = DeclaredPosture {
+                posture,
+                ..DEFAULT_POSTURE
+            };
+            let checked = check_runtime(&path, None, false, declared);
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+            let config = RuntimeConfig::load(&path, declared)
+                .expect("signed observer admission does not read the signing key");
+            if posture == Posture::Production {
+                let pointer = "/destinations/hooks/appointment-events/transport";
+                for settings in [
+                    checked.explicit_settings.as_deref().unwrap(),
+                    config.posture_report().explicit_settings(),
+                ] {
+                    assert!(settings.iter().any(|setting| {
+                        setting.pointer.as_deref() == Some(pointer)
+                            && setting.setting.code
+                                == "platform.posture.destination-private-plaintext"
+                    }));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn signed_observer_admission_reports_shared_refusals_before_key_lookup() {
+        let root = canonical_tempdir();
+        let (package, base) = development(root.path());
+        package_policy(&package, &format!("{POLICY}{OBSERVER}"));
+        for (patch, code, member) in [
+            (
+                serde_json::json!({"url": "http://10.20.0.2:8080/scheduling"}),
+                "platform.destination.private-network-not-declared",
+                "url",
+            ),
+            (
+                serde_json::json!({
+                    "url": "http://10.20.0.2:8080/scheduling",
+                    "transport": "private-network-plaintext"
+                }),
+                "platform.destination.private-network-requires-ranges",
+                "transport",
+            ),
+            (
+                serde_json::json!({
+                    "transport": "private-network-plaintext",
+                    "allowedPrivateCidrs": ["10.20.0.0/24"]
+                }),
+                "platform.destination.transport-scheme-mismatch",
+                "transport",
+            ),
+            (
+                serde_json::json!({"allowedPrivateCidrs": ["10.20.0.2/24"]}),
+                "platform.destination.range-not-canonical",
+                "allowedPrivateCidrs/0",
+            ),
+            (
+                serde_json::json!({"url": "https://events.example.test/scheduling?version=1"}),
+                "config.invalid-value",
+                "url",
+            ),
+            (
+                serde_json::json!({"url": "https://events.example.test/scheduling%20events"}),
+                "config.invalid-value",
+                "url",
+            ),
+            (
+                serde_json::json!({"bearerTokenRef": "secret:file/unused"}),
+                "config.unknown-key",
+                "bearerTokenRef",
+            ),
+            (
+                serde_json::json!({"headers": {"X-Example": "unused"}}),
+                "config.unknown-key",
+                "headers",
+            ),
+        ] {
+            let mut document = base.clone();
+            let mut binding = serde_json::json!({
+                "url": "https://events.example.test/scheduling",
+                "hmacSha256KeyRef": "secret:file/missing-hook-key"
+            });
+            binding
+                .as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            document["destinations"]["hooks"]["appointment-events"] = binding;
+            let path = write_operator(root.path(), document.clone());
+            let pointer = format!("/destinations/hooks/appointment-events/{member}");
+            assert_eq!(
+                hook_activation_refusal(&document),
+                [format!("{code} {pointer}")]
+            );
+            for posture in [Posture::Production, Posture::Development] {
+                let declared = DeclaredPosture {
+                    posture,
+                    ..DEFAULT_POSTURE
+                };
+                let error = RuntimeConfig::load(&path, declared).unwrap_err();
+                assert_eq!(error.code(), code);
+                assert_eq!(error.pointer(), pointer);
+                let offline = check_runtime(&path, None, false, declared);
+                let startup = startup_report(&path, &error, declared).unwrap();
+                for diagnostics in [offline.diagnostics.as_slice(), startup.diagnostics()] {
+                    let [diagnostic] = diagnostics else {
+                        panic!("one observer refusal expected: {diagnostics:?}");
+                    };
+                    assert_eq!(diagnostic.code, code);
+                    assert_eq!(diagnostic.path, pointer);
+                    let source = diagnostic.source.as_ref().unwrap();
+                    assert!(source.line.is_some() && source.column.is_some());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn signed_observer_offline_check_defers_an_unsubstituted_url() {
+        let root = canonical_tempdir();
+        let (_, mut document) = development(root.path());
+        document["destinations"]["hooks"]["appointment-events"] = serde_json::json!({
+            "url": "${SCHEDULING_OBSERVER_TEST_UNSET_URL}",
+            "transport": "private-network-plaintext",
+            "allowedPrivateCidrs": ["10.20.0.0/24"],
+            "hmacSha256KeyRef": "secret:file/missing-hook-key"
+        });
+        let path = write_operator(root.path(), document);
+        let check = check_runtime(&path, None, false, DEFAULT_POSTURE);
+        assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
     }
 
     #[test]

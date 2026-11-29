@@ -443,8 +443,10 @@ invariants:
       four appointment event triggers, with the url-only hook capability
       set re-checked when the runtime compiles the declarations; product-owned projections that
       cannot name actor, credential, capacity, duplicate-key, or cancellation
-      reason fields; outbox capture in the appointment transaction; an
-      attempt audit entry accepted before egress; and a delivery seam that
+      reason fields; outbox capture in the appointment transaction; shared
+      signed-destination and fixed-path checks on observer bindings before key
+      lookup, with explicit private transport and ranges for private HTTP;
+      an attempt audit entry accepted before egress; and a delivery seam that
       refuses every proposal. Terminal metadata cleanup preserves active and
       uncertain work, requires completed expiry before dead-letter pruning,
       and deletes dependent metadata before unreferenced shared events in
