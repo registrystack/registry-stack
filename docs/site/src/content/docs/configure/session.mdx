@@ -281,7 +281,7 @@ For this example's authority without a port, also set `strip_matching_host_port:
 Each module or page can retain named filters through `upstream.keepHostFilters`.
 Every other host filter is switched off on generated routes.
 A kept filter runs after the session check and sees the person's bearer token on a module call.
-Keep only filters that preserve the path, route cache and authorization header.
+Keep only filters that preserve the path, route cache and authorisation header.
 All host filters are switched off on every `/session/` route, including its reserved catch-all.
 
 Use an explicit file log format limited to literals and stream statistics on all public listeners, including gateways without a paired route.
@@ -474,10 +474,107 @@ Leave off `Registry-Source-Profile` for an ordinary request with just the Casewo
 
 ## Build a browser client from checked routes
 
-Once you have assembled Envoy, select the modules the page actually calls.
-Pass their declared module IDs to the checker. Use the runtime and assembly
-you intend to deploy. This example uses the paired modules above and a
-Document Store module with the ID `documents`.
+Use a dedicated shared IPv4 loopback deployment for checked export. Start from
+the runtime above and use the following listener and gateway settings. Keep
+the issuer's five endpoint URLs literal and HTTPS. Omit `keepHostFilters` from
+each upstream. The two Session binds and every module and page destination
+must use separate sockets.
+
+```yaml
+listener:
+  bind: 127.0.0.1:8120
+  tlsTermination: loopback-plaintext
+  networkExposure: private-address
+checkListener: 127.0.0.1:8121
+publicOrigin: https://127.0.0.1:8443
+gateway:
+  service:
+    host: 127.0.0.1
+    publicPort: 8120
+    checkPort: 8121
+```
+
+Use the paired module definitions above. Add this entry to `modules` and
+keep the `pages` declaration from your runtime.
+
+```yaml
+- id: documents
+  product: documents
+  prefix: /api/documents/
+  audience: person
+  upstream:
+    cluster: documents
+    prefixRewrite: /
+```
+
+Generate the fragments from the dedicated runtime using the ordinary
+`gateway envoy --out` command. Use the following Envoy wrapper. Splice the complete generated lists from
+`http-filters.yaml` and `routes.yaml` into their indicated positions. Insert
+the generated `local_reply_config` member at the connection manager level.
+Append both generated `clusters.yaml` entries verbatim. Repeat the illustrated
+`STATIC` cluster once per remaining module or page, using that route's
+`upstream.cluster` for both names and a distinct loopback socket. Replace the
+certificate filenames with absolute paths to your local files.
+
+```yaml
+static_resources:
+  listeners:
+    - name: session-https
+      address:
+        socket_address: {address: "127.0.0.1", port_value: 8443}
+      filter_chains:
+        - transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              common_tls_context:
+                alpn_protocols: [h2, http/1.1]
+                tls_certificates:
+                  - certificate_chain: {filename: /etc/envoy/tls/cert.pem}
+                    private_key: {filename: /etc/envoy/tls/key.pem}
+          filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: session
+                codec_type: AUTO
+                strip_trailing_host_dot: true
+                http_filters:
+                  # Insert all generated filter entries before the router.
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+                # Insert the complete generated local_reply_config here.
+                route_config:
+                  name: session-routes
+                  virtual_hosts:
+                    - name: session-app
+                      domains: ["127.0.0.1:8443"]
+                      routes:
+                        # Insert all generated routes here.
+  clusters:
+    # Insert both generated Session cluster entries here.
+    - name: breg
+      type: STATIC
+      connect_timeout: 2s
+      load_assignment:
+        cluster_name: breg
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: {address: "127.0.0.1", port_value: 9000}
+```
+
+When you use the default HTTPS port, set the listener port to 443 and omit the
+port from the origin and domain. Add `strip_matching_host_port: true` to the
+HTTP connection manager. Use ordinary `--verify-assembled` if your deployment
+needs a DNS origin, extra listeners or chains, host forwarding, host filters,
+access logs or other wrapper extensions. Keep checked publication on hold for
+those layouts.
+
+Select only the modules the page calls. The command below uses the paired
+modules above and a Document Store module with the ID `documents`.
 
 ```sh test-skip="requires a built registry-session and assembled Envoy configuration"
 registry-session --runtime-config runtime.yaml gateway envoy \
@@ -491,7 +588,7 @@ Discard that build's declaration on failure, since a write error can leave a
 partial file. Each selected module needs a literal public prefix ending in
 `/`, a declared product and `upstream.prefixRewrite: /`. A selected Casework
 module needs its paired BReg module in the selection. See
-[checked paths in the TypeScript generator](/reference/typescript-clients/#generate-checked-page-paths)
+[checked paths in the TypeScript generator](../../reference/typescript-clients/#generate-checked-page-paths)
 to bind the selected IDs explicitly.
 
 ### Retire a prefix during a route move
@@ -502,17 +599,20 @@ to bind the selected IDs explicitly.
    segment boundaries, including case aliases. Resolve overlaps before
    promotion, including any with unselected routes.
 3. Add an explicit static 404 for each retired prefix after the generated
-   routes and before a host catch-all. Remove `Registry-Session-Answer` from the
-   response. Verify the assembled Envoy file and confirm that the old path
+   routes. Use a unique local ID for each route and a literal prefix ending in
+   `/`. Remove `Registry-Session-Answer` from the response. The tail admits up
+   to 64 entries with pairwise disjoint prefix trees. Verify the assembled Envoy file and confirm that the old path
    returns the unmarked 404 without a Session check or product forward.
 4. Export and regenerate from the final pair. Verify the regenerated page at
    the new path and promote that browser build with its checked gateway pair.
 
 The export checks disjointness for the selected modules in its current runtime.
-Keep the historical comparison as a rollout step.
+Keep the historical comparison as a rollout step. Complete the
+[deployment transport checks](../../security/session/#promote-a-checked-browser-build)
+before sending credentials.
 
 {/* Evidence: crates/registry-session/src/gateway/checked_routes.rs emit_checked_routes, checked_routes;
-    crates/registry-session/src/gateway/verify.rs verify_assembled, verify_host_route, lies_under;
+    crates/registry-session/src/gateway/checked_transport.rs runtime_sockets, verify_profile, verify_clusters;
     clients/typescript/core.ts isSessionProblem. */}
 
 ## Next

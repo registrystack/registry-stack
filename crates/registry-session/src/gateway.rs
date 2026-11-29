@@ -202,7 +202,14 @@ fn load_for_gateway(
     runtime_config: &Path,
     posture: DeclaredPosture,
 ) -> Result<GatewayRuntime, GatewayError> {
-    let (mut file, check) = read_runtime_file(runtime_config, false, posture);
+    let (file, check) = read_runtime_file(runtime_config, false, posture);
+    finish_gateway_load(file, check)
+}
+
+fn finish_gateway_load(
+    mut file: RuntimeFileCheck<RuntimeConfig>,
+    check: crate::config::RuntimeCheck,
+) -> Result<GatewayRuntime, GatewayError> {
     let Some(loaded) = file.loaded.take() else {
         return Err(GatewayError::Config(RuntimeConfigError {
             diagnostics: check.diagnostics,
@@ -841,6 +848,7 @@ fn array<'a>(value: &'a Value, key: &str) -> &'a [Value] {
 }
 
 pub(crate) mod checked_routes;
+mod checked_transport;
 mod verify;
 pub use checked_routes::{emit_checked_routes, CheckedCommandFailure};
 pub use verify::verify_assembled;

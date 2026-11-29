@@ -10,7 +10,7 @@
 //! refused with a finding that names the member and says why. It does not try
 //! to model the rest of Envoy.
 
-use std::{fs, path::Path};
+use std::{fs, io::Read, path::Path};
 
 use registry_platform_yaml::{Reader, Refusal, ScalarHook, ScalarSite, ScalarStyle};
 use serde_json::Value;
@@ -20,9 +20,10 @@ use super::*;
 /// The most bytes of an assembled configuration `--verify-assembled` reads.
 const MAXIMUM_ASSEMBLED_BYTES: u64 = 16 * 1024 * 1024;
 
-const MANAGER_TYPE: &str =
+pub(super) const MANAGER_TYPE: &str =
     "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager";
-const ROUTER_TYPE: &str = "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router";
+pub(super) const ROUTER_TYPE: &str =
+    "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router";
 const FILE_LOG_TYPE: &str =
     "type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog";
 const CREDENTIAL_HEADERS: [&str; 4] = [
@@ -98,13 +99,15 @@ impl ScalarHook for EnvoyReading {
 
 /// What the runtime file generates, parsed, for comparison with an assembled
 /// configuration.
-struct Expected {
-    authority: String,
+pub(super) struct Expected {
+    pub(super) clusters: Value,
+    pub(super) local_reply: Value,
+    pub(super) authority: String,
     /// The service's filters, in chain order.
-    filters: Vec<Value>,
+    pub(super) filters: Vec<Value>,
     /// Every generated route in order. The first [`PUBLIC_PATHS`] entries are
     /// the service's public routes.
-    routes: Vec<Value>,
+    pub(super) routes: Vec<Value>,
     /// The generated local reply mappers, which come first and in order.
     mappers: Vec<Value>,
     /// The host's own filters the generated routes switch off.
@@ -112,16 +115,16 @@ struct Expected {
     /// The host filters some generated route keeps on.
     kept: Vec<String>,
     /// The path prefixes the generated routes serve, `/session/` included.
-    prefixes: Vec<String>,
+    pub(super) prefixes: Vec<String>,
     /// The clusters only generated routes may reach: every module and page
     /// upstream and the service's own two.
-    protected: Vec<String>,
+    pub(super) protected: Vec<String>,
     /// Upstream clusters that receive paired credentials directly.
     paired_clusters: Vec<String>,
 }
 
 impl Expected {
-    fn new(config: &RuntimeConfig) -> Result<Self, GatewayError> {
+    pub(super) fn new(config: &RuntimeConfig) -> Result<Self, GatewayError> {
         let files = generate(config)?;
         let fragment = |name: &str| {
             files
@@ -134,7 +137,8 @@ impl Expected {
             Value::Array(items) => items,
             _ => Vec::new(),
         };
-        let mappers = fragment("local-reply.yaml")?
+        let local_reply = fragment("local-reply.yaml")?;
+        let mappers = local_reply
             .pointer("/local_reply_config/mappers")
             .cloned()
             .map(items)
@@ -168,6 +172,8 @@ impl Expected {
             }
         }
         Ok(Self {
+            clusters: fragment("clusters.yaml")?,
+            local_reply,
             authority: config
                 .gateway_authority()
                 .ok_or(GatewayError::NoGatewayBlock)?,
@@ -226,13 +232,29 @@ pub fn verify_assembled(
 
 pub(super) fn verify_loaded(config: &RuntimeConfig, assembled: &Path) -> Result<(), GatewayError> {
     let expected = Expected::new(config)?;
-    let metadata = fs::metadata(assembled).map_err(|error| io_error(assembled, &error))?;
+    let document = read_assembly(assembled)?;
+    verify_document(&expected, &document)
+}
+
+pub(super) fn read_assembly(assembled: &Path) -> Result<Value, GatewayError> {
+    let file = fs::File::open(assembled).map_err(|error| io_error(assembled, &error))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| io_error(assembled, &error))?;
     if metadata.len() > MAXIMUM_ASSEMBLED_BYTES {
         return Err(GatewayError::Assembled(vec![
             "the assembled configuration is larger than 16 MiB".to_owned(),
         ]));
     }
-    let bytes = fs::read(assembled).map_err(|error| io_error(assembled, &error))?;
+    let mut bytes = Vec::new();
+    file.take(MAXIMUM_ASSEMBLED_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| io_error(assembled, &error))?;
+    if bytes.len() as u64 > MAXIMUM_ASSEMBLED_BYTES {
+        return Err(GatewayError::Assembled(vec![
+            "the assembled configuration is larger than 16 MiB".to_owned(),
+        ]));
+    }
     let mut reading = EnvoyReading;
     let document = Reader::new(assembled.display().to_string())
         .with_hook(&mut reading)
@@ -242,8 +264,12 @@ pub(super) fn verify_loaded(config: &RuntimeConfig, assembled: &Path) -> Result<
             GatewayError::Assembled(vec!["the assembled configuration is empty".to_owned()])
         })?
         .to_json_value();
+    Ok(document)
+}
+
+pub(super) fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayError> {
     let mut findings = Vec::new();
-    unseen_members(&document, &mut findings);
+    unseen_members(document, &mut findings);
     if let Some(dynamic) = document.get("dynamic_resources") {
         for member in ["lds_config", "ads_config"] {
             if dynamic.get(member).is_some() {
@@ -254,11 +280,11 @@ pub(super) fn verify_loaded(config: &RuntimeConfig, assembled: &Path) -> Result<
             }
         }
     }
-    runtime_layers(&document, &mut findings);
-    credential_logs(&document, &mut findings);
-    verify_paired_clusters(&expected, &document, &mut findings);
-    let managers = listener_managers(&expected, &document, &mut findings);
-    stray_managers(&document, &managers, &mut findings);
+    runtime_layers(document, &mut findings);
+    credential_logs(document, &mut findings);
+    verify_paired_clusters(expected, document, &mut findings);
+    let managers = listener_managers(expected, document, &mut findings);
+    stray_managers(document, &managers, &mut findings);
     let mut served = false;
     for (place, manager) in &managers {
         if let Some(configuration) = manager.get("route_config") {
@@ -266,13 +292,13 @@ pub(super) fn verify_loaded(config: &RuntimeConfig, assembled: &Path) -> Result<
         }
         if !can_serve(manager, &expected.authority) {
             if !expected.paired_clusters.is_empty() {
-                verify_internal_clusters(&expected, manager, place, &mut findings);
+                verify_internal_clusters(expected, manager, place, &mut findings);
             }
             continue;
         }
         served = true;
         let mut found = Vec::new();
-        verify_manager(&expected, manager, &mut found);
+        verify_manager(expected, manager, &mut found);
         findings.extend(
             found
                 .into_iter()
@@ -285,7 +311,7 @@ pub(super) fn verify_loaded(config: &RuntimeConfig, assembled: &Path) -> Result<
             quoted(&expected.authority)
         ));
     }
-    redirects_in(&document, &mut findings);
+    redirects_in(document, &mut findings);
     if findings.is_empty() {
         Ok(())
     } else {
@@ -1639,6 +1665,623 @@ mod tests {
         assembled_from(FIXTURE)
     }
 
+    const CHECKED_FIXTURE: &str = include_str!("../../tests/gateway/checked-runtime.yaml");
+
+    fn checked_assembly(text: &str) -> Value {
+        let config = crate::config::tests::load(text).expect("checked runtime");
+        let mut document = assembled_from(text);
+        let generated = files(&config);
+        let mut filters = sequence(fragment_of(&generated, "http-filters.yaml"));
+        filters.push(router());
+        let manager = manager(&mut document);
+        manager["http_filters"] = json!(filters);
+        manager["stat_prefix"] = json!("session");
+        manager["codec_type"] = json!("AUTO");
+        manager["strip_trailing_host_dot"] = json!(true);
+        if config.public_origin.to_url().port().is_none() {
+            manager["strip_matching_host_port"] = json!(true);
+        }
+        host_routes(&mut document)
+            .pop()
+            .expect("ordinary host route");
+        let listener = &mut document["static_resources"]["listeners"][0];
+        listener["address"] = json!({"socket_address":{"address":"127.0.0.1",
+            "port_value":config.public_origin.to_url().port_or_known_default().unwrap()}});
+        listener["filter_chains"][0]["transport_socket"] = json!({
+            "name": "envoy.transport_sockets.tls",
+            "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext",
+                "common_tls_context": {
+                    "alpn_protocols": ["h2", "http/1.1"],
+                    "tls_certificates": [{
+                        "certificate_chain": {"filename": "/fixture/cert.pem"},
+                        "private_key": {"filename": "/fixture/key.pem"}
+                    }]
+                }
+            }
+        });
+        let mut clusters = sequence(fragment_of(&generated, "clusters.yaml"));
+        for (index, upstream) in config
+            .modules
+            .iter()
+            .filter_map(|m| m.upstream.as_ref())
+            .chain(config.pages.iter().filter_map(|p| p.upstream.as_ref()))
+            .enumerate()
+        {
+            let mut cluster = clusters[0].clone();
+            cluster["name"] = json!(upstream.cluster.as_str());
+            cluster["type"] = json!("STATIC");
+            cluster["connect_timeout"] = json!("2s");
+            cluster["load_assignment"]["cluster_name"] = json!(upstream.cluster.as_str());
+            cluster["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]["address"]
+                ["socket_address"]["port_value"] = json!(9000 + index);
+            clusters.push(cluster);
+        }
+        document["static_resources"]["clusters"] = json!(clusters);
+        document
+    }
+
+    fn assert_checked(
+        text: &str,
+        assembly: &Value,
+        ids: &[&str],
+        refusal: Option<(&str, &str, &str)>,
+    ) -> Vec<u8> {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let root = directory
+            .path()
+            .canonicalize()
+            .expect("canonical directory");
+        let runtime = root.join("runtime.yaml");
+        let envoy = root.join("envoy.yaml");
+        fs::write(&runtime, text).expect("write runtime");
+        fs::write(&envoy, assembly.to_string()).expect("write assembly");
+        let (mut out, mut diagnostics) = (Vec::new(), Vec::new());
+        let status = crate::gateway::emit_checked_routes(
+            &runtime,
+            &envoy,
+            TEST_PRODUCTION,
+            &ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>(),
+            &mut out,
+            &mut diagnostics,
+        );
+        let diagnostics = String::from_utf8(diagnostics).expect("UTF-8 diagnostics");
+        if let Some((code, pointer, action)) = refusal {
+            assert_eq!(status, 1, "{diagnostics}");
+            assert!(out.is_empty());
+            assert!(
+                diagnostics.lines().any(|line| {
+                    line.starts_with(&format!("error[session.checked-routes.{code}] "))
+                        && line.ends_with(pointer)
+                }),
+                "{diagnostics}"
+            );
+            assert!(
+                diagnostics
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("  next: "))
+                    .any(|remedy| remedy.contains(action)),
+                "{diagnostics}"
+            );
+            assert!(!diagnostics.to_ascii_lowercase().contains("value_canary"));
+        } else {
+            assert_eq!(status, 0, "{diagnostics}");
+        }
+        out
+    }
+
+    #[test]
+    fn checked_transport_refusals_cover_all_destinations_independent_of_selection() {
+        const PROFILE: &str = "Use the dedicated single-listener HTTPS assembly";
+        const INVENTORY: &str = "connect_timeout: 2s";
+        const RESERVED: &str = "Splice both complete generated Session clusters";
+        const FRAGMENTS: &str = "Assemble the fragments from this runtime";
+        const RESOURCES: &str = "/static_resources";
+        const CLUSTERS: &str = "/static_resources/clusters";
+        const LISTENERS: &str = "/static_resources/listeners";
+        const TLS: &str = "/static_resources/listeners/0/filter_chains/0/transport_socket";
+        const HOST: &str = "/static_resources/listeners/0/filter_chains/0/filters/0/typed_config/route_config/virtual_hosts/0";
+        const ADDRESS: &str =
+            "/load_assignment/endpoints/0/lb_endpoints/0/endpoint/address/socket_address";
+
+        let unpaired = CHECKED_FIXTURE.replace("    sourceModule: registry\n", "");
+        let mut previous = None;
+        for text in [CHECKED_FIXTURE, &unpaired] {
+            let assembly = checked_assembly(text);
+            if text == CHECKED_FIXTURE {
+                assert_checked(text, &assembly, &["registry", "casework"], None);
+            }
+            let breg = assert_checked(text, &assembly, &["registry"], None);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&breg).unwrap()["routes"],
+                json!([{"id":"registry","product":"breg","prefix":"/api/registry/","signIns":["citizen","staff"]}])
+            );
+            let documents = assert_checked(text, &assembly, &["documents"], None);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&documents).unwrap()["routes"],
+                json!([{"id":"documents","product":"documents","prefix":"/api/documents/","signIns":["citizen","staff"]}])
+            );
+
+            if let Some(prior) = previous.replace((breg.clone(), documents.clone())) {
+                assert_eq!(prior, (breg, documents));
+            }
+
+            for (pointer, replacement, code, refused, action) in [
+                (
+                    "",
+                    json!({"value_canary": 1}),
+                    "transport-profile",
+                    "assembly",
+                    PROFILE,
+                ),
+                (
+                    RESOURCES,
+                    json!({"listeners": [], "clusters": [], "value_canary": 1}),
+                    "transport-profile",
+                    RESOURCES,
+                    PROFILE,
+                ),
+                (
+                    LISTENERS,
+                    json!([{}, {}]),
+                    "transport-profile",
+                    LISTENERS,
+                    PROFILE,
+                ),
+                (
+                    "/static_resources/listeners/0/filter_chains",
+                    json!([{}, {}]),
+                    "transport-profile",
+                    "/static_resources/listeners/0/filter_chains",
+                    PROFILE,
+                ),
+                (
+                    TLS,
+                    json!({"value_canary": "/private/VALUE_CANARY.pem"}),
+                    "transport-profile",
+                    TLS,
+                    PROFILE,
+                ),
+                (
+                    MANAGER,
+                    json!({"value_canary": 1}),
+                    "transport-profile",
+                    MANAGER,
+                    PROFILE,
+                ),
+                (
+                    HOST,
+                    json!({"value_canary": 1}),
+                    "transport-profile",
+                    HOST,
+                    PROFILE,
+                ),
+                (
+                    CLUSTERS,
+                    json!({"value_canary": 1}),
+                    "cluster-inventory",
+                    CLUSTERS,
+                    INVENTORY,
+                ),
+            ] {
+                let mut changed = assembly.clone();
+                *changed.pointer_mut(pointer).unwrap() = replacement;
+                assert_checked(text, &changed, &["registry"], Some((code, refused, action)));
+            }
+
+            for (pointer, refused) in [
+                ("/static_resources/listeners/0", "/static_resources/listeners/0"),
+                ("/static_resources/listeners/0/filter_chains/0", "/static_resources/listeners/0/filter_chains/0"),
+                ("/static_resources/listeners/0/filter_chains/0/transport_socket/typed_config/common_tls_context", TLS),
+                ("/static_resources/listeners/0/filter_chains/0/transport_socket/typed_config/common_tls_context/tls_certificates/0/private_key", TLS),
+                (MANAGER, MANAGER),
+                (&format!("{MANAGER}/route_config"), &format!("{MANAGER}/route_config")),
+                (HOST, HOST),
+            ] {
+                let mut changed = assembly.clone();
+                changed.pointer_mut(pointer).unwrap()["value_canary"] = json!("VALUE_CANARY");
+                assert_checked(text, &changed, &["registry"], Some(("transport-profile", refused, PROFILE)));
+            }
+
+            let mut changed = assembly.clone();
+            let router = chain(&mut changed).last_mut().unwrap();
+            router["typed_config"]["upstream_http_filters"] = json!([]);
+            assert_checked(
+                text,
+                &changed,
+                &["registry"],
+                Some((
+                    "transport-profile",
+                    &format!("{MANAGER}/http_filters"),
+                    PROFILE,
+                )),
+            );
+
+            let mut changed = assembly.clone();
+            route(&mut changed, "module-documents")["typed_per_filter_config"]["VALUE_CANARY"] =
+                json!({});
+            assert_checked(
+                text,
+                &changed,
+                &["registry"],
+                Some(("assembly-mismatch", &format!("{HOST}/routes"), FRAGMENTS)),
+            );
+
+            for index in [0, 1] {
+                let mut changed = assembly.clone();
+                changed["static_resources"]["clusters"][index]["connect_timeout"] = json!("2s");
+                assert_checked(
+                    text,
+                    &changed,
+                    &["documents"],
+                    Some((
+                        "reserved-clusters",
+                        &format!("{CLUSTERS}/{index}"),
+                        RESERVED,
+                    )),
+                );
+                let mut missing = assembly.clone();
+                missing["static_resources"]["clusters"]
+                    .as_array_mut()
+                    .unwrap()
+                    .remove(index);
+                assert_checked(
+                    text,
+                    &missing,
+                    &["registry"],
+                    Some(("reserved-clusters", CLUSTERS, RESERVED)),
+                );
+            }
+
+            for name in [
+                "registry",
+                "registry-session-public",
+                "registry-session-check",
+            ] {
+                let changed = text.replace("cluster: staff-pages", &format!("cluster: {name}"));
+                assert_checked(
+                    &changed,
+                    &assembly,
+                    &["registry"],
+                    Some((
+                        "cluster-inventory",
+                        "/pages/1/upstream/cluster",
+                        "Give each module and page its own upstream.cluster name",
+                    )),
+                );
+            }
+
+            for extra in [true, false] {
+                let mut changed = assembly.clone();
+                let clusters = changed["static_resources"]["clusters"]
+                    .as_array_mut()
+                    .unwrap();
+                if extra {
+                    clusters.push(clusters[2].clone());
+                } else {
+                    clusters.remove(2);
+                }
+                assert_checked(
+                    text,
+                    &changed,
+                    &["registry"],
+                    Some(("cluster-inventory", CLUSTERS, INVENTORY)),
+                );
+            }
+
+            for index in [2, 3, 5, 6] {
+                for port in [8120, 8121, 8443, 0, 65536] {
+                    let mut changed = assembly.clone();
+                    *changed
+                        .pointer_mut(&format!("{CLUSTERS}/{index}{ADDRESS}/port_value"))
+                        .unwrap() = json!(port);
+                    assert_checked(
+                        text,
+                        &changed,
+                        &["registry"],
+                        Some((
+                            "cluster-inventory",
+                            &format!("{CLUSTERS}/{index}"),
+                            INVENTORY,
+                        )),
+                    );
+                }
+            }
+            for (field, value) in [
+                ("connect_timeout", json!("1s")),
+                ("type", json!("STRICT_DNS")),
+                ("value_canary", json!({})),
+                ("name", json!("registry")),
+            ] {
+                let mut changed = assembly.clone();
+                changed["static_resources"]["clusters"][5][field] = value;
+                assert_checked(
+                    text,
+                    &changed,
+                    &["documents"],
+                    Some(("cluster-inventory", &format!("{CLUSTERS}/5"), INVENTORY)),
+                );
+            }
+            let mut changed = assembly.clone();
+            let routes = host_routes(&mut changed);
+            let index = routes.len();
+            routes.push(json!({
+                "name":"internal","match":{"prefix":"/internal/"},"route":{"cluster":"registry-session-check"},
+                "response_headers_to_remove":["registry-session-answer"]
+            }));
+            assert_checked(
+                text,
+                &changed,
+                &["registry"],
+                Some((
+                    "transport-profile",
+                    &format!("{HOST}/routes/{index}"),
+                    PROFILE,
+                )),
+            );
+        }
+    }
+
+    #[test]
+    fn checked_runtime_transport_refusals_point_to_the_authored_member() {
+        const TRANSPORT: &str = "Write the listener and issuer settings literally.";
+        const ORIGIN: &str = "Write a canonical HTTPS numeric IPv4 loopback publicOrigin";
+        const SOCKET: &str = "Configure one canonical numeric IPv4 loopback gateway service host";
+        let text = CHECKED_FIXTURE;
+        let assembly = checked_assembly(text);
+        for (from, to, code, pointer, action) in [
+            (
+                "https://127.0.0.1:8443",
+                "https://VALUE_CANARY.example",
+                "public-origin",
+                "/publicOrigin",
+                ORIGIN,
+            ),
+            (
+                "https://127.0.0.1:8443",
+                "http://127.0.0.1:8443",
+                "public-origin",
+                "/publicOrigin",
+                ORIGIN,
+            ),
+            (
+                "gateway:\n",
+                "gateway:\n  authority: value-canary.example\n",
+                "public-origin",
+                "/gateway/authority",
+                ORIGIN,
+            ),
+            (
+                "host: 127.0.0.1",
+                "host: localhost",
+                "session-socket",
+                "/gateway/service/host",
+                SOCKET,
+            ),
+            (
+                "checkPort: 8121",
+                "checkPort: 8120",
+                "session-socket",
+                "/gateway/service/checkPort",
+                SOCKET,
+            ),
+            (
+                "bind: 127.0.0.1:8120",
+                "bind: 127.0.0.1:08120",
+                "session-socket",
+                "/listener/bind",
+                SOCKET,
+            ),
+            (
+                "bind: 127.0.0.1:8120",
+                "bind: 127.0.0.2:8120",
+                "session-socket",
+                "/listener/bind",
+                SOCKET,
+            ),
+            (
+                "bind: 127.0.0.1:8120",
+                "bind: 0.0.0.0:8120",
+                "session-socket",
+                "/listener/bind",
+                SOCKET,
+            ),
+            (
+                "checkListener: 127.0.0.1:8121",
+                "checkListener: '[::ffff:127.0.0.1]:8121'",
+                "session-socket",
+                "/checkListener",
+                SOCKET,
+            ),
+            (
+                "publicPort: 8120\n    checkPort: 8121",
+                "publicPort: 8121\n    checkPort: 8120",
+                "session-socket",
+                "/listener/bind",
+                SOCKET,
+            ),
+            (
+                "listener:\n",
+                "listener:\n  networkExposure: container-private\n",
+                "transport-settings",
+                "/listener/networkExposure",
+                TRANSPORT,
+            ),
+            (
+                "bind: 127.0.0.1:8120",
+                "bind: ${VALUE_CANARY}",
+                "transport-settings",
+                "/listener/bind",
+                TRANSPORT,
+            ),
+            (
+                "checkListener: 127.0.0.1:8121",
+                "checkListener: ${VALUE_CANARY}",
+                "transport-settings",
+                "/checkListener",
+                TRANSPORT,
+            ),
+            (
+                "tlsTermination: loopback-plaintext",
+                "tlsTermination: ${VALUE_CANARY}",
+                "transport-settings",
+                "/listener/tlsTermination",
+                TRANSPORT,
+            ),
+            (
+                "listener:\n",
+                "listener:\n  networkExposure: ${VALUE_CANARY}\n",
+                "transport-settings",
+                "/listener/networkExposure",
+                TRANSPORT,
+            ),
+            (
+                "listener:\n  bind: 127.0.0.1:8120\n  tlsTermination: loopback-plaintext",
+                "listener: ${VALUE_CANARY}",
+                "transport-settings",
+                "/listener",
+                TRANSPORT,
+            ),
+        ] {
+            let changed = text.replacen(from, to, 1);
+            assert_ne!(changed, text);
+            assert_checked(
+                &changed,
+                &assembly,
+                &["registry"],
+                Some((code, pointer, action)),
+            );
+        }
+        let start = text.find("issuer:").unwrap();
+        let end = text.find("personAudience:").unwrap();
+        let changed = format!(
+            "{}issuer: ${{VALUE_CANARY}}\n{}",
+            &text[..start],
+            &text[end..]
+        );
+        assert_checked(
+            &changed,
+            &assembly,
+            &["registry"],
+            Some(("transport-settings", "/issuer", TRANSPORT)),
+        );
+
+        for (member, leaf) in [
+            ("authorization", "authorize"),
+            ("endSession", "logout"),
+            ("token", "token"),
+            ("revocation", "revoke"),
+            ("jwks", "jwks"),
+        ] {
+            for replacement in ["${VALUE_CANARY}", "http://127.0.0.1/provider"] {
+                let changed = text.replace(
+                    &format!("{member}: https://id.example/oauth2/{leaf}"),
+                    &format!("{member}: {replacement}"),
+                );
+                assert_ne!(changed, text);
+                assert_checked(
+                    &changed,
+                    &assembly,
+                    &["registry"],
+                    Some((
+                        "transport-settings",
+                        &format!("/issuer/{member}"),
+                        TRANSPORT,
+                    )),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn checked_https_default_port_uses_the_browser_authority() {
+        let text = CHECKED_FIXTURE
+            .replace("https://127.0.0.1:8443", "https://127.0.0.1")
+            .replace("gateway:\n", "gateway:\n  authority: '127.0.0.1'\n");
+        let mut assembly = checked_assembly(&text);
+        assert_checked(&text, &assembly, &["registry"], None);
+        manager(&mut assembly)
+            .as_object_mut()
+            .unwrap()
+            .remove("strip_matching_host_port");
+        assert_checked(
+            &text,
+            &assembly,
+            &["registry"],
+            Some((
+                "transport-profile",
+                MANAGER,
+                "Use the dedicated single-listener HTTPS assembly",
+            )),
+        );
+    }
+
+    #[test]
+    fn checked_retirement_tail_is_bounded_disjoint_and_uniquely_named() {
+        const ROUTES: &str = "/static_resources/listeners/0/filter_chains/0/filters/0/typed_config/route_config/virtual_hosts/0/routes";
+        const ACTION: &str = "Use the dedicated single-listener HTTPS assembly";
+        let retired = |name: &str, prefix: &str| {
+            json!({
+                "name": name, "match": {"prefix": prefix}, "direct_response": {"status": 404},
+                "response_headers_to_remove": ["registry-session-answer"],
+            })
+        };
+        let mut assembly = checked_assembly(CHECKED_FIXTURE);
+        host_routes(&mut assembly).push(retired("old-one", "/old/"));
+        assert_checked(CHECKED_FIXTURE, &assembly, &["registry"], None);
+        for (name, prefix) in [
+            ("old-two", "/OLD/"),
+            ("old-two", "/old/child/"),
+            ("old-two", "/apply/retired/"),
+            ("old-two", "/api/documents/retired/"),
+            ("old-two", "/session/moved/"),
+            ("old-two", "/retired"),
+            ("module-registry", "/other/"),
+            ("old-one", "/other/"),
+        ] {
+            let mut changed = assembly.clone();
+            let routes = host_routes(&mut changed);
+            let index = routes.len();
+            routes.push(retired(name, prefix));
+            assert_checked(
+                CHECKED_FIXTURE,
+                &changed,
+                &["registry"],
+                Some(("transport-profile", &format!("{ROUTES}/{index}"), ACTION)),
+            );
+        }
+        for index in 1..64 {
+            host_routes(&mut assembly).push(retired(
+                &format!("old-{index}"),
+                &format!("/retired-{index}/"),
+            ));
+        }
+        assert_checked(CHECKED_FIXTURE, &assembly, &["documents"], None);
+        host_routes(&mut assembly).push(retired("old-over-limit", "/over-limit/"));
+        assert_checked(
+            CHECKED_FIXTURE,
+            &assembly,
+            &["documents"],
+            Some(("transport-profile", ROUTES, ACTION)),
+        );
+    }
+
+    #[test]
+    fn ordinary_dns_assembly_still_verifies_but_is_outside_checked_export() {
+        let assembly = assembled();
+        verified_against(FIXTURE, &assembly).expect("ordinary DNS and private-bind assembly");
+        assert_checked(
+            FIXTURE,
+            &assembly,
+            &["registry"],
+            Some((
+                "public-origin",
+                "/publicOrigin",
+                "Write a canonical HTTPS numeric IPv4 loopback publicOrigin",
+            )),
+        );
+    }
+
     #[test]
     fn checked_routes_publish_only_selected_public_fields_after_verification() {
         let directory = tempfile::tempdir().expect("temporary directory");
@@ -1648,8 +2291,9 @@ mod tests {
             .expect("canonical directory");
         let runtime = root.join("runtime.yaml");
         let envoy = root.join("envoy.yaml");
-        fs::write(&runtime, FIXTURE).expect("write runtime");
-        fs::write(&envoy, assembled().to_string()).expect("write assembled file");
+        fs::write(&runtime, CHECKED_FIXTURE).expect("write runtime");
+        fs::write(&envoy, checked_assembly(CHECKED_FIXTURE).to_string())
+            .expect("write assembled file");
         let export = |ids: &[&str], out: &mut dyn std::io::Write, diagnostics: &mut Vec<u8>| {
             crate::gateway::emit_checked_routes(
                 &runtime,
@@ -1680,7 +2324,7 @@ mod tests {
             &["casework"][..],
             &["registry", "registry"],
             &["apply"],
-            &["functions"],
+            &["missing"],
         ] {
             out.clear();
             assert_eq!(export(ids, &mut out, &mut diagnostics), 1);
@@ -1711,7 +2355,7 @@ mod tests {
             assert_eq!(sink.accepted, limit);
             assert!(String::from_utf8_lossy(&diagnostics).contains("session.checked-routes.output"));
         }
-        let mut mismatched = assembled();
+        let mut mismatched = checked_assembly(CHECKED_FIXTURE);
         route(&mut mismatched, "module-registry")["route"]["prefix_rewrite"] = json!("/other/");
         fs::write(&envoy, mismatched.to_string()).expect("write assembled file");
         assert_eq!(export(&["registry"], &mut out, &mut diagnostics), 1);
@@ -1721,7 +2365,7 @@ mod tests {
     #[test]
     fn retiring_a_prefix_checks_every_active_tree_and_the_final_assembly() {
         let retired = "/api/casework/";
-        let moved = FIXTURE.replace(retired, "/api/casework-next/");
+        let moved = CHECKED_FIXTURE.replace(retired, "/api/casework-next/");
         let config = crate::config::tests::load(&moved).expect("moved runtime");
         let overlaps_retired = |config: &RuntimeConfig| {
             config
@@ -1737,20 +2381,16 @@ mod tests {
             reinstated.pages[0].prefix = prefix.to_owned();
             assert!(overlaps_retired(&reinstated));
         }
-        assert!(verified_against(&moved, &assembled()).is_err());
-        let mut final_assembly = assembled_from(&moved);
+        assert!(verified_against(&moved, &checked_assembly(CHECKED_FIXTURE)).is_err());
+        let mut final_assembly = checked_assembly(&moved);
         let routes = host_routes(&mut final_assembly);
-        routes.insert(
-            routes.len() - 1,
-            json!({
-                "name": "retired-casework",
-                "match": { "prefix": retired },
-                "direct_response": { "status": 404 },
-                "response_headers_to_remove": ["registry-session-answer"]
-            }),
-        );
-        verified_against(&moved, &final_assembly)
-            .expect("retired prefix held by an unmarked static 404");
+        routes.push(json!({
+            "name": "retired-casework",
+            "match": { "prefix": retired },
+            "direct_response": { "status": 404 },
+            "response_headers_to_remove": ["registry-session-answer"]
+        }));
+        assert_checked(&moved, &final_assembly, &["registry"], None);
     }
 
     #[test]
@@ -1762,8 +2402,9 @@ mod tests {
             .expect("canonical directory");
         let runtime = root.join("runtime.yaml");
         let envoy = root.join("envoy.yaml");
-        fs::write(&runtime, FIXTURE).expect("write runtime");
-        fs::write(&envoy, assembled().to_string()).expect("write assembled file");
+        fs::write(&runtime, CHECKED_FIXTURE).expect("write runtime");
+        fs::write(&envoy, checked_assembly(CHECKED_FIXTURE).to_string())
+            .expect("write assembled file");
         let (mut out, mut diagnostics) = (Vec::new(), Vec::new());
         assert_eq!(
             crate::gateway::emit_checked_routes(
@@ -1800,9 +2441,9 @@ mod tests {
         let envoy = root.join("envoy.yaml");
         let (mut out, mut diagnostics) = (Vec::new(), Vec::new());
         for path in ["/api/registry/child/", "/API/REGISTRY/child/", "/api/"] {
-            let text = FIXTURE.replacen("prefix: /apply/", &format!("prefix: {path}"), 1);
+            let text = CHECKED_FIXTURE.replacen("prefix: /apply/", &format!("prefix: {path}"), 1);
             fs::write(&runtime, &text).expect("write runtime");
-            fs::write(&envoy, assembled_from(&text).to_string()).expect("write assembled file");
+            fs::write(&envoy, checked_assembly(&text).to_string()).expect("write assembled file");
             assert_eq!(
                 crate::gateway::emit_checked_routes(
                     &runtime,
@@ -1821,14 +2462,15 @@ mod tests {
             diagnostics.clear();
         }
 
-        fs::write(&envoy, assembled().to_string()).expect("write assembled file");
+        fs::write(&envoy, checked_assembly(CHECKED_FIXTURE).to_string())
+            .expect("write assembled file");
         for (from, to, status) in [
-            ("    clientId: citizen-app", "    clientId: ${FIXTURE_CLIENT_ID}", 0),
-            ("    signIns: [staff]", r#"    signIns: ["${FIXTURE_KIND}"]"#, 1),
-            ("  citizen:\n    clientId: citizen-app\n    clientSecretRef: secret:file/citizen-secret\n    scopes: [registry:read]", "  citizen: ${FIXTURE_KIND}", 1),
+            ("    clientId: citizen-app", "    clientId: ${CHECKED_FIXTURE_CLIENT_ID}", 0),
+            ("    signIns: [staff]", r#"    signIns: ["${CHECKED_FIXTURE_KIND}"]"#, 1),
+            ("  citizen:\n    clientId: citizen-app\n    clientSecretRef: secret:file/citizen-secret\n    scopes: [registry:read]", "  citizen: ${CHECKED_FIXTURE_KIND}", 1),
         ] {
-            let text = FIXTURE.replacen(from, to, 1);
-            assert_ne!(text, FIXTURE);
+            let text = CHECKED_FIXTURE.replacen(from, to, 1);
+            assert_ne!(text, CHECKED_FIXTURE);
             fs::write(&runtime, text).expect("write runtime");
             out.clear();
             diagnostics.clear();
@@ -1836,7 +2478,7 @@ mod tests {
                 &runtime, &envoy, TEST_PRODUCTION, &["registry".to_owned(), "casework".to_owned()], &mut out, &mut diagnostics,
             ), status, "{}", String::from_utf8_lossy(&diagnostics));
             assert_eq!(out.is_empty(), status != 0);
-            assert!(!String::from_utf8_lossy(&diagnostics).contains("FIXTURE_"));
+            assert!(!String::from_utf8_lossy(&diagnostics).contains("CHECKED_FIXTURE_"));
         }
     }
 

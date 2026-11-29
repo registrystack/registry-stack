@@ -302,11 +302,24 @@ module and page. The selected upstream must explicitly rewrite to `/`.
 A Casework selection requires exactly one selected BReg module, its paired
 source.
 
+Checked export requires one static HTTPS listener on a numeric IPv4 loopback
+`publicOrigin`, literal HTTPS issuer endpoints, and exact literal loopback
+Session binds matching `gateway.service`. Keep host and kept filters empty.
+Use the complete generated routes, HTTP filters, local replies and both Session
+clusters. Give every module and page, including unselected entries, its own
+single-endpoint `STATIC` cluster with `connect_timeout: 2s` and a distinct
+IPv4 loopback socket. The optional route tail holds up to 64 uniquely named
+static 404s for disjoint retired prefixes. Use ordinary `--verify-assembled`
+for a DNS origin, extra listener, host forwarding, host filters or access logs.
+
 Capture standard output in a staging file and use it only after exit 0.
 Usage errors exit 2, refused input exits 1, and operational failures exit 3.
 A sink may partially accept a write. Discard the staged file on any failure.
 The build artifact describes the verified inputs. Session, Envoy and the
-products still decide what each request can do.
+products still decide what each request can do. Before credentialed use,
+verify effective configuration, certificate trust and peer identities,
+the pinned Envoy's numeric dial behaviour, listener ownership, check isolation,
+and all onward hops on the actual deployment.
 
 The maintained consumer is `clients/typescript/checked-session-routes.ts`.
 Its conformance tests are in `clients/typescript/tests/checked-session-routes.test.ts`.
