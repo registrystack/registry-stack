@@ -1399,6 +1399,111 @@
               ],
               "constraints": [],
               "subcommands": []
+            },
+            {
+              "name": "provision",
+              "invocation": "adapterctl job provision",
+              "about": "Provision the PostgreSQL database and login roles for the job store",
+              "long_about": null,
+              "usage": "adapterctl job provision [OPTIONS] --runtime-config <FILE>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--runtime-config <FILE>",
+                  "description": "Runtime configuration file, the one the service runs with",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--admin-url-file <ADMIN_URL_FILE>",
+                  "description": "File holding the administrator PostgreSQL URL",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--admin-url-env <ADMIN_URL_ENV>",
+                  "description": "Name of the environment variable holding the administrator PostgreSQL URL",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--print-sql",
+                  "description": "Print the SQL script and connect to nothing",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Emit the selected command's report in this format",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--admin-url-env <ADMIN_URL_ENV>",
+                    "--admin-url-file <ADMIN_URL_FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--admin-url-env <ADMIN_URL_ENV>",
+                    "--print-sql"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--admin-url-file <ADMIN_URL_FILE>",
+                    "--print-sql"
+                  ]
+                }
+              ],
+              "subcommands": []
             }
           ]
         },
