@@ -87,6 +87,27 @@ impl SelectedDestination {
         template.validate_transport(self.profile)
     }
 
+    /// Check a literal host using the selected client's address admission
+    /// rules. Names pass here and must be checked after resolution. This
+    /// validates only the configured literal and performs no network I/O.
+    ///
+    /// An explicit HTTPS loopback literal is admitted, as it is by the
+    /// selected client. Under the production HTTPS profile, names that
+    /// resolve to loopback are refused when their answers are checked.
+    pub fn validate_literal_host(&self) -> Result<(), DestinationSendError> {
+        let ip = match self.url.host() {
+            Some(::url::Host::Ipv4(ip)) => IpAddr::V4(ip),
+            Some(::url::Host::Ipv6(ip)) => IpAddr::V6(ip),
+            Some(::url::Host::Domain(_)) | None => return Ok(()),
+        };
+        if self.profile == DestinationProfile::ProductionHttps
+            && crate::loopback::loopback_address(ip)
+        {
+            return Ok(());
+        }
+        admit_address(self, ip)
+    }
+
     /// Whether `url` has the selection's own scheme, host and port and
     /// carries no user information. A consumer that joins or follows URLs
     /// checks each one here before a client confined to this selection sends.
@@ -662,32 +683,10 @@ pub(crate) fn admit_answers(
     }
 }
 
-/// The address literal of the selected URL, checked when the client is
-/// built, since a client never resolves a literal.
-///
-/// Over https an explicit loopback literal is admitted: the loopback class
-/// trusts a host written as loopback, while a name that resolves to loopback
-/// stays refused by [`admit_answers`]. Refusing TLS where plain text to the
-/// same address is admitted would only push an operator to drop TLS.
-pub(crate) fn admit_literal_host(
-    selected: &SelectedDestination,
-) -> Result<(), DestinationSendError> {
-    let ip = match selected.url.host() {
-        Some(::url::Host::Ipv4(ip)) => IpAddr::V4(ip),
-        Some(::url::Host::Ipv6(ip)) => IpAddr::V6(ip),
-        Some(::url::Host::Domain(_)) | None => return Ok(()),
-    };
-    if selected.profile == DestinationProfile::ProductionHttps
-        && crate::loopback::loopback_address(ip)
-    {
-        return Ok(());
-    }
-    admit_address(selected, ip)
-}
-
 /// The address literal of a credential-free fetch. Over https an explicit
-/// loopback literal is admitted, as [`admit_literal_host`] admits it, and
-/// any other literal answers to [`admit_fetch_address`].
+/// loopback literal is admitted under the same exception as
+/// [`SelectedDestination::validate_literal_host`]. Any other literal answers
+/// to [`admit_fetch_address`].
 fn admit_fetch_literal(
     selected: &SelectedDestination,
     ip: IpAddr,
@@ -1940,7 +1939,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                admit_literal_host(&select(raw, None, &[])),
+                select(raw, None, &[]).validate_literal_host(),
                 Err(expected),
                 "{raw}"
             );
@@ -1953,21 +1952,31 @@ mod tests {
             "https://10.1.2.3/",
             "https://93.184.216.34/",
         ] {
-            assert_eq!(admit_literal_host(&select(raw, None, &[])), Ok(()), "{raw}");
+            assert_eq!(
+                select(raw, None, &[]).validate_literal_host(),
+                Ok(()),
+                "{raw}"
+            );
         }
         let mapped_inside = select(
             "http://[::ffff:10.1.2.3]:8080/",
             Some(TransportClass::PrivateNetworkPlaintext),
             &["10.0.0.0/8"],
         );
-        assert_eq!(admit_literal_host(&mapped_inside), Ok(()));
+        assert_eq!(mapped_inside.validate_literal_host(), Ok(()));
+        let private_name = select(
+            "http://receiver.test:8080/",
+            Some(TransportClass::PrivateNetworkPlaintext),
+            &["10.0.0.0/8"],
+        );
+        assert_eq!(private_name.validate_literal_host(), Ok(()));
         let metadata_in_range = select(
             "http://[fd00:ec2::254]:8080/",
             Some(TransportClass::PrivateNetworkPlaintext),
             &["fd00::/8"],
         );
         assert_eq!(
-            admit_literal_host(&metadata_in_range),
+            metadata_in_range.validate_literal_host(),
             Err(DestinationSendError::CloudMetadataDenied)
         );
         let inside = select(
@@ -1975,13 +1984,13 @@ mod tests {
             Some(TransportClass::PrivateNetworkPlaintext),
             &["10.0.0.0/8"],
         );
-        assert_eq!(admit_literal_host(&inside), Ok(()));
+        assert_eq!(inside.validate_literal_host(), Ok(()));
         assert_eq!(
-            admit_literal_host(&select("http://127.0.0.1:8080/", None, &[])),
+            select("http://127.0.0.1:8080/", None, &[]).validate_literal_host(),
             Ok(())
         );
         assert_eq!(
-            admit_literal_host(&select("https://hooks.example.org/", None, &[])),
+            select("https://hooks.example.org/", None, &[]).validate_literal_host(),
             Ok(()),
             "a name is checked when it resolves"
         );
@@ -2003,7 +2012,7 @@ mod tests {
         ] {
             assert_eq!(admit_answers(&tls, [ip(raw)]), Err(expected), "{raw}");
             assert_eq!(
-                admit_literal_host(&select(&format!("https://[{raw}]/"), None, &[])),
+                select(&format!("https://[{raw}]/"), None, &[]).validate_literal_host(),
                 Err(expected),
                 "{raw}"
             );

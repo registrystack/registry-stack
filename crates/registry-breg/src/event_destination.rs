@@ -495,6 +495,9 @@ impl EventDestinationConfig {
             )
             .map_err(|_| EventDestinationConfigError)?;
             selected
+                .validate_literal_host()
+                .map_err(|_| EventDestinationConfigError)?;
+            selected
                 .validate_request_template(&template)
                 .map_err(|_| EventDestinationConfigError)?;
             selection = selected;

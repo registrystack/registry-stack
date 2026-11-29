@@ -3971,6 +3971,34 @@ fn check_lists_a_jwt_issuer_entry_as_an_explicit_production_setting() {
         "{rendered}"
     );
 
+    let position = format!(
+        "{}:{}:{}",
+        path(&runtime),
+        setting["line"].as_u64().unwrap(),
+        setting["column"].as_u64().unwrap()
+    );
+    assert!(rendered.contains(&position), "{rendered}");
+
+    let input = fs::read_to_string(&runtime).unwrap();
+    fs::write(
+        &runtime,
+        format!("{input}metricsListener:\n  bind: 127.0.0.1:8080\n"),
+    )
+    .unwrap();
+    let refused = bregctl(&["check", path(&example), "--runtime-config", path(&runtime)]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    let rendered = String::from_utf8(refused.stderr).unwrap();
+    assert!(rendered.contains(&position), "{rendered}");
+    assert!(
+        rendered.contains("platform.posture.jwt-access-token"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("breg.runtime.invalid-metrics-listener"),
+        "{rendered}"
+    );
+
     // An entry that leaves the type at at+jwt states no explicit setting,
     // and the list is still written.
     let strict = issuer_set_runtime(
