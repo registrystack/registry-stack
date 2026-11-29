@@ -95,16 +95,28 @@ class CheckClientContract(unittest.TestCase):
         self.write(
             "clients/typescript/generate-all.ts",
             "const inputs = {\n  // a comment with a } in it\n  casework: '../../products/casework/generated/casework.openapi.json',\n"
-            '  "discovery": "../../crates/registry-discovery/openapi.json",\n}\n',
+            '  "breg-facility": "../../products/breg/generated/facility.openapi.json",\n'
+            '  discovery: "../../crates/registry-discovery/openapi.json",\n}\n',
         )
         bad = json.loads(json.dumps(CLEAN_DOCUMENT))
         bad["paths"]["/v1/items"]["get"]["responses"]["302"] = {"description": "moved"}
-        self.write("crates/registry-discovery/openapi.json", json.dumps(bad))
-        self.assert_refused("crates/registry-discovery/openapi.json: GET /v1/items declares 302")
+        breg = "products/breg/generated/facility.openapi.json"
+        discovery = "crates/registry-discovery/openapi.json"
+        self.write(breg, json.dumps(bad))
+        self.write(discovery, json.dumps(bad))
+        for path in (breg, discovery):
+            self.assert_refused(f"{path}: GET /v1/items declares 302")
+        self.write(breg, json.dumps(CLEAN_DOCUMENT))
         self.write("crates/registry-discovery/openapi.json", json.dumps(CLEAN_DOCUMENT))
         result = run(self.root)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("2 documents", result.stdout)
+        self.assertIn("3 documents", result.stdout)
+
+    def test_a_document_outside_the_repository_is_an_error(self) -> None:
+        self.write("clients/typescript/generate-all.ts", "const inputs = {\n  outside: '../../../outside.json',\n}\n")
+        result = run(self.root)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("document resolves outside the repository", result.stderr)
 
     def test_a_table_line_that_names_no_document_is_an_error(self) -> None:
         self.write(
