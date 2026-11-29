@@ -297,7 +297,8 @@ impl Fixture {
             .client
             .query_one(
                 "SELECT string_agg(concat_ws('|', r.rolname, m.rolname, a.admin_option, \
-                        a.inherit_option, a.set_option), E'\\n' ORDER BY r.rolname, m.rolname) \
+                        a.inherit_option, a.set_option), E'\\n' ORDER BY r.rolname, m.rolname, \
+                        a.admin_option, a.inherit_option, a.set_option) \
                    FROM pg_catalog.pg_auth_members a \
                    JOIN pg_catalog.pg_roles r ON r.oid = a.roleid \
                    JOIN pg_catalog.pg_roles m ON m.oid = a.member \
