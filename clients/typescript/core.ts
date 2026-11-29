@@ -18,7 +18,9 @@ export interface ClientOptions {
    * origin only.
    */
   token?: () => string | undefined | Promise<string | undefined>
-  allowInsecureHttp?: boolean
+  transport?: 'verified-tls' | 'loopback-plaintext' | 'private-network-plaintext'
+  /** Private plaintext settings are validated before being refused by the Fetch transport. */
+  allowedPrivateCidrs?: readonly string[]
   refuseDevelopmentPeer?: boolean
   timeoutMs?: number
   maxResponseBytes?: number
@@ -154,25 +156,8 @@ const invalidBase = () => new TypeError('Invalid registry base URL')
 
 const tokenOverHttp = () => new TypeError('A client with a token needs an https base URL, or a loopback host.')
 
-/**
- * A host that cannot be on the public internet: a private IP literal, or a single-label name such as a
- * container name on a compose network. The client does not resolve names, so a name is judged as written.
- * Link-local addresses are not private here: they are where cloud metadata lives.
- */
-function privateHost(hostname: string): boolean {
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/u.exec(hostname)
-  if (ipv4) {
-    const first = Number(ipv4[1])
-    const second = Number(ipv4[2])
-    return first === 10 || first === 172 && second >= 16 && second <= 31 || first === 192 && second === 168
-  }
-  if (hostname.startsWith('[')) {
-    const leading = hostname.slice(1).split(':', 1)[0]!
-    const hextet = leading === '' ? 0 : Number.parseInt(leading, 16)
-    return (hextet & 0xfe00) === 0xfc00
-  }
-  return !hostname.includes('.')
-}
+const invalidTransport = () => new TypeError('Invalid registry destination transport')
+const invalidRanges = () => new TypeError('Invalid private destination ranges')
 
 /**
  * The IPv4 address an IPv6 literal carries in its last 32 bits: the mapped (`::ffff:`), NAT64 (`64:ff9b::`) and
@@ -204,8 +189,74 @@ function deniedHost(hostname: string): boolean {
   return false
 }
 
-function baseAddress(value: string | URL, allowInsecureHttp: boolean, hasToken: boolean): string {
-  let input = String(value)
+type IpLiteral = { address: bigint; bits: 32 | 128 }
+
+function ipLiteral(hostname: string): IpLiteral | undefined {
+  if (/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/u.test(hostname)) {
+    const octets = hostname.split('.').map(Number)
+    if (octets.some(octet => octet > 255)) return undefined
+    return { address: octets.reduce((address, octet) => (address << 8n) + BigInt(octet), 0n), bits: 32 }
+  }
+  if (!hostname.startsWith('[')) return undefined
+  // The URL parser has already validated and normalized the IPv6 literal.
+  const [left, right] = hostname.slice(1, -1).split('::')
+  const groups = left ? left.split(':') : []
+  if (right !== undefined) {
+    const trailing = right ? right.split(':') : []
+    groups.push(...Array<string>(8 - groups.length - trailing.length).fill('0'), ...trailing)
+  }
+  return { address: groups.reduce((address, group) => (address << 16n) + BigInt(`0x${group}`), 0n), bits: 128 }
+}
+
+const privateNetworks = [
+  { address: 0x0a000000n, bits: 32, prefix: 8 },   // 10.0.0.0/8
+  { address: 0xac100000n, bits: 32, prefix: 12 },  // 172.16.0.0/12
+  { address: 0xc0a80000n, bits: 32, prefix: 16 },  // 192.168.0.0/16
+  { address: 0x64400000n, bits: 32, prefix: 10 },  // 100.64.0.0/10
+  { address: 0xfc00n << 112n, bits: 128, prefix: 7 }, // fc00::/7
+] as const
+
+function withinRange(ip: IpLiteral, range: IpLiteral & { prefix: number }): boolean {
+  const shift = BigInt(range.bits - range.prefix)
+  return ip.bits === range.bits && ip.address >> shift === range.address >> shift
+}
+
+function privateRange(value: unknown): IpLiteral & { prefix: number } {
+  const cidr = typeof value === 'string' && /^([a-f\d:.]{1,45})\/(0|[1-9]\d{0,2})$/iu.exec(value)
+  if (!cidr) throw invalidRanges()
+  const [, address, length] = cidr
+  let hostname = address!
+  if (hostname.includes(':')) {
+    try {
+      hostname = new URL(`http://[${hostname}]`).hostname
+    } catch {
+      throw invalidRanges()
+    }
+  }
+  const ip = ipLiteral(hostname)
+  const prefix = Number(length)
+  if (!ip || prefix > ip.bits || ip.address % (1n << BigInt(ip.bits - prefix)) !== 0n ||
+      !privateNetworks.some(network => prefix >= network.prefix && withinRange(ip, network)) ||
+      prefix === ip.bits && deniedHost(hostname)) throw invalidRanges()
+  return { ...ip, prefix }
+}
+
+function validatePrivateRanges(hostname: string, ranges: readonly string[] | undefined): void {
+  if (!Array.isArray(ranges)) throw invalidRanges()
+  const count = ranges.length
+  if (count < 1 || count > 16) throw invalidRanges()
+  const mapped = hostname.startsWith('[::ffff:') ? embeddedIpv4(hostname) : undefined
+  const literal = ipLiteral(mapped ?? hostname)
+  let matched = literal === undefined
+  for (let index = 0; index < count; index++) {
+    const range = privateRange(ranges[index])
+    if (literal && withinRange(literal, range)) matched = true
+  }
+  if (!matched) throw invalidRanges()
+}
+
+function baseAddress({ baseUrl, transport, allowedPrivateCidrs, token }: ClientOptions): string {
+  let input = String(baseUrl)
   // A path such as /registry resolves against the page origin where one exists.
   if (/^\/(?!\/)/u.test(input)) {
     const origin = (globalThis as { location?: { origin?: unknown } }).location?.origin
@@ -228,13 +279,28 @@ function baseAddress(value: string | URL, allowInsecureHttp: boolean, hasToken: 
     // The parser's own error can carry the rejected input, so it is replaced by the fixed one.
     throw invalidBase()
   }
-  const loopback = url.hostname === 'localhost' || url.hostname === '[::1]' || /^127(\.\d{1,3}){3}$/u.test(url.hostname)
-  if (deniedHost(url.hostname)) throw invalidBase()
-  // A token is a credential, so it never crosses plain http beyond loopback. Without one (a page, or a signed
-  // operation) the option admits a private host. A mapped loopback literal is not loopback.
-  if (url.protocol === 'http:' && !loopback && hasToken) throw tokenOverHttp()
-  const plainHttp = url.protocol === 'http:' && (loopback || allowInsecureHttp && privateHost(url.hostname))
-  if (url.protocol !== 'https:' && !plainHttp || url.username || url.password) throw invalidBase()
+  const { hostname, protocol } = url
+  if (url.username || url.password || deniedHost(hostname)) throw invalidBase()
+  const https = protocol === 'https:'
+  const loopback = hostname === 'localhost' || hostname === '[::1]' || /^127(\.\d{1,3}){3}$/u.test(hostname)
+  if (transport === 'private-network-plaintext') {
+    const name = hostname.replace(/\.$/u, '')
+    if (https || loopback || name === 'localhost' || name.endsWith('.localhost')) throw invalidTransport()
+    validatePrivateRanges(hostname, allowedPrivateCidrs)
+    if (token !== undefined) throw tokenOverHttp()
+    // Fetch cannot pin the connection to addresses in these ranges, even with a caller-supplied Fetch.
+    // Refuse before assembling any request, including page credentials and signed delivery metadata.
+    throw new TypeError('Fetch cannot enforce private-network-plaintext destination ranges; use HTTPS.')
+  }
+  if (transport !== undefined && transport !== (https ? 'verified-tls' : 'loopback-plaintext')) throw invalidTransport()
+  if (!https && !loopback) {
+    if (transport === 'loopback-plaintext') throw invalidTransport()
+    if (token !== undefined) throw tokenOverHttp()
+    throw invalidBase()
+  }
+  if (allowedPrivateCidrs !== undefined && (!Array.isArray(allowedPrivateCidrs) || allowedPrivateCidrs.length !== 0)) {
+    throw invalidRanges()
+  }
   return url.href.replace(/\/+$/u, '')
 }
 
@@ -584,7 +650,7 @@ export class Transport {
   constructor(options: ClientOptions) {
     // One read of each option, so the check and the kept copy cannot disagree.
     const copy = { ...options }
-    this.#base = baseAddress(copy.baseUrl, copy.allowInsecureHttp === true, copy.token !== undefined)
+    this.#base = baseAddress(copy)
     this.#timeout = copy.timeoutMs ?? 10_000
     this.#limit = copy.maxResponseBytes ?? 8 * 1024 * 1024
     if (!Number.isSafeInteger(this.#timeout) || this.#timeout < 1 || this.#timeout > 2_147_483_647

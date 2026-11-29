@@ -331,8 +331,8 @@ returning the server information. The maintained gateway uses stateless JSON
 replies. If an initialization response includes an MCP session ID, the client
 sends it in the acknowledgement and subsequent requests to the same endpoint. The tool catalog and argument schemas depend on the gateway's
 configured bindings and the caller's access. Each call accepts an optional
-`AbortSignal`. HTTP requests use the shared transport's timeout and response
-limit.
+`AbortSignal`. The client uses the shared `transport`, `allowedPrivateCidrs`,
+timeout and response limit options. Bearer calls require HTTPS or loopback HTTP.
 
 HTTP failures, JSON-RPC errors and tool failures throw `RegistryError`.
 A validated gateway problem preserves its code. JSON-RPC errors expose their
@@ -453,27 +453,30 @@ Compact Evidence credentials have `data.text` and
 `data.mediaType`. Verify signed Evidence against your relying-party trust
 policy before using its assertion.
 
-Use HTTPS for a remote registry. HTTP is accepted for `localhost`, IPv4
-loopback, and IPv6 loopback, with or without a `token`. `localhost` resolves
-through the operating system.
-A client with a `token` never sends it over plain HTTP beyond loopback. That
-configuration is refused when the client is built, before any token is asked for.
-With `allowInsecureHttp: true`, a client with no `token` (a page, or a service that
-only makes signed calls) may use HTTP to a host that cannot be on the public
-internet. That is a private IP address in `10.0.0.0/8`, `172.16.0.0/12`,
-`192.168.0.0/16` or `fc00::/7`, or a host name without a dot, such as a container
-name on a compose network. The client does not resolve names or check what they
-resolve to. Link-local addresses (`169.254.0.0/16`, `fe80::/10`) are refused over
-HTTP in every mode. A base that names a cloud metadata literal (`169.254.169.254`,
-`100.100.100.200`, `fd00:ec2::254`), the `0.0.0.0/8` block, `::` or a multicast
-address is refused under HTTPS too, in its IPv4-mapped, NAT64 and IPv4-compatible
-IPv6 spellings as well. Loopback means `127.0.0.0/8`, `::1` and `localhost` as
-written: an IPv4-mapped loopback literal such as `[::ffff:7f00:1]` is not loopback. HTTP to any other host is refused when the client is
-built, with or without the option.
+Use HTTPS for a remote registry. The client infers `verified-tls` from an HTTPS
+base and accepts that value explicitly in `transport`. For local development,
+HTTP accepts `localhost`, `127.0.0.0/8` and `::1`, with or without a `token`.
+It infers `loopback-plaintext` for those HTTP bases and accepts that value
+explicitly. `localhost` resolves through the operating system. An IPv4-mapped
+loopback literal requires HTTPS. A base that names a blocked cloud metadata,
+unspecified or multicast literal is refused under either scheme, including
+its IPv4-mapped, NAT64 and IPv4-compatible IPv6 spellings.
 
-The way out for a client with a token is HTTPS or loopback. On a container
-network (Compose), put a TLS hop in front of the module and give the runtime its
-CA, or call through a gateway's HTTPS listener. In Supabase's edge runtime, set
+Remove `allowInsecureHttp` from existing client options. For a container or
+other private service previously reached over HTTP, use a TLS listener that
+the client runtime trusts. Fetch provides no connection address check or
+address pinning across browser and server runtimes. The client validates a
+declared `private-network-plaintext` base and its `allowedPrivateCidrs`, then
+refuses it during construction, including with a custom `fetch`. The range
+list takes one to sixteen canonical CIDRs within RFC 1918, RFC 6598 or
+`fc00::/7` and must cover any IP literal in the base. Nonempty lists are
+refused on HTTPS and loopback because Fetch cannot enforce them there either.
+This refusal occurs before request construction, including before page
+cookies, bearer tokens, caller headers or signed metadata can be sent.
+
+On a container network (Compose), put a TLS hop in front of the module and
+give the runtime its CA, or call through a gateway's HTTPS listener. In
+Supabase's edge runtime, set
 `DENO_TLS_CA_STORE=mozilla,system` and `SSL_CERT_FILE=/ca/ca.crt` on the functions
 service, with the deployment's CA mounted read-only at `/ca/ca.crt`. No function
 code changes. `DENO_CERT` does not work, and `SSL_CERT_FILE` alone does not work

@@ -12,6 +12,37 @@ function client(...steps: Parameters<typeof replay>) {
   return { mcp: new McpClient({ baseUrl, token: async () => 'fixture-' + ++tokens, fetch: wire.fetch }), ...wire }
 }
 
+test('refuses incompatible destination options before acquiring a bearer or calling Fetch', () => {
+  for (const [baseUrl, transport, allowedPrivateCidrs, message] of [
+    ['http://10.0.0.5', 'private-network-plaintext', undefined, 'Invalid private destination ranges'],
+    ['http://10.0.0.5', 'private-network-plaintext', ['10.0.0.0/8'],
+      'A client with a token needs an https base URL, or a loopback host.'],
+    ['http://127.0.0.1', 'verified-tls', undefined, 'Invalid registry destination transport'],
+    ['https://gateway.example.test', 'verified-tls', ['10.0.0.0/8'], 'Invalid private destination ranges'],
+  ] as const) {
+    assert.throws(() => new McpClient({ baseUrl, transport, allowedPrivateCidrs,
+      token: () => assert.fail('unexpected token read'),
+      fetch: async () => assert.fail('unexpected Fetch call'),
+    }), { name: 'TypeError', message })
+  }
+})
+
+test('admits explicit loopback plaintext through the protected request path', async () => {
+  const baseUrl = 'http://127.0.0.1:8080'
+  const mcp = new McpClient({ baseUrl, transport: 'loopback-plaintext', allowedPrivateCidrs: [],
+    token: () => 'fixture',
+    fetch: async (url, init) => {
+      assert.equal(String(url), baseUrl + '/mcp')
+      assert.equal(init?.redirect, 'manual')
+      assert.equal(init?.credentials, 'omit')
+      assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture')
+      const { id } = JSON.parse(String(init?.body))
+      return Response.json({ jsonrpc: '2.0', id, result: { tools: [] } })
+    },
+  })
+  assert.deepEqual((await mcp.listTools()).tools, [])
+})
+
 test('initialize, list and call use the maintained wire and refresh the bearer per POST', async () => {
   const { mcp, seen } = client(exchanges.initialize, exchanges.initialized, exchanges.list, exchanges.call)
   assert.equal((await mcp.initialize()).protocolVersion, '2025-11-25')

@@ -32,13 +32,24 @@ Deno.test('a path base resolves against the page origin and dot segments are ref
 })
 
 Deno.test('plain http to a public host is refused even with allowInsecureHttp', () => {
+  const legacy = { allowInsecureHttp: true }
   assert.throws(() => make(MinimalClient, { baseUrl: 'http://registry.example.org', token: () => 'fixture',
-    allowInsecureHttp: true }), /needs an https base URL/u)
-  assert.throws(() => make(MinimalClient, { baseUrl: 'http://registry.example.org', allowInsecureHttp: true }),
+    ...legacy }), /needs an https base URL/u)
+  assert.throws(() => make(MinimalClient, { baseUrl: 'http://registry.example.org', ...legacy }),
     /Invalid registry base URL/u)
-  assert.throws(() => make(MinimalClient, { baseUrl: 'http://breg:8080', token: () => 'fixture', allowInsecureHttp: true }),
+  assert.throws(() => make(MinimalClient, { baseUrl: 'http://breg:8080', token: () => 'fixture', ...legacy }),
     /needs an https base URL/u)
-  make(MinimalClient, { baseUrl: 'http://breg:8080', allowInsecureHttp: true })
+  assert.throws(() => make(MinimalClient, { baseUrl: 'http://breg:8080', ...legacy }), /Invalid registry base URL/u)
+})
+
+Deno.test('the generated client refuses explicit private HTTP before any effects', () => {
+  let fetched = 0
+  let asked = 0
+  const options = { baseUrl: 'http://breg:8080', fetch: async () => { fetched++; return Response.json({}) },
+    transport: 'private-network-plaintext', allowedPrivateCidrs: ['172.16.0.0/12'] } as const
+  assert.throws(() => make(MinimalClient, options), /Fetch cannot enforce private-network-plaintext destination ranges/u)
+  assert.throws(() => make(MinimalClient, { ...options, token: () => { asked++; return 'fixture' } }), /needs an https base URL/u)
+  assert.deepEqual([fetched, asked], [0, 0])
 })
 
 Deno.test('page mode sends the page header and same-origin cookies, and reads a 401 as sign-in-expired', async () => {
