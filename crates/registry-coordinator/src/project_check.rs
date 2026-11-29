@@ -3,8 +3,8 @@
 use crate::{authoring, definition::Definition, runtime, scenarios};
 use registry_platform_config::RuntimeFileCheck;
 use registry_platform_yaml::{
-    ApiVersion, Diagnostic, Document, EnvelopeRule, Expect, FormatSpec, Reader, Report, Severity,
-    Source,
+    ApiVersion, Diagnostic, Document, EnvelopeRule, Expect, FormatSpec, NodeValue, Reader, Report,
+    Severity, Source,
 };
 use std::{
     collections::BTreeSet,
@@ -267,71 +267,101 @@ pub(crate) fn check_directory(
         ) {
             continue;
         }
-        if !kind.is_file() {
-            report.push(file_error(
-                &path,
-                "coordinator.project.not-a-regular-file",
-                "the authored YAML path is not a regular file",
-                "Replace the link or special file with a regular authored file.",
-            ));
-            continue;
-        }
-        if explicit
-            .as_ref()
-            .is_some_and(|explicit| path.canonicalize().ok().as_ref() == Some(explicit))
-        {
-            continue;
-        }
-        let mut bytes = Vec::new();
-        if fs::File::open(&path)
-            .and_then(|file| {
-                file.take(registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64 + 1)
-                    .read_to_end(&mut bytes)
-            })
-            .is_err()
-        {
-            report.push(unreadable(&path));
-            exit = 3;
-            continue;
-        }
-        if name != "runtime.yaml"
-            && Reader::new(path.display().to_string())
-                .scan(&bytes)
-                .ok()
-                .flatten()
+        if kind.is_file()
+            && explicit
                 .as_ref()
-                .is_some_and(registry_rstack_dev::is_development_companion)
+                .is_some_and(|explicit| path.canonicalize().ok().as_ref() == Some(explicit))
         {
             continue;
         }
-        let document =
-            match Reader::new(path.display().to_string()).read(&bytes, &Expect::new(FORMATS)) {
-                Ok(document) => document,
-                Err(errors) => {
-                    report.extend(errors);
-                    continue;
+        match inspect_root_yaml(&path, kind.is_file()) {
+            Ok(true) => {
+                let (findings, runtime_exit, _) =
+                    check_runtime(&path, definition, environment, declared);
+                report.extend(findings);
+                exit = exit.max(runtime_exit);
+            }
+            Ok(false) => {}
+            Err(findings) => {
+                if findings
+                    .diagnostics()
+                    .iter()
+                    .any(|diagnostic| diagnostic.code == registry_platform_config::UNAVAILABLE_CODE)
+                {
+                    exit = 3;
                 }
-            };
-        let expected = match document.envelope().kind.as_str() {
-            runtime::KIND => "runtime.yaml",
-            scenarios::KIND => "fixtures/",
-            _ => "workflow.yaml",
-        };
-        if name != expected {
-            report.push(document.diagnostic_at_value(
-                Severity::Error,
-                "coordinator.project.misplaced-kind",
-                "/kind",
-                &format!("this document belongs in {expected}"),
-                &format!("Move this document into {expected}."),
-            ));
-            continue;
+                report.extend(findings);
+            }
         }
-        let (findings, runtime_exit, _) = check_runtime(&path, definition, environment, declared);
-        report.extend(findings);
-        exit = exit.max(runtime_exit);
     }
     (report, exit)
+}
+
+/// Inspect one root YAML file. Returns whether it is the runtime file and
+/// needs typed runtime checks. Runner companions are checked by rstack dev.
+pub(crate) fn inspect_root_yaml(path: &Path, regular_file: bool) -> Result<bool, Report> {
+    if !regular_file {
+        return Err(Report::new(vec![file_error(
+            path,
+            "coordinator.project.not-a-regular-file",
+            "the authored YAML path is not a regular file",
+            "Replace the link or special file with a regular authored file.",
+        )]));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| {
+            file.take(registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|_| Report::new(vec![unreadable(path)]))?;
+    let reader = || Reader::new(path.display().to_string());
+    let root = reader().scan(&bytes).ok().flatten();
+    let name = path.file_name();
+    if name != Some("runtime.yaml".as_ref())
+        && root
+            .as_ref()
+            .is_some_and(registry_rstack_dev::is_development_companion)
+    {
+        return Ok(false);
+    }
+    let document = reader()
+        .read(&bytes, &Expect::new(FORMATS))
+        .map_err(|mut report| {
+            let text = |key| match &root.as_ref()?.get(key)?.value.value {
+                NodeValue::String(value) => Some(value.text.as_str()),
+                _ => None,
+            };
+            if text("kind") == Some("CoordinatorScenarios")
+                && text("apiVersion")
+                    == Some("id.registrystack.org/formats/coordinator/scenarios/v1alpha1")
+            {
+                for diagnostic in report.diagnostics_mut() {
+                    if diagnostic.code == "config.wrong-kind" {
+                        diagnostic.code = "coordinator.project.misplaced-kind".into();
+                        diagnostic.message = "the project contains a retired offline scenarios file".into();
+                        diagnostic.suggested_action =
+                            "Split its cases into CoordinatorFixture files directly under fixtures/ and remove the retired file.".into();
+                    }
+                }
+            }
+            report
+        })?;
+    let expected = match document.envelope().kind.as_str() {
+        runtime::KIND => "runtime.yaml",
+        scenarios::KIND => "fixtures/",
+        _ => "workflow.yaml",
+    };
+    if name != Some(expected.as_ref()) {
+        return Err(Report::new(vec![document.diagnostic_at_value(
+            Severity::Error,
+            "coordinator.project.misplaced-kind",
+            "/kind",
+            &format!("this document belongs in {expected}"),
+            &format!("Move this document into {expected}."),
+        )]));
+    }
+    Ok(expected == "runtime.yaml")
 }
 
 fn check_fixtures_directory(

@@ -980,6 +980,93 @@ cases: []
 }
 
 #[test]
+fn check_and_package_agree_on_former_root_fixture_names() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("follow-up");
+    let directory = project.to_str().unwrap();
+    let init = cli(&["--format", "json", "init", "--directory", directory]);
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stdout)
+    );
+    let checked = || cli(&["--format", "json", "check", "--project", directory]);
+    let package = |destination: &std::path::Path| {
+        cli(&[
+            "--format",
+            "json",
+            "package",
+            "--project",
+            directory,
+            "--output",
+            destination.to_str().unwrap(),
+        ])
+    };
+    let baseline = root.path().join("baseline-package");
+    assert!(package(&baseline).status.success());
+    let files = |path: &std::path::Path| {
+        fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let expected = files(&baseline);
+    let journeys =
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/dev-journeys.yaml");
+    let development =
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/dev.yaml");
+    let retired = "apiVersion: id.registrystack.org/formats/coordinator/scenarios/v1alpha1\nkind: CoordinatorScenarios\ncases: []\n";
+    let malformed = "apiVersion: [\n";
+    for extension in ["yml", "yaml"] {
+        let input = project.join(format!("scenarios.{extension}"));
+        let output = root.path().join(format!("{extension}-package"));
+        for (text, code, pointer, line, column) in [
+            (retired, "coordinator.project.misplaced-kind", "/kind", 2, 7),
+            (malformed, "yaml.unexpected-end", "/apiVersion/0", 2, 1),
+            ("", "config.missing-envelope", "", 1, 1),
+        ] {
+            fs::write(&input, text).unwrap();
+            let check = checked();
+            let packed = package(&output);
+            let check_report: Value = serde_json::from_slice(&check.stdout).unwrap();
+            let package_report: Value = serde_json::from_slice(&packed.stdout).unwrap();
+            assert_eq!(
+                (check.status.code(), packed.status.code()),
+                (Some(1), Some(1)),
+                "{extension} {code}: {check_report}; {package_report}"
+            );
+            assert!(!output.exists());
+            let diagnostic = &check_report["diagnostics"][0];
+            assert_eq!(diagnostic["code"], code, "{check_report}");
+            assert_eq!(diagnostic["source"]["file"], input.to_str().unwrap());
+            assert_eq!(diagnostic["path"], pointer, "{diagnostic}");
+            assert_eq!(diagnostic["source"]["line"], line, "{diagnostic}");
+            assert_eq!(diagnostic["source"]["column"], column, "{diagnostic}");
+            assert_eq!(package_report["diagnostics"], check_report["diagnostics"]);
+        }
+        for (kind, text) in [("journeys", journeys), ("development", development)] {
+            fs::write(&input, text).unwrap();
+            assert!(checked().status.success());
+            let output = root.path().join(format!("{extension}-{kind}-package"));
+            let packed = package(&output);
+            assert!(
+                packed.status.success(),
+                "{}",
+                String::from_utf8_lossy(&packed.stdout)
+            );
+            assert_eq!(files(&output), expected);
+            for name in &expected {
+                assert_eq!(
+                    fs::read(output.join(name)).unwrap(),
+                    fs::read(baseline.join(name)).unwrap()
+                );
+            }
+        }
+        fs::remove_file(input).unwrap();
+    }
+}
+
+#[test]
 fn init_creates_the_native_fixture_directory() {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().canonicalize().unwrap().join("follow-up");

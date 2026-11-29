@@ -2465,7 +2465,6 @@ fn stand_in_for(pointer: &str) -> &'static str {
         | ["contextProviders", _, "baseUrl" | "tokenEndpoint" | "clientAssertionAudience" | "resource"]
         | ["destinations", "hooks", _, "url"] => "https://deferred.invalid",
         ["destinations", "hooks", _, "transport"] => "verified-tls",
-        ["destinations", "hooks", _, "allowedPrivateCidrs", _] => "10.0.0.0/8",
         ["contextProviders", _, "humanSourceAuthentication", "audience"] => {
             "https://deferred-human-source.invalid"
         }

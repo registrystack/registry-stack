@@ -402,16 +402,23 @@ pub fn load_workflows(config: &DeploymentConfig) -> Result<Workflows> {
 /// with a fixtures directory is packaged only when every fixture passes.
 pub fn package(project: &Path, output: &Path) -> Result<String> {
     let (definition, workflow) = Definition::load_project(project)?;
-    let retired = project.join("scenarios.yaml");
-    if std::fs::symlink_metadata(&retired).is_ok() {
-        let mut diagnostic = crate::project_check::file_error(
-            &retired,
-            "coordinator.project.misplaced-kind",
-            "the project contains a retired offline scenarios file",
-            "Split its cases into CoordinatorFixture files directly under fixtures/ and remove scenarios.yaml.",
-        );
-        diagnostic.path = "/kind".to_owned();
-        return Err(CoordinatorError::from_diagnostics(&[diagnostic]));
+    let root = project.canonicalize().map_err(|_| {
+        CoordinatorError::from_diagnostics(&[crate::project_check::unreadable(project)])
+    })?;
+    for name in ["scenarios.yaml", "scenarios.yml"] {
+        let path = root.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => {
+                crate::project_check::inspect_root_yaml(&path, metadata.is_file())
+                    .map_err(CoordinatorError::from_report)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                return Err(CoordinatorError::from_diagnostics(&[
+                    crate::project_check::unreadable(&path),
+                ]));
+            }
+        }
     }
     let fixtures = project.join(crate::scenarios::FIXTURES_DIR);
     match std::fs::symlink_metadata(&fixtures) {
