@@ -61,7 +61,7 @@ function member0(transport: Transport, options?: RegisterOptions<Profile0>) {
 
 function registerMembers(transport: Transport, options: ServiceClientOptions) {
   return {
-    directory: member0(transport, options.registers?.directory),
+    directory: member0(transport, { ...options.registers?.directory, profile: options.registers?.directory?.profile ?? options.profile }),
   }
 }
 
@@ -76,7 +76,7 @@ export type RegistryServerClient = ReturnType<typeof registerMembers> & ReturnTy
 export function createRegistryClient(options: PageClientOptions): RegistryClient {
   if ('token' in options) throw new TypeError('A page client takes no token, so use createRegistryServerClient on a server.')
   assertClientVersion("0.49.0")
-  const transport = new Transport(options)
+  const transport = new Transport({ ...options, profile: undefined })
   return { ...registerMembers(transport, options), ...pageProducts(transport) }
 }
 
@@ -91,6 +91,6 @@ export function createRegistryServerClient(options: ServerClientOptions): Regist
   }
   if (typeof options.token !== 'function') throw new TypeError('A server client needs a token function.')
   assertClientVersion("0.49.0")
-  const transport = new Transport(options)
+  const transport = new Transport({ ...options, profile: undefined })
   return { ...registerMembers(transport, options), ...serverProducts(transport) }
 }

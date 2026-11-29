@@ -110,6 +110,7 @@ export function generateService(description: ServiceDescription, settings: Servi
   })
   const bregMembers = members.filter(member => member.kind === 'breg')
   const adapterMembers = members.filter(member => member.kind === 'adapter')
+  const hasProfileShorthand = bregMembers.length === 1
   const typed = members.filter(member => member.hasTypedProposals)
   const typedNames = new Set(typed.map(({ name }) => name))
   const proposalTypeName = (name: string) => {
@@ -172,7 +173,7 @@ export function generateService(description: ServiceDescription, settings: Servi
     ? [
         'type RegisterOptions<Profile> = { routePrefix?: string; profile?: Profile }',
         'type ServiceClientOptions = Omit<ClientOptions, "token" | "profile"> & {',
-        ...(members.length === 1 ? ['  profile?: Profile0'] : []),
+        ...(hasProfileShorthand ? ['  profile?: Profile0'] : []),
         '  registers?: {',
         ...members.map(({ name, index }) => '    ' + name + '?: RegisterOptions<Profile' + index + '>'),
         '  }',
@@ -187,7 +188,7 @@ export function generateService(description: ServiceDescription, settings: Servi
     : [
         ...(bregMembers.length ? ['type RegisterOptions<Profile> = { routePrefix?: string; profile?: Profile }'] : []),
         'type AdapterOptions = { routePrefix?: string }',
-        'type ServiceClientOptions = Omit<ClientOptions, "token" | "profile">' + (bregMembers.length === 1 ? ' & { profile?: Profile' + bregMembers[0]!.index + ' }' : ''),
+        'type ServiceClientOptions = Omit<ClientOptions, "token" | "profile">' + (hasProfileShorthand ? ' & { profile?: Profile' + bregMembers[0]!.index + ' }' : ''),
         '',
         '/** The options a page client takes. There is no `token`: the page\'s session part signs each call. */',
         'export type PageClientOptions = ServiceClientOptions' + (bregMembers.length ? ' & {\n  registers?: {\n'
@@ -203,7 +204,13 @@ export function generateService(description: ServiceDescription, settings: Servi
     ...(bregMembers.length ? [
       'function registerMembers(transport: Transport, options: ' + (adapterMembers.length ? 'PageClientOptions | ServerClientOptions' : 'ServiceClientOptions') + ') {',
       '  return {',
-      ...bregMembers.map(({ name, index }) => '    ' + name + ': member' + index + '(transport, options.registers?.' + name + '),'),
+      ...bregMembers.map(({ name, index }) => {
+        const memberOptions = 'options.registers?.' + name
+        const scopedOptions = hasProfileShorthand
+          ? '{ ...' + memberOptions + ', profile: ' + memberOptions + '?.profile ?? options.profile }'
+          : memberOptions
+        return '    ' + name + ': member' + index + '(transport, ' + scopedOptions + '),'
+      }),
       '  }',
       '}',
       '',
@@ -286,7 +293,7 @@ export function generateService(description: ServiceDescription, settings: Servi
     'export function createRegistryClient(options: PageClientOptions): RegistryClient {',
     "  if ('token' in options) throw new TypeError('A page client takes no token, so use createRegistryServerClient on a server.')",
     '  assertClientVersion(' + JSON.stringify(packageVersion) + ')',
-    '  const transport = new Transport(options)',
+    '  const transport = new Transport({ ...options, profile: undefined })',
     pageReturn,
     '}',
     '',
@@ -301,7 +308,7 @@ export function generateService(description: ServiceDescription, settings: Servi
     '  }',
     "  if (typeof options.token !== 'function') throw new TypeError('A server client needs a token function.')",
     '  assertClientVersion(' + JSON.stringify(packageVersion) + ')',
-    '  const transport = new Transport(options)',
+    '  const transport = new Transport({ ...options, profile: undefined })',
     serverReturn,
     '}',
     '',
