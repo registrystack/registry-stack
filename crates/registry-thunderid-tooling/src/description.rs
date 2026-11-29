@@ -208,7 +208,7 @@ pub struct ExchangeIssuer {
 }
 
 /// The most signed claims one first-party exchange connection may project.
-pub const MAX_FIRST_PARTY_TOKEN_ATTRIBUTES: usize = 16;
+pub use registry_platform_config::identity_facts::MAX_FIRST_PARTY_TOKEN_ATTRIBUTES;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum ExchangeMapping {
@@ -223,7 +223,7 @@ pub enum ExchangeAttributeKind {
     StringArray,
 }
 
-pub(crate) const POSTURE_CLAIM: &str = "registry_posture";
+pub(crate) use registry_platform_config::identity_facts::{protected_attribute, POSTURE_CLAIM};
 
 /// Closed exchange-token profile. The issuer derives source issuer from verified
 /// `iss` and copies the remaining signed values. Consumers bind that issuer and
@@ -240,13 +240,6 @@ pub const GRANT_ATTRIBUTES: &[&str] = &[
     "identity",
     "registry_approver",
 ];
-
-pub(crate) fn protected_attribute(name: &str) -> bool {
-    name.starts_with("registry_grant_")
-        || name == ASSERTION_ISSUER_CLAIM
-        || name == POSTURE_CLAIM
-        || matches!(name, "identity" | "registry_approver")
-}
 
 /// A standard-authorization client that cannot sign: one explicitly
 /// registered secret-based method. The secret itself never enters this crate;

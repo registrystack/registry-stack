@@ -3667,7 +3667,7 @@ formats:
       apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
       kind: PlatformIdentityFacts
       checkedBy:
-        file: crates/registry-thunderid-tooling/src/identity_facts.rs
+        file: crates/registry-platform-config/src/identity_facts.rs
         symbol: API_VERSION
     target:
       apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
@@ -3680,8 +3680,8 @@ formats:
       driftCheck: crates/registry-thunderid-tooling/src/schema.rs
       differentialTest: crates/registry-thunderid-tooling/src/schema.rs
     reader:
-      crate: registry-thunderid-tooling
-      file: crates/registry-thunderid-tooling/src/identity_facts.rs
+      crate: registry-platform-config
+      file: crates/registry-platform-config/src/identity_facts.rs
       function: read
       type: IdentityFacts
     check: rstack identity check {file}
