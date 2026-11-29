@@ -219,7 +219,8 @@ impl OutboundClientBuilder {
         self
     }
 
-    /// Trust exactly this PEM certificate-authority bundle instead of platform roots.
+    /// Trust exactly this PEM certificate-authority bundle instead of platform
+    /// roots. Supplying a bundle makes the client HTTPS-only.
     #[must_use]
     pub fn trusted_root_certificates(mut self, pem_bundle: impl Into<Vec<u8>>) -> Self {
         self.trusted_root_certificates = Some(zeroize::Zeroizing::new(pem_bundle.into()));
@@ -292,6 +293,16 @@ impl OutboundClientBuilder {
         self,
         builder: reqwest::ClientBuilder,
     ) -> Result<reqwest::Client, OutboundClientBuildError> {
+        if let Some((selected, _)) = &self.destination {
+            // This client accepts arbitrary caller requests and therefore
+            // requires a transport that can carry credentials.
+            if !selected.admits_credentials() {
+                return Err(OutboundClientBuildError::CredentialRequiresProtectedTransport);
+            }
+            if self.trusted_root_certificates.is_some() && selected.url().scheme() != "https" {
+                return Err(OutboundClientBuildError::ConfiguredRootsRequireHttps);
+            }
+        }
         let mut builder = builder
             .timeout(self.timeout)
             .connect_timeout(self.connect_timeout)
@@ -317,7 +328,7 @@ impl OutboundClientBuilder {
             for certificate in certificates {
                 builder = builder.add_root_certificate(certificate);
             }
-            builder = builder.tls_built_in_root_certs(false);
+            builder = builder.tls_built_in_root_certs(false).https_only(true);
         }
         // The name `localhost` is pinned to the loopback addresses, so no resolver
         // is asked for it and a cleartext credential sent to it cannot leave the
@@ -333,12 +344,6 @@ impl OutboundClientBuilder {
             builder = builder.resolve_to_addrs(&host, &addrs);
         }
         if let Some((selected, lookup)) = self.destination {
-            // A built client carries whatever headers its caller adds, so no
-            // request can be policed here: a client is never built for a
-            // destination a credential may not reach.
-            if !selected.admits_credentials() {
-                return Err(OutboundClientBuildError::CredentialRequiresProtectedTransport);
-            }
             select::admit_literal_host(&selected)
                 .map_err(|_| OutboundClientBuildError::DestinationAddressDenied)?;
             // An https selection never sends in clear: a plain-http URL the
@@ -491,6 +496,8 @@ pub enum OutboundClientBuildError {
     EmptyCertificateBundle,
     #[error("the pinned certificate authority bundle carries too many certificates")]
     TooManyCertificates,
+    #[error("a configured certificate authority bundle requires https")]
+    ConfiguredRootsRequireHttps,
     #[error("the outbound client options are not usable")]
     InvalidOptions,
     #[error("the destination address is not admitted by its selected transport")]
@@ -517,6 +524,7 @@ impl OutboundClientBuildError {
             Self::TooManyCertificates => {
                 "the pinned certificate authority bundle carries too many certificates"
             }
+            Self::ConfiguredRootsRequireHttps => "a configured certificate authority bundle requires https",
             Self::InvalidOptions => "the outbound client options are not usable",
             Self::DestinationAddressDenied => {
                 "the destination address is not admitted by its selected transport"
@@ -874,6 +882,7 @@ impl ValidatedFetchUrl {
         user_agent: Option<&str>,
         trusted_root_certificates: Option<&[u8]>,
     ) -> Result<reqwest::RequestBuilder, FetchUrlError> {
+        self.validate_configured_roots(trusted_root_certificates.is_some())?;
         let host = self
             .url
             .host_str()
@@ -912,6 +921,7 @@ impl ValidatedFetchUrl {
         timeout: Duration,
         additional_roots: &[reqwest::Certificate],
     ) -> Result<reqwest::RequestBuilder, FetchUrlError> {
+        self.validate_configured_roots(!additional_roots.is_empty())?;
         let host = self
             .url
             .host_str()
@@ -924,12 +934,22 @@ impl ValidatedFetchUrl {
             .no_proxy()
             .retry(reqwest::retry::never())
             .pool_max_idle_per_host(0)
+            .https_only(!additional_roots.is_empty())
             .resolve_to_addrs(&host, &self.resolved_addrs);
         for root in additional_roots {
             builder = builder.add_root_certificate(root.clone());
         }
         let client = builder.build().map_err(FetchUrlError::ClientBuild)?;
         Ok(client.request(method, self.url.clone()).timeout(timeout))
+    }
+
+    fn validate_configured_roots(&self, configured: bool) -> Result<(), FetchUrlError> {
+        if configured && self.url.scheme() != "https" {
+            return Err(FetchUrlError::OutboundClientBuild(
+                OutboundClientBuildError::ConfiguredRootsRequireHttps,
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -1251,6 +1271,82 @@ mod tests {
             .expect("a certificate the named private CA signed is accepted");
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.text().await.expect("response body"), "private-ca");
+    }
+
+    #[tokio::test]
+    async fn plaintext_tls_roots_are_refused_by_selected_fetch_and_unselected_clients() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let (tls_address, root, root_pem) = serve_under_private_ca().await;
+        let hits = Arc::new(AtomicUsize::new(0));
+        let listener_hits = Arc::clone(&hits);
+        let base = serve(Router::new().route(
+            "/target",
+            get(move || {
+                let hits = Arc::clone(&listener_hits);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    "ok"
+                }
+            }),
+        ))
+        .await;
+        let url = reqwest::Url::parse(&format!("{base}/target")).unwrap();
+        let selected = select::select_destination(&url, None, &[]).unwrap();
+        assert_eq!(
+            OutboundClientBuilder::new()
+                .destination(&selected)
+                .trusted_root_certificates(root_pem.as_bytes())
+                .try_build()
+                .unwrap_err(),
+            OutboundClientBuildError::ConfiguredRootsRequireHttps,
+        );
+        let validated = FetchUrlPolicy::https_or_loopback()
+            .validate_dns_pinned_for_immediate_fetch(&url)
+            .unwrap();
+        assert!(matches!(
+            validated.immediate_get_with_additional_roots(
+                Duration::from_secs(1),
+                std::slice::from_ref(&root)
+            ),
+            Err(FetchUrlError::OutboundClientBuild(
+                OutboundClientBuildError::ConfiguredRootsRequireHttps
+            )),
+        ));
+        assert!(matches!(
+            validated.immediate_post_with_outbound_options(
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+                None,
+                Some(root_pem.as_bytes())
+            ),
+            Err(FetchUrlError::OutboundClientBuild(
+                OutboundClientBuildError::ConfiguredRootsRequireHttps
+            )),
+        ));
+        let tls_url = reqwest::Url::parse(&format!("https://{tls_address}/target")).unwrap();
+        let tls_fetch = FetchUrlPolicy::https_or_loopback()
+            .validate_dns_pinned_for_immediate_fetch(&tls_url)
+            .unwrap();
+        let (fetch_client, fetch_request) = tls_fetch
+            .immediate_get_with_additional_roots(Duration::from_secs(1), &[root])
+            .unwrap()
+            .build_split();
+        assert!(fetch_request.is_ok());
+        assert!(fetch_client
+            .get(url.clone())
+            .send()
+            .await
+            .unwrap_err()
+            .is_builder());
+
+        let client = OutboundClientBuilder::new()
+            .trusted_root_certificates(root_pem.into_bytes())
+            .try_build()
+            .unwrap();
+        assert!(client.get(url).send().await.unwrap_err().is_builder());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
     }
 
     #[test]

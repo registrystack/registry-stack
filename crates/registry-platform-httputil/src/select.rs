@@ -25,8 +25,9 @@ use thiserror::Error;
 use crate::destination::{
     classify_private_service_address, classify_production_address, decode_well_known_nat64,
     is_always_denied_in_production, origin_uses_localhost_namespace,
-    profile_admits_credential_exchange, retain_private_cidrs, DestinationPolicyError,
-    DestinationProfile, DestinationSendError, MAX_DESTINATION_PRIVATE_CIDRS,
+    profile_admits_credential_exchange, retain_private_cidrs, BoundedDestinationRequestTemplate,
+    DestinationPolicyError, DestinationProfile, DestinationSendError, DestinationSlot,
+    MAX_DESTINATION_PRIVATE_CIDRS,
 };
 use crate::loopback::{PrivateRange, PrivateRangeError};
 use crate::{is_cloud_metadata_ip, normalize_ipv4_mapped};
@@ -74,6 +75,16 @@ impl SelectedDestination {
     #[must_use]
     pub fn admits_credentials(&self) -> bool {
         profile_admits_credential_exchange(self.profile)
+    }
+
+    /// Check the compiled request declaration against this selection before
+    /// resolving credentials. Fixed-policy preparation and send enforce the
+    /// same transport requirement.
+    pub fn validate_request_template<S: DestinationSlot>(
+        &self,
+        template: &BoundedDestinationRequestTemplate<S>,
+    ) -> Result<(), DestinationSendError> {
+        template.validate_transport(self.profile)
     }
 
     /// Whether `url` has the selection's own scheme, host and port and

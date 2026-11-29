@@ -420,6 +420,8 @@ pub enum DestinationTlsMaterialError {
     InvalidClientIdentity,
     #[error("destination does not require configured TLS material")]
     NotRequired,
+    #[error("configured destination TLS material requires an https origin")]
+    RequiresHttps,
 }
 
 /// Registry-data fixed destination policy.
@@ -662,50 +664,23 @@ impl<S: DestinationSlot> FixedDestinationPolicy<S> {
         &self,
         template: &BoundedDestinationRequestTemplate<S>,
     ) -> Result<(), DestinationSendError> {
-        let carries_credential = template.authorization
-            != DestinationAuthorizationTemplate::Forbidden
-            || template.aws_json_signing.is_some()
-            || template
-                .script_policy
-                .as_ref()
-                .is_some_and(|script| script.api_key.is_some());
-        let headers = template
-            .headers
-            .iter()
-            .map(HeaderValueTemplate::name)
-            .chain(
-                template
-                    .script_policy
-                    .iter()
-                    .flat_map(|script| &script.request_headers),
-            );
-        self.validate_request_transport(carries_credential, headers)
+        self.validate_transport()?;
+        template.validate_transport(self.profile)
     }
 
-    fn validate_request_transport<'a>(
-        &self,
-        carries_credential: bool,
-        headers: impl IntoIterator<Item = &'a HeaderName>,
-    ) -> Result<(), DestinationSendError> {
+    fn validate_transport(&self) -> Result<(), DestinationSendError> {
         if crate::select::has_url_userinfo(&self.origin) {
             return Err(DestinationSendError::InvalidFrozenPolicy);
         }
-        if !profile_admits_credential_exchange(self.profile) {
-            if carries_credential {
-                return Err(DestinationSendError::CredentialRequiresProtectedTransport);
-            }
-            if headers
-                .into_iter()
-                .any(|name| !is_private_plaintext_metadata(name))
-            {
-                return Err(DestinationSendError::InvalidFrozenRequest);
-            }
+        if self.origin.scheme() != "https" && !matches!(self.tls, DestinationTlsState::System) {
+            return Err(DestinationSendError::TlsMaterialUnavailable);
         }
         Ok(())
     }
 
     /// Mark this fixed destination as fail-closed until configured TLS
-    /// material has been loaded by the deployment runtime.
+    /// material has been loaded by the deployment runtime. Plaintext policies
+    /// in this state refuse preparation, installation and sending.
     #[must_use]
     pub fn require_configured_tls(mut self) -> Self {
         self.tls = DestinationTlsState::ConfiguredRequired;
@@ -717,6 +692,9 @@ impl<S: DestinationSlot> FixedDestinationPolicy<S> {
         &mut self,
         material: DestinationTlsMaterial,
     ) -> Result<(), DestinationTlsMaterialError> {
+        if self.origin.scheme() != "https" {
+            return Err(DestinationTlsMaterialError::RequiresHttps);
+        }
         if !matches!(self.tls, DestinationTlsState::ConfiguredRequired) {
             return Err(DestinationTlsMaterialError::NotRequired);
         }
@@ -819,11 +797,14 @@ impl<S: DestinationSlot> FixedDestinationPolicy<S> {
         resolver: &R,
         trust: TransportTrust,
     ) -> Result<BoundedDestinationResponse<S>, DestinationSendError> {
-        // Check the rendered request before resolving or dialing the origin.
-        self.validate_request_transport(
-            request.carries_credential,
+        // Check the declaration and the rendered request before resolving or dialing.
+        self.validate_transport()?;
+        request.declared_transport.validate(self.profile)?;
+        RequestTransportRequirement::classify(
+            request.authorization.is_some() || request.aws_sigv4.is_some(),
             request.headers.iter().map(|header| &header.name),
-        )?;
+        )
+        .validate(self.profile)?;
         validate_absolute_deadline(deadline, maximum_timeout)?;
         let host = self
             .origin
@@ -924,7 +905,7 @@ impl<S: DestinationSlot> FixedDestinationPolicy<S> {
             authorization,
             aws_sigv4,
             body,
-            carries_credential: _,
+            declared_transport: _,
             slot: _,
         } = request;
         let target = std::str::from_utf8(target.as_slice())
@@ -1193,6 +1174,36 @@ pub(crate) fn profile_admits_credential_exchange(profile: DestinationProfile) ->
         DestinationProfile::PinnedLoopbackHttpsTest => true,
         #[cfg(any(test, feature = "test-support"))]
         DestinationProfile::LocalPrivateDevelopmentHttp => false,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RequestTransportRequirement {
+    ReviewedMetadata,
+    OtherHeaders,
+    Credential,
+}
+
+impl RequestTransportRequirement {
+    fn classify<'a>(credential: bool, headers: impl IntoIterator<Item = &'a HeaderName>) -> Self {
+        if credential {
+            Self::Credential
+        } else if headers.into_iter().all(is_private_plaintext_metadata) {
+            Self::ReviewedMetadata
+        } else {
+            Self::OtherHeaders
+        }
+    }
+
+    fn validate(self, profile: DestinationProfile) -> Result<(), DestinationSendError> {
+        if profile_admits_credential_exchange(profile) {
+            return Ok(());
+        }
+        match self {
+            Self::ReviewedMetadata => Ok(()),
+            Self::OtherHeaders => Err(DestinationSendError::InvalidFrozenRequest),
+            Self::Credential => Err(DestinationSendError::CredentialRequiresProtectedTransport),
+        }
     }
 }
 
@@ -2573,16 +2584,14 @@ impl BoundedDestinationRequestTemplate<DataDestination> {
         if actual_bytes > self.max_request_bytes {
             return Err(DestinationRequestError::TemplateBoundsExceeded);
         }
-        let mut request = BoundedDestinationRequest::new_sensitive(
+        BoundedDestinationRequest::new_sensitive(
             self.method,
             target,
             headers,
             authorization.map(|value| DestinationAuthorization { value: value.value }),
             body,
-        )?;
-        // The match above admits a script API key only with its value.
-        request.carries_credential |= policy.api_key.is_some();
-        Ok(request)
+            self.transport_requirement(),
+        )
     }
 }
 
@@ -2604,6 +2613,29 @@ impl<S: DestinationSlot> fmt::Debug for BoundedDestinationRequestTemplate<S> {
 }
 
 impl<S: DestinationSlot> BoundedDestinationRequestTemplate<S> {
+    fn transport_requirement(&self) -> RequestTransportRequirement {
+        let credential = S::CREDENTIAL_EXCHANGE
+            || self.authorization != DestinationAuthorizationTemplate::Forbidden
+            || self.aws_json_signing.is_some()
+            || self
+                .script_policy
+                .as_ref()
+                .is_some_and(|script| script.api_key.is_some());
+        let headers = self.headers.iter().map(HeaderValueTemplate::name).chain(
+            self.script_policy
+                .iter()
+                .flat_map(|script| &script.request_headers),
+        );
+        RequestTransportRequirement::classify(credential, headers)
+    }
+
+    pub(crate) fn validate_transport(
+        &self,
+        profile: DestinationProfile,
+    ) -> Result<(), DestinationSendError> {
+        self.transport_requirement().validate(profile)
+    }
+
     /// Validate and freeze a reviewed request shape.
     pub fn new(
         method: DestinationMethod,
@@ -3047,8 +3079,8 @@ impl<S: DestinationSlot> BoundedDestinationRequestTemplate<S> {
             headers,
             authorization,
             body,
+            self.transport_requirement(),
         )?;
-        request.carries_credential |= aws_sigv4.is_some();
         request.aws_sigv4 = aws_sigv4;
         Ok(request)
     }
@@ -3423,10 +3455,9 @@ pub struct BoundedDestinationRequest<S: DestinationSlot> {
     authorization: Option<DestinationAuthorization>,
     aws_sigv4: Option<AwsSigV4RequestAuthorization>,
     body: Option<Zeroizing<Vec<u8>>>,
-    /// Whether the request carries a credential: an authorization value, an
-    /// AWS signature, or a script API key. The renderer sets it, since an
-    /// API key is an ordinary header or query member once rendered.
-    carries_credential: bool,
+    /// Transport requirement of the full compiled template, including
+    /// capabilities that the rendered request did not use.
+    declared_transport: RequestTransportRequirement,
     slot: PhantomData<fn() -> S>,
 }
 
@@ -3451,7 +3482,7 @@ impl<S: DestinationSlot> fmt::Debug for BoundedDestinationRequest<S> {
             .field("authorization", &"[REDACTED]")
             .field("aws_sigv4", &"[REDACTED]")
             .field("body", &"[REDACTED]")
-            .field("carries_credential", &self.carries_credential)
+            .field("declared_transport", &self.declared_transport)
             .finish()
     }
 }
@@ -3471,13 +3502,24 @@ impl<S: DestinationSlot> BoundedDestinationRequest<S> {
         authorization: Option<DestinationAuthorization>,
         body: Option<Vec<u8>>,
     ) -> Result<Self, DestinationRequestError> {
+        let declared_transport = RequestTransportRequirement::classify(
+            S::CREDENTIAL_EXCHANGE || authorization.is_some(),
+            headers.iter().map(|(name, _)| name),
+        );
         let target = Zeroizing::new(target.as_bytes().to_vec());
         let headers = headers
             .into_iter()
             .map(|(name, value)| (name, Zeroizing::new(value)))
             .collect();
         let body = body.map(Zeroizing::new);
-        Self::new_sensitive(method, target, headers, authorization, body)
+        Self::new_sensitive(
+            method,
+            target,
+            headers,
+            authorization,
+            body,
+            declared_transport,
+        )
     }
 
     fn new_sensitive(
@@ -3486,6 +3528,7 @@ impl<S: DestinationSlot> BoundedDestinationRequest<S> {
         headers: Vec<(HeaderName, Zeroizing<Vec<u8>>)>,
         authorization: Option<DestinationAuthorization>,
         body: Option<Zeroizing<Vec<u8>>>,
+        declared_transport: RequestTransportRequirement,
     ) -> Result<Self, DestinationRequestError> {
         let target_text =
             std::str::from_utf8(&target).map_err(|_| DestinationRequestError::InvalidTarget)?;
@@ -3540,7 +3583,6 @@ impl<S: DestinationSlot> BoundedDestinationRequest<S> {
             .map(|(name, value)| SensitiveHeader { name, value })
             .collect();
 
-        let carries_credential = authorization.is_some();
         Ok(Self {
             method,
             target,
@@ -3548,7 +3590,7 @@ impl<S: DestinationSlot> BoundedDestinationRequest<S> {
             authorization,
             aws_sigv4: None,
             body,
-            carries_credential,
+            declared_transport,
             slot: PhantomData,
         })
     }
@@ -5358,6 +5400,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn plaintext_tls_configuration_is_refused_before_resolution() {
+        let CertifiedKey { cert, .. } =
+            generate_simple_self_signed(vec!["registry.example.test".to_owned()]).unwrap();
+        let root = pem("CERTIFICATE", cert.der().as_ref());
+        let template = DataDestinationRequestTemplate::new(
+            DestinationMethod::Get,
+            "/records",
+            &[],
+            &[],
+            DestinationAuthorizationTemplate::Forbidden,
+            DestinationBodyTemplate::Forbidden,
+            4_096,
+        )
+        .unwrap();
+        for (origin, profile, ranges) in [
+            (
+                "http://localhost/",
+                DestinationProfile::LoopbackHttp,
+                vec![],
+            ),
+            (
+                "http://records.example.test/",
+                DestinationProfile::PrivateServiceHttp,
+                vec![cidr("10.0.0.0/8")],
+            ),
+            (
+                "http://10.1.2.3/",
+                DestinationProfile::LocalPrivateDevelopmentHttp,
+                vec![cidr("10.1.2.3/32")],
+            ),
+        ] {
+            let mut policy = DataDestinationPolicy::new("records", origin, profile, &ranges)
+                .unwrap()
+                .require_configured_tls();
+            let material = DestinationTlsMaterial::from_pem(Some(root.as_bytes()), None).unwrap();
+            assert_eq!(
+                policy.install_configured_tls(material),
+                Err(DestinationTlsMaterialError::RequiresHttps)
+            );
+            assert_eq!(
+                policy.validate_request_template(&template),
+                Err(DestinationSendError::TlsMaterialUnavailable)
+            );
+
+            let resolver = FakeResolver {
+                answers: vec![],
+                calls: AtomicUsize::new(0),
+            };
+            let error = policy
+                .send_with_resolver(
+                    template.render(&[], &[], None, None).unwrap(),
+                    Duration::from_secs(1),
+                    &resolver,
+                    TransportTrust::Policy,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error, DestinationSendError::TlsMaterialUnavailable);
+            assert_eq!(
+                error.delivery_certainty(),
+                DestinationDeliveryCertainty::NotSent
+            );
+            assert_eq!(resolver.calls.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    #[tokio::test]
     async fn configured_tls_destination_fails_closed_before_network_when_material_is_absent() {
         let policy = DataDestinationPolicy::new(
             "private-data",
@@ -5911,10 +6020,58 @@ mod tests {
         );
         let policy = DataDestinationPolicy::from_selected("records", &selected)
             .expect("private service destination");
+        assert_eq!(
+            DataDestinationRequestTemplate::new_with_exact_headers(
+                DestinationMethod::Get,
+                "/records",
+                &[],
+                &[("content-length", b"0")],
+                DestinationAuthorizationTemplate::Forbidden,
+                DestinationBodyTemplate::Forbidden,
+                4_096,
+            )
+            .unwrap_err(),
+            DestinationRequestError::ForbiddenHeader,
+        );
         for (header, expected, lookups) in [
             ("accept", DestinationSendError::PrivateAddressNotAllowed, 1),
             (
+                "content-type",
+                DestinationSendError::PrivateAddressNotAllowed,
+                1,
+            ),
+            (
+                "user-agent",
+                DestinationSendError::PrivateAddressNotAllowed,
+                1,
+            ),
+            (
+                "if-match",
+                DestinationSendError::PrivateAddressNotAllowed,
+                1,
+            ),
+            (
+                "if-none-match",
+                DestinationSendError::PrivateAddressNotAllowed,
+                1,
+            ),
+            (
+                "idempotency-key",
+                DestinationSendError::PrivateAddressNotAllowed,
+                1,
+            ),
+            (
                 "traceparent",
+                DestinationSendError::PrivateAddressNotAllowed,
+                1,
+            ),
+            (
+                "tracestate",
+                DestinationSendError::PrivateAddressNotAllowed,
+                1,
+            ),
+            (
+                "registry-recipient-binding",
                 DestinationSendError::PrivateAddressNotAllowed,
                 1,
             ),
@@ -5936,6 +6093,10 @@ mod tests {
             )
             .expect("valid request template");
             let expected_preflight = if lookups == 0 { Err(expected) } else { Ok(()) };
+            assert_eq!(
+                selected.validate_request_template(&template),
+                expected_preflight
+            );
             assert_eq!(
                 policy.validate_request_template(&template),
                 expected_preflight
@@ -5963,6 +6124,59 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn private_plaintext_send_retains_unused_declared_header_permissions() {
+        let selected = selection(
+            "http://records.example.test:8080/",
+            Some(crate::select::TransportClass::PrivateNetworkPlaintext),
+            &["10.0.0.0/8"],
+        );
+        let policy = DataDestinationPolicy::from_selected("records", &selected).unwrap();
+        let template = DataDestinationRequestTemplate::new_script_send(
+            SideEffectingSendMethod::Get(
+                QueryStringContentAcknowledgement::acknowledge_content_in_access_logs(),
+            ),
+            "/records",
+            &["x-fixture"],
+            DestinationAuthorizationTemplate::Forbidden,
+            None,
+            None,
+            16 * 1024,
+        )
+        .unwrap();
+        let refusal = Err(DestinationSendError::InvalidFrozenRequest);
+        assert_eq!(selected.validate_request_template(&template), refusal);
+        assert_eq!(policy.validate_request_template(&template), refusal);
+
+        let resolver = FakeResolver {
+            answers: vec![],
+            calls: AtomicUsize::new(0),
+        };
+        for request in [
+            template
+                .render_script("/records", &[], None, None, None, None)
+                .unwrap(),
+            template.render(&[], &[], None, None).unwrap(),
+        ] {
+            assert!(request.headers.is_empty());
+            let error = policy
+                .send_with_resolver(
+                    request,
+                    Duration::from_secs(1),
+                    &resolver,
+                    TransportTrust::System,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error, DestinationSendError::InvalidFrozenRequest);
+            assert_eq!(
+                error.delivery_certainty(),
+                DestinationDeliveryCertainty::NotSent
+            );
+            assert_eq!(resolver.calls.load(Ordering::SeqCst), 0);
+        }
+    }
+
     #[test]
     fn private_plaintext_template_checks_credentials_before_values_exist() {
         let selected = selection(
@@ -5972,11 +6186,12 @@ mod tests {
         );
         let private = DataDestinationPolicy::from_selected("records", &selected)
             .expect("private service destination");
-        let tls = DataDestinationPolicy::from_selected(
-            "records",
-            &selection("https://records.example.test/", None, &[]),
-        )
-        .expect("TLS destination");
+        let tls_selection = selection("https://records.example.test/", None, &[]);
+        let tls = DataDestinationPolicy::from_selected("records", &tls_selection)
+            .expect("TLS destination");
+        let loopback_selection = selection("http://127.0.0.1:8080/", None, &[]);
+        let loopback = DataDestinationPolicy::from_selected("records", &loopback_selection)
+            .expect("loopback destination");
         let script = |headers: &[&str], api_key_header, api_key_query| {
             DataDestinationRequestTemplate::new_script_send(
                 SideEffectingSendMethod::Post,
@@ -5989,18 +6204,18 @@ mod tests {
             )
             .expect("script template compiles")
         };
-        let bearer = DataDestinationRequestTemplate::new(
-            DestinationMethod::Get,
-            "/records",
-            &[],
-            &[],
-            DestinationAuthorizationTemplate::Bearer {
-                max_value_bytes: 64,
-            },
-            DestinationBodyTemplate::Forbidden,
-            4_096,
-        )
-        .expect("bearer template compiles");
+        let fixed = |authorization| {
+            DataDestinationRequestTemplate::new(
+                DestinationMethod::Get,
+                "/records",
+                &[],
+                &[],
+                authorization,
+                DestinationBodyTemplate::Forbidden,
+                4_096,
+            )
+            .expect("authorization template compiles")
+        };
         let aws = DataDestinationRequestTemplate::new_aws_json_send(
             "sms-voice",
             4_096,
@@ -6008,16 +6223,35 @@ mod tests {
         )
         .expect("AWS template compiles");
         for template in [
-            bearer,
+            fixed(DestinationAuthorizationTemplate::Basic {
+                max_value_bytes: 64,
+            }),
+            fixed(DestinationAuthorizationTemplate::Bearer {
+                max_value_bytes: 64,
+            }),
+            fixed(DestinationAuthorizationTemplate::Scheme {
+                scheme: DestinationAuthorizationScheme::new("ApiToken").unwrap(),
+                max_value_bytes: 64,
+            }),
             aws,
             script(&[], Some(("x-api-key", 64)), None),
             script(&[], None, Some(("api_key", 64))),
         ] {
             assert_eq!(
+                selected.validate_request_template(&template),
+                Err(DestinationSendError::CredentialRequiresProtectedTransport)
+            );
+            assert_eq!(
                 private.validate_request_template(&template),
                 Err(DestinationSendError::CredentialRequiresProtectedTransport)
             );
+            assert_eq!(tls_selection.validate_request_template(&template), Ok(()));
             assert_eq!(tls.validate_request_template(&template), Ok(()));
+            assert_eq!(
+                loopback_selection.validate_request_template(&template),
+                Ok(())
+            );
+            assert_eq!(loopback.validate_request_template(&template), Ok(()));
         }
         let custom = script(&["x-fixture"], None, None);
         assert_eq!(
@@ -6025,6 +6259,17 @@ mod tests {
             Err(DestinationSendError::InvalidFrozenRequest)
         );
         assert_eq!(tls.validate_request_template(&custom), Ok(()));
+        let token = CredentialDestinationRequestTemplate::oauth2_client_credentials(
+            "/token",
+            OAuth2ClientCredentialsBodyFormat::JsonClientSecretBody,
+            256,
+            4_096,
+        )
+        .unwrap();
+        assert_eq!(
+            selected.validate_request_template(&token),
+            Err(DestinationSendError::CredentialRequiresProtectedTransport)
+        );
     }
 
     #[tokio::test]
@@ -6038,6 +6283,7 @@ mod tests {
             .expect("private event destination");
         let template = EventDestinationRequestTemplate::signed_event_delivery("/hooks", 64, 4_096)
             .expect("closed event template");
+        assert_eq!(selected.validate_request_template(&template), Ok(()));
         assert_eq!(policy.validate_request_template(&template), Ok(()));
         let request = template
             .render_signed_event(signed_event_headers(), br#"{"generation":42}"#.to_vec())

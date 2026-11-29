@@ -155,14 +155,16 @@ refusal has a `platform.destination.*` code and a fix that repeat no configured
 value. Three outbound families consume a selection:
 
 - `FixedDestinationPolicy::from_selected` freezes a fixed-destination policy
-  from it. The credential slot is refused over private plain text, and so is a
-  send in any slot that carries an authorization value, an AWS signature or a
-  script API key, before anything is resolved. Private plain text admits only
-  the reviewed credential-free request header names. Each template still
-  enforces its own header grammar. Use
-  `FixedDestinationPolicy::validate_request_template` before acquiring
-  credentials or per-message signing keys to apply the same transport rule to
-  the configured shape. For an event delivery
+  from it. Private plain text refuses the credential slot and any template
+  that declares an authorization value, AWS signing, a script API key, or
+  header permissions outside the reviewed credential-free names. Each
+  template still enforces its own header grammar. Use
+  `SelectedDestination::validate_request_template` at selection or
+  `FixedDestinationPolicy::validate_request_template` at preparation before
+  acquiring credentials or per-message signing keys. The rendered request
+  retains the template's transport requirement and the send checks it before
+  resolution. Explicit CA roots and client identities require HTTPS, including
+  for loopback destinations. For an event delivery
   destination only, an https selection whose host is a loopback literal or the
   exact name `localhost` freezes as `DestinationProfile::LoopbackHttps`, which
   admits loopback answers only, as `LoopbackHttp` does, so `localhost` is sent
@@ -180,8 +182,8 @@ value. Three outbound families consume a selection:
   not decoded. Over https a private answer needs no range, so the selection's
   ranges have no effect on a client. An address literal is checked when the
   client is built, where an explicit loopback literal is admitted over https.
-  A client built for an https selection is https-only: a plain-http request
-  fails before anything is resolved or dialled, whatever its host. The
+  A client built for an https selection or with an explicit CA bundle is
+  https-only. A plain-http request fails before resolution or dial. The
   builder returns a `DestinationClientBuilder`, which builds a
   `DestinationClient` and never a raw client. `DestinationClient::execute`
   sends a request only when its URL has the selection's own scheme, host and
