@@ -17,6 +17,7 @@ const inputs = {
   coordinator: 'coordinator/generated/openapi/coordinator.openapi.json',
   documents: 'documents/generated/registry-documents.openapi.json',
   evidence: 'evidence/generated/registry-evidence.openapi.json',
+  'evidence-oid4vp': 'evidence/generated/registry-evidence-oid4vp.openapi.json',
   'evidence-oid4vci': 'evidence/generated/registry-evidence-oid4vci.openapi.json',
   messaging: 'messaging/generated/registry-messaging.openapi.json',
   scheduling: 'scheduling/generated/registry-scheduling.openapi.json',

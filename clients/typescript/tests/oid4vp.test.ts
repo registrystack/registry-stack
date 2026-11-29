@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { RegistryError, Transport } from '../core.ts'
+import { Client } from '../generated/evidence-oid4vp.ts'
+
+test('OID4VP acquires a fresh bearer only for protected operations', async () => {
+  const reference = 'session-fixture'
+  const expiresAt = '2026-01-01T00:00:00Z'
+  const session = { reference, expiresAt, requestUri: 'https://verifier.example/req', walletInvocation: 'openid4vp://authorize' }
+  const principal = { issuer: 'https://issuer.example', subject: 'fixture' }
+  let acquired = 0
+  const client = new Client(new Transport({
+    baseUrl: 'https://verifier.example',
+    token: () => 'fixture-bearer-' + ++acquired,
+    fetch: async (url, init) => {
+      const path = new URL(String(url)).pathname
+      const headers = new Headers(init?.headers)
+      if (path.startsWith('/v1/sessions') || path === '/v1/presentations/read') {
+        assert.equal(headers.get('authorization'), 'Bearer fixture-bearer-' + acquired)
+        assert.equal(headers.has('idempotency-key'), false)
+      } else {
+        assert.equal(headers.has('authorization'), false)
+        assert.equal(init?.credentials, 'omit')
+      }
+      switch (path) {
+        case '/v1/sessions':
+          assert.deepEqual(JSON.parse(String(init?.body)), { policy: 'licence' })
+          return Response.json(session, { status: 201 })
+        case '/v1/sessions/' + reference:
+          return Response.json({ status: 'pending', policy: 'licence', expiresAt })
+        case '/v1/presentations/read':
+          assert.deepEqual(JSON.parse(String(init?.body)), { principal, reference })
+          return Response.json({ presentation: {}, context: {
+            nonce: 'fixture', clientId: 'fixture', responseUri: 'https://verifier.example/response',
+            responseKeyThumbprint: 'fixture', policyId: 'licence', createdBy: principal, receivedAt: expiresAt,
+          } })
+        case '/.well-known/did.json':
+          return Response.json({ '@context': [], id: 'did:web:verifier.example', authentication: [],
+            assertionMethod: [], verificationMethod: [{ id: 'fixture', controller: 'fixture',
+              publicKeyMultibase: 'zfixture', type: 'Ed25519VerificationKey2020' }] })
+        case '/v1/jwks':
+          return Response.json({ keys: [{ alg: 'EdDSA', crv: 'Ed25519', kid: 'fixture', kty: 'OKP', use: 'sig', x: 'fixture' }] })
+        case '/v1/requests/req':
+          return new Response('fixture.jwt', { headers: { 'content-type': 'application/oauth-authz-req+jwt' } })
+        case '/v1/responses/req':
+          assert.equal(init?.body, 'state=fixture&error=access_denied')
+          assert.equal(headers.get('content-type'), 'application/x-www-form-urlencoded')
+          return Response.json({})
+        case '/health': return Response.json({ status: 'ok' })
+        case '/ready': return Response.json({ status: 'ready', posture: 'development', developmentSettings: [] })
+        default: assert.fail('Unexpected route ' + path)
+      }
+    },
+  }))
+
+  assert.deepEqual((await client.call('createPresentationSession', { body: { policy: 'licence' } })).data, session)
+  assert.equal((await client.call('readSessionStatus', { path: { reference } })).data.status, 'pending')
+  assert.deepEqual((await client.call('readPresentation', { body: { reference, principal } })).data.presentation, {})
+  assert.equal((await client.call('getDidDocument')).data.id, 'did:web:verifier.example')
+  assert.equal((await client.call('getVerifierKeys')).data.keys[0]?.kid, 'fixture')
+  assert.equal((await client.call('fetchRequestObject', { path: { request_id: 'req' } })).data.text, 'fixture.jwt')
+  assert.deepEqual((await client.call('receiveWalletResponse', {
+    path: { request_id: 'req' }, body: 'state=fixture&error=access_denied',
+  })).data, {})
+  assert.equal((await client.call('health')).data.status, 'ok')
+  assert.equal((await client.call('readiness')).data.status, 'ready')
+  assert.equal(acquired, 3)
+})
+
+test('OID4VP returns request-object problem details on RegistryError', async () => {
+  const problem = { type: 'about:blank', title: 'Not found', status: 404 }
+  const client = new Client(new Transport({
+    baseUrl: 'https://verifier.example',
+    fetch: async () => Response.json(problem, { status: 404, headers: { 'content-type': 'application/problem+json' } }),
+  }))
+  await assert.rejects(client.call('fetchRequestObject', { path: { request_id: 'missing' } }),
+    (error: unknown) => error instanceof RegistryError && error.status === 404 && error.problem?.title === problem.title)
+})
