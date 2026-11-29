@@ -475,10 +475,10 @@ export async function startEvidenceDefinitionsFixture(audience: string): Promise
     if (request.method === 'GET' && request.url === '/v1/evidence-definitions') {
       if (!auth.startsWith('Bearer ') || auth.length <= 7) {
         sendJson(response, 401, {
-          type: 'https://id.registrystack.org/problems/registry-evidence/unauthorized',
-          title: 'Unauthorized',
+          type: 'https://id.registrystack.org/problems/registry-evidence/auth/invalid-credential',
+          title: 'Bearer access token is invalid',
           status: 401,
-          code: 'auth.unauthorized',
+          code: 'auth.invalid-credential',
         }, { 'content-type': 'application/problem+json', 'registry-posture': 'development' })
         return
       }
