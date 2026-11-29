@@ -480,6 +480,13 @@ const CASEWORK_REFERENCES: &[N] = &[
     ),
     N::global("reviewPolicies/*/clocks/*", "Casework clock"),
     N::global("trustedProducers/*/profile", "Casework access profile"),
+    N {
+        reports_unresolved: false,
+        ..N::global(
+            "trustedProducers/*/completion/destinationId",
+            "Casework hook destination",
+        )
+    },
     N::global(
         "trustedProducers/*/initiatorProfile",
         "Casework access profile",
@@ -501,6 +508,10 @@ const CASEWORK_REFERENCES: &[N] = &[
     ),
     N::global("taskTemplates/*/reviewPolicies/*", "Casework review policy"),
 ];
+const CASEWORK_RUNTIME_DECLARATIONS: &[N] = &[N::global(
+    "destinations/hooks/$key",
+    "Casework hook destination",
+)];
 const CASEWORK_RUNTIME_REFERENCES: &[N] = &[N::global(
     "contextProviders/$key",
     "Casework context provider deployment",
@@ -569,13 +580,13 @@ const CASEWORK_DOCUMENTS: &[DocumentRules] = &[
     },
     DocumentRules {
         pattern: "runtime.yaml",
-        declarations: &[],
+        declarations: CASEWORK_RUNTIME_DECLARATIONS,
         references: CASEWORK_RUNTIME_REFERENCES,
         files: &[],
     },
     DocumentRules {
         pattern: "runtime.example.yaml",
-        declarations: &[],
+        declarations: CASEWORK_RUNTIME_DECLARATIONS,
         references: CASEWORK_RUNTIME_REFERENCES,
         files: &[],
     },

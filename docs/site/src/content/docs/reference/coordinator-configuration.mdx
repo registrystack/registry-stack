@@ -344,13 +344,14 @@ trustedProducers:
 ```
 
 In the Casework runtime file, bind that destination to the Coordinator route and to Casework's own reference to the same key file.
-`attemptTimeoutMilliseconds`, `maximumAttempts`, and `retryDelaySeconds` bound Casework's delivery, as the Casework runtime configuration describes:
+`attemptTimeoutMilliseconds` and `maximumAttempts` bound Casework's delivery, as the Casework runtime configuration describes:
 
 ```yaml
-reviewCompletionDestinations:
-  coordinator:
-    url: https://coordinator.example.org/v1/review-completions
-    hmacSha256KeyRef: secret:file/review-completion-key
+destinations:
+  hooks:
+    coordinator:
+      url: https://coordinator.example.org/v1/review-completions
+      hmacSha256KeyRef: secret:file/review-completion-key
 ```
 
 The [reviewed notice example](https://github.com/registrystack/registry-stack/tree/main/products/coordinator/examples/reviewed-notice) lists the full set of Casework prerequisites for one review producer.

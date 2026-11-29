@@ -446,6 +446,77 @@ mod tests {
             Value::from("external\u{1}id");
         assert!(!compiled(&document).is_valid(&control));
     }
+
+    #[test]
+    fn completion_destination_id_uses_local_id_grammar_in_schema_and_reader() {
+        let documents = project_documents().unwrap();
+        let document: Value = serde_json::from_str(&documents[PROJECT_SCHEMA_FILE]).unwrap();
+        let destination_id =
+            &document["$defs"]["ReviewCompletionDestinationPolicy"]["properties"]["destinationId"];
+        assert_eq!(destination_id["$ref"], "#/$defs/LocalId");
+        let schema = compiled(&document);
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/casework/examples/canonical-review/casework.yaml");
+        let authored = std::fs::read_to_string(&path).unwrap();
+        let with_destination = |id: &str| {
+            format!(
+                "{authored}    completion:\n      destinationId: {id}\n      recipientBinding: coordinator-v1\n"
+            )
+        };
+
+        let valid = with_destination("coordinator-main");
+        let decoded = crate::CaseworkProject::read(&path.display().to_string(), valid.as_bytes())
+            .expect("canonical local destination id is accepted");
+        assert!(schema.is_valid(&decoded.document.to_json_value()));
+
+        let too_long = "a".repeat(65);
+        for invalid in [
+            "Coordinator.Reviews",
+            "urn:coord:1",
+            "1-coord",
+            too_long.as_str(),
+        ] {
+            let mut candidate = decoded.document.to_json_value();
+            candidate["trustedProducers"]["facility-registry"]["completion"]["destinationId"] =
+                Value::from(invalid);
+            assert!(
+                !schema.is_valid(&candidate),
+                "schema should reject {invalid:?}"
+            );
+            let report = crate::CaseworkProject::read(
+                &path.display().to_string(),
+                with_destination(invalid).as_bytes(),
+            )
+            .expect_err("reader must reject non-LocalId completion destinationId");
+            assert!(
+                report.diagnostics().iter().any(|diagnostic| {
+                    diagnostic.code == "config.invalid-value"
+                        && diagnostic.path
+                            == "/trustedProducers/facility-registry/completion/destinationId"
+                }),
+                "unexpected diagnostics for {invalid:?}: {:?}",
+                report.diagnostics()
+            );
+        }
+
+        for trailing_separator in ["coordinator_", "coordinator-"] {
+            let report = crate::CaseworkProject::read(
+                &path.display().to_string(),
+                with_destination(trailing_separator).as_bytes(),
+            )
+            .expect_err("reader must reject trailing-separator destinationId");
+            assert!(
+                report.diagnostics().iter().any(|diagnostic| {
+                    diagnostic.code == "casework.review-producer.invalid-completion-destination"
+                        && diagnostic.path
+                            == "/trustedProducers/facility-registry/completion/destinationId"
+                }),
+                "unexpected diagnostics for {trailing_separator:?}: {:?}",
+                report.diagnostics()
+            );
+        }
+    }
 }
 
 #[cfg(test)]

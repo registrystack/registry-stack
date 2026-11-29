@@ -217,7 +217,7 @@ error[config.unknown-key] {runtime}:{two}:1 /unknownTwo
         two = line_of("unknownTwo"),
         accepted = "`apiVersion`, `kind`, `identity`, `package`, `listener`, \
             `metricsListener`, `secretProviders`, `database`, `authentication`, `audit`, \
-            `taskAuthority`, `contextProviders`, `reviewCompletionDestinations`",
+            `taskAuthority`, `contextProviders`, `destinations`",
     );
     assert_eq!(stderr, expected);
 }
@@ -251,7 +251,8 @@ fn a_runtime_file_breaking_casework_rules_prints_each_at_its_position() {
     assert!(!stderr.contains("10.0.0.5"), "{stderr}");
 }
 
-fn assert_completion_credential_names_replacement(member: &str, value: &str) {
+#[test]
+fn retired_completion_destination_map_is_refused_as_unknown() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let root = directory.path().canonicalize().expect("canonical root");
     let runtime = write_runtime_with(
@@ -259,30 +260,45 @@ fn assert_completion_credential_names_replacement(member: &str, value: &str) {
         &root.join("package"),
         "casework-test",
         "127.0.0.1:8100",
-        &format!("reviewCompletionDestinations:\n  receiver:\n    url: https://receiver.example.test/completions\n    {member}: {value}\n"),
+        "reviewCompletionDestinations:\n  receiver:\n    url: https://receiver.example.test/completions\n    hmacSha256KeyRef: secret:file/completion-key\n",
     );
 
     let (code, stderr) = serve(&runtime);
     assert_eq!(code, Some(1));
-    assert!(
-        stderr.contains(&format!("/reviewCompletionDestinations/receiver/{member}")),
-        "{stderr}"
+    assert!(stderr.contains("config.unknown-key"), "{stderr}");
+    assert!(stderr.contains("/reviewCompletionDestinations"), "{stderr}");
+    assert!(stderr.contains("`destinations`"), "{stderr}");
+}
+
+fn assert_completion_unknown_member_refused(member: &str, value: &str) {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let root = directory.path().canonicalize().expect("canonical root");
+    let runtime = write_runtime_with(
+        &root,
+        &root.join("package"),
+        "casework-test",
+        "127.0.0.1:8100",
+        &format!("destinations:\n  hooks:\n    receiver:\n      url: https://receiver.example.test/completions\n      hmacSha256KeyRef: secret:file/completion-key\n      {member}: {value}\n"),
     );
+
+    let (code, stderr) = serve(&runtime);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("config.unknown-key"), "{stderr}");
     assert!(
-        stderr.contains("Configure hmacSha256KeyRef with a Standard Webhooks signing key"),
+        stderr.contains(&format!("/destinations/hooks/receiver/{member}")),
         "{stderr}"
     );
     assert!(!stderr.contains("secret:file/retired"), "{stderr}");
 }
 
 #[test]
-fn a_completion_destination_with_a_bearer_token_names_its_replacement() {
-    assert_completion_credential_names_replacement("bearerTokenRef", "secret:file/retired");
+fn a_completion_destination_with_a_bearer_token_is_refused_as_unknown() {
+    assert_completion_unknown_member_refused("bearerTokenRef", "secret:file/retired");
 }
 
 #[test]
-fn a_completion_destination_with_auth_names_its_replacement() {
-    assert_completion_credential_names_replacement(
+fn a_completion_destination_with_auth_is_refused_as_unknown() {
+    assert_completion_unknown_member_refused(
         "auth",
         "{header: x-api-key, secretRef: secret:file/retired}",
     );

@@ -5857,7 +5857,7 @@
       "description": "Registry Casework fixture JSON Schema.",
       "source": {
         "path": "crates/registry-casework-core/src/schema.rs",
-        "sha256": "2dcc5d47d3082f719f8a37e4aceb9db3f87b1f2fa523b6243ec268d10b7cb994"
+        "sha256": "3be573681da7e36874d1b7689fdcd89f78603c4700866708442b3efef825bc9e"
       },
       "artifact": {
         "path": "products/casework/generated/fixture/fixture.schema.json",
@@ -5875,7 +5875,7 @@
       "description": "Registry Casework holiday set JSON Schema.",
       "source": {
         "path": "crates/registry-casework-core/src/schema.rs",
-        "sha256": "2dcc5d47d3082f719f8a37e4aceb9db3f87b1f2fa523b6243ec268d10b7cb994"
+        "sha256": "3be573681da7e36874d1b7689fdcd89f78603c4700866708442b3efef825bc9e"
       },
       "artifact": {
         "path": "products/casework/generated/holiday-set/holiday-set.schema.json",
@@ -5893,11 +5893,11 @@
       "description": "Registry Casework project JSON Schema.",
       "source": {
         "path": "crates/registry-casework-core/src/schema.rs",
-        "sha256": "2dcc5d47d3082f719f8a37e4aceb9db3f87b1f2fa523b6243ec268d10b7cb994"
+        "sha256": "3be573681da7e36874d1b7689fdcd89f78603c4700866708442b3efef825bc9e"
       },
       "artifact": {
         "path": "products/casework/generated/project/project.schema.json",
-        "sha256": "c7a1ec1b1a2d8a18d0caa42de4f45555017b9d86d603e36ab650820ffe16b59d",
+        "sha256": "046d67a79c31a867499c61e681913002dcd1ac50c3e1cad2585feb5f1f1619af",
         "mediaType": "application/schema+json"
       }
     },
@@ -5915,7 +5915,7 @@
       },
       "artifact": {
         "path": "products/casework/contracts/cli/report.schema.json",
-        "sha256": "5e665698b0b7c78589683cbf89fdd4c0039b27937a7b4c0dfaa30169da681d5f",
+        "sha256": "10a09de6b586e2b9797e693799104927c6aba199acc2ed5bc26fcc0c46c2a43a",
         "mediaType": "application/schema+json"
       }
     },
@@ -5929,11 +5929,11 @@
       "description": "Registry Casework runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-casework/src/schema.rs",
-        "sha256": "02280ed9cb6330d6d8fc4f67be39edb2c3a3ce7b3890af22c6de8e982dd42c1e"
+        "sha256": "c536e109feffb4ba0bd4cf3fe4fde8a3fc413b25fbcc09932cd43df2d31b0810"
       },
       "artifact": {
         "path": "products/casework/generated/runtime/runtime.schema.json",
-        "sha256": "bd22a0b1606f512ccdef2076a312f56064d01f10ee0497ae29a679ae19184580",
+        "sha256": "f24571d637629b2d913ec6efb88944306c84dcd2b00ea8e03848049fd7574201",
         "mediaType": "application/schema+json"
       }
     },

@@ -1,5 +1,5 @@
 // Generated for Stack version 0.49.0, client version 0.49.0.
-// Source SHA-256 61b8dc79b2c8b8f3114f7f811ffb050c65d99e459a2a09177cd5d73c038ae9bb
+// Source SHA-256 066688afe2c281433fe84ff9654e29d0ca71f6cc81ea70fdb828bedc74830ea9
 // Unconstrained JSON /components/schemas/ReviewHistoryEntry/properties/detail
 // Unconstrained JSON /components/schemas/ReviewPolicy/properties/displaySchema
 // Unconstrained JSON /components/schemas/ReviewPolicy/properties/resultSchema
@@ -150,7 +150,7 @@ export type Schema_ReviewClockRecomputeResult = ({ "tasks": (Array<Schema_Review
 export type Schema_ReviewClockRecomputeTask = ({ "deadlineAt": (string | null); "revision": (number); "taskId": (string) })
 export type Schema_ReviewClockState = ("running" | "paused" | "completed" | "cancelled" | "source-facts-missing") & (string)
 export type Schema_ReviewCompletion = ({ "completedAt": (string); "eventId": (string); "requestId": (string); "resultId": (string); "type": Schema_ReviewCompletionType })
-export type Schema_ReviewCompletionDestinationPolicy = ({ "destinationId": (string); "recipientBinding": (string) })
+export type Schema_ReviewCompletionDestinationPolicy = ({ "destinationId": Schema_LocalId; "recipientBinding": (string) })
 export type Schema_ReviewCompletionType = ("review.completed") & (string)
 export type Schema_ReviewContextAnswer = ({ "answeredAt": (string); "documents": (Array<Schema_ReviewAnswerDocument>); "text"?: (string | null) })
 export type Schema_ReviewContextAsk = ({ "answer"?: (Schema_ReviewContextAnswer | (null)); "answeredAt"?: (string | null); "askId": (string); "askedAt": (string); "dueAt"?: (string | null); "state": Schema_ReviewAskState; "taskId": (string); "text": (string); "wants": (Array<Schema_ReviewAskWant>) })
@@ -427,7 +427,7 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/components/schemas/ReviewClockRecomputeResult", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"tasks\":{\"items\":{\"$ref\":\"/components/schemas/ReviewClockRecomputeTask\"},\"type\":\"array\"}},\"required\":[\"tasks\"],\"type\":\"object\"}")],
   ["/components/schemas/ReviewClockRecomputeTask", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"deadlineAt\":{\"type\":[\"string\",\"null\"]},\"revision\":{\"type\":\"integer\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\",\"revision\",\"deadlineAt\"],\"type\":\"object\"}")],
   ["/components/schemas/ReviewClockState", JSON.parse("{\"enum\":[\"running\",\"paused\",\"completed\",\"cancelled\",\"source-facts-missing\"],\"type\":\"string\"}")],
-  ["/components/schemas/ReviewCompletionDestinationPolicy", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"destinationId\":{\"type\":\"string\"},\"recipientBinding\":{\"type\":\"string\"}},\"required\":[\"destinationId\",\"recipientBinding\"],\"type\":\"object\"}")],
+  ["/components/schemas/ReviewCompletionDestinationPolicy", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"destinationId\":{\"$ref\":\"/components/schemas/LocalId\"},\"recipientBinding\":{\"type\":\"string\"}},\"required\":[\"destinationId\",\"recipientBinding\"],\"type\":\"object\"}")],
   ["/components/schemas/ReviewCompletionType", JSON.parse("{\"enum\":[\"review.completed\"],\"type\":\"string\"}")],
   ["/components/schemas/ReviewContextAnswer", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"answeredAt\":{\"type\":\"string\"},\"documents\":{\"items\":{\"$ref\":\"/components/schemas/ReviewAnswerDocument\"},\"maxItems\":32,\"type\":\"array\"},\"text\":{\"maxLength\":2000,\"type\":[\"string\",\"null\"]}},\"required\":[\"documents\",\"answeredAt\"],\"type\":\"object\"}")],
   ["/components/schemas/ReviewContextAsk", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"answer\":{\"anyOf\":[{\"$ref\":\"/components/schemas/ReviewContextAnswer\"},{\"type\":\"null\"}]},\"answeredAt\":{\"type\":[\"string\",\"null\"]},\"askId\":{\"type\":\"string\"},\"askedAt\":{\"type\":\"string\"},\"dueAt\":{\"type\":[\"string\",\"null\"]},\"state\":{\"$ref\":\"/components/schemas/ReviewAskState\"},\"taskId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"},\"wants\":{\"items\":{\"$ref\":\"/components/schemas/ReviewAskWant\"},\"type\":\"array\"}},\"required\":[\"askId\",\"taskId\",\"text\",\"wants\",\"askedAt\",\"state\"],\"type\":\"object\"}")],

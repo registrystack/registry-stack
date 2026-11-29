@@ -492,6 +492,45 @@
       ],
       "type": "object"
     },
+    "DestinationTransport": {
+      "description": "How an outbound destination is reached.",
+      "oneOf": [
+        {
+          "const": "verified-tls",
+          "description": "https, with verification. Private addresses are admitted only inside\n`allowedPrivateCidrs`.",
+          "type": "string"
+        },
+        {
+          "const": "loopback-plaintext",
+          "description": "http to `localhost` or a loopback address literal.",
+          "type": "string"
+        },
+        {
+          "const": "private-network-plaintext",
+          "description": "http to addresses that all lie inside `allowedPrivateCidrs`. The\nranges must not be empty.",
+          "type": "string"
+        }
+      ]
+    },
+    "DestinationsConfig": {
+      "additionalProperties": false,
+      "description": "Outbound destinations bound by this deployment.",
+      "properties": {
+        "hooks": {
+          "additionalProperties": {
+            "$ref": "#/$defs/UrlHookDestinationConfig"
+          },
+          "default": {},
+          "description": "Logical URL hook destinations for review completions, keyed by the\ndestination id a review producer names in `casework.yaml`. At most 128\nare bound, each keyed by a local identifier.",
+          "maxProperties": 128,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
     "Digest": {
       "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
       "pattern": "^sha256:[0-9a-f]{64}$",
@@ -738,48 +777,6 @@
       ],
       "type": "object"
     },
-    "ReviewCompletionRuntimeConfig": {
-      "additionalProperties": false,
-      "properties": {
-        "attemptTimeoutMilliseconds": {
-          "default": 5000,
-          "format": "uint64",
-          "maximum": 30000,
-          "minimum": 100,
-          "type": "integer"
-        },
-        "hmacSha256KeyRef": {
-          "$ref": "#/$defs/SecretReference",
-          "description": "Exact bytes of the current Standard Webhooks signing key."
-        },
-        "maximumAttempts": {
-          "default": 12,
-          "format": "uint32",
-          "maximum": 100,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "previousHmacSha256KeyRef": {
-          "$ref": "#/$defs/SecretReference",
-          "description": "Exact bytes of the previous signing key during rotation."
-        },
-        "retryDelaySeconds": {
-          "default": 30,
-          "format": "uint64",
-          "maximum": 86400,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "url": {
-          "$ref": "#/$defs/Url"
-        }
-      },
-      "required": [
-        "url",
-        "hmacSha256KeyRef"
-      ],
-      "type": "object"
-    },
     "RuntimePackageConfig": {
       "additionalProperties": false,
       "properties": {
@@ -898,6 +895,62 @@
       "maxLength": 2048,
       "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]+([/?#][^\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*)?$",
       "type": "string"
+    },
+    "UrlHookDestinationConfig": {
+      "additionalProperties": false,
+      "description": "One URL hook destination a runtime signs and sends hook deliveries to:\nthe URL, how it is reached, the HMAC-SHA256 key references, and the\ndelivery budget. `registry-platform-hooks` activates it under the\ntransport and private ranges it declares, with no client certificate. A\nruntime whose destinations need a client certificate configures its own\nfull outbound policy instead.",
+      "properties": {
+        "allowedPrivateCidrs": {
+          "description": "The private ranges the destination's host may resolve to. Empty\nadmits none.",
+          "items": {
+            "description": "A private network address and prefix length, such as 172.16.0.0/12. The address has no host bits set and lies inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 or fc00::/7. A single cloud metadata address is not a range.",
+            "pattern": "^[0-9a-fA-F.:]+/(0|[1-9][0-9]{0,2})$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "attemptTimeoutMilliseconds": {
+          "default": 5000,
+          "description": "How long one delivery attempt may take, from 100 through 10000\nmilliseconds.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 100,
+          "type": "integer"
+        },
+        "hmacSha256KeyRef": {
+          "$ref": "#/$defs/SecretReference"
+        },
+        "maximumAttempts": {
+          "default": 8,
+          "description": "How many delivery attempts one event gets, from 1 through 20.",
+          "format": "uint8",
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "previousHmacSha256KeyRef": {
+          "$ref": "#/$defs/SecretReference",
+          "description": "Optional previous signing key for rotation, excluded from the\ndestination binding digest."
+        },
+        "transport": {
+          "$ref": "#/$defs/DestinationTransport",
+          "description": "How the destination is reached. Absent, https reads `verified-tls`\nand http to a loopback host reads `loopback-plaintext`.\n`private-network-plaintext` needs `allowedPrivateCidrs`, and is\nreported as an explicit production setting.",
+          "x-registry-explicit-production": [
+            "platform.posture.destination-private-plaintext"
+          ]
+        },
+        "url": {
+          "$ref": "#/$defs/Url",
+          "description": "An https URL, or http on 127.0.0.1, localhost, or [::1], without a\nquery or fragment. Plain http to any other host needs\n`transport: private-network-plaintext`."
+        }
+      },
+      "required": [
+        "url",
+        "hmacSha256KeyRef"
+      ],
+      "type": "object"
     }
   },
   "$id": "https://id.registrystack.org/schemas/casework/runtime/runtime.v1alpha1.schema.json",
@@ -1002,17 +1055,21 @@
               }
             }
           },
-          "reviewCompletionDestinations": {
-            "additionalProperties": {
-              "properties": {
-                "hmacSha256KeyRef": {
-                  "not": {
-                    "pattern": "^secret:env/"
-                  }
-                },
-                "previousHmacSha256KeyRef": {
-                  "not": {
-                    "pattern": "^secret:env/"
+          "destinations": {
+            "properties": {
+              "hooks": {
+                "additionalProperties": {
+                  "properties": {
+                    "hmacSha256KeyRef": {
+                      "not": {
+                        "pattern": "^secret:env/"
+                      }
+                    },
+                    "previousHmacSha256KeyRef": {
+                      "not": {
+                        "pattern": "^secret:env/"
+                      }
+                    }
                   }
                 }
               }
@@ -1128,17 +1185,21 @@
               }
             }
           },
-          "reviewCompletionDestinations": {
-            "additionalProperties": {
-              "properties": {
-                "hmacSha256KeyRef": {
-                  "not": {
-                    "pattern": "^secret:file/"
-                  }
-                },
-                "previousHmacSha256KeyRef": {
-                  "not": {
-                    "pattern": "^secret:file/"
+          "destinations": {
+            "properties": {
+              "hooks": {
+                "additionalProperties": {
+                  "properties": {
+                    "hmacSha256KeyRef": {
+                      "not": {
+                        "pattern": "^secret:file/"
+                      }
+                    },
+                    "previousHmacSha256KeyRef": {
+                      "not": {
+                        "pattern": "^secret:file/"
+                      }
+                    }
                   }
                 }
               }
@@ -1182,6 +1243,10 @@
     "database": {
       "$ref": "#/$defs/DatabaseConfig"
     },
+    "destinations": {
+      "$ref": "#/$defs/DestinationsConfig",
+      "description": "Outbound destinations, keyed by the destination id a review producer\nnames in `casework.yaml`."
+    },
     "identity": {
       "$ref": "#/$defs/IdentityConfig"
     },
@@ -1197,16 +1262,6 @@
     },
     "package": {
       "$ref": "#/$defs/RuntimePackageConfig"
-    },
-    "reviewCompletionDestinations": {
-      "additionalProperties": {
-        "$ref": "#/$defs/ReviewCompletionRuntimeConfig"
-      },
-      "description": "Completion destinations keyed by the destination id a review producer\nnames in `casework.yaml`, kept as written.",
-      "propertyNames": {
-        "$ref": "#/$defs/ExternalId"
-      },
-      "type": "object"
     },
     "secretProviders": {
       "$ref": "#/$defs/SecretProvidersConfig"

@@ -1997,6 +1997,26 @@ impl BoundedDestinationRequestTemplate<EventDestination> {
         )
     }
 
+    /// Compile a fixed JSON POST with the Standard Webhooks headers and a
+    /// `registry-recipient-binding` header.
+    pub fn signed_recipient_event_delivery(
+        fixed_path: &str,
+        max_body_bytes: usize,
+        max_request_bytes: usize,
+    ) -> Result<Self, DestinationRequestError> {
+        Self::new_with_headers(
+            RequestTemplateKind::SignedEventDelivery,
+            fixed_path,
+            &[],
+            &SIGNED_RECIPIENT_EVENT_HEADERS,
+            DestinationAuthorizationTemplate::Forbidden,
+            DestinationBodyTemplate::Required {
+                max_bytes: max_body_bytes,
+            },
+            max_request_bytes,
+        )
+    }
+
     /// Render Standard Webhooks headers and already-canonical JSON bytes.
     pub fn render_signed_event(
         &self,
@@ -2004,6 +2024,27 @@ impl BoundedDestinationRequestTemplate<EventDestination> {
         body: Vec<u8>,
     ) -> Result<EventDestinationRequest, DestinationRequestError> {
         self.render_signed_event_zeroizing(headers, Zeroizing::new(body))
+    }
+
+    /// Render Standard Webhooks headers, `registry-recipient-binding`, and JSON
+    /// bytes.
+    pub fn render_signed_recipient_event(
+        &self,
+        headers: SignedEventHeaders<'_>,
+        recipient_binding: &[u8],
+        body: Vec<u8>,
+    ) -> Result<EventDestinationRequest, DestinationRequestError> {
+        self.render_zeroizing(
+            &[],
+            &[
+                headers.id,
+                headers.timestamp,
+                headers.signature,
+                recipient_binding,
+            ],
+            None,
+            Some(Zeroizing::new(body)),
+        )
     }
 
     /// Render a signed event with a body already held in zeroizing storage.
@@ -2975,6 +3016,33 @@ fn closed_oauth_headers(
     accept && content_type
 }
 
+const SIGNED_RECIPIENT_EVENT_HEADERS: [HeaderTemplateInput<'static>; 6] = [
+    HeaderTemplateInput::Exact {
+        name: "accept",
+        value: b"application/json",
+    },
+    HeaderTemplateInput::Exact {
+        name: "content-type",
+        value: b"application/json",
+    },
+    HeaderTemplateInput::Dynamic {
+        name: "webhook-id",
+        max_value_bytes: 128,
+    },
+    HeaderTemplateInput::Dynamic {
+        name: "webhook-timestamp",
+        max_value_bytes: 20,
+    },
+    HeaderTemplateInput::Dynamic {
+        name: "webhook-signature",
+        max_value_bytes: 256,
+    },
+    HeaderTemplateInput::Dynamic {
+        name: "registry-recipient-binding",
+        max_value_bytes: 256,
+    },
+];
+
 const SIGNED_EVENT_HEADERS: [HeaderTemplateInput<'static>; 5] = [
     HeaderTemplateInput::Exact {
         name: "accept",
@@ -2999,7 +3067,7 @@ const SIGNED_EVENT_HEADERS: [HeaderTemplateInput<'static>; 5] = [
 ];
 
 fn closed_signed_event_headers(headers: &[HeaderTemplateInput<'_>]) -> bool {
-    headers == SIGNED_EVENT_HEADERS
+    headers == SIGNED_EVENT_HEADERS || headers == SIGNED_RECIPIENT_EVENT_HEADERS
 }
 
 struct BoundedTargetWriter {
@@ -8134,6 +8202,122 @@ mod tests {
                 )
                 .is_err());
         }
+    }
+
+    #[test]
+    fn the_signed_recipient_event_template_admits_exactly_its_six_headers() {
+        assert!(
+            EventDestinationRequestTemplate::signed_recipient_event_delivery(
+                "/hooks//v1",
+                256,
+                MAX_TEST_EVENT_REQUEST_BYTES,
+            )
+            .is_err()
+        );
+        assert!(
+            EventDestinationRequestTemplate::signed_recipient_event_delivery(
+                "/hooks/review%2Dcompletions",
+                256,
+                MAX_TEST_EVENT_REQUEST_BYTES,
+            )
+            .is_err()
+        );
+
+        let template = EventDestinationRequestTemplate::signed_recipient_event_delivery(
+            "/hooks/review-completions",
+            256,
+            MAX_TEST_EVENT_REQUEST_BYTES,
+        )
+        .unwrap();
+        let request = template
+            .render_signed_recipient_event(
+                SignedEventHeaders {
+                    id: b"event",
+                    timestamp: b"123",
+                    signature: b"v1,signature",
+                },
+                b"coordinator-v1",
+                b"{}".to_vec(),
+            )
+            .unwrap();
+        assert_eq!(request.method, DestinationMethod::EventPost);
+        let headers: Vec<_> = request
+            .headers
+            .iter()
+            .map(|header| (header.name.as_str(), header.value.as_slice()))
+            .collect();
+        assert_eq!(
+            headers,
+            [
+                ("accept", b"application/json".as_slice()),
+                ("content-type", b"application/json"),
+                ("webhook-id", b"event"),
+                ("webhook-timestamp", b"123"),
+                ("webhook-signature", b"v1,signature"),
+                ("registry-recipient-binding", b"coordinator-v1"),
+            ]
+        );
+        for (id, timestamp, signature, binding) in [
+            (
+                vec![b'a'; 129],
+                vec![b'1'; 20],
+                vec![b'a'; 256],
+                vec![b'b'; 256],
+            ),
+            (
+                vec![b'a'; 128],
+                vec![b'1'; 21],
+                vec![b'a'; 256],
+                vec![b'b'; 256],
+            ),
+            (
+                vec![b'a'; 128],
+                vec![b'1'; 20],
+                vec![b'a'; 257],
+                vec![b'b'; 256],
+            ),
+            (
+                vec![b'a'; 128],
+                vec![b'1'; 20],
+                vec![b'a'; 256],
+                vec![b'b'; 257],
+            ),
+            (
+                b"event\r\n".to_vec(),
+                b"123".to_vec(),
+                b"v1,sig".to_vec(),
+                b"bind".to_vec(),
+            ),
+            (
+                b"event".to_vec(),
+                b"123".to_vec(),
+                b"v1,sig".to_vec(),
+                b"bind\r\n".to_vec(),
+            ),
+        ] {
+            assert!(template
+                .render_signed_recipient_event(
+                    SignedEventHeaders {
+                        id: &id,
+                        timestamp: &timestamp,
+                        signature: &signature,
+                    },
+                    &binding,
+                    b"{}".to_vec(),
+                )
+                .is_err());
+        }
+        assert!(template
+            .render_signed_recipient_event(
+                SignedEventHeaders {
+                    id: b"event",
+                    timestamp: b"123",
+                    signature: b"v1,signature",
+                },
+                b"coordinator-v1",
+                b"{ \"nonCanonical\": true }".to_vec(),
+            )
+            .is_err());
     }
 
     #[test]

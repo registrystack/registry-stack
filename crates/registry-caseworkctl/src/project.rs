@@ -1729,10 +1729,10 @@ mod doctor_tests {
             "database":{"runtimeUrlRef":"secret:file/runtime-url","migrationUrlRef":"secret:file/absent-migration-url"},
             "authentication":{"oidc":{"issuers":{"main":{"issuer":"https://identity.example.test","audience":"urn:example:casework","allowedClients":["casework-test"]}}}},
             "audit":{"path":root.path().join("audit.ndjson"),"hashKeyRef":"secret:file/audit-key"},
-            "reviewCompletionDestinations":{"receiver":{"url":"https://completion.example.test/reviews","hmacSha256KeyRef":"secret:file/completion-key"}}
+            "destinations":{"hooks":{"receiver":{"url":"https://completion.example.test/reviews","hmacSha256KeyRef":"secret:file/completion-key"}}}
         });
         if let Some(reference) = previous_key_ref {
-            config["reviewCompletionDestinations"]["receiver"]["previousHmacSha256KeyRef"] =
+            config["destinations"]["hooks"]["receiver"]["previousHmacSha256KeyRef"] =
                 json!(reference);
         }
         let runtime = root.path().join("runtime.yaml");
@@ -1751,7 +1751,7 @@ mod doctor_tests {
             ("audit-key", "audit.hashKeyRef"),
             (
                 "completion-key",
-                "reviewCompletionDestinations.receiver.hmacSha256KeyRef",
+                "destinations.hooks.receiver.hmacSha256KeyRef",
             ),
         ] {
             let (root, runtime) = setup(None);
@@ -1832,9 +1832,9 @@ mod doctor_tests {
         write_secret(&root.path().join("secrets/completion-key"), bytes, 0o600);
         let path = if repeat {
             write_secret(&root.path().join("secrets/previous-key"), bytes, 0o600);
-            "/reviewCompletionDestinations/receiver/previousHmacSha256KeyRef"
+            "/destinations/hooks/receiver/previousHmacSha256KeyRef"
         } else {
-            "/reviewCompletionDestinations/receiver/hmacSha256KeyRef"
+            "/destinations/hooks/receiver/hmacSha256KeyRef"
         };
         let error = doctor(
             &runtime,
@@ -1915,7 +1915,7 @@ mod doctor_tests {
                 paths,
                 [
                     "/audit/hashKeyRef",
-                    "/reviewCompletionDestinations/receiver/hmacSha256KeyRef"
+                    "/destinations/hooks/receiver/hmacSha256KeyRef"
                 ],
                 "{condition}"
             );

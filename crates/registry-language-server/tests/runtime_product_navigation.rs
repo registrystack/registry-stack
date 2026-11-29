@@ -519,12 +519,18 @@ fn casework_read_only_context_provider_and_schema_files_resolve() {
             "      $ref: <|schema-use|>schemas/correct-address.schema.json",
             1,
         );
+    let casework = format!(
+        "{casework}    completion:\n      destinationId: <|completion-destination|>coordinator\n      recipientBinding: coordinator-v1\n"
+    );
     let runtime = fixture("products/casework/examples/canonical-review/runtime.example.yaml")
         .replacen(
             "  facility-registry:",
             "  <|deployment-use|>facility-registry:",
             1,
         );
+    let runtime = format!(
+        "{runtime}destinations:\n  hooks:\n    <|completion-binding|>coordinator:\n      url: https://coordinator.example.test/v1/review-completions\n      hmacSha256KeyRef: secret:file/completion-key\n"
+    );
     let schema =
         fixture("products/casework/examples/canonical-review/schemas/correct-address.schema.json");
     let project = Project::new(&[
@@ -541,6 +547,12 @@ fn casework_read_only_context_provider_and_schema_files_resolve() {
             "deployment-use",
             "casework.yaml",
             "deployment",
+        ),
+        (
+            "casework.yaml",
+            "completion-destination",
+            "runtime.example.yaml",
+            "completion-binding",
         ),
     ] {
         let definitions =

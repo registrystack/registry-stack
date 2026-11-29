@@ -633,13 +633,14 @@ class ReservationJourney(native.Journey):
                     "signingKeyRef": "secret:file/task-authority-signing-key",
                     "statusClients": {"scheduling-status": native.SCHEDULING_RESOURCE},
                 },
-                "reviewCompletionDestinations": {
-                    "coordinator": {
-                        "url": completion_url,
-                        "hmacSha256KeyRef": "secret:file/reservation-review-completion-key",
-                        "attemptTimeoutMilliseconds": 5000,
-                        "maximumAttempts": 10,
-                        "retryDelaySeconds": 1,
+                "destinations": {
+                    "hooks": {
+                        "coordinator": {
+                            "url": completion_url,
+                            "hmacSha256KeyRef": "secret:file/reservation-review-completion-key",
+                            "attemptTimeoutMilliseconds": 5000,
+                            "maximumAttempts": 10,
+                        }
                     }
                 },
             },
