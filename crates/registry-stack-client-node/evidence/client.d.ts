@@ -322,7 +322,7 @@ export interface EvidenceRequestSpec {
   expectedAssuranceProfile: unknown
   subjects: ReadonlyArray<{
     role: string
-    selectorProfile: string
+    lookup: string
     selectorValues?: Readonly<Record<string, string | number | boolean>> | null
   }>
   /**
@@ -350,7 +350,7 @@ export interface EvidenceRequestSpec {
 export interface EvidenceRequestBatchItemSpec {
   subjects: ReadonlyArray<{
     role: string
-    selectorProfile: string
+    lookup: string
     selectorValues?: Readonly<Record<string, string | number | boolean>> | null
   }>
   subjectExpectations:
