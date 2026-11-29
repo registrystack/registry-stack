@@ -4,10 +4,10 @@
 
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use registry_breg_mcp::{
     check,
-    cli::{Cli, Command},
+    cli::{Cli, Command, GenerateCommand},
     config::{LogLevel, RuntimeConfig},
     runtime,
 };
@@ -52,6 +52,16 @@ fn operational_targets(level: Level) -> Targets {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // Clap propagates global arguments from nested commands, but requires
+    // global arguments to be optional in its parser.
+    let Some(runtime_config) = cli.runtime_config else {
+        Cli::command()
+            .error(
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "--runtime-config <FILE> is required",
+            )
+            .exit();
+    };
     let flag = cli.posture.as_deref();
     let production = matches!(&cli.command, Command::Check(arguments) if arguments.production);
     let usage_error = |code: &str, message: &str, action: &str| {
@@ -94,10 +104,31 @@ fn main() -> ExitCode {
         Err(error) => return usage_error(error.code(), error.message(), error.suggested_action()),
     };
 
+    if let Command::Generate {
+        command: GenerateCommand::IdentityFacts { output, issuer },
+    } = &cli.command
+    {
+        let loaded = match RuntimeConfig::load_with_posture(&runtime_config, declared) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let result = loaded
+            .config
+            .resource_server
+            .identity_facts("breg-mcp", issuer.as_deref())
+            .and_then(|facts| {
+                registry_platform_config::identity_authoring::write_facts(output, &facts)
+            });
+        return registry_platform_config::identity_authoring::finish(result);
+    }
+
     // The offline check writes its own report and reads no log setting.
     if let Command::Check(arguments) = &cli.command {
         let request = check::CheckRequest {
-            runtime: &cli.runtime_config,
+            runtime: &runtime_config,
             environment: arguments.environment,
             format: arguments.format,
             posture: declared,
@@ -123,7 +154,7 @@ fn main() -> ExitCode {
 
     // A refused runtime file is reported in the shared human shape on
     // standard error (CFG-DIAG-2), naming members and never their values.
-    let loaded = match RuntimeConfig::load_with_posture(&cli.runtime_config, declared) {
+    let loaded = match RuntimeConfig::load_with_posture(&runtime_config, declared) {
         Ok(config) => config,
         Err(error) => {
             eprintln!("breg-mcp: {error}");

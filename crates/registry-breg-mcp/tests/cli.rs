@@ -403,16 +403,17 @@ fn the_runtime_configuration_is_required() {
 }
 
 #[test]
-fn the_runtime_configuration_is_named_before_the_subcommand() {
-    let outcome = run(&["check", "--runtime-config", "/etc/breg-mcp/runtime.yaml"]);
-    assert_eq!(outcome.code, Some(2));
-    assert!(
-        outcome
-            .stderr
-            .contains("unexpected argument '--runtime-config'"),
-        "{}",
-        outcome.stderr
-    );
+fn the_runtime_configuration_can_follow_the_subcommand() {
+    let project = Project::new();
+    let outcome = run(&[
+        "--posture",
+        "development",
+        "check",
+        "--runtime-config",
+        path_text(&project.config),
+    ]);
+    assert_eq!(outcome.code, Some(0), "{}", outcome.stderr);
+    assert!(outcome.stderr.is_empty(), "{}", outcome.stderr);
 }
 
 #[test]
