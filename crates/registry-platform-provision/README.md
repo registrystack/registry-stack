@@ -43,6 +43,11 @@ name.
   a default for `role`, `search_path` or `session_authorization`, or a
   membership the plan did not grant, a template database, a PostGIS installed
   outside the plan's schema or without the bbox membership.
+  `Mode::ReconcileAccess` restores planned schema access on existing objects,
+  including a missing permitted bbox grant. Use it with an administrator
+  that can manage those grants and revokes.
+  `Mode::CreateOnly` also checks the server floor and runs the create
+  statements directly, so an existing role or database causes a collision.
   `execute_recording` keeps the outcomes of the statements that ran before a
   failure. A session that cannot open in the new database after the
   server-scope statements ran is reported as `database-connect-failed`, with

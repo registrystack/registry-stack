@@ -31,8 +31,8 @@ pub use admin::{
     AdminConfigError,
 };
 pub use execute::{
-    execute, execute_recording, verify_logins, Failure, Mode, Outcome, ProvisionError,
-    StatementOutcome,
+    execute, execute_recording, execute_recording_on, verify_logins, Failure, Mode, Outcome,
+    ProvisionError, StatementOutcome,
 };
 
 pub use plan::{

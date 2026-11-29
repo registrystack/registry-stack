@@ -899,6 +899,89 @@ async fn postgis_is_created_when_the_administrator_is_a_superuser() {
     fixture.cleanup().await;
 }
 
+#[tokio::test]
+async fn existing_spatial_objects_reconcile_access_without_create_statements() {
+    let _serial = lock().await;
+    let fixture = Fixture::new(SUPERUSER_ADMIN).await;
+    let product = fixture.spatial_product((3, 5));
+    fixture.provision(&product).await.unwrap();
+    let session = fixture
+        .server
+        .session(
+            fixture.server.url.username(),
+            fixture.server.url.password().unwrap(),
+            &fixture.database(),
+        )
+        .await;
+    session
+        .exec(&format!(
+            "SET ROLE {admin}; \
+         GRANT USAGE ON SCHEMA registry_spatial_ext TO PUBLIC; \
+         REVOKE USAGE ON SCHEMA registry_spatial_ext FROM {runtime}; \
+         REVOKE {bbox} FROM {migration}; RESET ROLE",
+            runtime = quote(&fixture.runtime_name()),
+            admin = quote(&fixture.admin_name()),
+            bbox = quote(&fixture.bbox_name()),
+            migration = quote(&fixture.migration_name()),
+        ))
+        .await;
+    session
+        .exec(
+            "CREATE FUNCTION public.reject_creation() RETURNS event_trigger \
+         LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'unexpected create'; END $$; \
+         CREATE EVENT TRIGGER reject_creation ON ddl_command_start \
+         WHEN TAG IN ('CREATE SCHEMA', 'CREATE EXTENSION') \
+         EXECUTE FUNCTION public.reject_creation()",
+        )
+        .await;
+    let spatial_plan = plan(&product, &fixture.target()).unwrap();
+    let result = execute(&fixture.admin(), &spatial_plan, Mode::ReconcileAccess)
+        .await
+        .unwrap();
+    assert_eq!(result.statements.len(), spatial_plan.statements().len());
+    for (statement, (step, outcome)) in spatial_plan.statements().iter().zip(result.statements) {
+        assert_eq!(statement.step, step);
+        if statement.probe.is_some() {
+            assert_eq!(outcome, StatementOutcome::Present, "{step}");
+        }
+    }
+    assert!(
+        session
+            .flag(&format!(
+                "SELECT NOT has_schema_privilege('public', 'registry_spatial_ext', 'USAGE') AND \
+                has_schema_privilege({}, 'registry_spatial_ext', 'USAGE') AND \
+                pg_has_role({}, {}, 'SET')",
+                quote_literal(&fixture.runtime_name()),
+                quote_literal(&fixture.migration_name()),
+                quote_literal(&fixture.bbox_name()),
+            ))
+            .await
+    );
+    drop(session);
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+async fn create_only_refuses_existing_names_before_mutating_them() {
+    let _serial = lock().await;
+    let fixture = Fixture::new(NON_SUPERUSER_ADMIN).await;
+    let product = Fixture::public_product();
+    fixture.provision(&product).await.unwrap();
+    let before = fixture.snapshot().await;
+    let plan = plan(&product, &fixture.target()).unwrap();
+    let failure = execute_recording(&fixture.admin(), &plan, Mode::CreateOnly)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error.step(), Some("role.migration"));
+    assert!(matches!(
+        failure.error,
+        ProvisionError::StatementFailed { ref sqlstate, .. } if sqlstate == "42710"
+    ));
+    assert!(failure.reached.is_empty());
+    assert_eq!(fixture.snapshot().await, before);
+    fixture.cleanup().await;
+}
+
 // ---- A.13 test 8 ----------------------------------------------------------
 
 #[tokio::test]
