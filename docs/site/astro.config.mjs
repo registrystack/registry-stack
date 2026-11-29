@@ -19,6 +19,7 @@ import {
   docsetPublishesBregOpenApi,
   docsetPublishesEvidenceOid4vciOpenApi,
   docsetPublishesEvidenceOid4vpOpenApi,
+  docsetPublishesRenderOpenApi,
 } from './scripts/fetch-openapi.mjs';
 import { omittedCliBinaries, productRoutes, remarkDocsetProducts } from './src/lib/docset-products.mjs';
 
@@ -138,6 +139,7 @@ const {
 const hasBregOpenApi = docsetPublishesBregOpenApi(selectedDocset, docsetsManifest.current);
 const hasEvidenceOid4vciOpenApi = docsetPublishesEvidenceOid4vciOpenApi(selectedDocset, docsetsManifest.current);
 const hasEvidenceOid4vpOpenApi = docsetPublishesEvidenceOid4vpOpenApi(selectedDocset, docsetsManifest.current);
+const hasRenderOpenApi = docsetPublishesRenderOpenApi(selectedDocset, docsetsManifest.current);
 const hasDiscovery = Boolean(selectedDocset.products?.['registry-discovery']);
 const productSidebar = loadProductSidebar();
 
@@ -332,6 +334,17 @@ const discoveryOpenApiSchema = {
   schema: './openapi/registry-discovery.render.openapi.json',
   sidebar: {
     group: discoveryOpenApiSidebarGroup,
+    label: 'API operations',
+    collapsed: true,
+    operations: { labels: /** @type {'path'} */ ('path'), badges: true },
+  },
+};
+const renderOpenApiSidebarGroup = createOpenAPISidebarGroup();
+const renderOpenApiSchema = {
+  base: 'reference/apis/render',
+  schema: './openapi/registry-render.render.openapi.json',
+  sidebar: {
+    group: renderOpenApiSidebarGroup,
     label: 'API operations',
     collapsed: true,
     operations: { labels: /** @type {'path'} */ ('path'), badges: true },
@@ -661,6 +674,7 @@ export default defineConfig({
           ...[messagingOpenApiSchema].filter(() => hasMessaging),
           ...[coordinatorOpenApiSchema].filter(() => hasCoordinator),
           ...[documentsOpenApiSchema].filter(() => hasDocuments),
+          ...[renderOpenApiSchema].filter(() => hasRenderOpenApi),
           ...[discoveryOpenApiSchema].filter(() => hasDiscovery),
           ...[bregOpenApiSchema].filter(() => hasBregOpenApi),
         ]),
@@ -937,6 +951,7 @@ export default defineConfig({
             { label: 'Deploy Render', slug: 'operate/registry-render' },
             { label: 'Configuration reference', slug: 'reference/render-configuration' },
             { label: 'What a template receives', slug: 'reference/render-payload' },
+            ...(hasRenderOpenApi ? [renderOpenApiSidebarGroup] : []),
             { label: 'Security model', slug: 'security/render' },
           ],
         }] : []),

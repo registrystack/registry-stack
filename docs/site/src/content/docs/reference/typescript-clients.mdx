@@ -32,15 +32,19 @@ Each generated module exports one `Client` for one product contract.
 | BReg, facility example | `generated/breg-facility.ts` |
 | Registry Casework | `generated/casework.ts` |
 | Registry Coordinator | `generated/coordinator.ts` |
+| Registry Discovery | `generated/discovery.ts` |
 | Registry Document Store | `generated/documents.ts` |
 | Registry Evidence | `generated/evidence.ts` |
 | Evidence OID4VCI delivery | `generated/evidence-oid4vci.ts` |
+| Evidence OpenID4VP verifier | `generated/evidence-oid4vp.ts` |
 | Registry Messaging | `generated/messaging.ts` |
+| Registry Render | `generated/render.ts` |
 | Registry Scheduling | `generated/scheduling.ts` |
 
 A product module exports its `Client` class and types, and no factory.
 A `Client` is built from a `Transport`, so every module of one service shares one transport.
-The factories live in a generated file for each service, as [Construct a client](#construct-a-client) describes.
+Construct Discovery, Evidence OpenID4VP, and Render clients with a transport for their own origin.
+For shared services, use the generated factories described in [Construct a client](#construct-a-client).
 `browser.ts` exports these product namespaces: `bregMinimal`, `bregFacility`, `casework`,
 `coordinator`, `documents`, `evidence`, `messaging` and `scheduling`.
 `browser.ts` re-exports three example services as `bregFacilityDocumentsCaseworkEvidence`, `bregFacilityAllProducts` and `twoRegisters`.

@@ -17,6 +17,7 @@ import {
   docsetPublishesBregOpenApi,
   docsetPublishesEvidenceOid4vciOpenApi,
   docsetPublishesEvidenceOid4vpOpenApi,
+  docsetPublishesRenderOpenApi,
 } from './fetch-openapi.mjs';
 
 const siteRoot = resolve(import.meta.dirname, '..');
@@ -143,6 +144,8 @@ const documentsOpenApiSidebarGroup = openApiGroup('reference/apis/documents', 'A
 const documentsOpenApiSchema = openApiSchema('reference/apis/documents', documentsOpenApiSidebarGroup);
 const discoveryOpenApiSidebarGroup = openApiGroup('reference/apis/discovery', 'API operations');
 const discoveryOpenApiSchema = openApiSchema('reference/apis/discovery', discoveryOpenApiSidebarGroup);
+const renderOpenApiSidebarGroup = openApiGroup('reference/apis/render', 'API operations');
+const renderOpenApiSchema = openApiSchema('reference/apis/render', renderOpenApiSidebarGroup);
 const bregOpenApiSidebarGroup = openApiGroup('reference/apis/breg', 'API operations (facility template)');
 const bregOpenApiSchema = openApiSchema('reference/apis/breg', bregOpenApiSidebarGroup);
 // The product groups in the order the sidebar factory takes them; BReg's
@@ -157,6 +160,7 @@ const productOpenApiSidebarGroups = [
   coordinatorOpenApiSidebarGroup,
   documentsOpenApiSidebarGroup,
   discoveryOpenApiSidebarGroup,
+  renderOpenApiSidebarGroup,
 ];
 const openApiSidebarGroups = [...productOpenApiSidebarGroups, bregOpenApiSidebarGroup];
 const apiSchemaFactory = new Function(
@@ -169,6 +173,7 @@ const apiSchemaFactory = new Function(
   'hasCoordinator',
   'hasDocuments',
   'hasDiscovery',
+  'hasRenderOpenApi',
   'evidenceOpenApiSchema',
   'evidenceOid4vciOpenApiSchema',
   'evidenceOid4vpOpenApiSchema',
@@ -178,6 +183,7 @@ const apiSchemaFactory = new Function(
   'coordinatorOpenApiSchema',
   'documentsOpenApiSchema',
   'discoveryOpenApiSchema',
+  'renderOpenApiSchema',
   'bregOpenApiSchema',
   `return ${apiConfigSource};`,
 );
@@ -191,9 +197,10 @@ const apiSchemaArguments = [
   coordinatorOpenApiSchema,
   documentsOpenApiSchema,
   discoveryOpenApiSchema,
+  renderOpenApiSchema,
   bregOpenApiSchema,
 ];
-const apiSchemas = apiSchemaFactory(true, true, true, true, true, true, true, true, true, ...apiSchemaArguments);
+const apiSchemas = apiSchemaFactory(true, true, true, true, true, true, true, true, true, true, ...apiSchemaArguments);
 assert.ok(apiSchemas.includes(bregOpenApiSchema), 'the current docset registers the BReg OpenAPI schema');
 const sidebarFactory = new Function(
   'cliReferenceSidebar',
@@ -210,6 +217,7 @@ const sidebarFactory = new Function(
   'hasDocuments',
   'hasAdapter',
   'hasDiscovery',
+  'hasRenderOpenApi',
   'selectedDocset',
   'hasBregOpenApi',
   'bregOpenApiSidebarGroup',
@@ -224,6 +232,7 @@ const sidebarFactory = new Function(
   'coordinatorOpenApiSidebarGroup',
   'documentsOpenApiSidebarGroup',
   'discoveryOpenApiSidebarGroup',
+  'renderOpenApiSidebarGroup',
   `return [${sidebarSource}];`,
 );
 const sidebarArguments = [
@@ -250,7 +259,7 @@ const everyProductDocset = {
     'registry-discovery': {},
   },
 };
-const sidebar = sidebarFactory(...sidebarArguments, true, true, true, true, true, true, true, true, true, everyProductDocset,
+const sidebar = sidebarFactory(...sidebarArguments, true, true, true, true, true, true, true, true, true, true, everyProductDocset,
   true, bregOpenApiSidebarGroup, true, true, ...productOpenApiSidebarGroups);
 
 const messagingPageRoutes = [
@@ -433,6 +442,8 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
       // A docset that carries the Document Store beside Casework alone, so its
       // operations follow skipped product schemas and precede the BReg one.
       { id: 'v0.44.0', status: 'archived', availability: 'candidate', path: '/v/0.44.0/', products: { 'registry-casework': { ref: 'v0.44.0' }, 'registry-documents': { ref: 'v0.44.0' } } },
+      { id: 'v0.48.0', status: 'archived', availability: 'released', path: '/v/0.48.0/', products: { 'registry-render': { ref: 'v0.48.0' } } },
+      { id: 'v0.49.0', status: 'archived', availability: 'released', path: '/v/0.49.0/', products: { 'registry-render': { ref: 'v0.49.0' } } },
     ],
   };
   for (const [id, env, hasCasework, hasScheduling, hasRender, hasMessaging, hasBregServices, hasCoordinator, hasDocuments, hasAdapter] of [
@@ -445,12 +456,15 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
     ['v0.41.0', {}, true, false, false, true, false, true, false, false],
     ['v0.42.0', {}, false, false, false, false, false, false, false, false],
     ['v0.44.0', {}, true, false, false, false, false, false, true, false],
+    ['v0.48.0', {}, false, false, true, false, false, false, false, false],
+    ['v0.49.0', {}, false, false, true, false, false, false, false, false],
   ]) {
     const context = resolveDocsetBuildContext(docsets, { DOCS_DOCSET: id, ...env });
     const hasBregOpenApi = docsetPublishesBregOpenApi(context.selectedDocset, docsets.current);
     const hasEvidenceOid4vciOpenApi = docsetPublishesEvidenceOid4vciOpenApi(context.selectedDocset, docsets.current);
     const hasEvidenceOid4vpOpenApi = docsetPublishesEvidenceOid4vpOpenApi(context.selectedDocset, docsets.current);
     const hasDiscovery = Boolean(context.selectedDocset.products['registry-discovery']);
+    const hasRenderOpenApi = docsetPublishesRenderOpenApi(context.selectedDocset, docsets.current);
     assert.equal(context.hasCasework, hasCasework, id);
     assert.equal(context.hasScheduling, hasScheduling, id);
     assert.equal(context.hasRender, hasRender, id);
@@ -470,6 +484,7 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
       context.hasDocuments,
       context.hasAdapter,
       hasDiscovery,
+      hasRenderOpenApi,
       context.selectedDocset,
       hasBregOpenApi,
       bregOpenApiSidebarGroup,
@@ -491,13 +506,13 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
     assert.equal(docsetBreg.items.some((item) => item.label === 'Citizen chat assistant'), hasBregServices, id);
     // The BReg facility API is published by the current docset and by release
     // docsets from v0.42.0 onward, archived or not.
-    assert.equal(hasBregOpenApi, id === 'latest' || id === 'v0.42.0' || id === 'v0.44.0', id);
+    assert.equal(hasBregOpenApi, id === 'latest' || id === 'v0.42.0' || id === 'v0.44.0' || id === 'v0.48.0' || id === 'v0.49.0', id);
     assert.equal(docsetBreg.items.includes(bregOpenApiSidebarGroup), hasBregOpenApi, id);
     // The OID4VCI document is published by the current docset and by release
     // docsets from v0.20.0 onward.
     assert.equal(hasEvidenceOid4vciOpenApi, id !== 'v0.19.0', id);
-    // The OID4VP document is in no release yet, so only the current docset publishes it.
-    assert.equal(hasEvidenceOid4vpOpenApi, id === 'latest', id);
+    assert.equal(hasEvidenceOid4vpOpenApi, ['latest', 'v0.48.0', 'v0.49.0'].includes(id), id);
+    assert.equal(hasRenderOpenApi, ['latest', 'v0.49.0'].includes(id), id);
     const docsetSchemas = apiSchemaFactory(
       hasEvidenceOid4vciOpenApi,
       hasEvidenceOid4vpOpenApi,
@@ -508,12 +523,13 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
       context.hasCoordinator,
       context.hasDocuments,
       hasDiscovery,
+      hasRenderOpenApi,
       ...apiSchemaArguments,
     );
     assert.equal(
       docsetSchemas.length,
       1 + Number(hasEvidenceOid4vciOpenApi) + Number(hasEvidenceOid4vpOpenApi) + Number(hasCasework) + Number(hasScheduling) +
-        Number(hasMessaging) + Number(hasCoordinator) + Number(hasDocuments) + Number(hasDiscovery) + Number(hasBregOpenApi),
+        Number(hasMessaging) + Number(hasCoordinator) + Number(hasDocuments) + Number(hasDiscovery) + Number(hasRenderOpenApi) + Number(hasBregOpenApi),
       id,
     );
     // Each product group seats the group of its own schema and no other,
@@ -530,6 +546,9 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
       id,
     );
     assert.deepEqual(seatedGroups(docsetBreg), hasBregOpenApi ? [bregOpenApiSidebarGroup] : [], id);
+    assert.equal(docsetSchemas.includes(renderOpenApiSchema), hasRenderOpenApi, id);
+    const docsetRender = docsetSidebar.find((item) => item.label === 'Registry Render');
+    assert.deepEqual(docsetRender ? seatedGroups(docsetRender) : [], hasRenderOpenApi ? [renderOpenApiSidebarGroup] : [], id);
     const docsetDiscovery = docsetSidebar.find((item) => item.label === 'Registry Discovery');
     assert.deepEqual(
       seatedGroups(docsetDiscovery),

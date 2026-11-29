@@ -24,6 +24,7 @@ export const GENERATED_API_BASES = [
   'reference/apis/coordinator',
   'reference/apis/documents',
   'reference/apis/discovery',
+  'reference/apis/render',
   'reference/apis/breg',
 ];
 
