@@ -347,6 +347,9 @@ DISCOVERY_PROVIDER_IMPLEMENTATION_INPUTS = (
 # shared Standard Webhooks vectors, and check the documents against what the
 # clients assume.
 TYPESCRIPT_CLIENT_INPUTS = (
+    "crates/registry-discovery/openapi.json",
+    "products/evidence/generated/registry-evidence-oid4vp.openapi.json",
+    "products/render/generated/registry-render.openapi.json",
     "clients/typescript/**",
     "products/platform/scripts/check-client-assumptions.py",
     "products/platform/scripts/test_check_client_assumptions.py",

@@ -48,7 +48,12 @@ def documents(root: Path) -> list[Path]:
         names.append(entry.group("name"))
     if not names:
         raise ValueError(f"{GENERATOR}: the `inputs` table names no document")
-    return [root / "products" / name for name in names]
+    base = (root / GENERATOR).parent
+    paths = [(base / name).resolve() for name in names]
+    for path in paths:
+        if not path.is_relative_to(root):
+            raise ValueError(f"{GENERATOR}: document resolves outside the repository: {path}")
+    return paths
 
 
 def session_codes(node: object, pointer: str = "") -> list[tuple[str, str]]:
@@ -83,6 +88,7 @@ def redirects(document: dict) -> list[str]:
 
 def main(argv: list[str]) -> int:
     root = Path(argv[1]) if len(argv) > 1 else Path(__file__).resolve().parents[3]
+    root = root.resolve()
     try:
         paths = documents(root)
     except (OSError, ValueError) as error:
