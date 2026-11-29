@@ -10,9 +10,25 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 
+FORBIDDEN_CREDENTIAL_HEADERS = frozenset({
+    "authorization",
+    "registry-source-authorization",
+    "proxy-authorization",
+    "cookie",
+})
+
+
+def has_credential_header(headers):
+    return any(name.lower() in FORBIDDEN_CREDENTIAL_HEADERS for name in headers.keys())
+
+
+def header_names(headers):
+    return sorted({name.lower() for name in headers.keys()})
+
+
 def valid_signature(headers, body, key):
-    identity = headers["webhook-id"]
-    timestamp = headers["webhook-timestamp"]
+    identity = headers.get("webhook-id", "")
+    timestamp = headers.get("webhook-timestamp", "")
     if not identity or not timestamp or not timestamp.isascii() or not timestamp.isdecimal():
         return False
     if abs(int(time.time()) - int(timestamp)) > 300:
@@ -21,6 +37,28 @@ def valid_signature(headers, body, key):
     signature = "v1," + base64.b64encode(hmac.digest(key, signed, "sha256")).decode()
     return any(hmac.compare_digest(value, signature)
                for value in headers.get("webhook-signature", "").split())
+
+
+def verify_signed_event(path, headers, body, key):
+    if path != "/document-events" or has_credential_header(headers) or not valid_signature(headers, body, key):
+        return 403, None
+    try:
+        event = json.loads(body)
+    except json.JSONDecodeError:
+        return 400, None
+    if event.get("id") != headers.get("webhook-id") or event.get("type") != "document-version-rejected":
+        return 422, None
+    record = {
+        "event": "signed-hook-accepted",
+        "path": path,
+        "eventType": "document-version-rejected",
+        "eventId": event["id"],
+        "signatureVerified": True,
+        "receiverAuthority": "standard-webhooks-hmac-sha256",
+        "inboundCredentialHeaders": False,
+        "headerNames": header_names(headers),
+    }
+    return 204, record
 
 
 def main(port, fixture, authorization_path, key_path, receipt):
@@ -52,13 +90,11 @@ def main(port, fixture, authorization_path, key_path, receipt):
                     return
                 self.reply(200, b'{"verdict":"rejected"}')
                 return
-            if self.path != "/document-events" or not valid_signature(self.headers, body, key):
-                self.reply(403)
+            status, record = verify_signed_event(self.path, self.headers, body, key)
+            if status != 204:
+                self.reply(status)
                 return
-            event = json.loads(body)
-            if event["id"] != self.headers["webhook-id"] or event["type"] != "document-version-rejected":
-                self.reply(422)
-                return
+            print(json.dumps(record, sort_keys=True), flush=True)
             pending = path.with_suffix(".pending")
             pending.write_bytes(body)
             pending.replace(path)

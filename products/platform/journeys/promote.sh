@@ -62,6 +62,29 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 
 journey_init promote --value-option from -- "$@"
 
+validate_from_directory() {
+	local dir=$1 journey issuer
+	[[ -d "$dir" ]] || journey_usage_error "--from $dir is not a directory"
+	[[ -f "$dir/run.json" && -f "$dir/summary.json" ]] ||
+		journey_usage_error "$dir holds no run.json and summary.json: it is not a journey run directory"
+	journey=$(jq -er '.journey' "$dir/run.json") || journey_usage_error "cannot read the journey name in $dir/run.json"
+	if [[ "$journey" != own-provider ]]; then
+		journey_usage_error "--from $dir is a $journey run; promote.sh currently accepts only own-provider runs using keycloak"
+	fi
+	if [[ -f "$dir/own-provider.json" ]]; then
+		issuer=$(jq -er '.issuer // empty' "$dir/own-provider.json") ||
+			journey_usage_error "cannot read issuer in $dir/own-provider.json"
+		[[ "$issuer" == keycloak ]] ||
+			journey_usage_error "--from $dir used issuer $issuer; promote.sh currently accepts only own-provider runs using keycloak"
+	fi
+}
+
+FROM_OPT=''
+journey_option_value from FROM_OPT
+if [[ -n "$FROM_OPT" ]]; then
+	validate_from_directory "$FROM_OPT"
+fi
+
 journey_resolve_binaries "${JOURNEY_PRODUCTS[@]}"
 
 # The input: --from RUN_DIR, or a run of own-provider.sh that this run makes
@@ -93,9 +116,8 @@ prepare_input() {
 		[[ -d "$option" ]] || journey_usage_error "--from $option is not a directory"
 		FROM=$(CDPATH='' cd -- "$option" && pwd -P) || journey_usage_error "cannot resolve --from $option"
 	fi
-	[[ -f "$FROM/run.json" && -f "$FROM/summary.json" ]] ||
-		journey_usage_error "$FROM holds no run.json and summary.json: it is not a journey run directory"
-	INPUT_JOURNEY=$(jq -er '.journey' "$FROM/run.json") || journey_usage_error "cannot read the journey name in $FROM/run.json"
+	validate_from_directory "$FROM"
+	INPUT_JOURNEY=$(jq -er '.journey' "$FROM/run.json")
 }
 
 # The cell's product, its input and the facts the steps share.

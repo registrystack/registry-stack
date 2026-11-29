@@ -369,6 +369,37 @@ class DocumentsReceiver(unittest.TestCase):
         self.assertFalse(receiver.valid_signature({**headers, "webhook-id": "substitute"}, body, key))
         self.assertFalse(receiver.valid_signature({**headers, "webhook-timestamp": "0"}, body, key))
 
+    def test_signed_event_requires_hmac_authority_and_refuses_inbound_credentials(self):
+        spec = importlib.util.spec_from_file_location(
+            "documents_receiver", TABLES / "projects" / "documents-receiver.py",
+        )
+        receiver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(receiver)
+        key = b"disposable test verifier key only"
+        body = b'{"id":"journey-document","type":"document-version-rejected"}'
+        timestamp = str(int(time.time()))
+        signed = f"journey-document.{timestamp}.".encode() + body
+        signature = base64.b64encode(hmac.digest(key, signed, "sha256")).decode()
+        headers = {
+            "Content-Type": "application/json",
+            "webhook-id": "journey-document",
+            "webhook-timestamp": timestamp,
+            "webhook-signature": f"v1,{signature}",
+        }
+        status, record = receiver.verify_signed_event("/document-events", headers, body, key)
+        self.assertEqual(status, 204)
+        self.assertEqual(record["signatureVerified"], True)
+        self.assertEqual(record["receiverAuthority"], "standard-webhooks-hmac-sha256")
+        self.assertEqual(record["inboundCredentialHeaders"], False)
+        self.assertNotIn("authorization", record["headerNames"])
+        for header_name in ("Authorization", "Registry-Source-Authorization", "Proxy-Authorization", "Cookie"):
+            with self.subTest(header=header_name):
+                bad_status, bad_record = receiver.verify_signed_event(
+                    "/document-events", {**headers, header_name: "Bearer test-only"}, body, key
+                )
+                self.assertEqual(bad_status, 403)
+                self.assertIsNone(bad_record)
+
 
 class RequestContract(unittest.TestCase):
     def test_change_in_request_bytes_changes_contract_without_exposing_body(self):
@@ -459,6 +490,462 @@ class LoggedStage(unittest.TestCase):
                             check=True,
                         )
                     self.assertEqual(result.stdout, expected)
+
+
+class ThunderIdExpectedFailures(unittest.TestCase):
+    """Same-schema closed validation of expected-failures-thunderid.yaml."""
+
+    JOURNEY = "own-provider-thunderid"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.data = load("expected-failures-thunderid.yaml")
+        products = load("products.yaml")["products"]
+        cls.products = products
+        cls.product_ids = [p["id"] for p in products]
+        cls.rows = (
+            [("failure", r) for r in cls.data["expectedFailures"]]
+            + [("unreached", r) for r in cls.data["unreached"]]
+        )
+
+    def test_schema_and_journey_definition(self):
+        self.assertEqual(self.data["schema"], "registry.journey-expected-failures/v1")
+        self.assertEqual(tuple(self.data["journeys"]), (self.JOURNEY,))
+        steps = self.data["journeys"][self.JOURNEY]["steps"]
+        self.assertEqual(len(steps), len(set(steps)))
+        keycloak_steps = load("expected-failures.yaml")["journeys"]["own-provider"]["steps"]
+        self.assertEqual(steps, keycloak_steps)
+
+    def test_every_product_has_exactly_one_disposition(self):
+        seen: dict[tuple[str, str], list[str]] = {}
+        for kind, row in self.rows:
+            seen.setdefault(cell(row), []).append(kind)
+        for row in self.data["passes"]:
+            seen.setdefault(cell(row), []).append("pass")
+        for product in self.product_ids:
+            self.assertEqual(len(seen.get((self.JOURNEY, product), [])), 1,
+                             f"{self.JOURNEY} x {product}: {seen.get((self.JOURNEY, product))}")
+        self.assertEqual(set(seen), {(self.JOURNEY, p) for p in self.product_ids})
+
+    def test_primary_token_verifying_products_are_not_unreached(self):
+        unreached = {row["product"] for row in self.data["unreached"]}
+        for product in self.products:
+            if product["tier"] == "primary" and product["verifiesTokens"]:
+                self.assertNotIn(product["id"], unreached, product["id"])
+
+    def test_steps_basis_reasons_and_closed_codes(self):
+        steps = self.data["journeys"][self.JOURNEY]["steps"]
+        changes = set(self.data["changes"])
+        suffixes = self.data["journeyCodeSuffixes"]
+        stages = set(self.data["authenticationStages"])
+        supporting = {p["id"] for p in self.products if p["tier"] == "supporting"}
+        for kind, row in self.rows:
+            self.assertIn(row["step"], steps, f"{kind} {cell(row)}")
+            self.assertIn(row["basis"], BASES, f"{kind} {cell(row)}")
+            if row["basis"] == "observed":
+                self.assertTrue(str(row.get("observedOn", "")).strip(), cell(row))
+            self.assertTrue(row["reason"].strip(), f"{kind} {cell(row)}")
+        for row in self.data["expectedFailures"]:
+            self.assertEqual(
+                set(row) - {"observedOn"},
+                {"journey", "product", "step", "code", "removedBy", "basis", "reason"},
+                cell(row),
+            )
+            self.assertIn(row["removedBy"], changes, cell(row))
+            self.assertNotIn(row["product"], supporting, cell(row))
+            parts = row["code"].split(".")
+            valid = (
+                (parts[0] == "journey" and len(parts) == 3 and parts[1] in suffixes and parts[2] in suffixes[parts[1]])
+                or (parts[0] == "http" and len(parts) == 3 and bool(re.fullmatch(r"[1-5][0-9]{2}", parts[1])) and parts[2] in stages)
+                or (parts[0] == "product" and len(parts) >= 2 and all(re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", part) for part in parts[1:]))
+            )
+            self.assertTrue(valid, f"{cell(row)}: {row['code']}")
+        for row in self.data["unreached"]:
+            self.assertEqual(set(row) - {"observedOn"}, {"journey", "product", "step", "basis", "reason"}, cell(row))
+        for row in self.data["passes"]:
+            self.assertEqual(set(row) - {"observedOn"}, {"journey", "product", "basis"}, cell(row))
+            self.assertIn(row["basis"], BASES, cell(row))
+            if row["basis"] == "observed":
+                self.assertTrue(str(row.get("observedOn", "")).strip(), cell(row))
+
+
+class ThunderIdRecipe(unittest.TestCase):
+    @staticmethod
+    def recipe_function() -> str:
+        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        match = re.search(r"^write_thunderid_recipe\(\) \{\n.*?^\}\n", script, re.S | re.M)
+        assert match, "own-provider must define write_thunderid_recipe"
+        return match.group(0)
+
+    def test_writes_at_jwt_and_scope_without_client_actor_kinds(self):
+        function = self.recipe_function()
+        cases = (
+            ("breg", "directory-client", ["directory-client"]),
+            ("casework", "casework-client", ["casework-client"]),
+            ("messaging", "case-system", ["case-system", "operations-console"]),
+            ("scheduling", "scheduling-booking-agent", ["scheduling-booking-agent"]),
+            ("documents", "civil-registry-app", ["civil-registry-app", "citizen-portal", "case-portal", "partner-portal"]),
+            ("coordinator", "coordinator-producer", "from-policies"),
+            ("adapter", "registry-adapter-example-client", ["registry-adapter-example-client"]),
+            ("evidence", "evidence-client", None),
+            ("render", "portal", ["portal"]),
+        )
+        edit = """edit() {
+            perl -0777 -i -pe 'BEGIN { ($from, $to) = splice @ARGV, 0, 2 }
+                die "missing edit" unless s/\\Q$from\\E/$to/;' "$2" "$3" "$1"
+        }
+        journey_harness_failure() { printf '%s\\n' "$*" >&2; exit 1; }
+        """
+        for product, client, clients in cases:
+            with self.subTest(product=product), tempfile.TemporaryDirectory() as directory:
+                original = {
+                    "issuer": "https://identity.example.test",
+                    "audience": "urn:example:api",
+                    "jwksSource": {"type": "discovery"},
+                }
+                entry = {**original, "scopeClaim": "scp", "accessTokenType": "JWT"}
+                if clients is not None:
+                    entry["allowedClients"] = clients
+                oidc = {"issuers": {"main": entry}}
+                if product == "adapter":
+                    runtime = {"oidc": oidc}
+                elif product == "coordinator":
+                    runtime = {"deployment": {"authentication": oidc}}
+                else:
+                    runtime = {"authentication": {"oidc": oidc}}
+                runtime_file = Path(directory) / "runtime.yaml"
+                runtime_file.write_text(yaml.safe_dump(runtime, sort_keys=False), encoding="utf-8")
+                subprocess.run(
+                    ["bash", "-eu", "-c",
+                     function + edit +
+                     'RUNTIME_FILE=$1 CLIENT=$2 CELL=$4 TID_ISSUER=http://127.0.0.1:41234; write_thunderid_recipe "$3"',
+                     "bash", str(runtime_file), client, original["issuer"], product],
+                    check=True,
+                )
+                entry.clear()
+                entry.update(original, accessTokenType="at+jwt", scopeClaim="scope",
+                             allowedClients=clients or [client])
+                entry["issuer"] = "http://127.0.0.1:41234"
+                loaded = yaml.safe_load(runtime_file.read_text(encoding="utf-8"))
+                self.assertEqual(loaded, runtime)
+                self.assertNotIn("clientActorKinds", str(loaded))
+
+    def test_refuses_missing_issuer_or_missing_audience(self):
+        function = self.recipe_function()
+        edit = """edit() { :; }
+        journey_harness_failure() { printf '%s\\n' "$*" >&2; exit 1; }
+        """
+        bad_docs = (
+            ("missing-issuer", {"authentication": {"oidc": {"issuers": {"main": {
+                "issuer": "https://other.example.test", "audience": "urn:example:api",
+            }}}}}),
+            ("missing-audience", {"authentication": {"oidc": {"issuers": {"main": {
+                "issuer": "https://identity.example.test",
+            }}}}}),
+        )
+        for label, doc in bad_docs:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
+                runtime_file = Path(directory) / "runtime.yaml"
+                runtime_file.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+                result = subprocess.run(
+                    ["bash", "-eu", "-c",
+                     function + edit +
+                     'RUNTIME_FILE=$1 CLIENT=client CELL=casework TID_ISSUER=http://127.0.0.1:41234; write_thunderid_recipe https://identity.example.test',
+                     "bash", str(runtime_file)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(result.returncode, 0, f"{label} should have failed closed")
+
+
+class ProviderSelectionAndPromoteGuard(unittest.TestCase):
+    def test_own_provider_rejects_unknown_and_empty_issuer_values(self):
+        script = TABLES / "own-provider.sh"
+        for args in (["--issuer", "unknown"], ["--issuer", ""]):
+            with self.subTest(args=args), tempfile.TemporaryDirectory() as directory:
+                out = Path(directory) / "out"
+                result = subprocess.run(
+                    ["bash", str(script), "--out", str(out), *args],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+
+    def test_own_provider_rejects_mismatched_expected_table(self):
+        script = TABLES / "own-provider.sh"
+        cases = (
+            ("thunderid-with-keycloak-table", ["--issuer", "thunderid", "--expected", str(TABLES / "expected-failures.yaml")]),
+            ("keycloak-with-thunderid-table", ["--issuer", "keycloak", "--expected", str(TABLES / "expected-failures-thunderid.yaml")]),
+        )
+        for label, args in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
+                out = Path(directory) / "out"
+                result = subprocess.run(
+                    ["bash", str(script), "--out", str(out), *args],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+
+    def test_promote_refuses_thunderid_run_directory(self):
+        script = TABLES / "promote.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            prev = Path(directory) / "prev-run"
+            prev.mkdir()
+            (prev / "run.json").write_text(json.dumps({"journey": "own-provider-thunderid"}) + "\n", encoding="utf-8")
+            (prev / "summary.json").write_text(json.dumps({"cells": []}) + "\n", encoding="utf-8")
+            (prev / "own-provider.json").write_text(json.dumps({"issuer": "thunderid"}) + "\n", encoding="utf-8")
+            out = Path(directory) / "promote-out"
+            result = subprocess.run(
+                ["bash", str(script), "--from", str(prev), "--out", str(out)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("keycloak", result.stderr)
+
+
+class HookReceiverAndAdapterSource(unittest.TestCase):
+    def test_hook_receiver_signature_verification(self):
+        spec = importlib.util.spec_from_file_location(
+            "hook_receiver", TABLES / "projects" / "hook-receiver.py",
+        )
+        receiver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(receiver)
+        key = b"disposable test webhook key 32b!"
+        body = b'{"id":"evt-1","type":"contact-created"}'
+        ts = str(int(time.time()))
+        sig = base64.b64encode(hmac.digest(key, f"evt-1.{ts}.".encode() + body, "sha256")).decode()
+        headers = {"webhook-id": "evt-1", "webhook-timestamp": ts, "webhook-signature": f"v1,{sig}"}
+        self.assertTrue(receiver.valid_signature(headers, body, key))
+        self.assertFalse(receiver.valid_signature(headers, body + b"x", key))
+        self.assertFalse(receiver.valid_signature({**headers, "webhook-id": "other"}, body, key))
+        self.assertFalse(receiver.valid_signature({**headers, "webhook-timestamp": "1"}, body, key))
+
+        status, record = receiver.verify_signed_delivery("/events", "/events", headers, body, key, "contact-created")
+        self.assertEqual(status, 204)
+        self.assertEqual(record["event"], "signed-hook-accepted")
+        self.assertEqual(record["signatureVerified"], True)
+        self.assertEqual(record["receiverAuthority"], "standard-webhooks-hmac-sha256")
+        self.assertEqual(record["inboundCredentialHeaders"], False)
+        self.assertIn("webhook-signature", record["headerNames"])
+        self.assertNotIn("authorization", record["headerNames"])
+        for header_name in ("Authorization", "Registry-Source-Authorization", "Proxy-Authorization", "Cookie"):
+            with self.subTest(header=header_name):
+                bad_status, bad_record = receiver.verify_signed_delivery(
+                    "/events", "/events", {**headers, header_name: "Bearer test-only"}, body, key, "contact-created"
+                )
+                self.assertEqual(bad_status, 403)
+                self.assertIsNone(bad_record)
+        wrong_key_status, _ = receiver.verify_signed_delivery(
+            "/events", "/events", headers, body, b"other key material for mismatch!", "contact-created"
+        )
+        self.assertEqual(wrong_key_status, 403)
+
+    def test_assert_signed_hook_acceptance_validates_value_free_record(self):
+        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        match = re.search(r"^assert_signed_hook_acceptance\(\) \{\n.*?^\}\n", script, re.S | re.M)
+        self.assertIsNotNone(match, "own-provider must define assert_signed_hook_acceptance")
+        good = {
+            "event": "signed-hook-accepted",
+            "path": "/scheduling-events",
+            "eventType": "appointment-observer",
+            "eventId": "evt-1",
+            "signatureVerified": True,
+            "receiverAuthority": "standard-webhooks-hmac-sha256",
+            "inboundCredentialHeaders": False,
+            "headerNames": ["content-length", "content-type", "host", "webhook-id", "webhook-signature", "webhook-timestamp"],
+        }
+        cases = (
+            ("valid", json.dumps(good) + "\n", 0),
+            ("empty", "", 1),
+            ("inbound-auth", json.dumps({**good, "headerNames": [*good["headerNames"], "authorization"]}) + "\n", 1),
+            ("inbound-flag", json.dumps({**good, "inboundCredentialHeaders": True}) + "\n", 1),
+            ("unverified", json.dumps({**good, "signatureVerified": False}) + "\n", 1),
+            ("wrong-type", json.dumps({**good, "eventType": "other"}) + "\n", 1),
+        )
+        for label, content, expected_rc in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
+                log_path = Path(directory) / "receiver.stdout"
+                log_path.write_text(content, encoding="utf-8")
+                result = subprocess.run(
+                    ["bash", "-eu", "-c",
+                     match.group(0) + 'assert_signed_hook_acceptance "$1" /scheduling-events appointment-observer',
+                     "bash", str(log_path)],
+                    capture_output=True,
+                    text=True,
+                )
+                if expected_rc == 0:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0, f"{label} should have failed")
+
+    def test_adapter_source_basic_auth_check(self):
+        spec = importlib.util.spec_from_file_location(
+            "adapter_source", TABLES / "projects" / "adapter-source.py",
+        )
+        source = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(source)
+        with tempfile.TemporaryDirectory() as directory:
+            u = Path(directory) / "u"
+            p = Path(directory) / "p"
+            u.write_text("user1", encoding="utf-8")
+            p.write_text("pass1", encoding="utf-8")
+            expected = source.expected_authorization(u, p)
+            self.assertTrue(source.authorized(expected, expected))
+            self.assertFalse(source.authorized("Basic wrong", expected))
+            self.assertFalse(source.authorized("", expected))
+
+    def test_composed_fixtures_writes_valid_registration_and_runtimes(self):
+        script = TABLES / "projects" / "composed_fixtures.py"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reg_path = root / "reg.json"
+            subprocess.run(
+                ["python3", str(script), "issuer-registration", str(reg_path), "--casework-port", "18100"],
+                check=True,
+            )
+            reg = json.loads(reg_path.read_text(encoding="utf-8"))
+            self.assertLessEqual(len(reg["issuer"]["resources"]) + 1, 8)
+            self.assertEqual(
+                reg["issuer"]["exchangeIssuers"][0]["jwksEndpoint"],
+                "http://host.docker.internal:18100/.well-known/jwks.json",
+            )
+            cw_rt_path = root / "cw-rt.yaml"
+            subprocess.run(
+                ["python3", str(script), "casework-runtime", str(cw_rt_path),
+                 "--port", "18100", "--secrets", "/tmp/s", "--package", "/tmp/p",
+                 "--audit", "/tmp/a.ndjson", "--issuer", "http://127.0.0.1:18080", "--breg-port", "18081"],
+                check=True,
+            )
+            cw_rt = json.loads(cw_rt_path.read_text(encoding="utf-8"))
+            self.assertEqual(cw_rt["listener"]["bind"], "0.0.0.0:18100")
+            self.assertEqual(cw_rt["listener"]["networkExposure"], "container-private")
+
+
+class TokenAudienceAndWrongAgentChecks(unittest.TestCase):
+    @staticmethod
+    def _extract_functions(*names: str) -> str:
+        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        parts = []
+        for name in names:
+            match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.S | re.M)
+            assert match, f"own-provider must define {name}"
+            parts.append(match.group(0))
+        return "\n".join(parts)
+
+    @staticmethod
+    def _encode_payload_for_parser_test(claims: dict) -> str:
+        header = base64.urlsafe_b64encode(b'{"alg":"RS256","typ":"at+jwt"}').rstrip(b"=").decode()
+        payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode()
+        return f"{header}.{payload}.sig"
+
+    def test_token_has_scalar_audience_requires_json_string(self):
+        fn = self._extract_functions("token_has_scalar_audience")
+        cases = (
+            ("string-match", {"aud": "urn:example:api"}, True),
+            ("single-element-array-rejected", {"aud": ["urn:example:api"]}, False),
+            ("multi-element-array-rejected", {"aud": ["urn:example:api", "account"]}, False),
+            ("wrong-string", {"aud": "urn:example:other"}, False),
+            ("number-rejected", {"aud": 123}, False),
+            ("boolean-rejected", {"aud": True}, False),
+            ("null-rejected", {"aud": None}, False),
+            ("object-rejected", {"aud": {"id": "urn:example:api"}}, False),
+            ("missing-aud", {}, False),
+        )
+        for label, claims, should_pass in cases:
+            with self.subTest(case=label):
+                sample = self._encode_payload_for_parser_test(claims)
+                result = subprocess.run(
+                    ["bash", "-eu", "-c",
+                     fn + '\nTOKEN=$1\ntoken_has_scalar_audience TOKEN "urn:example:api"',
+                     "bash", sample],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode == 0, should_pass, f"{label}: {result.stderr}")
+
+    def test_token_has_audience_and_scope_handles_keycloak_array_and_string_shapes(self):
+        fn = self._extract_functions("token_has_audience_and_scope")
+        cases = (
+            ("string-aud", {"aud": "urn:example:api", "scope": "read write"}, True),
+            ("keycloak-array-aud", {"aud": ["urn:example:api", "account"], "scope": "read write"}, True),
+            ("wrong-aud-array", {"aud": ["account"], "scope": "read write"}, False),
+            ("non-string-aud-element", {"aud": [123, {"aud": "urn:example:api"}], "scope": "read write"}, False),
+            ("missing-scope", {"aud": ["urn:example:api", "account"], "scope": "other"}, False),
+            ("non-string-scope", {"aud": "urn:example:api", "scope": ["read"]}, False),
+        )
+        for label, claims, should_pass in cases:
+            with self.subTest(case=label):
+                sample = self._encode_payload_for_parser_test(claims)
+                result = subprocess.run(
+                    ["bash", "-eu", "-c",
+                     fn + '\nTOKEN=$1\ntoken_has_audience_and_scope TOKEN "urn:example:api" "read"',
+                     "bash", sample],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode == 0, should_pass, f"{label}: {result.stderr}")
+
+    def test_assert_wrong_agent_grant_refused_distinguishes_setup_and_credential_errors(self):
+        fn = self._extract_functions("assert_wrong_agent_grant_refused")
+        exact = "Casework refused the grant; check its approval, client, expiry and revocation"
+        cases = (
+            ("exact-casework-refusal", 1, "", f'Error: GrantAcquisition {{ reason: "{exact}" }}\n', False, True),
+            ("unexpected-success", 0, "/tmp/header\n", "", False, False),
+            ("broken-bootstrap-credential", 1, "", 'Error: GrantAcquisition { reason: "the configured issuer refused the bootstrap credential" }\n', False, False),
+            ("missing-fixture-client-setup", 1, "", 'Error: "use a client registered in the fixture connection"\n', False, False),
+            ("casework-unreachable", 1, "", 'Error: GrantAcquisition { reason: "the configured Casework authority is unavailable" }\n', False, False),
+            ("non-empty-stdout", 1, "/tmp/unexpected\n", f'Error: GrantAcquisition {{ reason: "{exact}" }}\n', False, False),
+            ("header-file-created", 1, "", f'Error: GrantAcquisition {{ reason: "{exact}" }}\n', True, False),
+        )
+        for label, rc, out_text, err_text, touch_header, should_pass in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                tid_root = root / "tid"
+                (tid_root / "grants").mkdir(parents=True)
+                fake_bin = root / "fake-journey-issuer"
+                body = ["#!/usr/bin/env bash", "set -euo pipefail"]
+                if touch_header:
+                    body.append(f'printf "x" >"{tid_root}/grants/other-agent-grant-1.header"')
+                if out_text:
+                    body.append(f"printf '%s' {json.dumps(out_text)}")
+                if err_text:
+                    body.append(f"printf '%s' {json.dumps(err_text)} >&2")
+                body.append(f"exit {rc}")
+                fake_bin.write_text("\n".join(body) + "\n", encoding="utf-8")
+                fake_bin.chmod(0o755)
+                result = subprocess.run(
+                    ["bash", "-eu", "-c",
+                     fn + '\nWORK=$1\nassert_wrong_agent_grant_refused "$2" "$3" "$4" other-agent grant-1',
+                     "bash", str(root), str(fake_bin), str(tid_root), str(root / "conn.json")],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode == 0, should_pass, f"{label}: stdout={result.stdout!r} stderr={result.stderr!r}")
+
+    def test_assert_casework_task_grant_binding_refusal_checks_exact_failed_check(self):
+        fn = self._extract_functions("casework_refusal_counts", "assert_casework_task_grant_binding_refusal")
+        baseline = '{"level":"INFO","fields":{"message":"request refused","decision":"refused","failed_check":"visibility","suppressed":0}}\n'
+        cases = (
+            ("exact-binding-refusal", baseline + '{"level":"INFO","fields":{"message":"request refused","decision":"refused","failed_check":"task-grant-binding","suppressed":0}}\n', True),
+            ("no-new-refusal", baseline, False),
+            ("wrong-client-authn-refusal", baseline + '{"level":"INFO","fields":{"message":"request refused","decision":"refused","failed_check":"token-client","suppressed":0}}\n', False),
+            ("wrong-scope-refusal", baseline + '{"level":"INFO","fields":{"message":"request refused","decision":"refused","failed_check":"scope","suppressed":0}}\n', False),
+            ("extra-unrelated-refusal", baseline + '{"level":"INFO","fields":{"message":"request refused","decision":"refused","failed_check":"task-grant-binding","suppressed":0}}\n{"level":"INFO","fields":{"message":"request refused","decision":"refused","failed_check":"visibility","suppressed":0}}\n', False),
+        )
+        for label, log_text, should_pass in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
+                log_path = Path(directory) / "casework.stdout"
+                log_path.write_text(log_text, encoding="utf-8")
+                result = subprocess.run(
+                    ["bash", "-eu", "-c",
+                     fn + '\nassert_casework_task_grant_binding_refusal "$1" 1 0',
+                     "bash", str(log_path)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode == 0, should_pass, f"{label}: {result.stderr}")
 
 
 if __name__ == "__main__":

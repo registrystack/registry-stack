@@ -1,0 +1,108 @@
+# The strict ratchet table for the own-provider acceptance journey using the
+# pinned ThunderID issuer (`own-provider.sh --issuer thunderid`).
+#
+# Uses the same schema (`registry.journey-expected-failures/v1`), closed code
+# vocabulary, and complete 16-product roster as expected-failures.yaml, kept
+# separate so ThunderID and Keycloak outputs and strict expectations cannot be
+# mistaken for each other. Every primary product that verifies tokens is listed
+# under `passes`; intentional exclusions are recorded under `unreached` with
+# their owning product contract.
+
+schema: registry.journey-expected-failures/v1
+
+journeys:
+  own-provider-thunderid:
+    steps: [prepare, issuer, database.provision, database.connect, start, ready, token, call, hook, stop]
+
+journeyCodeSuffixes:
+  needs: [certificate, claim-mapper, hand-written-sql, image-build, signature-verifier, hand-written-plan]
+  promote: [no-input, nothing-refused]
+  keep: [state-lost]
+  attach: [issuer-refused]
+authenticationStages: [header, algorithm, token-type, key, signature, issuer, audience, time, client, scope, profile, unavailable]
+
+changes: [posture, postgres-tls-requirement, rstack-dev-products, caller-contract]
+
+expectedFailures: []
+
+unreached:
+  - journey: own-provider-thunderid
+    product: discovery
+    step: prepare
+    basis: observed
+    observedOn: "journey run 20261129030903-2f82"
+    reason: "Discovery verifies no token and keeps no database (products.yaml: verifiesTokens=false, usesPostgres=false), so the reader's own provider and PostgreSQL have nothing to serve it."
+  - journey: own-provider-thunderid
+    product: breg-mcp
+    step: prepare
+    basis: observed
+    observedOn: "journey run 20261129030903-2f82"
+    reason: "Supporting runtime (products.yaml: tier=supporting, parent=breg). It starts beside its parent rather than through the standalone own-provider journey."
+  - journey: own-provider-thunderid
+    product: breg-review
+    step: prepare
+    basis: observed
+    observedOn: "journey run 20261129030903-2f82"
+    reason: "Supporting runtime (products.yaml: tier=supporting, parent=breg). It starts beside its parent rather than through the standalone own-provider journey."
+  - journey: own-provider-thunderid
+    product: registry-mcp
+    step: prepare
+    basis: observed
+    observedOn: "journey run 20261129030903-2f82"
+    reason: "Supporting runtime (products.yaml: tier=supporting, parent=adapter). It starts beside its parent rather than through the standalone own-provider journey."
+  - journey: own-provider-thunderid
+    product: evidence-oid4vci
+    step: prepare
+    basis: observed
+    observedOn: "journey run 20261129030903-2f82"
+    reason: "Supporting runtime (products.yaml: tier=supporting, parent=evidence). It starts beside its parent rather than through the standalone own-provider journey."
+  - journey: own-provider-thunderid
+    product: evidence-oid4vp
+    step: prepare
+    basis: observed
+    observedOn: "journey run 20261129030903-2f82"
+    reason: "Supporting runtime (products.yaml: tier=supporting, parent=evidence). It starts beside its parent rather than through the standalone own-provider journey."
+  - journey: own-provider-thunderid
+    product: adapter-job
+    step: prepare
+    basis: observed
+    observedOn: "journey run 20261129030903-2f82"
+    reason: "Supporting runtime (products.yaml: tier=supporting, parent=adapter). It starts beside its parent rather than through the standalone own-provider journey."
+
+passes:
+  - journey: own-provider-thunderid
+    product: breg
+    basis: observed
+    observedOn: "journey run 20261129030903-2f82"
+  - journey: own-provider-thunderid
+    product: casework
+    basis: observed
+    observedOn: "journey run 20261129030903-2f82"
+  - journey: own-provider-thunderid
+    product: messaging
+    basis: observed
+    observedOn: "journey run 20261129030903-2f82"
+  - journey: own-provider-thunderid
+    product: evidence
+    basis: observed
+    observedOn: "journey run 20261129030903-2f82"
+  - journey: own-provider-thunderid
+    product: scheduling
+    basis: observed
+    observedOn: "journey run 20261129030903-2f82"
+  - journey: own-provider-thunderid
+    product: documents
+    basis: observed
+    observedOn: "journey run 20261129030903-2f82"
+  - journey: own-provider-thunderid
+    product: coordinator
+    basis: observed
+    observedOn: "journey run 20261129030903-2f82"
+  - journey: own-provider-thunderid
+    product: adapter
+    basis: observed
+    observedOn: "journey run 20261129030903-2f82"
+  - journey: own-provider-thunderid
+    product: render
+    basis: observed
+    observedOn: "journey run 20261129030903-2f82"
