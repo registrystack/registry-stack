@@ -207,7 +207,8 @@ async fn exercise_production_hook_replay(operator: Option<(&Path, url::Url)>) {
         "posture",
     )
     .await;
-    assert_eq!(event.package_revision, package_digest);
+    assert_eq!(event.package_digest, package_digest);
+    assert_eq!(event.delivery_activation_id, identity.activation_id);
     receiver.enqueue(ResponsePlan::Development(204)).await;
     receiver.enqueue(ResponsePlan::Development(400)).await;
     assert_eq!(
@@ -1912,7 +1913,10 @@ async fn real_postgres_webhook_delivery_finishes_prior_package_work_after_compat
         "captured-before-upgrade",
     )
     .await;
-    assert_eq!(captured.package_revision, original_identity.activation_id);
+    assert_eq!(
+        captured.delivery_activation_id,
+        original_identity.activation_id
+    );
     assert_eq!(
         captured.data_schema,
         compiled.event_deliveries().deliveries[0].data_schema
@@ -2738,7 +2742,8 @@ struct CapturedEvent {
     compiled_delivery_id: String,
     payload: Vec<u8>,
     data_schema: String,
-    package_revision: String,
+    delivery_activation_id: String,
+    package_digest: String,
     created_at: SystemTime,
 }
 
@@ -2780,10 +2785,13 @@ async fn create_event(
         .admin
         .query_one(
             "SELECT outbox.event_id, delivery.compiled_delivery_id, outbox.payload,
-                    delivery.data_schema, delivery.package_revision, outbox.created_at
+                    delivery.data_schema, delivery.package_revision, outbox.created_at,
+                    registry.active_package_digest
              FROM registry_internal.registry_outbox AS outbox
              JOIN registry_internal.registry_webhook_deliveries AS delivery
                ON delivery.event_id = outbox.event_id
+             CROSS JOIN registry_internal.registry_state AS registry
+             WHERE registry.singleton
              ORDER BY outbox.outbox_id DESC
              LIMIT 1",
             &[],
@@ -2795,8 +2803,9 @@ async fn create_event(
         compiled_delivery_id: row.get(1),
         payload: row.get(2),
         data_schema: row.get(3),
-        package_revision: row.get(4),
+        delivery_activation_id: row.get(4),
         created_at: row.get(5),
+        package_digest: row.get(6),
     };
     let envelope: Value =
         serde_json::from_slice(&captured.payload).expect("captured event body is strict JSON");
@@ -2841,7 +2850,7 @@ async fn create_event(
                 "recordId": record_id,
                 "revision": 1,
                 "trigger": "created",
-                "packageRevision": captured.package_revision,
+                "packageRevision": captured.package_digest,
                 "values": {
                     "label": label,
                     "restricted_note": RECORD_VALUE_CANARY,
@@ -3071,7 +3080,7 @@ async fn audit_outcomes(
         .key_hasher()
         .audit_reference_hash(
             "breg-hook-event-v1",
-            &event.package_revision,
+            &event.delivery_activation_id,
             &event.event_id.to_string(),
         )
         .expect("test can derive the keyed event reference");
@@ -3079,7 +3088,7 @@ async fn audit_outcomes(
         .key_hasher()
         .audit_reference_hash(
             "breg-hook-delivery-v1",
-            &event.package_revision,
+            &event.delivery_activation_id,
             &event.compiled_delivery_id,
         )
         .expect("test can derive the keyed delivery reference");
@@ -3391,7 +3400,7 @@ impl DestinationFixture {
             .replace("  pool:\n", "  testOnlyPlaintext: true\n  pool:\n")
             .replace(
                 "package:\n",
-                &format!("package:\n  expectedDigest: {}\n", event.package_revision),
+                &format!("package:\n  expectedDigest: {}\n", event.package_digest),
             )
             .replace(
                 "migration: registry_migration",
