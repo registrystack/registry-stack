@@ -1,13 +1,10 @@
 'use strict';
 
 const { readFileSync, writeFileSync } = require('node:fs');
-const { join, resolve } = require('node:path');
 
-// Defaults to the committed loader; `check:types` passes the loader it
-// generates beside it for comparison.
-const loader = process.argv[2] === undefined
-  ? join(__dirname, '..', 'index.js')
-  : resolve(process.argv[2]);
+// Package scripts run in the binding directory. The drift check passes the
+// temporary loader it generated beside index.js.
+const loader = process.argv[2] ?? 'index.js';
 const source = readFileSync(loader, 'utf8');
 const generatedPattern = /^  if \(!wasiBindingLoaded && \(!__napiWasiFlavorRequested \|\| __napiWasiFlavor === (['"])wasm32-wasi\1\)\) \{$/gm;
 const normalizedPattern = /^  if \(!__napiWasiFlavorRequested \|\| __napiWasiFlavor === (['"])wasm32-wasi\1\) \{$/gm;
