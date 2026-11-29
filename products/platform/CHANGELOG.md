@@ -605,10 +605,10 @@
 - Caller contract: `registry-platform-oidc` builds an issuer entry from the
   shared configuration block. `TokenVerifierConfig::for_caller_issuer` takes a
   `CallerIssuerCore`, the allowed algorithms and, for a `from-package` or
-  `from-policies` client rule, the resolved client list. It applies the issuer,
+  `from-access-profiles` client rule, the resolved client list. It applies the issuer,
   the audience, the access-token type set, the scope claim and the client rule,
   and the product adds its own members. Without a resolved list, a
-  `from-package` or `from-policies` rule is refused as `UnresolvedClients`.
+  `from-package` or `from-access-profiles` rule is refused as `UnresolvedClients`.
   `access_token_types` maps `accessTokenType` to its type set,
   `DeclaredKinds::from_core` reads `actorKind` and `clientActorKinds`
   (refusing both at once as `ActorKindTwice`), and `ActorKind` converts from

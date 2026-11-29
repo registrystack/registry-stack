@@ -50,9 +50,9 @@ A token carrying an `act` claim receives `401 authentication.refused`. The profi
   `release-admission-hold`, `complete-execution-recovery`, and `retain` act on every workflow at once
   and need `operator: true` on the profile.
 
-A resolved caller refused an action answers `403 operation.not-authorized`. Run ownership and the
-idempotency scope come from the token's exact verified `iss` and `sub`, never from input fields;
-input identifiers and grant references manufacture no caller authority. Coordinator does not
+A resolved caller refused an action answers `403 operation.not-authorized`.
+Run ownership and the idempotency scope bind to the exact verified issuer (`iss`), subject (`sub`),
+and client identifier. Input identifiers and grant references confer no caller authority. Coordinator does not
 compare input identifiers with the caller's subject, so the calling backend must already have
 authorised them for the person the run concerns. A caller allowed to start
 a run gains no authority over the products its workflow calls: each call uses the identity the operator
@@ -61,6 +61,7 @@ configured for that connection, and the receiving product decides it.
 {/* Evidence: crates/registry-coordinator/src/access.rs, AccessProfile, subjects and
     deployment_wide_actions_need_an_operator_policy_listing_the_action_and_no_workflow;
     crates/registry-coordinator/src/deployment.rs;
+    crates/registry-coordinator/src/store/recovery.rs, owner;
     products/coordinator/README.md, Package and deploy. */}
 
 ## Discover a workflow
@@ -82,8 +83,8 @@ clients; they validate returned workflow identity and declared outcome names. Th
 `Idempotency-Key` header of 1 to 256 bytes. An admitted start answers `200` with the run's status,
 admitted under the named workflow's active definition only when its revision matches.
 
-The same key from the same verified issuer and subject returns the original run for the
-same workflow revision and input. A conflicting revision or input answers
+Reusing the key with the same verified issuer, subject, client identifier, workflow revision and
+input returns the original run. A conflicting revision or input answers
 `409 idempotency.key-reused`. Retain the exact original revision during unknown-admission recovery,
 even if activation changes. A new workflow version
 cannot reinterpret a repeated key. A fresh key is a fresh run, so a client that does not know
@@ -96,7 +97,7 @@ whether a start was admitted resends it under its original key.
 
 A start is refused before admission when:
 
-- the caller's policy does not list the workflow, with `403 operation.not-authorized`;
+- the caller's access profile does not list the workflow, with `403 operation.not-authorized`;
 - the profile lists the workflow but the deployment does not serve it, with `404 workflow.not-served`;
 - the expected revision differs from the active revision, with `409 workflow.revision-mismatch`;
 - the input does not satisfy the workflow's input schema and value bounds, with `400 input.invalid`;
@@ -140,9 +141,9 @@ that took a completion wait's authored cleanup path. A finished run adds its `ou
 workflow declares. A failed run adds its `failureCode`, and `failurePath` when the failure concerns a
 call input: an RFC 6901 pointer into that input, never the value.
 
-A run that does not exist, a run another caller owns, and a run in a workflow the caller's policy does
-not list all answer the same `404 run.not-visible`. An operator policy reaches every owner's runs
-in the workflows it lists.
+A run that does not exist, a run another caller owns, and a run in a workflow outside the caller's
+access profile all answer the same `404 run.not-visible`. An operator profile reaches every owner's
+runs in the workflows it lists.
 
 {/* Evidence: products/coordinator/generated/openapi/coordinator.openapi.json, RunStatus;
     crates/registry-coordinator/src/store.rs, status_from_row;

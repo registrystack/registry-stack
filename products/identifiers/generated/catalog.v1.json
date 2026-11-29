@@ -5983,11 +5983,11 @@
       "description": "Registry Coordinator runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/runtime.rs",
-        "sha256": "ea5b398d0e9dba0bd0561360847d1b176c1de5e36d0a4ad1d4bcc3823c371816"
+        "sha256": "c0d0267ec81eac40b0f73dcc331f174d526ae32658a2be1609682f1d136e30cf"
       },
       "artifact": {
         "path": "products/coordinator/generated/runtime/runtime.schema.json",
-        "sha256": "d78608e16d28844c2d1236e35138f8eb2af9f5802dea30958cef2d7d04aa1991",
+        "sha256": "131466a7fe178d178cd7121eddd15a7bd9229c36a570ad378cd2bff5658c7e7f",
         "mediaType": "application/schema+json"
       }
     },
@@ -6833,7 +6833,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/dev.v1alpha1.schema.json",
-        "sha256": "0a194c7ca5a08f2686890575b312a278a0b34323cf653302b31d1a8c6153c2cd",
+        "sha256": "a9427f461bda71fd6c3db9d04b850b3dfb70e51d6fcfa78cc98bf6129e46904f",
         "mediaType": "application/schema+json"
       }
     },
