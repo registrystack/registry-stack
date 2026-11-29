@@ -623,7 +623,8 @@
           "503": {
             "$ref": "#/components/responses/Unavailable"
           }
-        }
+        },
+        "summary": "Check liveness"
       }
     },
     "/openapi.json": {
@@ -661,7 +662,8 @@
           "503": {
             "$ref": "#/components/responses/Unavailable"
           }
-        }
+        },
+        "summary": "Read the OpenAPI document"
       }
     },
     "/ready": {
@@ -716,7 +718,8 @@
           "503": {
             "$ref": "#/components/responses/Unavailable"
           }
-        }
+        },
+        "summary": "Check readiness"
       }
     },
     "/v1/evidence-types/resolve": {
@@ -751,7 +754,8 @@
           "503": {
             "$ref": "#/components/responses/Unavailable"
           }
-        }
+        },
+        "summary": "Resolve evidence types for a requirement"
       }
     },
     "/v1/services": {
@@ -898,6 +902,7 @@
             "$ref": "#/components/responses/Unavailable"
           }
         },
+        "summary": "Search service descriptions",
         "x-registry-maximum-decoded-query-value-characters": 4876,
         "x-registry-maximum-query-bytes": 65536
       }

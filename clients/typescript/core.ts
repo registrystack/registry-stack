@@ -69,6 +69,7 @@ export interface Operation {
   commaQuery?: string[]
   problemValidators?: Record<string, (value: unknown) => boolean>
   tracedProblems?: string[]
+  oauthErrorValidators?: Record<string, (value: unknown) => boolean>
   responses: Record<number, readonly ResponseVariant[]>
 }
 
@@ -95,6 +96,7 @@ interface ErrorInfo {
   kind: ErrorKind
   status?: number
   problem?: Record<string, unknown>
+  oauthError?: string
   raw?: Uint8Array
   idempotencyKey?: string
   outcomeUnknown: boolean
@@ -114,6 +116,7 @@ export class RegistryError extends Error implements ErrorInfo {
   readonly reason: ErrorReason
   readonly status?: number
   readonly problem?: Record<string, unknown>
+  readonly oauthError?: string
   readonly #raw?: Uint8Array
   get raw(): Uint8Array | undefined { return this.#raw?.slice() }
   readonly idempotencyKey?: string
@@ -132,6 +135,7 @@ export class RegistryError extends Error implements ErrorInfo {
     this.reason = info.reason
     this.status = info.status
     this.problem = info.problem
+    this.oauthError = info.oauthError
     this.#raw = info.raw
     this.idempotencyKey = info.idempotencyKey
     this.outcomeUnknown = info.outcomeUnknown
@@ -373,7 +377,7 @@ const xhrConstructor = (): (new () => XhrRequest) | undefined => {
 
 function xhrBytes(Request: new () => XhrRequest, url: URL, method: string, headers: Headers, body: RequestBody,
     signal: AbortSignal, answerLimit: (head: ResponseHead) => number, progress: Progress,
-    receive: (head: ResponseHead) => void, moved: () => void, download: boolean): Promise<Uint8Array> {
+    receive: (head: ResponseHead) => void, moved: () => void, download: () => boolean): Promise<Uint8Array> {
   let abort: (() => void) | undefined
   return new Promise<Uint8Array>((resolve, reject) => {
     const request = new Request()
@@ -413,7 +417,7 @@ function xhrBytes(Request: new () => XhrRequest, url: URL, method: string, heade
       moved()
     }
     const reportDownload = (loaded: number) => {
-      if (!download || !head || head.status < 200 || head.status >= 300 || loaded <= lastDownloaded) return
+      if (!download() || !head || head.status < 200 || head.status >= 300 || loaded <= lastDownloaded) return
       lastDownloaded = loaded
       const total = responseLength(head.headers)
       progress(loaded, total !== undefined && total >= loaded ? total : undefined)
@@ -594,7 +598,12 @@ export class Transport {
     const deadline = new AbortController()
     // A JSON call has one deadline for the whole exchange. A byte transfer restarts it
     // while bytes move, so it fails only when the transfer stalls.
-    const transfer = isTransfer(operation)
+    const successVariants = Object.entries(operation.responses)
+      .filter(([status]) => Number(status) >= 200 && Number(status) < 300)
+      .flatMap(([, variants]) => variants)
+    const mixedResponse = successVariants.some(variant => variant.mode === 'binary')
+      && successVariants.some(variant => variant.mode === 'json')
+    let transfer = !mixedResponse && isTransfer(operation)
     let timer: ReturnType<typeof setTimeout> | undefined
     const wait = (ms: number) => {
       clearTimeout(timer)
@@ -605,6 +614,7 @@ export class Transport {
     let raw: Uint8Array | undefined
     let developmentPeer = false
     let problem: Record<string, unknown> | undefined
+    let oauthError: string | undefined
     let idempotencyKey: string | undefined
     let token: string | undefined
     let dispatched = false
@@ -619,7 +629,7 @@ export class Transport {
         (reason === 'timeout' || reason === 'aborted') && (status < 400 || status >= 500)
       )
       ownError = new RegistryError({
-        kind, reason, status: status === 0 ? undefined : status, raw, problem,
+        kind, reason, status: status === 0 ? undefined : status, raw, problem, oauthError,
         // Only the two failures a developer must route to a service name it.
         product: pageMode && status === 401 && (reason === 'configuration' || reason === 'too-large')
           ? operation.product ?? 'registry' : undefined,
@@ -632,6 +642,12 @@ export class Transport {
     }
     const receive = (head: ResponseHead) => {
       response = head
+      if (mixedResponse) {
+        const media = mediaType(head.headers.get('content-type'))
+        transfer = operation.responses[head.status]?.some(variant =>
+          variant.mode === 'binary' && (mediaType(variant.mediaType ?? null) === media
+            || variant.mediaType === '*/*' && media !== '' && !isJsonMedia(media))) ?? false
+      }
       developmentPeer = head.headers.get('registry-posture')?.split(',').some(value =>
         /^[\t\n\f\r ]*development[\t\n\f\r ]*$/u.test(value)) ?? false
       if (developmentPeer && this.#options.refuseDevelopmentPeer) {
@@ -643,7 +659,6 @@ export class Transport {
       const signal = callerSignal ? AbortSignal.any([deadline.signal, callerSignal]) : deadline.signal
       const cap = values.maxResponseBytes
       if (cap !== undefined && (!Number.isSafeInteger(cap) || cap < 1)) throw new InputError('Invalid response cap')
-      const limit = cap ?? (transfer ? Number.POSITIVE_INFINITY : this.#limit)
       if (operation.keyed) {
         idempotencyKey = values.idempotencyKey
         if (operation.requiresExistingKey && !idempotencyKey) {
@@ -697,19 +712,19 @@ export class Transport {
       stage = 'network'
       dispatched = true
       // Only page-mode calls send cookies, and only to the page's own origin.
-      const progress = (transfer || operation.signed) && values.onProgress ? progressReporter(values.onProgress) : undefined
-      const downloads = progress && Object.values(operation.responses).some(variants => variants.some(variant => variant.mode === 'binary'))
+      const progress = (transfer || mixedResponse || operation.signed) && values.onProgress ? progressReporter(values.onProgress) : undefined
+      const downloads = progress && successVariants.some(variant => variant.mode === 'binary')
       const size = bodySize(body)
       if (transfer) wait(this.#timeout + uploadAllowanceMs(size))
       const moved = () => { if (transfer) wait(this.#timeout) }
       // A session answer is small, so a page 401 or 503 is read up to the larger of the call's cap
       // and the client default.
       const answerLimit = (head: ResponseHead) => pageMode && (head.status === 401 || head.status === 503)
-        ? Math.max(cap ?? 0, this.#limit) : limit
+        ? Math.max(cap ?? 0, this.#limit) : cap ?? (transfer ? Number.POSITIVE_INFINITY : this.#limit)
       const Xhr = xhrConstructor()
       if (pageMode && progress && body !== undefined && Xhr !== undefined) {
         raw = await xhrBytes(Xhr, url, operation.method, headers, body, signal, answerLimit, progress,
-          receive, moved, downloads === true)
+          receive, moved, () => downloads === true && transfer)
       } else {
         const fetched = await abortable(fetcher(url, {
           method: operation.method, headers, body, redirect: 'manual', credentials: pageMode ? 'same-origin' : 'omit', signal,
@@ -723,7 +738,7 @@ export class Transport {
         moved()
         if (body !== undefined) progress?.(size, size)
         raw = await readBytes(fetched, answerLimit(fetched), signal, moved,
-          downloads && fetched.ok ? progress : undefined)
+          downloads && transfer && fetched.ok ? progress : undefined)
       }
       if (!response) throw new Error('Registry request failed')
       signal.throwIfAborted()
@@ -751,9 +766,21 @@ export class Transport {
               && (!operation.tracedProblems?.includes(problemStatus) || matchesTrace(response.headers, candidate.traceId))
               && (!token || !containsCredential(candidate, token))) problem = candidate
         }
+        const validateOAuthError = operation.oauthErrorValidators?.[response.status]
+        if (validateOAuthError && media === 'application/json') {
+          let candidate: unknown
+          try {
+            candidate = decodeJson(raw)
+          } catch (error) {
+            if (error instanceof UnsafeInteger) throw error
+          }
+          if (validateOAuthError(candidate) && candidate && typeof candidate === 'object'
+              && 'error' in candidate && typeof candidate.error === 'string'
+              && (!token || !containsCredential(candidate, token))) oauthError = candidate.error
+        }
         if (response.status === 401 && pageMode) throw failure('refused', 'configuration')
         const kind = response.status >= 500 || response.status === 0 ? 'unreachable'
-          : response.status >= 400 && problem ? 'refused' : 'unexpected'
+          : response.status >= 400 && (problem || oauthError) ? 'refused' : 'unexpected'
         throw failure(kind, response.status === 412 ? 'stale' : 'status')
       }
       const variant = variants.find(entry => entry.mediaType !== undefined &&

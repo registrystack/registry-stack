@@ -97,6 +97,10 @@ const verifier = new Client(new Transport({
 const { data } = await verifier.call('createPresentationSession', { body: { policy: 'licence' } })
 ```
 
+A valid OAuth error from `receiveWalletResponse` is available as
+`RegistryError.oauthError`. A wallet error returned by `readPresentation`
+includes its category in `RegistryError.problem`.
+
 ### Registry Discovery
 
 Connect to a public index without a token. Search returns the complete bounded
@@ -382,6 +386,8 @@ response. The default response cap is 8 MiB and can be set with
 A byte transfer is an operation whose request body is not JSON or form fields,
 such as a document upload. An operation whose success answer is read as bytes,
 such as a download, is one too.
+When Render offers both PDF and JSON, the response media type selects the
+transfer rules. A JSON response uses the whole-call deadline and JSON cap.
 
 - An upload body is a `Uint8Array`, a string, or a `Blob` such as a `File` from
   a file input. A `Blob` is sent as given.

@@ -230,6 +230,12 @@ export function generate(source: string, settings: Settings = {}): string {
   const rules = new Map<string, Node | boolean>()
   const aliases = new Map<string, string>()
   const schemas = doc.components?.schemas ?? {}
+  // Discovery publishes its exact emission inventory. Clients also accept future
+  // problem types in that namespace, using the same compatibility rules as the Rust client.
+  const discoveryProblems = title === 'Registry Discovery' && Array.isArray(schemas.Problem?.oneOf)
+    ? schemas.Problem.oneOf.map(({ properties }: Node) =>
+      [properties.type.const, { title: properties.title.const, status: properties.status.const, code: properties.code.const }])
+    : undefined
   for (const [name] of members(schemas)) {
     const pointer = '/components/schemas/' + escape(name)
     const alias = 'Schema_' + identifier(name)
@@ -668,7 +674,12 @@ export function generate(source: string, settings: Settings = {}): string {
           if (!success) {
             if (spec.schema !== undefined) {
               audit(spec.schema, schemaAt)
-              if (media === 'application/problem+json') validationRoots.add(schemaAt)
+              if (media === 'application/problem+json' && !discoveryProblems) validationRoots.add(schemaAt)
+              if (media === 'application/json' && spec.schema.$ref === '#/components/schemas/OAuthError') {
+                validationRoots.add(schemaAt)
+                definition.oauthErrors ??= {}
+                definition.oauthErrors[status] = schemaAt
+              }
             }
             continue
           }
@@ -706,7 +717,7 @@ export function generate(source: string, settings: Settings = {}): string {
           answerTypes.set(status, statusTypes)
           for (const type of statusTypes) resultTypes.add(type)
         }
-        if ((Number(status) >= 400 || status === 'default') && content.some(([media, spec]) => media === 'application/problem+json' && spec.schema !== undefined)) {
+        if (!discoveryProblems && (Number(status) >= 400 || status === 'default') && content.some(([media, spec]) => media === 'application/problem+json' && spec.schema !== undefined)) {
           definition.problems ??= {}
           definition.problems[status] = child(child(child(at, 'content'), 'application/problem+json'), 'schema')
           for (const [name, header] of members(response.headers)) {
@@ -990,7 +1001,23 @@ export function generate(source: string, settings: Settings = {}): string {
     ...compiledRules.map(([pointer, rule]) => '  [' + quote(pointer) + ', JSON.parse(' + quote(quote(rule)) + ')],'),
     '])',
     'const routes: Record<string, Operation> = Object.create(null)',
-    'type Definition = Omit<Operation, "responses"> & { problems?: Record<string, string>; responses: Record<number, Array<ResponseVariant & { rule?: string }>> }',
+    ...(discoveryProblems ? [
+      'const knownProblems: Record<string, { title: string; status: number; code: string }> = Object.fromEntries(' + quote(discoveryProblems) + ')',
+      'function discoveryProblem(value: unknown): boolean {',
+      '  if (!value || typeof value !== "object") return false',
+      '  const { type, title, status, code } = value as Record<string, unknown>',
+      '  if (typeof type !== "string" || typeof title !== "string" || typeof status !== "number" || status < 400 || status >= 600) return false',
+      '  const known = Object.hasOwn(knownProblems, type) ? knownProblems[type] : undefined',
+      '  if (known) return known.title === title && known.status === status && (code === undefined || known.code === code)',
+      '  const prefix = "https://id.registrystack.org/problems/registry-discovery/"',
+      '  const suffix = type.slice(prefix.length)',
+      '  return type.startsWith(prefix) && suffix.length <= 128 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(suffix)',
+      '    && title.length > 0 && [...title].length <= 128 && !/\\p{Cc}/u.test(title)',
+      '}',
+    ] : []),
+    'type Definition = Omit<Operation, "responses"> & { problems?: Record<string, string>;' +
+      (schemas.OAuthError ? ' oauthErrors?: Record<string, string>;' : '') +
+      ' responses: Record<number, Array<ResponseVariant & { rule?: string }>> }',
     'const definitions: Record<string, Definition> = Object.fromEntries([',
     ...members(definitions).map(([id, definition]) => '  [' + quote(id) + ', JSON.parse(' + quote(quote(definition)) + ')],'),
     '])',
@@ -999,7 +1026,11 @@ export function generate(source: string, settings: Settings = {}): string {
     '  for (const [status, variants] of Object.entries(definition.responses)) {',
     '    responses[Number(status)] = variants.map(variant => ({ ...variant, validate: variant.rule === undefined ? undefined : validator(rules, rules[variant.rule]) }))',
     '  }',
-    '  routes[id] = { ...definition, ' + (product ? 'product: ' + quote(product) + ', ' : '') + 'responses, problemValidators: Object.fromEntries(Object.entries(definition.problems ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule])])) }',
+    '  routes[id] = { ...definition, ' + (product ? 'product: ' + quote(product) + ', ' : '') + 'responses, ' +
+      (discoveryProblems
+        ? 'problemValidators: { default: discoveryProblem }, tracedProblems: ["default"]'
+        : 'problemValidators: Object.fromEntries(Object.entries(definition.problems ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule])]))') +
+      (schemas.OAuthError ? ', oauthErrorValidators: Object.fromEntries(Object.entries(definition.oauthErrors ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule])]))' : '') + ' }',
     '}',
     '',
     'export class Client {',

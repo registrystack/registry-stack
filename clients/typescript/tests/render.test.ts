@@ -21,7 +21,9 @@ test('Render renders and seals bytes, correlates calls, and refreshes bearer cre
       switch (path) {
         case '/health': return Response.json({ status: 'ok', ...versions })
         case '/ready': return Response.json({ status: 'ready', posture: 'development', developmentSettings: [] })
-        case '/v1/document-types': return Response.json({ ...versions, documentTypes: [{ id: 'notice', version: 1 }] })
+        case '/v1/document-types': return Response.json({ ...versions, documentTypes: [{
+          id: 'notice', version: 1, entry: 'templates/notice.typ', labels: ['en'], pdfStandard: null, schema: null,
+        }] })
         case '/v1/render/notice':
         case '/v1/seal/notice': {
           const key = headers.get('idempotency-key')
@@ -59,4 +61,81 @@ test('Render decodes an invalid render request to RegistryError', async () => {
   await assert.rejects(client.call('postV1RenderByType', {
     path: { type: 'notice' }, body: { issuedAt: '2026-01-01T00:00:00Z', data: {} },
   }), (error: unknown) => error instanceof RegistryError && error.status === 400 && error.code === problem.code)
+})
+
+test('Render bounds negotiated JSON responses and decodes both envelopes', async () => {
+  const digest = 'sha256:' + 'a'.repeat(64)
+  const envelope = { pdfBase64: 'JVBERg==', pdfDigest: digest, dataDigest: digest, documentVersion: '1', warnings: [] }
+  const sealed = { ...envelope, documentDigest: digest, signedFileDigest: digest, packageDigest: digest,
+    seal: { id: 'fixture', level: 'B-B', certificateDigest: digest } }
+  let extra = ''
+  const client = new Client(new Transport({
+    baseUrl: 'https://render.example',
+    maxResponseBytes: 1024,
+    fetch: async (url, init) => {
+      assert.equal(new Headers(init?.headers).get('accept'), 'application/json')
+      return Response.json({ ...(String(url).includes('/seal/') ? sealed : envelope), extra })
+    },
+  }))
+  const values = { path: { type: 'notice' }, body: { issuedAt: '2026-01-01T00:00:00Z', data: {} },
+    accept: 'application/json' as const }
+  for (const operation of ['postV1RenderByType', 'postV1SealByType'] as const) {
+    extra = ''
+    const { data } = await client.call(operation, values)
+    assert.ok('pdfBase64' in data)
+    assert.equal(data.pdfBase64, envelope.pdfBase64)
+    extra = 'x'.repeat(1024)
+    await assert.rejects(client.call(operation, values),
+      (error: unknown) => error instanceof RegistryError && error.reason === 'too-large')
+  }
+})
+
+test('Render exposes anonymous OpenAPI and preserves inventory and seal refusals', async () => {
+  let status = 200
+  const problem = { type: 'about:blank', title: 'Refused', detail: 'Fixture refusal',
+    code: 'render.not-found', traceId: 'a'.repeat(32) }
+  const client = new Client(new Transport({
+    baseUrl: 'https://render.example',
+    token: () => 'fixture-bearer',
+    fetch: async (url, init) => {
+      if (String(url).endsWith('/openapi.json')) {
+        assert.equal(new Headers(init?.headers).has('authorization'), false)
+        return Response.json({ openapi: '3.1.0', info: { title: 'Registry Render', version: '1.0.0' }, paths: {} })
+      }
+      return Response.json({ ...problem, status }, { status, headers: { 'content-type': 'application/problem+json' } })
+    },
+  }))
+  assert.equal((await client.call('getOpenapiJson')).data.openapi, '3.1.0')
+  for (status of [401, 403, 503]) {
+    await assert.rejects(client.call('getV1DocumentTypes'), (error: unknown) =>
+      error instanceof RegistryError && error.code === problem.code && error.traceId === problem.traceId
+      && error.kind === (status === 503 ? 'unreachable' : 'refused'))
+  }
+  status = 404
+  await assert.rejects(client.call('postV1SealByType', {
+    path: { type: 'notice' }, body: { issuedAt: '2026-01-01T00:00:00Z', data: {} },
+  }), (error: unknown) => error instanceof RegistryError && error.kind === 'refused' && error.code === problem.code)
+})
+
+test('A moving Render JSON response keeps the whole-call deadline', async () => {
+  const client = new Client(new Transport({
+    baseUrl: 'https://render.example',
+    timeoutMs: 150,
+    fetch: async () => new Response(new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await new Promise(resolve => setTimeout(resolve, 20))
+        controller.enqueue(new Uint8Array([32]))
+      },
+    }), { headers: { 'content-type': 'application/json' } }),
+  }))
+  const caller = new AbortController()
+  const stop = setTimeout(() => caller.abort(), 500)
+  try {
+    await assert.rejects(client.call('postV1RenderByType', {
+      path: { type: 'notice' }, body: { issuedAt: '2026-01-01T00:00:00Z', data: {} },
+      accept: 'application/json', signal: caller.signal,
+    }), (error: unknown) => error instanceof RegistryError && error.reason === 'timeout' && error.status === 200)
+  } finally {
+    clearTimeout(stop)
+  }
 })
