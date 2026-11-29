@@ -67,7 +67,7 @@ export interface Operation {
   requestMediaType?: string
   requestMediaTypes?: string[]
   commaQuery?: string[]
-  problemValidators?: Record<string, (value: unknown) => boolean>
+  problemValidators?: Record<string, (value: unknown, headers: Headers) => boolean>
   tracedProblems?: string[]
   oauthErrorValidators?: Record<string, (value: unknown) => boolean>
   responses: Record<number, readonly ResponseVariant[]>
@@ -275,7 +275,7 @@ function retryAfter(value: string | null): number | undefined {
   return seconds >= 1 && seconds <= 86_400 ? seconds : undefined
 }
 
-function matchesTrace(headers: Headers, trace: unknown): boolean {
+export function matchesTrace(headers: Headers, trace: unknown): boolean {
   const match = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/u.exec(headers.get('traceparent') ?? '')
   return Boolean(match && match[1] === trace && !/^0+$/u.test(match[1]!) && !/^0+$/u.test(match[2]!))
 }
@@ -761,7 +761,7 @@ export class Transport {
           } catch (error) {
             if (!pageMode || response.status !== 401 || !(error instanceof UnsafeInteger)) throw error
           }
-          if (candidate && candidate.status === response.status && validate(candidate)
+          if (candidate && candidate.status === response.status && validate(candidate, response.headers)
               && (!operation.messaging || matchesMessagingProblem(response.headers, candidate))
               && (!operation.tracedProblems?.includes(problemStatus) || matchesTrace(response.headers, candidate.traceId))
               && (!token || !containsCredential(candidate, token))) problem = candidate

@@ -952,6 +952,7 @@ export function generate(source: string, settings: Settings = {}): string {
     '// Source SHA-256 ' + sourceHash,
     ...[...used].sort().map(pointer => '// Unconstrained JSON ' + pointer),
     'import { assertClientVersion, type Transport, type Answer, type CallOptions, type JsonValue, type Operation, type Page, type RequestValues, type ResponseVariant, type WireBytes, type WireText } from ' + quote(settings.coreImport ?? packageName + '/core'),
+    ...(discoveryProblems ? ['import { matchesTrace } from ' + quote(settings.coreImport ?? packageName + '/core')] : []),
     ...(availability.length ? ['import { actionAvailability, type ActionAvailability, type DescribeOptions } from ' + quote(settings.coreImport ?? packageName + '/core')] : []),
     ...(availabilityReasons.size ? ['import { sentence } from ' + quote(settings.coreImport ?? packageName + '/core')] : []),
     'import { validator } from ' + quote(settings.schemaImport ?? packageName + '/schema'),
@@ -1003,11 +1004,12 @@ export function generate(source: string, settings: Settings = {}): string {
     'const routes: Record<string, Operation> = Object.create(null)',
     ...(discoveryProblems ? [
       'const knownProblems: Record<string, { title: string; status: number; code: string }> = Object.fromEntries(' + quote(discoveryProblems) + ')',
-      'function discoveryProblem(value: unknown): boolean {',
+      'function discoveryProblem(value: unknown, headers: Headers): boolean {',
       '  if (!value || typeof value !== "object") return false',
-      '  const { type, title, status, code } = value as Record<string, unknown>',
+      '  const { type, title, status, code, traceId } = value as Record<string, unknown>',
       '  if (typeof type !== "string" || typeof title !== "string" || typeof status !== "number" || status < 400 || status >= 600) return false',
       '  const known = Object.hasOwn(knownProblems, type) ? knownProblems[type] : undefined',
+      '  if ((known || traceId !== undefined || headers.has("traceparent")) && !matchesTrace(headers, traceId)) return false',
       '  if (known) return known.title === title && known.status === status && (code === undefined || known.code === code)',
       '  const prefix = "https://id.registrystack.org/problems/registry-discovery/"',
       '  const suffix = type.slice(prefix.length)',
@@ -1028,7 +1030,7 @@ export function generate(source: string, settings: Settings = {}): string {
     '  }',
     '  routes[id] = { ...definition, ' + (product ? 'product: ' + quote(product) + ', ' : '') + 'responses, ' +
       (discoveryProblems
-        ? 'problemValidators: { default: discoveryProblem }, tracedProblems: ["default"]'
+        ? 'problemValidators: { default: discoveryProblem }'
         : 'problemValidators: Object.fromEntries(Object.entries(definition.problems ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule])]))') +
       (schemas.OAuthError ? ', oauthErrorValidators: Object.fromEntries(Object.entries(definition.oauthErrors ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule])]))' : '') + ' }',
     '}',
