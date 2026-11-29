@@ -45,7 +45,7 @@ For the bearer token settings and status codes used by protected routes, see
   algorithm against the matching OIDC issuer entry. It never trusts a proxy identity header or falls
   back to an alternate principal claim.
 - **Authorise.** One complete grant and authority path must match the requester, requirement,
-  purpose, subject roles, selector profiles, origin, authority, and audience. Authorisation finishes
+  purpose, subject roles, lookups, origin, authority, and audience. Authorisation finishes
   before source credential resolution or source access.
 - **Serve.** The core runs only the governed source routes, validates typed concepts, and
   constructs an answer that carries only the requirement's declared concepts, each in its closed

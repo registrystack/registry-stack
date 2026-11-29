@@ -66,7 +66,7 @@ subjects:
 ```
 
 Each role selects a record through the `record-by-id`
-[selector profile](../../reference/glossary/#selector-profile). The `parent-record` source fetches the
+[lookup](../../reference/glossary/#lookup). The `parent-record` source fetches the
 parent set with the `child` selector alone, and its response shape requires `complete: true`, so an
 incomplete set is refused before any Function runs. `outputs` declares one Boolean, `is-parent`, so
 the parent list never enters the assertion.

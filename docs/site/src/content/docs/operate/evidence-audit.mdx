@@ -374,7 +374,7 @@ is a platform audit entry with the schema `registry.evidence.audit.public-check/
 contract defines it. The route has no requester, actor, client, or grant, so no record names one,
 and none carries a response protection, an Evidence identifier, or a signing key, because the
 public answer is never signed. A check refused before admission (a malformed body, a document
-number that fails the selector profile or the Source inputs schema, or a rejected request limit) writes nothing. The entry
+number that fails the lookup or the Source inputs schema, or a rejected request limit) writes nothing. The entry
 phase is `request` for the access attempt and `response` for every other phase, and the entry
 `correlation` is the record's `operation`.
 
@@ -485,9 +485,9 @@ request. A request that matches no path, or more than one, is denied. A profile 
     requesterTags, requesterClients, grantSourceIssuer, grants). The deny on zero or multiple paths
     is stated with its evidence in security/evidence. */}
 
-### Selector profiles and value origins
+### Lookups and value origins
 
-A selector profile is a closed set of up to 16 fields with a combined size cap of at most 8,192
+A lookup is a closed set of up to 16 fields with a combined size cap of at most 8,192
 bytes. Each field is a `string`, `date`, `uuid`, `integer`, `boolean`, or `controlled-code`. Evidence applies
 no case folding, normalisation, transliteration, or fuzzy matching to a supplied value.
 

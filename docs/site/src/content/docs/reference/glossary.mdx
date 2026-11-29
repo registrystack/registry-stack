@@ -66,7 +66,7 @@ Product names are always in English, including on future translated pages.
   <dd>A pinned Casework policy rule that measures a subject or a <a href="#stage">stage</a> against a deadline, in elapsed time or working days on a <a href="#calendar">calendar</a>. It can send a reminder or move a due task to another queue, and never decides an outcome.</dd>
 
   <dt id="configuration-revision">`configurationRevision`</dt>
-  <dd>The `sha256:` digest a Registry Evidence <a href="#assertion">assertion</a> carries for what its <a href="#assertion-definition">assertion definition</a> does, which relying services pin. It moves with the source request or response shape, selector profiles, Functions, codelists, schemas, outputs, or validity, and stays put for question text, fixtures, endpoints, credentials, grants, and signing keys.</dd>
+  <dd>The `sha256:` digest a Registry Evidence <a href="#assertion">assertion</a> carries for what its <a href="#assertion-definition">assertion definition</a> does, which relying services pin. It moves with the source request or response shape, <a href="#lookup">lookups</a>, Functions, codelists, schemas, outputs, or validity, and stays put for question text, fixtures, endpoints, credentials, grants, and signing keys.</dd>
 
   <dt id="content-verification">content verification</dt>
   <dd>The Registry Document Store's check of every stored <a href="#document-version">document version</a> by an operator-configured verifier, which receives the bytes and answers approved or rejected. Only an approval bound to the version's digest, media type, and the current verifier releases it; a rejection keeps it from ever being released. Base Registry Engine applies the same check to <a href="#proposal-attachment">Proposal attachments</a>.</dd>
@@ -108,7 +108,7 @@ Product names are always in English, including on future translated pages.
   <dd>The minimum-disclosure assertion product: it answers one predefined question from a fixed read of your system with a signed <a href="#assertion">assertion</a>, never the source record. Binaries `evidence` and `evidencectl`.</dd>
 
   <dt id="evidence-project">Evidence project</dt>
-  <dd>An `evidence.yaml` file and the scripts it names, kept in version control, declaring <a href="#assertion-definition">assertion definitions</a>, sources, selector profiles, and Functions. `evidencectl` checks, tests, and packages it with a target into a <a href="#deployment-candidate">deployment candidate</a>.</dd>
+  <dd>An `evidence.yaml` file and the scripts it names, kept in version control, declaring <a href="#assertion-definition">assertion definitions</a>, sources, <a href="#lookup">lookups</a>, and Functions. `evidencectl` checks, tests, and packages it with a target into a <a href="#deployment-candidate">deployment candidate</a>.</dd>
 
   <dt id="function">Function</dt>
   <dd>A project-local typed implementation asset. In BReg, an Action's <a href="#planner">Plan</a> uses one to compute effects within the Action's declared write ceiling; it cannot grant authority or invent a review decision. In an <a href="#evidence-project">Evidence project</a>, a <a href="#rhai">Rhai</a> script with the `assertion-derive/v1` interface that turns a <a href="#source">source</a> route's validated facts into declared outputs, under fixed operation and size limits. Provider response normalisation belongs to the reviewed Adapter pack. In a Registry Coordinator <a href="#workflow">workflow</a>, a Rhai script that routes a `choose` step or computes a value a call's input maps with `type: function`, with no clock, file, network, database, or credentials.</dd>
@@ -130,6 +130,9 @@ Product names are always in English, including on future translated pages.
 
   <dt id="journey">journey</dt>
   <dd>One scenario in `tests/journeys.yaml` that `bregctl test` replays over HTTP against a throwaway database. A fully successful run writes a <a href="#receipt">receipt</a>. See <a href="../../configure/breg-journeys/">Test with journeys</a>.</dd>
+
+  <dt id="lookup">lookup</dt>
+  <dd>A named declaration under `lookups`. In BReg it names the fields callers can use to locate a record, subject to the access profile. In Evidence it bounds the inputs callers can use to identify a subject, including the fields, their sizes, and their aggregate limit. The Evidence <a href="#source">source</a> takes its request values from those declared fields.</dd>
 
   <dt id="metadata-manifest">metadata manifest</dt>
   <dd>A portable `metadata.yaml` file in schema version `registry-manifest/v1` that describes a registry through its catalogue and collections. It holds no runtime bindings such as database paths, listener addresses, source credentials, or secret values. See the <a href="../../products/registry-manifest/reference/">Registry Manifest reference</a>.</dd>
@@ -265,9 +268,6 @@ Product names are always in English, including on future translated pages.
 
   <dt id="seal">seal (document)</dt>
   <dd>A PAdES signature made with an institution's own key over a document a stack product produced, so a relying party can check which institution issued the document and that it has not changed since. <a href="#registry-render">Registry Render</a> applies one, at PAdES baseline level B-B or B-T, to a PDF it rendered from a verified package in the same request, when the document type names a seal in its manifest. It never seals bytes a caller sends. A document seal is an <a href="#electronic-seal">electronic seal</a> in the PAdES format. Other uses of "seal" in the stack do not mean a document seal: `sealed_value::seal` and `seal_field` in `registry-platform-crypto` mean authenticated encryption of a stored value, and a sealed audit segment is a rotated audit file the shared writer has closed. See <a href="../../operate/registry-render/#seal-documents">Seal documents</a>.</dd>
-
-  <dt id="selector-profile">selector profile</dt>
-  <dd>The bound on what a caller may send to identify a subject in a Registry Evidence request, declared in the <a href="#evidence-project">Evidence project</a>: the fields, their sizes, and the aggregate limit. A <a href="#source">source</a> takes its request values only from those fields.</dd>
 
   <dt id="source">source</dt>
   <dd>An <a href="#evidence-project">Evidence project</a> binding that selects a reviewed Adapter pack route, one named connection and explicit authorised selector inputs. The route acquires and normalises facts within bounded read authority. Registry Evidence supplies the credential its <a href="#target">target</a> binds to the connection, never the caller's.</dd>

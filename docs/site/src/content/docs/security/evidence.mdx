@@ -57,7 +57,7 @@ A caller cannot splice permissions. Principals and attributes come only from
 configured, validated authentication sources, and missing data denies rather
 than falling back to another claim. One authorisation decision binds the
 requester, client, requirement revision, purpose, every subject role and
-selector profile, authority, and audience, so partial matches across grants
+lookup, authority, and audience, so partial matches across grants
 never add up to access. Selector values are lookup inputs, never proof of
 authority. A consent, approval, or grant reference a caller supplies never
 creates authority either.
@@ -228,10 +228,10 @@ evaluation time, and nothing else.
   for every number and reveals nothing. Keep the facts schema to types, treat a returned record whose
   number does not exactly match as no-match, and check record content in the derivation, which runs
   after the comparison, so only a caller holding the right code sees its failures.
-- **Input errors read as outages.** A number that passes the selector profile but that the Source
+- **Input errors read as outages.** A number that passes the lookup but that the Source
   cannot carry in a request path segment answers `503 source.unavailable`, so a caller can make an
   input error look like a registry outage. The audit tells them apart: that refusal is a
-  dependency failure recorded after the access attempt, while a number the selector profile or the
+  dependency failure recorded after the access attempt, while a number the lookup or the
   Source inputs schema refuses writes nothing.
 - **Checker privacy.** The number and code travel in a POST body, never in a path or query. Evidence
   mints its own trace identifier on this route, ignores inbound trace context, and reads no request

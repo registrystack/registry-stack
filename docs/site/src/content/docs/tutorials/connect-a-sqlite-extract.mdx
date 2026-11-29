@@ -174,7 +174,7 @@ A warning or error names the file and key to correct.
 Change these together, then rerun both commands:
 
 1. In `adapter-packs/starter-source/queries/record-status.sql`, select only the facts the assertion needs from your table, keeping every caller value in a named parameter.
-2. In the pack, update the endpoint columns and parameters, route bindings, schemas and extraction script together. Preserve finite limits, including `maximumExtractAgeSeconds`, and refresh each changed asset's digest. In `evidence.yaml`, keep the Source inputs consistent with its selector profile.
+2. In the pack, update the endpoint columns and parameters, route bindings, schemas and extraction script together. Preserve finite limits, including `maximumExtractAgeSeconds`, and refresh each changed asset's digest. In `evidence.yaml`, keep the Source inputs consistent with its lookup.
 3. In `functions/derive-record-status.rhai`, update the derivation for the private facts the pack returns.
 4. In `dev-authority.yaml`, update the grant for any identifier you renamed.
 5. In `fixtures/record-status.yaml`, replace the rows with invented ones and keep the refusal
