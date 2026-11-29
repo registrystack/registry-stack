@@ -28,7 +28,7 @@ the kind with `actorKind` or `clientActorKinds` when a caller must have that kin
 See [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
 
 {/* Evidence: crates/registry-evidence/src/config.rs, OidcAuthenticationConfig, EvidenceCallerIssuer;
-    crates/registry-evidence/src/runtime/token_characterisation_tests.rs. */}
+    crates/registry-evidence/src/runtime/token_characterisation.rs. */}
 
 The OIDC issuer and its configured JWKS endpoint can use loopback HTTP without
 `allowInsecureHttp` in every assurance profile. Use HTTPS beyond loopback.
