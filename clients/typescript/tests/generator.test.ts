@@ -260,3 +260,24 @@ test('register generation defaults to package imports and supports explicit loca
   assert.deepEqual(imports('--local-imports'), new Set(['core.ts', 'schema.ts']
     .map(file => JSON.stringify(relative(dir, join(root, file))))))
 })
+
+test('names an operation without operationId from its method and path', () => {
+  const source = { ...document({ type: 'string' }), paths: {
+    '/v1/document-types/{type}': { post: { responses: success } },
+  } }
+  assert.match(generate(JSON.stringify(source)), /"postV1DocumentTypesByType": \{ input:/u)
+})
+
+test('marks explicitly public operations as anonymous', () => {
+  const source = { ...endpoint({}), security: [] }
+  assert.ok(generate(JSON.stringify(source)).includes(String.raw`\"anonymous\":true`))
+})
+
+test('generates a correlation key for an optional Idempotency-Key header', () => {
+  const source = endpoint({
+    parameters: [{ name: 'Idempotency-Key', in: 'header', schema: { type: 'string', maxLength: 128 } }],
+  }, 'post')
+  const output = generate(JSON.stringify(source))
+  assert.ok(output.includes(String.raw`\"keyed\":true`))
+  assert.doesNotMatch(output, /"Idempotency-Key"\?:/u)
+})

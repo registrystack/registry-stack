@@ -524,7 +524,11 @@ export function generate(source: string, settings: Settings = {}): string {
     for (const [method, operation] of members(item)) {
       if (!methods.has(method)) continue
       const pointer = child(pathPointer, method)
-      const id = operation.operationId
+      // OpenAPI permits an omitted operationId. Derive a stable name from the verb
+      // and template, using the same collision check as explicit identifiers.
+      const fallbackId = () => method + path.replace(/\{([^}]+)\}/gu, '/by/$1')
+        .split(/[^a-zA-Z0-9]+/u).filter(Boolean).map(word => word[0]!.toUpperCase() + word.slice(1)).join('')
+      const id = operation.operationId === undefined ? fallbackId() : operation.operationId
       if (typeof id !== 'string' || seen.has(id)) fail(child(pointer, 'operationId'), 'expected unique operation id')
       seen.add(id)
       const inputs: string[] = ['CallOptions']
@@ -541,7 +545,7 @@ export function generate(source: string, settings: Settings = {}): string {
           if (value.in === 'cookie') fail(at, 'cookie parameters are unsupported')
           if (value.in === 'header' && ['authorization', 'cookie'].includes(name)) fail(at, 'transport owns this header')
           if (value.in === 'header' && name === 'idempotency-key' &&
-              (!['post', 'put', 'patch', 'delete'].includes(method) || value.required !== true ||
+              (!['post', 'put', 'patch', 'delete'].includes(method) ||
                 value.schema?.type !== 'string' || value.schema.const !== undefined || value.schema.enum !== undefined)) {
             fail(at, 'unsupported Idempotency-Key declaration')
           }
@@ -587,13 +591,18 @@ export function generate(source: string, settings: Settings = {}): string {
         value.in === 'header' && value.name.toLowerCase() === 'idempotency-key')
       const receiptLookup = listedReceipts.has(method + ' ' + path)
       if (receiptLookup) {
-        if (!headerKey) fail(pointer, 'listed receipt lookup does not declare Idempotency-Key')
+        if (headerKey?.value.required !== true) fail(pointer, 'listed receipt lookup does not require Idempotency-Key')
         seenReceipts.add(method + ' ' + path)
       } else if (headerKey && looksLikeRead(id, path, operation)) {
         fail(pointer, 'keyed read is not a listed receipt lookup')
       }
       definition.keyed = Boolean(headerKey)
       if (signatureOnly(operation)) definition.signed = true
+      // Honor anonymous routes on documents that declare a default security policy.
+      // The wallet verifier declares bearer authority only on its protected routes.
+      const defaultSecurity = doc.security ?? (title === 'Registry Evidence OpenID4VP verifier API' ? [] : undefined)
+      const security = operation.security ?? defaultSecurity
+      if (defaultSecurity !== undefined && Array.isArray(security) && security.length === 0) definition.anonymous = true
       if (headerKey && receiptLookup) {
         inputs.push('{ idempotencyKey: string }')
         requiredOptions = true

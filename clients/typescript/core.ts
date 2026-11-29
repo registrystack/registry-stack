@@ -63,6 +63,7 @@ export interface Operation {
   messaging?: boolean
   requiresExistingKey?: boolean
   signed?: boolean
+  anonymous?: boolean
   requestMediaType?: string
   requestMediaTypes?: string[]
   commaQuery?: string[]
@@ -609,7 +610,7 @@ export class Transport {
     let stage: ErrorReason = 'input'
     let callerSignal: AbortSignal | undefined
     let ownError: RegistryError | undefined
-    const pageMode = this.#options.token === undefined && !operation.signed
+    const pageMode = this.#options.token === undefined && !operation.signed && !operation.anonymous
     const failure = (kind: ErrorKind, reason: ErrorReason, notForwarded = false) => {
       const status = response?.status
       const outcomeUnknown = !notForwarded && operation.mutating === true && dispatched && (
@@ -661,7 +662,7 @@ export class Transport {
         if (value !== undefined) headers.set(key, String(value))
       }
       // Only a page client, which has no token, names itself. A server client does not send it.
-      if (this.#options.token === undefined) headers.set(registryClientHeader.name, registryClientHeader.value)
+      if (this.#options.token === undefined && !operation.anonymous) headers.set(registryClientHeader.name, registryClientHeader.value)
       if (idempotencyKey !== undefined) headers.set('idempotency-key', idempotencyKey)
       if (values.accept) headers.set('accept', values.accept)
       let body: RequestBody | undefined
@@ -686,16 +687,15 @@ export class Transport {
       }
       stage = 'token'
       signal.throwIfAborted()
-      // A signed operation authenticates by its signature, so no bearer credential is asked for.
-      const source = operation.signed ? undefined : this.#options.token
+      // Signed and public operations never acquire a bearer credential.
+      const source = operation.signed || operation.anonymous ? undefined : this.#options.token
       token = source ? await abortable(Promise.resolve(source()), signal) : undefined
       if (token) headers.set('authorization', 'Bearer ' + token)
       signal.throwIfAborted()
       const fetcher = this.#options.fetch ?? globalThis.fetch
       stage = 'network'
       dispatched = true
-      // Page mode sends cookies to the page's own origin only. A token or a signature
-      // authenticates every other call, so it sends none.
+      // Only page-mode calls send cookies, and only to the page's own origin.
       const progress = (transfer || operation.signed) && values.onProgress ? progressReporter(values.onProgress) : undefined
       const downloads = progress && Object.values(operation.responses).some(variants => variants.some(variant => variant.mode === 'binary'))
       const size = bodySize(body)
