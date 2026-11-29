@@ -50,17 +50,15 @@ export function checkedServicePrefixes(input: CheckedSessionInput, members: Para
   return checkedPrefixes(input, members, products)
 }
 
-function registerDetails(member: string, description: RegisterDescription, source: string) {
-  const { register } = description
-  const kind = description.kind ?? 'breg'
+function registerDetails(member: string, { register, kind, authorProfiles: authors }: Required<RegisterDescription>, source: string) {
   if (kind === 'adapter') {
     if (!/^adapter-[a-z0-9]+(-[a-z0-9]+)*$/u.test(register)) {
       throw new Error('Invalid Adapter module ' + register)
     }
-    if ((description.authorProfiles?.length ?? 0) > 0) {
+    if (authors.length > 0) {
       throw new Error('Adapter member ' + member + ' does not support authorProfiles.')
     }
-    return { kind, authors: [] as readonly string[], hasTypedProposals: false }
+    return false
   }
   if (!/^breg-[a-z0-9]+(-[a-z0-9]+)*$/u.test(register)) {
     throw new Error('Invalid BReg register module ' + register)
@@ -69,7 +67,6 @@ function registerDetails(member: string, description: RegisterDescription, sourc
   // The operations table declares the profiles for each start, independently of Proposal reads.
   const startRows = registerText.match(/^ {2}"actions\.[^"]+\.start": .*$/gmu) ?? []
   const hasProposals = startRows.length > 0 || /^ {2}"proposals\.get": /mu.test(registerText)
-  const authors = description.authorProfiles ?? []
   if (hasProposals && authors.length === 0) {
     throw new Error('The register ' + member + ' has Proposals, so the service description needs authorProfiles.')
   }
@@ -85,8 +82,7 @@ function registerDetails(member: string, description: RegisterDescription, sourc
     }
   }
   if (new Set(authors).size !== authors.length) throw new Error('List each author profile for ' + member + ' only once.')
-  const hasTypedProposals = registerText.includes('export interface ProposalActions {')
-  return { kind, authors, hasTypedProposals }
+  return registerText.includes('export interface ProposalActions {')
 }
 
 const productField = (product: string) => product === 'evidence-oid4vci' ? 'oid4vci' : product
@@ -100,18 +96,21 @@ export function checkRegisterMember(name: string): void {
 
 export function generateService(description: ServiceDescription, settings: ServiceSettings = {}): string {
   const sessionRoutes = Object.getOwnPropertyDescriptor(settings, 'sessionRoutes')
-  if (sessionRoutes && !('value' in sessionRoutes)) throw new CheckedRouteError('shape', '--session-routes')
-  const input: CheckedSessionInput | undefined = sessionRoutes?.value
+  if (sessionRoutes === undefined) return renderService(description, settings)
+  if (!('value' in sessionRoutes) || sessionRoutes.value === undefined) {
+    throw new CheckedRouteError('shape', '--session-routes')
+  }
   try {
-    return renderService(description, settings, input)
+    return renderService(description, settings, sessionRoutes.value)
   } catch (error) {
-    if (input === undefined || error instanceof CheckedRouteError) throw error
+    if (error instanceof CheckedRouteError) throw error
     throw new CheckedRouteError('generation', '--register')
   }
 }
 
 function renderService(description: ServiceDescription, settings: ServiceSettings, input?: CheckedSessionInput): string {
-  const { registers, products } = description
+  const { registers } = description
+  const products = [...description.products]
   const known = Object.keys(productClients)
   if (input === undefined) {
     for (const product of products) {
@@ -121,25 +120,32 @@ function renderService(description: ServiceDescription, settings: ServiceSetting
       if (products.indexOf(product) !== products.lastIndexOf(product)) throw new Error('Product ' + product + ' is listed twice')
     }
   }
+  const registerSettings = settings.registers
+  const memberEntries = Object.entries(registers).map(([name, { register, kind, authorProfiles }], index) => ({
+    name, register, kind: kind ?? 'breg', index, authorProfiles: [...(authorProfiles ?? [])],
+    setting: Object.hasOwn(registerSettings ?? {}, name) ? { ...registerSettings?.[name] } : undefined,
+  }))
+  if (memberEntries.length === 0) throw new Error('Declare at least one register member.')
+  const checked = input === undefined ? undefined : checkedServicePrefixes(input, memberEntries.map(({ name, kind, setting }) => ({
+    name, kind, routePrefix: setting?.routePrefix,
+  })), products)
   const installed = known.filter(product => products.includes(product)) as Array<keyof typeof productClients>
   const shared = installed.filter(product => !serverOnly.includes(product))
   const server = installed.filter(product => serverOnly.includes(product))
-  if (Object.keys(registers).length === 0) throw new Error('Declare at least one register member.')
-  const memberEntries = Object.entries(registers).map(([name, entry]) => ({
-    name, entry, setting: Object.hasOwn(settings.registers ?? {}, name) ? { ...settings.registers?.[name] } : undefined,
-  }))
-  const checked = input === undefined ? undefined : checkedServicePrefixes(input, memberEntries.map(({ name, entry, setting }) => ({
-    name, kind: entry.kind ?? 'breg', routePrefix: setting?.routePrefix,
-  })), products)
-  const members = memberEntries.map(({ name, entry, setting }, index) => {
-    checkRegisterMember(name)
-    const source = setting?.source ?? fileURLToPath(new URL('./generated/' + entry.register + '.ts', import.meta.url))
-    return { name, entry, index, setting, ...registerDetails(name, entry, source) }
+  const members = memberEntries.map(member => {
+    checkRegisterMember(member.name)
+    const source = member.setting?.source ?? fileURLToPath(new URL('./generated/' + member.register + '.ts', import.meta.url))
+    return { ...member, hasTypedProposals: registerDetails(member.name, member, source) }
   })
   const bregMembers = members.filter(member => member.kind === 'breg')
   const adapterMembers = members.filter(member => member.kind === 'adapter')
   const hasProfileShorthand = bregMembers.length === 1
-  const checkedBreg = checked && bregMembers[0]!
+  let checkedPage: { name: string; index: number; prefix: string } | undefined
+  if (checked !== undefined) {
+    const breg = bregMembers[0]
+    if (breg === undefined) throw new CheckedRouteError('binding', '--register')
+    checkedPage = { name: breg.name, index: breg.index, prefix: requireCheckedPrefix(checked, breg.name) }
+  }
   const typed = members.filter(member => member.hasTypedProposals)
   const typedNames = new Set(typed.map(({ name }) => name))
   const proposalTypeName = (name: string) => {
@@ -147,17 +153,17 @@ function renderService(description: ServiceDescription, settings: ServiceSetting
     // Keep case-distinct register members distinct in the generated exports.
     return (typedNames.has(capitalized) ? name : capitalized) + 'Proposal'
   }
-  const hasAuthors = members.some(member => member.authors.length > 0)
+  const hasAuthors = members.some(member => member.authorProfiles.length > 0)
   const core = settings.coreImport ?? packageName + '/core'
   const modules = settings.modulesImport ?? packageName + '/products/'
   const tasks = settings.tasksImport ?? packageName + '/tasks'
   const extension = settings.modulesExtension ?? ''
-  const registerImports = members.map(({ entry, index, setting, kind, hasTypedProposals }) =>
+  const registerImports = members.map(({ register, index, setting, kind, hasTypedProposals }) =>
     'import { Client as Register' + index
     + (kind === 'breg' ? ', type AccessProfile as Profile' + index : '')
     + (hasTypedProposals ? ', type ProposalActions as Actions' + index : '') + ' } from '
-    + JSON.stringify(setting?.import ?? modules + entry.register + extension))
-  const memberFactories = members.flatMap(({ name, index, setting, kind, authors, hasTypedProposals }) => {
+    + JSON.stringify(setting?.import ?? modules + register + extension))
+  const memberFactories = members.flatMap(({ name, index, setting, kind, authorProfiles: authors, hasTypedProposals }) => {
     if (kind === 'adapter') {
       return [
         'function member' + index + '(transport: Transport, options?: AdapterOptions) {',
@@ -196,7 +202,7 @@ function renderService(description: ServiceDescription, settings: ServiceSetting
     ...(installed.includes('documents') ? ['documentCommands'] : [])]
   const fields = (list: readonly (keyof typeof productClients)[], prefixes?: ReadonlyMap<string, string>) =>
     list.map(product => {
-      const prefix = prefixes?.get(product)
+      const prefix = prefixes === undefined ? undefined : requireCheckedPrefix(prefixes, product)
       const transport = prefix === undefined ? 'transport' : 'transport.register(' + JSON.stringify(prefix) + ')'
       const client = 'new ' + productClients[product] + '(' + transport + ')'
       return '    ' + productField(product) + ': ' + (product === 'documents' ? 'documentCommands(' + client + ')' : client) + ','
@@ -232,8 +238,8 @@ function renderService(description: ServiceDescription, settings: ServiceSetting
           + members.map(({ name, index, kind }) => '    ' + name + '?: ' + (kind === 'adapter' ? 'AdapterOptions' : 'RegisterOptions<Profile' + index + '>')).join('\n')
           + '\n  }\n  token: () => string | Promise<string>\n}',
       ]
-  if (checkedBreg) {
-    const { index, name } = checkedBreg
+  if (checkedPage) {
+    const { index, name } = checkedPage
     const pageType = 'export type PageClientOptions = Omit<ClientOptions, "token" | "profile" | "baseUrl"> & {'
     const pageOptionsIndex = optionTypes.findIndex(line => line.startsWith('export type PageClientOptions'))
     optionTypes[pageOptionsIndex] = [
@@ -334,7 +340,7 @@ function renderService(description: ServiceDescription, settings: ServiceSetting
     ' * only and sends `Registry-Client: page` on every call. Coordinator, OID4VCI and Messaging',
     ...(adapterMembers.length ? [' * are server-only products, and Adapter members are server-only.'] : [' * are server-only products.']),
     ' */',
-    ...(checkedBreg ? checkedPageFactory(checkedBreg, checked!.get(checkedBreg.name)!) : [
+    ...(checkedPage ? checkedPageFactory(checkedPage) : [
       'export function createRegistryClient(options: PageClientOptions): RegistryClient {',
       "  if ('token' in options) throw new TypeError('A page client takes no token, so use createRegistryServerClient on a server.')",
       '  assertClientVersion(' + JSON.stringify(packageVersion) + ')',
@@ -361,7 +367,13 @@ function renderService(description: ServiceDescription, settings: ServiceSetting
   ].join('\n')
 }
 
-function checkedPageFactory({ name, index }: { name: string; index: number }, prefix: string): string[] {
+function requireCheckedPrefix(prefixes: ReadonlyMap<string, string>, member: string): string {
+  const prefix = prefixes.get(member)
+  if (prefix === undefined) throw new CheckedRouteError('binding', '--session-route')
+  return prefix
+}
+
+function checkedPageFactory({ name, index, prefix }: { name: string; index: number; prefix: string }): string[] {
   return [
     'export function createRegistryClient(options: PageClientOptions = {}): RegistryClient {',
     '  function snapshot<T extends object>(value: T, allowed: readonly string[]): T {',

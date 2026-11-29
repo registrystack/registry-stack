@@ -69,6 +69,45 @@ test('checked generation requires one explicit browser binding per row', () => {
   assert.throws(() => generateService(description, { sessionRoutes: { declaration, bindings } }), /session\.checked-routes\.shape/u)
 })
 
+test('checked generation distinguishes omission from a supplied undefined option', () => {
+  assert.match(generateService(description),
+    /export function createRegistryClient\(options: PageClientOptions\): RegistryClient/u)
+  assert.throws(() => generateService(description, { sessionRoutes: undefined }),
+    /session\.checked-routes\.shape --session-routes/u)
+  let reads = 0
+  assert.throws(() => generateService(description, {
+    get sessionRoutes() {
+      reads++
+      return { declaration: fixture(), bindings }
+    },
+  }), /session\.checked-routes\.shape --session-routes/u)
+  assert.equal(reads, 0)
+})
+
+test('checked validation and rendering use one read of each register and product fact', () => {
+  const options = { sessionRoutes: { declaration: fixture(), bindings } }
+  const expected = generateService(description, options)
+  const reads = { kind: 0, register: 0, authors: 0, casework: 0, documents: 0 }
+  const products = ['casework', 'documents']
+  Object.defineProperties(products, {
+    0: { get() { reads.casework++; return 'casework' } },
+    1: { get() { reads.documents++; return 'documents' } },
+  })
+  const source = generateService({
+    registers: {
+      prior: description.registers.prior,
+      intake: {
+        get kind() { reads.kind++; return 'breg' as const },
+        get register() { reads.register++; return description.registers.intake.register },
+        get authorProfiles() { reads.authors++; return description.registers.intake.authorProfiles },
+      },
+    },
+    products,
+  }, options)
+  assert.equal(source, expected)
+  assert.deepEqual(reads, { kind: 1, register: 1, authors: 1, casework: 1, documents: 1 })
+})
+
 test('the checked page uses normal operations and joins each route once', async t => {
   const emitted = (declaration: unknown) => generateService(description, {
     sessionRoutes: { declaration, bindings },
