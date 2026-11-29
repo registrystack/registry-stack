@@ -137,7 +137,7 @@ const annotations = new Set([
   'readOnly', 'deprecated', 'discriminator', 'contentEncoding', 'contentMediaType',
 ])
 const keywords = new Set([
-  '$ref', '$defs', 'type', 'nullable', 'const', 'enum', 'properties', 'required', 'items',
+  '$ref', '$defs', 'type', 'nullable', 'const', 'enum', 'properties', 'required', 'prefixItems', 'items',
   'additionalProperties', 'patternProperties', 'propertyNames', 'allOf', 'anyOf', 'oneOf', 'not',
   'if', 'then', 'else', 'dependentRequired', 'minimum', 'maximum', 'minItems', 'maxItems',
   'minLength', 'maxLength', 'minProperties', 'maxProperties', 'uniqueItems', 'pattern',
@@ -220,8 +220,30 @@ export function generate(source: string, settings: Settings = {}): string {
   const product = breg ? 'breg' : settings.product
   const title = doc.info?.title
   if (title === 'Registry Evidence OID4VCI delivery API') selectOid4vciOperations(doc)
+  const govstack = doc.paths?.['/v1/capabilities']?.get?.operationId === 'getCallerCapabilities'
+    && members(doc.paths).some(([, item]) =>
+      members(item).some(([, operation]) =>
+        operation?.['x-govstack-digital-registries'] || operation?.['x-govstack-digital-registries-write']))
+  let serverPrefix = ''
+  if (doc.servers !== undefined) {
+    if (!Array.isArray(doc.servers)) fail('/servers', 'expected servers array')
+    const relativeUrls = doc.servers
+      .map((entry: Node, index: number): readonly [unknown, string] => [entry?.url, child(child('/servers', String(index)), 'url')])
+      .filter(([url]: readonly [unknown, string]) => typeof url === 'string' && url.startsWith('/')) as Array<readonly [string, string]>
+    if (relativeUrls.length > 1) fail('/servers', 'multiple relative server paths are unsupported')
+    if (relativeUrls.length === 1) {
+      const [url, at] = relativeUrls[0]!
+      const normalized = url.replace(/\/+$/u, '')
+      if (normalized !== '' && (!/^\/(?!\/)[a-zA-Z0-9_./:-]+$/u.test(normalized)
+          || normalized.includes('//') || normalized.split('/').some((part: string) => part === '.' || part === '..'))) {
+        fail(at, 'unsupported server path prefix')
+      }
+      serverPrefix = normalized
+    }
+  }
   const allowed = new Set([
     ...(Object.hasOwn(unconstrained, title) ? unconstrained[title]! : []),
+    ...(govstack ? ['/paths/~1v1~1capabilities/get/responses/200/content/application~1json/schema/properties/operations/items'] : []),
     ...settings.allowUnconstrained ?? [],
   ])
   const used = new Set<string>()
@@ -316,10 +338,10 @@ export function generate(source: string, settings: Settings = {}): string {
       if (node[key] === undefined || key === 'additionalProperties' && typeof node[key] === 'boolean') continue
       audit(node[key], child(pointer, key))
     }
-    for (const key of ['allOf', 'anyOf', 'oneOf']) {
+    for (const key of ['allOf', 'anyOf', 'oneOf', 'prefixItems']) {
       if (!Object.hasOwn(node, key)) continue
       if (!Array.isArray(node[key]) || !node[key].length) fail(child(pointer, key), 'expected non-empty schema array')
-      node[key].forEach((entry: Node, index: number) => audit(entry, child(child(pointer, key), String(index))))
+      node[key].forEach((entry: Node | boolean, index: number) => audit(entry, child(child(pointer, key), String(index))))
     }
   }
 
@@ -355,7 +377,29 @@ export function generate(source: string, settings: Settings = {}): string {
     }
     const oneType = (type: string): string => {
       if (type === 'array') {
-        if (node.items === undefined) return fail(child(pointer, 'items'), 'untyped array')
+        if (node.prefixItems) {
+          const min = typeof node.minItems === 'number' ? node.minItems : 0
+          const prefix = node.prefixItems.map((entry: Node | boolean, index: number) =>
+            shape(entry, child(child(pointer, 'prefixItems'), String(index))))
+          if (node.items === false) {
+            return '[' + prefix.map((item: string, index: number) => item + (index < min ? '' : '?')).join(', ') + ']'
+          }
+          if (node.items === undefined) return fail(child(pointer, 'items'), 'untyped array')
+          const rest = pick('items', node.items)
+          if (min >= prefix.length) return '[' + [...prefix, '...Array<' + rest + '>'].join(', ') + ']'
+          const variants: string[] = []
+          for (let length = min; length < prefix.length; length++) variants.push('[' + prefix.slice(0, length).join(', ') + ']')
+          variants.push('[' + [...prefix, '...Array<' + rest + '>'].join(', ') + ']')
+          return '(' + variants.join(' | ') + ')'
+        }
+        if (node.items === undefined) {
+          const itemsAt = child(pointer, 'items')
+          if (allowed.has(itemsAt)) {
+            used.add(itemsAt)
+            return 'Array<JsonValue>'
+          }
+          return fail(itemsAt, 'untyped array')
+        }
         return 'Array<' + pick('items', node.items) + '>'
       }
       if (type !== 'object') return type === 'integer' ? 'number' : type
@@ -488,8 +532,8 @@ export function generate(source: string, settings: Settings = {}): string {
     for (const [key, nested] of members(schema.patternProperties)) {
       assertRequestSchema(nested, child(child(pointer, 'patternProperties'), key), seen)
     }
-    for (const key of ['allOf', 'anyOf', 'oneOf']) {
-      schema[key]?.forEach((entry: Node, index: number) =>
+    for (const key of ['allOf', 'anyOf', 'oneOf', 'prefixItems']) {
+      schema[key]?.forEach((entry: Node | boolean, index: number) =>
         assertRequestSchema(entry, child(child(pointer, key), String(index)), seen))
     }
   }
@@ -504,7 +548,7 @@ export function generate(source: string, settings: Settings = {}): string {
         || schema.const && typeof schema.const === 'object' && !Array.isArray(schema.const)
         || schema.enum?.some((entry: unknown) => entry && typeof entry === 'object' && !Array.isArray(entry))) return true
     if (schema.items && objectQuery(schema.items, child(pointer, 'items'), seen)) return true
-    return ['allOf', 'oneOf', 'anyOf'].some(key => schema[key]?.some((entry: Node, index: number) =>
+    return ['allOf', 'oneOf', 'anyOf', 'prefixItems'].some(key => schema[key]?.some((entry: Node | boolean, index: number) =>
       objectQuery(entry, child(child(pointer, key), String(index)), seen)))
   }
 
@@ -587,7 +631,7 @@ export function generate(source: string, settings: Settings = {}): string {
           requiredOptions ||= required
         }
       }
-      const definition: Node = { method: method.toUpperCase(), path, responses: {} }
+      const definition: Node = { method: method.toUpperCase(), path: serverPrefix + path, responses: {} }
       if (parameterMap.has('query:accessProfile')) definition.accessProfileParameter = true
       if (parameterMap.get('query:accessProfile')?.value.required === true) definition.accessProfileRequired = true
       const commaQuery = [...parameterMap.values()].filter(({ value }) =>
@@ -603,6 +647,10 @@ export function generate(source: string, settings: Settings = {}): string {
         fail(pointer, 'keyed read is not a listed receipt lookup')
       }
       definition.keyed = Boolean(headerKey)
+      if (typeof headerKey?.value.schema?.pattern === 'string'
+          && headerKey.value.schema.pattern.startsWith('^"') && headerKey.value.schema.pattern.endsWith('"$')) {
+        definition.quotedIdempotencyKey = true
+      }
       if (signatureOnly(operation)) definition.signed = true
       // Honor anonymous routes on documents that declare a default security policy.
       // The wallet verifier declares bearer authority only on its protected routes.
@@ -614,8 +662,10 @@ export function generate(source: string, settings: Settings = {}): string {
         requiredOptions = true
         definition.requiresExistingKey = true
       }
+      const govstackCapability = operation['x-govstack-digital-registries']?.capability
       const safePost = /^(target-conditions|availability)$/u.test(operation['x-registry-routeKind'] ?? '')
         || breg && operation['x-registry-operation'] === 'lookup'
+        || govstackCapability === 'lookup' || govstackCapability === 'search'
         || /^(checkDocument|createEvidence|createEvidenceRequestBatch|getTaskAssertion|preview\w+)$/u.test(id)
         || title === 'Registry Discovery' && path === '/v1/evidence-types/resolve'
         || receiptLookup
@@ -939,7 +989,7 @@ export function generate(source: string, settings: Settings = {}): string {
       const next = child(pointer, key)
       if (rules.has(next)) compiled[key] = compileRule(next)
     }
-    for (const key of ['allOf', 'oneOf', 'anyOf']) {
+    for (const key of ['allOf', 'oneOf', 'anyOf', 'prefixItems']) {
       if (rule[key]) compiled[key] = rule[key].map((_: unknown, index: number) =>
         compileRule(child(child(pointer, key), String(index))))
     }

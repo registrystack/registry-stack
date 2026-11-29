@@ -59,6 +59,7 @@ export interface Operation {
   accessProfileParameter?: boolean
   accessProfileRequired?: boolean
   keyed?: boolean
+  quotedIdempotencyKey?: boolean
   mutating?: boolean
   messaging?: boolean
   requiresExistingKey?: boolean
@@ -236,6 +237,16 @@ function baseAddress(value: string | URL, allowInsecureHttp: boolean, hasToken: 
 }
 
 class InputError extends TypeError {}
+
+function quoteIdempotencyKey(value: string): string {
+  // RFC 8941 Section 3.3.3 String (visible ASCII and SP, bounded to 1..=200 characters and 202 wire bytes).
+  if (value.length < 1 || value.length > 200 || /[^\x20-\x7e]/u.test(value)) {
+    throw new InputError('Invalid idempotency key')
+  }
+  const quoted = '"' + value.replaceAll('\\', '\\\\').replaceAll('"', '\\"') + '"'
+  if (quoted.length > 202) throw new InputError('Invalid idempotency key')
+  return quoted
+}
 
 function endpoint(base: string, operation: Operation, values: RequestValues, profile: string | undefined): URL {
   const template = operation.path
@@ -581,13 +592,13 @@ export class Transport {
 
   get profile(): string | undefined { return this.#options.profile }
 
-  register(routePrefix: string, profile = this.profile): Pick<Transport, 'call' | 'profile'> {
+  register(routePrefix: string, profile = this.profile): Transport {
     if (routePrefix !== '' && (!/^\/(?!\/)[a-zA-Z0-9_./:-]+$/u.test(routePrefix)
       || routePrefix.includes('//') || routePrefix.split('/').some(part => part === '.' || part === '..'))) {
       throw new TypeError('Invalid register route prefix')
     }
     const base = this.#base + routePrefix.replace(/\/$/u, '')
-    return { profile, call: (operation, values) => this.#call(base, profile, operation, values) }
+    return new Transport({ ...this.#options, baseUrl: base, profile })
   }
 
   call<T>(operation: Operation, values?: RequestValues): Promise<Answer<T>> {
@@ -679,7 +690,9 @@ export class Transport {
       }
       // Only a page client, which has no token, names itself. A server client does not send it.
       if (this.#options.token === undefined && !operation.anonymous) headers.set(registryClientHeader.name, registryClientHeader.value)
-      if (idempotencyKey !== undefined) headers.set('idempotency-key', idempotencyKey)
+      if (idempotencyKey !== undefined) {
+        headers.set('idempotency-key', operation.quotedIdempotencyKey ? quoteIdempotencyKey(idempotencyKey) : idempotencyKey)
+      }
       if (values.accept) headers.set('accept', values.accept)
       let body: RequestBody | undefined
       if (values.body !== undefined) {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process'
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -33,17 +33,49 @@ function outsidePackage(path: string): void {
   if (inside(path) || inside(physicalPath(path))) throw new Error('The output is inside the package: ' + path)
 }
 
-function checkCompilerVersion(compiler: string): void {
+type ProjectSource =
+  | { kind: 'breg' }
+  | { kind: 'adapter'; compiledOpenApi?: string }
+
+/**
+ * Selection rule for `--register member=/path/to/project`:
+ * - A directory with both `registry.yaml` and `project.yaml` is refused as ambiguous.
+ * - A directory with `project.yaml` selects Adapter after verifying `AdapterProject` headers.
+ *   It reads `generated/openapi.json` beside `project.yaml` when present, otherwise compiles with
+ *   `adapterctl` when `pack.yaml` sits beside `project.yaml`, and refuses otherwise.
+ * - Any other directory selects BReg and compiles with `bregctl`.
+ */
+function selectProjectSource(member: string, project: string): ProjectSource {
+  const hasRegistry = existsSync(join(project, 'registry.yaml'))
+  const projectManifest = join(project, 'project.yaml')
+  const hasProject = existsSync(projectManifest)
+  if (hasRegistry && hasProject) {
+    throw new Error('Project directory for ' + member + ' contains both registry.yaml and project.yaml: ' + project)
+  }
+  if (!hasProject) return { kind: 'breg' }
+  const manifest = readFileSync(projectManifest, 'utf8')
+  const isAdapterApi = /^apiVersion:\s*id\.registrystack\.org\/formats\/adapter\/project\/v1alpha1(?:\s+#.*|\s*)$/mu.test(manifest)
+  const isAdapterKind = /^kind:\s*AdapterProject(?:\s+#.*|\s*)$/mu.test(manifest)
+  if (!isAdapterApi || !isAdapterKind) {
+    throw new Error('Unsupported project.yaml for ' + member + ': expected AdapterProject (' + projectManifest + ').')
+  }
+  const compiled = join(project, 'generated', 'openapi.json')
+  if (existsSync(compiled)) return { kind: 'adapter', compiledOpenApi: compiled }
+  if (existsSync(join(project, 'pack.yaml'))) return { kind: 'adapter' }
+  throw new Error('Adapter project ' + member + ' has no generated/openapi.json and no pack.yaml beside project.yaml. Run adapterctl compile first.')
+}
+
+function checkCompilerVersion(tool: 'bregctl' | 'adapterctl', compiler: string, envVar: string): void {
   const result = spawnSync(compiler, ['--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
-    throw new Error('Cannot find bregctl on PATH or at RSTACK_BREGCTL_BIN.')
+    throw new Error('Cannot find ' + tool + ' on PATH or at ' + envVar + '.')
   }
-  if (result.error || result.status !== 0) throw new Error('Cannot read the bregctl version. Run bregctl --version.')
-  const reported = /^bregctl (\S+)$/u.exec(result.stdout.trim())?.[1]
-  if (!reported) throw new Error('Cannot read the bregctl version. Run bregctl --version.')
+  if (result.error || result.status !== 0) throw new Error('Cannot read the ' + tool + ' version. Run ' + tool + ' --version.')
+  const reported = new RegExp('^' + tool + ' (\\S+)$', 'u').exec(result.stdout.trim())?.[1]
+  if (!reported) throw new Error('Cannot read the ' + tool + ' version. Run ' + tool + ' --version.')
   if (!compatibleClientVersions(packageVersion, reported)) {
-    throw new Error('bregctl version ' + reported + ' is incompatible with client version ' + packageVersion
-      + '. Use bregctl from a compatible Registry Stack release.')
+    throw new Error(tool + ' version ' + reported + ' is incompatible with client version ' + packageVersion
+      + '. Use ' + tool + ' from a compatible Registry Stack release.')
   }
 }
 
@@ -61,17 +93,19 @@ function generateProject(): void {
     throw new Error(usage)
   }
 
-  const requested = new Map<string, { project: string; authors: string[]; routePrefix?: string }>()
+  const requested = new Map<string, { project: string; source: ProjectSource; authors: string[]; routePrefix?: string }>()
   for (const value of values.register) {
     const [member, project] = assignment(value)
     checkRegisterMember(member)
     if (requested.has(member)) throw new Error('Duplicate register member ' + member)
-    requested.set(member, { project: resolve(project), authors: [] })
+    const resolved = resolve(project)
+    requested.set(member, { project: resolved, source: selectProjectSource(member, resolved), authors: [] })
   }
   for (const value of values['author-profile'] ?? []) {
     const [member, profile] = assignment(value)
     const entry = requested.get(member)
     if (!entry) throw new Error('Unknown register member ' + member)
+    if (entry.source.kind === 'adapter') throw new Error('Adapter member ' + member + ' does not take --author-profile.')
     entry.authors.push(profile)
   }
   for (const value of values['route-prefix'] ?? []) {
@@ -86,36 +120,64 @@ function generateProject(): void {
   for (const member of requested.keys()) outsidePackage(output.slice(0, -3) + '.' + member + '.ts')
 
   checkInstalledClient(physicalPath(output))
-  const compiler = process.env.RSTACK_BREGCTL_BIN || 'bregctl'
-  checkCompilerVersion(compiler)
+  const bregCompiler = process.env.RSTACK_BREGCTL_BIN || 'bregctl'
+  const adapterCompiler = process.env.RSTACK_ADAPTERCTL_BIN || 'adapterctl'
+  if ([...requested.values()].some(({ source }) => source.kind === 'breg')) {
+    checkCompilerVersion('bregctl', bregCompiler, 'RSTACK_BREGCTL_BIN')
+  }
+  if ([...requested.values()].some(({ source }) => source.kind === 'adapter' && source.compiledOpenApi === undefined)) {
+    checkCompilerVersion('adapterctl', adapterCompiler, 'RSTACK_ADAPTERCTL_BIN')
+  }
   const workspace = mkdtempSync(join(tmpdir(), 'registry-openapi-'))
   const registers: Record<string, RegisterDescription> = Object.create(null)
   const settings: Record<string, NonNullable<ServiceSettings['registers']>[string]> = Object.create(null)
   const generated = new Map<string, string>()
   try {
-    for (const [member, { project, authors, routePrefix }] of requested) {
-      const artifacts = join(workspace, member)
-      const result = spawnSync(compiler,
-        ['generate', 'openapi', project, '--output', artifacts], { stdio: ['ignore', 'inherit', 'inherit'] })
-      if (result.error) {
-        if ((result.error as NodeJS.ErrnoException).code === 'ENOENT') {
-          throw new Error('Cannot find bregctl on PATH or at RSTACK_BREGCTL_BIN.')
+    for (const [member, { project, source: projectSource, authors, routePrefix }] of requested) {
+      let openapi: string
+      if (projectSource.kind === 'adapter') {
+        if (projectSource.compiledOpenApi !== undefined) {
+          openapi = projectSource.compiledOpenApi
+        } else {
+          openapi = join(workspace, member + '.openapi.json')
+          const result = spawnSync(adapterCompiler,
+            ['compile', project, '--output', openapi], { stdio: ['ignore', 'inherit', 'inherit'] })
+          if (result.error) {
+            if ((result.error as NodeJS.ErrnoException).code === 'ENOENT') {
+              throw new Error('Cannot find adapterctl on PATH or at RSTACK_ADAPTERCTL_BIN.')
+            }
+            throw result.error
+          }
+          if (result.status !== 0) {
+            throw new Error('adapterctl could not compile adapter ' + member + ' (' + (result.status ?? result.signal) + ').')
+          }
         }
-        throw result.error
+      } else {
+        const artifacts = join(workspace, member)
+        const result = spawnSync(bregCompiler,
+          ['generate', 'openapi', project, '--output', artifacts], { stdio: ['ignore', 'inherit', 'inherit'] })
+        if (result.error) {
+          if ((result.error as NodeJS.ErrnoException).code === 'ENOENT') {
+            throw new Error('Cannot find bregctl on PATH or at RSTACK_BREGCTL_BIN.')
+          }
+          throw result.error
+        }
+        if (result.status !== 0) {
+          throw new Error('bregctl could not compile register ' + member + ' (' + (result.status ?? result.signal) + ').')
+        }
+        openapi = join(artifacts, 'generated', 'openapi.json')
       }
-      if (result.status !== 0) {
-        throw new Error('bregctl could not compile register ' + member + ' (' + (result.status ?? result.signal) + ').')
-      }
-      const openapi = join(artifacts, 'generated', 'openapi.json')
       const source = join(workspace, member + '.ts')
       const module = output.slice(0, -3) + '.' + member + '.ts'
-      const register = 'breg-project-' + generated.size
+      const register = (projectSource.kind === 'adapter' ? 'adapter-project-' : 'breg-project-') + generated.size
       const code = generate(readFileSync(openapi, 'utf8'), {
-        breg: true, product: member,
+        breg: projectSource.kind === 'breg', product: member,
       })
       writeFileSync(source, code)
       generated.set(module, code)
-      registers[member] = { register, authorProfiles: authors }
+      registers[member] = projectSource.kind === 'adapter'
+        ? { register, kind: 'adapter' }
+        : { register, authorProfiles: authors }
       settings[member] = { source, import: './' + basename(module, '.ts') + '.js', routePrefix }
     }
     const service = generateService({ registers, products: values.products ? values.products.split(',') : [] }, {
