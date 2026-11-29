@@ -4734,9 +4734,19 @@ class LockfileSelectionTest(unittest.TestCase):
         # A reader release can move an entry point, which clippy reports only as
         # a warning; the boundary probes fail on it.
         change = self.change(bump_lock_package(self.lock, "serde_norway", "0.9.99"))
-        self.assertIsNotNone(change.members, change.reason)
-        self.assertIn("serde_norway", change.packages)
+        self.assertFalse(change.native)
         outputs = classify(self.workspace, ("Cargo.lock",), lock_change=change)
+        # The dependency graph can grow past the full-selection threshold.
+        # Both selections must run the YAML reader's boundary probes.
+        if change.members is None:
+            self.assertRegex(
+                change.reason,
+                r"^Cargo\.lock change reaches \d+ of \d+ workspace members$",
+            )
+            self.assert_full(outputs)
+        else:
+            self.assertIn("serde_norway", change.packages)
+            self.assertIn("registry-platform-yaml", change.members)
         self.assertTrue(outputs["platform_hygiene"])
 
     def test_lock_only_leaf_bump_selects_only_its_consumers(self) -> None:
