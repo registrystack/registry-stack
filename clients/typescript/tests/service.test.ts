@@ -408,6 +408,75 @@ test('both service entries supply the default profile only on routes that declar
   }
 })
 
+for (const withAdapter of [false, true]) {
+  test('both service entries scope the single BReg profile with ' + (withAdapter ? 'an Adapter member' : 'only a BReg member'), async t => {
+    type ProfileMembers = Pick<ReturnType<typeof createAll>, 'facility' | 'casework' | 'scheduling'>
+    let page: (options: Parameters<typeof createAll>[0]) => ProfileMembers = createAll
+    let server: (options: Parameters<typeof createAllServer>[0]) => ProfileMembers = createAllServer
+    if (withAdapter) {
+      const directory = realpathSync(mkdtempSync(join(tmpdir(), 'service-profile-')))
+      t.after(() => rmSync(directory, { recursive: true, force: true }))
+      const root = fileURLToPath(new URL('../', import.meta.url))
+      const output = join(directory, 'service.ts')
+      generateServiceFile({
+        registers: {
+          tracker: { register: 'adapter-dhis2-tracker', kind: 'adapter' },
+          facility: { register: 'breg-facility', authorProfiles: ['facility-correction-author'] },
+        },
+        products: ['casework', 'scheduling'],
+      }, output, false, {
+        coreImport: join(root, 'core.ts'),
+        modulesImport: join(root, 'generated') + '/',
+        modulesExtension: '.ts',
+        tasksImport: join(root, 'tasks/index.ts'),
+      })
+      const generated = await import(output)
+      page = generated.createRegistryClient
+      server = generated.createRegistryServerClient
+    }
+
+    for (const create of [page, (options: Parameters<typeof page>[0]) => server({ ...options, token: () => 'fixture' })]) {
+      const { seen, fetch } = recording()
+      const profile = 'facility-correction-author'
+      const registry = create({ baseUrl, fetch, profile })
+      const memberOverride = create({ baseUrl, fetch, profile, registers: {
+        facility: { routePrefix: '/facilities', profile: 'facility-correction-applier' },
+      } })
+      const noDefault = create({ baseUrl, fetch })
+      const release = { path: { task_id: 'task-1' }, headers: { 'If-Match': '"revision-1"' } }
+      const query = {
+        service: 'service-1', location: 'location-1',
+        start: '2026-01-01T00:00:00Z', end: '2026-01-02T00:00:00Z', timeBasis: 'displayed',
+      } as const
+
+      await registry.facility.call('proposals.list').catch(ignore)
+      await memberOverride.facility.call('proposals.list').catch(ignore)
+      await memberOverride.facility.call('proposals.list', { query: { accessProfile: profile } }).catch(ignore)
+      await noDefault.facility.call('proposals.list').catch(ignore)
+      await registry.casework.call('describeCasework').catch(ignore)
+      await registry.casework.call('releaseReviewTask', release).catch(ignore)
+      await registry.casework.call('releaseReviewTask', { ...release, query: { accessProfile: 'reviewer' } }).catch(ignore)
+      await registry.scheduling.call('listOperationalAppointments', { query }).catch(ignore)
+      await registry.scheduling.call('listOperationalAppointments', { query: { ...query, accessProfile: 'scheduler' } }).catch(ignore)
+
+      assert.deepEqual(seen.map(({ url }) => {
+        const target = new URL(url)
+        return [target.pathname, target.searchParams.get('accessProfile')]
+      }), [
+        ['/v1/proposals', profile],
+        ['/facilities/v1/proposals', 'facility-correction-applier'],
+        ['/facilities/v1/proposals', profile],
+        ['/v1/proposals', null],
+        ['/v1/casework', null],
+        ['/v1/review-tasks/task-1/release', null],
+        ['/v1/review-tasks/task-1/release', 'reviewer'],
+        ['/v1/operational/appointments', null],
+        ['/v1/operational/appointments', 'scheduler'],
+      ])
+    }
+  })
+}
+
 test('a route that requires an access profile refuses locally when neither the call nor the client names one', async () => {
   const refusal = { name: 'TypeError', message: 'This call needs an access profile' }
   const { seen: requiredSeen, fetch: requiredFetch } = recording()
