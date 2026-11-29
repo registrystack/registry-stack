@@ -4872,4 +4872,5 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "runtime/token_characterisation_tests.rs"]
 mod token_characterisation;
