@@ -3316,6 +3316,7 @@ holdPolicy:
             &std::collections::BTreeSet::new(),
             &config.destinations.hooks,
             &secrets,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
         )
         .map(drop)
         .expect_err("startup refuses the destination");

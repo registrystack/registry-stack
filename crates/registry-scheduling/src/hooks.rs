@@ -297,6 +297,7 @@ impl ActivatedHooks {
         identity: HookRuntimeIdentity,
         database_schema: String,
         payload_retention: Duration,
+        peer_policy: registry_platform_httputil::PeerPolicy,
     ) -> Result<Self, HookActivationError> {
         let compiled = Arc::new(CompiledHooks::compile(declarations)?);
         validate_identity(&identity, &database_schema, payload_retention)?;
@@ -304,6 +305,7 @@ impl ActivatedHooks {
             &compiled.destination_ids,
             configured,
             secrets,
+            peer_policy,
         )?);
         let delivery_source = format!("urn:registrystack:scheduling:{}", identity.scheduling_id);
         Ok(Self {
@@ -331,7 +333,12 @@ impl ActivatedHooks {
         secrets: &SecretResolver,
     ) -> Result<ActivatedUrlHookDestinations, HookActivationError> {
         let compiled = CompiledHooks::compile(declarations)?;
-        activate_destinations(&compiled.destination_ids, configured, secrets)
+        activate_destinations(
+            &compiled.destination_ids,
+            configured,
+            secrets,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+        )
     }
 
     pub(crate) fn destination_bindings(&self) -> &ActivatedUrlHookDestinations {
@@ -580,6 +587,7 @@ pub(crate) fn activate_destinations(
     expected: &BTreeSet<String>,
     configured: &BTreeMap<String, UrlHookDestinationConfig>,
     secrets: &SecretResolver,
+    peer_policy: registry_platform_httputil::PeerPolicy,
 ) -> Result<ActivatedDestinations, HookActivationError> {
     let configured_ids = configured.keys().cloned().collect::<BTreeSet<_>>();
     if !expected.is_subset(&configured_ids) {
@@ -590,6 +598,7 @@ pub(crate) fn activate_destinations(
         configured,
         secrets,
         MAXIMUM_PAYLOAD_BYTES,
+        peer_policy,
     )
     .map_err(activation_error)
 }
@@ -1252,9 +1261,14 @@ mod tests {
             let mirror = configured.hooks.get_mut("audit-mirror").unwrap();
             mirror.previous_hmac_sha256_key_ref = Some(mirror.hmac_sha256_key_ref.clone());
         }
-        activate_destinations(&BTreeSet::new(), &configured.hooks, &secrets)
-            .expect_err("hook signing material is refused")
-            .to_string()
+        activate_destinations(
+            &BTreeSet::new(),
+            &configured.hooks,
+            &secrets,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+        )
+        .expect_err("hook signing material is refused")
+        .to_string()
     }
 
     #[test]
@@ -1329,8 +1343,13 @@ mod tests {
         .expect("the pinned hook destinations read");
         let expected = ["appointment-events".to_owned()].into_iter().collect();
 
-        let activated = activate_destinations(&expected, &configured.hooks, &secrets)
-            .expect("the pinned hook destinations activate");
+        let activated = activate_destinations(
+            &expected,
+            &configured.hooks,
+            &secrets,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+        )
+        .expect("the pinned hook destinations activate");
 
         assert_eq!(
             activated.binding_digest,
@@ -1414,6 +1433,7 @@ mod tests {
                 &config,
                 &secrets,
                 MAXIMUM_PAYLOAD_BYTES,
+                registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
             )
             .map(drop)
             .map_err(activation_error);

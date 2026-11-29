@@ -393,6 +393,20 @@ Undelivered delivery intents listed.
 intents: [{"appointmentRevision":1,"attempts":1,"deliveryState":"local","purpose":"confirmation",...}]
 ```
 
+## Recover outbound deliveries
+
+Production applies the [shared peer policy](../deployment-posture/) to appointment observer hooks,
+reminders, and delivery intents. An observer attempt refused because the receiver declares
+development records `destination-policy-refused` in the delivery audit. Reminder and intent
+attempts record `delivery_failed` and use the existing backoff. Restore the correctly configured
+receiver before the remaining attempts run. Deduplicate retries by event ID, since the receiver
+may already have accepted the request. Observer hooks and reminder intents have no operator replay.
+
+{/* Evidence: crates/registry-scheduling/tests/postgres_commitments.rs,
+    observer_hook_response_posture_is_enforced_by_the_activated_worker,
+    configured_reminder_worker_retries_a_development_response,
+    a_signed_reminder_uses_the_standard_webhooks_delivery_contract. */}
+
 ## Watch the metrics
 
 Add a `metricsListener` block to `runtime.yaml` to serve Prometheus text. The example files carry

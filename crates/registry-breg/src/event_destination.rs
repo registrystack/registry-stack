@@ -213,6 +213,7 @@ impl ActivatedEventDestinationRegistry {
         configured: &EventDestinationConfigs,
         secrets: &SecretResolver,
         other_keys: Vec<(String, &DeliveryKey)>,
+        peer_policy: registry_platform_httputil::PeerPolicy,
     ) -> Result<Self> {
         let compiled_ids = compiled
             .event_deliveries()
@@ -278,8 +279,13 @@ impl ActivatedEventDestinationRegistry {
             let resolved_keys = keys
                 .remove(logical_id)
                 .expect("one resolved key set per destination");
-            let activated =
-                config.activate(logical_id, maximum_payload_bytes, secrets, resolved_keys)?;
+            let activated = config.activate(
+                logical_id,
+                maximum_payload_bytes,
+                secrets,
+                resolved_keys,
+                peer_policy,
+            )?;
             if bindings
                 .insert(logical_id.clone(), Arc::new(activated))
                 .is_some()
@@ -461,6 +467,7 @@ impl EventDestinationConfig {
         maximum_payload_bytes: u32,
         secrets: &SecretResolver,
         keys: DeliveryKeys,
+        peer_policy: registry_platform_httputil::PeerPolicy,
     ) -> Result<UrlDestination> {
         let mut policy = EventDestinationPolicy::new_with_dns_family(
             logical_id,
@@ -469,7 +476,8 @@ impl EventDestinationConfig {
             &self.allowed_private_cidrs,
             self.dns_family.platform(),
         )
-        .map_err(|_| EventDestinationActivationError::InvalidBinding)?;
+        .map_err(|_| EventDestinationActivationError::InvalidBinding)?
+        .with_peer_policy(peer_policy);
         if let Some(tls) = &self.tls {
             let ca_bundle = tls
                 .ca_bundle_ref

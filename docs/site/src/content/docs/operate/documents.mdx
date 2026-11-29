@@ -587,8 +587,15 @@ rolls back reports nothing, and if the event cannot be written, the verdict or g
 with it rather than commit unreported. Delivery runs after commit and never delays or undoes the
 change. A failed attempt is retried with a backoff that starts at 30 seconds and doubles up to an
 hour, until the destination's `maximumAttempts` (8 by default, at most 20) are spent; the event is
-then dead-lettered. Each attempt is recorded in the audit journal as `documents.hook-delivery`. No
-`documentsctl` command lists, replays, or discards a delivery.
+then dead-lettered. Each attempt is recorded in the audit journal as `documents.hook-delivery`.
+Production applies the [shared peer policy](../deployment-posture/) before acknowledging the
+response. A development-marked receiver produces a `destination-policy-refused` audit outcome.
+Restore the correctly configured receiver before attempts run out, and deduplicate retries by
+event ID. The receiver may already have accepted the request. No `documentsctl` command lists,
+replays, or discards an observer delivery.
+
+{/* Evidence: crates/registry-documents/tests/postgres_hooks.rs,
+    a_posture_transition_updates_hook_response_policy_with_the_database_fence_intact. */}
 
 Each attempt uses an HTTP `POST` with `Accept: application/json`, `Content-Type: application/json`,
 `webhook-id`, `webhook-timestamp`, and `webhook-signature`. The id equals the envelope's `id`

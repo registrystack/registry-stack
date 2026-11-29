@@ -598,6 +598,7 @@ mod tests {
             Duration::from_secs(10),
             maximum_attempts,
             retry,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
         )
     }
 

@@ -16,7 +16,7 @@ Authenticate and durably enqueue the wake before you acknowledge it.
 A wake never authorises a source mutation.
 
 {/* Evidence: crates/registry-casework/src/runtime.rs deliver_review_completion;
-    crates/registry-casework/tests/review_postgres.rs at_least_once_completion_durably_deduplicates_after_lost_ack_and_exhausts_bounded_retries */}
+    crates/registry-casework/tests/review_postgres.rs configured_completion_worker_retries_a_development_response, at_least_once_completion_durably_deduplicates_after_lost_ack_and_exhausts_bounded_retries */}
 
 ## Wire and delivery contract
 
@@ -64,8 +64,10 @@ See the receiver procedure and tested example in the [delivery signing reference
 
 ### Acknowledgement
 
-Any 2xx response acknowledges delivery.
-Casework decides from the status line and drops the response without reading its body, including an unfinished stream.
+A 2xx response acknowledges delivery after it passes the header checks.
+Production applies the [shared peer policy](../../operate/deployment-posture/).
+A development-marked response records `delivery_failed` and follows the usual retry schedule.
+Casework drops the response without reading its body, including an unfinished stream.
 An empty 204 response is sufficient.
 Casework does not follow redirects.
 
@@ -78,7 +80,7 @@ The same `webhook-id`, payload and recipient binding survive retries.
 Casework signs each attempt with its own timestamp.
 Store the verified event ID and payload durably before acknowledging, and use the event ID to deduplicate retries.
 
-{/* Evidence: crates/registry-casework/tests/review_postgres.rs at_least_once_completion_durably_deduplicates_after_lost_ack_and_exhausts_bounded_retries */}
+{/* Evidence: crates/registry-casework/tests/review_postgres.rs configured_completion_worker_retries_a_development_response, at_least_once_completion_durably_deduplicates_after_lost_ack_and_exhausts_bounded_retries */}
 
 ### Retry bounds
 
@@ -89,6 +91,7 @@ Two settings on the completion destination control retries:
 
 Casework waits 30 seconds between retry attempts.
 A failed attempt returns to pending until the configured attempt bound or the retention deadline exhausts it.
+Restore the correctly configured receiver before remaining attempts run.
 Exhausted work is terminal for this dispatcher.
 Recover missed work through the producer's authenticated result feed.
 

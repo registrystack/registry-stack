@@ -82,6 +82,141 @@ fn hook_handlers(
     Arc::new(handlers)
 }
 
+#[tokio::test]
+async fn production_hook_refuses_a_development_response_and_replays_exactly() {
+    let receiver = HttpsReceiver::start().await;
+    let database = TestDatabase::create(12).await;
+    let (migration, migration_task) = database.connect_migration().await;
+    let compiled = compiled_registry();
+    install_compiled_schema(&migration, &compiled, &database.runtime_role)
+        .await
+        .expect("migration installs delivery state with the compiled schema");
+    let identity = initialize_compiled_registry_state_with_posture_for_test(
+        &migration,
+        &database.runtime_role,
+        &compiled,
+        registry_state_test_identity(),
+        registry_platform_config::Posture::Production,
+    )
+    .await
+    .expect("migration initializes active package identity with empty history");
+    migration_task.abort();
+
+    let fixture = DestinationFixture::new(&receiver);
+    let destinations = Arc::new(
+        fixture
+            .runtime_config_with_hooks("", registry_platform_config::Posture::Production)
+            .activate_event_destinations_with_review_authorities(&compiled, None)
+            .expect("serving activation accepts the synthetic destination"),
+    );
+    let pool = database
+        .runtime_config
+        .build_pool()
+        .expect("bounded runtime pool builds");
+    let audit_profile = AuditProfile::production_from_secret_bytes(vec![0x6b; 32].into())
+        .expect("test owns a keyed audit profile");
+    let lock_key = RegistryLockKey::derive("webhook-delivery-registry")
+        .expect("test lock identity is bounded")
+        .for_posture(registry_platform_config::Posture::Production);
+    let coordinator = MutationTransaction::new_with_event_destinations(
+        lock_key,
+        Duration::from_secs(2),
+        identity.clone(),
+        "webhook-delivery-instance",
+        database.audit(audit_profile.clone()),
+        Some(Arc::clone(&destinations)),
+    );
+    let service = HookDeliveryService::new(
+        pool.clone(),
+        Arc::clone(&destinations),
+        hook_handlers(&compiled, &identity.activation_id),
+        Arc::new(compiled.clone()),
+        identity.clone(),
+        "webhook-delivery-instance",
+        lock_key,
+        Duration::from_secs(2),
+        database.audit(audit_profile.clone()),
+    );
+    let plan = MutationPlan::from_compiled(&compiled, "records.case.create")
+        .expect("create plan retains the exact compiler delivery");
+    let claims = mutation_claims(&compiled);
+    let mut mutation_client = pool
+        .get_for_test()
+        .await
+        .expect("runtime mutation connection is available");
+    let event = create_event(
+        &database,
+        &coordinator,
+        &mut mutation_client,
+        &plan,
+        &claims,
+        "receiver-posture",
+        "posture",
+    )
+    .await;
+    receiver.enqueue(ResponsePlan::Development(204)).await;
+    receiver.enqueue(ResponsePlan::Development(400)).await;
+    assert_eq!(
+        service.deliver_once().await,
+        Ok(HookWorkOutcome::RetryScheduled)
+    );
+    assert_eq!(service.deliver_once().await, Ok(HookWorkOutcome::Idle));
+    wait_until_retry_is_due(&database, &event).await;
+    assert_eq!(
+        service.deliver_once().await,
+        Ok(HookWorkOutcome::DeadLettered)
+    );
+    assert_eq!(
+        delivery_state(&database, &event).await,
+        (1, "dead-lettered".to_owned(), 2)
+    );
+    let status = service
+        .list(100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.event_id == event.event_id)
+        .unwrap();
+    assert_eq!(
+        status.dead_letter_reason,
+        Some(HookDeliveryFailureReason::DestinationPolicyRefused)
+    );
+    for attempt in [1, 2] {
+        assert_exact_audit_outcome(
+            &database,
+            &audit_profile,
+            &event,
+            1,
+            attempt,
+            "terminal",
+            "destination-policy-refused",
+        )
+        .await;
+    }
+
+    assert_eq!(
+        service
+            .replay(event.event_id, &event.compiled_delivery_id, 1)
+            .await,
+        Ok(2)
+    );
+    assert_eq!(
+        service
+            .replay(event.event_id, &event.compiled_delivery_id, 1)
+            .await,
+        Err(HookDeliveryError::Unavailable)
+    );
+    receiver.enqueue(ResponsePlan::Status(204)).await;
+    assert_eq!(service.deliver_once().await, Ok(HookWorkOutcome::Delivered));
+    receiver.wait_for_count(3).await;
+    for index in 0..3 {
+        assert_exact_request(&receiver.request(index).await, &event).await;
+    }
+    receiver.stop().await;
+    drop(mutation_client);
+    database.cleanup().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn real_postgres_webhook_delivery_retry_dead_letter_replay_is_package_bound_audited_and_confined(
 ) {
@@ -206,7 +341,7 @@ async fn real_postgres_webhook_delivery_retry_dead_letter_replay_is_package_boun
         .unwrap();
 
     receiver.enqueue(ResponsePlan::Status(500)).await;
-    receiver.enqueue(ResponsePlan::Status(204)).await;
+    receiver.enqueue(ResponsePlan::Development(204)).await;
     let (worker_a, worker_b) = tokio::join!(service.deliver_once(), service.deliver_once());
     let outcomes = [
         worker_a.expect("first worker returns a closed outcome"),
@@ -3102,6 +3237,16 @@ impl DestinationFixture {
         compiled: &CompiledRegistry,
         previous: &str,
     ) -> ActivatedEventDestinationRegistry {
+        self.runtime_config_with_hooks(previous, registry_platform_config::Posture::Development)
+            .activate_event_destinations(compiled)
+            .expect("exact destination inventory and TLS material activate")
+    }
+
+    fn runtime_config_with_hooks(
+        &self,
+        previous: &str,
+        posture: registry_platform_config::Posture,
+    ) -> registry_breg::runtime_config::RuntimeConfig {
         parse_runtime_config(
             &self.runtime_config(&format!(
                 r#"destinations:
@@ -3127,13 +3272,11 @@ impl DestinationFixture {
                 self.receiver_port,
             )),
             registry_platform_config::DeclaredPosture {
-                posture: registry_platform_config::Posture::Development,
+                posture,
                 source: registry_platform_config::PostureSource::Flag,
             },
         )
         .expect("strict pinned-loopback HTTPS config parses")
-        .activate_event_destinations(compiled)
-        .expect("exact destination inventory and TLS material activate")
     }
 
     /// The same deployment with no destination configured at all, for a
@@ -3248,6 +3391,7 @@ fn write_secret(path: &std::path::Path, value: &[u8]) {
 #[derive(Clone)]
 enum ResponsePlan {
     Status(u16),
+    Development(u16),
     Delay(Duration, u16),
     Gate(Arc<Notify>, u16),
     /// A 2xx that answers with the exact body a remote hook handler returns.
@@ -3330,8 +3474,15 @@ impl HttpsReceiver {
                         .await
                         .pop_front()
                         .unwrap_or(ResponsePlan::Status(204));
+                    let response_posture = if matches!(plan, ResponsePlan::Development(_)) {
+                        "Registry-Posture: development\r\n"
+                    } else {
+                        ""
+                    };
                     let (delay, status, body) = match plan {
-                        ResponsePlan::Status(status) => (Duration::ZERO, status, Vec::new()),
+                        ResponsePlan::Status(status) | ResponsePlan::Development(status) => {
+                            (Duration::ZERO, status, Vec::new())
+                        }
                         ResponsePlan::Delay(delay, status) => (delay, status, Vec::new()),
                         ResponsePlan::Gate(release, status) => {
                             release.notified().await;
@@ -3352,7 +3503,7 @@ impl HttpsReceiver {
                         _ => "Server Error",
                     };
                     let response = format!(
-                        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 {status} {reason}\r\n{response_posture}Content-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()
                     );
                     let _ = stream.write_all(response.as_bytes()).await;

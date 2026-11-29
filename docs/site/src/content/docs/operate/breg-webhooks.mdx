@@ -248,8 +248,11 @@ Some values need a decision:
 
 `bregctl --format json explain events <project>` shows what the package compiled for each
 delivery: by default five attempts of five seconds each, retried after 1, 2, 4, and 8 seconds, then
-a dead letter. Retries and replays keep the event id, sent as `webhook-id`. Any `2xx` response acknowledges a
-delivery; redirects, timeouts, and every other response are retried. The
+a dead letter. Retries and replays keep the event ID, sent as `webhook-id`. A `2xx` response that
+passes the response-header checks acknowledges delivery. Redirects, timeouts, and refusals are
+retried. Production refuses responses declaring development under the
+[shared peer policy](../deployment-posture/). The receiver may already have accepted the request,
+so deduplicate by event ID. The
 [configuration reference](../../reference/breg-configuration/) lists every key, including
 `retention.hookPayloadRetentionDays`.
 
@@ -479,7 +482,11 @@ permits replay. Payloads are kept for
 `retention.hookPayloadRetentionDays`, 7 days by default and at most 30, and erased earlier once
 every delivery that needs them has arrived.
 
-After you fix the receiver, replay the dead letter with the ids and generation from the list:
+For a `destination-policy-refused` dead letter caused by receiver posture, restore the correctly
+configured production receiver at the captured binding. Replay an eligible dead letter with the
+IDs and generation from the list.
+
+{/* Evidence: crates/registry-breg/tests/postgres_webhook_delivery.rs, production_hook_refuses_a_development_response_and_replays_exactly. */}
 
 ```sh test-skip="needs a dead letter from a deployed registry"
 bregctl hook replay --runtime-config /etc/breg/runtime.yaml \

@@ -2659,6 +2659,7 @@ pub(crate) mod tests {
             },
             "public".to_owned(),
             std::time::Duration::from_secs(86400),
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
         )
     }
 
@@ -3287,6 +3288,7 @@ pub(crate) mod tests {
             &std::collections::BTreeSet::new(),
             &config.destinations.hooks,
             &secrets,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
         )
         .map(drop)
         .expect_err("startup refuses the destination");

@@ -53,6 +53,7 @@ fn a_destination_key_over_64_bytes_names_its_length() {
         &destination("https://events.example.test/hooks", 5000, 3),
         &secrets,
         MAXIMUM_PAYLOAD_BYTES,
+        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
     )
     .unwrap_err()
     .to_string();
@@ -87,6 +88,7 @@ fn a_bad_rotation_key_names_its_member_without_printing_key_bytes() {
             &config,
             &secrets,
             MAXIMUM_PAYLOAD_BYTES,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
         )
         .unwrap_err();
         assert_eq!(
@@ -128,6 +130,7 @@ fn an_unsafe_secret_keeps_its_value_free_refusal_reason() {
         &destination("https://events.example.test/hooks", 5000, 3),
         &secrets,
         MAXIMUM_PAYLOAD_BYTES,
+        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
     )
     .unwrap_err();
     let UrlHookActivationError::SigningKeyUnavailable { reason, .. } = &error else {
@@ -165,6 +168,7 @@ fn two_destinations_sharing_a_key_are_refused_naming_both() {
             &BTreeMap::from([("events".into(), first), ("mirror".into(), second)]),
             &secrets,
             MAXIMUM_PAYLOAD_BYTES,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
         )
         .unwrap_err();
         let member = |previous| {
@@ -208,6 +212,7 @@ fn adding_a_previous_key_leaves_the_binding_digest_unchanged() {
             &BTreeMap::from([("events".into(), config)]),
             &secrets,
             MAXIMUM_PAYLOAD_BYTES,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
         )
         .unwrap()
     };
@@ -256,6 +261,7 @@ fn binding_digests_keep_the_shape_scheduling_records() {
             &configured[id],
             &secrets,
             MAXIMUM_PAYLOAD_BYTES,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
         )
         .unwrap();
         assert_eq!(binding.binding_digest(), expected);
@@ -277,6 +283,7 @@ fn binding_digests_keep_the_shape_scheduling_records() {
         &configured,
         &secrets,
         MAXIMUM_PAYLOAD_BYTES,
+        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
     )
     .unwrap();
     assert_eq!(
@@ -300,6 +307,7 @@ fn the_binding_schema_separates_digest_domains() {
         &configured,
         &secrets,
         MAXIMUM_PAYLOAD_BYTES,
+        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
     )
     .expect("the destinations activate");
     let other = activate_url_hook_destinations(
@@ -307,6 +315,7 @@ fn the_binding_schema_separates_digest_domains() {
         &configured,
         &secrets,
         MAXIMUM_PAYLOAD_BYTES,
+        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
     )
     .expect("the destinations activate");
     assert_ne!(scheduling.binding_digest, other.binding_digest);
@@ -364,6 +373,7 @@ fn activation_refuses_ids_and_budgets_outside_the_block() {
             &config,
             &secrets,
             MAXIMUM_PAYLOAD_BYTES,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
         )
         .map(drop)
         .expect_err("no test key resolves");
@@ -403,6 +413,7 @@ fn activation_refuses_a_url_outside_the_fixed_policy() {
             &destination(url, 5_000, 8),
             &secrets,
             MAXIMUM_PAYLOAD_BYTES,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
         )
         .map(drop)
         .expect_err("the URL is refused");
@@ -442,6 +453,7 @@ fn activate(
         config,
         secrets,
         MAXIMUM_PAYLOAD_BYTES,
+        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
     )
 }
 
@@ -486,6 +498,7 @@ fn activation_refuses_an_out_of_bounds_hook_request_before_signing_key_lookup() 
         &config,
         &secrets,
         registry_platform_httputil::destination::MAX_DESTINATION_REQUEST_BODY_BYTES + 1,
+        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
     );
     assert!(matches!(
         result,
@@ -1019,6 +1032,7 @@ async fn a_key_rotation_keeps_every_retained_delivery_acceptable() {
             config,
             &secrets,
             MAXIMUM_PAYLOAD_BYTES,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
         )
         .unwrap();
         SharedUrlDestination(Arc::new(destination))

@@ -385,6 +385,15 @@ Coordinator recovers its own commands, and the job tracks only the admission.
 The event data has one fixed wrapper: `job: {id, version}`, `key`, `sequence`, `digest`, `item` (the declared projection), and `priorRunId` only when known.
 Event identity and event time are stable for one item sequence.
 Each retry keeps the envelope ID as `webhook-id` and signs with the time of that send as `webhook-timestamp`. The job tracks the delivery attempt in its item table.
+Production applies the [shared peer policy](../../operate/deployment-posture/) before interpreting
+the Coordinator response. A development-marked response may come from an admission that already
+committed. The job stops the pass with `adapter.job.coordinator.event.outcome-uncertain`, keeps the
+item pending, and leaves the cursor unchanged. Restore the same correctly configured receiver and
+run an ordinary pass to recover the Run using the same event ID and body.
+
+{/* Evidence: crates/registry-adapter-job/tests/signed_coordinator_event_postgres.rs,
+    runtime_binding_activates_the_signed_destination_without_fallback. */}
+
 The selected public receiver identity is frozen durably before sending.
 A pending sequence with a frozen receiver cannot be retargeted by configuration changes: when the selected receiver differs, the pass stops as `adapter.job.coordinator-receiver-changed` without advancing position, and restoring the original receiver permits recovery.
 A rescan of an item whose refusal answered its last attempt clears its frozen receiver, and the receiver selected when the item is next sent is frozen in its place.

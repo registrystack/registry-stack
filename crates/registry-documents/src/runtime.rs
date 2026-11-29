@@ -189,6 +189,8 @@ pub struct Prepared {
     transport: Arc<VerificationTransport>,
     cleanup: Cleanup,
     hook_delivery: HookDeliveryService,
+    #[cfg(feature = "postgres-test")]
+    alternate_hook_delivery: HookDeliveryService,
     metrics: Arc<Metrics>,
     metrics_listener: Option<(tokio::net::TcpListener, axum::Router)>,
     #[cfg(feature = "postgres-test")]
@@ -374,12 +376,40 @@ async fn prepare_with(
     // included, before the listener binds, and prove every retained
     // delivery can still use the exact destination binding captured for
     // it. A deployment may keep extra bindings while old deliveries drain.
-    let hooks = activate_hooks(&config, &package, &secrets, &database_id, schema.clone())?;
+    let peer_policy = config.peer_policy();
+    let hooks = activate_hooks(
+        &config,
+        &package,
+        &secrets,
+        &database_id,
+        schema.clone(),
+        peer_policy,
+    )?;
     let hook_delivery = hooks.delivery_service(store.clone(), audit.clone());
     hook_delivery
         .verify_retained_bindings()
         .await
         .map_err(|_| RuntimeError::HookDelivery)?;
+    #[cfg(feature = "postgres-test")]
+    let alternate_hook_delivery = {
+        let alternate_policy = match peer_policy {
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer => {
+                registry_platform_httputil::PeerPolicy::AcceptDevelopmentPeer
+            }
+            registry_platform_httputil::PeerPolicy::AcceptDevelopmentPeer => {
+                registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer
+            }
+        };
+        activate_hooks(
+            &config,
+            &package,
+            &secrets,
+            &database_id,
+            schema.clone(),
+            alternate_policy,
+        )?
+        .delivery_service(store.clone(), audit.clone())
+    };
     let sampler = Sampler::new(store.clone(), schema.clone());
     let jobs = job_table(&schema).map_err(|error| RuntimeError::Dispatch(error.to_string()))?;
     let erasure_dispatcher = crate::erasure::dispatcher(ErasureStore::new(
@@ -490,6 +520,8 @@ async fn prepare_with(
         transport,
         cleanup,
         hook_delivery,
+        #[cfg(feature = "postgres-test")]
+        alternate_hook_delivery,
         metrics,
         metrics_listener,
         #[cfg(feature = "postgres-test")]
@@ -650,6 +682,7 @@ pub async fn replay_verification(
         &secrets,
         &database_id(config)?,
         schema.clone(),
+        config.peer_policy(),
     )?;
     let graces = Graces::of(&package.project);
     let verification = VerificationStore::new(store.clone(), schema, audit, graces, hooks);
@@ -738,7 +771,14 @@ pub fn activated_hooks(
 ) -> Result<ActivatedHooks, RuntimeError> {
     let secrets = config.secret_resolver()?;
     let package = load_package(config)?;
-    activate_hooks(config, &package, &secrets, &database_id(config)?, schema)
+    activate_hooks(
+        config,
+        &package,
+        &secrets,
+        &database_id(config)?,
+        schema,
+        config.peer_policy(),
+    )
 }
 
 fn activate_hooks(
@@ -747,6 +787,7 @@ fn activate_hooks(
     secrets: &registry_platform_config::SecretResolver,
     database_id: &str,
     schema: String,
+    peer_policy: registry_platform_httputil::PeerPolicy,
 ) -> Result<ActivatedHooks, RuntimeError> {
     Ok(ActivatedHooks::activate(
         &ScopedHook::of(&package.project),
@@ -761,6 +802,7 @@ fn activate_hooks(
         Duration::from_secs(
             u64::from(config.retention.hook_payload_retention_days.get()) * 24 * 60 * 60,
         ),
+        peer_policy,
     )?)
 }
 
@@ -888,21 +930,18 @@ impl Prepared {
 
     /// This runtime serving under the posture `declared`, so a suite can see
     /// the answers of a posture it was not started under. Both the posture
-    /// metadata and the authenticator's peer policy move together.
+    /// metadata, authenticator and outbound hook policy move together.
     #[cfg(feature = "postgres-test")]
     #[must_use]
     pub fn with_declared_posture(
         mut self,
         declared: registry_platform_config::DeclaredPosture,
     ) -> Self {
-        let peer_policy = match declared.posture {
-            registry_platform_config::Posture::Production => {
-                registry_platform_oidc::PeerPolicy::RefuseDevelopmentPeer
-            }
-            registry_platform_config::Posture::Development => {
-                registry_platform_oidc::PeerPolicy::AcceptDevelopmentPeer
-            }
-        };
+        let peer_policy = registry_platform_httputil::PeerPolicy::from_posture(declared.posture);
+        if self.routes.posture.posture() != declared.posture {
+            // Both workers use the original store and its database posture fence.
+            std::mem::swap(&mut self.hook_delivery, &mut self.alternate_hook_delivery);
+        }
         self.routes.posture = registry_platform_config::PostureReport::new(declared);
         self.routes.authenticator = Arc::new(
             (*self.routes.authenticator)
