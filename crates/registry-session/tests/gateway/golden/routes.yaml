@@ -380,12 +380,12 @@
   request_headers_to_remove:
     - "cookie"
     - "authorization"
+    - "registry-source-authorization"
   response_headers_to_add:
     - header:
         key: "cache-control"
         value: "no-cache"
       append_action: OVERWRITE_IF_EXISTS_OR_ADD
-    - "registry-source-authorization"
   response_headers_to_remove:
     - "registry-session-answer"
     - "registry-source-authorization"
@@ -417,12 +417,12 @@
   request_headers_to_remove:
     - "cookie"
     - "authorization"
+    - "registry-source-authorization"
   response_headers_to_add:
     - header:
         key: "cache-control"
         value: "no-cache"
       append_action: OVERWRITE_IF_EXISTS_OR_ADD
-    - "registry-source-authorization"
   response_headers_to_remove:
     - "registry-session-answer"
     - "registry-source-authorization"
