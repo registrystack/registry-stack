@@ -27,22 +27,35 @@ It stores the message, its dispatch state, and provider delivery reports in Post
 
 There is no unauthenticated mode.
 Every `/v1` route except the provider callback routes resolves its caller first.
-A credential is an RFC 9068 access token from the configured issuer and audience, from a client in
-the issuer entry's `allowedClients`, signed by a published or static key.
+Messaging verifies a bearer access token against the matching entry in `authentication.oidc.issuers`.
+The client must be in that entry's `allowedClients`. When a profile requires an actor kind, the
+verified kind must match it. Declare the kind with `actorKind` or `clientActorKinds` in the entry.
+See [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
+
+{/* Evidence: crates/registry-messaging/src/config.rs, IssuerConfig;
+    crates/registry-messaging/tests/token_characterisation.rs. */}
 An exchanged token is refused unless `assertionIssuers` declares its authority.
-`allowedClients` is required in every runtime file. `allowedClients: from-package` admits the sorted
-union of the access profiles' `requesterClients` and nothing more, so the package and the runtime
-file cannot disagree. An explicit list must include every client an access profile names, or the
-runtime refuses to start. `allowedClients: unrestricted` and an empty list are refused in every mode,
-because an access profile resolves from the matched client.
-A refused or malformed credential, or one whose verified claims do not resolve to a client, is
-`401 authentication.refused` with a `WWW-Authenticate: Bearer` challenge.
-A credential that verifies but resolves to no usable access profile (including an exchanged token
-when `assertionIssuers` declares no authority) is `403 profile.not-authorized`.
+Each issuer entry requires `allowedClients`, and each client can belong to only one entry.
+If you use explicit lists, they must together cover every client named by an access profile.
+Use `allowedClients: from-package` on one entry to admit the full union of the profiles'
+`requesterClients` on that entry. The runtime refuses `unrestricted` and empty lists in every posture.
+
+{/* Evidence: crates/registry-messaging/src/config.rs, check_profile_clients, admitted_clients,
+    a_package_client_listed_beside_from_package_is_refused and
+    each_issuer_admits_its_own_clients_and_together_they_cover_the_package. */}
+
+A missing, malformed or verifier-refused credential is `401 authentication.refused` with a
+`WWW-Authenticate: Bearer` challenge. This includes an exchanged token whose authority
+`assertionIssuers` does not declare for the client.
+A verified token whose claims carry no admitted client or satisfy no usable access profile is
+`403 profile.not-authorized` without a Bearer challenge.
+
+{/* Evidence: crates/registry-messaging/src/auth.rs, FailedCheck::TokenClient;
+    crates/registry-messaging/src/http.rs, RefusalClass;
+    crates/registry-messaging/tests/golden/refusals.json. */}
 A verifier that cannot reach a verdict, because the issuer's discovery document or key set cannot be
 fetched, read or used, is `503 service.unavailable` with `Retry-After: 5`; the credential is not what
 is wrong, so a caller should retry rather than rotate it.
-Causes inside each status are told apart only by operator-side signals, never in the response.
 Messaging counts every refused request by the check that refused it, in
 `messaging_request_refusals_total{check}` on the private metrics listener. The `check` label is a
 closed set of 45 names such as `token-signature`, `scope`, `actor-kind`, `access-profile`,
@@ -53,7 +66,13 @@ when it has one, at most five lines per check per minute, with `suppressed` coun
 held back. Where an operator can fix the cause in configuration, the line carries a fixed remedy
 that names the setting, for example `accessProfiles` for `access-profile` or
 the issuer entry's `scopeClaim` for `scope`. Neither the counter nor the line holds a token, claim,
-client, subject, scope or identifier, and recording a refusal changes nothing the caller receives.
+client, subject, scope or identifier. In production you can distinguish the checks that caused
+refusals through the private metrics and logs. In development a JSON refusal body also carries
+`failedCheck`.
+
+{/* Evidence: crates/registry-messaging/src/http.rs, name_failed_check and
+    the_development_body_names_the_failed_check_and_production_does_not;
+    crates/registry-platform-httpsec/src/refusal_detail.rs, failedCheck. */}
 A static key set (`jwksSource: static`) holds public keys only. The runtime refuses to start on a
 set that carries a private member (`d`, `p`, `q`, `dp`, `dq`, `qi`, `oth` or `k`), a symmetric key,
 a repeated member name, or a key without a unique `kid`, and the startup error names the rule and

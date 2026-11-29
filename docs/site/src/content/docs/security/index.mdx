@@ -20,12 +20,15 @@ source access, explicit disclosure, package integrity, and accountable audit.
 The [threat model](../explanation/threat-model/), [known limitations](../explanation/known-limitations/),
 and [release trust evidence](openssf-evidence/) provide review context and public evidence.
 
+For the bearer token settings and status codes used by protected routes, see
+[Bring your own issuer](../operate/advanced/connect-an-oidc-issuer/) and [Diagnose a refused call](../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
+
 ## At a glance
 
 | What | Where it stands |
 | --- | --- |
 | Evidence authentication on every assertion or definition route | Built in. Operational, discovery, and metadata routes and the activated public check are the exceptions |
-| Evidence inbound authentication | OIDC bearer with one governed issuer profile. No API-key or static-credential mode |
+| Evidence inbound authentication | OIDC bearer with a configured issuer set. No API-key or static-credential mode |
 | Deny-by-default authorisation before source access | Built in |
 | Only public verification material is published | Built in |
 | Evidence person-level access audit | Built in and fail-closed, with no best-effort switch |
@@ -39,7 +42,7 @@ and [release trust evidence](openssf-evidence/) provide review context and publi
 ## The Evidence request in one pass
 
 - **Authenticate.** Evidence verifies the bearer signature, issuer, audience, token type, and
-  algorithm against one governed OIDC profile. It never trusts a proxy identity header or falls
+  algorithm against the matching OIDC issuer entry. It never trusts a proxy identity header or falls
   back to an alternate principal claim.
 - **Authorise.** One complete grant and authority path must match the requester, requirement,
   purpose, subject roles, selector profiles, origin, authority, and audience. Authorisation finishes

@@ -1016,7 +1016,7 @@ export default defineConfig({
             { label: 'Run a project with rstack dev', slug: 'configure/run-a-project-with-rstack-dev' },
             { label: 'Deployment posture', slug: 'operate/deployment-posture' },
             { label: 'Rotate credentials and trust', slug: 'operate/advanced/rotate-credentials-and-trust' },
-            { label: 'Connect an OIDC issuer', slug: 'operate/advanced/connect-an-oidc-issuer' },
+            { label: 'Bring your own issuer', slug: 'operate/advanced/connect-an-oidc-issuer' },
             { label: 'Generate ThunderID configuration', slug: 'operate/advanced/generate-identity-configuration' },
             { label: 'Configure the session service', slug: 'configure/session' },
             { label: 'Session service security model', slug: 'security/session' },

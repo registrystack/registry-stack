@@ -32,7 +32,21 @@ Deployment steps are in [Deploy Registry Coordinator](../../operate/coordinator/
   Registry Adapter payment host and external HTTP providers.
   Coordinator holds workload identity, not decision authority, and each receiving product still
   authorises the call.
-- A caller authenticates with an access token verified against the configured OIDC issuer.
+- Coordinator verifies the access token against the matching entry in
+  `deployment.authentication.issuers`. In every posture, set `allowedClients` on each entry to
+  a non-empty list of clients covered by `deployment.authentication.policies`, or use
+  `from-policies` on a single entry to admit the policy clients. An entry using `from-policies`
+  cannot coexist with an entry that lists clients.
+  The verifier applies any `actorKind` or `clientActorKinds` declaration on the issuer entry
+  and refuses a conflicting `registry_actor_kind` claim. The per-client policy checks the exact
+  `sub` against `subjects` and uses `requiredScopes`, `workflows`, `actions` and `operator`
+  to control access. Kind checks happen at the verifier. See [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
+  {/* Evidence: crates/registry-coordinator/src/access.rs, AccessConfig, IssuerConfig, ClientPolicy, Authenticator::authenticate and Caller::authorize;
+      crates/registry-coordinator/tests/caller_contract.rs, a_listed_entry_cannot_be_used_beside_from_policies,
+      startup_checks_policy_client_coverage and identity_facts_state_each_policy_client_its_scopes_and_sub;
+      crates/registry-platform-oidc/src/issuer_set.rs, IssuerSet::verify;
+      crates/registry-coordinator/src/access/token_characterisation.rs;
+      crates/registry-coordinator/tests/refusal_golden.rs. */}
   Coordinator authenticates and authorises every protected route and reapplies the caller's owner
   and workflow scope on every list page.
   Admission accepts a token only when its caller policy lists the token's exact `sub`, and refuses
@@ -63,7 +77,10 @@ Deployment steps are in [Deploy Registry Coordinator](../../operate/coordinator/
   A scope refusal's line also names the scope claim the deployment configured and the scope the
   caller's policy requires, as `scope_claim` and `required_scope`.
   Apart from those two configured values, neither the counter nor the line holds a token, claim,
-  client, subject, scope or identifier, and recording a refusal changes nothing the caller receives.
+  client, subject, scope or identifier. In production, refusal recording leaves the response
+  unchanged. In development a JSON refusal body also carries `failedCheck`.
+  {/* Evidence: crates/registry-coordinator/src/http.rs, name_failed_check;
+      crates/registry-coordinator/tests/refusal_golden.rs, failedCheck. */}
   The older `coordinator_authentication_refusals_total{reason}` counter is unchanged.
 - Host users run `coordinatorctl`, which is local operator tooling for a trusted single-user
   machine.

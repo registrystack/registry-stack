@@ -26,6 +26,18 @@ task-grant handling in [Registry Scheduling task grants](../../reference/schedul
 Scheduling commits capacity (holds, appointments, windows) inside PostgreSQL transactions, for
 callers holding bearer tokens from a configured issuer.
 
+- Scheduling selects the matching entry under `authentication.oidc.issuers`. List admitted
+  clients with a non-empty `allowedClients` list in every posture. An operational read profile
+  can require the actor kind verified from the token and the entry's `actorKind` or `clientActorKinds`.
+  See [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
+  Production refuses a task assertion issued in development with
+  `401 platform.task-grant.development-assertion` and a Bearer challenge.
+  {/* Evidence: products/scheduling/generated/runtime/runtime.schema.json;
+      crates/registry-scheduling/src/config.rs, every_deployment_must_name_the_clients_it_admits;
+      crates/registry-scheduling/src/auth.rs, production_refuses_a_development_task_assertion;
+      crates/registry-scheduling/src/http.rs,
+      a_development_assertion_answers_with_one_bearer_challenge_and_claims_check;
+      crates/registry-scheduling/tests/postgres_commitments/operational_reads.rs. */}
 - Callers are untrusted until the token verifies against the configured key source and carries a
   complete scheduling task grant (service, location, actions).
   A partial grant is refused, never honoured partially (SCHEDULING-SEC-04, SCHEDULING-SEC-05).

@@ -180,7 +180,7 @@ The declared issuer and the declared JWKS endpoint may resolve to private networ
 A discovered endpoint inherits that allowance only on the exact issuer origin; a discovered cross-origin endpoint must use HTTPS and public addresses.
 Cloud metadata and link-local addresses remain denied.
 A hostname that resolves to loopback is not a literal-loopback exception.
-[Connect an OIDC issuer](../../operate/advanced/connect-an-oidc-issuer/) covers the choices in detail.
+[Bring your own issuer](../../operate/advanced/connect-an-oidc-issuer/) covers the choices in detail.
 
 {/* Evidence: crates/registry-platform-oidc/src/lib.rs loopback;
     crates/registry-breg/src/runtime_config.rs allow_insecure_http. */}
@@ -209,5 +209,5 @@ Local fixture validation names the field or rule and the expected profile catego
 
 - [Request Evidence from your application](../../tutorials/request-evidence-from-an-application/)
 - [Build and deploy a Registry Evidence project](../../tutorials/build-and-deploy-evidence-project/)
-- [Connect an OIDC issuer](../../operate/advanced/connect-an-oidc-issuer/)
+- [Bring your own issuer](../../operate/advanced/connect-an-oidc-issuer/)
 - [Error and status code reference](../../reference/errors/)

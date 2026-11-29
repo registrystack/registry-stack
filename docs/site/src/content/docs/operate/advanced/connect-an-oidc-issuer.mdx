@@ -1,6 +1,6 @@
 ---
-title: Connect an OIDC issuer
-description: Choose the secure network configuration for a Registry Stack token issuer, and apply the Registry Stack branding to the ThunderID sign-in screens.
+title: Bring your own issuer
+description: Configure your token issuer, choose the caller access profile, and diagnose refused calls.
 status: current
 owner: registry-docs
 source_repos:
@@ -11,9 +11,232 @@ locale: en
 standards_referenced: []
 ---
 
-Use this guide when a Registry Stack runtime must fetch OpenID Connect (OIDC) discovery metadata
-or signing keys from an issuer on a public, private, container, or loopback network.
-If the issuer is ThunderID, it also covers branding its hosted sign-in screens.
+Configure the exact issuer URL that appears in your access token's `iss` claim.
+Set `audience` to the receiving API's resource audience and list the OAuth clients you admit in
+`allowedClients`. Use HTTPS for production and assign only the scopes the caller needs.
+
+The runtime selects the issuer entry by exact `iss` and verifies the token against that entry's
+keys and audience. By default, it requires the `at+jwt` token type and reads scopes from `scope`.
+Set `accessTokenType` or `scopeClaim` on the entry when your access token contract requires a
+different value.
+
+Declare `actorKind` when the entire entry serves one kind of caller, or use `clientActorKinds`
+to assign kinds by OAuth client. A declaration and a token's kind claim must agree.
+When neither supplies a kind, a caller with API scopes can remain `unspecified`. A profile
+that requires a kind refuses that caller.
+
+{/* Evidence: products/platform/generated/runtime-config-blocks.schema.json;
+    crates/registry-platform-config/src/caller_issuers.rs, CallerIssuers::check;
+    crates/registry-platform-oidc/src/issuer_set.rs, IssuerSet::verify;
+    crates/registry-breg/tests/http_auth.rs, a_human_only_profile_refuses_an_unspecified_kind. */}
+
+## People from one issuer, services from another
+
+This example shows the `authentication` section of a Base Registry Engine (BReg) runtime file.
+Give each issuer a distinct URL and list its admitted clients. Set each audience to the resource
+audience you request for BReg.
+
+```yaml
+authentication:
+  oidc:
+    issuers:
+      staff:
+        issuer: https://staff.example.test
+        audience: urn:example:records
+        allowedClients: [staff-portal]
+        allowedAlgorithm: RS256
+        scopeSeparator: " "
+        maximumTokenLifetimeSeconds: 3600
+        leewayMilliseconds: 60000
+        actorKind: human
+      workloads:
+        issuer: https://workloads.example.test
+        audience: urn:example:records
+        allowedClients: [record-sync]
+        allowedAlgorithm: RS256
+        scopeSeparator: " "
+        maximumTokenLifetimeSeconds: 3600
+        leewayMilliseconds: 60000
+        clientActorKinds:
+          record-sync: service
+  authorityClaims:
+    principal: sub
+```
+
+{/* Evidence: products/breg/generated/runtime/runtime.schema.json;
+    products/platform/generated/runtime-config-blocks.schema.json. */}
+
+## Provider recipes
+
+Add the recipe settings to the issuer entry for the API you call. Keep the other fields your
+product requires. Replace the sample issuer, audience and client IDs with your deployment values.
+Keep a resource audience and an explicit client list. Use a separate client and a matching kind declaration for each type of caller.
+
+The tables report read admission for synthetic test fixtures. The `default` configuration uses
+the standard token type and scope claim. The `recipe` configuration tests the fixture's token
+type and claim settings without an operator kind declaration. Where the fixture fixes an audience,
+the test uses that audience. The `recipe-declared-kind` configuration adds a kind declaration.
+The `jwt-accepted` configuration tests the default checks with `JWT` as the accepted token type.
+
+### Keycloak
+
+```yaml
+issuer: https://issuer.example.test
+audience: urn:example:records
+allowedClients: [records-service]
+accessTokenType: JWT
+scopeClaim: scope
+clientActorKinds:
+  records-service: service
+```
+
+Casework, Messaging, Document Store and Coordinator admitted a service client with these token-type,
+scope-claim and kind settings on their tested authenticated routes. Scheduling admitted the client
+on the catalogue route.
+
+{/* Evidence: products/platform/journeys/own-provider.sh, write_keycloak_recipe;
+    products/platform/journeys/promote.sh. */}
+
+| Fixture | Test configuration | Observed verifier results |
+| --- | --- | --- |
+| `user-access` | `recipe` | Refuses at `actor-kind` in BReg, Messaging, Document Store, Coordinator, Adapter, Evidence, Render, MCP edge, OID4VCI. |
+| `client-credentials` | `recipe` | Refuses at `actor-kind` in BReg, Messaging, Document Store, Coordinator, Adapter, Evidence, Render, MCP edge, OID4VCI. |
+| `client-credentials-stock` | `default` | Refuses at `token-type` across all fixture verifiers. |
+| `id-token` | `jwt-accepted` | Refuses at `audience` in BReg, Messaging, Document Store, Coordinator, Adapter, Evidence, Render, MCP edge, OID4VCI. |
+| `refresh-token` | `default` | Refuses at `algorithm` across all fixture verifiers. |
+| `client-credentials` on a human-only profile | `recipe` | Refuses at `actor-kind` in BReg, Messaging, Document Store, Evidence. |
+
+### ThunderID
+
+```yaml
+issuer: https://issuer.example.test
+audience: urn:example:records
+allowedClients: [records-portal]
+accessTokenType: at+jwt
+scopeClaim: scope
+clientActorKinds:
+  records-portal: human
+```
+
+A national eSignet sign-in reaches Registry Stack products as a ThunderID token. Do not configure eSignet as a second issuer.
+
+#### Read admission
+
+| Fixture | Test configuration | Observed verifier results |
+| --- | --- | --- |
+| `user-access` | `recipe` | Admits as human in BReg, Messaging, Scheduling, Document Store, admits in Casework, Coordinator, Adapter, Render, MCP edge, OID4VCI and refuses at `claims` in Evidence. |
+| `client-credentials` | `recipe` | Admits as service in BReg, Messaging, Scheduling, Document Store, admits in Casework, Coordinator, Adapter, Render, MCP edge, OID4VCI and refuses at `claims` in Evidence. |
+| `id-token` | `jwt-accepted` | Refuses at `audience` in BReg, Messaging, Document Store, Coordinator, Adapter, Evidence, Render, MCP edge, OID4VCI. |
+| `exchanged-holder` | `recipe` | Admits as unspecified in BReg, Messaging, Scheduling, admits in Casework, Coordinator, Adapter, Render, MCP edge, OID4VCI, refuses at `profile` in Document Store, and refuses at `claims` in Evidence. |
+| `exchanged-holder-no-scope` | `recipe` | Refuses at `actor-kind` across all fixture verifiers. |
+| `refresh-token` | `default` | Refuses at `token-type` across all fixture verifiers. |
+| `user-access-attribute-claims` | `recipe` | Refuses at `actor-kind` across all fixture verifiers. |
+| `client-credentials-attribute-claims` | `recipe` | Refuses at `actor-kind` across all fixture verifiers. |
+| `user-access-identity-only` | `recipe` | Refuses at `actor-kind` across all fixture verifiers. |
+
+#### Human-only profile
+
+| Fixture | Test configuration | Observed verifier results |
+| --- | --- | --- |
+| `client-credentials` on a human-only profile | `recipe` | Refuses at `profile` in BReg, Casework, Messaging, Document Store and refuses at `claims` in Evidence. |
+| `user-access-identity-only` on a human-only profile | `recipe` | Refuses at `actor-kind` in BReg, Casework, Messaging, Document Store, Evidence. |
+
+### Microsoft Entra ID
+
+```yaml
+issuer: https://issuer.example.test
+audience: urn:example:records
+allowedClients: [records-portal]
+accessTokenType: JWT
+scopeClaim: scp
+clientActorKinds:
+  records-portal: human
+```
+
+Use `scopeClaim: scp` for a delegated access token with API scopes in `scp`.
+
+| Fixture | Test configuration | Observed verifier results |
+| --- | --- | --- |
+| `v2-user-access` | `recipe` | Admits as unspecified in BReg, Messaging, refuses at `profile` in Document Store, admits in Coordinator, Adapter, Render, MCP edge, OID4VCI, and refuses at `claims` in Evidence. |
+| `v2-app-access` | `recipe` | Refuses at `actor-kind` in BReg, Messaging, Document Store, Coordinator, Adapter, Evidence, Render, MCP edge, OID4VCI. |
+| `id-token` | `jwt-accepted` | Refuses at `token-type` in BReg, Messaging, Document Store, Coordinator, Adapter, Evidence, Render, MCP edge, OID4VCI. |
+| `v2-app-access` | `recipe-declared-kind` | Refuses at `scope` in Messaging, Document Store, Coordinator, Evidence, Render, MCP edge, OID4VCI and admits in Adapter. |
+
+### Supabase Auth
+
+```yaml
+issuer: https://issuer.example.test
+audience: urn:example:records
+allowedClients: [records-portal]
+accessTokenType: JWT
+scopeClaim: scope
+clientActorKinds:
+  records-portal: human
+```
+
+| Fixture | Test configuration | Observed verifier results |
+| --- | --- | --- |
+| `user-access` | `recipe` | Refuses at `actor-kind` in BReg, Evidence, Render, OID4VCI and refuses at `client` in Coordinator, Adapter, MCP edge. |
+| `oauth-server-user-access` | `recipe` | Refuses at `actor-kind` in BReg, Messaging, Document Store, Coordinator, Adapter, Evidence, Render, MCP edge, OID4VCI. |
+| `id-token` | `jwt-accepted` | Refuses at `audience` in BReg, Messaging, Document Store, Coordinator, Adapter, Evidence, Render, MCP edge, OID4VCI. |
+| `api-key-anon` | `default` | Refuses at `issuer` across all fixture verifiers. |
+| `api-key-service-role` | `default` | Refuses at `issuer` across all fixture verifiers. |
+| `api-key-opaque` | `default` | Refuses at `header` across all fixture verifiers. |
+| `user-access` | `recipe-declared-kind` | Refuses at `client` in Coordinator, Adapter, MCP edge and refuses at `scope` in Evidence, Render, OID4VCI. |
+| `oauth-server-user-access` | `recipe-declared-kind` | Refuses at `scope` in Messaging, Document Store, Coordinator, Evidence, Render, MCP edge, OID4VCI and admits in Adapter. |
+
+{/* Evidence: products/platform/conformance/tokens/expected.yaml;
+    products/platform/generated/runtime-config-blocks.schema.json;
+    crates/registry-breg/tests/token_characterisation.rs;
+    crates/registry-casework/tests/token_characterisation.rs;
+    crates/registry-messaging/tests/token_characterisation.rs;
+    crates/registry-scheduling/tests/token_characterisation.rs;
+    crates/registry-documents/tests/token_characterisation.rs;
+    crates/registry-evidence/tests/token_characterisation.rs;
+    crates/registry-adapter/src/serve/token_characterisation.rs;
+    crates/registry-coordinator/src/access/token_characterisation.rs;
+    crates/registry-render/src/auth/token_characterisation.rs;
+    crates/registry-mcp-edge/src/token_characterisation.rs;
+    crates/registry-evidence-oid4vci/tests/token_characterisation.rs. */}
+
+## Select an access profile
+
+On routes that support profile selection in BReg, Casework and Scheduling, you can name a profile
+with `accessProfile`. The profile must admit the caller on that route. If you omit the selector,
+the route uses the sole eligible profile or, where supported, its eligible default.
+When several profiles qualify and the route cannot choose a default, the response is
+`400 access-profile.ambiguous`. The `accessProfiles` field lists the eligible profile IDs.
+Choose one and repeat the request with that ID.
+
+{/* Evidence: crates/registry-breg/tests/http_auth.rs,
+    an_ambiguous_route_answers_400_with_the_admitted_profile_ids,
+    a_route_where_one_profile_admits_is_served_without_a_selector;
+    crates/registry-casework/tests/access_profile_selection.rs,
+    the_default_profile_wins_when_it_is_among_several_that_admit;
+    crates/registry-scheduling/src/http.rs, ambiguous_profile_response;
+    crates/registry-scheduling/tests/postgres_commitments/operational_reads.rs. */}
+
+## Diagnose a refused call
+
+| HTTP status | What the runtime reports |
+| --- | --- |
+| 401 | The credential is missing or failed verification. |
+| 403 | An admission rule denied the caller or request. |
+| 404 | On a concealing route, the target is absent or outside the caller's disclosure boundary. |
+| 503 | The verifier could not reach a verdict, for example because its signing-key source was unavailable. |
+
+For a 401, check that you sent a bearer access token for the configured issuer and audience.
+For a 403, check the admitted client, actor kind, scopes and route profile.
+
+For authentication refusals, production problem bodies omit the credential and its claim values.
+In development, products that expose `failedCheck` in the problem body name the check that
+refused the call.
+
+{/* Evidence: crates/registry-platform-authcommon/src/refusal.rs, RefusalClass;
+    crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check;
+    crates/registry-breg/tests/concealment_refusals.rs;
+    crates/registry-coordinator/tests/refusal_golden.rs;
+    crates/registry-documents/tests/refusal_golden.rs. */}
 
 ## Choose the issuer connection
 
