@@ -889,6 +889,11 @@ with `evidence.target.trust-profile-unused` at
 | `sourceExtracts` | no | Closed map of at most 64 logical extract names, each a local identifier of the same grammar. Omission binds none, which is what a runtime file for a bundle with no extract source says. |
 | `sourceExtracts.<name>.path` | for each name | Absolute path to one read-only regular file. Names must exactly match bundle `extractProfile` references. |
 
+An endpoint that configures `tlsTrustProfile` or `mtlsIdentity` requires HTTPS
+for its data URL and any OAuth token endpoint. Evidence checks both URLs
+before capturing CA files. The source engine checks the same requirement
+before resolving the client certificate or private key.
+
 You own the `sourceAcquisition` budget. The runtime refuses an
 `acquisitionDeadlineMilliseconds` above 300,000 at load, but accepts any
 positive value for `maximumDataOperations` and `maximumResponseBytes` with no
