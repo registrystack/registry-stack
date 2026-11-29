@@ -2,6 +2,11 @@
   "$defs": {
     "Provenance": {
       "description": "Where a record came from and when the workflow looked at it.\n\n`observedAt` is the Coordinator's clock when the read returned. It says when\nthe workflow looked, not when the fact became true.",
+      "not": {
+        "required": [
+          "recordIdentifier"
+        ]
+      },
       "properties": {
         "etag": {
           "description": "The entity tag BReg sent with the record, where it sends one.",
@@ -28,6 +33,11 @@
     "RegistryRecord": {
       "additionalProperties": true,
       "description": "One Registry Record v1 member.",
+      "not": {
+        "required": [
+          "recordIdentifier"
+        ]
+      },
       "properties": {
         "domainData": {
           "additionalProperties": true,

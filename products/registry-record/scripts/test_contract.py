@@ -124,6 +124,8 @@ def reject_nested_context(value: Any, path: str) -> None:
 def validate_record(record: Any, path: str) -> None:
     if not isinstance(record, dict):
         raise ValueError(f"{path} must be an object")
+    if "recordIdentifier" in record:
+        raise ValueError(f"{path} contains retired recordIdentifier member")
     members = RECORD_FORBIDDEN_MEMBERS.intersection(record)
     if members:
         raise ValueError(f"{path} contains misplaced infrastructure member")
@@ -261,6 +263,22 @@ class RegistryRecordContractTest(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "inline or nested @context"):
             validate_response(fixture, jsonld=True)
+
+    def test_record_validator_rejects_the_retired_member(self) -> None:
+        record = {
+            "recordId": "r-1",
+            "revisionIdentifier": "1",
+            "domainData": {"recordIdentifier": "domain-defined"},
+            "extra": {"recordIdentifier": "extension-defined"},
+        }
+        validate_record(record, "data")
+        for keep_current in (False, True):
+            with self.subTest(keep_current=keep_current):
+                retired = {**record, "recordIdentifier": "r-1"}
+                if not keep_current:
+                    del retired["recordId"]
+                with self.assertRaises(ValueError):
+                    validate_record(retired, "data")
 
     def test_record_schema_forbids_the_retired_member(self) -> None:
         record = load_json(ROOT / "schema/registry-record-v1.schema.json")["$defs"]["record"]
