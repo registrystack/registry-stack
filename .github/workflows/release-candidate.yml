@@ -1578,8 +1578,31 @@ jobs:
             --directory "${destination}" --version "${CLIENT_VERSION}"
           smoke="${RUNNER_TEMP}/web-client-smoke"
           mkdir -p "${smoke}"
+          smoke_packages=("${destination}/${web_package}")
+          yaml_pin="$(node -e 'const d = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).dependencies ?? {}; process.stdout.write(typeof d.yaml === "string" ? d.yaml : "");' "${client_dir}/package.json")"
+          if [[ -n "${yaml_pin}" ]]; then
+            yaml_installed="$(node -e 'process.stdout.write(String(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).version ?? ""));' "${client_dir}/node_modules/yaml/package.json")"
+            if [[ "${yaml_installed}" != "${yaml_pin}" ]]; then
+              printf 'installed yaml version %s does not match declared pin %s\n' "${yaml_installed}" "${yaml_pin}" >&2
+              exit 1
+            fi
+            smoke_deps="$(mktemp -d "${RUNNER_TEMP}/web-client-smoke-deps.XXXXXX")"
+            yaml_tarball="$(npm pack "${client_dir}/node_modules/yaml" --offline --ignore-scripts --pack-destination "${smoke_deps}" | tail -n 1)"
+            if [[ -z "${yaml_tarball}" || ! -f "${smoke_deps}/${yaml_tarball}" ]]; then
+              printf 'failed to pack offline yaml tarball for pin %s\n' "${yaml_pin}" >&2
+              exit 1
+            fi
+            smoke_packages+=("${smoke_deps}/${yaml_tarball}")
+          fi
           npm --prefix "${smoke}" install --offline --ignore-scripts --no-audit --no-fund \
-            "${destination}/${web_package}"
+            "${smoke_packages[@]}"
+          if [[ -n "${yaml_pin}" ]]; then
+            smoke_yaml="$(node -e 'process.stdout.write(String(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).version ?? ""));' "${smoke}/node_modules/yaml/package.json")"
+            if [[ "${smoke_yaml}" != "${yaml_pin}" ]]; then
+              printf 'smoke-installed yaml version %s does not match declared pin %s\n' "${smoke_yaml}" "${yaml_pin}" >&2
+              exit 1
+            fi
+          fi
           "${smoke}/node_modules/.bin/registry-generate" --help
 
       - name: Upload native client packages
