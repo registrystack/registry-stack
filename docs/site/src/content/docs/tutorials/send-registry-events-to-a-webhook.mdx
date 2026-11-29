@@ -78,10 +78,15 @@ Event deliveries:
 
 ## Print the signed request
 
-A registry sends the event after the write that caused it commits. A development run started with
-`rstack dev` binds no event destinations, so it refuses a project that declares one. You build the
-receiver against a sample instead. This command prints the request one event produces. It needs no
-running registry and no database:
+A registry sends the event after the write that caused it commits.
+By default, `rstack dev` binds Base Registry Engine (BReg) URL hooks to a local receiver.
+The run report prints its address after `BReg hook deliveries at`.
+Use a sample to inspect the request your own receiver will handle. This command prints the request
+one event produces. It needs no running registry and no database:
+
+{/* Evidence: crates/registry-rstack-dev/src/products.rs prepare_breg_hooks, breg_hook_report;
+    crates/registry-rstack-dev/src/lib.rs bregHookSink;
+    products/platform/journeys/rstack-dev.sh hook. */}
 
 ```sh
 rstack breg hook sample . --event contact-created-v1
