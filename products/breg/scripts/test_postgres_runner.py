@@ -57,7 +57,10 @@ class PostgresRunnerTests(unittest.TestCase):
                 "        target = 'evidencectl'\n"
                 "        executable = os.environ['BREG_RUNNER_TEST_EVIDENCECTL_BINARY']\n"
                 "    print(json.dumps({'reason': 'compiler-artifact', 'target': {'name': target}, 'executable': executable}))\n"
-                "if '--test' in sys.argv and 'postgres_record_timer_operator' in sys.argv:\n"
+                "if '--test' in sys.argv and (\n"
+                "    'postgres_record_timer_operator' in sys.argv\n"
+                "    or 'production_hook_replays_through_configured_bregctl' in sys.argv\n"
+                "):\n"
                 "    assert os.environ.get('BREG_TEST_BREGCTL_BINARY') == os.environ['BREG_RUNNER_TEST_BREGCTL_BINARY']\n"
                 "if '--test' in sys.argv and 'postgres_action_evidence' in sys.argv:\n"
                 "    assert os.environ.get('BREG_TEST_EVIDENCE_BINARY') == os.environ['BREG_RUNNER_TEST_EVIDENCE_BINARY']\n"
@@ -165,7 +168,7 @@ class PostgresRunnerTests(unittest.TestCase):
                 ))
                 continue
             command = " ".join(["cargo", *call])
-            if command in VALIDATOR.POSTGRES_POSTURE_COMMANDS:
+            if command in VALIDATOR.POSTGRES_FILTERED_COMMANDS:
                 commands.append(command)
                 continue
             self.assertEqual(["test", "--locked", "-p"], call[:3])
@@ -235,8 +238,8 @@ class PostgresRunnerTests(unittest.TestCase):
         self.assertEqual(default, explicit)
         self.assertEqual(expected, self.inventory(ordinary) + self.inventory(actions))
         self.assertFalse(self.inventory(ordinary) & self.inventory(actions))
-        self.assertEqual(12, len(ordinary))
-        self.assertEqual(13, len(default))
+        self.assertEqual(13, len(ordinary))
+        self.assertEqual(14, len(default))
         self.assertEqual([shlex.split(
             "test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_immediate_actions"
         )], actions)
@@ -291,14 +294,14 @@ class PostgresRunnerTests(unittest.TestCase):
             self.assertTrue(inventory)
             inventories.append(inventory)
             union += inventory
-            # The real bregctl and Evidence builds, operator journey, and
-            # three-target Evidence proof stay on the first shard; the others
-            # neither build nor run them.
+            # The real bregctl and Evidence builds, operator journey, filtered
+            # commands, and three-target Evidence proof stay on the first
+            # shard; the others neither build nor run them.
             builds = [call for call in calls if call[0] == "build"]
             evidence = Counter(
                 command for command in inventory if "postgres_action_evidence" in command
             )
-            for command in VALIDATOR.POSTGRES_POSTURE_COMMANDS:
+            for command in VALIDATOR.POSTGRES_FILTERED_COMMANDS:
                 self.assertEqual(int(lane == shard_lanes[0]), inventory[command])
             if lane == shard_lanes[0]:
                 self.assertEqual(3, len(builds))
