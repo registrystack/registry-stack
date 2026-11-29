@@ -42,7 +42,7 @@ fn invoke(
         fs::write(real_package.join("package.json"), manifest).unwrap();
         fs::write(
             real_package.join("registry-generate.js"),
-            r#"printf '%s\n' "$RSTACK_BREGCTL_BIN" "$@"; exit 7"#,
+            r#"printf '%s\n' "${RSTACK_BREGCTL_BIN-<unset>}" "${RSTACK_ADAPTERCTL_BIN-<unset>}" "${RSTACK_GENERATION_DIR-<unset>}" "$@"; exit 7"#,
         )
         .unwrap();
         symlink(&decoy, real_package.join("escaped.js")).unwrap();
@@ -94,7 +94,7 @@ fn forwards_to_the_local_generator_from_a_nested_output_path() {
         .unwrap()
         .ends_with("/path-bin/bregctl"));
     assert_eq!(
-        stdout.lines().skip(1).collect::<Vec<_>>(),
+        stdout.lines().skip(3).collect::<Vec<_>>(),
         [
             "--register",
             "first=register one",
@@ -269,7 +269,7 @@ fn passes_the_selected_release_bregctl_instead_of_the_override() {
 }
 
 #[test]
-fn distinguishes_missing_selected_compiler_from_unselected_lookup() {
+fn distinguishes_missing_selected_compilers_from_unselected_lookup() {
     for selected in [true, false] {
         let output = invoke(
             true,
@@ -281,17 +281,41 @@ fn distinguishes_missing_selected_compiler_from_unselected_lookup() {
                 }
             },
             |command| {
-                if !selected {
-                    command.env_remove("RSTACK_BREGCTL_BIN");
+                let bin = command.get_current_dir().unwrap().join("path-bin");
+                command.env("RSTACK_GENERATION_DIR", bin.join("stale-generation"));
+                for (tool, variable) in [
+                    ("bregctl", "RSTACK_BREGCTL_BIN"),
+                    ("adapterctl", "RSTACK_ADAPTERCTL_BIN"),
+                ] {
+                    if selected {
+                        let override_bin = bin.join(format!("override-{tool}"));
+                        executable(&bin.join(tool), "#!/bin/sh\nexit 97\n");
+                        executable(&override_bin, "#!/bin/sh\nexit 97\n");
+                        command.env(variable, override_bin);
+                    } else {
+                        command.env_remove(variable);
+                    }
                 }
             },
         );
         assert_eq!(output.status.code(), Some(7), "{output:?}");
         let stdout = String::from_utf8(output.stdout).unwrap();
-        assert_eq!(
-            stdout.lines().next(),
-            Some(if selected { "/dev/null/bregctl" } else { "" })
-        );
+        let environment: Vec<_> = stdout.lines().take(3).collect();
+        if selected {
+            assert_eq!(
+                &environment[..2],
+                ["/dev/null/bregctl", "/dev/null/adapterctl"]
+            );
+            let generation = Path::new(environment[2]);
+            assert!(generation.is_absolute(), "{stdout}");
+            assert!(
+                generation.ends_with("install/generations/v0.49.0-test"),
+                "{stdout}"
+            );
+        } else {
+            assert_eq!(environment, ["<unset>", "<unset>", "<unset>"]);
+        }
+        assert_eq!(stdout.lines().nth(3), Some("--register"));
     }
 }
 
@@ -382,26 +406,27 @@ fn check_installed_package_generation(selected_release: bool, compiled_adapter: 
         ),
         ("missing BReg", &records, &[], Some("Cannot find bregctl")),
     ];
+    let missing_selected_adapter = Some(
+        "rstack.client.adapterctl-missing: cannot find adapterctl in the selected release. Run rstack install adapter.",
+    );
+    let missing_selected_breg = Some(
+        "rstack.client.bregctl-missing: cannot find bregctl in the selected release. Run rstack install breg.",
+    );
     let selected_cases = [
         ("source Adapter", tracker.as_slice(), &[adapter][..], None),
-        (
-            "missing Adapter",
-            &tracker,
-            &[],
-            Some("rstack install adapter"),
-        ),
-        ("missing BReg", &records, &[], Some("rstack install breg")),
+        ("missing Adapter", &tracker, &[], missing_selected_adapter),
+        ("missing BReg", &records, &[], missing_selected_breg),
         (
             "mixed without BReg",
             &mixed,
             &[adapter],
-            Some("rstack install breg"),
+            missing_selected_breg,
         ),
         (
             "mixed without Adapter",
             &mixed,
             &[breg],
-            Some("rstack install adapter"),
+            missing_selected_adapter,
         ),
         ("mixed", &mixed, &[adapter, breg], None),
     ];
