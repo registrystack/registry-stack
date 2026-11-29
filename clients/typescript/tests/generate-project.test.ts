@@ -745,6 +745,179 @@ test('project generator: rejects special files without blocking, allows symlinke
   }
 })
 
+test('project generator: uses valid regular precompiled OpenAPI symlink and falls back to pack.yaml only when generated symlink target is absent', t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-adapter-openapi-link-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  installLocalPackage(dir, false)
+  const manifestText = 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\n'
+  const packText = 'apiVersion: id.registrystack.org/formats/adapter/pack/v1alpha1\nkind: AdapterPack\n'
+  const invoked = join(dir, 'adapterctl-invoked')
+  const stub = join(dir, 'adapterctl')
+  writeFileSync(stub, [
+    '#!/bin/sh',
+    'set -eu',
+    'if [ "$1" = --version ]; then printf "adapterctl %s\\n" "$ADAPTER_TEST_VERSION"; exit 0; fi',
+    'printf called > "$ADAPTER_INVOKED_FILE"',
+    '[ "$1" = compile ] && [ -d "$2" ] && [ "$3" = --output ] || exit 2',
+    'cp "$ADAPTER_TEST_OPENAPI" "$4"',
+  ].join('\n'), { mode: 0o755 })
+  const baseEnv = {
+    ...process.env,
+    RSTACK_BREGCTL_BIN: join(dir, 'missing-bregctl'),
+    RSTACK_ADAPTERCTL_BIN: stub,
+    ADAPTER_TEST_OPENAPI: join(adapterExample, 'generated', 'openapi.json'),
+    ADAPTER_TEST_VERSION: version,
+    ADAPTER_INVOKED_FILE: invoked,
+  }
+
+  // 1. Valid symlink to a regular precompiled OpenAPI file uses the precompiled contract without invoking adapterctl.
+  const validLinkProject = join(dir, 'valid-openapi-link')
+  mkdirSync(join(validLinkProject, 'generated'), { recursive: true })
+  writeFileSync(join(validLinkProject, 'project.yaml'), manifestText)
+  writeFileSync(join(validLinkProject, 'pack.yaml'), packText)
+  symlinkSync(join(adapterExample, 'generated', 'openapi.json'), join(validLinkProject, 'generated', 'openapi.json'))
+  const validLinkOut = join(dir, 'out-valid-link', 'service.ts')
+  const validLinkRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + validLinkProject, '--output', validLinkOut], {
+    encoding: 'utf8',
+    env: { ...baseEnv, RSTACK_ADAPTERCTL_BIN: join(dir, 'missing-adapterctl') },
+  })
+  assert.equal(validLinkRes.status, 0, validLinkRes.stderr)
+  assert.ok(existsSync(join(dir, 'out-valid-link', 'service.tracker.ts')))
+  assert.ok(!existsSync(invoked), 'valid precompiled OpenAPI symlink must not invoke adapterctl')
+
+  // 2. Dangling generated/openapi.json symlink whose target is absent falls back to pack.yaml and reaches adapterctl.
+  const danglingOpenApiProject = join(dir, 'dangling-openapi-with-pack')
+  mkdirSync(join(danglingOpenApiProject, 'generated'), { recursive: true })
+  writeFileSync(join(danglingOpenApiProject, 'project.yaml'), manifestText)
+  writeFileSync(join(danglingOpenApiProject, 'pack.yaml'), packText)
+  symlinkSync(join(dir, 'missing-target-openapi.json'), join(danglingOpenApiProject, 'generated', 'openapi.json'))
+  const danglingFallbackOut = join(dir, 'out-dangling-fallback', 'service.ts')
+  const danglingFallbackRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + danglingOpenApiProject, '--output', danglingFallbackOut], {
+    encoding: 'utf8',
+    env: baseEnv,
+  })
+  assert.equal(danglingFallbackRes.status, 0, danglingFallbackRes.stderr)
+  assert.ok(existsSync(invoked), 'dangling generated/openapi.json symlink with pack.yaml must reach adapterctl')
+  assert.ok(existsSync(join(dir, 'out-dangling-fallback', 'service.tracker.ts')))
+
+  // 3. Dangling generated directory symlink whose target is absent also falls back to pack.yaml and reaches adapterctl.
+  rmSync(invoked, { force: true })
+  const danglingGenDirProject = join(dir, 'dangling-generated-dir')
+  mkdirSync(danglingGenDirProject)
+  writeFileSync(join(danglingGenDirProject, 'project.yaml'), manifestText)
+  writeFileSync(join(danglingGenDirProject, 'pack.yaml'), packText)
+  symlinkSync(join(dir, 'missing-generated-dir'), join(danglingGenDirProject, 'generated'))
+  const danglingGenDirOut = join(dir, 'out-dangling-gendir', 'service.ts')
+  const danglingGenDirRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + danglingGenDirProject, '--output', danglingGenDirOut], {
+    encoding: 'utf8',
+    env: baseEnv,
+  })
+  assert.equal(danglingGenDirRes.status, 0, danglingGenDirRes.stderr)
+  assert.ok(existsSync(invoked), 'dangling generated directory symlink with pack.yaml must reach adapterctl')
+  assert.ok(existsSync(join(dir, 'out-dangling-gendir', 'service.tracker.ts')))
+
+  // 4. Dangling generated/openapi.json symlink without pack.yaml reports missing generated contract and pack.yaml.
+  rmSync(invoked, { force: true })
+  const danglingNoPack = join(dir, 'dangling-openapi-no-pack')
+  mkdirSync(join(danglingNoPack, 'generated'), { recursive: true })
+  writeFileSync(join(danglingNoPack, 'project.yaml'), manifestText)
+  symlinkSync(join(dir, 'missing-target-openapi.json'), join(danglingNoPack, 'generated', 'openapi.json'))
+  const danglingNoPackRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + danglingNoPack, '--output', join(dir, 'out-no-pack', 'service.ts')], {
+    encoding: 'utf8',
+    env: baseEnv,
+  })
+  assert.equal(danglingNoPackRes.status, 1, danglingNoPackRes.stdout + danglingNoPackRes.stderr)
+  assert.match(danglingNoPackRes.stderr, /no generated\/openapi\.json and no pack\.yaml/u)
+  assert.ok(!existsSync(invoked))
+
+  // 5. Non-absence symlink diagnostics at generated/openapi.json never fall back to pack.yaml.
+  const loopProject = join(dir, 'loop-openapi')
+  mkdirSync(join(loopProject, 'generated'), { recursive: true })
+  writeFileSync(join(loopProject, 'project.yaml'), manifestText)
+  writeFileSync(join(loopProject, 'pack.yaml'), packText)
+  symlinkSync(join(loopProject, 'generated', 'loop-b.json'), join(loopProject, 'generated', 'openapi.json'))
+  symlinkSync(join(loopProject, 'generated', 'openapi.json'), join(loopProject, 'generated', 'loop-b.json'))
+  const loopRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + loopProject, '--output', join(dir, 'out-loop', 'service.ts')], {
+    encoding: 'utf8',
+    env: baseEnv,
+  })
+  assert.equal(loopRes.status, 1, loopRes.stdout + loopRes.stderr)
+  assert.match(loopRes.stderr, /ELOOP/u)
+  assert.ok(!existsSync(invoked), 'ELOOP on generated/openapi.json must not fall back to adapterctl')
+
+  const notDirFile = join(dir, 'plain-file')
+  writeFileSync(notDirFile, 'plain\n')
+  const targetNotDirProject = join(dir, 'target-notdir-openapi')
+  mkdirSync(join(targetNotDirProject, 'generated'), { recursive: true })
+  writeFileSync(join(targetNotDirProject, 'project.yaml'), manifestText)
+  writeFileSync(join(targetNotDirProject, 'pack.yaml'), packText)
+  symlinkSync(join(notDirFile, 'openapi.json'), join(targetNotDirProject, 'generated', 'openapi.json'))
+  const targetNotDirRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + targetNotDirProject, '--output', join(dir, 'out-target-notdir', 'service.ts')], {
+    encoding: 'utf8',
+    env: baseEnv,
+  })
+  assert.equal(targetNotDirRes.status, 1, targetNotDirRes.stdout + targetNotDirRes.stderr)
+  assert.match(targetNotDirRes.stderr, /ENOTDIR/u)
+  assert.ok(!existsSync(invoked), 'ENOTDIR on generated/openapi.json target must not fall back to adapterctl')
+
+  const dirTargetProject = join(dir, 'dir-target-openapi')
+  mkdirSync(join(dirTargetProject, 'generated'), { recursive: true })
+  mkdirSync(join(dir, 'openapi-as-dir'))
+  writeFileSync(join(dirTargetProject, 'project.yaml'), manifestText)
+  writeFileSync(join(dirTargetProject, 'pack.yaml'), packText)
+  symlinkSync(join(dir, 'openapi-as-dir'), join(dirTargetProject, 'generated', 'openapi.json'))
+  const dirTargetRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + dirTargetProject, '--output', join(dir, 'out-dir-target', 'service.ts')], {
+    encoding: 'utf8',
+    env: baseEnv,
+  })
+  assert.equal(dirTargetRes.status, 1, dirTargetRes.stdout + dirTargetRes.stderr)
+  assert.match(dirTargetRes.stderr, /regular file|EISDIR/iu)
+  assert.ok(!existsSync(invoked), 'directory target at generated/openapi.json must not fall back to adapterctl')
+
+  if (process.platform !== 'win32') {
+    const fifoTarget = join(dir, 'openapi.fifo')
+    const mkfifo = spawnSync('mkfifo', [fifoTarget], { encoding: 'utf8' })
+    assert.equal(mkfifo.status, 0, mkfifo.stderr)
+    const fifoOpenApiProject = join(dir, 'fifo-openapi')
+    mkdirSync(join(fifoOpenApiProject, 'generated'), { recursive: true })
+    writeFileSync(join(fifoOpenApiProject, 'project.yaml'), manifestText)
+    writeFileSync(join(fifoOpenApiProject, 'pack.yaml'), packText)
+    symlinkSync(fifoTarget, join(fifoOpenApiProject, 'generated', 'openapi.json'))
+    const fifoOpenApiRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + fifoOpenApiProject, '--output', join(dir, 'out-fifo-openapi', 'service.ts')], {
+      encoding: 'utf8',
+      env: baseEnv,
+      timeout: 3000,
+    })
+    assert.equal(fifoOpenApiRes.error, undefined, 'symlink-to-FIFO at generated/openapi.json must not block')
+    assert.equal(fifoOpenApiRes.status, 1, fifoOpenApiRes.stdout + fifoOpenApiRes.stderr)
+    assert.match(fifoOpenApiRes.stderr, /regular file/iu)
+    assert.ok(!existsSync(invoked), 'FIFO target at generated/openapi.json must not fall back to adapterctl')
+  }
+
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    const lockedTargetParent = join(dir, 'locked-openapi-parent')
+    mkdirSync(lockedTargetParent)
+    writeFileSync(join(lockedTargetParent, 'openapi.json'), '{}')
+    const lockedLinkProject = join(dir, 'locked-link-openapi')
+    mkdirSync(join(lockedLinkProject, 'generated'), { recursive: true })
+    writeFileSync(join(lockedLinkProject, 'project.yaml'), manifestText)
+    writeFileSync(join(lockedLinkProject, 'pack.yaml'), packText)
+    symlinkSync(join(lockedTargetParent, 'openapi.json'), join(lockedLinkProject, 'generated', 'openapi.json'))
+    chmodSync(lockedTargetParent, 0o000)
+    try {
+      const lockedLinkRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + lockedLinkProject, '--output', join(dir, 'out-locked-link', 'service.ts')], {
+        encoding: 'utf8',
+        env: baseEnv,
+      })
+      assert.equal(lockedLinkRes.status, 1, lockedLinkRes.stdout + lockedLinkRes.stderr)
+      assert.match(lockedLinkRes.stderr, /EACCES/u)
+      assert.ok(!existsSync(invoked), 'EACCES on generated/openapi.json target must not fall back to adapterctl')
+    } finally {
+      chmodSync(lockedTargetParent, 0o755)
+    }
+  }
+})
+
 test('project generator: packed installed package runs generator with yaml and keeps browser build free of yaml/node imports', async t => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-packed-pkg-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -831,6 +1004,22 @@ test('project generator: packed installed package runs generator with yaml and k
   })
   assert.equal(genHandoff.status, 0, genHandoff.stderr)
   assert.ok(existsSync(join(app, 'handoff', 'service.tracker.ts')))
+
+  mkdirSync(join(packOnly, 'generated'))
+  symlinkSync(join(dir, 'absent-packed-openapi.json'), join(packOnly, 'generated', 'openapi.json'))
+  const danglingHandoffOut = join(app, 'dangling-handoff', 'service.ts')
+  const genDanglingHandoff = spawnSync(bin, ['--register', 'tracker=' + packOnly, '--output', danglingHandoffOut], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      RSTACK_BREGCTL_BIN: join(dir, 'missing-bregctl'),
+      RSTACK_ADAPTERCTL_BIN: adapterStub,
+      ADAPTER_TEST_OPENAPI: join(adapterExample, 'generated', 'openapi.json'),
+      ADAPTER_TEST_VERSION: version,
+    },
+  })
+  assert.equal(genDanglingHandoff.status, 0, genDanglingHandoff.stderr)
+  assert.ok(existsSync(join(app, 'dangling-handoff', 'service.tracker.ts')))
 
   const badProject = join(dir, 'bad-adapter')
   mkdirSync(join(badProject, 'generated'), { recursive: true })

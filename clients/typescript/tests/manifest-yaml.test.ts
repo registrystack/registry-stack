@@ -34,7 +34,11 @@ const thrownCases: ReadonlyArray<readonly [string, string, RegExp]> = [
   ['duplicate top-level quoted vs plain key', `apiVersion: ${ADAPTER_API}\nkind: ${ADAPTER_KIND}\n"kind": Other\n`, /duplicate/iu],
   ['duplicate unicode-escaped key', `apiVersion: ${ADAPTER_API}\nkind: ${ADAPTER_KIND}\n"\\u006bind": Other\n`, /duplicate/iu],
   ['duplicate nested mapping key', `apiVersion: ${ADAPTER_API}\nkind: ${ADAPTER_KIND}\nnested:\n  a: 1\n  a: 2\n`, /duplicate/iu],
+  ['duplicate decoded unicode key in nested block mapping', `apiVersion: ${ADAPTER_API}\nkind: ${ADAPTER_KIND}\nnested:\n  alpha: 1\n  "\\u0061lpha": 2\n`, /duplicate/iu],
   ['duplicate flow nested mapping key', `apiVersion: ${ADAPTER_API}\nkind: ${ADAPTER_KIND}\nnested: {a: 1, a: 2}\n`, /duplicate/iu],
+  ['duplicate decoded unicode key in nested flow mapping', `apiVersion: ${ADAPTER_API}\nkind: ${ADAPTER_KIND}\nnested: {alpha: 1, "\\u0061lpha": 2}\n`, /duplicate/iu],
+  ['duplicate escaped single-quoted vs double-quoted flow key', `{apiVersion: "${ADAPTER_API}", kind: "${ADAPTER_KIND}", 'a''b': 1, "a'b": 2}\n`, /duplicate/iu],
+  ['duplicate explicit block scalar key vs plain key', `apiVersion: ${ADAPTER_API}\nkind: ${ADAPTER_KIND}\n? |-\n  kind\n: Other\n`, /duplicate/iu],
   ['malformed nested flow collection', `apiVersion: ${ADAPTER_API}\nkind: ${ADAPTER_KIND}\nmap: [}\n  ]\n`, /syntax/iu],
   ['unclosed flow sequence', `apiVersion: ${ADAPTER_API}\nkind: ${ADAPTER_KIND}\nitems: [1, 2\n`, /syntax/iu],
   ['tab indentation', `apiVersion: ${ADAPTER_API}\nkind: ${ADAPTER_KIND}\nnested:\n\ta: 1\n`, /syntax/iu],
@@ -117,4 +121,100 @@ test('manifest YAML accepts every maintained Adapter example project.yaml', () =
     checked += 1
   }
   assert.ok(checked >= 3, 'expected at least 3 maintained Adapter examples')
+})
+
+function buildWideManifest(blockCount: number, flowCount: number, extraBlockLine = '', extraFlowItem = ''): string {
+  const lines = [
+    `apiVersion: ${ADAPTER_API}`,
+    `kind: ${ADAPTER_KIND}`,
+    'wide:',
+  ]
+  for (let i = 0; i < blockCount; i += 1) {
+    lines.push(`  k${String(i).padStart(5, '0')}: 1`)
+  }
+  if (extraBlockLine) lines.push(extraBlockLine)
+  const flowItems: string[] = []
+  for (let i = 0; i < flowCount; i += 1) {
+    flowItems.push(`f${String(i).padStart(4, '0')}: 1`)
+  }
+  if (extraFlowItem) flowItems.push(extraFlowItem)
+  lines.push(`flow: {${flowItems.join(', ')}}`, '')
+  return lines.join('\n')
+}
+
+function measureDuplicateCheckWork<T>(fn: () => T): {
+  result?: T
+  error?: unknown
+  arraySomeComparisons: number
+  setAdditions: number
+  setHasLookups: number
+} {
+  const originalSome = Array.prototype.some
+  const originalSetAdd = Set.prototype.add
+  const originalSetHas = Set.prototype.has
+  let arraySomeComparisons = 0
+  let setAdditions = 0
+  let setHasLookups = 0
+  Array.prototype.some = function (predicate, thisArg) {
+    return originalSome.call(this, function (this: unknown, value: unknown, index: number, array: unknown[]) {
+      arraySomeComparisons += 1
+      return predicate.call(this, value, index, array)
+    }, thisArg)
+  }
+  Set.prototype.add = function (value) {
+    setAdditions += 1
+    return originalSetAdd.call(this, value)
+  }
+  Set.prototype.has = function (value) {
+    setHasLookups += 1
+    return originalSetHas.call(this, value)
+  }
+  try {
+    return { result: fn(), arraySomeComparisons, setAdditions, setHasLookups }
+  } catch (error) {
+    return { error, arraySomeComparisons, setAdditions, setHasLookups }
+  } finally {
+    Array.prototype.some = originalSome
+    Set.prototype.add = originalSetAdd
+    Set.prototype.has = originalSetHas
+  }
+}
+
+test('manifest YAML validates wide mappings in single linear AST pass without parser quadratic scan', () => {
+  const small = buildWideManifest(3_500, 500)
+  const wide = buildWideManifest(39_500, 500)
+  assert.ok(Buffer.byteLength(wide, 'utf8') <= MAXIMUM_MANIFEST_BYTES)
+
+  const smallRun = measureDuplicateCheckWork(() => parseYamlManifestHeader(small))
+  assert.equal(smallRun.error, undefined)
+  assert.deepEqual(smallRun.result, { apiVersion: ADAPTER_API, kind: ADAPTER_KIND })
+  assert.equal(smallRun.arraySomeComparisons, 0, 'parser uniqueKeys scan must be disabled')
+  // 4 root keys (apiVersion, kind, wide, flow) + 3,500 block keys + 500 flow keys = 4,004
+  assert.equal(smallRun.setAdditions, 4_004)
+  assert.ok(smallRun.setHasLookups <= 8_000)
+
+  const wideRun = measureDuplicateCheckWork(() => parseYamlManifestHeader(wide))
+  assert.equal(wideRun.error, undefined)
+  assert.deepEqual(wideRun.result, { apiVersion: ADAPTER_API, kind: ADAPTER_KIND })
+  assert.equal(wideRun.arraySomeComparisons, 0, 'parser uniqueKeys scan must be disabled on 40k-key manifest')
+  // 4 root keys + 39,500 block keys + 500 flow keys = 40,004
+  assert.equal(wideRun.setAdditions, 40_004)
+  // Adding 36,000 block keys increases Set.has lookups by exactly 36,000 (1 per key).
+  assert.equal(wideRun.setHasLookups - smallRun.setHasLookups, 36_000)
+
+  const dupBlock = measureDuplicateCheckWork(() =>
+    parseYamlManifestHeader(buildWideManifest(39_500, 500, '  "\\u006b39499": 2')))
+  assert.ok(dupBlock.error instanceof Error)
+  assert.match(dupBlock.error.message, /duplicate YAML mapping key/u)
+  assert.equal(dupBlock.arraySomeComparisons, 0)
+  assert.equal(dupBlock.setAdditions, 40_004,
+    'AST walk must be the single duplicate authority and stop at the duplicate key')
+
+  const dupFlow = measureDuplicateCheckWork(() =>
+    parseYamlManifestHeader(buildWideManifest(3_500, 500, '', '? "\\u00660499": 2')))
+  assert.ok(dupFlow.error instanceof Error)
+  assert.match(dupFlow.error.message, /duplicate YAML mapping key/u)
+  assert.equal(dupFlow.arraySomeComparisons, 0)
+  assert.ok(dupFlow.setAdditions > 0 && dupFlow.setAdditions <= 4_004,
+    'AST walk must catch decoded explicit flow duplicates linearly')
 })
