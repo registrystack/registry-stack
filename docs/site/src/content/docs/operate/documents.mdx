@@ -632,21 +632,25 @@ own; the Document Store refuses every proposal, records it as
 Hooks are part of the package: adding, removing, or changing one is a project change, applied with
 a new package as [Change the project](#change-the-project) describes.
 
-Where a hook sends is the runtime file's, but an event waiting to be delivered keeps the destination
-binding it was captured under: the id, URL, key reference, timeout, and attempt budget. While any
-such event remains, `documents serve` refuses to start on a runtime file that changed or removed
-its destination, and exits with status 1:
+Each pending or leased delivery keeps the identity of its captured destination binding.
+That identity includes the destination id, URL, current HMAC key reference, attempt timeout,
+attempt budget, and any selected `private-network-plaintext` transport and configured
+`allowedPrivateCidrs`. `documents serve` checks retained bindings at startup and exits with
+status 1 if a retained delivery's binding has changed or disappeared:
 
 ```text
 documents: a retained hook delivery no longer matches its destination binding in destinations.hooks, or the hook delivery tables are unavailable
 ```
 
-To move a hook to a new URL or key:
+To change a hook's URL, current key reference, transport, private ranges, timeout, or attempt budget:
 
 1. Add a destination under a new id in `destinations.hooks`, and leave the old entry exactly as it
-   is.
+   is. Before rollout, review each `platform.posture.destination-private-plaintext` setting
+   reported by `documentsctl check` in either posture. Add `--environment` to check a transport
+   supplied through an environment expression. Check the receiver, network path, and
+   acknowledgement requirements against the [security model](/security/documents/).
 2. Point the hook's `handler.destinationId` at the new id, package and apply the project, and
-   restart. New events go to the new destination; events already captured keep the old one.
+   restart. New events go to the new destination. Events already captured keep the old one.
 3. Remove the old entry once nothing waits on it: every event captured for it has been delivered,
    has been dead-lettered, or has outlived `retention.hookPayloadRetentionDays`.
 
@@ -655,6 +659,8 @@ old entry until its events are dead-lettered or expire.
 
 {/* Evidence: products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-31;
     crates/registry-platform-hooks/src/delivery/service.rs, verify_retained_bindings;
+    crates/registry-platform-hooks/src/delivery/url_binding.rs, activate_url_hook_destination;
+    crates/registry-documents/src/config.rs, private_hook_settings_have_positioned_offline_diagnostics;
     crates/registry-documents/tests/postgres_hooks.rs,
     a_destination_changed_under_a_pending_delivery_refuses_startup_until_it_drains; observed with
     documents 0.43.0-dev on 2026-10-22. */}

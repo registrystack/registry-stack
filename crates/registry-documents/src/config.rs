@@ -1677,6 +1677,7 @@ fn stand_in_for(pointer: &str) -> &'static str {
         | ["contentVerification", "url"]
         | ["storage", "url"]
         | ["destinations", "hooks", _, "url"] => "https://deferred.invalid",
+        ["destinations", "hooks", _, "transport"] => "verified-tls",
         _ => DEFAULT_STAND_IN,
     }
 }

@@ -488,6 +488,7 @@ ROWS: tuple[Row, ...] = (
             "SecretReference",
             "TlsTermination",
             "Url",
+            "UrlHookDestinationConfig",
         ),
         reference_refusal=TestRef(
             "crates/registry-documents/src/config.rs",

@@ -135,11 +135,21 @@ Use one posture across a deployment. Development responses carry
 `Registry-Posture: development`, which the Document Store Rust client refuses. Development can
 approve finalized versions with `contentVerification: {type: disabled}`.
 Loopback HTTP storage, verifier and hook URLs are valid in either posture.
-If you opt a signed hook into private HTTP, list the receiver's private ranges in its binding.
-The worker validates every resolved address against the configured ranges and pins the connection to a checked address.
-Standard Webhooks authenticates the event. Private HTTP exposes its contents to peers that can observe the connection.
-Production refuses development-marked observer hook responses before treating them
-as acknowledgements. Signed hook deliveries use the same canonical envelope in both postures.
+If you set a signed hook's `transport` to `private-network-plaintext`, list the receiver's canonical
+RFC 1918, RFC 6598, or IPv6 unique local ranges in `allowedPrivateCidrs`.
+The worker checks every resolved address against these ranges and pins the connection to a checked address.
+
+Use private HTTP only when you trust the receiver, intermediaries, and network path in both
+directions to keep the event confidential and the acknowledgement intact. Standard Webhooks
+authenticates the request to the receiver. An empty successful HTTP response counts as an unsigned
+acknowledgement. A successful delivery can erase the retained event payload once its sibling
+deliveries have drained.
+Production refuses development-marked observer responses before accepting an acknowledgement.
+For authenticated acknowledgements, use verified HTTPS to the receiver or to a trusted TLS
+termination point with a protected downstream path. Configure the receiver to acknowledge only
+after the acceptance you rely on, such as durably queuing the event.
+
+Signed hook deliveries use the same canonical envelope in both postures.
 The worker checks the stored envelope before signing or sending those same bytes.
 
 {/* Evidence: crates/registry-documents/tests/postgres_hooks.rs
@@ -154,6 +164,8 @@ The worker checks the stored envelope before signing or sending those same bytes
     disabled_content_verification_requires_declared_development, hook_destination_findings;
     crates/registry-platform-hooks/src/delivery/destination.rs
     url_address_accepts_https_and_loopback_http_only, url_address_selects_the_declared_transport_and_ranges;
+    crates/registry-platform-hooks/src/delivery/service.rs accept_handler_answer;
+    crates/registry-platform-hooks/src/delivery/store.rs after_finished;
     crates/registry-documents/tests/postgres_startup.rs
     a_prepared_runtime_serves_documents_only_to_a_verified_caller. */}
 
