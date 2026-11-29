@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Registry TypeScript client live browser matrix</title>
+</head>
+<body>
+  <p id="status" role="status">Ready</p>
+  <script type="module">
+    import {
+      RegistryError,
+      bregMinimal,
+      casework,
+      documents,
+      evidence,
+      scheduling,
+      bregFacilityAllProducts,
+    } from '/dist/browser.js'
+    import { Transport } from '/dist/core.js'
+    import { Client as DiscoveryClient } from '/dist/generated/discovery.js'
+    import { McpClient } from '/dist/mcp.js'
+
+    function assert(condition, message) {
+      if (!condition) throw new Error(message)
+    }
+
+    // Check unauthenticated page-mode session expiry before OIDC sign-in.
+    async function checkUnauthenticatedSession() {
+      const breg = new bregMinimal.Client(new Transport({ baseUrl: '/api/breg' }))
+      let caught
+      try {
+        await breg.list('contact', { accessProfile: 'directory-editor' })
+      } catch (error) {
+        caught = error
+      }
+      assert(caught instanceof RegistryError, 'Expected RegistryError on unauthenticated page call')
+      assert(caught.status === 401, `Expected 401, got ${caught.status}`)
+      assert(caught.reason === 'sign-in-expired', `Expected sign-in-expired, got ${caught.reason}`)
+      assert(caught.outcomeUnknown === false, 'Expected outcomeUnknown === false')
+      return { status: caught.status, reason: caught.reason, outcomeUnknown: caught.outcomeUnknown }
+    }
+
+    // Check authenticated browser-supported reads over the managed session and
+    // explicit browser boundary refusals for server-only products.
+    async function checkAuthenticatedMatrix(crossOriginBregUrl) {
+      const results = {}
+
+      const breg = new bregMinimal.Client(new Transport({ baseUrl: '/api/breg', profile: 'directory-editor' }))
+      const contacts = await breg.list('contact', { accessProfile: 'directory-editor' })
+      assert(Array.isArray(contacts.items), 'BReg list must return items array')
+      results.breg = { status: 200, items: contacts.items.length }
+
+      const cw = new casework.Client(new Transport({ baseUrl: '/api/casework' }))
+      const policies = await cw.call('listReviewPolicies', {
+        query: { accessProfile: 'staff' },
+      })
+      assert(policies.status === 200 && policies.data.some(item => item.identity.id === 'decision'),
+        'Casework read must return decision policy')
+      results.casework = { status: policies.status, policies: policies.data.length }
+
+      const docs = new documents.Client(new Transport({ baseUrl: '/api/documents' }))
+      const docPolicies = await docs.call('listDocumentPolicies')
+      assert(docPolicies.status === 200 && docPolicies.data.items.length > 0,
+        'Documents read must return policies')
+      results.documents = { status: docPolicies.status, policies: docPolicies.data.items.length }
+
+      const sched = new scheduling.Client(new Transport({ baseUrl: '/api/scheduling' }))
+      const offerings = await sched.call('listOfferings')
+      assert(offerings.status === 200 && offerings.data.items.length > 0,
+        'Scheduling read must return offerings')
+      results.scheduling = { status: offerings.status, offerings: offerings.data.items.length }
+
+      const discovery = new DiscoveryClient(new Transport({ baseUrl: '/api/discovery' }))
+      const services = await discovery.call('getV1Services')
+      assert(services.status === 200 && Array.isArray(services.data.items),
+        'Discovery public read must return items array')
+      results.discovery = { status: services.status, items: services.data.items.length }
+
+      // Non-applicable / server-only browser boundaries verified in Chromium.
+      let serverClientRefused = false
+      try {
+        bregFacilityAllProducts.createRegistryServerClient({
+          baseUrl: location.origin,
+          token: () => 'unused',
+        })
+      } catch (error) {
+        serverClientRefused = error instanceof TypeError
+      }
+      assert(serverClientRefused, 'createRegistryServerClient must refuse construction in a browser page')
+
+      const pageService = bregFacilityAllProducts.createRegistryClient({ baseUrl: '/api/breg' })
+      assert(!('coordinator' in pageService), 'Coordinator must stay omitted from createRegistryClient')
+      assert(!('messaging' in pageService), 'Messaging must stay omitted from createRegistryClient')
+      assert(!('oid4vci' in pageService), 'Evidence OID4VCI must stay omitted from createRegistryClient')
+
+      let mcpRefused = false
+      try {
+        new McpClient({ baseUrl: location.origin, token: () => 'unused' })
+      } catch (error) {
+        mcpRefused = error instanceof TypeError
+      }
+      assert(mcpRefused, 'McpClient must refuse construction in a browser page')
+
+      let crossOriginRefused = false
+      try {
+        const remote = new bregMinimal.Client(new Transport({ baseUrl: crossOriginBregUrl }))
+        await remote.list('contact', { accessProfile: 'directory-editor' })
+      } catch (error) {
+        crossOriginRefused = error instanceof TypeError
+      }
+      assert(crossOriginRefused, 'Page mode must refuse a cross-origin base URL before sending')
+
+      // Verify unpublished server-only routes remain 404 at the browser gateway.
+      const unpublished = {}
+      for (const route of ['/api/coordinator/v1/runs', '/api/messaging/v1/messages', '/api/adapter/v1/records/person', '/api/oid4vci/offers', '/api/oid4vp/v1/sessions', '/api/render/v1/document-types', '/api/mcp']) {
+        const resp = await fetch(route)
+        unpublished[route] = resp.status
+        assert(resp.status === 404, `Server-only route ${route} must not be published on the browser gateway`)
+      }
+
+      // Verify browser session hygiene: no token in web storage, cookie stays HttpOnly.
+      assert(!document.cookie.includes('__Host-registry-session'), 'Session cookie must remain HttpOnly')
+      assert(localStorage.length === 0, 'localStorage must hold no tokens')
+      assert(sessionStorage.length === 0, 'sessionStorage must hold no tokens')
+
+      return {
+        results,
+        boundaries: {
+          serverClientRefused,
+          mcpRefused,
+          crossOriginRefused,
+          unpublished,
+        },
+      }
+    }
+
+    async function checkEvidenceSession() {
+      const ev = new evidence.Client(new Transport({ baseUrl: '/api/evidence' }))
+      const defs = await ev.call('listEvidenceDefinitions')
+      assert(defs.status === 200 && defs.data.definitions.length > 0,
+        'Evidence read must return definitions')
+      assert(!document.cookie.includes('__Host-registry-session'), 'Session cookie must remain HttpOnly')
+      return { status: defs.status, definitions: defs.data.definitions.length }
+    }
+
+    window.__registryLive = { checkUnauthenticatedSession, checkAuthenticatedMatrix, checkEvidenceSession }
+    document.querySelector('#status').textContent = 'Loaded'
+  </script>
+</body>
+</html>
