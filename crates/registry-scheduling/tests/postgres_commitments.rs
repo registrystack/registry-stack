@@ -2412,10 +2412,33 @@ async fn production_observer_hook_retries_a_development_response_after_backoff()
         2,
     )
     .await;
-    booked(&fx, 300, 440, "hook-peer-posture-retry").await;
+    let (appointment_id, revision) = booked(&fx, 300, 440, "hook-peer-posture-retry").await;
+    let claim_id = Uuid::parse_str(&appointment_id).expect("an appointment UUID");
+    let appointment_state = || async {
+        let row = fx
+            .admin
+            .query_one(
+                "SELECT c.revision,
+                        (SELECT count(*) FROM scheduling_history WHERE claim_id = c.claim_id),
+                        (SELECT count(*) FROM scheduling_attempts
+                          WHERE receipt->'claim'->>'claimId' = c.claim_id::text)
+                   FROM scheduling_claims c WHERE c.claim_id = $1",
+                &[&claim_id],
+            )
+            .await
+            .expect("read the booked appointment revision and scoped history and receipt counts");
+        (
+            row.get::<_, i64>(0),
+            row.get::<_, i64>(1),
+            row.get::<_, i64>(2),
+        )
+    };
+    let before = appointment_state().await;
+    assert_eq!(before, (i64::try_from(revision).unwrap(), 1, 1));
     let captured = captured_hook_envelopes(&fx).await;
     assert_eq!(captured.len(), 1);
     let (_, _, _, _, envelope, payload) = &captured[0];
+    let event_id = Uuid::parse_str(&envelope.id).expect("a hook event UUID");
     let delivery = fx
         .hooks
         .delivery_service(fx.store.clone(), fx.audit.clone());
@@ -2429,10 +2452,14 @@ async fn production_observer_hook_retries_a_development_response_after_backoff()
         .query_one(
             "SELECT s.state, s.attempt,
                     s.next_attempt_at = s.updated_at + interval '30 seconds',
-                    s.dead_letter_reason, d.operator_replay
+                    s.dead_letter_reason, d.operator_replay,
+                    s.handler_message IS NULL AND s.handler_message_digest IS NULL,
+                    s.proposal_disposition IS NULL AND s.proposal_resulting_revision IS NULL
+                        AND s.proposal_code IS NULL AND s.proposal_summary IS NULL
                FROM registry_webhook_delivery_state s JOIN registry_webhook_deliveries d
-                 USING (event_id, compiled_delivery_id)",
-            &[],
+                 USING (event_id, compiled_delivery_id)
+              WHERE s.event_id = $1",
+            &[&event_id],
         )
         .await
         .unwrap();
@@ -2441,6 +2468,16 @@ async fn production_observer_hook_retries_a_development_response_after_backoff()
     assert!(pending.get::<_, bool>(2));
     assert!(pending.get::<_, Option<String>>(3).is_none());
     assert!(!pending.get::<_, bool>(4));
+    assert!(
+        pending.get::<_, bool>(5),
+        "no handler message or digest was stored"
+    );
+    assert!(pending.get::<_, bool>(6), "no Proposal state was stored");
+    assert_eq!(
+        appointment_state().await,
+        before,
+        "the refused reply preserves the appointment revision, history and receipts"
+    );
     assert_eq!(
         delivery.deliver_once().await.unwrap(),
         DeliveryOutcome::Idle

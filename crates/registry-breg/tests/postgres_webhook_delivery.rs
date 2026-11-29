@@ -246,7 +246,9 @@ async fn exercise_production_hook_replay(operator: Option<(&Path, url::Url)>) {
     }
 
     let final_attempt = if let Some((binary, database_url)) = operator {
-        fixture.replay_with_bregctl(binary, database_url, &database, &event);
+        fixture
+            .replay_with_bregctl(binary, database_url, &database, &event, &receiver)
+            .await;
         assert_eq!(receiver.count().await, 2, "the operator queues the resend");
         assert_eq!(
             delivery_state(&database, &event).await,
@@ -3347,12 +3349,13 @@ impl DestinationFixture {
         .to_owned()
     }
 
-    fn replay_with_bregctl(
+    async fn replay_with_bregctl(
         &self,
         binary: &Path,
         mut database_url: url::Url,
         database: &TestDatabase,
         event: &CapturedEvent,
+        receiver: &HttpsReceiver,
     ) {
         let runtime = database.runtime_raw_config();
         let password =
@@ -3390,7 +3393,7 @@ impl DestinationFixture {
             );
         write_secret(&config, config_text.as_bytes());
 
-        let run_replay = || {
+        let run_replay = |expected_generation: &str| {
             Command::new(binary)
                 .env_clear()
                 .stdin(Stdio::null())
@@ -3408,15 +3411,52 @@ impl DestinationFixture {
                 .arg(event.event_id.to_string())
                 .arg("--delivery-id")
                 .arg(&event.compiled_delivery_id)
-                .args(["--expected-generation", "1"])
+                .args(["--expected-generation", expected_generation])
                 .output()
                 .expect("the source-built bregctl runs")
         };
-        let first = run_replay();
-        let stale = run_replay();
-        let audit = fs::read_to_string(audit_directory.join("audit.bregctl.jsonl"))
-            .expect("the operator audit is persisted");
+        let audit_path = audit_directory.join("audit.bregctl.jsonl");
+        let audit_count = || match fs::read_to_string(&audit_path) {
+            Ok(audit) => audit.lines().count(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => panic!("read the operator audit: {error}"),
+        };
+        let audit_before = audit_count();
+        let requests_before = receiver.count().await;
+        assert_eq!(requests_before, 2);
+        let mismatch = run_replay("2");
+        assert_eq!(
+            mismatch.status.code(),
+            Some(1),
+            "a mismatched positive generation is refused on an eligible dead letter"
+        );
+        assert!(mismatch.stderr.is_empty());
+        let report: Value =
+            serde_json::from_slice(&mismatch.stdout).expect("generation mismatch refusal is JSON");
+        assert_eq!(report["diagnostics"][0]["code"], "hook.operation.refused");
+        assert_eq!(report["diagnostics"][0]["path"], "hook");
+        assert_eq!(
+            delivery_state(database, event).await,
+            (1, "dead-lettered".to_owned(), 2),
+            "the mismatch leaves the dead letter unchanged"
+        );
+        assert_eq!(
+            audit_count(),
+            audit_before,
+            "the mismatch wrote no audit entry"
+        );
+        assert_eq!(
+            receiver.count().await,
+            requests_before,
+            "the mismatch sent nothing"
+        );
+
+        let first = run_replay("1");
+        let stale = run_replay("1");
+        let audit = fs::read_to_string(&audit_path).expect("the operator audit is persisted");
         for bytes in [
+            &mismatch.stdout[..],
+            &mismatch.stderr,
             &first.stdout[..],
             &first.stderr,
             &stale.stdout,
