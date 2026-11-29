@@ -172,6 +172,13 @@ impl VerifierService {
 
     /// [`Self::load`] with the clock supplied, so a test controls expiry.
     pub async fn load_with_clock(config: Oid4vpConfig, clock: Clock) -> Result<Self, StartupError> {
+        if let Some(file) = &config.secret_providers.file {
+            registry_platform_config::validate_secret_root(&file.root).map_err(|error| {
+                StartupError {
+                    diagnostic: Box::new(error.diagnostic()),
+                }
+            })?;
+        }
         let resolver = config
             .secret_providers
             .resolver(config.development_witness())

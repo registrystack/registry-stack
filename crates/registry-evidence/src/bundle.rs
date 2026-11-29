@@ -602,9 +602,7 @@ impl RuntimeDocument {
         loaded: registry_platform_config::LoadedRuntimeConfig<RuntimeConfig>,
     ) -> Result<Self, BundleError> {
         let config = loaded.config;
-        if let Some(file) = &config.secret_providers.file {
-            validate_secret_root(&file.root)?;
-        }
+        validate_runtime_secret_root(path, &config.secret_providers)?;
 
         let mut ca_bundles = BTreeMap::new();
         for (profile, binding) in config.outbound_tls.trust_profiles.iter() {
@@ -4094,29 +4092,26 @@ fn config_runtime_binding_findings(
     findings
 }
 
-/// The secret root is the one immutability check whose subject is outside the
-/// bundle, so its cause says so. Re-freezing the bundle does not touch it, and
-/// an operator told only that a deployment input is not immutable audits the
-/// bundle first and finds nothing wrong with it.
-fn validate_secret_root(path: &Path) -> Result<(), BundleError> {
-    let metadata = fs::symlink_metadata(path).map_err(|_| BundleError::Unavailable)?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err(BundleError::InvalidPath);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        if metadata.permissions().mode() & 0o077 != 0 {
-            return Err(not_immutable(
-                "the secret root directory the runtime file names is reachable by group or other",
-            ));
-        }
-    }
-    #[cfg(not(unix))]
-    if !metadata.permissions().readonly() {
-        return Err(not_immutable(
-            "the secret root directory the runtime file names is writable",
-        ));
+/// Prove the configured file provider's root before opening runtime secrets.
+pub fn validate_runtime_secret_root(
+    runtime_path: &Path,
+    providers: &registry_platform_config::SecretProvidersConfig,
+) -> Result<(), BundleError> {
+    use registry_platform_config::{validate_secret_root, SecretRootError};
+
+    if let Some(file) = &providers.file {
+        validate_secret_root(&file.root).map_err(|error| match error {
+            SecretRootError::Unavailable => BundleError::Unavailable,
+            _ => {
+                let mut diagnostic = error.diagnostic();
+                diagnostic.source = Some(registry_platform_yaml::Source {
+                    file: runtime_path.display().to_string(),
+                    line: None,
+                    column: None,
+                });
+                BundleError::Refused(Box::new(Report::new(vec![diagnostic])))
+            }
+        })?;
     }
     Ok(())
 }
@@ -6781,12 +6776,21 @@ mod tests {
         assert!(diagnostic.message.contains("is writable by its group"));
         assert!(diagnostic.suggested_action.contains("chmod g-w "));
 
-        // Everything the operator can re-freeze is already frozen here, so the
-        // refusal has to name the one input outside the bundle. Re-freezing the
-        // bundle in answer to it changes nothing, which is what makes an
-        // unnamed immutability failure cost a mode audit of the whole tree.
+        // A root refusal must identify the provider outside the frozen bundle.
+        // Re-freezing the bundle leaves that directory's permissions as they are.
         fs::set_permissions(&secret_root, fs::Permissions::from_mode(0o750))
-            .expect("loosen secret root");
+            .expect("allow group read and search");
+        RuntimeDocument::load(
+            &runtime_path,
+            registry_platform_config::DeclaredPosture {
+                posture: registry_platform_config::Posture::Development,
+                source: registry_platform_config::PostureSource::Flag,
+            },
+        )
+        .expect("a group-readable root passes");
+
+        fs::set_permissions(&secret_root, fs::Permissions::from_mode(0o770))
+            .expect("allow group writes");
         let loose = RuntimeDocument::load(
             &runtime_path,
             registry_platform_config::DeclaredPosture {
@@ -6794,14 +6798,9 @@ mod tests {
                 source: registry_platform_config::PostureSource::Flag,
             },
         )
-        .expect_err("a group-readable root fails");
-        let fault = loose
-            .artifact_fault()
-            .expect("the refusal names what is loose");
-        assert_eq!(
-            fault.fault().cause(),
-            "the secret root directory the runtime file names is reachable by group or other"
-        );
+        .expect_err("a group-writable root fails");
+        assert!(loose.to_string().contains("/secretProviders/file/root"));
+        assert!(loose.to_string().contains("group and other write"));
     }
 
     /// One operator runtime document, written the way a deployment that

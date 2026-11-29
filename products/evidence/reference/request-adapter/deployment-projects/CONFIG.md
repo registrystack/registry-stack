@@ -931,41 +931,27 @@ roots according to the operator contract.
 
 Every immutable deployment input this contract loads, `runtime.yaml` itself,
 the bundle directory and each artifact inside it, a named CA bundle file, and
-a bound extract, must carry no write permission for anyone. The secret root
-follows its own rule: it must carry no group or other permission at all
-(`0700` or tighter), and owner write is accepted, since the operator
-provisions and rotates the secret files inside it; those files keep their own
-exact `0400` or `0600` mode.
+a bound extract, must carry no write permission for anyone.
 
-A read-only mount satisfies the write-permission rule on its own. When
-`statvfs` reports `ST_RDONLY` for the filesystem holding an input, that input's
-mode bits are accepted as written, because nothing can write through that mount
-whatever the bits say. The exemption covers every input the write-permission
-rule names, `runtime.yaml`, the bundle directory and each artifact inside it, a
-named CA bundle file, and a bound extract, and it covers only that rule. The
-secret root and the secret files inside it are judged on their mode bits alone,
-`0700` or tighter for the root and exactly `0400` or `0600` for each file, on a
-read-only mount as on any other, because those modes bound who may read a
-secret rather than who may write it.
+A read-only mount also satisfies that write-permission rule when `statvfs`
+reports `ST_RDONLY`. The secret root and secret files have separate rules.
+In both postures the configured root must be a real directory owned by root
+or the runtime account, with group and other write bits clear. The runtime
+must be able to open and search it. The shared file resolver checks each
+referenced file and limits relative symlink traversal to eight hops within
+the root. A direct Secret mount is suitable when its directory and files
+meet these rules and the runtime can read each file it references.
 
-`evidence check --require-runtime-dependencies` refuses a non-conforming
-runtime file, bundle artifact, CA bundle file, or secret root on the target
-host. Freezing is a property of that host, so the offline `evidence check`
-leaves it to this form. Each fault is one diagnostic with exit `1`: a writable
-input reports `evidence.deployment.not-immutable` with the file it names, for
-example `runtime.yaml` and the cause `the runtime file is writable`, and a
-writable bound extract reports the distinct `evidence.deployment.invalid-input`
-with the cause `the source extract the runtime file names is writable`. The CA
-bundle and secret root checks are not bound to an artifact, so their
-diagnostics name the package instead and carry a bare cause, for example `the
-secret root directory the runtime file names is reachable by group or other`.
-Process startup (`evidence serve`) refuses the same non-conforming inputs
-before the listener binds but collapses every cause to `runtime bundle
-initialization failed`, naming neither the artifact nor the cause. Write
-`runtime.yaml`, make it non-writable (for example `chmod 400`), and run
-`evidence check --require-runtime-dependencies` before `evidence serve` so a
-fault surfaces with its artifact and cause instead of only as `runtime bundle
-initialization failed`.
+`evidence check --require-runtime-dependencies` inspects the runtime file,
+package, CA bundle and secret root on the target host. A writable immutable
+input reports `evidence.deployment.not-immutable` and a writable bound
+extract reports `evidence.deployment.invalid-input`. An unsafe secret root
+reports `platform.secret-root.unsafe-directory` at `/secretProviders/file/root`
+with the fix. The check exits with status 1 for refused metadata and status 3
+for inputs it cannot open or search. `evidence serve` checks the secret root
+before it opens secrets or binds the listener. `evidence authority activate`
+checks the root before resolving the activation audit key. Offline
+configuration checks defer target-host checks.
 
 A bundle source may name one `tlsTrustProfile`, and so may
 `authentication.oidc` for the connection that fetches the access-token issuer's
@@ -1116,7 +1102,7 @@ force every relying party to re-review.
 
 After approval, install the exact candidate `bundle/` at the `package.root`
 recorded in the emitted runtime.
-Provision the referenced owner-only secrets, private trust files, extract files,
+Provision the referenced secrets, private trust files, extract files,
 and signer transport at the paths that runtime names.
 Make the installed bundle, runtime, and other immutable inputs non-writable to
 the service identity.

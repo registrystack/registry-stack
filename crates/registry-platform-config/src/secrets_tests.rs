@@ -453,3 +453,98 @@ mod filesystem {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn root_metadata_requires_a_real_directory_owned_by_root_or_the_runtime() {
+    use SecretRootError::{NotDirectory, Ownership, Writable};
+    for (directory, owner, mode, expected) in [
+        (true, 1000, 0o700, Ok(())),
+        (true, 0, 0o555, Ok(())),
+        (true, 0, 0o2550, Ok(())),
+        (true, 1000, 0o750, Ok(())),
+        (true, 1000, 0o770, Err(Writable)),
+        (true, 0, 0o757, Err(Writable)),
+        (true, 0, 0o1777, Err(Writable)),
+        (true, 1001, 0o500, Err(Ownership)),
+        (false, 1000, 0o700, Err(NotDirectory)),
+    ] {
+        assert_eq!(judge_secret_root(directory, owner, mode, 1000), expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn root_validation_and_resolution_accept_a_synthetic_projection() {
+    use std::os::unix::fs::{symlink, PermissionsExt as _};
+
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let root = temporary.path().join("projection");
+    std::fs::create_dir_all(root.join("revision")).expect("create projection");
+    let key = root.join("revision/key");
+    std::fs::write(&key, b"synthetic").expect("write synthetic payload");
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o400)).expect("set key mode");
+    symlink("revision", root.join("..data")).expect("link revision");
+    symlink("..data/key", root.join("key")).expect("link key");
+    symlink("../outside", root.join("escape")).expect("link outside root");
+    for index in 0..9 {
+        let target = if index == 8 {
+            "revision/key".to_owned()
+        } else {
+            format!("link-{}", index + 1)
+        };
+        symlink(target, root.join(format!("link-{index}"))).expect("link chain");
+    }
+    for mode in [0o500, 0o700, 0o750, 0o2550, 0o555] {
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode))
+            .expect("set root mode");
+        assert_eq!(validate_secret_root(&root), Ok(()), "mode {mode:o}");
+    }
+    let resolver = SecretResolver::new([SecretProvider::File], &root).expect("resolver");
+    assert!(resolver.resolve("secret:file/key").is_ok());
+    assert!(resolver.resolve("secret:file/link-1").is_ok());
+    assert!(resolver.resolve("secret:file/link-0").is_err());
+    assert!(resolver.resolve("secret:file/escape").is_err());
+
+    let link = temporary.path().join("link");
+    symlink(&root, &link).expect("link root");
+    assert_eq!(
+        validate_secret_root(&link),
+        Err(SecretRootError::NotDirectory)
+    );
+    assert_eq!(
+        validate_secret_root(&link.join("")),
+        Err(SecretRootError::NotDirectory)
+    );
+    assert_eq!(
+        validate_secret_root(&key),
+        Err(SecretRootError::NotDirectory)
+    );
+    assert_eq!(
+        validate_secret_root(&root.join("missing")),
+        Err(SecretRootError::Unavailable)
+    );
+
+    if rustix::process::geteuid().as_raw() != 0 {
+        for mode in [0o400, 0o100, 0o000] {
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode))
+                .expect("set inaccessible root mode");
+            assert_eq!(
+                validate_secret_root(&root),
+                Err(SecretRootError::Unavailable),
+                "mode {mode:o}"
+            );
+        }
+    }
+    for mode in [0o770, 0o757, 0o1777] {
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode))
+            .expect("set writable root mode");
+        assert_eq!(
+            validate_secret_root(&root),
+            Err(SecretRootError::Writable),
+            "mode {mode:o}"
+        );
+    }
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
+        .expect("restore root mode for cleanup");
+}

@@ -158,6 +158,8 @@ const PROOF_MAX_FUTURE_SKEW: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Error)]
 pub enum ServiceError {
+    #[error("/secretProviders/file/root: {0}. {action}", action = .0.suggested_action())]
+    SecretRoot(#[from] registry_platform_config::SecretRootError),
     /// The client key reference did not resolve to a usable private JWK. The
     /// sentence names the field, the reference, and the reason, and never the
     /// key material.
@@ -529,6 +531,9 @@ async fn inspect_with(
 }
 
 fn evidence_issuer(config: &DeliveryConfig) -> Result<EvidenceIssuer, ServiceError> {
+    if let Some(file) = &config.secret_providers.file {
+        registry_platform_config::validate_secret_root(&file.root)?;
+    }
     let client_key = resolve_client_key(config)?;
     Ok(EvidenceIssuer::new(config, &client_key)?)
 }

@@ -460,6 +460,15 @@ entries:
     tests:
       - {file: crates/registry-evidence-verifier/src/verifier.rs, name: unsigned_envelope_is_rejected_by_the_strict_jws_verifier}
       - {file: crates/registry-evidence/src/runtime_tests.rs, name: unsigned_envelope_is_exact_audited_and_never_a_signing_fallback}
+  - id: sec-secret-root
+    tests:
+      - {file: crates/registry-platform-config/src/secrets_tests.rs, name: root_metadata_requires_a_real_directory_owned_by_root_or_the_runtime}
+      - {file: crates/registry-platform-config/src/secrets_tests.rs, name: root_validation_and_resolution_accept_a_synthetic_projection}
+      - {file: crates/registry-evidence/tests/cli.rs, name: unsafe_secret_root_is_refused_by_runtime_checks_serve_and_activation}
+      - {file: crates/registry-evidencectl/tests/doctor.rs, name: doctor_names_every_artifact_whose_mode_the_runtime_refuses}
+      - {file: crates/registry-evidencectl/tests/doctor.rs, name: runtime_doctor_reports_unsafe_secret_root_as_a_configuration_refusal}
+      - {file: crates/registry-evidence-oid4vci/tests/check_command.rs, name: writable_secret_root_passes_offline_check_and_is_refused_by_serve_and_inspect}
+      - {file: crates/registry-evidence-oid4vp/tests/serve_command.rs, name: writable_secret_root_is_refused_before_startup_resolves_keys}
   - id: sec-secret-file-identity
     tests:
       - {file: crates/registry-platform-config/src/secrets.rs, name: file_secret_accepts_only_owner_read_and_optional_owner_write_modes}

@@ -86,8 +86,8 @@ pub use posture::{
     SettingOrigin, Stated, DEVELOPMENT, POSTURE_ENV,
 };
 pub use secrets::{
-    ProtectedSecret, SecretError, SecretFileCheck, SecretProvider, SecretReference, SecretResolver,
-    MAX_SECRET_BYTES, MAX_SECRET_LINKS,
+    validate_secret_root, ProtectedSecret, SecretError, SecretFileCheck, SecretProvider,
+    SecretReference, SecretResolver, SecretRootError, MAX_SECRET_BYTES, MAX_SECRET_LINKS,
 };
 
 /// Detect a posture flag repeated across a subcommand boundary, where Clap
