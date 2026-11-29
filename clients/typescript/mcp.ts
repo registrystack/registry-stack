@@ -2,7 +2,7 @@ import { RegistryError, Transport, type ClientOptions, type JsonValue, type Oper
 import { clientVersion } from './generated-client-version.ts'
 
 export interface McpClientOptions extends Pick<ClientOptions, 'baseUrl' | 'fetch' | 'timeoutMs' | 'maxResponseBytes' | 'refuseDevelopmentPeer'> {
-  token: NonNullable<ClientOptions['token']>
+  token: () => string | Promise<string>
 }
 
 export interface McpCallOptions {
@@ -36,16 +36,14 @@ export interface McpToolResult {
   isError?: boolean
 }
 
-const protocolVersion = '2026-07-28'
-const metadata = {
-  'io.modelcontextprotocol/protocolVersion': protocolVersion,
-  'io.modelcontextprotocol/clientCapabilities': {},
-}
+// The locked rmcp gateway's latest version supporting initialize and its acknowledgement.
+const protocolVersion = '2025-11-25'
 const accept = 'application/json, text/event-stream'
 
 const refusalCodes: Record<number, readonly string[]> = {
-  401: ['unauthorized', 'invalid-token'],
+  401: ['unauthorized', 'invalid-token', 'platform.task-grant.development-assertion'],
   403: ['forbidden', 'insufficient-scope'],
+  404: ['not-found'],
   429: ['rate-limited'],
   503: ['temporarily-unavailable'],
 }
@@ -58,10 +56,10 @@ const post: Operation = {
   path: '/mcp',
   requestMediaType: 'application/json',
   responses: { 200: jsonResponse, ...rpcRefusals },
-  problemValidators: {
-    default: problem => object(problem) && problem.type === 'about:blank' && typeof problem.status === 'number'
-      && typeof problem.code === 'string' && refusalCodes[problem.status]?.includes(problem.code) === true,
-  },
+  problemValidators: Object.fromEntries(Object.entries(refusalCodes).map(([status, codes]) => [
+    status, (problem: unknown) => object(problem) && problem.type === 'about:blank'
+      && typeof problem.code === 'string' && codes.includes(problem.code),
+  ])),
 }
 const notification: Operation = { ...post, responses: { 202: [{ mode: 'empty' }] } }
 const invocation: Operation = { ...post, mutating: true }
@@ -89,6 +87,19 @@ function toolResult(value: unknown): value is McpToolResult {
     && Array.isArray(value.content) && value.content.every(block => object(block) && typeof block.type === 'string')
 }
 
+function providerProblem(value: unknown, fallback: string): { code: string; traceId?: string } {
+  if (!object(value) || !object(value.error)) return { code: fallback }
+  const { code, traceId } = value.error
+  if (typeof code !== 'string' || !/^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$/u.test(code)) {
+    return { code: fallback }
+  }
+  if (typeof traceId === 'string' && traceId.length > 0 && !/[\p{Cc}\p{Cs}]/u.test(traceId)
+    && new TextEncoder().encode(traceId).length <= 256) {
+    return { code, traceId }
+  }
+  return { code }
+}
+
 function invalidAnswer(outcomeUnknown = false, status = 200): RegistryError {
   return new RegistryError({ kind: 'unexpected', reason: 'schema', status, outcomeUnknown })
 }
@@ -96,7 +107,7 @@ function invalidAnswer(outcomeUnknown = false, status = 200): RegistryError {
 type Request =
   | { method: 'initialize'; params: JsonObject }
   | { method: 'tools/list'; params: JsonObject }
-  | { method: 'tools/call'; params: { name: string; arguments: JsonObject; _meta: JsonObject } }
+  | { method: 'tools/call'; params: { name: string; arguments: JsonObject } }
   | { method: 'notifications/initialized' }
 
 /** The bounded JSON operations served by Registry MCP. */
@@ -108,20 +119,22 @@ export class McpClient {
     const { token, fetch, timeoutMs, maxResponseBytes, refuseDevelopmentPeer } = options
     const baseUrl = String(options.baseUrl)
     if (typeof token !== 'function') throw new TypeError('Registry MCP requires a token source')
-    const origin = globalThis.location?.origin
-    if (typeof origin === 'string') {
-      let target: URL
-      try {
-        target = new URL(baseUrl, origin)
-      } catch {
-        throw new TypeError('Invalid registry base URL')
-      }
-      if (target.origin !== origin) throw new TypeError('Registry MCP calls must use the current origin')
+    if ((globalThis as { document?: unknown }).document !== undefined) {
+      throw new TypeError('Registry MCP requires a server runtime')
     }
-    this.#transport = new Transport({ baseUrl, token, fetch, timeoutMs, maxResponseBytes, refuseDevelopmentPeer })
+    this.#transport = new Transport({ baseUrl, fetch, timeoutMs, maxResponseBytes, refuseDevelopmentPeer,
+      token: async () => {
+        const value = await token()
+        if (typeof value !== 'string' || value.length === 0 || /\s/u.test(value)) {
+          throw new TypeError('Registry MCP requires a bearer token')
+        }
+        return value
+      },
+    })
   }
 
   async initialize(options?: McpCallOptions): Promise<McpServerInfo> {
+    this.#sessionId = undefined
     const { result, headers } = await this.#send({
       method: 'initialize', params: { protocolVersion, capabilities: {}, clientInfo: {
         name: '@registrystack/client', version: clientVersion,
@@ -136,7 +149,7 @@ export class McpClient {
   }
 
   async listTools(options?: McpCallOptions): Promise<McpToolList> {
-    const { result } = await this.#send({ method: 'tools/list', params: { _meta: metadata } }, this.#sessionId, options)
+    const { result } = await this.#send({ method: 'tools/list', params: {} }, this.#sessionId, options)
     if (!toolList(result)) throw invalidAnswer()
     return result
   }
@@ -145,12 +158,12 @@ export class McpClient {
     if (typeof name !== 'string' || !/^[A-Za-z0-9_.-]{1,256}$/u.test(name) || !object(args)) {
       throw new TypeError('Registry MCP requires a tool name and a JSON object')
     }
-    const { result } = await this.#send({ method: 'tools/call', params: { name, arguments: args, _meta: metadata } },
+    const { result } = await this.#send({ method: 'tools/call', params: { name, arguments: args } },
       this.#sessionId, options)
     if (!toolResult(result)) throw invalidAnswer(true)
     if (result.isError === true) {
       throw new RegistryError({ kind: 'refused', reason: 'status', status: 200,
-        problem: { code: 'mcp.tool-error' }, outcomeUnknown: true })
+        problem: providerProblem(result.structuredContent, 'mcp.tool-error'), outcomeUnknown: true })
     }
     return result
   }
@@ -163,15 +176,15 @@ export class McpClient {
       body: { jsonrpc: '2.0', id, ...request }, accept, signal: options?.signal,
       headers: {
         'mcp-protocol-version': protocolVersion,
-        'mcp-method': request.method,
-        'mcp-name': mutating ? request.params.name : undefined,
         'mcp-session-id': sessionId,
       },
     }).catch((error: unknown) => {
       if (!(error instanceof RegistryError)) throw error
-      // Keep the validated refusal and transport classification. The raw body may contain tool data.
+      // Keep the validated problem fields and drop raw bytes and extensions.
+      const problem = error.problem && { type: error.problem.type, status: error.status, code: error.code,
+        ...(error.detail === undefined ? {} : { detail: error.detail }) }
       throw new RegistryError({ kind: error.kind, reason: error.reason, status: error.status,
-        problem: error.problem, outcomeUnknown: error.outcomeUnknown })
+        problem, outcomeUnknown: error.outcomeUnknown })
     })
     const { data, headers, status } = answer
     if (notify) return { result: undefined, headers }
@@ -181,7 +194,8 @@ export class McpClient {
       if (Object.hasOwn(data, 'result') || !object(error) || typeof error.code !== 'number'
         || !Number.isSafeInteger(error.code) || typeof error.message !== 'string') throw invalidAnswer(mutating && status === 200, status)
       throw new RegistryError({ kind: 'refused', reason: 'status', status,
-        problem: { code: 'mcp.json-rpc-error', rpcCode: error.code },
+        problem: { ...providerProblem(request.method === 'tools/list' && error.code === -32603 ? error.data : undefined,
+          'mcp.json-rpc-error'), rpcCode: error.code },
         outcomeUnknown: mutating && status === 200 && error.code !== -32602 })
     }
     if (status !== 200 || !Object.hasOwn(data, 'result')) throw invalidAnswer(mutating && status === 200, status)

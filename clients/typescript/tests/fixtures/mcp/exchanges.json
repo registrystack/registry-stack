@@ -5,7 +5,7 @@
       "id": 1,
       "method": "initialize",
       "params": {
-        "protocolVersion": "2026-07-28",
+        "protocolVersion": "2025-11-25",
         "capabilities": {},
         "clientInfo": {
           "name": "@registrystack/client",
@@ -22,7 +22,7 @@
         "jsonrpc": "2.0",
         "id": 1,
         "result": {
-          "protocolVersion": "2026-07-28",
+          "protocolVersion": "2025-11-25",
           "capabilities": {
             "tools": {}
           },
@@ -51,12 +51,7 @@
       "jsonrpc": "2.0",
       "id": 1,
       "method": "tools/list",
-      "params": {
-        "_meta": {
-          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-          "io.modelcontextprotocol/clientCapabilities": {}
-        }
-      }
+      "params": {}
     },
     "response": {
       "status": 200,
@@ -91,7 +86,6 @@
               }
             }
           ],
-          "resultType": "complete",
           "ttlMs": 0,
           "cacheScope": "private"
         }
@@ -104,10 +98,6 @@
       "id": 1,
       "method": "tools/call",
       "params": {
-        "_meta": {
-          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-          "io.modelcontextprotocol/clientCapabilities": {}
-        },
         "name": "list_my_review_tasks",
         "arguments": {}
       }
@@ -121,7 +111,6 @@
         "jsonrpc": "2.0",
         "id": 1,
         "result": {
-          "resultType": "complete",
           "content": [
             {
               "type": "text",
@@ -146,10 +135,6 @@
       "id": 1,
       "method": "tools/call",
       "params": {
-        "_meta": {
-          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-          "io.modelcontextprotocol/clientCapabilities": {}
-        },
         "name": "list_my_review_tasks",
         "arguments": {}
       }
@@ -163,7 +148,6 @@
         "jsonrpc": "2.0",
         "id": 1,
         "result": {
-          "resultType": "complete",
           "content": [
             {
               "type": "text",
@@ -187,10 +171,6 @@
       "id": 1,
       "method": "tools/call",
       "params": {
-        "_meta": {
-          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-          "io.modelcontextprotocol/clientCapabilities": {}
-        },
         "name": "unconfigured",
         "arguments": {}
       }
@@ -216,10 +196,6 @@
       "id": 1,
       "method": "tools/call",
       "params": {
-        "_meta": {
-          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-          "io.modelcontextprotocol/clientCapabilities": {}
-        },
         "name": "list_my_review_tasks",
         "arguments": {}
       }
@@ -246,10 +222,6 @@
       "id": 1,
       "method": "tools/call",
       "params": {
-        "_meta": {
-          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-          "io.modelcontextprotocol/clientCapabilities": {}
-        },
         "name": "list_my_review_tasks",
         "arguments": {}
       }

@@ -25,9 +25,9 @@ export function replay(...steps: Exchange[]) {
       assert.equal(headers.get('authorization'), 'Bearer fixture-' + ++index)
       assert.equal(headers.get('accept'), 'application/json, text/event-stream')
       assert.equal(headers.get('content-type'), 'application/json')
-      assert.equal(headers.get('mcp-protocol-version'), '2026-07-28')
-      assert.equal(headers.get('mcp-method'), step.request.method)
-      assert.equal(headers.get('mcp-name'), step.request.params?.name ?? null)
+      assert.equal(headers.get('mcp-protocol-version'), '2025-11-25')
+      assert.equal(headers.get('mcp-method'), null)
+      assert.equal(headers.get('mcp-name'), null)
       assert.equal(headers.get('mcp-session-id'), steps[0]!.response.headers['mcp-session-id'] && index > 1
         ? steps[0]!.response.headers['mcp-session-id'] : null)
       const actual = JSON.parse(String(init?.body))

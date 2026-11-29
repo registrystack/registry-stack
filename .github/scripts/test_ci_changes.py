@@ -3196,6 +3196,7 @@ class CiChangesTest(unittest.TestCase):
             "products/breg/generated/minimal/generated/openapi.json",
             "products/breg/generated/facility/generated/openapi.json",
             "products/adapter/examples/dhis2-tracker/generated/openapi.json",
+            "crates/registry-mcp-edge/tests/golden/refusals.json",
             "crates/registry-platform-crypto/tests/fixtures/standard-webhooks.json",
         ):
             with self.subTest(path=path):
