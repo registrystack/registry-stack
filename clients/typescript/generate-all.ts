@@ -25,6 +25,7 @@ const inputs = {
   scheduling: '../../products/scheduling/generated/registry-scheduling.openapi.json',
   'breg-minimal': '../../products/breg/generated/minimal/generated/openapi.json',
   'breg-facility': '../../products/breg/generated/facility/generated/openapi.json',
+  'adapter-dhis2-tracker': '../../products/adapter/examples/dhis2-tracker/generated/openapi.json',
 }
 
 // Test documents for shapes no product document carries yet. Their clients sit beside them.
