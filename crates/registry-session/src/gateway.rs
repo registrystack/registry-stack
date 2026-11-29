@@ -657,12 +657,14 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
             // The check adds no bearer for a page, so a browser-sent one would
             // reach the page's upstream unless the route removes it.
             out.push_str(&format!("    - {}\n", quoted(AUTHORIZATION_HEADER)));
-            response_header_lines(&mut out, "cache-control", "no-cache");
         }
         // Per-route removals run in the router, after the authorization
         // filter. The paired route preserves only the check's trusted value.
         if !route.paired {
             out.push_str(&format!("    - {}\n", quoted(SOURCE_AUTHORIZATION_HEADER)));
+        }
+        if route.page {
+            response_header_lines(&mut out, "cache-control", "no-cache");
         }
         marker_removal_lines(&mut out);
         out.push_str("  typed_per_filter_config:\n");

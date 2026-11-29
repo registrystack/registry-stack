@@ -999,6 +999,10 @@ mod tests {
                 reply.headers.get(SOURCE),
                 Some(&harness.bearer(&cookie, PERSON))
             );
+            assert_eq!(
+                reply.header("x-envoy-auth-headers-to-remove"),
+                Some("cookie")
+            );
         }
         for path in [casework, "/check/api/registry/v1/records", "/check/staff/"] {
             let reply = harness
@@ -1066,6 +1070,36 @@ mod tests {
             StatusCode::SERVICE_UNAVAILABLE
         );
         assert_eq!(harness.issuer.refresh_calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_expired_refresh_preserves_backoff_when_both_grants_are_due() {
+        let harness = Harness::with_document(&crate::config::tests::paired_document());
+        let cookie = harness.sign_in("staff");
+        harness.set_lifetime(&cookie, PERSON, Duration::from_secs(5));
+        harness.set_lifetime(&cookie, CASEWORK, Duration::from_secs(60));
+        harness.clock.advance(Duration::from_secs(40));
+        harness.issuer.fail_next_refresh();
+
+        for _ in 0..2 {
+            let reply = harness.paired_get(&cookie).await;
+            assert_problem(
+                &reply,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "session.unavailable",
+            );
+            assert!(!reply.headers.contains_key(SOURCE_AUTHORIZATION_HEADER));
+            assert_eq!(harness.issuer.refresh_resources(), [PERSON]);
+        }
+
+        harness.clock.advance(Duration::from_secs(5));
+        let reply = harness.paired_get(&cookie).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert!(reply.headers.contains_key(SOURCE_AUTHORIZATION_HEADER));
+        assert_eq!(
+            harness.issuer.refresh_resources(),
+            [PERSON, PERSON, CASEWORK]
+        );
     }
 
     #[tokio::test]

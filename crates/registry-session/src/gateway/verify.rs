@@ -23,6 +23,14 @@ const MAXIMUM_ASSEMBLED_BYTES: u64 = 16 * 1024 * 1024;
 const MANAGER_TYPE: &str =
     "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager";
 const ROUTER_TYPE: &str = "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router";
+const FILE_LOG_TYPE: &str =
+    "type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog";
+const CREDENTIAL_HEADERS: [&str; 4] = [
+    AUTHORIZATION_HEADER,
+    SOURCE_AUTHORIZATION_HEADER,
+    COOKIE_HEADER,
+    "set-cookie",
+];
 
 /// Members whose contents are free text to Envoy, so their keys may take any
 /// case: metadata, a JSON body format and runtime values.
@@ -202,6 +210,8 @@ impl Expected {
 /// authority. No other route reaches a module, page or service cluster or
 /// configures the service's filters, every other route removes the answer
 /// marker, nothing adds it, and nothing in the file redirects.
+/// For paired routes, outer header additions must be literal, and applicable
+/// access logs and local reply formats must use the supported inline subset.
 pub fn verify_assembled(
     runtime_config: &Path,
     assembled: &Path,
@@ -240,10 +250,13 @@ pub fn verify_assembled(
     runtime_layers(&document, &mut findings);
     credential_logs(&document, &mut findings);
     verify_paired_clusters(&expected, &document, &mut findings);
-    let managers = listener_managers(&document, &mut findings);
+    let managers = listener_managers(&expected, &document, &mut findings);
     stray_managers(&document, &managers, &mut findings);
     let mut served = false;
     for (place, manager) in &managers {
+        if let Some(configuration) = manager.get("route_config") {
+            verify_route_shapes(configuration, place, &mut findings);
+        }
         if !can_serve(manager, &expected.authority) {
             if !expected.paired_clusters.is_empty() {
                 verify_internal_clusters(&expected, manager, place, &mut findings);
@@ -459,6 +472,7 @@ fn filter_chains(listener: &Value) -> impl Iterator<Item = &Value> {
 /// filter other than a connection manager is refused: this check cannot see
 /// where it sends requests.
 fn listener_managers<'a>(
+    expected: &Expected,
     document: &'a Value,
     findings: &mut Vec<String>,
 ) -> Vec<(String, &'a Value)> {
@@ -468,6 +482,7 @@ fn listener_managers<'a>(
     let mut managers = Vec::new();
     for listener in listeners {
         let place = format!("listener {}", name_of(listener));
+        let first = managers.len();
         for chain in filter_chains(listener) {
             for filter in array(chain, "filters") {
                 match filter.get("typed_config") {
@@ -481,6 +496,13 @@ fn listener_managers<'a>(
                     )),
                 }
             }
+        }
+        if !expected.paired_clusters.is_empty()
+            && managers[first..]
+                .iter()
+                .any(|(_, manager)| can_serve(manager, &expected.authority))
+        {
+            verify_access_log(listener, "access_log", &place, findings);
         }
     }
     managers
@@ -574,6 +596,191 @@ fn names_header(value: Option<&Value>, header: &str) -> bool {
     })
 }
 
+fn header_name(value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|name| axum::http::HeaderName::from_bytes(name.as_bytes()).is_ok())
+}
+
+/// These are the Envoy types used by the header rules, checked independently
+/// of the generated YAML. An unreadable entry must not disappear from a check.
+fn header_option(value: &Value) -> bool {
+    value.as_object().is_some_and(|option| {
+        option.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "header" | "append" | "append_action" | "keep_empty_value"
+            )
+        }) && value
+            .get("header")
+            .and_then(Value::as_object)
+            .is_some_and(|header| {
+                header.get("key").is_some_and(header_name)
+                    && header
+                        .keys()
+                        .all(|key| matches!(key.as_str(), "key" | "value" | "raw_value"))
+                    && !(header.contains_key("value") && header.contains_key("raw_value"))
+                    && header.get("value").is_none_or(Value::is_string)
+                    && header.get("raw_value").is_none_or(Value::is_string)
+            })
+            && value.get("append").is_none_or(Value::is_boolean)
+            && value.get("keep_empty_value").is_none_or(Value::is_boolean)
+            && value.get("append_action").is_none_or(|action| {
+                action.as_u64().is_some_and(|index| index <= 3)
+                    || action.as_str().is_some_and(|name| {
+                        [
+                            "APPEND_IF_EXISTS_OR_ADD",
+                            "ADD_IF_ABSENT",
+                            "OVERWRITE_IF_EXISTS_OR_ADD",
+                            "OVERWRITE_IF_EXISTS",
+                        ]
+                        .iter()
+                        .any(|action| action.eq_ignore_ascii_case(name))
+                    })
+            })
+    })
+}
+
+fn check_list(
+    value: &Value,
+    member: &str,
+    place: &str,
+    entry_type: &str,
+    valid: impl Fn(&Value) -> bool,
+    findings: &mut Vec<String>,
+) {
+    if value.get(member).is_some_and(|list| {
+        list.as_array()
+            .is_none_or(|entries| !entries.iter().all(valid))
+    }) {
+        findings.push(format!("{place}: {member} must be a list of {entry_type}"));
+    }
+}
+
+fn route_header_shapes(value: &Value, place: &str, findings: &mut Vec<String>) {
+    for key in ["request_headers_to_add", "response_headers_to_add"] {
+        check_list(
+            value,
+            key,
+            place,
+            "Envoy header options",
+            header_option,
+            findings,
+        );
+    }
+    for key in ["request_headers_to_remove", "response_headers_to_remove"] {
+        check_list(
+            value,
+            key,
+            place,
+            "HTTP header names",
+            header_name,
+            findings,
+        );
+    }
+}
+
+fn verify_route_shapes(configuration: &Value, place: &str, findings: &mut Vec<String>) {
+    if !configuration.is_object() {
+        findings.push(format!("{place}: route_config must be an object"));
+        return;
+    }
+    let place = format!("{place}: route configuration {}", name_of(configuration));
+    route_header_shapes(configuration, &place, findings);
+    check_list(
+        configuration,
+        "virtual_hosts",
+        &place,
+        "objects",
+        Value::is_object,
+        findings,
+    );
+    for host in array(configuration, "virtual_hosts")
+        .iter()
+        .filter(|host| host.is_object())
+    {
+        let place = format!("{place}, virtual host {}", name_of(host));
+        route_header_shapes(host, &place, findings);
+        check_list(
+            host,
+            "domains",
+            &place,
+            "strings",
+            Value::is_string,
+            findings,
+        );
+        check_list(
+            host,
+            "routes",
+            &place,
+            "objects",
+            Value::is_object,
+            findings,
+        );
+        for route in array(host, "routes")
+            .iter()
+            .filter(|route| route.is_object())
+        {
+            let place = format!("{place}, route {}", name_of(route));
+            route_header_shapes(route, &place, findings);
+            match route.get("match") {
+                Some(matcher) if matcher.is_object() => {
+                    for member in ["headers", "query_parameters"] {
+                        check_list(
+                            matcher,
+                            member,
+                            &place,
+                            "matcher objects",
+                            Value::is_object,
+                            findings,
+                        );
+                    }
+                }
+                _ => findings.push(format!("{place}: match must be an object")),
+            }
+            let mut actions = [
+                "route",
+                "redirect",
+                "direct_response",
+                "filter_action",
+                "non_forwarding_action",
+            ]
+            .iter()
+            .filter_map(|key| route.get(*key));
+            if !actions.next().is_some_and(Value::is_object) || actions.next().is_some() {
+                findings.push(format!(
+                    "{place}: exactly one route action object is required"
+                ));
+            }
+            let Some(action) = route.get("route").filter(|action| action.is_object()) else {
+                continue;
+            };
+            for member in ["cluster", "cluster_header", "cluster_specifier_plugin"] {
+                if action.get(member).is_some_and(|target| !target.is_string()) {
+                    findings.push(format!("{place}: {member} must be a string"));
+                }
+            }
+            if let Some(weighted) = action.get("weighted_clusters") {
+                if !weighted.is_object() {
+                    findings.push(format!("{place}: weighted_clusters must be an object"));
+                    continue;
+                }
+                check_list(
+                    weighted,
+                    "clusters",
+                    &place,
+                    "objects",
+                    Value::is_object,
+                    findings,
+                );
+                for cluster in array(weighted, "clusters") {
+                    route_header_shapes(cluster, &place, findings);
+                }
+            }
+        }
+    }
+}
+
 /// The header names an addition list (`response_headers_to_add`,
 /// `request_headers_to_add`, a mapper's `headers_to_add`) sets, lower case.
 fn added_headers(value: &Value, key: &str) -> Vec<String> {
@@ -635,17 +842,11 @@ fn log_can_read_credentials(value: &Value) -> bool {
     match value {
         Value::String(format) => {
             let format = format.to_ascii_lowercase();
-            let credentials = [
-                AUTHORIZATION_HEADER,
-                SOURCE_AUTHORIZATION_HEADER,
-                COOKIE_HEADER,
-                "set-cookie",
-            ];
-            credentials.contains(&format.as_str())
-                || format.split('%').skip(1).step_by(2).any(|command| {
+            CREDENTIAL_HEADERS.contains(&format.as_str())
+                || format.split('%').skip(1).any(|command| {
                     command.split_once('(').is_some_and(|(_, args)| {
                         args.split(['?', ')', ','])
-                            .any(|name| credentials.contains(&name.trim()))
+                            .any(|name| CREDENTIAL_HEADERS.contains(&name.trim()))
                     })
                 })
         }
@@ -655,6 +856,131 @@ fn log_can_read_credentials(value: &Value) -> bool {
                 || log_can_read_credentials(value)
         }),
         _ => false,
+    }
+}
+
+/// Accept only complete, argument-free operators whose inputs are stream
+/// statistics. All other percent syntax is outside the paired-route profile.
+fn supported_format_text(mut format: &str) -> bool {
+    while let Some((_, token)) = format.split_once('%') {
+        let Some((operator, rest)) = token.split_once('%') else {
+            return false;
+        };
+        if !PAIRED_FORMAT_OPERATORS.contains(&operator) {
+            return false;
+        }
+        format = rest;
+    }
+    true
+}
+
+const PAIRED_FORMAT_OPERATORS: [&str; 7] = [
+    "START_TIME",
+    "PROTOCOL",
+    "RESPONSE_CODE",
+    "RESPONSE_FLAGS",
+    "BYTES_RECEIVED",
+    "BYTES_SENT",
+    "DURATION",
+];
+
+fn paired_format_help() -> String {
+    format!(
+        "use inline text or JSON with literal values or these operators: {}",
+        PAIRED_FORMAT_OPERATORS.join(", ")
+    )
+}
+
+fn supported_format_values(value: &Value) -> bool {
+    match value {
+        Value::String(format) => supported_format_text(format),
+        Value::Object(map) => map.values().all(supported_format_values),
+        Value::Array(items) => items.iter().all(supported_format_values),
+        _ => true,
+    }
+}
+
+fn inline_string(source: &Value) -> Option<&str> {
+    source.as_object().filter(|map| map.len() == 1)?;
+    text(source, "inline_string")
+}
+
+fn supported_format(format: &Value) -> bool {
+    let Some(map) = format.as_object() else {
+        return false;
+    };
+    let mut formats = map.iter().filter(|(key, _)| {
+        matches!(
+            key.as_str(),
+            "text_format" | "text_format_source" | "json_format"
+        )
+    });
+    let valid = match formats.next() {
+        Some((key, value)) if key == "text_format" => {
+            value.as_str().is_some_and(supported_format_text)
+        }
+        Some((key, value)) if key == "text_format_source" => {
+            inline_string(value).is_some_and(supported_format_text)
+        }
+        Some((_, value)) => value.is_object() && supported_format_values(value),
+        None => false,
+    };
+    valid
+        && formats.next().is_none()
+        && map.iter().all(|(key, value)| match key.as_str() {
+            "text_format" | "text_format_source" | "json_format" => true,
+            "omit_empty_values" => value.is_boolean(),
+            "content_type" => value.is_string(),
+            _ => false,
+        })
+}
+
+fn supported_file_log(log: &Value) -> bool {
+    if text(log, "name") != Some("envoy.access_loggers.file")
+        || log.as_object().is_none_or(|map| map.len() != 2)
+    {
+        return false;
+    }
+    let Some(typed) = log.get("typed_config") else {
+        return false;
+    };
+    text(typed, "@type") == Some(FILE_LOG_TYPE)
+        && text(typed, "path").is_some_and(|path| !path.is_empty())
+        && typed.as_object().is_some_and(|map| {
+            map.keys()
+                .all(|key| matches!(key.as_str(), "@type" | "path" | "log_format"))
+        })
+        && typed.get("log_format").is_none_or(supported_format)
+}
+
+fn verify_access_log(value: &Value, member: &str, place: &str, findings: &mut Vec<String>) {
+    if value.get(member).is_some_and(|logs| {
+        logs.as_array()
+            .is_none_or(|logs| !logs.iter().all(supported_file_log))
+    }) {
+        findings.push(format!(
+            "{place}: {member} needs built-in file loggers without credential access; \
+             keep the default format or {}",
+            paired_format_help()
+        ));
+    }
+}
+
+/// Header additions run after the check. Literal text prevents copying
+/// checked credentials or selectors into a different header for later use.
+fn verify_literal_headers(value: &Value, member: &str, place: &str, findings: &mut Vec<String>) {
+    for item in array(value, member) {
+        if item.pointer("/header/raw_value").is_some()
+            || item
+                .pointer("/header/value")
+                .and_then(Value::as_str)
+                .is_some_and(|value| value.contains('%'))
+        {
+            findings.push(format!(
+                "{place}: {member} uses an unsupported header value on a paired route; use literal text"
+            ));
+            break;
+        }
     }
 }
 
@@ -687,6 +1013,26 @@ fn lies_under(path: &str, prefix: &str) -> bool {
 
 fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<String>) {
     verify_chain(expected, manager, findings);
+    let paired = !expected.paired_clusters.is_empty();
+    if paired {
+        verify_access_log(manager, "access_log", "connection manager", findings);
+        if let Some(config) = array(manager, "http_filters")
+            .iter()
+            .find(|filter| is_router(filter))
+            .and_then(|router| router.get("typed_config"))
+        {
+            verify_access_log(config, "upstream_log", "router", findings);
+        }
+        if manager
+            .pointer("/local_reply_config/body_format")
+            .is_some_and(|format| !supported_format(format))
+        {
+            findings.push(format!(
+                "local_reply_config.body_format is unsupported on a paired route; {}",
+                paired_format_help()
+            ));
+        }
+    }
     for upgrade in array(manager, "upgrade_configs") {
         if upgrade.get("filters").is_some() {
             findings.push(format!(
@@ -717,6 +1063,43 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
         }
     }
     for (index, mapper) in mappers.iter().enumerate().skip(expected.mappers.len()) {
+        let place = format!("local reply mapper {index}");
+        check_list(
+            mapper,
+            "headers_to_add",
+            &place,
+            "Envoy header options",
+            header_option,
+            findings,
+        );
+        if paired {
+            if mapper
+                .get("body_format_override")
+                .is_some_and(|format| !supported_format(format))
+            {
+                findings.push(format!(
+                    "{place}: body_format_override is unsupported on a paired route; {}",
+                    paired_format_help()
+                ));
+            }
+            if mapper
+                .get("body")
+                .is_some_and(|body| inline_string(body).is_none())
+            {
+                findings.push(format!(
+                    "{place}: body is unsupported on a paired route; use inline_string"
+                ));
+            }
+            verify_literal_headers(mapper, "headers_to_add", &place, findings);
+            if added_headers(mapper, "headers_to_add")
+                .iter()
+                .any(|name| CREDENTIAL_HEADERS.contains(&name.as_str()))
+            {
+                findings.push(format!(
+                    "{place}: headers_to_add may not set credential headers"
+                ));
+            }
+        }
         if mentions(mapper, SOURCE_AUTHORIZATION_HEADER) {
             findings.push(format!(
                 "local reply mapper {index} references {SOURCE_AUTHORIZATION_HEADER}"
@@ -850,7 +1233,13 @@ fn verify_chain(expected: &Expected, manager: &Value, findings: &mut Vec<String>
 /// The rules for a member above the routes, or a route itself: no switch for
 /// the service's filters, no marker addition, no mirroring, and above the
 /// generated routes no credential header addition.
-fn level_rules(value: &Value, place: &str, above_generated: bool, findings: &mut Vec<String>) {
+fn level_rules(
+    value: &Value,
+    place: &str,
+    above_generated: bool,
+    paired: bool,
+    findings: &mut Vec<String>,
+) {
     if configures_own_filter(value) {
         findings.push(format!(
             "{place} configures one of the service's filters, which only the generated routes \
@@ -882,6 +1271,22 @@ fn level_rules(value: &Value, place: &str, above_generated: bool, findings: &mut
                 ));
             }
         }
+        if paired {
+            if names_header(
+                value.get("request_headers_to_remove"),
+                SOURCE_PROFILE_HEADER,
+            ) || value
+                .get("request_headers_to_add")
+                .is_some_and(|entries| mentions(entries, SOURCE_PROFILE_HEADER))
+            {
+                findings.push(format!(
+                    "{place} changes or references {SOURCE_PROFILE_HEADER} above the paired route"
+                ));
+            }
+            for member in ["request_headers_to_add", "response_headers_to_add"] {
+                verify_literal_headers(value, member, place, findings);
+            }
+        }
     }
     for member in ["request_headers_to_add", "response_headers_to_add"] {
         if value
@@ -897,10 +1302,12 @@ fn level_rules(value: &Value, place: &str, above_generated: bool, findings: &mut
 
 fn verify_routes(expected: &Expected, configuration: &Value, findings: &mut Vec<String>) {
     let configuration_name = name_of(configuration);
+    let paired = !expected.paired_clusters.is_empty();
     level_rules(
         configuration,
         &format!("route configuration {configuration_name}"),
         true,
+        paired,
         findings,
     );
     let configuration_removes = names_marker(configuration.get("response_headers_to_remove"));
@@ -954,6 +1361,7 @@ fn verify_routes(expected: &Expected, configuration: &Value, findings: &mut Vec<
             host,
             &format!("virtual host {host_name}"),
             generated,
+            paired,
             findings,
         );
         let above_removes =
@@ -1018,7 +1426,7 @@ fn verify_host_route(
             "{place} does not remove the answer marker from its answers"
         ));
     }
-    level_rules(route, place, false, findings);
+    level_rules(route, place, false, false, findings);
     let matcher = route.get("match").unwrap_or(&Value::Null);
     if array(matcher, "headers").iter().any(|header| {
         text(header, "name").is_some_and(|name| {
@@ -1048,7 +1456,7 @@ fn verify_host_route(
                          check cannot see whether it reaches a module or page"
                     ));
                 }
-                level_rules(cluster, &place, false, findings);
+                level_rules(cluster, &place, false, false, findings);
             }
         }
         for cluster in clusters {
@@ -1231,6 +1639,158 @@ mod tests {
 
     fn assembled() -> Value {
         assembled_from(FIXTURE)
+    }
+
+    #[test]
+    fn page_header_shapes_are_checked_in_both_postures_with_or_without_pairing() {
+        let unpaired = FIXTURE.replace("    sourceModule: registry\n", "");
+        for runtime in [FIXTURE, &unpaired] {
+            let mut document = assembled_from(runtime);
+            for page in ["page-apply", "page-staff"] {
+                assert_eq!(
+                    route(&mut document, page)["request_headers_to_remove"],
+                    json!(["cookie", "authorization", "registry-source-authorization"])
+                );
+                assert_eq!(
+                    route(&mut document, page)["response_headers_to_add"],
+                    json!([{"header": {"key": "cache-control", "value": "no-cache"},
+                            "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}])
+                );
+            }
+            for posture in [TEST_PRODUCTION, DEVELOPMENT] {
+                verify_with_posture(runtime, &document, posture).expect("typed routes");
+                for (place, field, malformed) in [
+                    (
+                        "page-apply",
+                        "response_headers_to_add",
+                        json!(["x-fixture"]),
+                    ),
+                    ("host-api", "request_headers_to_remove", json!([7])),
+                    (
+                        "host-api",
+                        "request_headers_to_add",
+                        json!([{"header": {"key": "x-fixture", "value": false}}]),
+                    ),
+                    ("host-api", "route", json!("api")),
+                    ("host-api", "route", json!({"cluster": false})),
+                ] {
+                    let mut changed = document.clone();
+                    route(&mut changed, place)[field] = malformed;
+                    let Err(GatewayError::Assembled(findings)) =
+                        verify_with_posture(runtime, &changed, posture)
+                    else {
+                        panic!("{place}/{field} passed");
+                    };
+                    assert!(
+                        findings.iter().any(|finding| finding.contains(field)),
+                        "{findings:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn paired_routes_protect_the_selector_at_both_outer_scopes() {
+        let unpaired = FIXTURE.replace("    sourceModule: registry\n", "");
+        for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
+            for (field, mutation) in [
+                (
+                    "request_headers_to_add",
+                    json!([{"header": {
+                        "key": "Registry-Source-Profile", "value": "fixture"
+                    }}]),
+                ),
+                (
+                    "request_headers_to_remove",
+                    json!(["Registry-Source-Profile"]),
+                ),
+            ] {
+                let mut document = assembled();
+                manager(&mut document).pointer_mut(pointer).unwrap()[field] = mutation.clone();
+                refuses(&document, SOURCE_PROFILE_HEADER);
+
+                let mut document = assembled_from(&unpaired);
+                manager(&mut document).pointer_mut(pointer).unwrap()[field] = mutation;
+                verified_against(&unpaired, &document).expect("ordinary selector handling");
+            }
+            for (value, allowed) in [("fixture", true), ("%REQ(x-fixture)%", false)] {
+                let mut document = assembled();
+                manager(&mut document).pointer_mut(pointer).unwrap()["response_headers_to_add"] =
+                    json!([{"header": {"key": "x-fixture", "value": value}}]);
+                if allowed {
+                    verified_against(FIXTURE, &document).expect("literal outer header");
+                } else {
+                    refuses(&document, "use literal text");
+                }
+            }
+        }
+    }
+
+    fn file_log(format: Value) -> Value {
+        json!([{
+            "name": "envoy.access_loggers.file",
+            "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog",
+                "path": "/dev/stdout",
+                "log_format": format,
+            }
+        }])
+    }
+
+    #[test]
+    fn paired_log_and_local_reply_formats_have_a_closed_supported_subset() {
+        let mut document = assembled();
+        let safe = json!({"json_format": {"status": "%RESPONSE_CODE%", "kind": "fixture"}});
+        document["static_resources"]["listeners"][0]["access_log"] = file_log(safe.clone());
+        manager(&mut document)["access_log"] = file_log(safe.clone());
+        chain(&mut document).last_mut().unwrap()["typed_config"]["upstream_log"] =
+            file_log(safe.clone());
+        manager(&mut document)["local_reply_config"]["body_format"] = safe.clone();
+        manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "filter": {"status_code_filter": {"comparison": {"op": "EQ",
+                    "value": {"default_value": 418, "runtime_key": "fixture.status"}}}},
+                "body_format_override": safe
+            }));
+        verified_against(FIXTURE, &document).expect("known built-in format and literal fields");
+
+        // Inert formatting inputs test the allow-list without sending requests.
+        for unsupported in [
+            json!({"text_format": "100% complete"}),
+            json!({"json_format": {"value": "%CEL(1)%"}}),
+            json!({"text_format_source": {"filename": "/fixture/format"}}),
+            json!({"text_format": "fixture", "formatters": []}),
+        ] {
+            let mut changed = document.clone();
+            changed["static_resources"]["listeners"][0]["access_log"] =
+                file_log(unsupported.clone());
+            refuses(&changed, "access_log");
+            let mut changed = document.clone();
+            manager(&mut changed)["access_log"] = file_log(unsupported.clone());
+            refuses(&changed, "access_log");
+            let mut changed = document.clone();
+            chain(&mut changed).last_mut().unwrap()["typed_config"]["upstream_log"] =
+                file_log(unsupported.clone());
+            refuses(&changed, "upstream_log");
+            let mut changed = document.clone();
+            manager(&mut changed)["local_reply_config"]["body_format"] = unsupported.clone();
+            refuses(&changed, "body_format");
+            let mut changed = document.clone();
+            manager(&mut changed)["local_reply_config"]["mappers"][2]["body_format_override"] =
+                unsupported;
+            refuses(&changed, "body_format_override");
+        }
+        manager(&mut document)["local_reply_config"]["mappers"][2]["headers_to_add"] =
+            json!([{"header": {"key": "x-fixture", "value": "%REQ(x-fixture)%"}}]);
+        refuses(&document, "local reply mapper 2: headers_to_add");
+
+        let unpaired = FIXTURE.replace("    sourceModule: registry\n", "");
+        let mut document = assembled_from(&unpaired);
+        manager(&mut document)["access_log"] = file_log(json!({"text_format": "%REQ(x-fixture)%"}));
+        verified_against(&unpaired, &document).expect("ordinary custom log format");
     }
 
     #[test]
@@ -1448,6 +2008,19 @@ mod tests {
     }
 
     fn verified_against(runtime_text: &str, document: &Value) -> Result<(), GatewayError> {
+        verify_with_posture(runtime_text, document, TEST_PRODUCTION)
+    }
+
+    const DEVELOPMENT: DeclaredPosture = DeclaredPosture {
+        posture: registry_platform_posture::Posture::Development,
+        ..TEST_PRODUCTION
+    };
+
+    fn verify_with_posture(
+        runtime_text: &str,
+        document: &Value,
+        posture: DeclaredPosture,
+    ) -> Result<(), GatewayError> {
         let directory = tempfile::tempdir().expect("temporary directory");
         let root = directory
             .path()
@@ -1457,7 +2030,7 @@ mod tests {
         fs::write(&runtime, runtime_text).expect("runtime file");
         let path = root.join("envoy.yaml");
         fs::write(&path, serde_json::to_string(document).expect("json")).expect("assembled file");
-        verify_assembled(&runtime, &path, TEST_PRODUCTION).map(drop)
+        verify_assembled(&runtime, &path, posture).map(drop)
     }
 
     fn findings(document: &Value) -> Vec<String> {

@@ -34,6 +34,7 @@ pub(crate) struct FakeIssuer {
     resources: Mutex<Vec<String>>,
     revocations: AtomicUsize,
     unavailable: AtomicBool,
+    fail_next_refresh: AtomicBool,
     /// Whether `refresh` waits at the gate before answering.
     gated: AtomicBool,
     gated_resource: Mutex<Option<String>>,
@@ -50,6 +51,7 @@ impl FakeIssuer {
             resources: Mutex::new(Vec::new()),
             revocations: AtomicUsize::new(0),
             unavailable: AtomicBool::new(false),
+            fail_next_refresh: AtomicBool::new(false),
             gated: AtomicBool::new(false),
             gated_resource: Mutex::new(None),
             open: Notify::new(),
@@ -91,6 +93,10 @@ impl FakeIssuer {
     /// Answer every refresh with a transport failure that consumes nothing.
     pub(crate) fn set_unavailable(&self, unavailable: bool) {
         self.unavailable.store(unavailable, Ordering::SeqCst);
+    }
+
+    pub(crate) fn fail_next_refresh(&self) {
+        self.fail_next_refresh.store(true, Ordering::SeqCst);
     }
 
     /// Hold every refresh at the gate until [`FakeIssuer::open_gate`].
@@ -151,7 +157,9 @@ impl Grants for FakeIssuer {
         if gated {
             open.await;
         }
-        if self.unavailable.load(Ordering::SeqCst) {
+        if self.fail_next_refresh.swap(false, Ordering::SeqCst)
+            || self.unavailable.load(Ordering::SeqCst)
+        {
             return Err(GrantError::Unavailable);
         }
         let mut state = self.state.lock().expect("state");
