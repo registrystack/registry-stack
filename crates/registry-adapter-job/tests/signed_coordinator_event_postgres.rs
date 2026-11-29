@@ -80,6 +80,7 @@ fn verify_event(headers: &HeaderMap, body: &[u8], key: &[u8]) -> HookEnvelope {
 
 #[derive(Clone, Default)]
 struct Receiver {
+    report_peer_posture: bool,
     runs: Arc<Mutex<BTreeMap<String, String>>>,
     bodies: Arc<Mutex<Vec<Vec<u8>>>>,
 }
@@ -103,7 +104,7 @@ async fn admit(
         .lock()
         .expect("the receiver body lock")
         .push(body.to_vec());
-    if first {
+    if first && !receiver.report_peer_posture {
         // The admission committed, but its answer is lost.
         return StatusCode::NO_CONTENT.into_response();
     }
@@ -112,6 +113,11 @@ async fn admit(
         "x-coordinator-run-id",
         HeaderValue::from_str(&run).expect("a Run UUID header"),
     );
+    if first && receiver.report_peer_posture {
+        response
+            .headers_mut()
+            .insert("registry-posture", HeaderValue::from_static("development"));
+    }
     response
 }
 
@@ -163,7 +169,10 @@ async fn runtime_binding_activates_the_signed_destination_without_fallback() {
         }
     }
 
-    let receiver = Receiver::default();
+    let receiver = Receiver {
+        report_peer_posture: true,
+        ..Receiver::default()
+    };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("the signed receiver binds");
@@ -178,7 +187,13 @@ async fn runtime_binding_activates_the_signed_destination_without_fallback() {
     });
     let fixture = job_fixture::JobFixture::start(
         job_fixture::PAGE_SCRIPT,
-        vec![(200, json!({"data": [], "nextCursor": null}))],
+        vec![(
+            200,
+            json!({
+                "data": [{"id": "a", "answers": {"age": "045"}}],
+                "nextCursor": "p2"
+            }),
+        )],
         job_fixture::Edits::Ordered,
     )
     .await;
@@ -211,30 +226,55 @@ async fn runtime_binding_activates_the_signed_destination_without_fallback() {
     let destination = activate_destination(&program, &runtime, &resolver)
         .await
         .expect("the configured signed destination activates");
-    let item = DeliverableItem {
-        key: "submissions/a".to_string(),
-        sequence: 1,
-        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-            .to_string(),
-        prior_run_id: None,
-        admitted_before: false,
-        first_seen: std::time::UNIX_EPOCH + Duration::from_secs(1_767_225_600),
-        event_time: std::time::UNIX_EPOCH + Duration::from_secs(1_767_225_600),
-        delivery_attempt: 1,
-        projected: json!({"answers.age": "045"}),
-    };
-    let job = JobIdentity {
-        id: "case-daily".parse().expect("a job id"),
-        version: "1".to_string(),
-    };
-    assert!(matches!(
-        destination.deliver(&job, &item).await,
-        HandOffOutcome::StopPass { .. }
-    ));
-    assert!(matches!(
-        destination.deliver(&job, &item).await,
-        HandOffOutcome::Acknowledged { .. }
-    ));
+    let pool = isolated_store().await;
+    let first = run_pass(
+        &pool,
+        &program,
+        destination.as_ref(),
+        PassOptions::default(),
+    )
+    .await;
+    assert_eq!(
+        first.stopped,
+        Some(StopReason::DestinationStop {
+            code: "adapter.job.coordinator.event.outcome-uncertain".to_owned(),
+        })
+    );
+    let client = pool.get().await.unwrap();
+    let pending = store::inspect_item(&client, "case-daily", "submissions/a")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.status, ItemStatus::Pending);
+    assert_eq!(pending.sequence, 1);
+    assert!(pending.run_id.is_none());
+    assert!(!pending.admitted_before);
+    let state = store::read_state(&**client, "case-daily")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.position, None);
+    drop(client);
+
+    let second = run_pass(
+        &pool,
+        &program,
+        destination.as_ref(),
+        PassOptions::default(),
+    )
+    .await;
+    assert_eq!(second.stopped, None);
+    assert_eq!(second.items_redelivered, 1);
+    assert_eq!(second.items_acknowledged, 1);
+    let client = pool.get().await.unwrap();
+    let acknowledged = store::inspect_item(&client, "case-daily", "submissions/a")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(acknowledged.status, ItemStatus::Acknowledged);
+    assert_eq!(acknowledged.sequence, pending.sequence);
+    assert_eq!(acknowledged.last_digest, pending.last_digest);
+    assert!(acknowledged.run_id.is_some());
     let bodies = receiver.bodies.lock().expect("the receiver body lock");
     assert_eq!(bodies.len(), 2);
     assert_eq!(bodies[0], bodies[1], "a retry preserves envelope bytes");

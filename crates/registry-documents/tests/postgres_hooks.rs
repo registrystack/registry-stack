@@ -799,12 +799,84 @@ async fn delivery_refuses_a_posture_mismatch_without_sending() {
 }
 
 #[tokio::test]
+async fn a_posture_transition_updates_hook_response_policy_with_the_database_fence_intact() {
+    let receiver = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/document-events"))
+        .respond_with(
+            ResponseTemplate::new(204).append_header("registry-posture", "production, development"),
+        )
+        .expect(2)
+        .mount(&receiver)
+        .await;
+    let mut deployment = deployment(STARTER_PROJECT).await;
+    deployment.bind_hooks(&format!("{}/document-events", receiver.uri()));
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (document, _) = upload(&api, 7).await;
+    assert_eq!(prepared.verify_due().await, 1);
+    let stored: Vec<u8> = deployment
+        .scalar("SELECT payload FROM registry_outbox")
+        .await;
+
+    let production = registry_platform_config::declared_from(Some("production"), None).unwrap();
+    let prepared = prepared.with_declared_posture(production);
+    assert_eq!(
+        prepared.deliver_hooks_once().await.unwrap(),
+        DeliveryOutcome::RetryScheduled
+    );
+    let pending: String = deployment
+        .scalar("SELECT state FROM registry_webhook_delivery_state")
+        .await;
+    assert_eq!(pending, "pending");
+    let audit = hook_delivery_entries(&deployment);
+    assert_eq!(audit[1]["record"]["outcome"], "destination-policy-refused");
+    let activation: String = deployment
+        .scalar("SELECT posture FROM documents_activations")
+        .await;
+    assert_eq!(activation, "development");
+    let replayable: bool = deployment
+        .scalar("SELECT operator_replay FROM registry_webhook_deliveries")
+        .await;
+    assert!(!replayable);
+    assert_eq!(
+        prepared.deliver_hooks_once().await.unwrap(),
+        DeliveryOutcome::Idle
+    );
+    deployment
+        .execute("UPDATE registry_webhook_delivery_state SET next_attempt_at = now()")
+        .await;
+
+    let prepared = prepared.with_declared_posture(support::TEST_POSTURE);
+    assert_eq!(
+        prepared.deliver_hooks_once().await.unwrap(),
+        DeliveryOutcome::Delivered
+    );
+    let requests = receiver.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert_signed_delivery(request, &stored, &[HOOK_KEY.as_bytes()]);
+    }
+    let read = Api::new(&prepared).read(CITIZEN, &document).await;
+    assert_eq!(read.json()["version"]["status"], "ready");
+}
+
+#[tokio::test]
 async fn production_restart_delivers_a_development_capture_unchanged() {
     const HTTP_VERIFIER: &str = "contentVerification:\n  type: http\n  url: http://127.0.0.1:9/verify\n  authorizationRef: secret:file/verifier-token\n  policyId: documents-default\n";
     let receiver = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/document-events"))
+        .respond_with(ResponseTemplate::new(204).append_header("registry-posture", "development"))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&receiver)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/document-events"))
         .respond_with(ResponseTemplate::new(204))
+        .with_priority(2)
         .expect(1)
         .mount(&receiver)
         .await;
@@ -833,6 +905,13 @@ async fn production_restart_delivers_a_development_capture_unchanged() {
         .unwrap();
     assert_eq!(
         prepared.deliver_hooks_once().await.unwrap(),
+        DeliveryOutcome::RetryScheduled
+    );
+    deployment
+        .execute("UPDATE registry_webhook_delivery_state SET next_attempt_at = now()")
+        .await;
+    assert_eq!(
+        prepared.deliver_hooks_once().await.unwrap(),
         DeliveryOutcome::Delivered
     );
     assert_eq!(
@@ -840,8 +919,10 @@ async fn production_restart_delivers_a_development_capture_unchanged() {
         DeliveryOutcome::Idle
     );
     let requests = receiver.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 1);
-    assert_signed_delivery(&requests[0], &stored, &[HOOK_KEY.as_bytes()]);
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert_signed_delivery(request, &stored, &[HOOK_KEY.as_bytes()]);
+    }
 }
 
 #[tokio::test]

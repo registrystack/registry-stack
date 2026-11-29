@@ -132,7 +132,8 @@ Use one posture across a deployment. Development responses carry
 `Registry-Posture: development`, which the Document Store Rust client refuses. Development can
 approve finalized versions with `contentVerification: {type: disabled}`.
 Loopback HTTP storage, verifier and hook URLs are valid in either posture.
-Signed hook deliveries use the same canonical envelope in both postures.
+Production refuses development-marked observer hook responses before treating them
+as acknowledgements. Signed hook deliveries use the same canonical envelope in both postures.
 The worker checks the stored envelope before signing or sending those same bytes.
 
 {/* Evidence: crates/registry-documents/tests/postgres_hooks.rs

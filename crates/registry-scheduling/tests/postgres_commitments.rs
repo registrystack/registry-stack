@@ -522,6 +522,7 @@ async fn fixture_publishing_with_hook_and_status(
         },
         schema.clone(),
         Duration::from_secs(7 * 24 * 60 * 60),
+        registry_platform_httputil::PeerPolicy::from_posture(posture),
     )
     .expect("activate the scheduling test hooks");
     let (audit, capture) = SchedulingAudit::capture();
@@ -2307,6 +2308,79 @@ async fn hook_delivery_requires_the_workers_posture_to_match() {
 }
 
 #[tokio::test]
+async fn observer_hook_response_posture_is_enforced_by_the_activated_worker() {
+    use registry_platform_config::Posture;
+
+    for (posture, outcome, state, reason) in [
+        (
+            Posture::Production,
+            DeliveryOutcome::DeadLettered,
+            "dead-lettered",
+            Some("destination-policy-refused"),
+        ),
+        (
+            Posture::Development,
+            DeliveryOutcome::Delivered,
+            "delivered",
+            None,
+        ),
+    ] {
+        let receiver = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/scheduling-hooks"))
+            .respond_with(
+                ResponseTemplate::new(204).append_header("registry-posture", "development"),
+            )
+            .expect(1)
+            .mount(&receiver)
+            .await;
+        let fx = hook_fixture_postures(
+            &format!("{}/scheduling-hooks", receiver.uri()),
+            posture,
+            posture,
+        )
+        .await;
+        let (_, revision) = booked(&fx, 300, 440, "hook-peer-posture").await;
+        assert_eq!(revision, 1);
+        let captured = captured_hook_envelopes(&fx).await;
+        let (_, _, _, _, envelope, payload) = &captured[0];
+        let delivery = fx
+            .hooks
+            .delivery_service(fx.store.clone(), fx.audit.clone());
+        assert_eq!(delivery.deliver_once().await.unwrap(), outcome);
+        let row = fx
+            .admin
+            .query_one(
+                "SELECT s.state, s.attempt, s.dead_letter_reason, d.operator_replay
+               FROM registry_webhook_delivery_state s JOIN registry_webhook_deliveries d
+                 USING (event_id, compiled_delivery_id)",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, String>(0), state);
+        assert_eq!(row.get::<_, i16>(1), 1);
+        assert_eq!(row.get::<_, Option<String>>(2).as_deref(), reason);
+        assert!(!row.get::<_, bool>(3));
+        let audit = hook_delivery_entries(&fx);
+        assert_eq!(audit[1]["record"]["outcome"], reason.unwrap_or("delivered"));
+        let requests = receiver.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(&request.body, payload);
+        let content = signed_webhook_content(&request.headers, &request.body);
+        assert_eq!(content.id, envelope.id);
+        verify(
+            &webhook_keys(b"0123456789abcdef0123456789abcdef"),
+            content,
+            std::time::SystemTime::now(),
+            DELIVERY_TOLERANCE,
+        )
+        .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn hook_delivery_sends_the_canonical_event_audits_egress_and_refuses_proposals() {
     let destination = MockServer::start().await;
     Mock::given(method("POST"))
@@ -2669,6 +2743,7 @@ async fn changed_retained_hook_destination_binding_is_refused() {
         },
         fx.schema.clone(),
         Duration::from_secs(7 * 24 * 60 * 60),
+        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
     )
     .expect("activate the deliberately changed destination");
 
@@ -5645,7 +5720,14 @@ fn transport_to_origin(origin: &str) -> Arc<ReminderTransport> {
         "hmacSha256KeyRef": format!("secret:env/{secret_name}")
     }))
     .expect("the reminder destination configuration");
-    Arc::new(reminder_transport(&config, &secrets).expect("the reminder transport activates"))
+    Arc::new(
+        reminder_transport(
+            &config,
+            &secrets,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+        )
+        .expect("the reminder transport activates"),
+    )
 }
 
 /// The environment records the fixture seeds, minus the named resources: the
@@ -6165,6 +6247,137 @@ async fn a_database_that_refuses_at_startup_names_the_step_and_the_cause() {
         !message.contains("scheduling:scheduling"),
         "the startup failure repeats the database credentials"
     );
+}
+
+#[tokio::test]
+async fn configured_reminder_worker_retries_a_development_response() {
+    let fx = fixture().await;
+    let receiver = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/events"))
+        .respond_with(ResponseTemplate::new(400).append_header("registry-posture", "development"))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&receiver)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/events"))
+        .respond_with(ResponseTemplate::new(204))
+        .with_priority(2)
+        .expect(1)
+        .mount(&receiver)
+        .await;
+
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let base = std::env::var("SCHEDULING_TEST_DATABASE_URL")
+        .expect("SCHEDULING_TEST_DATABASE_URL names a disposable PostgreSQL test server");
+    let separator = if base.contains('?') { '&' } else { '?' };
+    let scoped = format!("{base}{separator}options=-csearch_path%3D{}", fx.schema);
+    let runtime = sealed_deployment(root.path(), POLICY, &scoped, DATABASE_ID);
+    let mut config: Value =
+        serde_norway::from_str(&std::fs::read_to_string(&runtime).unwrap()).unwrap();
+    let bind = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    config["listener"]["bind"] = json!(bind.to_string());
+    let secrets = root.path().join("secrets");
+    std::fs::create_dir(&secrets).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for (name, bytes) in [
+        ("reminder", REMINDER_TEST_KEY.as_bytes()),
+        ("audit", &[7u8; 32][..]),
+    ] {
+        let path = secrets.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    config["secretProviders"]["file"] = json!({"root": secrets});
+    config["audit"]["hashKeyRef"] = json!("secret:file/audit");
+    config["destinations"]["reminders"] = json!({
+        "url": format!("{}/events", receiver.uri()),
+        "hmacSha256KeyRef": "secret:file/reminder"
+    });
+    std::fs::write(&runtime, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+    let declared = registry_scheduling::config::DEFAULT_POSTURE;
+    let candidate = registry_scheduling::config::RuntimeConfig::load(&runtime, declared)
+        .unwrap()
+        .load_policy()
+        .unwrap();
+    let runtime_role: String = fx
+        .admin
+        .query_one("SELECT current_user::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    fx.store
+        .activate(
+            &ActivationRequest {
+                posture: declared.posture,
+                activation_id: Uuid::new_v4(),
+                package_digest: &candidate.package_digest,
+                database_id: DATABASE_ID,
+                policy: &candidate.policy,
+                operator_reference_hash: None,
+                backup_references: &[],
+                role_mode: RoleMode::Single,
+                runtime_role: &runtime_role,
+            },
+            |_| async { Ok(()) },
+        )
+        .await
+        .unwrap();
+    let (appointment, _) = booked(&fx, 90, 200, "configured-reminder-posture").await;
+    let outbox_id = intent_of(&fx, &appointment, "confirmation").await;
+    make_intent_due(&fx, outbox_id).await;
+    let service = tokio::spawn(async move {
+        registry_scheduling::runtime::serve_from_path(&runtime, declared).await
+    });
+
+    let await_state = |expected: &'static str| {
+        let fx = &fx;
+        async move {
+            tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    let row = outbox_row(fx, outbox_id).await;
+                    if row.0 == expected && row.1 > 0 {
+                        break row;
+                    }
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                }
+            })
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(
+        await_state("pending").await,
+        (
+            "pending".to_owned(),
+            1,
+            Some("delivery_failed".to_owned()),
+            Some(30_000)
+        )
+    );
+    make_intent_due(&fx, outbox_id).await;
+    assert_eq!(await_state("delivered").await.1, 2);
+    service.abort();
+    let received = receiver.received_requests().await.unwrap();
+    assert_eq!(received.len(), 2);
+    assert_eq!(received[0].body, received[1].body);
+    for attempt in received {
+        let content = signed_webhook_content(&attempt.headers, &attempt.body);
+        assert_eq!(content.id, outbox_id.to_string());
+        verify(
+            &webhook_keys(REMINDER_TEST_KEY.as_bytes()),
+            content,
+            std::time::SystemTime::now(),
+            DELIVERY_TOLERANCE,
+        )
+        .unwrap();
+    }
 }
 
 /// Since package activation, runtime startup never publishes a policy: only
@@ -7699,7 +7912,14 @@ async fn a_signed_reminder_uses_the_standard_webhooks_delivery_contract() {
     let keys = webhook_keys(REMINDER_TEST_KEY.as_bytes());
     let mut attempts = Vec::new();
 
-    for response in [StatusCode::SERVICE_UNAVAILABLE, StatusCode::ACCEPTED] {
+    for (index, (status, development_peer)) in [
+        (StatusCode::SERVICE_UNAVAILABLE, false),
+        (StatusCode::BAD_REQUEST, true),
+        (StatusCode::ACCEPTED, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         make_intent_due(&fx, outbox_id).await;
         let store = fx.store.clone();
         let transport = Arc::clone(&transport);
@@ -7721,7 +7941,14 @@ async fn a_signed_reminder_uses_the_standard_webhooks_delivery_contract() {
             .await
             .expect("read the lease during delivery")
             .get(0);
-        respond.send(response).unwrap();
+        let mut response_headers = axum::http::HeaderMap::new();
+        if development_peer {
+            response_headers.insert(
+                "registry-posture",
+                axum::http::HeaderValue::from_static("development"),
+            );
+        }
+        respond.send((status, response_headers)).unwrap();
 
         let event: Value = serde_json::from_slice(&body).expect("the canonical reminder event");
         let content = signed_webhook_content(&headers, &body);
@@ -7736,15 +7963,26 @@ async fn a_signed_reminder_uses_the_standard_webhooks_delivery_contract() {
             .await
             .unwrap()
             .expect("the signed dispatch pass runs");
-        if response == StatusCode::SERVICE_UNAVAILABLE {
+        if status != StatusCode::ACCEPTED {
+            assert_eq!(
+                outbox_row(&fx, outbox_id).await,
+                (
+                    "pending".to_owned(),
+                    (index + 1).try_into().unwrap(),
+                    Some("delivery_failed".to_owned()),
+                    Some(30_000 * (1 << index))
+                ),
+            );
             // Ensure a reused timestamp would fail on the second attempt.
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
 
-    assert_eq!(attempts[0].0, attempts[1].0);
-    assert_eq!(attempts[0].1, attempts[1].1);
-    assert!(attempts[0].2 < attempts[1].2);
+    for pair in attempts.windows(2) {
+        assert_eq!(pair[0].0, pair[1].0);
+        assert_eq!(pair[0].1, pair[1].1);
+        assert!(pair[0].2 < pair[1].2);
+    }
     let state: String = fx
         .admin
         .query_one(

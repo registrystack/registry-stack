@@ -57,12 +57,14 @@ impl ReviewCompletionTarget {
         timeout: Duration,
         maximum_attempts: u32,
         retry: Duration,
+        peer_policy: PeerPolicy,
     ) -> Self {
         let parsed = reqwest::Url::parse(url).expect("test completion URL");
         let selected = registry_platform_httputil::select::select_destination(&parsed, None, &[])
             .expect("test completion destination");
         let policy = EventDestinationPolicy::from_selected("test-completion", &selected)
-            .expect("test completion policy");
+            .expect("test completion policy")
+            .with_peer_policy(peer_policy);
         let path = if parsed.path().is_empty() {
             "/"
         } else {
@@ -115,6 +117,7 @@ fn resolve_completion_key(
 pub(crate) fn review_completion_targets(
     configured: &BTreeMap<String, UrlHookDestinationConfig>,
     secrets: &SecretResolver,
+    peer_policy: PeerPolicy,
 ) -> Result<BTreeMap<String, Arc<ReviewCompletionTarget>>, Vec<CompletionKeyError>> {
     use crate::config::{build_hook_destination, CURRENT_COMPLETION_KEY, PREVIOUS_COMPLETION_KEY};
 
@@ -123,7 +126,7 @@ pub(crate) fn review_completion_targets(
     for (id, target) in configured {
         let pointer = format!("/destinations/hooks/{}", escape_pointer_segment(id));
         let (policy, request_template) = match build_hook_destination(id, target, &pointer) {
-            Ok(built) => built,
+            Ok((policy, template)) => (policy.with_peer_policy(peer_policy), template),
             Err(refusal) => {
                 errors.push(CompletionKeyError::Destination {
                     path: refusal.dotted_path,
@@ -296,6 +299,7 @@ fn test_completion_targets(
     url: String,
     signing_key: &str,
     maximum_attempts: u32,
+    peer_policy: PeerPolicy,
 ) -> Result<completion::CompletionTargets, crate::ReviewRuntimeError> {
     Ok(Arc::new(BTreeMap::from([(
         destination_id.to_owned(),
@@ -310,6 +314,7 @@ fn test_completion_targets(
             Duration::from_secs(10),
             maximum_attempts,
             Duration::from_secs(1),
+            peer_policy,
         )),
     )])))
 }
@@ -323,8 +328,9 @@ pub async fn dispatch_review_completions_once_for_test(
     destination_id: &str,
     url: String,
     signing_key: &str,
+    peer_policy: PeerPolicy,
 ) -> Result<(), crate::ReviewRuntimeError> {
-    let targets = test_completion_targets(destination_id, url, signing_key, 3)?;
+    let targets = test_completion_targets(destination_id, url, signing_key, 3, peer_policy)?;
     let dispatcher = completion::completion_dispatcher(store, Arc::clone(&targets)).await?;
     let transport = completion::CompletionTransport::new(targets);
     for _ in 0..50 {
@@ -382,6 +388,7 @@ pub async fn claim_review_completion_for_test(
         "http://127.0.0.1/completion".to_owned(),
         "synthetic-test-key-not-for-use!!",
         maximum_attempts,
+        PeerPolicy::RefuseDevelopmentPeer,
     )?;
     let dispatcher = completion::completion_dispatcher(store, targets).await?;
     let claim = dispatcher
@@ -406,6 +413,7 @@ pub async fn finish_review_completion_for_test(
         "http://127.0.0.1/completion".to_owned(),
         "synthetic-test-key-not-for-use!!",
         maximum_attempts,
+        PeerPolicy::RefuseDevelopmentPeer,
     )?;
     let dispatcher = completion::completion_dispatcher(store, targets).await?;
     let outcome = if delivered {
@@ -691,10 +699,7 @@ pub async fn serve_from_path(
     let verifiers = config
         .issuer_verifiers(&secrets, loaded.development.as_ref())
         .await?;
-    let peer_policy = match declared.posture {
-        Posture::Production => PeerPolicy::RefuseDevelopmentPeer,
-        Posture::Development => PeerPolicy::AcceptDevelopmentPeer,
-    };
+    let peer_policy = PeerPolicy::from_posture(declared.posture);
     let authenticator = Arc::new(
         CaseworkAuthenticator::new(project, verifiers)
             .map_err(RuntimeError::IssuerSet)?
@@ -725,12 +730,14 @@ pub async fn serve_from_path(
         .with_task_authority(task_authority);
     let completion_worker = review_completion_worker(
         store.clone(),
-        review_completion_targets(&config.destinations.hooks, &secrets).map_err(|errors| {
-            errors
-                .into_iter()
-                .next()
-                .expect("completion target refusal")
-        })?,
+        review_completion_targets(&config.destinations.hooks, &secrets, peer_policy).map_err(
+            |errors| {
+                errors
+                    .into_iter()
+                    .next()
+                    .expect("completion target refusal")
+            },
+        )?,
     )
     .await?;
 
@@ -1032,9 +1039,13 @@ mod tests {
                 "destinations.hooks.second.hmacSha256KeyRef",
             ),
         ] {
-            let errors = review_completion_targets(&destinations, &secrets)
-                .err()
-                .unwrap();
+            let errors = review_completion_targets(
+                &destinations,
+                &secrets,
+                PeerPolicy::RefuseDevelopmentPeer,
+            )
+            .err()
+            .unwrap();
             let [error] = errors.as_slice() else {
                 panic!("expected one completion key refusal");
             };
@@ -1049,9 +1060,10 @@ mod tests {
             "first".to_owned(),
             completion_config("secret:file/current", Some("secret:file/previous")),
         )]);
-        let errors = review_completion_targets(&destinations, &secrets)
-            .err()
-            .unwrap();
+        let errors =
+            review_completion_targets(&destinations, &secrets, PeerPolicy::RefuseDevelopmentPeer)
+                .err()
+                .unwrap();
         let [error] = errors.as_slice() else {
             panic!("expected one completion key refusal");
         };
@@ -1085,9 +1097,10 @@ mod tests {
             "receiver".to_owned(),
             completion_config(&format!("secret:file/{name}"), None),
         )]);
-        let errors = review_completion_targets(&destinations, &secrets)
-            .err()
-            .unwrap();
+        let errors =
+            review_completion_targets(&destinations, &secrets, PeerPolicy::RefuseDevelopmentPeer)
+                .err()
+                .unwrap();
         let [error] = errors.as_slice() else {
             panic!("expected one completion key refusal");
         };
@@ -1111,9 +1124,10 @@ mod tests {
             "receiver".to_owned(),
             completion_config("secret:file/oversized", None),
         )]);
-        let errors = review_completion_targets(&destinations, &secrets)
-            .err()
-            .unwrap();
+        let errors =
+            review_completion_targets(&destinations, &secrets, PeerPolicy::RefuseDevelopmentPeer)
+                .err()
+                .unwrap();
         let [error] = errors.as_slice() else {
             panic!("expected one completion key refusal");
         };
@@ -1149,6 +1163,7 @@ mod tests {
                 Duration::from_secs(5),
                 3,
                 Duration::from_secs(1),
+                PeerPolicy::RefuseDevelopmentPeer,
             );
             let delivery = crate::LeasedReviewCompletion {
                 event: registry_casework_core::ReviewCompletion {
@@ -1214,6 +1229,7 @@ mod tests {
             Duration::from_secs(1),
             3,
             Duration::from_secs(1),
+            PeerPolicy::RefuseDevelopmentPeer,
         );
         let delivery = crate::LeasedReviewCompletion {
             event,
@@ -1258,6 +1274,7 @@ mod tests {
             Duration::from_secs(1),
             3,
             Duration::from_secs(1),
+            PeerPolicy::RefuseDevelopmentPeer,
         );
         assert!(
             deliver_review_completion(&nonempty_success_target, &delivery).await,
@@ -1290,6 +1307,7 @@ mod tests {
             Duration::from_secs(1),
             3,
             Duration::from_secs(1),
+            PeerPolicy::RefuseDevelopmentPeer,
         );
         assert!(!deliver_review_completion(&redirect_target, &delivery).await);
     }
@@ -1305,8 +1323,11 @@ mod tests {
             .and(path("/completion"))
             .and(header("webhook-id", "11111111-1111-4111-8111-111111111111"))
             .and(header("registry-recipient-binding", "registry-service"))
-            .respond_with(ResponseTemplate::new(204))
-            .expect(1)
+            .respond_with(
+                ResponseTemplate::new(204)
+                    .append_header("registry-posture", "production, development"),
+            )
+            .expect(2)
             .mount(&server)
             .await;
         let root = tempfile::tempdir().unwrap();
@@ -1318,12 +1339,13 @@ mod tests {
         let mut configured = completion_config("secret:file/current", Some("secret:file/previous"));
         configured.url =
             registry_platform_yaml::Url::new(format!("{}/completion", server.uri())).unwrap();
-        let targets = review_completion_targets(
-            &BTreeMap::from([("receiver".to_owned(), configured)]),
-            &secrets,
-        )
-        .unwrap();
-        let target = &targets["receiver"];
+        let configured = BTreeMap::from([("receiver".to_owned(), configured)]);
+        let production =
+            review_completion_targets(&configured, &secrets, PeerPolicy::RefuseDevelopmentPeer)
+                .unwrap();
+        let development =
+            review_completion_targets(&configured, &secrets, PeerPolicy::AcceptDevelopmentPeer)
+                .unwrap();
         let delivery = crate::LeasedReviewCompletion {
             event: registry_casework_core::ReviewCompletion {
                 event_type: registry_casework_core::ReviewCompletionType::ReviewCompleted,
@@ -1342,59 +1364,62 @@ mod tests {
             recipient_binding: "registry-service".to_owned(),
         };
 
-        assert!(deliver_review_completion(target, &delivery).await);
+        assert!(!deliver_review_completion(&production["receiver"], &delivery).await);
+        assert!(deliver_review_completion(&development["receiver"], &delivery).await);
         let received = server.received_requests().await.expect("recorded requests");
-        assert_eq!(received.len(), 1);
-        let request = &received[0];
-        let header = |name: &str| request.headers[name].to_str().unwrap();
-        let content = SignedContent {
-            id: header("webhook-id"),
-            timestamp: header("webhook-timestamp"),
-            signature: header("webhook-signature"),
-            body: &request.body,
-        };
-        let entries: Vec<_> = content.signature.split(' ').collect();
-        assert_eq!(entries.len(), 2);
-        for (signature, key_bytes) in entries.into_iter().zip([current_bytes, previous_bytes]) {
-            let keys = DeliveryKeys::new(DeliveryKey::new(&key_bytes).unwrap(), None).unwrap();
-            verify(
-                &keys,
-                SignedContent {
-                    signature,
-                    ..content
-                },
+        assert_eq!(received.len(), 2);
+        assert_eq!(received[0].body, received[1].body);
+        for request in &received {
+            let header = |name: &str| request.headers[name].to_str().unwrap();
+            let content = SignedContent {
+                id: header("webhook-id"),
+                timestamp: header("webhook-timestamp"),
+                signature: header("webhook-signature"),
+                body: &request.body,
+            };
+            let entries: Vec<_> = content.signature.split(' ').collect();
+            assert_eq!(entries.len(), 2);
+            for (signature, key_bytes) in entries.into_iter().zip([current_bytes, previous_bytes]) {
+                let keys = DeliveryKeys::new(DeliveryKey::new(&key_bytes).unwrap(), None).unwrap();
+                verify(
+                    &keys,
+                    SignedContent {
+                        signature,
+                        ..content
+                    },
+                    SystemTime::now(),
+                    DELIVERY_TOLERANCE,
+                )
+                .unwrap();
+            }
+            assert_eq!(header("webhook-id"), delivery.event.event_id.to_string());
+            assert_eq!(header("accept"), "application/json");
+            assert_eq!(header("content-type"), "application/json");
+            let names: std::collections::BTreeSet<_> = request
+                .headers
+                .keys()
+                .map(|name| name.as_str())
+                .filter(|name| !matches!(*name, "host" | "content-length" | "connection"))
+                .collect();
+            assert_eq!(
+                names,
+                std::collections::BTreeSet::from([
+                    "accept",
+                    "content-type",
+                    "registry-recipient-binding",
+                    "webhook-id",
+                    "webhook-signature",
+                    "webhook-timestamp",
+                ])
+            );
+            assert!(verify(
+                &completion_test_keys(),
+                content,
                 SystemTime::now(),
                 DELIVERY_TOLERANCE,
             )
-            .unwrap();
+            .is_err());
         }
-        assert_eq!(header("webhook-id"), delivery.event.event_id.to_string());
-        assert_eq!(header("accept"), "application/json");
-        assert_eq!(header("content-type"), "application/json");
-        let names: std::collections::BTreeSet<_> = request
-            .headers
-            .keys()
-            .map(|name| name.as_str())
-            .filter(|name| !matches!(*name, "host" | "content-length" | "connection"))
-            .collect();
-        assert_eq!(
-            names,
-            std::collections::BTreeSet::from([
-                "accept",
-                "content-type",
-                "registry-recipient-binding",
-                "webhook-id",
-                "webhook-signature",
-                "webhook-timestamp",
-            ])
-        );
-        assert!(verify(
-            &completion_test_keys(),
-            content,
-            SystemTime::now(),
-            DELIVERY_TOLERANCE,
-        )
-        .is_err());
     }
 
     #[test]
@@ -1409,10 +1434,13 @@ mod tests {
             "previousHmacSha256KeyRef": "secret:file/missing-previous",
         }))
         .unwrap();
-        let errors =
-            review_completion_targets(&BTreeMap::from([("receiver".to_owned(), config)]), &secrets)
-                .err()
-                .expect("non-canonical fixed path is refused");
+        let errors = review_completion_targets(
+            &BTreeMap::from([("receiver".to_owned(), config)]),
+            &secrets,
+            PeerPolicy::RefuseDevelopmentPeer,
+        )
+        .err()
+        .expect("non-canonical fixed path is refused");
         assert!(matches!(
             errors.as_slice(),
             [CompletionKeyError::Destination { path, pointer, .. }]
@@ -1438,6 +1466,7 @@ mod tests {
             review_completion_targets(
                 &BTreeMap::from([("receiver".to_owned(), private)]),
                 &secrets,
+                PeerPolicy::RefuseDevelopmentPeer
             )
             .is_ok(),
             "private-network-plaintext with declared CIDR builds a delivery target"
@@ -1452,6 +1481,7 @@ mod tests {
         let errors = review_completion_targets(
             &BTreeMap::from([("receiver".to_owned(), undeclared_private)]),
             &secrets,
+            PeerPolicy::RefuseDevelopmentPeer,
         )
         .err()
         .expect("private plaintext without transport declaration is refused");
@@ -1471,6 +1501,7 @@ mod tests {
         let errors = review_completion_targets(
             &BTreeMap::from([("receiver".to_owned(), strict_tls)]),
             &secrets,
+            PeerPolicy::RefuseDevelopmentPeer,
         )
         .err()
         .expect("verified-tls refuses loopback http");
@@ -1489,6 +1520,7 @@ mod tests {
         let errors = review_completion_targets(
             &BTreeMap::from([("coordinator_".to_owned(), valid_url)]),
             &secrets,
+            PeerPolicy::RefuseDevelopmentPeer,
         )
         .err()
         .expect("trailing underscore hook id is refused");
@@ -1512,6 +1544,7 @@ mod tests {
             let errors = review_completion_targets(
                 &BTreeMap::from([("coordinator".to_owned(), bad_path)]),
                 &secrets,
+                PeerPolicy::RefuseDevelopmentPeer,
             )
             .err()
             .expect("non-canonical fixed path is refused");

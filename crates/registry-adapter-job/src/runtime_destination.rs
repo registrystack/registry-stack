@@ -137,7 +137,14 @@ pub async fn activate_destination<'a>(
                 .ok_or_else(|| missing_binding(binding))?;
             #[cfg(feature = "signed-coordinator-event")]
             {
-                activate_signed(program, configured, &runtime.core, resolver, keys)
+                activate_signed(
+                    program,
+                    configured,
+                    &runtime.core,
+                    resolver,
+                    keys,
+                    runtime.posture.posture(),
+                )
             }
             #[cfg(not(feature = "signed-coordinator-event"))]
             {
@@ -561,6 +568,7 @@ fn activate_signed<'a>(
     core: &AdapterEndpointBindings,
     resolver: &SecretResolver,
     mut keys: BTreeMap<String, DeliveryKey>,
+    posture: registry_platform_config::Posture,
 ) -> Result<Box<dyn DestinationSeam + 'a>, String> {
     use registry_adapter_connectors::coordinator_event::{
         CoordinatorEventConnector, CoordinatorEventReceiver,
@@ -612,7 +620,10 @@ fn activate_signed<'a>(
         .collect::<Vec<_>>();
     let mut policy =
         EventDestinationPolicy::new(binding.as_str(), base_url.as_str(), profile, &private_cidrs)
-            .map_err(|_| "the signed-event destination policy was refused".to_string())?;
+            .map_err(|_| "the signed-event destination policy was refused".to_string())?
+            .with_peer_policy(registry_platform_httputil::PeerPolicy::from_posture(
+                posture,
+            ));
     if tls_trust_profile.is_some() {
         let endpoint = tls_endpoint(binding, base_url, tls_trust_profile.clone())?;
         let materials =

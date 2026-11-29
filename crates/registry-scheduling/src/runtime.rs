@@ -239,6 +239,7 @@ pub async fn serve_from_path(
     let hook_payload_retention =
         Duration::from_secs(u64::from(config.retention.hook_payload_retention_days) * 24 * 60 * 60);
 
+    let peer_policy = registry_platform_httputil::PeerPolicy::from_posture(declared.posture);
     // Resolve and validate every destination, including its signing material,
     // before the listener binds.
     let hooks = ActivatedHooks::activate(
@@ -255,12 +256,14 @@ pub async fn serve_from_path(
         },
         database_schema,
         hook_payload_retention,
+        peer_policy,
     )?;
 
-    let reminders = activate_reminder_delivery(
+    let reminders = activate_reminder_delivery_with_peer_policy(
         config.destinations.reminders.as_ref(),
         hooks.destination_bindings(),
         &secrets,
+        peer_policy,
     )
     .map_err(RuntimeError::Destination)?;
 
@@ -279,14 +282,6 @@ pub async fn serve_from_path(
         .map_err(|_| RuntimeError::HookDelivery)?;
 
     let sources = config.issuer_sources(&secrets).await?;
-    let peer_policy = match declared.posture {
-        registry_platform_config::Posture::Production => {
-            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer
-        }
-        registry_platform_config::Posture::Development => {
-            registry_platform_httputil::PeerPolicy::AcceptDevelopmentPeer
-        }
-    };
     let authenticator = Arc::new(
         SchedulingAuthenticator::new(&config.authentication.oidc, sources)
             .map_err(|error| RuntimeConfigError::InvalidIssuerSet {
@@ -799,10 +794,24 @@ pub fn activate_reminder_delivery(
     hooks: &ActivatedUrlHookDestinations,
     secrets: &SecretResolver,
 ) -> Result<Option<ReminderTransport>, String> {
+    activate_reminder_delivery_with_peer_policy(
+        destination,
+        hooks,
+        secrets,
+        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+    )
+}
+
+fn activate_reminder_delivery_with_peer_policy(
+    destination: Option<&ReminderDestinationConfig>,
+    hooks: &ActivatedUrlHookDestinations,
+    secrets: &SecretResolver,
+    peer_policy: registry_platform_httputil::PeerPolicy,
+) -> Result<Option<ReminderTransport>, String> {
     let Some(destination) = destination else {
         return Ok(None);
     };
-    let transport = reminder_transport(destination, secrets)?;
+    let transport = reminder_transport(destination, secrets, peer_policy)?;
     check_delivery_keys(&transport, hooks)?;
     Ok(Some(transport))
 }
@@ -815,6 +824,7 @@ pub fn activate_reminder_delivery(
 pub fn reminder_transport(
     destination: &ReminderDestinationConfig,
     secrets: &SecretResolver,
+    peer_policy: registry_platform_httputil::PeerPolicy,
 ) -> Result<ReminderTransport, String> {
     let (origin, _) = reminder_destination_origin_and_path(&destination.url)
         .ok_or_else(|| "destinations.reminders.url is not a safe destination URL".to_owned())?;
@@ -824,7 +834,8 @@ pub fn reminder_transport(
         DestinationProfile::LoopbackHttp
     };
     let policy = FixedDestinationPolicy::new("scheduling-reminders", &origin, profile, &[])
-        .map_err(|_| "the destination could not be frozen as a fixed origin".to_owned())?;
+        .map_err(|_| "the destination could not be frozen as a fixed origin".to_owned())?
+        .with_peer_policy(peer_policy);
     let compile_target = |config_path: &str,
                           url: &str,
                           reference: &SecretReference,
@@ -1191,9 +1202,13 @@ mod tests {
         ];
         for (key, detail) in cases {
             let (_directory, secrets) = reminder_secrets(&[("current", key)]);
-            let error = reminder_transport(&reminder_destination("http://127.0.0.1:1"), &secrets)
-                .err()
-                .expect("invalid signing material is refused");
+            let error = reminder_transport(
+                &reminder_destination("http://127.0.0.1:1"),
+                &secrets,
+                registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+            )
+            .err()
+            .expect("invalid signing material is refused");
             assert_eq!(
                 error,
                 format!("destinations.reminders.hmacSha256KeyRef has {detail}")
@@ -1210,9 +1225,13 @@ mod tests {
             (&[("current", &[][..])][..], SecretError::InvalidValue),
         ] {
             let (_directory, secrets) = reminder_secrets(keys);
-            let error = reminder_transport(&reminder_destination("http://127.0.0.1:1"), &secrets)
-                .err()
-                .expect("unavailable or empty signing material is refused");
+            let error = reminder_transport(
+                &reminder_destination("http://127.0.0.1:1"),
+                &secrets,
+                registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+            )
+            .err()
+            .expect("unavailable or empty signing material is refused");
             assert_eq!(
                 error,
                 format!(
@@ -1240,8 +1259,12 @@ mod tests {
                 ("observer", &observer_current),
                 ("observer-previous", &TEST_CURRENT),
             ]);
-            let transport =
-                reminder_transport(&reminder_destination("http://127.0.0.1:1"), &secrets).unwrap();
+            let transport = reminder_transport(
+                &reminder_destination("http://127.0.0.1:1"),
+                &secrets,
+                registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+            )
+            .unwrap();
             let mut hook = serde_json::json!({
                 "url": "https://events.example.test/hook",
                 "hmacSha256KeyRef": "secret:file/observer"
@@ -1251,7 +1274,14 @@ mod tests {
             }
             let hooks =
                 serde_json::from_value(serde_json::json!({"appointment-events": hook})).unwrap();
-            let activated = activate_url_hook_destinations("test", &hooks, &secrets, 1024).unwrap();
+            let activated = activate_url_hook_destinations(
+                "test",
+                &hooks,
+                &secrets,
+                1024,
+                registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+            )
+            .unwrap();
             std::fs::remove_file(directory.path().join("observer")).unwrap();
             std::fs::remove_file(directory.path().join("observer-previous")).unwrap();
             let error = check_delivery_keys(&transport, &activated).unwrap_err();
@@ -1268,7 +1298,13 @@ mod tests {
         let (_directory, secrets) = reminder_secrets(&[("current", &TEST_CURRENT)]);
         let mut destination = reminder_destination("http://127.0.0.1:1");
         destination.previous_hmac_sha256_key_ref = Some(destination.hmac_sha256_key_ref.clone());
-        let error = reminder_transport(&destination, &secrets).err().unwrap();
+        let error = reminder_transport(
+            &destination,
+            &secrets,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+        )
+        .err()
+        .unwrap();
         let previous = "destinations.reminders.previousHmacSha256KeyRef";
         let current = "destinations.reminders.hmacSha256KeyRef";
         assert_eq!(error, format!(
@@ -1306,7 +1342,12 @@ mod tests {
             }))
             .unwrap(),
         );
-        let transport = reminder_transport(&destination, &secrets).unwrap();
+        let transport = reminder_transport(
+            &destination,
+            &secrets,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+        )
+        .unwrap();
         assert!(transport.target_for_purpose("unknown").is_none());
         let row = intent("confirmation");
         for (&purpose, &time) in purposes.iter().zip(times) {
@@ -1531,7 +1572,15 @@ mod tests {
         let (_directory, secrets) = reminder_secrets(&[("current", &TEST_CURRENT[..])]);
         for (host, accepted) in [("127.0.0.1", true), ("10.0.0.5", false)] {
             let destination = reminder_destination(&format!("http://{host}:8080"));
-            assert_eq!(reminder_transport(&destination, &secrets).is_ok(), accepted);
+            assert_eq!(
+                reminder_transport(
+                    &destination,
+                    &secrets,
+                    registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer
+                )
+                .is_ok(),
+                accepted
+            );
         }
     }
 

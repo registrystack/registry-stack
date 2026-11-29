@@ -1107,9 +1107,11 @@ impl RuntimeConfig {
                 ));
             }
         }
-        if let Err(errors) =
-            crate::runtime::review_completion_targets(&self.destinations.hooks, resolver)
-        {
+        if let Err(errors) = crate::runtime::review_completion_targets(
+            &self.destinations.hooks,
+            resolver,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+        ) {
             use crate::runtime::CompletionKeyError;
 
             for error in errors {

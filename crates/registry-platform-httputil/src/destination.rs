@@ -328,6 +328,7 @@ pub struct FixedDestinationPolicy<S: DestinationSlot> {
     allowed_private_cidrs: Vec<IpNet>,
     dns_family: DestinationDnsFamily,
     tls: DestinationTlsState,
+    peer_policy: crate::PeerPolicy,
     slot: PhantomData<fn() -> S>,
 }
 
@@ -653,8 +654,22 @@ impl<S: DestinationSlot> FixedDestinationPolicy<S> {
             allowed_private_cidrs: retained,
             dns_family,
             tls: DestinationTlsState::System,
+            peer_policy: if S::EVENT_DELIVERY {
+                crate::PeerPolicy::RefuseDevelopmentPeer
+            } else {
+                crate::PeerPolicy::AcceptDevelopmentPeer
+            },
             slot: PhantomData,
         })
+    }
+
+    /// Set how this destination treats responses declaring the development
+    /// posture. Event destinations refuse by default. Data and credential
+    /// destinations accept by default.
+    #[must_use]
+    pub fn with_peer_policy(mut self, peer_policy: crate::PeerPolicy) -> Self {
+        self.peer_policy = peer_policy;
+        self
     }
 
     /// Check a configured request template against this destination before
@@ -979,7 +994,7 @@ impl<S: DestinationSlot> FixedDestinationPolicy<S> {
             }
             Err(_) => return Err(DestinationSendError::DeadlineExceeded),
         };
-        validate_response_headers(response.headers())?;
+        validate_response_headers(response.headers(), self.peer_policy)?;
 
         Ok(BoundedDestinationResponse {
             response,
@@ -3926,6 +3941,9 @@ pub enum DestinationSendError {
     TooManyResponseHeaders,
     #[error("upstream response header bytes exceed the platform bound")]
     ResponseHeaderBytesExceeded,
+    /// The response declared development posture and the sender refuses it.
+    #[error("the destination declared the development posture")]
+    DevelopmentPeer,
     /// The request carries a credential and the destination is private
     /// plain text. Refused before anything is resolved.
     #[error("the request carries a credential and the destination is private plain text")]
@@ -3967,7 +3985,8 @@ impl DestinationSendError {
             Self::DeadlineExceededAfterConnect
             | Self::TransportFailedAfterConnect
             | Self::TooManyResponseHeaders
-            | Self::ResponseHeaderBytesExceeded => DestinationDeliveryCertainty::MaybeSent,
+            | Self::ResponseHeaderBytesExceeded
+            | Self::DevelopmentPeer => DestinationDeliveryCertainty::MaybeSent,
             Self::InvalidRemainingTimeout
             | Self::InvalidFrozenPolicy
             | Self::InvalidFrozenRequest
@@ -4846,10 +4865,11 @@ fn is_valid_header_value(value: &[u8]) -> bool {
         .all(|byte| *byte == b'\t' || (0x20..=0x7e).contains(byte) || *byte >= 0x80)
 }
 
-fn validate_response_headers(headers: &HeaderMap) -> Result<(), DestinationSendError> {
-    // The delivering process's peer policy is not threaded to destinations yet, so
-    // this check keeps to the bounds and accepts every peer posture.
-    match crate::validate_response_headers(headers, crate::PeerPolicy::AcceptDevelopmentPeer) {
+fn validate_response_headers(
+    headers: &HeaderMap,
+    peer_policy: crate::PeerPolicy,
+) -> Result<(), DestinationSendError> {
+    match crate::validate_response_headers(headers, peer_policy) {
         Ok(()) => Ok(()),
         Err(crate::ResponseHeaderError::TooManyFields) => {
             Err(DestinationSendError::TooManyResponseHeaders)
@@ -4858,7 +4878,7 @@ fn validate_response_headers(headers: &HeaderMap) -> Result<(), DestinationSendE
             Err(DestinationSendError::ResponseHeaderBytesExceeded)
         }
         Err(crate::ResponseHeaderError::DevelopmentPeer) => {
-            unreachable!("a policy that accepts development peers never refuses one")
+            Err(DestinationSendError::DevelopmentPeer)
         }
     }
 }
@@ -8107,27 +8127,122 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn signed_response_posture_is_checked_before_status_and_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut open_bodies = Vec::new();
+            for _ in 0..6 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                loop {
+                    let mut chunk = [0; 1024];
+                    let read = stream.read(&mut chunk).await.unwrap();
+                    assert_ne!(read, 0);
+                    request.extend_from_slice(&chunk[..read]);
+                    assert!(request.len() <= 8192);
+                    if request.ends_with(b"\r\n\r\n{}") {
+                        break;
+                    }
+                }
+                let status = if request.starts_with(b"POST /hooks/failure ") {
+                    "400 Bad Request"
+                } else {
+                    "202 Accepted"
+                };
+                let mark = if request.starts_with(b"POST /hooks/unmarked ") {
+                    ""
+                } else {
+                    "Registry-Posture: production, development\r\n"
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nRegistry-Posture: Development, staging\r\n{mark}Content-Length: 1\r\nConnection: close\r\n\r\n"
+                );
+                stream.write_all(head.as_bytes()).await.unwrap();
+                open_bodies.push(stream);
+            }
+            // Keep all six response bodies unfinished until the caller has
+            // classified the response headers without reading them.
+            std::future::pending::<()>().await;
+            drop(open_bodies);
+        });
+
+        for peer_policy in [
+            crate::PeerPolicy::RefuseDevelopmentPeer,
+            crate::PeerPolicy::AcceptDevelopmentPeer,
+        ] {
+            let policy = EventDestinationPolicy::new(
+                "receiver",
+                &origin,
+                DestinationProfile::LoopbackHttp,
+                &[],
+            )
+            .unwrap();
+            // Exercise the default for production and the explicit development override.
+            let policy = if peer_policy == crate::PeerPolicy::AcceptDevelopmentPeer {
+                policy.with_peer_policy(peer_policy)
+            } else {
+                policy
+            };
+            for (answer, status) in [
+                ("unmarked", StatusCode::ACCEPTED),
+                ("success", StatusCode::ACCEPTED),
+                ("failure", StatusCode::BAD_REQUEST),
+            ] {
+                let request = EventDestinationRequestTemplate::signed_event_delivery(
+                    &format!("/hooks/{answer}"),
+                    256,
+                    MAX_TEST_EVENT_REQUEST_BYTES,
+                )
+                .unwrap()
+                .render_signed_event(signed_event_headers(), b"{}".to_vec())
+                .unwrap();
+                let response = policy.send(request, Duration::from_secs(2)).await;
+                if answer != "unmarked" && peer_policy == crate::PeerPolicy::RefuseDevelopmentPeer {
+                    let error = response.err().expect("the marked response is refused");
+                    assert_eq!(error, DestinationSendError::DevelopmentPeer);
+                    assert_eq!(
+                        error.delivery_certainty(),
+                        DestinationDeliveryCertainty::MaybeSent
+                    );
+                } else {
+                    assert_eq!(response.unwrap().status(), status);
+                }
+            }
+        }
+        server.abort();
+    }
+
     #[test]
     fn parsed_response_headers_are_bounded_before_response_exposure() {
         let mut too_many = HeaderMap::new();
-        for index in 0..=crate::MAXIMUM_RESPONSE_HEADER_FIELDS {
+        too_many.insert(
+            registry_platform_posture::POSTURE_HEADER,
+            HeaderValue::from_static("development"),
+        );
+        for index in 0..crate::MAXIMUM_RESPONSE_HEADER_FIELDS {
             let name = HeaderName::from_bytes(format!("x-upstream-{index}").as_bytes())
                 .expect("test header name");
             too_many.insert(name, HeaderValue::from_static("value"));
         }
         assert_eq!(
-            validate_response_headers(&too_many),
+            validate_response_headers(&too_many, crate::PeerPolicy::RefuseDevelopmentPeer),
             Err(DestinationSendError::TooManyResponseHeaders)
         );
 
         let mut too_large = HeaderMap::new();
+        too_large.insert(
+            registry_platform_posture::POSTURE_HEADER,
+            HeaderValue::from_static("development"),
+        );
         too_large.insert(
             HeaderName::from_static("x-upstream-large"),
             HeaderValue::from_bytes(&vec![b'a'; crate::MAXIMUM_RESPONSE_HEADER_BYTES])
                 .expect("large test header value"),
         );
         assert_eq!(
-            validate_response_headers(&too_large),
+            validate_response_headers(&too_large, crate::PeerPolicy::RefuseDevelopmentPeer),
             Err(DestinationSendError::ResponseHeaderBytesExceeded)
         );
     }

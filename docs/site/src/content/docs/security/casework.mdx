@@ -491,7 +491,8 @@ identifiers.
 Development Casework marks HTTP responses with `Registry-Posture: development`,
 audit lines with `posture`, and signed task assertions with `registry_posture`.
 Production peers refuse development responses or assertions when they check
-the corresponding mark. Production Casework refuses access tokens carrying the development mark.
+the corresponding mark. Production Casework refuses development-marked completion responses
+before acknowledging delivery. It also refuses access tokens carrying the development mark.
 It checks the main bearer on every OIDC path and the separate bearer on human source reads.
 The refusal is `401 authentication.refused`. A single-target source read conceals a refused source
 credential with `404 request.not_found`.

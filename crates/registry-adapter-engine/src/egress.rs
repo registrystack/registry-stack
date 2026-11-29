@@ -266,11 +266,9 @@ pub enum EgressRefusal {
     Header(OutboundHeaderError),
     /// The frozen request template refused the rendered request.
     Request(DestinationRequestError),
-    /// The fixed destination policy refused the send before any byte
-    /// left: the address, its resolution answer, the configured TLS,
-    /// or the frozen policy itself. The refusal carries its static
-    /// journal name, so the journal detail is this fixed word and no
-    /// journal site ever renders the fault.
+    /// A fixed destination policy refusal. The fault records whether the
+    /// request may have reached the destination. The journal renders only
+    /// the fixed name.
     Destination {
         /// The platform's own refusal.
         fault: DestinationSendError,
@@ -297,6 +295,18 @@ impl EgressRefusal {
     #[must_use]
     pub const fn class(&self) -> ErrorClass {
         ErrorClass::EgressRefused
+    }
+
+    fn certainty(&self) -> DestinationDeliveryCertainty {
+        match self {
+            Self::Destination { fault, .. } => fault.delivery_certainty(),
+            _ => DestinationDeliveryCertainty::NotSent,
+        }
+    }
+
+    /// The static journal name of the refusal's delivery certainty.
+    pub(crate) fn certainty_journal_name(&self) -> &'static str {
+        certainty_journal_name(self.certainty())
     }
 
     /// The fixed journal word naming the kind of refusal. It carries no
@@ -394,10 +404,14 @@ impl UpstreamFailure {
     /// closed fact the journal event carries.
     #[must_use]
     pub fn certainty_journal_name(&self) -> &'static str {
-        match self.certainty {
-            DestinationDeliveryCertainty::MaybeSent => "maybe-sent",
-            DestinationDeliveryCertainty::NotSent => "not-sent",
-        }
+        certainty_journal_name(self.certainty)
+    }
+}
+
+fn certainty_journal_name(certainty: DestinationDeliveryCertainty) -> &'static str {
+    match certainty {
+        DestinationDeliveryCertainty::MaybeSent => "maybe-sent",
+        DestinationDeliveryCertainty::NotSent => "not-sent",
     }
 }
 
@@ -2448,32 +2462,22 @@ pub(crate) fn partition_send_fault(fault: DestinationSendError) -> SendFaultClas
 /// classification, so the journal can tell a maybe-sent POST from a
 /// request the destination never saw.
 fn destination_send_outcome(fault: DestinationSendError) -> EgressError {
-    let failure = |class, certainty| {
-        EgressError::Upstream(UpstreamFailure::new(class, None, None, certainty))
+    let failure = |class| {
+        EgressError::Upstream(UpstreamFailure::new(
+            class,
+            None,
+            None,
+            fault.delivery_certainty(),
+        ))
     };
     match partition_send_fault(fault) {
         SendFaultClass::ResolutionUnanswered
         | SendFaultClass::DeadlineBeforeConnect
-        | SendFaultClass::ConnectFailed => failure(
-            ErrorClass::UpstreamConnection,
-            DestinationDeliveryCertainty::NotSent,
-        ),
-        SendFaultClass::ExchangeFailed => failure(
-            ErrorClass::UpstreamConnection,
-            DestinationDeliveryCertainty::MaybeSent,
-        ),
-        SendFaultClass::DeadlineAfterConnect => failure(
-            ErrorClass::UpstreamTimeout,
-            DestinationDeliveryCertainty::MaybeSent,
-        ),
-        SendFaultClass::ResponseHeadUnusable => failure(
-            ErrorClass::UpstreamMalformed,
-            DestinationDeliveryCertainty::MaybeSent,
-        ),
-        SendFaultClass::ResponseHeadOverBound => failure(
-            ErrorClass::UpstreamTooLarge,
-            DestinationDeliveryCertainty::MaybeSent,
-        ),
+        | SendFaultClass::ConnectFailed
+        | SendFaultClass::ExchangeFailed => failure(ErrorClass::UpstreamConnection),
+        SendFaultClass::DeadlineAfterConnect => failure(ErrorClass::UpstreamTimeout),
+        SendFaultClass::ResponseHeadUnusable => failure(ErrorClass::UpstreamMalformed),
+        SendFaultClass::ResponseHeadOverBound => failure(ErrorClass::UpstreamTooLarge),
         SendFaultClass::Refused(fault) => EgressError::Refused(EgressRefusal::Destination {
             journal_name: destination_refusal_name(&fault),
             fault,
@@ -2511,6 +2515,7 @@ pub(crate) fn destination_refusal_name(fault: &DestinationSendError) -> &'static
         DestinationSendError::TransportFailedAfterConnect => "transport-failed-after-connect",
         DestinationSendError::TooManyResponseHeaders => "too-many-response-headers",
         DestinationSendError::ResponseHeaderBytesExceeded => "response-header-bytes-exceeded",
+        DestinationSendError::DevelopmentPeer => "development-peer",
         DestinationSendError::CredentialRequiresProtectedTransport => {
             "credential-requires-protected-transport"
         }
@@ -3286,7 +3291,7 @@ mod tests {
     /// the partition's exhaustive match (a new variant lands in the
     /// refusal arm and is caught by this table) and the closed journal
     /// name mapping, whose non-exhaustive match refuses to compile.
-    const EVERY_SEND_FAULT: [DestinationSendError; 25] = [
+    const EVERY_SEND_FAULT: [DestinationSendError; 26] = [
         DestinationSendError::InvalidRemainingTimeout,
         DestinationSendError::InvalidFrozenPolicy,
         DestinationSendError::InvalidFrozenRequest,
@@ -3310,6 +3315,7 @@ mod tests {
         DestinationSendError::TransportFailedAfterConnect,
         DestinationSendError::TooManyResponseHeaders,
         DestinationSendError::ResponseHeaderBytesExceeded,
+        DestinationSendError::DevelopmentPeer,
         DestinationSendError::CredentialRequiresProtectedTransport,
         DestinationSendError::DestinationNameMismatch,
     ];
@@ -3327,15 +3333,13 @@ mod tests {
         // raises; only an established connection is ever maybe-sent.
         let outcome = |fault: &DestinationSendError| match destination_send_outcome(*fault) {
             EgressError::Upstream(failure) => (failure.class, failure.certainty),
-            // A refusal never left the boundary; the platform's own
-            // classification says the same.
-            EgressError::Refused(_) => (ErrorClass::EgressRefused, fault.delivery_certainty()),
+            EgressError::Refused(refusal) => (ErrorClass::EgressRefused, refusal.certainty()),
         };
         let expected: [(
             &DestinationSendError,
             ErrorClass,
             DestinationDeliveryCertainty,
-        ); 25] = [
+        ); 26] = [
             (
                 &DestinationSendError::InvalidRemainingTimeout,
                 ErrorClass::EgressRefused,
@@ -3452,6 +3456,11 @@ mod tests {
                 DestinationDeliveryCertainty::MaybeSent,
             ),
             (
+                &DestinationSendError::DevelopmentPeer,
+                ErrorClass::EgressRefused,
+                DestinationDeliveryCertainty::MaybeSent,
+            ),
+            (
                 &DestinationSendError::CredentialRequiresProtectedTransport,
                 ErrorClass::EgressRefused,
                 DestinationDeliveryCertainty::NotSent,
@@ -3478,6 +3487,19 @@ mod tests {
                 !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '-'),
                 "{fault:?}'s journal name {name} is a fixed kebab-case word"
             );
+        }
+    }
+
+    #[test]
+    fn destination_refusal_journals_the_typed_send_certainty() {
+        for (fault, certainty) in [
+            (DestinationSendError::DevelopmentPeer, "maybe-sent"),
+            (DestinationSendError::DevelopmentAddressDenied, "not-sent"),
+        ] {
+            let EgressError::Refused(refusal) = destination_send_outcome(fault) else {
+                panic!("the destination policy must refuse {fault:?}");
+            };
+            assert_eq!(refusal.certainty_journal_name(), certainty);
         }
     }
 
@@ -3579,6 +3601,10 @@ mod tests {
             (
                 destination_refusal_name(&DestinationSendError::ResponseHeaderBytesExceeded),
                 "response-header-bytes-exceeded",
+            ),
+            (
+                destination_refusal_name(&DestinationSendError::DevelopmentPeer),
+                "development-peer",
             ),
             (
                 destination_refusal_name(

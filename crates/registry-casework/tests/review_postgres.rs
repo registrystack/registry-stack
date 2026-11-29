@@ -49,6 +49,7 @@ struct Fixture {
     source_read_continue: Arc<Notify>,
     source_advanced: Arc<AtomicBool>,
     application_name: String,
+    database_reference: String,
 }
 
 #[derive(Clone)]
@@ -607,6 +608,7 @@ async fn fixture() -> Fixture {
         source_read_continue,
         source_advanced,
         application_name,
+        database_reference: database_config.runtime_url_ref,
     }
 }
 
@@ -844,7 +846,7 @@ async fn settle_review_for_completion(fixture: &Fixture, subject: &str) -> Uuid 
 #[derive(Clone)]
 struct DurableCompletionReceiver {
     database: Arc<tokio_postgres::Client>,
-    lose_ack: bool,
+    mark_ack: Arc<AtomicBool>,
     failing_request_id: Uuid,
     observations: Arc<Mutex<Vec<(serde_json::Value, String, String)>>>,
 }
@@ -855,18 +857,19 @@ async fn durable_completion_receiver(
     State(state): State<DurableCompletionReceiver>,
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
-) -> StatusCode {
+) -> (StatusCode, axum::http::HeaderMap) {
     use registry_platform_crypto::delivery_signature::{
         verify, DeliveryKey, DeliveryKeys, SignedContent, DELIVERY_TOLERANCE,
     };
 
+    let unmarked = |status| (status, axum::http::HeaderMap::new());
     let value = |name| headers.get(name).and_then(|value| value.to_str().ok());
     let (Some(id), Some(timestamp), Some(signature)) = (
         value("webhook-id"),
         value("webhook-timestamp"),
         value("webhook-signature"),
     ) else {
-        return StatusCode::UNAUTHORIZED;
+        return unmarked(StatusCode::UNAUTHORIZED);
     };
     let keys = DeliveryKeys::new(
         DeliveryKey::new(COMPLETION_TEST_KEY.as_bytes()).unwrap(),
@@ -886,10 +889,10 @@ async fn durable_completion_receiver(
     )
     .is_err()
     {
-        return StatusCode::UNAUTHORIZED;
+        return unmarked(StatusCode::UNAUTHORIZED);
     }
     let Ok(event) = serde_json::from_slice::<ReviewCompletion>(&body) else {
-        return StatusCode::BAD_REQUEST;
+        return unmarked(StatusCode::BAD_REQUEST);
     };
     assert_eq!(id, event.event_id.to_string());
     let key = id.to_owned();
@@ -901,7 +904,7 @@ async fn durable_completion_receiver(
         .unwrap()
         .push((payload.clone(), key, recipient));
     if event.request_id == state.failing_request_id {
-        return StatusCode::SERVICE_UNAVAILABLE;
+        return unmarked(StatusCode::SERVICE_UNAVAILABLE);
     }
     // Awaiting this autocommit statement durably accepts the wake before the
     // acknowledgement. No product effect is authorized by the notification.
@@ -916,13 +919,177 @@ async fn durable_completion_receiver(
         .unwrap()
         .get(0);
     if retained != payload {
-        return StatusCode::CONFLICT;
+        return unmarked(StatusCode::CONFLICT);
     }
-    if state.lose_ack {
-        StatusCode::SERVICE_UNAVAILABLE
-    } else {
-        StatusCode::ACCEPTED
+    let (status, mut headers) = unmarked(StatusCode::ACCEPTED);
+    if state.mark_ack.load(Ordering::SeqCst) {
+        headers.insert(
+            "registry-posture",
+            axum::http::HeaderValue::from_static("development"),
+        );
     }
+    (status, headers)
+}
+
+#[tokio::test]
+async fn configured_completion_worker_retries_a_development_response() {
+    use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+
+    let fixture = fixture().await;
+    let root = tempfile::tempdir_in(env::temp_dir().canonicalize().unwrap()).unwrap();
+    let package_root = root.path().join("package");
+    std::fs::create_dir(&package_root).unwrap();
+    std::fs::write(
+        package_root.join("casework.yaml"),
+        serde_json::to_vec_pretty(&project("1")).unwrap(),
+    )
+    .unwrap();
+    registry_platform_config::write_sum_file(
+        &package_root,
+        None,
+        &registry_casework::package_limits(),
+        registry_casework::PACKAGE_COMMAND,
+    )
+    .unwrap();
+
+    let receiver = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let receiver_address = receiver.local_addr().unwrap();
+    let bind = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let secrets = root.path().join("secrets");
+    std::fs::create_dir(&secrets).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for (name, bytes) in [
+        ("hook", COMPLETION_TEST_KEY.as_bytes()),
+        ("audit", &[7u8; 32][..]),
+    ] {
+        let path = secrets.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let runtime = root.path().join("runtime.yaml");
+    let database_id = "peer-posture-casework";
+    std::fs::write(
+        &runtime,
+        serde_json::to_vec_pretty(&json!({
+            "apiVersion": "id.registrystack.org/formats/casework/runtime/v1alpha1",
+            "kind": "CaseworkRuntimeConfig",
+            "identity": {"databaseId": database_id},
+            "package": {"root": package_root},
+            "listener": {
+                "bind": bind.to_string(),
+                "tlsTermination": "loopback-plaintext",
+                "networkExposure": "private-address"
+            },
+            "secretProviders": {"file": {"root": secrets}, "environment": {}},
+            "database": {
+                "runtimeUrlRef": fixture.database_reference,
+                "migrationUrlRef": fixture.database_reference,
+                "testOnlyPlaintext": true
+            },
+            "authentication": {"oidc": {"issuers": {"main": {
+                "issuer": "https://identity.example.test",
+                "audience": "urn:example:casework",
+                "allowedClients": ["test-client"]
+            }}}},
+            "audit": {"path": root.path().join("audit.ndjson"), "hashKeyRef": "secret:file/audit"},
+            "destinations": {"hooks": {"registry-completion": {
+                "url": format!("http://{receiver_address}/completion"),
+                "hmacSha256KeyRef": "secret:file/hook",
+                "maximumAttempts": 2
+            }}},
+            "contextProviders": {}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let declared = DeclaredPosture {
+        posture: Posture::Production,
+        source: PostureSource::Flag,
+    };
+    let loaded = registry_casework::RuntimeConfig::load(&runtime, declared).unwrap();
+    let package = loaded.config.load_package().unwrap();
+    let runtime_user: String = fixture
+        .database
+        .query_one("SELECT current_user::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    fixture
+        .store
+        .apply_activation(
+            &runtime_user,
+            &registry_casework::ActivationCandidate {
+                posture: declared.posture,
+                database_id,
+                package_digest: package.digest(),
+                project: package.project(),
+                providers: &[],
+            },
+            &registry_casework::ApplyRequest::default(),
+        )
+        .await
+        .unwrap();
+
+    let request_id = settle_review_for_completion(&fixture, "configured-peer-posture").await;
+    assert_terminal_atomic(&fixture, request_id, 1).await;
+    fixture.database.batch_execute("CREATE TABLE receiver_completion_inbox(event_id uuid PRIMARY KEY,payload jsonb NOT NULL)").await.unwrap();
+    let database = Arc::new(fixture.database);
+    let mark_ack = Arc::new(AtomicBool::new(true));
+    let observations = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .route("/completion", post(durable_completion_receiver))
+        .with_state(DurableCompletionReceiver {
+            database: Arc::clone(&database),
+            mark_ack: Arc::clone(&mark_ack),
+            failing_request_id: Uuid::nil(),
+            observations: Arc::clone(&observations),
+        });
+    let server = tokio::spawn(async move { axum::serve(receiver, app).await.unwrap() });
+    let service =
+        tokio::spawn(async move { registry_casework::serve_from_path(&runtime, declared).await });
+
+    let await_state = |expected: &'static str| {
+        let database = Arc::clone(&database);
+        async move {
+            tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    let row = database.query_one(
+                        "SELECT state,attempt,last_failure_class,next_attempt_at = updated_at + interval '30 seconds'
+                           FROM casework_review_completion_outbox WHERE request_id=$1",
+                        &[&request_id],
+                    ).await.unwrap();
+                    if row.get::<_, String>(0) == expected && row.get::<_, i16>(1) > 0 {
+                        break row;
+                    }
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                }
+            }).await.unwrap()
+        }
+    };
+    let pending = await_state("pending").await;
+    assert_eq!(pending.get::<_, i16>(1), 1);
+    assert_eq!(
+        pending.get::<_, Option<String>>(2).as_deref(),
+        Some("delivery_failed")
+    );
+    assert_eq!(pending.get::<_, Option<bool>>(3), Some(true));
+    mark_ack.store(false, Ordering::SeqCst);
+    database.execute(
+        "UPDATE casework_review_completion_outbox SET next_attempt_at=now() WHERE request_id=$1",
+        &[&request_id],
+    ).await.unwrap();
+    let delivered = await_state("delivered").await;
+    assert_eq!(delivered.get::<_, i16>(1), 2);
+    service.abort();
+    server.abort();
+    let received = observations.lock().unwrap();
+    assert_eq!(received.len(), 2);
+    assert_eq!(received[0], received[1]);
+    assert_eq!(received[0].0["requestId"], request_id.to_string());
 }
 
 #[tokio::test]
@@ -955,7 +1122,7 @@ async fn at_least_once_completion_durably_deduplicates_after_lost_ack_and_exhaus
         // its PostgreSQL inbox makes the repeated first wake harmless.
         let state = DurableCompletionReceiver {
             database: Arc::clone(&database),
-            lose_ack: attempt == 1,
+            mark_ack: Arc::new(AtomicBool::new(attempt == 1)),
             failing_request_id,
             observations: Arc::clone(&observations),
         };
@@ -970,16 +1137,31 @@ async fn at_least_once_completion_durably_deduplicates_after_lost_ack_and_exhaus
         });
         database.execute("UPDATE casework_review_completion_outbox SET next_attempt_at=now() WHERE request_id IN($1,$2) AND state='pending'", &[&request_id,&failing_request_id]).await.unwrap();
         // Force the second wake to fail with a non-2xx on all attempts, while
-        // the first is durably accepted then loses its first acknowledgement.
+        // the first is durably accepted and its development-marked acknowledgement is refused.
         dispatch_review_completions_once_for_test(
             store.clone(),
             "registry-completion",
             url.clone(),
             COMPLETION_TEST_KEY,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
         )
         .with_subscriber(subscriber.clone())
         .await
         .unwrap();
+        if attempt == 1 {
+            let row = database.query_one(
+                "SELECT state,attempt,last_failure_class,next_attempt_at = updated_at + interval '1 second'
+                   FROM casework_review_completion_outbox WHERE request_id=$1",
+                &[&request_id],
+            ).await.unwrap();
+            assert_eq!(row.get::<_, String>(0), "pending");
+            assert_eq!(row.get::<_, i16>(1), 1);
+            assert_eq!(
+                row.get::<_, Option<String>>(2).as_deref(),
+                Some("delivery_failed")
+            );
+            assert_eq!(row.get::<_, Option<bool>>(3), Some(true));
+        }
         receiver.abort();
     }
     let state: String = database
@@ -1111,6 +1293,7 @@ async fn completion_dispatcher_leases_one_at_a_time_and_fences_a_stale_owner() {
         "registry-completion",
         completion_url.clone(),
         COMPLETION_TEST_KEY,
+        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
     ));
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
@@ -1167,6 +1350,7 @@ async fn completion_dispatcher_leases_one_at_a_time_and_fences_a_stale_owner() {
         "registry-completion",
         completion_url.clone(),
         COMPLETION_TEST_KEY,
+        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
     )
     .await
     .expect("recover the lapsed completion lease");
@@ -1204,6 +1388,7 @@ async fn completion_dispatcher_leases_one_at_a_time_and_fences_a_stale_owner() {
         "registry-completion",
         completion_url.clone(),
         COMPLETION_TEST_KEY,
+        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
     ));
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
@@ -1264,6 +1449,7 @@ async fn completion_dispatcher_leases_one_at_a_time_and_fences_a_stale_owner() {
         "registry-completion",
         completion_url,
         COMPLETION_TEST_KEY,
+        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
     )
     .await
     .expect("deliver the later completion");

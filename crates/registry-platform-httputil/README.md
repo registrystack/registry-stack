@@ -13,11 +13,15 @@ Outbound HTTP utilities for registry services.
   `FetchUrlPolicy` for user-controlled destinations.
 - `read_bounded` for response bodies with content-length and streaming byte
   limits.
-- `validate_response_headers(headers, PeerPolicy)` for response header bounds
-  and the peer posture check: `PeerPolicy::RefuseDevelopmentPeer` returns
-  `ResponseHeaderError::DevelopmentPeer` for a response whose
-  `Registry-Posture` field is exactly `development`. Every client construction
-  site chooses the policy. `is_loopback_host` is the one loopback host rule
+- `validate_response_headers(headers, PeerPolicy)` checks the 64-field and 64 KiB
+  limits before applying the peer policy. It scans repeated `Registry-Posture`
+  fields and comma-separated values, trims ASCII whitespace, and matches the
+  exact lowercase token `development`. `FixedDestinationPolicy` applies this
+  rule before exposing the response status or body. Its `DevelopmentPeer` send
+  error has `MaybeSent` certainty because the receiver may have acted on the
+  request. Event destinations refuse the token by default. Data and credential
+  destinations accept it by default. Live signed senders select the policy
+  from the declared deployment posture. `is_loopback_host` is the one loopback host rule
   (a loopback address literal or the exact name `localhost`), valid in every
   posture.
 - `ServiceBaseUrl`, bearer token providers, and `PrivateKeyJwt` for hardened

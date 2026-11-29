@@ -2058,6 +2058,7 @@ impl RuntimeConfig {
                 .iter()
                 .flat_map(|(block, keys)| labeled_delivery_keys(block, keys))
                 .collect(),
+            self.peer_policy(),
         )
         .map(|destinations| destinations.with_payload_retention(self.retention.payload_retention))
     }
@@ -2081,6 +2082,7 @@ impl RuntimeConfig {
             &self.event_destinations,
             &resolver,
             review_keys,
+            self.peer_policy(),
         )
         .map(|destinations| destinations.with_payload_retention(self.retention.payload_retention))
     }

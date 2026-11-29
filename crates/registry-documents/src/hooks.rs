@@ -508,6 +508,7 @@ impl ActivatedHooks {
         identity: HookRuntimeIdentity,
         database_schema: String,
         payload_retention: Duration,
+        peer_policy: registry_platform_httputil::PeerPolicy,
     ) -> Result<Self, HookActivationError> {
         let compiled = Arc::new(CompiledHooks::compile(declarations)?);
         validate_identity(&identity, &database_schema, payload_retention)?;
@@ -515,6 +516,7 @@ impl ActivatedHooks {
             &compiled.destination_ids,
             configured,
             secrets,
+            peer_policy,
         )?);
         let delivery_source = format!("{DOCUMENTS_EVENT_SOURCE_PREFIX}{}", identity.project_id);
         Ok(Self {
@@ -728,6 +730,7 @@ pub(crate) fn activate_destinations(
     expected: &BTreeSet<String>,
     configured: &BTreeMap<String, UrlHookDestinationConfig>,
     secrets: &SecretResolver,
+    peer_policy: registry_platform_httputil::PeerPolicy,
 ) -> Result<ActivatedUrlHookDestinations, HookActivationError> {
     let configured_ids = configured.keys().cloned().collect::<BTreeSet<_>>();
     if !expected.is_subset(&configured_ids) {
@@ -738,6 +741,7 @@ pub(crate) fn activate_destinations(
         configured,
         secrets,
         MAXIMUM_PAYLOAD_BYTES,
+        peer_policy,
     )
     .map_err(activation_error)
 }

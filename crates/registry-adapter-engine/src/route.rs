@@ -3874,9 +3874,8 @@ impl Run<'_, '_> {
                         EgressError::Upstream(failure) => {
                             sent["certainty"] = json!(failure.certainty_journal_name());
                         }
-                        // A refusal happens before any byte leaves.
                         EgressError::Refused(reason) => {
-                            sent["certainty"] = json!("not-sent");
+                            sent["certainty"] = json!(reason.certainty_journal_name());
                             sent["refusal"] = json!(reason.journal_name());
                         }
                     }

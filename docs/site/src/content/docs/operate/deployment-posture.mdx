@@ -108,10 +108,17 @@ A process running in `production` enforces three boundaries:
 
 - **Development-only settings.** Configuration checks and startup refuse every development-only
   setting before opening a listener or modifying a database.
-- **Development-marked peers.** When a production runtime calls another Registry Stack product's
-  API, it refuses any HTTP response whose `Registry-Posture` header carries `development`, including
-  as one comma-separated value.
-  Run every service in a composed stack under one posture.
+- **Development-marked peers.** Production checks the response posture on product API calls and
+  signed outbound deliveries that use the shared peer policy.
+  For signed deliveries, it checks header bounds first, then refuses the exact lowercase
+  `development` token in any `Registry-Posture` field, including repeated fields and comma-separated
+  values with surrounding ASCII whitespace. This happens before the sender considers the status or
+  body. Development checks the same bounds and applies the usual acknowledgement rules.
+  The request body and signature use the same format in both postures. Run every service in a composed
+  stack under one posture.
+
+  {/* Evidence: crates/registry-platform-httputil/src/destination.rs, signed_response_posture_is_checked_before_status_and_body;
+      crates/registry-platform-httputil/src/lib.rs, validate_response_headers. */}
 - **Development-marked tokens and task grants.** A production runtime refuses a verified token or
   task grant that carries the `registry_posture: "development"` claim, recording
   `task-grant-claims` as the operator-side failed check:

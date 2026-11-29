@@ -140,8 +140,16 @@ The simple URL hook destination block, `UrlHookDestinationConfig`, defines
 optional `previousHmacSha256KeyRef`, and a delivery budget. It is defined in
 `registry-platform-config` and re-exported from `delivery`.
 `activate_url_hook_destinations` turns a map of them into signing destinations
-through the shared destination selector and records the binding digest. A
-destination is https, http on a loopback host, or http inside the declared
+through the shared destination selector and records the binding digest. Live
+senders pass their declared peer policy. Production refuses a response
+containing the exact lowercase `development` token in any comma-separated
+`Registry-Posture` field after header bounds are checked. Development applies
+the usual acknowledgement rules to those responses. The signed bytes and
+binding digest stay the same across postures. A refusal is recorded as
+`destination-policy-refused` and follows the captured attempt and replay rules.
+The receiver may already have accepted the event, so deduplicate by event ID.
+
+A destination is https, http on a loopback host, or http inside the declared
 ranges under `transport: private-network-plaintext`, always without a client
 certificate. A refused URL, transport or private range is
 `UrlHookActivationError::DestinationRefused`, which carries the code and the

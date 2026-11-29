@@ -1741,6 +1741,7 @@ impl DeliveryFailureReason {
             DestinationSendError::TransportFailedAfterConnect => Self::TransportFailedAfterConnect,
             DestinationSendError::TooManyResponseHeaders => Self::TooManyResponseHeaders,
             DestinationSendError::ResponseHeaderBytesExceeded => Self::ResponseHeaderBytesExceeded,
+            DestinationSendError::DevelopmentPeer => Self::DestinationPolicyRefused,
             // An event delivery carries no credential, since its template
             // forbids authorization, and is sent by the fixed family, never by
             // a selected client, so neither refusal reaches a hook. Each keeps
@@ -1841,6 +1842,7 @@ fn classify_send_error(
         DestinationSendError::InvalidRemainingTimeout
         | DestinationSendError::InvalidFrozenPolicy
         | DestinationSendError::InvalidFrozenRequest
+        | DestinationSendError::DevelopmentPeer
         | DestinationSendError::CredentialRequiresProtectedTransport
         | DestinationSendError::DestinationNameMismatch => {
             DeliveryAuditOutcome::DestinationPolicyRefused
@@ -2236,6 +2238,20 @@ mod tests {
             DeliveryFailureReason::from_send_error(DestinationSendError::ResolutionFailed),
             "operator metadata must not collapse distinct resolver refusals"
         );
+    }
+
+    #[test]
+    fn a_development_peer_uses_the_existing_policy_refusal_outcomes() {
+        let refusal = DestinationSendError::DevelopmentPeer;
+        let reason = DeliveryFailureReason::from_send_error(refusal);
+        assert_eq!(reason, DeliveryFailureReason::DestinationPolicyRefused);
+        assert!(DeliveryFailureReason::ALL.contains(&reason));
+        for deadline_reached in [false, true] {
+            assert_eq!(
+                classify_send_error(refusal, deadline_reached),
+                DeliveryAuditOutcome::DestinationPolicyRefused
+            );
+        }
     }
 
     /// A refusal an event delivery cannot raise keeps a word the stored

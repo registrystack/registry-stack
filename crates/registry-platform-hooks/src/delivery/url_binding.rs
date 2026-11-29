@@ -320,6 +320,7 @@ pub fn activate_url_hook_destinations(
     configured: &BTreeMap<String, UrlHookDestinationConfig>,
     secrets: &SecretResolver,
     maximum_payload_bytes: usize,
+    peer_policy: registry_platform_httputil::PeerPolicy,
 ) -> Result<ActivatedUrlHookDestinations, UrlHookActivationError> {
     let mut bindings = BTreeMap::new();
     let mut digest_values = Vec::with_capacity(configured.len());
@@ -330,6 +331,7 @@ pub fn activate_url_hook_destinations(
             config,
             secrets,
             maximum_payload_bytes,
+            peer_policy,
         )?;
         digest_values.push(digest_value);
         bindings.insert(logical_id.clone(), Arc::new(destination));
@@ -368,6 +370,7 @@ pub fn activate_url_hook_destination(
     config: &UrlHookDestinationConfig,
     secrets: &SecretResolver,
     maximum_payload_bytes: usize,
+    peer_policy: registry_platform_httputil::PeerPolicy,
 ) -> Result<(UrlDestination, Value), UrlHookActivationError> {
     if LocalId::new(logical_id).is_err() || !config.within_delivery_budget() {
         return Err(UrlHookActivationError::DeliveryBudgetWidening);
@@ -395,7 +398,8 @@ pub fn activate_url_hook_destination(
         url_destination_address_selected(config.url.as_str(), declared_transport(config), &ranges)
             .map_err(|_| UrlHookActivationError::InvalidDestination)?;
     let policy = EventDestinationPolicy::from_selected(logical_id, &address.selected)
-        .map_err(|_| UrlHookActivationError::InvalidDestination)?;
+        .map_err(|_| UrlHookActivationError::InvalidDestination)?
+        .with_peer_policy(peer_policy);
     let request_template = UrlDestination::prepare_request_template(
         &policy,
         Some(&address.selected),

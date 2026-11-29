@@ -500,6 +500,7 @@ fn activation_refuses_a_hook_whose_destination_is_not_bound() {
         identity(),
         "public".to_owned(),
         Duration::from_secs(7 * 24 * 60 * 60),
+        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
     )
     .expect_err("an unbound destination is refused");
     assert_eq!(error, HookActivationError::DestinationInventoryMismatch);
@@ -531,6 +532,7 @@ fn activation_refuses_a_signing_secret_it_cannot_resolve() {
         identity(),
         "public".to_owned(),
         Duration::from_secs(7 * 24 * 60 * 60),
+        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
     )
     .expect_err("an unresolvable signing secret is refused");
     assert!(matches!(
@@ -567,6 +569,7 @@ fn activation_refuses_an_invalid_identity_or_retention() {
             identity,
             schema.to_owned(),
             retention,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
         )
         .map(drop)
     };
@@ -613,6 +616,7 @@ fn the_event_source_names_the_project() {
         identity(),
         "public".to_owned(),
         Duration::from_secs(7 * 24 * 60 * 60),
+        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
     )
     .expect("the hooks activate");
     assert_eq!(

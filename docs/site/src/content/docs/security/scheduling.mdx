@@ -109,7 +109,8 @@ A refused `request` entry opens no transaction; a refused `response` entry after
 Production is the default.
 Development responses carry `Registry-Posture: development`, and audit lines carry the process posture.
 Production peers refuse development neighbours.
-Scheduling refuses development task-grant status answers in production.
+Scheduling refuses development task-grant status answers, appointment observer hook
+responses, and reminder or delivery-intent responses in production.
 A verified bearer token marked as development gets a 401 with
 `platform.task-grant.development-assertion` and a `Bearer` challenge.
 Activate a fresh database to change the deployment posture.

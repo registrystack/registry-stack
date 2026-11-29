@@ -636,8 +636,9 @@ and its ancestors. Deny other write access in every posture and group write acce
    Development HTTP responses carry `Registry-Posture: development`, and journal
    entries carry `posture`. Production BReg refuses development task-grant
    status responses, verified bearer tokens marked as development, and
-   development Evidence and Review peers. A development BReg accepts
-   development peers for all three clients. BReg omits HSTS on loopback
+   development Evidence and Review peers. Production also refuses development-marked
+   URL hook responses before treating them as acknowledgements. Development BReg
+   accepts development peers for these calls. BReg omits HSTS on loopback
    listeners in development. Production sends HSTS on every API listener.
    Run your stack under one posture. A deployment that uses key-file signing in Render or
    Evidence runs in development. Use Transit for production signing.
