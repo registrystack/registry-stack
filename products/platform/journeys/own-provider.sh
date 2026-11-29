@@ -2666,8 +2666,8 @@ JSON
 	journey_http hook --bearer ordinary_agent_token --capture .policyRevision sched_rev \
 		GET "$sched_url/v1/scheduling" ||
 		journey_harness_failure "composed Scheduling policy metadata read failed (HTTP $JOURNEY_HTTP_STATUS)"
-	jq -cn --arg start "$start_time" --arg app "$app_id" --argjson rev "$sched_rev" \
-		'{offering:"application-review",start:$start,party:{recipients:1,attendees:1},channel:"assisted",duplicateKey:"journey-subject-1",policyRevision:$rev,windowRevision:null,capabilities:[],prerequisites:[],externalReferences:[{product:"breg",recordType:"application",identifier:$app}]}' \
+	jq -cn --arg start "$start_time" --arg app "$app_id" --arg duplicate_key "cross-product-$app_id" --argjson rev "$sched_rev" \
+		'{offering:"application-review",start:$start,party:{recipients:1,attendees:1},channel:"assisted",duplicateKey:$duplicate_key,policyRevision:$rev,windowRevision:null,capabilities:[],prerequisites:[],externalReferences:[{product:"breg",recordType:"application",identifier:$app}]}' \
 		>"$comp/hold-request.json"
 	journey_http hook --expect-status 403 --bearer ordinary_agent_token \
 		--header 'Content-Type: application/json' \
