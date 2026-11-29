@@ -3,12 +3,13 @@
 //! `rstack identity`: hosted identity configuration derived from product
 //! configuration, and the offline check of the files it reads.
 //!
-//! `generate thunderid` never reads another product's files. It runs each
-//! selected product's public `generate identity-facts` command, writes the
-//! facts to a private scratch directory, and hands them with the operator's
-//! deployment file to `registry-thunderid-tooling`. No secret value is read,
-//! passed in an argument, or printed.
+//! `generate thunderid` delegates configuration interpretation and issuer
+//! selection to each product's public `generate identity-facts` command.
+//! It stages the facts in a private scratch directory and hands them with the
+//! operator's deployment file to `registry-thunderid-tooling`. No secret
+//! value is read, passed in an argument, or printed.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,9 @@ use std::process::{Command, Stdio};
 use crate::store::InvocationLease;
 use registry_platform_config::{substituted_variable_names, DEFAULT_MAX_RUNTIME_CONFIG_BYTES};
 use registry_thunderid_tooling::identity_check;
-use registry_thunderid_tooling::identity_generate::{generate_to_directory, Summary};
+use registry_thunderid_tooling::identity_generate::{
+    generate_to_directory_with_expected_issuer, Summary,
+};
 use registry_thunderid_tooling::ToolingError;
 use serde_json::{json, Value};
 
@@ -55,6 +58,10 @@ pub(crate) struct ProductSpec {
     pub(crate) binary: &'static str,
     /// The environment variable that selects the tool.
     pub(crate) variable: &'static str,
+    /// Installable component that can contain the binary.
+    pub(crate) install_component: Option<&'static str>,
+    /// The role of a multi-resource writer, if it requires one.
+    role: Option<&'static str>,
     /// The flag that carries the product's configuration file.
     config_flag: &'static str,
     /// Whether the command takes the project directory.
@@ -64,65 +71,163 @@ pub(crate) struct ProductSpec {
     /// Whether the configuration file is a runtime configuration, which
     /// substitutes `${NAME}` expressions from the environment.
     substitutes_environment: bool,
-    /// Whether the product is a release component `rstack install` provides.
-    pub(crate) installable: bool,
 }
 
-/// The products that admit OIDC tokens, in the order their facts are merged:
-/// alphabetical by product name, so a merge never depends on the order the
-/// operator typed flags in. The Document Store sits between casework and
-/// evidence for that reason. Its tool takes a runtime configuration and no
-/// project directory.
-pub(crate) const PRODUCTS: [ProductSpec; 5] = [
+/// The products that admit OIDC tokens, in the order their facts are merged.
+pub(crate) const PRODUCTS: [ProductSpec; 14] = [
     ProductSpec {
         name: "breg",
         binary: "bregctl",
         variable: "RSTACK_BREGCTL_BIN",
+        install_component: Some("breg"),
+        role: None,
         config_flag: "--runtime-config",
         takes_project: true,
         takes_production: true,
         substitutes_environment: true,
-        installable: true,
     },
     ProductSpec {
         name: "casework",
         binary: "caseworkctl",
         variable: "RSTACK_CASEWORKCTL_BIN",
+        install_component: Some("casework"),
+        role: None,
         config_flag: "--runtime-config",
         takes_project: true,
         takes_production: false,
         substitutes_environment: true,
-        installable: true,
-    },
-    ProductSpec {
-        name: "documents",
-        binary: "documentsctl",
-        variable: "RSTACK_DOCUMENTSCTL_BIN",
-        config_flag: "--runtime-config",
-        takes_project: false,
-        takes_production: false,
-        substitutes_environment: true,
-        installable: false,
     },
     ProductSpec {
         name: "evidence",
         binary: "evidencectl",
         variable: "RSTACK_EVIDENCECTL_BIN",
+        install_component: Some("evidence"),
+        role: None,
         config_flag: "--target",
         takes_project: true,
         takes_production: false,
         substitutes_environment: false,
-        installable: true,
     },
     ProductSpec {
         name: "messaging",
         binary: "messagingctl",
         variable: "RSTACK_MESSAGINGCTL_BIN",
+        install_component: Some("messaging"),
+        role: None,
         config_flag: "--runtime-config",
         takes_project: false,
         takes_production: false,
         substitutes_environment: true,
-        installable: true,
+    },
+    ProductSpec {
+        name: "scheduling",
+        binary: "schedulingctl",
+        variable: "RSTACK_SCHEDULINGCTL_BIN",
+        install_component: Some("scheduling"),
+        role: None,
+        config_flag: "--runtime-config",
+        takes_project: false,
+        takes_production: false,
+        substitutes_environment: true,
+    },
+    ProductSpec {
+        name: "documents",
+        binary: "documentsctl",
+        variable: "RSTACK_DOCUMENTSCTL_BIN",
+        install_component: None,
+        role: None,
+        config_flag: "--runtime-config",
+        takes_project: true,
+        takes_production: false,
+        substitutes_environment: true,
+    },
+    ProductSpec {
+        name: "render",
+        binary: "registry-render",
+        variable: "RSTACK_RENDER_BIN",
+        install_component: Some("render"),
+        role: None,
+        config_flag: "--runtime-config",
+        takes_project: true,
+        takes_production: false,
+        substitutes_environment: true,
+    },
+    ProductSpec {
+        name: "adapter",
+        binary: "adapterctl",
+        variable: "RSTACK_ADAPTERCTL_BIN",
+        install_component: Some("adapter"),
+        role: None,
+        config_flag: "--runtime-config",
+        takes_project: true,
+        takes_production: false,
+        substitutes_environment: true,
+    },
+    ProductSpec {
+        name: "coordinator",
+        binary: "coordinatorctl",
+        variable: "RSTACK_COORDINATORCTL_BIN",
+        install_component: Some("coordinator"),
+        role: None,
+        config_flag: "--runtime-config",
+        takes_project: false,
+        takes_production: false,
+        substitutes_environment: true,
+    },
+    ProductSpec {
+        name: "oid4vci",
+        binary: "evidence-oid4vci",
+        variable: "RSTACK_EVIDENCE_OID4VCI_BIN",
+        install_component: Some("evidence"),
+        role: None,
+        config_flag: "--runtime-config",
+        takes_project: false,
+        takes_production: false,
+        substitutes_environment: true,
+    },
+    ProductSpec {
+        name: "oid4vp-applicant",
+        binary: "evidence-oid4vp",
+        variable: "RSTACK_EVIDENCE_OID4VP_BIN",
+        install_component: None,
+        role: Some("applicant"),
+        config_flag: "--runtime-config",
+        takes_project: false,
+        takes_production: false,
+        substitutes_environment: true,
+    },
+    ProductSpec {
+        name: "oid4vp-evidence",
+        binary: "evidence-oid4vp",
+        variable: "RSTACK_EVIDENCE_OID4VP_BIN",
+        install_component: None,
+        role: Some("evidence"),
+        config_flag: "--runtime-config",
+        takes_project: false,
+        takes_production: false,
+        substitutes_environment: true,
+    },
+    ProductSpec {
+        name: "breg-mcp",
+        binary: "breg-mcp",
+        variable: "RSTACK_BREG_MCP_BIN",
+        install_component: Some("breg"),
+        role: None,
+        config_flag: "--runtime-config",
+        takes_project: false,
+        takes_production: false,
+        substitutes_environment: true,
+    },
+    ProductSpec {
+        name: "mcp",
+        binary: "registry-mcp",
+        variable: "RSTACK_MCP_BIN",
+        install_component: None,
+        role: None,
+        config_flag: "--runtime-config",
+        takes_project: false,
+        takes_production: false,
+        substitutes_environment: true,
     },
 ];
 
@@ -132,12 +237,15 @@ pub(crate) struct Input {
     pub(crate) project: Option<PathBuf>,
     pub(crate) config: PathBuf,
     pub(crate) production: bool,
+    pub(crate) issuer: Option<String>,
+    pub(crate) payments_config: Option<PathBuf>,
 }
 
 pub(crate) struct GenerateOptions {
     pub(crate) deployment: PathBuf,
     pub(crate) output: PathBuf,
     pub(crate) inputs: Vec<Input>,
+    pub(crate) expected_issuer: Option<String>,
 }
 
 fn refused(error: ToolingError) -> Failure {
@@ -162,7 +270,7 @@ pub(crate) struct DrivenTool {
 /// returns is held until generation has finished.
 pub(crate) fn generate_thunderid(
     options: &GenerateOptions,
-    resolve: &dyn Fn(&ProductSpec) -> Result<DrivenTool, Failure>,
+    resolve: &dyn Fn(&ProductSpec) -> Result<Option<DrivenTool>, Failure>,
 ) -> Result<Summary, Failure> {
     if std::fs::symlink_metadata(&options.output).is_ok() {
         return Err(Failure::Domain(format!(
@@ -170,12 +278,25 @@ pub(crate) fn generate_thunderid(
             options.output.display()
         )));
     }
-    // Resolve and version-check every tool before any of them runs.
+    // Find all missing tools before running any product command.
     let mut tools = Vec::new();
+    let mut missing = Vec::new();
     for input in &options.inputs {
-        let tool = resolve(input.product)?;
+        match resolve(input.product)? {
+            Some(tool) => tools.push(tool),
+            None => missing.push(format!(
+                "{} ({}) is missing. {}",
+                input.product.name,
+                input.product.binary,
+                recovery(input.product),
+            )),
+        }
+    }
+    if !missing.is_empty() {
+        return Err(Failure::Domain(missing.join("\n")));
+    }
+    for (input, tool) in options.inputs.iter().zip(&tools) {
         check_version(input.product, &tool.path)?;
-        tools.push(tool);
     }
     let scratch = tempfile::Builder::new()
         .prefix("rstack-identity-")
@@ -193,7 +314,24 @@ pub(crate) fn generate_thunderid(
         write_facts(input, &tool.path, &file)?;
         facts.push(file);
     }
-    generate_to_directory(&options.deployment, &facts, &options.output).map_err(refused)
+    generate_to_directory_with_expected_issuer(
+        &options.deployment,
+        &facts,
+        &options.output,
+        options.expected_issuer.as_deref(),
+    )
+    .map_err(refused)
+}
+
+fn recovery(product: &ProductSpec) -> String {
+    let override_hint = format!("Set {} to the matching binary.", product.variable);
+    match product.install_component {
+        Some(component) if component != product.name => format!(
+            "Run rstack install {component} if its release includes this optional binary. {override_hint}"
+        ),
+        Some(component) => format!("Run rstack install {component}. {override_hint}"),
+        None => format!("The tool is not installable through rstack yet. {override_hint}"),
+    }
 }
 
 /// The driven tool must be the build this launcher published.
@@ -209,7 +347,13 @@ fn check_version(product: &ProductSpec, binary: &Path) -> Result<(), Failure> {
         .map_err(|error| Failure::Operational(format!("cannot run {}: {error}", product.binary)))?;
     let reported = String::from_utf8_lossy(&output.stdout);
     let reported = reported.trim();
-    if output.status.success() && reported == expected {
+    if output.status.success()
+        && crate::install::version_output_matches(
+            &output.stdout,
+            product.binary,
+            registry_platform_buildinfo::DISPLAY_VERSION,
+        )
+    {
         return Ok(());
     }
     let found = if output.status.success() && !reported.is_empty() {
@@ -218,8 +362,8 @@ fn check_version(product: &ProductSpec, binary: &Path) -> Result<(), Failure> {
         "could not read its version".to_owned()
     };
     Err(Failure::Domain(format!(
-        "identity generation drives the public {} tool of this release and {found}; it requires {expected}. Set {} to that binary, or run rstack install {}",
-        product.binary, product.variable, product.name
+        "identity generation drives the public {} tool of this release and {found}; it requires {expected}. {}",
+        product.binary, recovery(product)
     )))
 }
 
@@ -237,6 +381,17 @@ fn write_facts(input: &Input, binary: &Path, file: &Path) -> Result<(), Failure>
     }
     command.arg(input.product.config_flag).arg(&config);
     command.arg("--output").arg(file);
+    if let Some(role) = input.product.role {
+        command.args(["--role", role]);
+    }
+    if let Some(issuer) = &input.issuer {
+        command.arg("--issuer").arg(issuer);
+    }
+    if let Some(payments_config) = &input.payments_config {
+        let payments_config = absolute(payments_config)?;
+        forward_substituted(&mut command, &payments_config);
+        command.arg("--payments-config").arg(payments_config);
+    }
     if input.product.takes_production && input.production {
         command.arg("--production");
     }
@@ -247,7 +402,8 @@ fn write_facts(input: &Input, binary: &Path, file: &Path) -> Result<(), Failure>
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let message = format!(
-            "{name} generate identity-facts failed ({}):\n{}",
+            "{} ({name}) generate identity-facts failed ({}):\n{}",
+            input.product.name,
             output.status.code().map_or_else(
                 || "terminated by a signal".to_owned(),
                 |code| format!("exit {code}")
@@ -346,7 +502,19 @@ fn bounded(text: &str) -> String {
     format!("{}...", &text[..end])
 }
 
-pub(crate) fn generate_report_human(summary: &Summary, output: &Path) -> String {
+fn issuer_entries(inputs: &[Input]) -> BTreeMap<&str, &str> {
+    inputs
+        .iter()
+        .filter_map(|input| {
+            input
+                .issuer
+                .as_deref()
+                .map(|issuer| (input.product.name, issuer))
+        })
+        .collect()
+}
+
+pub(crate) fn generate_report_human(summary: &Summary, output: &Path, inputs: &[Input]) -> String {
     let mut lines = vec![format!(
         "Wrote {} files to {}",
         summary.files.len(),
@@ -361,6 +529,9 @@ pub(crate) fn generate_report_human(summary: &Summary, output: &Path) -> String 
         "Environment variables to provide to ThunderID: {} (listed in identity-receipt.json)",
         summary.required_environment.len()
     ));
+    for (product, issuer) in issuer_entries(inputs) {
+        lines.push(format!("Issuer entry for {product}: {issuer}"));
+    }
     lines.join("\n")
 }
 
@@ -375,8 +546,8 @@ fn ordered_object(members: Vec<(&str, Value)>) -> String {
     format!("{{{}}}", members.join(","))
 }
 
-pub(crate) fn generate_report_json(summary: &Summary, output: &Path) -> String {
-    ordered_object(vec![
+pub(crate) fn generate_report_json(summary: &Summary, output: &Path, inputs: &[Input]) -> String {
+    let mut members = vec![
         ("ok", json!(true)),
         ("command", json!("identity generate thunderid")),
         ("status", json!("complete")),
@@ -396,8 +567,13 @@ pub(crate) fn generate_report_json(summary: &Summary, output: &Path) -> String {
             "requiredEnvironmentCount",
             json!(summary.required_environment.len()),
         ),
-        ("diagnostics", json!([])),
-    ])
+    ];
+    let entries = issuer_entries(inputs);
+    if !entries.is_empty() {
+        members.push(("issuerEntries", json!(entries)));
+    }
+    members.push(("diagnostics", json!([])));
+    ordered_object(members)
 }
 
 /// The text to print and the exit code of one check.
@@ -497,4 +673,50 @@ mod exit_mapping_tests {
             assert_eq!(kind(refused(error)), expected, "{text}");
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn identity_product_list_names_every_facts_writer() {
+    use std::collections::BTreeSet;
+
+    let catalog: Value =
+        serde_json::from_str(include_str!("../../registry-cli-docs/catalog.json")).unwrap();
+    let writers: BTreeSet<_> = catalog["binaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|binary| {
+            let generate = binary["subcommands"]
+                .as_array()?
+                .iter()
+                .find(|command| command["name"] == "generate")?;
+            let subcommand = generate["subcommands"]
+                .as_array()?
+                .iter()
+                .any(|command| command["name"] == "identity-facts");
+            let artifact = generate["arguments"].as_array()?.iter().any(|arg| {
+                arg["possible_values"]
+                    .as_array()
+                    .is_some_and(|values| values.iter().any(|value| value == "identity-facts"))
+            });
+            (subcommand || artifact).then(|| binary["name"].as_str().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        PRODUCTS
+            .iter()
+            .map(|product| product.binary)
+            .collect::<BTreeSet<_>>(),
+        writers
+    );
+    assert_eq!(PRODUCTS.len(), writers.len() + 1);
+    assert_eq!(
+        PRODUCTS
+            .iter()
+            .filter(|product| product.binary == "evidence-oid4vp")
+            .map(|product| product.name)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from(["oid4vp-applicant", "oid4vp-evidence"])
+    );
 }

@@ -63,8 +63,8 @@ pub struct Inputs<'a> {
     pub public_jwks: &'a BTreeMap<String, Vec<u8>>,
 }
 
-/// What a run produced, in words a command can print: counts, names and
-/// relative paths, never a value read from an input.
+/// What a run produced. The issuer is available for callers to verify.
+/// Operator reports expose the counts, names and relative paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Summary {
     pub issuer: String,
@@ -1991,6 +1991,16 @@ pub fn generate_to_directory(
     facts: &[PathBuf],
     output: &Path,
 ) -> Result<Summary, ToolingError> {
+    generate_to_directory_with_expected_issuer(deployment, facts, output, None)
+}
+
+/// Generate and check the exact issuer before publishing any output.
+pub fn generate_to_directory_with_expected_issuer(
+    deployment: &Path,
+    facts: &[PathBuf],
+    output: &Path,
+    expected_issuer: Option<&str>,
+) -> Result<Summary, ToolingError> {
     if fs::symlink_metadata(output).is_ok() {
         return Err(ToolingError::OutputExists);
     }
@@ -2024,6 +2034,13 @@ pub fn generate_to_directory(
         facts: &sources,
         public_jwks: &public_jwks,
     })?;
+    if expected_issuer.is_some_and(|expected| expected != generated.summary.issuer) {
+        return Err(ToolingError::IdentityRefused {
+            code: "identity.facts.issuer-mismatch",
+            message: "the selected issuer does not match --expected-issuer",
+            location: "facts".to_owned(),
+        });
+    }
     write_private_tree(output, &generated.files)?;
     Ok(generated.summary)
 }

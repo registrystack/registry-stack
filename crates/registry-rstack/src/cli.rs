@@ -320,9 +320,11 @@ enum IdentityTarget {
     ///
     /// Runs each selected product's own `generate identity-facts` command and
     /// merges the facts with the deployment file. Select every product that
-    /// admits tokens from the issuer with its flags; the deployment file never
-    /// states the issuer.
-    Thunderid(ThunderidArguments),
+    /// admits tokens from the issuer with its flags. Supported services are
+    /// BReg, Casework, Evidence, Messaging, Scheduling, Document Store,
+    /// Render, Adapter, Coordinator, Evidence OID4VCI, both Evidence OID4VP
+    /// roles, BReg MCP and Registry MCP.
+    Thunderid(Box<ThunderidArguments>),
 }
 
 #[derive(clap::Args)]
@@ -333,6 +335,13 @@ struct ThunderidArguments {
     /// New directory to write; an existing path is refused.
     #[arg(long, value_name = "DIR")]
     output: PathBuf,
+    /// Default issuer entry id for the selected products. Without an id,
+    /// each product must have exactly one issuer entry.
+    #[arg(long, value_name = "ID")]
+    issuer: Option<String>,
+    /// Refuse before writing when the selected issuer does not match this URL.
+    #[arg(long, value_name = "HTTPS_URL", value_parser = expected_identity_issuer)]
+    expected_issuer: Option<String>,
     /// Base Registry Engine project directory.
     #[arg(long, value_name = "DIR", requires = "breg_runtime_config")]
     breg_project: Option<PathBuf>,
@@ -348,9 +357,6 @@ struct ThunderidArguments {
     /// Casework runtime configuration file.
     #[arg(long, value_name = "FILE", requires = "casework_project")]
     casework_runtime_config: Option<PathBuf>,
-    /// Document Store runtime configuration file.
-    #[arg(long, value_name = "FILE")]
-    documents_runtime_config: Option<PathBuf>,
     /// Evidence project directory.
     #[arg(long, value_name = "DIR", requires = "evidence_target")]
     evidence_project: Option<PathBuf>,
@@ -360,48 +366,205 @@ struct ThunderidArguments {
     /// Messaging runtime configuration file.
     #[arg(long, value_name = "FILE")]
     messaging_runtime_config: Option<PathBuf>,
+    /// Base Registry Engine issuer entry id, overriding --issuer.
+    #[arg(long, value_name = "ID", requires = "breg_runtime_config")]
+    breg_issuer: Option<String>,
+    /// Casework issuer entry id, overriding --issuer.
+    #[arg(long, value_name = "ID", requires = "casework_runtime_config")]
+    casework_issuer: Option<String>,
+    /// Evidence issuer entry id, overriding --issuer.
+    #[arg(long, value_name = "ID", requires = "evidence_target")]
+    evidence_issuer: Option<String>,
+    /// Messaging issuer entry id, overriding --issuer.
+    #[arg(long, value_name = "ID", requires = "messaging_runtime_config")]
+    messaging_issuer: Option<String>,
+    /// Scheduling runtime configuration file.
+    #[arg(long, value_name = "FILE")]
+    scheduling_runtime_config: Option<PathBuf>,
+    /// Scheduling issuer entry id, overriding --issuer.
+    #[arg(long, value_name = "ID", requires = "scheduling_runtime_config")]
+    scheduling_issuer: Option<String>,
+    /// Document Store project directory.
+    #[arg(long, value_name = "DIR", requires = "documents_runtime_config")]
+    documents_project: Option<PathBuf>,
+    /// Document Store runtime configuration file.
+    #[arg(long, value_name = "FILE")]
+    documents_runtime_config: Option<PathBuf>,
+    /// Document Store issuer entry id, overriding --issuer.
+    #[arg(long, value_name = "ID", requires = "documents_runtime_config")]
+    documents_issuer: Option<String>,
+    /// Render package directory.
+    #[arg(long, value_name = "DIR", requires = "render_runtime_config")]
+    render_package: Option<PathBuf>,
+    /// Render runtime configuration file.
+    #[arg(long, value_name = "FILE", requires = "render_package")]
+    render_runtime_config: Option<PathBuf>,
+    /// Render issuer entry id, overriding --issuer.
+    #[arg(long, value_name = "ID", requires = "render_runtime_config")]
+    render_issuer: Option<String>,
+    /// Adapter project directory.
+    #[arg(long, value_name = "DIR", requires = "adapter_runtime_config")]
+    adapter_project: Option<PathBuf>,
+    /// Adapter runtime configuration file.
+    #[arg(long, value_name = "FILE", requires = "adapter_project")]
+    adapter_runtime_config: Option<PathBuf>,
+    /// Adapter issuer entry id, overriding --issuer.
+    #[arg(long, value_name = "ID", requires = "adapter_runtime_config")]
+    adapter_issuer: Option<String>,
+    /// Coordinator runtime configuration file.
+    #[arg(long, value_name = "FILE")]
+    coordinator_runtime_config: Option<PathBuf>,
+    /// Coordinator issuer entry id, overriding --issuer.
+    #[arg(long, value_name = "ID", requires = "coordinator_runtime_config")]
+    coordinator_issuer: Option<String>,
+    /// Evidence OID4VCI runtime configuration file.
+    #[arg(long, value_name = "FILE")]
+    oid4vci_runtime_config: Option<PathBuf>,
+    /// Evidence OID4VCI issuer entry id, overriding --issuer.
+    #[arg(long, value_name = "ID", requires = "oid4vci_runtime_config")]
+    oid4vci_issuer: Option<String>,
+    /// Evidence OID4VP applicant runtime configuration file.
+    #[arg(long, value_name = "FILE")]
+    oid4vp_applicant_runtime_config: Option<PathBuf>,
+    /// Evidence OID4VP applicant issuer entry id, overriding --issuer.
+    #[arg(long, value_name = "ID", requires = "oid4vp_applicant_runtime_config")]
+    oid4vp_applicant_issuer: Option<String>,
+    /// Evidence OID4VP Evidence runtime configuration file.
+    #[arg(long, value_name = "FILE")]
+    oid4vp_evidence_runtime_config: Option<PathBuf>,
+    /// Evidence OID4VP Evidence issuer entry id, overriding --issuer.
+    #[arg(long, value_name = "ID", requires = "oid4vp_evidence_runtime_config")]
+    oid4vp_evidence_issuer: Option<String>,
+    /// BReg MCP runtime configuration file.
+    #[arg(long, value_name = "FILE")]
+    breg_mcp_runtime_config: Option<PathBuf>,
+    /// BReg MCP issuer entry id, overriding --issuer.
+    #[arg(long, value_name = "ID", requires = "breg_mcp_runtime_config")]
+    breg_mcp_issuer: Option<String>,
+    /// Registry MCP runtime configuration file.
+    #[arg(long, value_name = "FILE")]
+    mcp_runtime_config: Option<PathBuf>,
+    /// Registry MCP issuer entry id, overriding --issuer.
+    #[arg(long, value_name = "ID", requires = "mcp_runtime_config")]
+    mcp_issuer: Option<String>,
+    /// Adapter payments runtime configuration file.
+    #[arg(long, value_name = "FILE", requires = "adapter_runtime_config")]
+    adapter_payments_config: Option<PathBuf>,
+}
+
+fn expected_identity_issuer(value: &str) -> Result<String, &'static str> {
+    if registry_thunderid_tooling::identity_facts::https_url(value) {
+        Ok(value.to_owned())
+    } else {
+        Err("provide an absolute HTTPS issuer URL without credentials, query or fragment")
+    }
 }
 
 impl ThunderidArguments {
     fn inputs(&self) -> Vec<Input> {
-        let by_name = |name: &str| {
-            identity::PRODUCTS
-                .iter()
-                .find(|product| product.name == name)
-                .expect("a driven product is listed")
-        };
         let mut inputs = Vec::new();
-        let mut push =
-            |name: &str, project: &Option<PathBuf>, config: &Option<PathBuf>, production| {
-                if let Some(config) = config {
-                    inputs.push(Input {
-                        product: by_name(name),
-                        project: project.clone(),
-                        config: config.clone(),
-                        production,
-                    });
-                }
-            };
+        let mut push = |name: &str,
+                        project: &Option<PathBuf>,
+                        config: &Option<PathBuf>,
+                        issuer: &Option<String>| {
+            if let Some(config) = config {
+                let product = identity::PRODUCTS
+                    .iter()
+                    .find(|product| product.name == name)
+                    .expect("a driven product is listed");
+                inputs.push(Input {
+                    product,
+                    project: project.clone(),
+                    config: config.clone(),
+                    production: name == "breg" && self.breg_production,
+                    issuer: issuer.as_ref().or(self.issuer.as_ref()).cloned(),
+                    payments_config: if name == "adapter" {
+                        self.adapter_payments_config.clone()
+                    } else {
+                        None
+                    },
+                });
+            }
+        };
         push(
             "breg",
             &self.breg_project,
             &self.breg_runtime_config,
-            self.breg_production,
+            &self.breg_issuer,
         );
         push(
             "casework",
             &self.casework_project,
             &self.casework_runtime_config,
-            false,
+            &self.casework_issuer,
         );
-        push("documents", &None, &self.documents_runtime_config, false);
-        push(
+            push(
             "evidence",
             &self.evidence_project,
             &self.evidence_target,
-            false,
+            &self.evidence_issuer,
         );
-        push("messaging", &None, &self.messaging_runtime_config, false);
+        push(
+            "messaging",
+            &None,
+            &self.messaging_runtime_config,
+            &self.messaging_issuer,
+        );
+        push(
+            "scheduling",
+            &None,
+            &self.scheduling_runtime_config,
+            &self.scheduling_issuer,
+        );
+        push(
+            "documents",
+            &self.documents_project,
+            &self.documents_runtime_config,
+            &self.documents_issuer,
+        );
+        push(
+            "render",
+            &self.render_package,
+            &self.render_runtime_config,
+            &self.render_issuer,
+        );
+        push(
+            "adapter",
+            &self.adapter_project,
+            &self.adapter_runtime_config,
+            &self.adapter_issuer,
+        );
+        push(
+            "coordinator",
+            &None,
+            &self.coordinator_runtime_config,
+            &self.coordinator_issuer,
+        );
+        push(
+            "oid4vci",
+            &None,
+            &self.oid4vci_runtime_config,
+            &self.oid4vci_issuer,
+        );
+        push(
+            "oid4vp-applicant",
+            &None,
+            &self.oid4vp_applicant_runtime_config,
+            &self.oid4vp_applicant_issuer,
+        );
+        push(
+            "oid4vp-evidence",
+            &None,
+            &self.oid4vp_evidence_runtime_config,
+            &self.oid4vp_evidence_issuer,
+        );
+        push(
+            "breg-mcp",
+            &None,
+            &self.breg_mcp_runtime_config,
+            &self.breg_mcp_issuer,
+        );
+        push("mcp", &None, &self.mcp_runtime_config, &self.mcp_issuer);
         inputs
     }
 }
@@ -877,6 +1040,7 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                     deployment: arguments.deployment.clone(),
                     output: arguments.output.clone(),
                     inputs,
+                    expected_issuer: arguments.expected_issuer.clone(),
                 };
                 let summary =
                     identity::generate_thunderid(&options, &|product| driven_tool(&cli, product))?;
@@ -884,12 +1048,16 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                     ReportFormat::Human => {
                         reportln!(
                             "{}",
-                            identity::generate_report_human(&summary, &options.output)
+                            identity::generate_report_human(
+                                &summary,
+                                &options.output,
+                                &options.inputs
+                            )
                         )
                     }
                     ReportFormat::Json => reportln!(
                         "{}",
-                        identity::generate_report_json(&summary, &options.output)
+                        identity::generate_report_json(&summary, &options.output, &options.inputs)
                     ),
                 }
             }
@@ -1028,25 +1196,25 @@ fn installed_client_generator(output_directory: &std::path::Path) -> Option<Path
 /// The tool of the selected release that writes a product's identity facts:
 /// the product's `RSTACK_<PRODUCT>CTL_BIN` override when set, otherwise the
 /// installed component.
-fn driven_tool(cli: &Cli, product: &ProductSpec) -> Result<DrivenTool, Failure> {
+fn driven_tool(cli: &Cli, product: &ProductSpec) -> Result<Option<DrivenTool>, Failure> {
     if let Some(path) = std::env::var_os(product.variable) {
-        return Ok(DrivenTool {
-            path: PathBuf::from(path),
-            _lease: None,
-        });
-    }
-    let missing = || {
-        Failure::Domain(if product.installable {
-            format!(
-                "component {} is missing; run rstack install {}",
-                product.name, product.name
-            )
+        let path = PathBuf::from(path);
+        let path = if !path.is_absolute() && path.parent() == Some(std::path::Path::new("")) {
+            std::env::var_os("PATH").and_then(|search| {
+                std::env::split_paths(&search)
+                    .map(|directory| directory.join(&path))
+                    .find(|candidate| candidate.is_file())
+            })
         } else {
-            format!(
-                "the {} tool is not installable through rstack yet; set {} to a local build of {}",
-                product.name, product.variable, product.binary
-            )
-        })
+            path.is_file().then_some(path)
+        };
+        let path = path.map(std::path::absolute).transpose().map_err(|error| {
+            Failure::Operational(format!("cannot resolve {}: {error}", product.variable))
+        })?;
+        return Ok(path.map(|path| DrivenTool { path, _lease: None }));
+    }
+    let Some(component) = product.install_component else {
+        return Ok(None);
     };
     let Some((lease, selection, _)) = selected_state(cli).map_err(|failure| {
         if failure.code == 1 {
@@ -1056,25 +1224,21 @@ fn driven_tool(cli: &Cli, product: &ProductSpec) -> Result<DrivenTool, Failure> 
         }
     })?
     else {
-        return Err(missing());
+        return Ok(None);
     };
-    if !selection.components.iter().any(|name| name == product.name) {
-        return Err(missing());
+    if !selection.components.iter().any(|name| name == component) {
+        return Ok(None);
     }
     let tool = lease
         .path()
         .join("components")
-        .join(product.name)
+        .join(component)
         .join(product.binary)
         .join(product.binary);
-    if tool.is_file() {
-        Ok(DrivenTool {
-            path: tool,
-            _lease: Some(lease),
-        })
-    } else {
-        Err(missing())
-    }
+    Ok(tool.is_file().then_some(DrivenTool {
+        path: tool,
+        _lease: Some(lease),
+    }))
 }
 
 fn product_help_request(

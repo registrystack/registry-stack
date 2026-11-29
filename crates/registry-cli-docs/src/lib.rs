@@ -26,7 +26,7 @@ pub fn catalog() -> Catalog {
         command_reference(registry_schedulingctl::command(), None, None),
         command_reference(registry_messaging::runtime::command(), None, None),
         command_reference(registry_messagingctl::command(), None, None),
-        command_reference(registry_mcp::command(), None, None),
+        mcp_reference(registry_mcp::command()),
         command_reference(registry_discovery::cli::command(), None, None),
         command_reference(registry_discoveryctl::command(), None, None),
         command_reference(registry_documents::runtime::command(), None, None),
@@ -34,7 +34,7 @@ pub fn catalog() -> Catalog {
         command_reference(registry_manifest_cli::command(), None, None),
         rstack_reference(),
         command_reference(registry_breg::command(), None, None),
-        command_reference(registry_breg_mcp::command(), None, None),
+        mcp_reference(registry_breg_mcp::command()),
         command_reference(registry_breg_review::command(), None, None),
         breg_reference(),
         command_reference(registry_render::command(), None, None),
@@ -46,6 +46,20 @@ pub fn catalog() -> Catalog {
         source_version: env!("CARGO_PKG_VERSION"),
         binaries,
     }
+}
+
+/// The two gateways require the runtime file at their entrypoint. Clap
+/// requires a global argument to be optional in its parser so it can take
+/// the value from a nested command.
+fn mcp_reference(command: clap::Command) -> CommandReference {
+    let mut reference = command_reference(command, None, None);
+    reference
+        .options
+        .iter_mut()
+        .find(|option| option.display == "--runtime-config <FILE>")
+        .expect("the gateway requires a runtime file")
+        .always_required = true;
+    reference
 }
 
 /// BReg authoring paths use descriptor-relative resolution; shared API and
