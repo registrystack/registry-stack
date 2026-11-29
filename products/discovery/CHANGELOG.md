@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a credential-free TypeScript client for the public Discovery API.
+
 - The Node and Python Discovery clients accept development-marked catalog responses by default. Pass `refuseDevelopmentPeer: true` in Node or `refuse_development_peer=True` in Python to reject them.
 
 - `discoveryctl serve` passes the resolved posture explicitly to the runtime.

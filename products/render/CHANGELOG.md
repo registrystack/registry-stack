@@ -4,7 +4,9 @@
 
 - BREAKING: A valid token whose caller is not admitted (its actor kind or its client) answers HTTP 403 `render.forbidden` with a caller-admission detail and audited credential fingerprint instead of HTTP 401 `render.unauthorized`, and configuration-refused issuer key sources (`KeySourceUnavailable`) answer HTTP 503 `render.authentication-unavailable` alongside live key-source outages. `/openapi.json` documents `401`, `403`, and `503` on `GET /v1/documents` and caller-admission `403` refusals on render and seal routes. Migration: Treat HTTP 403 on valid tokens as caller admission failure rather than retrying token acquisition, and inspect issuer key-source configuration alongside network availability when diagnosing HTTP 503 key-source refusals.
 
-- BREAKING: Production runtimes refuse bearer tokens carrying `registry_posture: development` on every route with HTTP 401 `render.unauthorized`. Development runtimes accept them. Migration: Point production Render deployments at production token issuers.
+- BREAKING: Production runtimes refuse bearer tokens carrying `registry_posture: development` on every route with HTTP 401 `render.unauthorized`. Development runtimes accept them. Migration: Point production Render deployments at production token issuers. Run local Render in development posture when using `rstack dev` tokens.
+
+- Add a TypeScript client for the Render HTTP API and a shared OpenAPI document.
 
 - BREAKING: Render reads a RenderProject with project identity and documentTypes in render.yaml and lists document types at /v1/document-types. Migration: rename manifest.yaml to render.yaml, RenderBundle to RenderProject, render/bundle to render/project, bundleVersion to project.version as text, documents to documentTypes, and /v1/documents to /v1/document-types.
 - The Node and Python clients accept development peers by default and offer a configuration option to reject them.

@@ -79,6 +79,62 @@ Proposals on at least one Action and names the granted profiles if a check fails
 When you install Document Store, `registry.documents` adds the document commands
 and keeps the typed `call` and page methods.
 
+### Evidence OpenID4VP
+
+Use the applicant credential to start a presentation session and read its
+status. A separate client for Evidence uses its service credential to read the
+received presentation. Wallet request objects, response submission, and verifier
+metadata use the public routes.
+
+```ts
+import { Transport } from '@registrystack/client/core'
+import { Client } from '@registrystack/client/products/evidence-oid4vp'
+
+const verifier = new Client(new Transport({
+  baseUrl: 'https://verifier.example.org',
+  token: () => session.currentAccessToken(),
+}))
+const { data } = await verifier.call('createPresentationSession', { body: { policy: 'licence' } })
+```
+
+### Registry Discovery
+
+Connect to a public index without a token. Search returns the complete bounded
+result for the given filters. Apply your application's trust decision before
+using a provider endpoint.
+
+```ts
+import { Transport } from '@registrystack/client/core'
+import { Client } from '@registrystack/client/products/discovery'
+
+const discovery = new Client(new Transport({ baseUrl: 'https://catalog.example.org' }))
+const { data } = await discovery.call('getV1Services', {
+  query: { evidenceType: ['urn:example:evidence:licence'] },
+})
+```
+
+### Registry Render
+
+Render sends a correlation key with each rendering or sealing request. Supply
+`idempotencyKey` to use your own key. Sealing requires a deployment that mounts
+the seal route and a credential authorized for the document's seal.
+
+```ts
+import { Transport } from '@registrystack/client/core'
+import { Client } from '@registrystack/client/products/render'
+
+const renderer = new Client(new Transport({
+  baseUrl: 'https://render.example.org',
+  token: () => service.currentAccessToken(),
+}))
+const { data } = await renderer.call('postV1RenderByType', {
+  path: { type: 'receipt' },
+  body: { issuedAt: '2026-01-01T12:00:00Z', data: { reference: 'receipt-123' } },
+  accept: 'application/pdf',
+})
+if ('bytes' in data) console.log(data.bytes.byteLength)
+```
+
 ### Several Proposal author profiles
 
 List the author profiles per register, with the default first. The following example assumes the facility register grants both profiles Proposal start.
@@ -735,10 +791,9 @@ your own project, review the pointed schema and pass
 `--allow-unconstrained=/pointer` for that exact site. The output records the
 source SHA-256 and the sites mapped to `JsonValue`.
 
-The included clients cover Casework, Coordinator, Document Store, Evidence,
-Messaging, Scheduling, and the two BReg examples. OID4VCI and OID4VP use
-wallet-specific authorization, protocol exchanges, and credential lifecycles
-that call for dedicated wallet clients.
+The included clients cover Casework, Coordinator, Discovery, Document Store,
+Evidence, Evidence OpenID4VP, Messaging, Render, Scheduling, and the two BReg
+examples. The Evidence OID4VCI module supports back-office credential offers.
 
 For a browser smoke test, serve the built package directory on loopback over HTTP and open
 `browser-test.html`. The page uses a fake transport and reports its result in
