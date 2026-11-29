@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,7 +9,7 @@ import { generate } from './generate.ts'
 import { checkRegisterMember, generateService, type RegisterDescription, type ServiceSettings } from './generate-service.ts'
 import { compatibleClientVersions } from './version.ts'
 import { checkInstalledClient, packageFile, packageVersion } from './generator-package.ts'
-import { parseYamlManifestHeader } from './manifest-yaml.ts'
+import { MAXIMUM_MANIFEST_BYTES, parseYamlManifestHeader, type YamlManifestHeader } from './manifest-yaml.ts'
 
 const packageRoot = dirname(realpathSync(fileURLToPath(packageFile)))
 const usage = 'Usage: registry-generate --register member=/path/to/project [--register member=/other/project] '
@@ -36,10 +36,59 @@ function outsidePackage(path: string): void {
 
 const ADAPTER_PROJECT_API_VERSION = 'id.registrystack.org/formats/adapter/project/v1alpha1'
 const ADAPTER_PROJECT_KIND = 'AdapterProject'
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 type ProjectSource =
   | { kind: 'breg' }
   | { kind: 'adapter'; compiledOpenApi?: string }
+
+function entryPresent(path: string): boolean {
+  try {
+    lstatSync(path)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+
+function readBoundedRegularFileUtf8(path: string, maxBytes: number): string {
+  const flags = fsConstants.O_RDONLY
+    | (fsConstants.O_NONBLOCK ?? 0)
+    | (fsConstants.O_NOCTTY ?? 0)
+  const fd = openSync(path, flags)
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile()) {
+      throw new Error('Manifest ' + path + ' must be a regular file.')
+    }
+    if (stat.size > maxBytes) {
+      throw new Error('Manifest ' + path + ' exceeds the ' + maxBytes + '-byte (1 MiB) document limit.')
+    }
+    const chunks: Buffer[] = []
+    let total = 0
+    const chunkSize = 64 * 1024
+    while (true) {
+      const remaining = maxBytes + 1 - total
+      const buf = Buffer.allocUnsafe(Math.min(chunkSize, remaining))
+      const bytesRead = readSync(fd, buf, 0, buf.length, null)
+      if (bytesRead === 0) break
+      total += bytesRead
+      if (total > maxBytes) {
+        throw new Error('Manifest ' + path + ' exceeds the ' + maxBytes + '-byte (1 MiB) document limit.')
+      }
+      chunks.push(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead))
+    }
+    const bytes = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total)
+    try {
+      return utf8Decoder.decode(bytes)
+    } catch {
+      throw new Error('Manifest ' + path + ' is not valid UTF-8.')
+    }
+  } finally {
+    closeSync(fd)
+  }
+}
 
 /**
  * Selection rule for `--register member=/path/to/project`:
@@ -50,20 +99,27 @@ type ProjectSource =
  * - Any other directory selects BReg and compiles with `bregctl`.
  */
 function selectProjectSource(member: string, project: string): ProjectSource {
-  const hasRegistry = existsSync(join(project, 'registry.yaml'))
+  const hasRegistry = entryPresent(join(project, 'registry.yaml'))
   const projectManifest = join(project, 'project.yaml')
-  const hasProject = existsSync(projectManifest)
+  const hasProject = entryPresent(projectManifest)
   if (hasRegistry && hasProject) {
     throw new Error('Project directory for ' + member + ' contains both registry.yaml and project.yaml: ' + project)
   }
   if (!hasProject) return { kind: 'breg' }
-  const manifest = parseYamlManifestHeader(readFileSync(projectManifest, 'utf8'))
-  if (manifest?.apiVersion !== ADAPTER_PROJECT_API_VERSION || manifest.kind !== ADAPTER_PROJECT_KIND) {
+  const source = readBoundedRegularFileUtf8(projectManifest, MAXIMUM_MANIFEST_BYTES)
+  let manifest: YamlManifestHeader
+  try {
+    manifest = parseYamlManifestHeader(source)
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new Error('Invalid project.yaml for ' + member + ' (' + projectManifest + '): ' + reason + '. Expected AdapterProject.')
+  }
+  if (manifest.apiVersion !== ADAPTER_PROJECT_API_VERSION || manifest.kind !== ADAPTER_PROJECT_KIND) {
     throw new Error('Unsupported project.yaml for ' + member + ': expected AdapterProject (' + projectManifest + ').')
   }
   const compiled = join(project, 'generated', 'openapi.json')
-  if (existsSync(compiled)) return { kind: 'adapter', compiledOpenApi: compiled }
-  if (existsSync(join(project, 'pack.yaml'))) return { kind: 'adapter' }
+  if (entryPresent(compiled)) return { kind: 'adapter', compiledOpenApi: compiled }
+  if (entryPresent(join(project, 'pack.yaml'))) return { kind: 'adapter' }
   throw new Error('Adapter project ' + member + ' has no generated/openapi.json and no pack.yaml beside project.yaml. Run adapterctl compile first.')
 }
 

@@ -16,5 +16,8 @@ test('the browser package is publishable at the unified client release version',
   assert.equal(manifest.license, 'Apache-2.0')
   assert.deepEqual(manifest.bin, { 'registry-generate': './registry-generate.js' })
   assert.deepEqual(lock.packages[''].bin, { 'registry-generate': 'registry-generate.js' })
+  assert.deepEqual(manifest.dependencies, { yaml: '2.9.1' })
+  assert.deepEqual(lock.packages[''].dependencies, { yaml: '2.9.1' })
+  assert.equal(lock.packages['node_modules/yaml']?.version, '2.9.1')
   assert.deepEqual(manifest.files, ['dist', 'registry-generate.js', 'LICENSE'])
 })

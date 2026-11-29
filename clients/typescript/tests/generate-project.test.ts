@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -418,6 +418,9 @@ for (const [label, manifest] of [
   ['flow mapping JSON form', '{"apiVersion":"id.registrystack.org/formats/adapter/project/v1alpha1","kind":"AdapterProject"}\n'],
   ['next-line and block scalar values', 'apiVersion:\n  "id.registrystack.org/formats/adapter/project/v1alpha1"\nkind: >-\n  AdapterProject\n'],
   ['unicode escape after multiline sibling', 'notes: |\n  apiVersion: wrong\n  kind: Wrong\napiVersion: "id.registrystack.org/formats/adapter/project/v1alpha1"\nkind: "\\u0041dapterProject"\n'],
+  ['explicit flow mapping key', '{apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1, ? kind: AdapterProject}\n'],
+  ['explicit block mapping keys', '? apiVersion\n: id.registrystack.org/formats/adapter/project/v1alpha1\n? kind\n: AdapterProject\n'],
+  ['UTF-8 BOM with CRLF and YAML 1.2 directive', '\uFEFF%YAML 1.2\r\n---\r\napiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\r\nkind: AdapterProject\r\n'],
 ] as const) {
   test('project generator: selects Adapter project from parsed YAML (' + label + ')', t => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-adapter-yaml-')))
@@ -447,6 +450,16 @@ for (const [label, manifest] of [
   ['duplicate top-level kind', 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: OtherProject\nkind: AdapterProject\n'],
   ['multi-document stream', '---\napiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\n---\nkind: Second\n'],
   ['non-string kind value', 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: [AdapterProject]\n'],
+  ['explicit flow duplicate key', '{apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1, kind: AdapterProject, ? kind: Other}\n'],
+  ['malformed nested flow collection', 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\nmap: [}\n  ]\n'],
+  ['duplicate nested mapping key', 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\nnested: {a: 1, a: 2}\n'],
+  ['YAML anchor on sibling', 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\nshared: &a value\n'],
+  ['YAML alias on sibling', 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\nother: *missing\n'],
+  ['application-specific tag', 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\nextra: !custom value\n'],
+  ['standard explicit tag', 'apiVersion: !!str id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\n'],
+  ['plain merge key', 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\n<<: {a: 1}\n'],
+  ['non-string plain key', 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\n1: value\n'],
+  ['nesting past 128 levels', 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\ndeep: ' + '['.repeat(128) + ']'.repeat(128) + '\n'],
 ] as const) {
   test('project generator: refuses invalid or non-top-level Adapter manifest (' + label + ')', t => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-adapter-yaml-refuse-')))
@@ -504,4 +517,335 @@ test('project generator: quoted Adapter YAML falls back to adapterctl and keeps 
   })
   assert.equal(ambiguous.status, 1, ambiguous.stdout + ambiguous.stderr)
   assert.match(ambiguous.stderr, /both registry\.yaml and project\.yaml/u)
+})
+
+test('project generator: explicit flow key hands off to adapterctl and malformed YAML refuses before compiler', t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-adapter-handoff-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  installLocalPackage(dir, false)
+  const invoked = join(dir, 'invoked')
+  const stub = join(dir, 'adapterctl')
+  writeFileSync(stub, [
+    '#!/bin/sh',
+    'set -eu',
+    'if [ "$1" = --version ]; then printf "adapterctl %s\\n" "$ADAPTER_TEST_VERSION"; exit 0; fi',
+    'printf called > "$ADAPTER_INVOKED_FILE"',
+    '[ "$1" = compile ] && [ -d "$2" ] && [ "$3" = --output ] || exit 2',
+    'cp "$ADAPTER_TEST_OPENAPI" "$4"',
+  ].join('\n'), { mode: 0o755 })
+
+  const validProject = join(dir, 'valid')
+  mkdirSync(validProject)
+  writeFileSync(join(validProject, 'project.yaml'), '{apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1, ? kind: AdapterProject}\n')
+  writeFileSync(join(validProject, 'pack.yaml'), 'apiVersion: id.registrystack.org/formats/adapter/pack/v1alpha1\nkind: AdapterPack\n')
+  const ok = spawnSync(process.execPath, [cli, '--register', 'tracker=' + validProject, '--output', join(dir, 'ok', 'service.ts')], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      RSTACK_BREGCTL_BIN: join(dir, 'missing-bregctl'),
+      RSTACK_ADAPTERCTL_BIN: stub,
+      ADAPTER_TEST_OPENAPI: join(adapterExample, 'generated', 'openapi.json'),
+      ADAPTER_TEST_VERSION: version,
+      ADAPTER_INVOKED_FILE: invoked,
+    },
+  })
+  assert.equal(ok.status, 0, ok.stderr)
+  assert.ok(existsSync(invoked))
+
+  rmSync(invoked, { force: true })
+  const badProject = join(dir, 'bad')
+  mkdirSync(badProject)
+  writeFileSync(join(badProject, 'project.yaml'), '{apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1, kind: AdapterProject, ? kind: Other}\n')
+  writeFileSync(join(badProject, 'pack.yaml'), 'apiVersion: id.registrystack.org/formats/adapter/pack/v1alpha1\nkind: AdapterPack\n')
+  const refused = spawnSync(process.execPath, [cli, '--register', 'tracker=' + badProject, '--output', join(dir, 'bad-out', 'service.ts')], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      RSTACK_BREGCTL_BIN: join(dir, 'missing-bregctl'),
+      RSTACK_ADAPTERCTL_BIN: stub,
+      ADAPTER_TEST_OPENAPI: join(adapterExample, 'generated', 'openapi.json'),
+      ADAPTER_TEST_VERSION: version,
+      ADAPTER_INVOKED_FILE: invoked,
+    },
+  })
+  assert.equal(refused.status, 1, refused.stdout + refused.stderr)
+  assert.match(refused.stderr, /AdapterProject/u)
+  assert.ok(!existsSync(invoked), 'adapterctl must not run for malformed project.yaml')
+})
+
+test('project generator: enforces 1 MiB manifest bound and strict UTF-8 decoding', t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-adapter-bounds-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  installLocalPackage(dir, false)
+  const maxBytes = 1024 * 1024
+  const head = 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\npadding: "'
+  const tail = '"\n'
+  const runFor = (subdir: string, payload: Buffer | string) => {
+    const project = join(dir, subdir)
+    mkdirSync(join(project, 'generated'), { recursive: true })
+    writeFileSync(join(project, 'project.yaml'), payload)
+    cpSync(join(adapterExample, 'generated', 'openapi.json'), join(project, 'generated', 'openapi.json'))
+    return spawnSync(process.execPath, [cli, '--register', 'tracker=' + project, '--output', join(dir, 'out-' + subdir, 'service.ts')], {
+      encoding: 'utf8',
+      env: { ...process.env, RSTACK_BREGCTL_BIN: join(dir, 'missing-bregctl'), RSTACK_ADAPTERCTL_BIN: join(dir, 'missing-adapterctl') },
+    })
+  }
+
+  const exact = head + 'x'.repeat(maxBytes - head.length - tail.length) + tail
+  assert.equal(Buffer.byteLength(exact, 'utf8'), maxBytes)
+  const exactRes = runFor('exact-1mib', exact)
+  assert.equal(exactRes.status, 0, exactRes.stderr)
+
+  const over = Buffer.concat([Buffer.from(exact, 'utf8'), Buffer.from([0xff])])
+  assert.equal(over.length, maxBytes + 1)
+  const overRes = runFor('over-1mib', over)
+  assert.equal(overRes.status, 1, overRes.stdout + overRes.stderr)
+  assert.match(overRes.stderr, /1048576|1 MiB|limit/iu)
+
+  const badUtf8 = Buffer.concat([
+    Buffer.from('apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\n# ', 'utf8'),
+    Buffer.from([0xff, 0xfe, 0x0a]),
+  ])
+  const badUtf8Res = runFor('bad-utf8', badUtf8)
+  assert.equal(badUtf8Res.status, 1, badUtf8Res.stdout + badUtf8Res.stderr)
+  assert.match(badUtf8Res.stderr, /UTF-8/iu)
+})
+
+test('project generator: rejects special files without blocking, allows symlinked regular manifests, and preserves filesystem errors', t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-adapter-fs-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  installLocalPackage(dir, false)
+  const env = { ...process.env, RSTACK_BREGCTL_BIN: join(dir, 'missing-bregctl'), RSTACK_ADAPTERCTL_BIN: join(dir, 'missing-adapterctl') }
+
+  // Symlink to a regular project.yaml works.
+  const targetManifest = join(dir, 'real-project.yaml')
+  writeFileSync(targetManifest, 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\n')
+  const linkedProject = join(dir, 'linked')
+  mkdirSync(join(linkedProject, 'generated'), { recursive: true })
+  symlinkSync(targetManifest, join(linkedProject, 'project.yaml'))
+  cpSync(join(adapterExample, 'generated', 'openapi.json'), join(linkedProject, 'generated', 'openapi.json'))
+  const linkedRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + linkedProject, '--output', join(dir, 'out-linked', 'service.ts')], { encoding: 'utf8', env })
+  assert.equal(linkedRes.status, 0, linkedRes.stderr)
+
+  // Directory at project.yaml is refused as non-regular file.
+  const dirManifestProject = join(dir, 'dir-manifest')
+  mkdirSync(join(dirManifestProject, 'project.yaml'), { recursive: true })
+  const dirManifestRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + dirManifestProject, '--output', join(dir, 'out-dir', 'service.ts')], { encoding: 'utf8', env })
+  assert.equal(dirManifestRes.status, 1, dirManifestRes.stdout + dirManifestRes.stderr)
+  assert.match(dirManifestRes.stderr, /regular file|EISDIR/iu)
+
+  // FIFO and symlink-to-FIFO at project.yaml fail immediately without blocking.
+  if (process.platform !== 'win32') {
+    const fifoProject = join(dir, 'fifo-project')
+    mkdirSync(fifoProject)
+    const fifoPath = join(fifoProject, 'project.yaml')
+    const mkfifo = spawnSync('mkfifo', [fifoPath], { encoding: 'utf8' })
+    assert.equal(mkfifo.status, 0, mkfifo.stderr)
+    const fifoRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + fifoProject, '--output', join(dir, 'out-fifo', 'service.ts')], {
+      encoding: 'utf8', env, timeout: 3000,
+    })
+    assert.equal(fifoRes.error, undefined, 'FIFO read must not time out or block')
+    assert.equal(fifoRes.status, 1, fifoRes.stdout + fifoRes.stderr)
+    assert.match(fifoRes.stderr, /regular file/iu)
+
+    const fifoLinkProject = join(dir, 'fifo-link-project')
+    mkdirSync(fifoLinkProject)
+    symlinkSync(fifoPath, join(fifoLinkProject, 'project.yaml'))
+    const fifoLinkRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + fifoLinkProject, '--output', join(dir, 'out-fifo-link', 'service.ts')], {
+      encoding: 'utf8', env, timeout: 3000,
+    })
+    assert.equal(fifoLinkRes.error, undefined, 'symlink-to-FIFO read must not time out or block')
+    assert.equal(fifoLinkRes.status, 1, fifoLinkRes.stdout + fifoLinkRes.stderr)
+    assert.match(fifoLinkRes.stderr, /regular file/iu)
+
+    if (existsSync('/dev/zero')) {
+      const devZeroProject = join(dir, 'dev-zero-project')
+      mkdirSync(devZeroProject)
+      symlinkSync('/dev/zero', join(devZeroProject, 'project.yaml'))
+      const devZeroRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + devZeroProject, '--output', join(dir, 'out-dev-zero', 'service.ts')], {
+        encoding: 'utf8', env, timeout: 3000,
+      })
+      assert.equal(devZeroRes.error, undefined, 'character device read must not block')
+      assert.equal(devZeroRes.status, 1, devZeroRes.stdout + devZeroRes.stderr)
+      assert.match(devZeroRes.stderr, /regular file/iu)
+    }
+  }
+
+  // Dangling symlink at project.yaml does not fall through to BReg.
+  const danglingProject = join(dir, 'dangling-project')
+  mkdirSync(danglingProject)
+  symlinkSync(join(dir, 'does-not-exist.yaml'), join(danglingProject, 'project.yaml'))
+  const danglingRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + danglingProject, '--output', join(dir, 'out-dangling', 'service.ts')], { encoding: 'utf8', env })
+  assert.equal(danglingRes.status, 1, danglingRes.stdout + danglingRes.stderr)
+  assert.doesNotMatch(danglingRes.stderr, /Cannot find bregctl/u)
+  assert.match(danglingRes.stderr, /ENOENT|project\.yaml/u)
+
+  // Dangling symlink at registry.yaml beside valid project.yaml still triggers two-marker refusal.
+  const danglingAmbiguous = join(dir, 'dangling-ambiguous')
+  mkdirSync(join(danglingAmbiguous, 'generated'), { recursive: true })
+  symlinkSync(join(dir, 'missing-registry.yaml'), join(danglingAmbiguous, 'registry.yaml'))
+  writeFileSync(join(danglingAmbiguous, 'project.yaml'), 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\n')
+  cpSync(join(adapterExample, 'generated', 'openapi.json'), join(danglingAmbiguous, 'generated', 'openapi.json'))
+  const danglingAmbRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + danglingAmbiguous, '--output', join(dir, 'out-dangling-amb', 'service.ts')], { encoding: 'utf8', env })
+  assert.equal(danglingAmbRes.status, 1, danglingAmbRes.stdout + danglingAmbRes.stderr)
+  assert.match(danglingAmbRes.stderr, /both registry\.yaml and project\.yaml/u)
+
+  // Non-directory generated path preserves ENOTDIR rather than silently falling back to pack.yaml.
+  const badGenerated = join(dir, 'bad-generated')
+  mkdirSync(badGenerated)
+  writeFileSync(join(badGenerated, 'project.yaml'), 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\n')
+  writeFileSync(join(badGenerated, 'pack.yaml'), 'apiVersion: id.registrystack.org/formats/adapter/pack/v1alpha1\nkind: AdapterPack\n')
+  writeFileSync(join(badGenerated, 'generated'), 'not a directory\n')
+  const badGenRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + badGenerated, '--output', join(dir, 'out-bad-gen', 'service.ts')], { encoding: 'utf8', env })
+  assert.equal(badGenRes.status, 1, badGenRes.stdout + badGenRes.stderr)
+  assert.match(badGenRes.stderr, /ENOTDIR/u)
+
+  // Permission-denied lookups preserve EACCES instead of treating markers as absent.
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    const lockedDir = join(dir, 'locked-dir')
+    mkdirSync(lockedDir)
+    writeFileSync(join(lockedDir, 'project.yaml'), 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\n')
+    chmodSync(lockedDir, 0o000)
+    try {
+      const lockedDirRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + lockedDir, '--output', join(dir, 'out-locked-dir', 'service.ts')], { encoding: 'utf8', env })
+      assert.equal(lockedDirRes.status, 1, lockedDirRes.stdout + lockedDirRes.stderr)
+      assert.doesNotMatch(lockedDirRes.stderr, /Cannot find bregctl/u)
+      assert.match(lockedDirRes.stderr, /EACCES/u)
+    } finally {
+      chmodSync(lockedDir, 0o755)
+    }
+
+    const lockedManifestDir = join(dir, 'locked-manifest')
+    mkdirSync(lockedManifestDir)
+    const lockedManifest = join(lockedManifestDir, 'project.yaml')
+    writeFileSync(lockedManifest, 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\n')
+    chmodSync(lockedManifest, 0o000)
+    try {
+      const lockedManifestRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + lockedManifestDir, '--output', join(dir, 'out-locked-manifest', 'service.ts')], { encoding: 'utf8', env })
+      assert.equal(lockedManifestRes.status, 1, lockedManifestRes.stdout + lockedManifestRes.stderr)
+      assert.doesNotMatch(lockedManifestRes.stderr, /Cannot find bregctl/u)
+      assert.match(lockedManifestRes.stderr, /EACCES/u)
+    } finally {
+      chmodSync(lockedManifest, 0o644)
+    }
+
+    const lockedGenerated = join(dir, 'locked-generated')
+    mkdirSync(join(lockedGenerated, 'generated'), { recursive: true })
+    writeFileSync(join(lockedGenerated, 'project.yaml'), 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\n')
+    writeFileSync(join(lockedGenerated, 'pack.yaml'), 'apiVersion: id.registrystack.org/formats/adapter/pack/v1alpha1\nkind: AdapterPack\n')
+    chmodSync(join(lockedGenerated, 'generated'), 0o000)
+    try {
+      const lockedGenRes = spawnSync(process.execPath, [cli, '--register', 'tracker=' + lockedGenerated, '--output', join(dir, 'out-locked-gen', 'service.ts')], { encoding: 'utf8', env })
+      assert.equal(lockedGenRes.status, 1, lockedGenRes.stdout + lockedGenRes.stderr)
+      assert.doesNotMatch(lockedGenRes.stderr, /Cannot find adapterctl/u)
+      assert.match(lockedGenRes.stderr, /EACCES/u)
+    } finally {
+      chmodSync(join(lockedGenerated, 'generated'), 0o755)
+    }
+  }
+})
+
+test('project generator: packed installed package runs generator with yaml and keeps browser build free of yaml/node imports', async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-packed-pkg-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const tsc = join(root, 'node_modules/typescript/bin/tsc')
+  const stage = join(dir, 'stage')
+  mkdirSync(stage)
+  for (const file of ['package.json', 'registry-generate.js', 'LICENSE', 'README.md']) {
+    cpSync(join(root, file), join(stage, file))
+  }
+  const browserBuild = spawnSync(process.execPath, [tsc, '-p', join(root, 'tsconfig.browser.json'), '--outDir', join(stage, 'dist')], { encoding: 'utf8' })
+  assert.equal(browserBuild.status, 0, browserBuild.stdout + browserBuild.stderr)
+
+  // Verify no browser build artifact imports yaml, manifest-yaml, or node:* modules.
+  const browserFiles: string[] = []
+  const walk = (current: string) => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const full = join(current, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else browserFiles.push(full)
+    }
+  }
+  walk(join(stage, 'dist'))
+  assert.ok(browserFiles.length > 0)
+  for (const file of browserFiles) {
+    const contents = readFileSync(file, 'utf8')
+    assert.doesNotMatch(contents, /(?:from|import)\s+['"](?:yaml|node:|\.?\.\/manifest-yaml)/u, file + ' must not import yaml or node modules')
+  }
+
+  const generatorBuild = spawnSync(process.execPath, [tsc, '-p', join(root, 'tsconfig.generator.json'), '--outDir', join(stage, 'dist')], { encoding: 'utf8' })
+  assert.equal(generatorBuild.status, 0, generatorBuild.stdout + generatorBuild.stderr)
+
+  const tarballs = join(dir, 'tarballs')
+  mkdirSync(tarballs)
+  const packPkg = spawnSync('npm', ['pack', stage, '--ignore-scripts', '--pack-destination', tarballs], { encoding: 'utf8' })
+  assert.equal(packPkg.status, 0, packPkg.stdout + packPkg.stderr)
+  const pkgTgz = join(tarballs, packPkg.stdout.trim().split('\n').at(-1)!)
+  const packYaml = spawnSync('npm', ['pack', join(root, 'node_modules/yaml'), '--ignore-scripts', '--pack-destination', tarballs], { encoding: 'utf8' })
+  assert.equal(packYaml.status, 0, packYaml.stdout + packYaml.stderr)
+  const yamlTgz = join(tarballs, packYaml.stdout.trim().split('\n').at(-1)!)
+
+  const app = join(dir, 'app')
+  mkdirSync(app)
+  const install = spawnSync('npm', ['--prefix', app, 'install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', pkgTgz, yamlTgz], { encoding: 'utf8' })
+  assert.equal(install.status, 0, install.stdout + install.stderr)
+
+  const bin = join(app, 'node_modules', '.bin', 'registry-generate')
+  const help = spawnSync(bin, ['--help'], { encoding: 'utf8' })
+  assert.equal(help.status, 0, help.stderr)
+
+  const project = join(dir, 'explicit-adapter')
+  mkdirSync(join(project, 'generated'), { recursive: true })
+  writeFileSync(join(project, 'project.yaml'), '{apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1, ? kind: AdapterProject}\n')
+  cpSync(join(adapterExample, 'generated', 'openapi.json'), join(project, 'generated', 'openapi.json'))
+  const generatedOut = join(app, 'src', 'service.ts')
+  const genOk = spawnSync(bin, ['--register', 'tracker=' + project, '--output', generatedOut], {
+    encoding: 'utf8',
+    env: { ...process.env, RSTACK_BREGCTL_BIN: join(dir, 'missing-bregctl'), RSTACK_ADAPTERCTL_BIN: join(dir, 'missing-adapterctl') },
+  })
+  assert.equal(genOk.status, 0, genOk.stderr)
+  assert.ok(existsSync(join(app, 'src', 'service.tracker.ts')))
+
+  const packOnly = join(dir, 'pack-only-adapter')
+  mkdirSync(packOnly)
+  writeFileSync(join(packOnly, 'project.yaml'), '{apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1, ? kind: AdapterProject}\n')
+  writeFileSync(join(packOnly, 'pack.yaml'), 'apiVersion: id.registrystack.org/formats/adapter/pack/v1alpha1\nkind: AdapterPack\n')
+  const adapterStub = join(dir, 'adapterctl')
+  writeFileSync(adapterStub, [
+    '#!/bin/sh',
+    'set -eu',
+    '[ "$1" != --version ] || { printf "adapterctl %s\\n" "$ADAPTER_TEST_VERSION"; exit 0; }',
+    '[ "$1" = compile ] && [ -d "$2" ] && [ "$3" = --output ] || exit 2',
+    'cp "$ADAPTER_TEST_OPENAPI" "$4"',
+  ].join('\n'), { mode: 0o755 })
+  const handoffOut = join(app, 'handoff', 'service.ts')
+  const genHandoff = spawnSync(bin, ['--register', 'tracker=' + packOnly, '--output', handoffOut], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      RSTACK_BREGCTL_BIN: join(dir, 'missing-bregctl'),
+      RSTACK_ADAPTERCTL_BIN: adapterStub,
+      ADAPTER_TEST_OPENAPI: join(adapterExample, 'generated', 'openapi.json'),
+      ADAPTER_TEST_VERSION: version,
+    },
+  })
+  assert.equal(genHandoff.status, 0, genHandoff.stderr)
+  assert.ok(existsSync(join(app, 'handoff', 'service.tracker.ts')))
+
+  const badProject = join(dir, 'bad-adapter')
+  mkdirSync(join(badProject, 'generated'), { recursive: true })
+  writeFileSync(join(badProject, 'project.yaml'), '{apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1, kind: AdapterProject, ? kind: Other}\n')
+  cpSync(join(adapterExample, 'generated', 'openapi.json'), join(badProject, 'generated', 'openapi.json'))
+  const genBad = spawnSync(bin, ['--register', 'tracker=' + badProject, '--output', join(app, 'bad', 'service.ts')], {
+    encoding: 'utf8',
+    env: { ...process.env, RSTACK_BREGCTL_BIN: join(dir, 'missing-bregctl'), RSTACK_ADAPTERCTL_BIN: join(dir, 'missing-adapterctl') },
+  })
+  assert.equal(genBad.status, 1, genBad.stdout + genBad.stderr)
+  assert.match(genBad.stderr, /AdapterProject/u)
+
+  // Verify the installed browser entrypoints load without yaml.
+  const installedBrowser = await import(join(app, 'node_modules', name, 'dist', 'browser.js'))
+  assert.equal(typeof installedBrowser.RegistryError, 'function')
+  const installedAdapter = await import(join(app, 'node_modules', name, 'dist', 'generated', 'adapter-dhis2-tracker.js'))
+  assert.equal(typeof installedAdapter.Client, 'function')
 })
