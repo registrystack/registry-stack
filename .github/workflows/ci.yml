@@ -1867,14 +1867,21 @@ jobs:
           BREG_POSTGRES_LANE: ${{ matrix.lane }}
         run: products/breg/scripts/test-postgres.sh --lane "$BREG_POSTGRES_LANE"
 
+      # Reuse the immediate-action harness's PostgreSQL feature build while
+      # keeping the directly eligible matrix within its runner-slot budget.
+      - name: Base Registry Engine long PostgreSQL journeys
+        if: matrix.lane == 'immediate-actions'
+        run: products/breg/scripts/test-postgres.sh --lane postgres:4/4
+
       # The fixture provisions its own databases and roles through the job's
       # BREG_TEST_DATABASE_URL. postgres-test enables its loopback plaintext
       # database. Each single-copy proof is pinned to one PostgreSQL shard so
       # it still executes exactly once while balancing shard wall time: the
-      # first shard carries the Evidence proof's build, the second the citizen
-      # journey, the third the worker and S3 runs.
+      # first shard carries Evidence, the second the native MCP journeys,
+      # the third worker and S3, and the fourth selected long integration
+      # harnesses moved from the third shard.
       - name: Native citizen gateway and review authority journey
-        if: matrix.lane == 'postgres:2/3'
+        if: matrix.lane == 'postgres:2/4'
         shell: bash
         env:
           BREG_BIN: ${{ github.workspace }}/target/debug/breg
@@ -1889,7 +1896,7 @@ jobs:
           grep -q 'test result: ok\. 1 passed' "${RUNNER_TEMP}/breg-native-citizen.log" || { echo "::error::expected one passing native citizen authority journey"; exit 1; }
 
       - name: Native delegated staff MCP authority journey
-        if: matrix.lane == 'postgres:2/3'
+        if: matrix.lane == 'postgres:2/4'
         shell: bash
         env:
           BREG_BIN: ${{ github.workspace }}/target/debug/breg
@@ -1915,7 +1922,7 @@ jobs:
       # need postgres-test; keep the production-feature variants in the runner.
       # External-issuer cases compile here and execute only in their opt-in runner.
       - name: Base Registry Engine PostgreSQL worker and startup tests
-        if: matrix.lane == 'postgres:3/3'
+        if: matrix.lane == 'postgres:3/4'
         run: cargo test --locked -p registry-breg --features postgres-test,tooling,schema --lib --test startup_http --test runtime_config --test issuer_portability -- --test-threads=1
 
       # The transactional harness uses its own roles over the initial local
@@ -1963,7 +1970,7 @@ jobs:
         run: cargo test --locked -p registry-bregctl --features wasm --test wasm_test_lifecycle --test publicschema_inline_value_lists -- --ignored --exact
 
       - name: Base Registry Engine real S3 attachment storage
-        if: matrix.lane == 'postgres:3/3'
+        if: matrix.lane == 'postgres:3/4'
         run: bash products/breg/scripts/test-attachment-s3.sh
 
       - name: Base Registry Engine clean-checkout adopter workflow

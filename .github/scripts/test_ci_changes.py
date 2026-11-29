@@ -3065,7 +3065,7 @@ class CiChangesTest(unittest.TestCase):
             "      - name: Native citizen gateway and review authority journey\n", 1
         )[1].split("\n      # The native worker", 1)[0]
         # The journey runs exactly once, on the second PostgreSQL shard.
-        self.assertIn("if: matrix.lane == 'postgres:2/3'", step)
+        self.assertIn("if: matrix.lane == 'postgres:2/4'", step)
         self.assertIn("shell: bash", step)
         # The fixture reads the job-wide BREG_TEST_DATABASE_URL directly.
         self.assertIn('echo "BREG_TEST_DATABASE_URL=', job)
@@ -3108,10 +3108,10 @@ class CiChangesTest(unittest.TestCase):
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,), pull_request=True, ci_full=True)
                 self.assertTrue(outputs["breg_contracts"])
-                self.assertIn("postgres:2/3", outputs["breg_contracts_lanes"])
+                self.assertIn("postgres:2/4", outputs["breg_contracts_lanes"])
         steps = self.workflow_jobs["breg-contracts"]["steps"]
         step = next(item for item in steps if item.get("name") == "Native delegated staff MCP authority journey")
-        self.assertEqual(step["if"], "matrix.lane == 'postgres:2/3'")
+        self.assertEqual(step["if"], "matrix.lane == 'postgres:2/4'")
         self.assertEqual(step["shell"], "bash")
         run = step["run"]
         for token in (
@@ -5022,7 +5022,17 @@ class EventScopedSelectionTest(unittest.TestCase):
             for name in heavy:
                 with self.subTest(event=event, output=name):
                     self.assertTrue(outputs[name])
-            self.assertEqual(list(BREG_CONTRACTS_LANES), outputs["breg_contracts_lanes"])
+            self.assertEqual(
+                [
+                    "contracts",
+                    "contracts-journeys",
+                    "postgres:1/4",
+                    "postgres:2/4",
+                    "postgres:3/4",
+                    "immediate-actions",
+                ],
+                outputs["breg_contracts_lanes"],
+            )
 
         # Path gating still applies in the merge queue.
         unrelated = classify(self.workspace, ("README.md",))

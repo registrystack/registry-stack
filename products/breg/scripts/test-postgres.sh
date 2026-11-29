@@ -3,8 +3,7 @@ set -euo pipefail
 
 usage() {
   printf '%s\n' 'Usage: test-postgres.sh [--lane all|postgres|postgres:SHARD/OF|immediate-actions]' >&2
-  printf '%s\n' 'A postgres:I/N lane value runs only the targets whose position in the owned' >&2
-  printf '%s\n' 'lists falls to shard I of N (N >= 2); plain postgres runs every target.' >&2
+  printf '%s\n' 'A postgres:I/N lane runs shard I of N (N >= 2); plain postgres runs every target.' >&2
 }
 
 # Local runs retain the full suite; CI isolates the complete slow action target
@@ -166,16 +165,26 @@ immediate_action_targets=(
   postgres_immediate_actions
 )
 
-# Round-robin over each list's order, so related groups (history, statistics,
-# proposals) spread across shards instead of pooling on one of them. Every
-# target of a sharded lane still runs exactly once across the shard set.
+# Round-robin over each list's order spreads related tests across shards.
+# The four-shard CI layout retains the first three shards' assignments except
+# for the long-running harnesses pinned to the fourth shard.
 run_sharded_targets() {
   # $1: the feature set; remaining arguments: the owned target list.
   local features=$1
   shift
   local flags=() two_thread_flags=() position=0 selected=0 serial_record_timers=0 target
+  local round_robin_count=$shard_count target_shard
+  if ((shard_count == 4)); then
+    round_robin_count=3
+  fi
   for target in "$@"; do
-    if ((position % shard_count + 1 == shard_index)); then
+    target_shard=$((position % round_robin_count + 1))
+    case "$shard_count:$target" in
+      4:postgres_disclosure | 4:postgres_hook_changes | 4:postgres_package | 4:postgres_proposal_review_delivery)
+        target_shard=4
+        ;;
+    esac
+    if ((target_shard == shard_index)); then
       selected=1
       if [[ "$target" == postgres_record_timers ]]; then
         serial_record_timers=1
