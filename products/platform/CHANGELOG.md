@@ -79,8 +79,8 @@
 
 - Generated TypeScript services export a Proposal type for each register member, such as `FacilityProposal`, with that member's Action types.
 
-- `rstack client generate --help` explains that a selected release sets `RSTACK_BREGCTL_BIN` to its installed `bregctl`.
-- `rstack client generate` reports `rstack.client.bregctl-missing` when it cannot resolve `bregctl`.
+- `rstack client generate --help` explains which project inputs need a compiler and where the command looks for it.
+- `rstack client generate` uses only the compilers its inputs require. Precompiled Adapter projects use `generated/openapi.json` directly. If the selected release lacks a required compiler, the generator reports `rstack.client.bregctl-missing` or `rstack.client.adapterctl-missing` with the install command.
 
 - `rstack client generate` reads the generator entry in the installed `@registrystack/client` package, including pnpm installations, and refuses entries outside that package.
 

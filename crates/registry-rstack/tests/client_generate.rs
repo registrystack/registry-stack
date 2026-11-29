@@ -188,7 +188,7 @@ fn does_not_lookup_from_the_working_directory() {
     );
 }
 
-fn activate_release(root: &Path, with_breg: bool) {
+fn activate_release(root: &Path, tools: &[(&str, &str, &str)]) {
     let store = GenerationStore::new(root.join("install"), root.join("path-bin"));
     let mutation = store.lock_mutation().unwrap();
     let stage = mutation.stage_generation("v0.49.0-test").unwrap();
@@ -201,26 +201,26 @@ fn activate_release(root: &Path, with_breg: bool) {
     } else {
         ""
     };
-    let asset = json!({
-        "name": format!("bregctl-v0.49.0-{platform}{suffix}"),
-        "size": 1,
-        "sha256": "a".repeat(64)
-    });
     let mut components = json!({});
     let mut payloads = Vec::new();
     let mut selected = Vec::new();
-    if with_breg {
-        let directory = path.join("components/breg/bregctl");
+    for &(component, binary, contents) in tools {
+        let asset = json!({
+            "name": format!("{binary}-v0.49.0-{platform}{suffix}"),
+            "size": 1,
+            "sha256": "a".repeat(64)
+        });
+        let directory = path.join("components").join(component).join(binary);
         fs::create_dir_all(&directory).unwrap();
-        fs::write(directory.join("bregctl"), "fixture").unwrap();
-        components["breg"] = json!({
-            "entrypoint": "bregctl", "dependencies": [],
+        executable(&directory.join(binary), contents);
+        components[component] = json!({
+            "entrypoint": binary, "dependencies": [],
             "platforms": { (platform): { "assets": [asset], "capabilities": {} }}
         });
         let mut payload = asset;
         payload["kind"] = json!("binary");
         payloads.push(payload);
-        selected.push("breg");
+        selected.push(component);
     }
     fs::write(path.join("manifest.json"), json!({
         "schema_version": "registry-stack.release-candidate.v2",
@@ -252,7 +252,7 @@ fn passes_the_selected_release_bregctl_instead_of_the_override() {
         Some(VALID_PACKAGE),
         false,
         |root| {
-            activate_release(root, true);
+            activate_release(root, &[("breg", "bregctl", "fixture")]);
         },
         |_| {},
     );
@@ -269,7 +269,7 @@ fn passes_the_selected_release_bregctl_instead_of_the_override() {
 }
 
 #[test]
-fn names_missing_bregctl_with_and_without_a_selected_release() {
+fn distinguishes_missing_selected_compiler_from_unselected_lookup() {
     for selected in [true, false] {
         let output = invoke(
             true,
@@ -277,7 +277,7 @@ fn names_missing_bregctl_with_and_without_a_selected_release() {
             false,
             |root| {
                 if selected {
-                    activate_release(root, false);
+                    activate_release(root, &[]);
                 }
             },
             |command| {
@@ -286,9 +286,223 @@ fn names_missing_bregctl_with_and_without_a_selected_release() {
                 }
             },
         );
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(stderr.contains("rstack.client.bregctl-missing"), "{stderr}");
-        assert!(stderr.contains("rstack install breg"), "{stderr}");
+        assert_eq!(output.status.code(), Some(7), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            stdout.lines().next(),
+            Some(if selected { "/dev/null/bregctl" } else { "" })
+        );
+    }
+}
+
+fn executable(path: &Path, contents: &str) {
+    fs::write(path, contents).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+const ADAPTER_COMPILER: &str = r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then
+    printf 'adapterctl %s\n' "$TEST_VERSION"
+    exit
+fi
+[ "$1" = compile ] && [ "$3" = --output ]
+/bin/cp "$TEST_ADAPTER_OPENAPI" "$4"
+"#;
+
+const BREG_COMPILER: &str = r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then
+    printf 'bregctl %s\n' "$TEST_VERSION"
+    exit
+fi
+[ "$1" = generate ] && [ "$2" = openapi ] && [ "$4" = --output ]
+/bin/mkdir -p "$5/generated"
+/bin/cp "$TEST_BREG_OPENAPI" "$5/generated/openapi.json"
+"#;
+
+#[test]
+#[ignore = "requires Node.js 24 and an npm-installed local package (RSTACK_TEST_CLIENT_PACKAGE)"]
+fn unselected_generation_uses_only_required_compilers() {
+    check_installed_package_generation(false, false);
+}
+
+#[test]
+#[ignore = "requires Node.js 24 and an npm-installed local package (RSTACK_TEST_CLIENT_PACKAGE)"]
+fn selected_generation_uses_only_required_compilers() {
+    check_installed_package_generation(true, false);
+}
+
+#[test]
+#[ignore = "requires Node.js 24 and an npm-installed local package (RSTACK_TEST_CLIENT_PACKAGE)"]
+fn unselected_compiled_adapter_needs_no_compilers() {
+    check_installed_package_generation(false, true);
+}
+
+#[test]
+#[ignore = "requires Node.js 24 and an npm-installed local package (RSTACK_TEST_CLIENT_PACKAGE)"]
+fn selected_compiled_adapter_needs_no_compilers() {
+    check_installed_package_generation(true, true);
+}
+
+fn check_installed_package_generation(selected_release: bool, compiled_adapter: bool) {
+    let package = std::path::PathBuf::from(
+        std::env::var_os("RSTACK_TEST_CLIENT_PACKAGE")
+            .expect("set the installed @registrystack/client package path"),
+    )
+    .canonicalize()
+    .unwrap();
+    let package_manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(package.join("package.json")).unwrap()).unwrap();
+    let version = package_manifest["version"].as_str().unwrap();
+    let node = Command::new("node")
+        .args(["-p", "process.execPath"])
+        .output()
+        .unwrap();
+    assert!(node.status.success(), "{node:?}");
+    let node = String::from_utf8(node.stdout).unwrap();
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let adapter_openapi =
+        repository.join("products/adapter/examples/dhis2-tracker/generated/openapi.json");
+    let breg_openapi = repository.join("clients/typescript/tests/fixtures/breg-list.openapi.json");
+
+    let adapter = ("adapter", "adapterctl", ADAPTER_COMPILER);
+    let breg = ("breg", "bregctl", BREG_COMPILER);
+    let tracker = ["tracker=adapter"];
+    let records = ["records=breg"];
+    let mixed = [tracker[0], records[0]];
+    let compiled_cases = [("compiled Adapter", tracker.as_slice(), &[][..], None)];
+    let unselected_cases = [
+        ("source Adapter", tracker.as_slice(), &[adapter][..], None),
+        (
+            "missing Adapter",
+            &tracker,
+            &[],
+            Some("Cannot find adapterctl"),
+        ),
+        ("missing BReg", &records, &[], Some("Cannot find bregctl")),
+    ];
+    let selected_cases = [
+        ("source Adapter", tracker.as_slice(), &[adapter][..], None),
+        (
+            "missing Adapter",
+            &tracker,
+            &[],
+            Some("rstack install adapter"),
+        ),
+        ("missing BReg", &records, &[], Some("rstack install breg")),
+        (
+            "mixed without BReg",
+            &mixed,
+            &[adapter],
+            Some("rstack install breg"),
+        ),
+        (
+            "mixed without Adapter",
+            &mixed,
+            &[breg],
+            Some("rstack install adapter"),
+        ),
+        ("mixed", &mixed, &[adapter, breg], None),
+    ];
+    let cases = match (selected_release, compiled_adapter) {
+        (_, true) => compiled_cases.as_slice(),
+        (false, false) => unselected_cases.as_slice(),
+        (true, false) => selected_cases.as_slice(),
+    };
+
+    for &(name, registers, tools, expected) in cases {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let bin = root.join("path-bin");
+        fs::create_dir(&bin).unwrap();
+        symlink(node.trim(), bin.join("node")).unwrap();
+        fs::create_dir_all(root.join("application/node_modules/@registrystack")).unwrap();
+        symlink(&package, root.join(PACKAGE)).unwrap();
+        fs::create_dir(root.join("adapter")).unwrap();
+        fs::write(
+            root.join("adapter/project.yaml"),
+            "apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1
+kind: AdapterProject
+",
+        )
+        .unwrap();
+        fs::write(
+            root.join("adapter/pack.yaml"),
+            "apiVersion: id.registrystack.org/formats/adapter/pack/v1alpha1
+kind: AdapterPack
+",
+        )
+        .unwrap();
+        if compiled_adapter {
+            fs::create_dir(root.join("adapter/generated")).unwrap();
+            fs::copy(
+                &adapter_openapi,
+                root.join("adapter/generated/openapi.json"),
+            )
+            .unwrap();
+        }
+        fs::create_dir(root.join("breg")).unwrap();
+        fs::write(
+            root.join("breg/registry.yaml"),
+            "kind: RegistryProject
+",
+        )
+        .unwrap();
+
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rstack"));
+        command
+            .current_dir(root)
+            .env("PATH", &bin)
+            .env_remove("RSTACK_BREGCTL_BIN")
+            .env_remove("RSTACK_ADAPTERCTL_BIN")
+            .env("TEST_VERSION", version)
+            .env("TEST_ADAPTER_OPENAPI", &adapter_openapi)
+            .env("TEST_BREG_OPENAPI", &breg_openapi)
+            .arg("--install-root")
+            .arg(root.join("install"))
+            .arg("--bin-dir")
+            .arg(&bin)
+            .args(["client", "generate", "--output", "application/service.ts"]);
+        if selected_release {
+            activate_release(root, tools);
+            // A selected release must ignore both ambient resolution routes,
+            // including when it does not provide the required compiler.
+            for (tool, variable) in [
+                ("bregctl", "RSTACK_BREGCTL_BIN"),
+                ("adapterctl", "RSTACK_ADAPTERCTL_BIN"),
+            ] {
+                let decoy = bin.join(tool);
+                executable(&decoy, "#!/bin/sh\nexit 97\n");
+                command.env(variable, decoy);
+            }
+        } else {
+            for &(_, tool, script) in tools {
+                executable(&bin.join(tool), script);
+            }
+        }
+        for register in registers {
+            command.args(["--register", register]);
+        }
+        let output = command.output().unwrap();
+        if let Some(expected) = expected {
+            assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(expected),
+                "{name}: {output:?}"
+            );
+            assert!(!root.join("application/service.ts").exists(), "{name}");
+        } else {
+            assert!(output.status.success(), "{name}: {output:?}");
+            assert!(root.join("application/service.ts").is_file(), "{name}");
+            for register in registers {
+                let (member, _) = register.split_once('=').unwrap();
+                assert!(
+                    root.join(format!("application/service.{member}.ts"))
+                        .is_file(),
+                    "{name}"
+                );
+            }
+        }
     }
 }
