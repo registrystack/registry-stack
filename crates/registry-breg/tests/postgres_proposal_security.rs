@@ -1663,7 +1663,10 @@ async fn progress_authority(
     axum::extract::RawQuery(query): axum::extract::RawQuery,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    assert_eq!(query.as_deref(), Some("include=progress"));
+    assert_eq!(
+        query.as_deref(),
+        Some("include=progress&accessProfile=producer")
+    );
     let call = state.calls.fetch_add(1, Ordering::SeqCst);
     if call == 0 {
         state.entered.notify_one();
