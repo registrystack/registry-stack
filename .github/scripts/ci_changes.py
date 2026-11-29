@@ -362,6 +362,7 @@ TYPESCRIPT_CLIENT_INPUTS = (
     "products/scheduling/generated/registry-scheduling.openapi.json",
     "products/breg/generated/minimal/generated/openapi.json",
     "products/breg/generated/facility/generated/openapi.json",
+    "products/adapter/examples/dhis2-tracker/generated/openapi.json",
     "crates/registry-platform-crypto/tests/fixtures/standard-webhooks.json",
 )
 DISCOVERY_PROVIDER_INPUTS = DISCOVERY_PROVIDER_IMPLEMENTATION_INPUTS + (
