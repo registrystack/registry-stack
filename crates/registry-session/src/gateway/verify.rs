@@ -219,8 +219,13 @@ pub fn verify_assembled(
     assembled: &Path,
     posture: DeclaredPosture,
 ) -> Result<PostureReport, GatewayError> {
-    let loaded = load_for_gateway(runtime_config, posture)?;
-    let expected = Expected::new(&loaded.config)?;
+    let loaded = load_for_gateway(runtime_config, posture)?.loaded;
+    verify_loaded(&loaded.config, assembled)?;
+    Ok(loaded.posture)
+}
+
+pub(super) fn verify_loaded(config: &RuntimeConfig, assembled: &Path) -> Result<(), GatewayError> {
+    let expected = Expected::new(config)?;
     let metadata = fs::metadata(assembled).map_err(|error| io_error(assembled, &error))?;
     if metadata.len() > MAXIMUM_ASSEMBLED_BYTES {
         return Err(GatewayError::Assembled(vec![
@@ -232,7 +237,7 @@ pub fn verify_assembled(
     let document = Reader::new(assembled.display().to_string())
         .with_hook(&mut reading)
         .scan(&bytes)
-        .map_err(|report| GatewayError::Assembled(vec![report.render_human()]))?
+        .map_err(GatewayError::AssembledSyntax)?
         .ok_or_else(|| {
             GatewayError::Assembled(vec!["the assembled configuration is empty".to_owned()])
         })?
@@ -282,7 +287,7 @@ pub fn verify_assembled(
     }
     redirects_in(&document, &mut findings);
     if findings.is_empty() {
-        Ok(loaded.posture)
+        Ok(())
     } else {
         Err(GatewayError::Assembled(findings))
     }
@@ -1002,7 +1007,7 @@ fn configures_own_filter(value: &Value) -> bool {
 /// segment boundary, as the generated `path_separated_prefix` match does. A
 /// `?` is a boundary too: a host `prefix` match reads the query, so a value
 /// that goes on with `?` matches the prefix's own path.
-fn lies_under(path: &str, prefix: &str) -> bool {
+pub(super) fn lies_under(path: &str, prefix: &str) -> bool {
     path.len() >= prefix.len()
         && path.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
         && (prefix.ends_with('/')
@@ -1635,6 +1640,207 @@ mod tests {
     }
 
     #[test]
+    fn checked_routes_publish_only_selected_public_fields_after_verification() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let root = directory
+            .path()
+            .canonicalize()
+            .expect("canonical directory");
+        let runtime = root.join("runtime.yaml");
+        let envoy = root.join("envoy.yaml");
+        fs::write(&runtime, FIXTURE).expect("write runtime");
+        fs::write(&envoy, assembled().to_string()).expect("write assembled file");
+        let export = |ids: &[&str], out: &mut dyn std::io::Write, diagnostics: &mut Vec<u8>| {
+            crate::gateway::emit_checked_routes(
+                &runtime,
+                &envoy,
+                TEST_PRODUCTION,
+                &ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>(),
+                out,
+                diagnostics,
+            )
+        };
+        let (mut out, mut diagnostics) = (Vec::new(), Vec::new());
+        assert_eq!(
+            export(&["registry", "casework"], &mut out, &mut diagnostics),
+            0
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out).expect("declaration"),
+            json!({
+                "apiVersion": "id.registrystack.org/formats/platform/session-checked-routes/v1alpha1",
+                "kind": "PlatformSessionCheckedRoutes",
+                "routes": [
+                    {"id":"casework","product":"casework","prefix":"/api/casework/","signIns":["staff"]},
+                    {"id":"registry","product":"breg","prefix":"/api/registry/","signIns":["citizen","staff"]}
+                ]
+            })
+        );
+        for ids in [
+            &["casework"][..],
+            &["registry", "registry"],
+            &["apply"],
+            &["functions"],
+        ] {
+            out.clear();
+            assert_eq!(export(ids, &mut out, &mut diagnostics), 1);
+            assert!(out.is_empty());
+        }
+        struct FailingSink {
+            accepted: usize,
+            limit: usize,
+        }
+        impl std::io::Write for FailingSink {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                let count = bytes.len().min(self.limit - self.accepted);
+                if count == 0 {
+                    return Err(std::io::ErrorKind::BrokenPipe.into());
+                }
+                self.accepted += count;
+                Ok(count)
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        for limit in [0, 8] {
+            let mut sink = FailingSink { accepted: 0, limit };
+            diagnostics.clear();
+            assert_eq!(export(&["registry"], &mut sink, &mut diagnostics), 3);
+            assert_eq!(sink.accepted, limit);
+            assert!(String::from_utf8_lossy(&diagnostics).contains("session.checked-routes.output"));
+        }
+        let mut mismatched = assembled();
+        route(&mut mismatched, "module-registry")["route"]["prefix_rewrite"] = json!("/other/");
+        fs::write(&envoy, mismatched.to_string()).expect("write assembled file");
+        assert_eq!(export(&["registry"], &mut out, &mut diagnostics), 1);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn retiring_a_prefix_checks_every_active_tree_and_the_final_assembly() {
+        let retired = "/api/casework/";
+        let moved = FIXTURE.replace(retired, "/api/casework-next/");
+        let config = crate::config::tests::load(&moved).expect("moved runtime");
+        let overlaps_retired = |config: &RuntimeConfig| {
+            config
+                .modules
+                .iter()
+                .map(|module| module.prefix.as_str())
+                .chain(config.pages.iter().map(|page| page.prefix.as_str()))
+                .any(|prefix| crate::gateway::checked_routes::overlaps(prefix, retired))
+        };
+        assert!(!overlaps_retired(&config));
+        for prefix in ["/api/casework/legacy/", "/API/CASEWORK/", "/api/"] {
+            let mut reinstated = config.clone();
+            reinstated.pages[0].prefix = prefix.to_owned();
+            assert!(overlaps_retired(&reinstated));
+        }
+        assert!(verified_against(&moved, &assembled()).is_err());
+        let mut final_assembly = assembled_from(&moved);
+        let routes = host_routes(&mut final_assembly);
+        routes.insert(
+            routes.len() - 1,
+            json!({
+                "name": "retired-casework",
+                "match": { "prefix": retired },
+                "direct_response": { "status": 404 },
+                "response_headers_to_remove": ["registry-session-answer"]
+            }),
+        );
+        verified_against(&moved, &final_assembly)
+            .expect("retired prefix held by an unmarked static 404");
+    }
+
+    #[test]
+    fn checked_route_example_matches_emission() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let root = directory
+            .path()
+            .canonicalize()
+            .expect("canonical directory");
+        let runtime = root.join("runtime.yaml");
+        let envoy = root.join("envoy.yaml");
+        fs::write(&runtime, FIXTURE).expect("write runtime");
+        fs::write(&envoy, assembled().to_string()).expect("write assembled file");
+        let (mut out, mut diagnostics) = (Vec::new(), Vec::new());
+        assert_eq!(
+            crate::gateway::emit_checked_routes(
+                &runtime,
+                &envoy,
+                TEST_PRODUCTION,
+                &["registry".to_owned()],
+                &mut out,
+                &mut diagnostics,
+            ),
+            0
+        );
+        let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/platform/examples/session/session-checked-routes.json");
+        if std::env::var("REGISTRY_SESSION_UPDATE_CHECKED_ROUTES_EXAMPLE").as_deref() == Ok("1") {
+            fs::write(&example, &out).expect("write checked route example");
+        }
+        assert_eq!(
+            fs::read(&example).expect(
+                "generate the example with REGISTRY_SESSION_UPDATE_CHECKED_ROUTES_EXAMPLE=1"
+            ),
+            out
+        );
+    }
+
+    #[test]
+    fn checked_route_inputs_refuse_deferred_admission_and_overlapping_trees() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let root = directory
+            .path()
+            .canonicalize()
+            .expect("canonical directory");
+        let runtime = root.join("runtime.yaml");
+        let envoy = root.join("envoy.yaml");
+        let (mut out, mut diagnostics) = (Vec::new(), Vec::new());
+        for path in ["/api/registry/child/", "/API/REGISTRY/child/", "/api/"] {
+            let text = FIXTURE.replacen("prefix: /apply/", &format!("prefix: {path}"), 1);
+            fs::write(&runtime, &text).expect("write runtime");
+            fs::write(&envoy, assembled_from(&text).to_string()).expect("write assembled file");
+            assert_eq!(
+                crate::gateway::emit_checked_routes(
+                    &runtime,
+                    &envoy,
+                    TEST_PRODUCTION,
+                    &["registry".to_owned()],
+                    &mut out,
+                    &mut diagnostics,
+                ),
+                1
+            );
+            assert!(out.is_empty());
+            assert!(
+                String::from_utf8_lossy(&diagnostics).contains("session.checked-routes.overlap")
+            );
+            diagnostics.clear();
+        }
+
+        fs::write(&envoy, assembled().to_string()).expect("write assembled file");
+        for (from, to, status) in [
+            ("    clientId: citizen-app", "    clientId: ${FIXTURE_CLIENT_ID}", 0),
+            ("    signIns: [staff]", r#"    signIns: ["${FIXTURE_KIND}"]"#, 1),
+            ("  citizen:\n    clientId: citizen-app\n    clientSecretRef: secret:file/citizen-secret\n    scopes: [registry:read]", "  citizen: ${FIXTURE_KIND}", 1),
+        ] {
+            let text = FIXTURE.replacen(from, to, 1);
+            assert_ne!(text, FIXTURE);
+            fs::write(&runtime, text).expect("write runtime");
+            out.clear();
+            diagnostics.clear();
+            assert_eq!(crate::gateway::emit_checked_routes(
+                &runtime, &envoy, TEST_PRODUCTION, &["registry".to_owned(), "casework".to_owned()], &mut out, &mut diagnostics,
+            ), status, "{}", String::from_utf8_lossy(&diagnostics));
+            assert_eq!(out.is_empty(), status != 0);
+            assert!(!String::from_utf8_lossy(&diagnostics).contains("FIXTURE_"));
+        }
+    }
+
+    #[test]
     fn page_header_shapes_are_checked_in_both_postures_with_or_without_pairing() {
         let unpaired = FIXTURE.replace("    sourceModule: registry\n", "");
         for runtime in [FIXTURE, &unpaired] {
@@ -2032,6 +2238,9 @@ mod tests {
 
     fn refuses_text(text: &str, needle: &str) {
         match verified_text(text) {
+            Err(GatewayError::AssembledSyntax(report)) => {
+                assert!(report.render_human().contains(needle), "{report:?}");
+            }
             Err(GatewayError::Assembled(found)) => assert!(
                 found.iter().any(|finding| finding.contains(needle)),
                 "no finding mentions {needle:?}: {found:?}"
@@ -2590,7 +2799,7 @@ mod tests {
         fs::write(&path, serde_json::to_string(&assembled()).expect("json")).expect("file");
         assert!(matches!(
             verify_assembled(&runtime, &path, TEST_PRODUCTION),
-            Err(GatewayError::Refused(_))
+            Err(GatewayError::Deferred(_))
         ));
     }
 
@@ -2612,7 +2821,7 @@ mod tests {
         ] {
             let text = assembled_text(from, to);
             assert!(
-                matches!(verified_text(&text), Err(GatewayError::Assembled(found)) if !found.is_empty()),
+                matches!(verified_text(&text), Err(GatewayError::AssembledSyntax(report)) if !report.diagnostics().is_empty()),
                 "{to}"
             );
         }

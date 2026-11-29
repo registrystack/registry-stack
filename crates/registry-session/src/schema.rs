@@ -15,11 +15,21 @@ use crate::config::{
     RewritePrefix, RuntimeConfig, ScopeToken, RUNTIME_API_VERSION, RUNTIME_KIND,
 };
 
+use crate::gateway::checked_routes::{
+    CheckedRoutes, API_VERSION as CHECKED_API_VERSION, KIND as CHECKED_KIND, MAXIMUM_ENTRIES,
+};
+
 /// The `$id` of the runtime schema.
 pub const RUNTIME_SCHEMA_ID: &str =
     "https://id.registrystack.org/schemas/platform/session-runtime/session-runtime.v1alpha1.schema.json";
 /// The file name of the committed runtime schema.
 pub const RUNTIME_SCHEMA_FILE: &str = "session-runtime.schema.json";
+
+/// The canonical identifier of the checked route declaration schema.
+pub const CHECKED_ROUTES_SCHEMA_ID: &str =
+    "https://id.registrystack.org/schemas/platform/session-checked-routes/session-checked-routes.v1alpha1.schema.json";
+/// The file name of the generated checked route declaration schema.
+pub const CHECKED_ROUTES_SCHEMA_FILE: &str = "session-checked-routes.schema.json";
 
 /// Every generated schema, by file name, as the bytes to commit.
 pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::Error> {
@@ -53,7 +63,37 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
     ]);
     let mut rendered = serde_json::to_string_pretty(&runtime)?;
     rendered.push('\n');
-    Ok([(RUNTIME_SCHEMA_FILE, rendered)].into())
+    let mut checked = serde_json::to_value(schemars::schema_for!(CheckedRoutes))?;
+    checked["$id"] = json!(CHECKED_ROUTES_SCHEMA_ID);
+    checked["title"] = json!("Registry Stack Session checked routes");
+    checked["properties"]["apiVersion"]["const"] = json!(CHECKED_API_VERSION);
+    checked["properties"]["kind"]["const"] = json!(CHECKED_KIND);
+    for list in [
+        "/properties/routes",
+        "/$defs/CheckedRoute/properties/signIns",
+    ] {
+        let array = checked.pointer_mut(list).expect("checked route array");
+        array["minItems"] = json!(1);
+        array["maxItems"] = json!(MAXIMUM_ENTRIES);
+        array["uniqueItems"] = json!(true);
+    }
+    checked["$defs"]["CheckedRoute"]["properties"]["prefix"] = json!({
+        "type": "string",
+        "minLength": 2,
+        "maxLength": 256,
+        "pattern": r"^/[a-zA-Z0-9_.:-]+(?:/[a-zA-Z0-9_.:-]+)*/(?![\s\S])",
+        "not": {"anyOf": [
+            {"pattern": r"/\.\.?/"},
+            {"pattern": "^/[sS][eE][sS][sS][iI][oO][nN]/"}
+        ]}
+    });
+    let mut checked_rendered = serde_json::to_string_pretty(&checked)?;
+    checked_rendered.push('\n');
+    Ok([
+        (RUNTIME_SCHEMA_FILE, rendered),
+        (CHECKED_ROUTES_SCHEMA_FILE, checked_rendered),
+    ]
+    .into())
 }
 
 /// File audit requires an absolute path. Stdout accepts no file-only setting.
@@ -181,6 +221,50 @@ mod tests {
             "cluster: casework\n      keepHostFilters: [envoy.filters.http.rbac]",
         );
         assert!(!schema.is_valid(&as_json(&retained)));
+    }
+
+    #[test]
+    fn checked_route_schema_uses_the_closed_wire_shape_and_shared_identifier() {
+        let documents = schema_documents().expect("schemas");
+        let schema: Value = serde_json::from_str(&documents[CHECKED_ROUTES_SCHEMA_FILE])
+            .expect("checked route schema");
+        let runtime: Value =
+            serde_json::from_str(&documents[RUNTIME_SCHEMA_FILE]).expect("runtime schema");
+        assert_eq!(schema["$defs"]["LocalId"], runtime["$defs"]["LocalId"]);
+        assert_eq!(
+            schema["$defs"]["CheckedRoute"]["properties"]["id"]["$ref"],
+            "#/$defs/LocalId"
+        );
+        assert_eq!(
+            schema["$defs"]["CheckedRoute"]["properties"]["signIns"]["items"]["$ref"],
+            "#/$defs/LocalId"
+        );
+        let validator = JSONSchema::options()
+            .with_draft(Draft::Draft202012)
+            .compile(&schema)
+            .expect("the checked route schema compiles");
+        let valid = json!({
+            "apiVersion": CHECKED_API_VERSION,
+            "kind": CHECKED_KIND,
+            "routes": [{"id":"registry", "product":"breg", "prefix":"/api/registry/", "signIns":["staff"]}]
+        });
+        assert!(validator.is_valid(&valid));
+        for (field, replacement) in [
+            ("prefix", json!("/api/../")),
+            ("prefix", json!("/api/registry/\n")),
+            ("prefix", json!("/Session/branch/")),
+            ("product", json!("other")),
+            ("signIns", json!([])),
+            ("signIns", json!(["staff", "staff"])),
+            ("unknown", json!(true)),
+        ] {
+            let mut invalid = valid.clone();
+            invalid["routes"][0][field] = replacement;
+            assert!(
+                !validator.is_valid(&invalid),
+                "invalid {field} was accepted"
+            );
+        }
     }
 
     fn validator() -> JSONSchema {

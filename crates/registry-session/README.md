@@ -290,6 +290,33 @@ An expired grant without a refresh token ends the session and queues
 revocation of the other grant. A temporary renewal failure keeps the session
 and returns 503 if the check cannot obtain a valid pair.
 
+### Checked browser route declarations
+
+Use `gateway envoy --verify-assembled FILE --emit-checked-routes` with a
+`--checked-route ID` for every selected module. The checker reads the runtime
+once with substitution disabled, verifies the full static Envoy assembly
+against it, and emits one `PlatformSessionCheckedRoutes` JSON document. Each
+row carries the module ID, declared product, public prefix and effective
+sign-in kinds. The selected trees must be disjoint from every other Session
+module and page. The selected upstream must explicitly rewrite to `/`.
+A Casework selection requires exactly one selected BReg module, its paired
+source.
+
+Capture standard output in a staging file and use it only after exit 0.
+Usage errors exit 2, refused input exits 1, and operational failures exit 3.
+A sink may partially accept a write. Discard the staged file on any failure.
+The build artifact describes the verified inputs. Session, Envoy and the
+products still decide what each request can do.
+
+The maintained consumer is `clients/typescript/checked-session-routes.ts`.
+Its conformance tests are in `clients/typescript/tests/checked-session-routes.test.ts`.
+The native exporter is exercised by
+`checked_routes_publish_only_selected_public_fields_after_verification`.
+Generate the schema with the `session-runtime-schema` example and regenerate
+the example by setting `REGISTRY_SESSION_UPDATE_CHECKED_ROUTES_EXAMPLE=1` for
+`checked_route_example_matches_emission`. Run it without that setting to check
+drift.
+
 ### The public origin
 
 `publicOrigin` is written as a browser sends it in the `Origin` header: lower-case

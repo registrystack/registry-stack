@@ -66,6 +66,52 @@ fn run(runtime: &std::path::Path, extra: &[&str]) -> (i32, String, String) {
     )
 }
 
+#[test]
+fn checked_route_usage_and_authored_input_diagnostics_exclude_values() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let runtime = directory
+        .path()
+        .canonicalize()
+        .expect("canonical directory")
+        .join("fixture-runtime.yaml");
+    let marker = "synthetic-diagnostic-canary";
+    std::fs::write(
+        &runtime,
+        format!(
+            "{}\n{marker}: ignored\n",
+            include_str!("gateway/runtime.yaml")
+        ),
+    )
+    .expect("write runtime");
+    for (extra, expected) in [
+        (vec!["--checked-route"], 2),
+        (
+            vec![
+                "--emit-checked-routes",
+                "--checked-route",
+                marker,
+                "--unexpected",
+            ],
+            2,
+        ),
+        (
+            vec!["--emit-checked-routes", "--checked-route", "registry"],
+            1,
+        ),
+    ] {
+        let (status, stdout, stderr) = run_command(
+            runtime_command(&runtime)
+                .args(["gateway", "envoy", "--verify-assembled", "unused.yaml"])
+                .args(extra),
+        );
+        assert_eq!(status, expected, "{stderr}");
+        assert!(stdout.is_empty());
+        assert!(stderr.contains("session.checked-routes."));
+        assert!(!stderr.contains(marker));
+        assert!(!stderr.contains("fixture-runtime.yaml"));
+    }
+}
+
 #[tokio::test]
 async fn the_runtime_file_requires_development_posture_for_loopback_http() {
     let harness = Harness::start().await;

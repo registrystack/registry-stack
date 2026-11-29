@@ -472,6 +472,49 @@ Leave off `Registry-Source-Profile` for an ordinary request with just the Casewo
     crates/registry-session/src/check.rs paired_call;
     crates/registry-casework/src/http/source_credentials.rs boundary. */}
 
+## Build a browser client from checked routes
+
+Once you have assembled Envoy, select the modules the page actually calls.
+Pass their declared module IDs to the checker. Use the runtime and assembly
+you intend to deploy. This example uses the paired modules above and a
+Document Store module with the ID `documents`.
+
+```sh test-skip="requires a built registry-session and assembled Envoy configuration"
+registry-session --runtime-config runtime.yaml gateway envoy \
+  --verify-assembled envoy.yaml --emit-checked-routes \
+  --checked-route facility-register --checked-route address-review --checked-route documents \
+  > session-checked-routes.json
+```
+
+Stage the declaration in your build and stop if the command exits nonzero.
+Discard that build's declaration on failure, since a write error can leave a
+partial file. Each selected module needs a literal public prefix ending in
+`/`, a declared product and `upstream.prefixRewrite: /`. A selected Casework
+module needs its paired BReg module in the selection. See
+[checked paths in the TypeScript generator](/reference/typescript-clients/#generate-checked-page-paths)
+to bind the selected IDs explicitly.
+
+### Retire a prefix during a route move
+
+1. Keep the previous declaration with the browser build that uses it.
+2. Compare each retired prefix in it with **every** module and page prefix in
+   the final runtime. Check equality and containment in both directions at path
+   segment boundaries, including case aliases. Resolve overlaps before
+   promotion, including any with unselected routes.
+3. Add an explicit static 404 for each retired prefix after the generated
+   routes and before a host catch-all. Remove `Registry-Session-Answer` from the
+   response. Verify the assembled Envoy file and confirm that the old path
+   returns the unmarked 404 without a Session check or product forward.
+4. Export and regenerate from the final pair. Verify the regenerated page at
+   the new path and promote that browser build with its checked gateway pair.
+
+The export checks disjointness for the selected modules in its current runtime.
+Keep the historical comparison as a rollout step.
+
+{/* Evidence: crates/registry-session/src/gateway/checked_routes.rs emit_checked_routes, checked_routes;
+    crates/registry-session/src/gateway/verify.rs verify_assembled, verify_host_route, lies_under;
+    clients/typescript/core.ts isSessionProblem. */}
+
 ## Next
 
 - [Session service security model](../../security/session/)

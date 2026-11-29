@@ -11,16 +11,17 @@
 
 use std::{fmt, fs, io, path::Path};
 
-use registry_platform_config::{LoadedRuntimeConfig, PostureReport};
+use registry_platform_config::{LoadedRuntimeConfig, PostureReport, RuntimeFileCheck};
 use registry_platform_posture::DeclaredPosture;
-use registry_platform_yaml::Reader;
+use registry_platform_yaml::{Diagnostic, Reader, Report};
 use serde_json::Value;
 
 use crate::{
     check::CHECK_PREFIX,
     config::{
-        clean_prefix, gateway_route_name, Route, RuntimeConfig, RuntimeConfigError, UpstreamConfig,
-        FLOW_COOKIE, SESSION_COOKIE, SESSION_PREFIX,
+        clean_prefix, gateway_route_name, read_runtime_file, Route, RuntimeConfig,
+        RuntimeConfigError, UpstreamConfig, FLOW_COOKIE, RUNTIME_KIND, SESSION_COOKIE,
+        SESSION_PREFIX,
     },
     wire::{
         ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CHECK_REQUEST_HEADERS,
@@ -44,6 +45,10 @@ pub enum GatewayError {
     /// An assembled configuration does not meet the gateway's rules: one
     /// finding each.
     Assembled(Vec<String>),
+    /// The assembled document could not be parsed.
+    AssembledSyntax(Report),
+    /// A member needed for gateway verification was deferred.
+    Deferred(Vec<Diagnostic>),
 }
 
 impl fmt::Display for GatewayError {
@@ -63,6 +68,19 @@ impl fmt::Display for GatewayError {
                 formatter,
                 "the generated files differ from the runtime configuration: {}",
                 names.join(", ")
+            ),
+            Self::AssembledSyntax(report) => write!(
+                formatter,
+                "the assembled configuration is refused:\n{}",
+                report.render_human()
+            ),
+            Self::Deferred(findings) => write!(
+                formatter,
+                "the runtime configuration cannot be rendered as gateway fragments:\n{}",
+                findings.iter().map(|finding| format!(
+                    "{} holds a ${{NAME}} expression, which the gateway fragments never resolve: write the value out",
+                    finding.path
+                )).collect::<Vec<_>>().join("\n")
             ),
             Self::Assembled(findings) => write!(
                 formatter,
@@ -170,6 +188,12 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
     ])
 }
 
+struct GatewayRuntime {
+    loaded: LoadedRuntimeConfig<RuntimeConfig>,
+    file: RuntimeFileCheck<RuntimeConfig>,
+    diagnostics: Vec<Diagnostic>,
+}
+
 /// Load the runtime file for the gateway commands. The output must not depend
 /// on the environment they run in, so no `${NAME}` expression is filled in and
 /// a member the fragments are written from may not hold one. No secret is
@@ -177,59 +201,60 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
 fn load_for_gateway(
     runtime_config: &Path,
     posture: DeclaredPosture,
-) -> Result<LoadedRuntimeConfig<RuntimeConfig>, GatewayError> {
-    let (loaded, _) = RuntimeConfig::load_without_substitution(runtime_config, posture)
-        .map_err(GatewayError::Config)?;
-    let bytes = fs::read(runtime_config).map_err(|error| io_error(runtime_config, &error))?;
-    let document = Reader::new(runtime_config.display().to_string())
-        .scan(&bytes)
-        .map_err(|report| GatewayError::Refused(vec![report.render_human()]))?
-        .ok_or_else(|| {
-            GatewayError::Refused(vec!["the runtime configuration is empty".to_owned()])
-        })?
-        .to_json_value();
-    let unresolved = unresolved_members(&document);
-    if unresolved.is_empty() {
-        Ok(loaded)
-    } else {
-        Err(GatewayError::Refused(unresolved))
-    }
-}
-
-/// The members the fragments are written from that hold a `${NAME}`
-/// expression, one finding each.
-fn unresolved_members(document: &Value) -> Vec<String> {
-    fn holds_expression(value: &Value) -> bool {
-        match value {
-            Value::String(text) => text.contains("${"),
-            Value::Array(items) => items.iter().any(holds_expression),
-            Value::Object(map) => map.values().any(holds_expression),
-            _ => false,
-        }
-    }
-    let mut found = Vec::new();
-    let mut check = |pointer: String, value: Option<&Value>| {
-        if value.is_some_and(holds_expression) {
-            found.push(format!(
-                "{pointer} holds a ${{NAME}} expression, which the gateway fragments never \
-                 resolve: write the value out"
+) -> Result<GatewayRuntime, GatewayError> {
+    let (mut file, check) = read_runtime_file(runtime_config, false, posture);
+    let Some(loaded) = file.loaded.take() else {
+        return Err(GatewayError::Config(RuntimeConfigError {
+            diagnostics: check.diagnostics,
+            unavailable: check.unavailable,
+        }));
+    };
+    let mut unresolved = Vec::new();
+    let mut require = |pointer: &str, deferred| {
+        if deferred {
+            unresolved.push(file.error_at(
+                RUNTIME_KIND,
+                "config.substitution-not-allowed",
+                pointer,
+                "this gateway member holds a deferred expression",
+                "Write the value out literally.",
             ));
         }
     };
-    check("/publicOrigin".to_owned(), document.get("publicOrigin"));
-    check("/gateway".to_owned(), document.get("gateway"));
-    for list in ["modules", "pages"] {
-        let items = document
-            .get(list)
-            .and_then(Value::as_array)
-            .map_or(&[][..], Vec::as_slice);
-        for (index, item) in items.iter().enumerate() {
-            for member in ["id", "prefix", "upstream", "product", "sourceModule"] {
-                check(format!("/{list}/{index}/{member}"), item.get(member));
+    require("/publicOrigin", file.defers("/publicOrigin"));
+    require("/gateway", file.defers_within("/gateway"));
+    for (list, count) in [
+        ("modules", loaded.config.modules.len()),
+        ("pages", loaded.config.pages.len()),
+    ] {
+        let pointer = format!("/{list}");
+        if file.defers(&pointer) {
+            require(&pointer, true);
+            continue;
+        }
+        for index in 0..count {
+            for field in ["id", "prefix", "upstream", "product", "sourceModule"] {
+                let pointer = format!("/{list}/{index}/{field}");
+                require(
+                    &pointer,
+                    if field == "upstream" {
+                        file.defers_within(&pointer)
+                    } else {
+                        file.defers(&pointer)
+                    },
+                );
             }
         }
     }
-    found
+    if unresolved.is_empty() {
+        Ok(GatewayRuntime {
+            loaded,
+            file,
+            diagnostics: check.diagnostics,
+        })
+    } else {
+        Err(GatewayError::Deferred(unresolved))
+    }
 }
 
 /// Load the runtime file and write or compare its fragments.
@@ -238,7 +263,7 @@ pub fn run_envoy(
     mode: Mode<'_>,
     posture: DeclaredPosture,
 ) -> Result<PostureReport, GatewayError> {
-    let loaded = load_for_gateway(runtime_config, posture)?;
+    let loaded = load_for_gateway(runtime_config, posture)?.loaded;
     let files = generate(&loaded.config)?;
     match mode {
         Mode::Write(directory) => {
@@ -815,7 +840,9 @@ fn array<'a>(value: &'a Value, key: &str) -> &'a [Value] {
         .map_or(&[][..], Vec::as_slice)
 }
 
+pub(crate) mod checked_routes;
 mod verify;
+pub use checked_routes::{emit_checked_routes, CheckedCommandFailure};
 pub use verify::verify_assembled;
 
 #[cfg(test)]
@@ -1716,11 +1743,11 @@ end
             fs::write(&runtime, FIXTURE.replacen(from, to, 1)).expect("runtime file");
             let error = run_envoy(&runtime, Mode::Write(&root.join("out")), TEST_PRODUCTION)
                 .expect_err("an expression in a gateway member is refused");
-            let GatewayError::Refused(found) = &error else {
+            let GatewayError::Deferred(found) = &error else {
                 panic!("expected a refusal, got {error:?}");
             };
             assert!(
-                found.iter().any(|finding| finding.contains(pointer)),
+                found.iter().any(|finding| finding.path == pointer),
                 "{found:?}"
             );
             assert!(!root.join("out").exists(), "nothing was written");
