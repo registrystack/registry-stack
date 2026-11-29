@@ -955,14 +955,17 @@ invariants:
       how they are signed, so a project change or a request redirects events
       to an endpoint the operator never approved.
     enforcementPoint: >-
-      A hook names only a destination id. The URL, the HMAC signing key
-      reference, the timeout, and the attempt budget come from
-      destinations.hooks in the operator's runtime configuration, through
-      the shared URL hook destination block. Activation requires every named
-      destination to be bound and every signing key to resolve to 32 to 64
-      exact bytes without trimming or decoding. No two destinations may share
-      signing key bytes. Retained deliveries must match their current binding
-      before the worker starts.
+      A hook names only a destination id. The URL, HMAC signing key
+      references, timeout, attempt budget, transport, and allowed private
+      ranges come from destinations.hooks in the operator's runtime
+      configuration, through the shared URL hook destination block.
+      Activation requires every named destination to be bound and every
+      signing key to resolve to 32 to 64 exact bytes without trimming or
+      decoding. No two destinations may share signing key bytes. Before the
+      worker starts, retained deliveries must match their captured binding.
+      This identity covers the destination id, URL, current HMAC key reference,
+      timeout, attempt budget, and any selected private plaintext transport
+      and configured private ranges.
     refusal: >-
       Refuse startup for an unbound destination, an unresolved or invalid
       signing key, signing keys with identical bytes, or a retained delivery

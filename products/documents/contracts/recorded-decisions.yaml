@@ -441,10 +441,12 @@ decisions:
       A destination's binding in the runtime configuration does not change
       the package, but every pending or leased delivery pins the binding it
       was captured under, and startup refuses while one remains whose
-      binding is gone. A hook moves to a new URL or key by binding a new
-      destination id, pointing the hook at it, and applying, while the old
-      entry stays until its deliveries drain or expire. No command abandons
-      pending deliveries. The delivery tables are created by the embedded
+      binding is gone. The binding identity covers the destination id, URL,
+      current HMAC key reference, timeout, attempt budget, and any selected
+      private plaintext transport and configured private ranges. To change
+      those inputs, bind a new destination id, point the hook at it, and apply
+      while the old entry stays until its deliveries drain or expire. No command
+      abandons pending deliveries. The delivery tables are created by the embedded
       schema apply installs, and the runtime role is granted them with the
       rest of what serving needs.
     alsoTrue: >-
@@ -483,10 +485,13 @@ decisions:
       when the process declares development. Production refuses the
       configuration before binding.
     alsoTrue: >-
-      Either posture can use loopback HTTP for a verifier or hook destination.
-      Plain HTTP beyond loopback is refused in both postures.
+      S3 and verifier URLs require HTTPS or loopback HTTP in either posture.
+      Signed observer destinations also support private HTTP in either posture
+      with transport set to private-network-plaintext and a nonempty
+      allowedPrivateCidrs list of canonical private ranges.
     evidence:
       - {path: crates/registry-documents/src/config.rs, name: disabled_content_verification_requires_declared_development}
+      - {path: crates/registry-documents/src/config.rs, name: explicit_private_signed_hook_loads_in_both_postures}
   - id: DOCUMENTS-DEC-35
     subject: Only the custodian lists a document's grants
     decision: >-
