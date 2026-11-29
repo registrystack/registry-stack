@@ -28,6 +28,10 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
   For a module call, the gateway attaches the person's token for that module's audience.
   It strips cookies before forwarding the call.
   A page upstream receives neither cookies nor bearer tokens.
+- A configured Casework route can request a BReg source bearer with one `Registry-Source-Profile` value.
+  The check requires a live session with both exact audiences before returning either token.
+  The gateway strips the incoming `Registry-Source-Authorization` and forwards its own value only on a successful paired check.
+  Casework verifies the same human across both bearers and BReg owns source disclosure.
 - The check listener trusts the gateway's request headers and has no authentication of its own.
   Anyone reaching it with a valid session cookie can obtain a bearer token.
   Only the gateway may reach it.
@@ -45,6 +49,8 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
     crates/registry-session/src/store.rs Store, PendingSignIn, Session;
     crates/registry-session/src/public.rs cookie;
     crates/registry-session/src/check.rs Checker, Decision, same_origin_page_call;
+    crates/registry-session/src/check.rs paired_call, pair_decision;
+    crates/registry-casework/src/http/source_credentials.rs boundary;
     crates/registry-session/src/gateway.rs routes;
     crates/registry-session/src/issuer.rs redeem, refresh, access_token_check;
     crates/registry-session/src/runtime.rs build_with_clock;
@@ -84,6 +90,9 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
    The service's global sign-in bucket does not distinguish source addresses.
 8. Use a top-level form post for sign-out.
    Treat local session termination and the provider's browser session as separate outcomes.
+9. Keep the paired Casework route and its upstream cluster free of additional HTTP filters.
+   Reserve that cluster for the paired Casework route.
+   Exclude the source authorization header from gateway logs and response formatting.
 
 {/* Evidence: crates/registry-session/src/runtime.rs build_with_clock;
     crates/registry-session/src/config.rs RuntimeConfig, SESSION_COOKIE, DEVELOPMENT_LOOPBACK;

@@ -111,6 +111,8 @@ pub enum Fault {
     DevelopmentAccessToken,
     /// The access token names another audience than the `resource` asked for.
     WrongAccessAudience,
+    /// The access token includes the requested resource and another audience.
+    MultipleAccessAudiences,
     /// The access token is opaque: it has no readable audience.
     OpaqueAccessToken,
 }
@@ -428,6 +430,9 @@ fn access_token(shared: &Shared, client: &str, subject: &str, resource: &str) ->
         "exp": now + lifetime,
         "jti": random(16),
     });
+    if fault == Some(Fault::MultipleAccessAudiences) {
+        claims["aud"] = json!([resource, "urn:session:test:another-audience"]);
+    }
     if fault == Some(Fault::DevelopmentAccessToken) {
         claims[POSTURE_CLAIM] = json!(Posture::Development.as_str());
     }
@@ -914,9 +919,9 @@ secretProviders:\n  file:\n    root: {secrets}\n\
 issuer:\n  id: {issuer}\n  authorization: {issuer}/authorize\n  endSession: {issuer}/logout\n  token: {issuer}/token\n  revocation: {issuer}/revoke\n  jwks: {issuer}/jwks\n\
 personAudience: {PERSON_AUDIENCE}\n\
 modules:\n\
-\x20 - id: breg\n    prefix: /api/registry/\n    audience: person\n\
-\x20 - id: documents\n    prefix: /api/documents/\n    audience: person\n\
-\x20 - id: casework\n    prefix: /api/casework/\n    audience: {CASEWORK_AUDIENCE}\n    signIns: [staff]\n\
+\x20 - id: breg\n    product: breg\n    prefix: /api/registry/\n    audience: person\n\
+\x20 - id: documents\n    product: documents\n    prefix: /api/documents/\n    audience: person\n\
+\x20 - id: casework\n    product: casework\n    prefix: /api/casework/\n    audience: {CASEWORK_AUDIENCE}\n    signIns: [staff]\n\
 pages:\n  - prefix: /apply/\n    signIn: citizen\n  - prefix: /staff/\n    signIn: staff\n\
 signIns:\n\
 \x20 citizen:\n    clientId: {CITIZEN_CLIENT}\n    clientSecretRef: secret:file/citizen-secret\n    scopes: [registry:read]\n\

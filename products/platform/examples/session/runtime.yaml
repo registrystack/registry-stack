@@ -20,6 +20,7 @@ issuer:
 personAudience: https://api.example/person
 modules:
   - id: breg
+    product: breg
     prefix: /api/registry/
     audience: person
 pages:

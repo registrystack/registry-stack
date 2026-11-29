@@ -31,6 +31,26 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
     runtime["properties"]["kind"]["const"] = json!(RUNTIME_KIND);
     set_audit_destination_constraints(&mut runtime);
     set_rewrite_slash_constraints(&mut runtime);
+    let modules = &mut runtime["$defs"]["ModuleConfig"];
+    modules["allOf"] = json!([
+        {
+            "if": {"properties": {"audience": {"const": "person"}}},
+            "then": {
+                "required": ["product"],
+                "properties": {"product": {"enum": ["breg", "documents"]}}
+            }
+        },
+        {
+            "if": {"required": ["sourceModule"]},
+            "then": {
+                "required": ["product", "signIns"],
+                "properties": {
+                    "product": {"const": "casework"},
+                    "upstream": {"properties": {"keepHostFilters": {"maxItems": 0}}}
+                }
+            }
+        }
+    ]);
     let mut rendered = serde_json::to_string_pretty(&runtime)?;
     rendered.push('\n');
     Ok([(RUNTIME_SCHEMA_FILE, rendered)].into())
@@ -151,6 +171,18 @@ mod tests {
 
     const PRODUCT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../products/platform");
 
+    #[test]
+    fn isolation_schema_refuses_retained_filters_on_a_paired_route() {
+        let runtime = include_str!("../tests/gateway/runtime.yaml");
+        let schema = validator();
+        assert!(schema.is_valid(&as_json(runtime)));
+        let retained = runtime.replace(
+            "cluster: casework",
+            "cluster: casework\n      keepHostFilters: [envoy.filters.http.rbac]",
+        );
+        assert!(!schema.is_valid(&as_json(&retained)));
+    }
+
     fn validator() -> JSONSchema {
         let schema: Value =
             serde_json::from_str(&schema_documents().unwrap()[RUNTIME_SCHEMA_FILE]).unwrap();
@@ -261,6 +293,27 @@ mod tests {
         assert!(reader_accepts(&text));
         assert!(validator().is_valid(&as_json(&text)));
         assert!(validator().is_valid(&as_json(&document())));
+    }
+
+    #[test]
+    fn the_schema_accepts_pairing_and_refuses_invalid_declaration_shapes() {
+        let schema = validator();
+        let paired = crate::config::tests::paired_document();
+        assert!(schema.is_valid(&as_json(&paired)));
+        for text in [
+            paired.replace("product: breg", "product: unknown"),
+            paired.replace("product: casework", "product: evidence"),
+            paired.replace("signIns: [staff]", "signIns: []"),
+            paired.replace("    signIns: [staff]\n", ""),
+            paired.replace("https://casework.example/api", "person"),
+            paired.replace(
+                "sourceModule: registry-api",
+                "sourceModule: '${SOURCE_MODULE}'",
+            ),
+        ] {
+            assert!(!schema.is_valid(&as_json(&text)));
+            assert!(!reader_accepts(&text));
+        }
     }
 
     #[test]

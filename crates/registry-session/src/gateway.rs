@@ -22,7 +22,10 @@ use crate::{
         clean_prefix, gateway_route_name, Route, RuntimeConfig, RuntimeConfigError, UpstreamConfig,
         FLOW_COOKIE, SESSION_COOKIE, SESSION_PREFIX,
     },
-    wire::{ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CHECK_REQUEST_HEADERS},
+    wire::{
+        ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CHECK_REQUEST_HEADERS,
+        SOURCE_AUTHORIZATION_HEADER, SOURCE_PROFILE_HEADER,
+    },
 };
 
 /// Why the fragments were not written or did not match.
@@ -91,13 +94,14 @@ pub const AUTHORIZATION_HEADER: &str = "authorization";
 const COOKIE_HEADER: &str = "cookie";
 
 /// The clusters that reach the service's two listeners.
-const PUBLIC_CLUSTER: &str = "registry-session-public";
-const CHECK_CLUSTER: &str = "registry-session-check";
+pub(crate) const PUBLIC_CLUSTER: &str = "registry-session-public";
+pub(crate) const CHECK_CLUSTER: &str = "registry-session-check";
 
 /// The names of the filters the service adds to the host's chain. Every
 /// per-route switch is keyed by these names, never by a filter's type name: a
 /// host chain may hold several filters of one type.
 const CSRF_FILTER: &str = "registry-session.csrf";
+const SOURCE_STRIP_FILTER: &str = "registry-session.strip-source-authorization";
 const CHECK_FILTER: &str = "registry-session.check";
 const STRIP_FILTER: &str = "registry-session.strip-cookies";
 
@@ -146,7 +150,10 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
     Ok(vec![
         GeneratedFile {
             name: "http-filters.yaml",
-            content: http_filters(gateway.check_timeout_milliseconds.get()),
+            content: http_filters(
+                gateway.check_timeout_milliseconds.get(),
+                guarded.iter().any(|route| route.paired),
+            ),
         },
         GeneratedFile {
             name: "routes.yaml",
@@ -217,7 +224,7 @@ fn unresolved_members(document: &Value) -> Vec<String> {
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice);
         for (index, item) in items.iter().enumerate() {
-            for member in ["id", "prefix", "upstream"] {
+            for member in ["id", "prefix", "upstream", "product", "sourceModule"] {
                 check(format!("/{list}/{index}/{member}"), item.get(member));
             }
         }
@@ -347,13 +354,25 @@ fn lua_source() -> String {
     format!("local own_cookies = {{\n{cookies}}}\n{LUA_BODY}")
 }
 
-fn http_filters(check_timeout_milliseconds: u64) -> String {
+fn http_filters(check_timeout_milliseconds: u64, paired: bool) -> String {
     let mut out = header(
         "HTTP filters, to splice at the head of the host's chain, in this order, ahead of the \
          host's own filters and its router",
     );
     out.push_str(&format!(
-        "- name: {csrf}\n\
+        "- name: {strip_source}\n\
+         \x20 typed_config:\n\
+         \x20   \"@type\": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua\n\
+         \x20   clear_route_cache: false\n\
+         \x20   default_source_code:\n\
+         \x20     inline_string: |\n\
+         \x20       function envoy_on_request(handle)\n\
+         \x20         handle:headers():remove({source_header})\n\
+         \x20       end\n\
+         \x20       function envoy_on_response(handle)\n\
+         \x20         handle:headers():remove({source_header})\n\
+         \x20       end\n\
+         - name: {csrf}\n\
          \x20 disabled: true\n\
          \x20 typed_config:\n\
          \x20   \"@type\": type.googleapis.com/envoy.extensions.filters.http.csrf.v3.CsrfPolicy\n\
@@ -377,10 +396,10 @@ fn http_filters(check_timeout_milliseconds: u64) -> String {
          \x20     authorization_response:\n\
          \x20       allowed_upstream_headers:\n\
          \x20         patterns:\n\
-         \x20           - exact: {authorization}\n\
-         \x20       allowed_client_headers:\n\
-         \x20         patterns:\n",
+         \x20           - exact: {authorization}\n",
         csrf = quoted(CSRF_FILTER),
+        strip_source = quoted(SOURCE_STRIP_FILTER),
+        source_header = quoted(SOURCE_AUTHORIZATION_HEADER),
         check = quoted(CHECK_FILTER),
         uri = quoted(&format!("http://{CHECK_CLUSTER}")),
         cluster = quoted(CHECK_CLUSTER),
@@ -388,6 +407,13 @@ fn http_filters(check_timeout_milliseconds: u64) -> String {
         prefix = quoted(CHECK_PREFIX),
         authorization = quoted(AUTHORIZATION_HEADER),
     ));
+    if paired {
+        out.push_str(&format!(
+            "            - exact: {}\n",
+            quoted(SOURCE_AUTHORIZATION_HEADER)
+        ));
+    }
+    out.push_str("        allowed_client_headers:\n          patterns:\n");
     for name in CHECK_CLIENT_HEADERS
         .iter()
         .copied()
@@ -397,12 +423,15 @@ fn http_filters(check_timeout_milliseconds: u64) -> String {
     }
     out.push_str("    allowed_headers:\n      patterns:\n");
     for name in CHECK_REQUEST_HEADERS {
-        out.push_str(&format!("        - exact: {}\n", quoted(name)));
+        if paired || name != SOURCE_PROFILE_HEADER {
+            out.push_str(&format!("        - exact: {}\n", quoted(name)));
+        }
     }
     out.push_str(&format!(
         "- name: {}\n\
          \x20 typed_config:\n\
          \x20   \"@type\": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua\n\
+         \x20   clear_route_cache: false\n\
          \x20   default_source_code:\n\
          \x20     inline_string: |\n",
         quoted(STRIP_FILTER)
@@ -423,6 +452,7 @@ struct GuardedRoute<'a> {
     prefix: &'a str,
     upstream: &'a UpstreamConfig,
     page: bool,
+    paired: bool,
 }
 
 /// The guarded routes in the order the service resolves them: the longest
@@ -436,6 +466,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
             prefix: &module.prefix,
             upstream: module.upstream.as_ref()?,
             page: false,
+            paired: module.source_module.is_some(),
         })
     });
     let pages = config.pages.iter().filter_map(|page| {
@@ -444,6 +475,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
             prefix: &page.prefix,
             upstream: page.upstream.as_ref()?,
             page: true,
+            paired: false,
         })
     });
     let mut routes: Vec<GuardedRoute<'_>> = modules.chain(pages).collect();
@@ -503,8 +535,9 @@ fn response_header_lines(out: &mut String, key: &str, value: &str) {
 
 fn marker_removal_lines(out: &mut String) {
     out.push_str(&format!(
-        "  response_headers_to_remove:\n    - {}\n",
-        quoted(ANSWER_MARKER_HEADER)
+        "  response_headers_to_remove:\n    - {}\n    - {}\n",
+        quoted(ANSWER_MARKER_HEADER),
+        quoted(SOURCE_AUTHORIZATION_HEADER),
     ));
 }
 
@@ -568,6 +601,11 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
             quoted(PUBLIC_CLUSTER)
         ));
         response_header_lines(&mut out, "cache-control", "no-store");
+        out.push_str(&format!(
+            "  request_headers_to_remove:\n    - {}\n  response_headers_to_remove:\n    - {}\n",
+            quoted(SOURCE_AUTHORIZATION_HEADER),
+            quoted(SOURCE_AUTHORIZATION_HEADER),
+        ));
         out.push_str("  typed_per_filter_config:\n");
         csrf_on(&mut out);
         strip_off(&mut out);
@@ -620,6 +658,11 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
             // reach the page's upstream unless the route removes it.
             out.push_str(&format!("    - {}\n", quoted(AUTHORIZATION_HEADER)));
             response_header_lines(&mut out, "cache-control", "no-cache");
+        }
+        // Per-route removals run in the router, after the authorization
+        // filter. The paired route preserves only the check's trusted value.
+        if !route.paired {
+            out.push_str(&format!("    - {}\n", quoted(SOURCE_AUTHORIZATION_HEADER)));
         }
         marker_removal_lines(&mut out);
         out.push_str("  typed_per_filter_config:\n");
@@ -1086,6 +1129,7 @@ mod tests {
         assert_eq!(
             order,
             [
+                "\"registry-session.strip-source-authorization\"",
                 "\"registry-session.csrf\"",
                 "\"registry-session.check\"",
                 "\"registry-session.strip-cookies\""
@@ -1227,7 +1271,9 @@ mod tests {
     #[test]
     fn every_route_but_the_public_ones_removes_the_marker() {
         let generated = files(&fixture());
-        assert!(!file(&generated, "http-filters.yaml").contains("envoy_on_response"));
+        let filters = file(&generated, "http-filters.yaml");
+        assert!(filters.contains("envoy_on_response"));
+        assert!(!filters.contains("headers():remove(\"registry-session-answer\")"));
         assert!(generated
             .iter()
             .all(|file| file.name != "route-config.yaml"));
@@ -1607,7 +1653,7 @@ end
         assert_eq!(body["code"], kind.code());
         let filters = fragment_of(&generated, "http-filters.yaml");
         let forwarded: Vec<&str> = filters
-            .pointer("/1/typed_config/allowed_headers/patterns")
+            .pointer("/2/typed_config/allowed_headers/patterns")
             .and_then(Value::as_array)
             .expect("the forwarded headers")
             .iter()
@@ -1616,7 +1662,13 @@ end
         assert_eq!(forwarded, CHECK_REQUEST_HEADERS);
         assert_eq!(
             CHECK_REQUEST_HEADERS,
-            ["cookie", "origin", "sec-fetch-site", "registry-client"],
+            [
+                "cookie",
+                "origin",
+                "sec-fetch-site",
+                "registry-client",
+                "registry-source-profile"
+            ],
             "the headers the check reads"
         );
     }

@@ -4,7 +4,7 @@
 //! codes, renewing and revoking over HTTP, and verifying ID tokens against the
 //! issuer's published keys.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,6 +43,7 @@ const ID_TOKEN_ALGORITHMS: [Algorithm; 5] = [
 struct KindClient {
     client: ClientSecretClient,
     verifier: TokenVerifier,
+    exact_audiences: HashSet<String>,
 }
 
 /// The token side of every kind of sign-in.
@@ -117,7 +118,18 @@ impl HttpIssuer {
             );
             kinds.insert(
                 sign_in.id.as_str().to_owned(),
-                KindClient { client, verifier },
+                KindClient {
+                    client,
+                    verifier,
+                    exact_audiences: config
+                        .modules
+                        .iter()
+                        .filter(|module| module.admits(sign_in.id.as_str()))
+                        .filter_map(|module| config.paired_audiences(module))
+                        .flatten()
+                        .map(str::to_owned)
+                        .collect(),
+                },
             );
         }
         Ok(Self {
@@ -204,7 +216,12 @@ fn jwt_claims(text: &str) -> Option<Value> {
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
 }
 
-fn access_token_check(token: &BearerToken, resource: &str, peer: PeerPolicy) -> AccessTokenCheck {
+fn access_token_check(
+    token: &BearerToken,
+    resource: &str,
+    peer: PeerPolicy,
+    exact: bool,
+) -> AccessTokenCheck {
     let header = token.authorization_header_value();
     let Some(claims) = header
         .to_str()
@@ -220,9 +237,10 @@ fn access_token_check(token: &BearerToken, resource: &str, peer: PeerPolicy) -> 
     match claims.get("aud") {
         Some(Value::String(audience)) if audience == resource => AccessTokenCheck::Matches,
         Some(Value::Array(audiences))
-            if audiences
-                .iter()
-                .any(|audience| audience.as_str() == Some(resource)) =>
+            if !exact
+                && audiences
+                    .iter()
+                    .any(|audience| audience.as_str() == Some(resource)) =>
         {
             AccessTokenCheck::Matches
         }
@@ -233,8 +251,13 @@ fn access_token_check(token: &BearerToken, resource: &str, peer: PeerPolicy) -> 
 
 /// Whether the access token an issuer returned may be kept for `resource`.
 /// A token whose audience cannot be read is refused like a mismatch.
-fn access_token_accepted(token: &BearerToken, resource: &str, peer: PeerPolicy) -> bool {
-    match access_token_check(token, resource, peer) {
+fn access_token_accepted(
+    token: &BearerToken,
+    resource: &str,
+    peer: PeerPolicy,
+    exact: bool,
+) -> bool {
+    match access_token_check(token, resource, peer, exact) {
         AccessTokenCheck::Matches => true,
         AccessTokenCheck::Mismatch => {
             tracing::warn!("the issuer returned an access token for another audience");
@@ -311,7 +334,12 @@ impl Redeemer for HttpIssuer {
             self.discard(redemption.kind, parts.refresh_token.clone());
             return Err(GrantError::Refused);
         }
-        if !access_token_accepted(&parts.access_token, redemption.resource, self.peer_policy) {
+        if !access_token_accepted(
+            &parts.access_token,
+            redemption.resource,
+            self.peer_policy,
+            kind.exact_audiences.contains(redemption.resource),
+        ) {
             self.discard(redemption.kind, parts.refresh_token.clone());
             return Err(GrantError::Refused);
         }
@@ -373,7 +401,12 @@ impl Grants for HttpIssuer {
             self.discard(kind_name, parts.refresh_token);
             return Err(GrantError::Refused);
         }
-        if !access_token_accepted(&parts.access_token, resource, self.peer_policy) {
+        if !access_token_accepted(
+            &parts.access_token,
+            resource,
+            self.peer_policy,
+            kind.exact_audiences.contains(resource),
+        ) {
             self.discard(kind_name, parts.refresh_token);
             return Err(GrantError::Refused);
         }
@@ -417,7 +450,7 @@ mod tests {
     #[test]
     fn an_access_token_is_checked_against_the_resource_the_hop_asked_for() {
         let resource = "https://api.example/person";
-        let check = |claims: Value| access_token_check(&jwt(&claims), resource, PEER_POLICY);
+        let check = |claims: Value| access_token_check(&jwt(&claims), resource, PEER_POLICY, false);
         assert_eq!(check(json!({"aud": resource})), AccessTokenCheck::Matches);
         assert_eq!(
             check(json!({"aud": ["https://other.example", resource]})),
@@ -444,20 +477,20 @@ mod tests {
     fn a_token_that_is_not_a_jwt_cannot_be_checked_and_is_refused() {
         let opaque = BearerToken::new("opaque-token-value").expect("token");
         assert_eq!(
-            access_token_check(&opaque, "r", PEER_POLICY),
+            access_token_check(&opaque, "r", PEER_POLICY, false),
             AccessTokenCheck::Unreadable
         );
         let not_json = BearerToken::new("a.bm90IGpzb24.c").expect("token");
         assert_eq!(
-            access_token_check(&not_json, "r", PEER_POLICY),
+            access_token_check(&not_json, "r", PEER_POLICY, false),
             AccessTokenCheck::Unreadable
         );
         let four_parts = BearerToken::new("a.e30.c.d").expect("token");
         assert_eq!(
-            access_token_check(&four_parts, "r", PEER_POLICY),
+            access_token_check(&four_parts, "r", PEER_POLICY, false),
             AccessTokenCheck::Unreadable
         );
-        assert!(!access_token_accepted(&opaque, "r", PEER_POLICY));
+        assert!(!access_token_accepted(&opaque, "r", PEER_POLICY, false));
     }
 
     #[test]

@@ -78,6 +78,7 @@ gateway:
   hostFilters: [envoy.filters.http.cors]
 modules:
   - id: breg
+    product: breg
     prefix: /api/registry/
     audience: person
     upstream:
@@ -139,7 +140,10 @@ Use the HTTPS configuration above for a browser that requires TLS for `Secure` c
 
 Each module names a path prefix and its token audience.
 `audience: person` selects `personAudience`.
-Use the member product's name as its `id`, such as `breg` or `documents`.
+Declare `product: breg` or `product: documents` on each member route.
+The `id` remains the route's own identifier.
+To migrate an existing runtime, add `product` to each person-audience route and give each host-specific route its own absolute audience URI.
+A host-specific route can omit `product` and `sourceModule`.
 A page selects a sign-in kind through `signIn`.
 A module's optional `signIns` restricts which kinds reach that route.
 Products still decide what the person may read or change.
@@ -397,6 +401,45 @@ The service does not force silence with `prompt=none`.
     the_authorization_request_carries_the_flow_the_service_promises;
     crates/registry-session/src/gateway.rs moving_a_module_to_its_own_audience_changes_no_route;
     crates/registry-session/src/signin.rs next_hop. */}
+
+## Pair Casework with its BReg source
+
+Give the Casework module a dedicated audience and name the BReg module's `id` in `sourceModule`.
+List the sign-in kinds that reach both routes.
+Write both declarations literally and keep the session application's products and audiences in agreement with the routes.
+Define the Casework route's upstream cluster once in the static gateway configuration and reserve it for that route.
+
+```yaml
+modules:
+  - id: facility-register
+    product: breg
+    prefix: /api/registry/
+    audience: person
+    signIns: [staff]
+    upstream:
+      cluster: breg
+      prefixRewrite: /
+  - id: address-review
+    product: casework
+    prefix: /api/casework/
+    audience: urn:example:casework
+    signIns: [staff]
+    sourceModule: facility-register
+    upstream:
+      cluster: casework
+      prefixRewrite: /
+```
+
+Regenerate and verify the assembled gateway after adding the binding.
+For a current-source call, send one `Registry-Source-Profile` header and select the Casework profile with `?accessProfile=`.
+The gateway attaches the Casework and BReg bearers from the same live session.
+Casework verifies the pair and applies its current-source rules.
+Leave off `Registry-Source-Profile` for an ordinary request with just the Casework bearer.
+
+{/* Evidence: crates/registry-session/src/config.rs module_findings;
+    crates/registry-session/src/gateway/verify.rs verify_assembled;
+    crates/registry-session/src/check.rs paired_call;
+    crates/registry-casework/src/http/source_credentials.rs boundary. */}
 
 ## Next
 

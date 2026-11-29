@@ -28,6 +28,7 @@ gateway:
     - envoy.filters.http.rbac
 modules:
   - id: registry
+    product: breg
     prefix: /api/registry/
     audience: person
     upstream:
@@ -35,6 +36,7 @@ modules:
       prefixRewrite: /
       timeoutSeconds: 30
   - id: documents
+    product: documents
     prefix: /api/documents/
     audience: person
     upstream:
@@ -43,19 +45,21 @@ modules:
       timeoutSeconds: 120
   - id: functions
     prefix: /api/functions/
-    audience: person
+    audience: https://functions.example/api
     upstream:
       cluster: functions
       prefixRewrite: /functions/v1/
       timeoutSeconds: 60
   - id: renew
     prefix: /api/functions/renew
-    audience: person
+    audience: https://functions.example/api
     upstream:
       cluster: functions
       prefixRewrite: /functions/v1/renew
       timeoutSeconds: 60
   - id: casework
+    product: casework
+    sourceModule: registry
     prefix: /api/casework/
     audience: https://casework.example/api
     signIns: [staff]
@@ -64,7 +68,8 @@ modules:
       prefixRewrite: /
   - id: data
     prefix: /api/data/
-    audience: person
+    audience: https://data.example/api
+    signIns: [citizen]
     upstream:
       cluster: data-api
       prefixRewrite: /rest/v1/

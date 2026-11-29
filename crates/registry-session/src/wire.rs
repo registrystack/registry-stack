@@ -26,11 +26,21 @@ pub const ORIGIN_HEADER: &str = "origin";
 /// requesting site and the target.
 pub const FETCH_SITE_HEADER: &str = "sec-fetch-site";
 
+/// Selects the paired credential check on a configured Casework route.
+pub const SOURCE_PROFILE_HEADER: &str = "registry-source-profile";
+
+/// The proxy-supplied BReg bearer on a successful paired Casework call.
+pub const SOURCE_AUTHORIZATION_HEADER: &str = "registry-source-authorization";
+
 /// The request headers the gateway forwards to the check: the session cookie
-/// and the three the check's cross-site rules read. The check reads no other
-/// request header than the method and the path.
-pub const CHECK_REQUEST_HEADERS: [&str; 4] =
-    ["cookie", ORIGIN_HEADER, FETCH_SITE_HEADER, CLIENT_HEADER];
+/// the cross-site inputs and the source profile selector.
+pub const CHECK_REQUEST_HEADERS: [&str; 5] = [
+    "cookie",
+    ORIGIN_HEADER,
+    FETCH_SITE_HEADER,
+    CLIENT_HEADER,
+    SOURCE_PROFILE_HEADER,
+];
 
 /// The prefix of every session problem's `type` URI.
 const PROBLEM_TYPE_PREFIX: &str =

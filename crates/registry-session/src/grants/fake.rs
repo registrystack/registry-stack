@@ -31,10 +31,12 @@ pub(crate) struct FakeIssuer {
     clock: Arc<dyn Clock>,
     state: Mutex<State>,
     refreshes: AtomicUsize,
+    resources: Mutex<Vec<String>>,
     revocations: AtomicUsize,
     unavailable: AtomicBool,
     /// Whether `refresh` waits at the gate before answering.
     gated: AtomicBool,
+    gated_resource: Mutex<Option<String>>,
     open: Notify,
     started: Notify,
 }
@@ -45,9 +47,11 @@ impl FakeIssuer {
             clock,
             state: Mutex::new(State::default()),
             refreshes: AtomicUsize::new(0),
+            resources: Mutex::new(Vec::new()),
             revocations: AtomicUsize::new(0),
             unavailable: AtomicBool::new(false),
             gated: AtomicBool::new(false),
+            gated_resource: Mutex::new(None),
             open: Notify::new(),
             started: Notify::new(),
         })
@@ -76,6 +80,10 @@ impl FakeIssuer {
         self.refreshes.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn refresh_resources(&self) -> Vec<String> {
+        self.resources.lock().expect("resources").clone()
+    }
+
     pub(crate) fn revoke_calls(&self) -> usize {
         self.revocations.load(Ordering::SeqCst)
     }
@@ -88,6 +96,11 @@ impl FakeIssuer {
     /// Hold every refresh at the gate until [`FakeIssuer::open_gate`].
     pub(crate) fn close_gate(&self) {
         self.gated.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn close_gate_for(&self, resource: &str) {
+        *self.gated_resource.lock().expect("resource") = Some(resource.to_owned());
+        self.close_gate();
     }
 
     pub(crate) fn open_gate(&self) {
@@ -118,13 +131,24 @@ impl Grants for FakeIssuer {
         resource: &str,
     ) -> Result<Renewed, GrantError> {
         self.refreshes.fetch_add(1, Ordering::SeqCst);
+        self.resources
+            .lock()
+            .expect("resources")
+            .push(resource.to_owned());
         // Register for the wake-up before announcing the start, so a gate
         // opened right after is not missed.
         let open = self.open.notified();
         tokio::pin!(open);
         open.as_mut().enable();
         self.started.notify_waiters();
-        if self.gated.load(Ordering::SeqCst) {
+        let gated = self.gated.load(Ordering::SeqCst)
+            && self
+                .gated_resource
+                .lock()
+                .expect("resource")
+                .as_deref()
+                .is_none_or(|gated| gated == resource);
+        if gated {
             open.await;
         }
         if self.unavailable.load(Ordering::SeqCst) {

@@ -10,6 +10,10 @@
         key: "cache-control"
         value: "no-store"
       append_action: OVERWRITE_IF_EXISTS_OR_ADD
+  request_headers_to_remove:
+    - "registry-source-authorization"
+  response_headers_to_remove:
+    - "registry-source-authorization"
   typed_per_filter_config:
     "registry-session.csrf":
       "@type": type.googleapis.com/envoy.extensions.filters.http.csrf.v3.CsrfPolicy
@@ -39,6 +43,10 @@
         key: "cache-control"
         value: "no-store"
       append_action: OVERWRITE_IF_EXISTS_OR_ADD
+  request_headers_to_remove:
+    - "registry-source-authorization"
+  response_headers_to_remove:
+    - "registry-source-authorization"
   typed_per_filter_config:
     "registry-session.csrf":
       "@type": type.googleapis.com/envoy.extensions.filters.http.csrf.v3.CsrfPolicy
@@ -68,6 +76,10 @@
         key: "cache-control"
         value: "no-store"
       append_action: OVERWRITE_IF_EXISTS_OR_ADD
+  request_headers_to_remove:
+    - "registry-source-authorization"
+  response_headers_to_remove:
+    - "registry-source-authorization"
   typed_per_filter_config:
     "registry-session.csrf":
       "@type": type.googleapis.com/envoy.extensions.filters.http.csrf.v3.CsrfPolicy
@@ -97,6 +109,10 @@
         key: "cache-control"
         value: "no-store"
       append_action: OVERWRITE_IF_EXISTS_OR_ADD
+  request_headers_to_remove:
+    - "registry-source-authorization"
+  response_headers_to_remove:
+    - "registry-source-authorization"
   typed_per_filter_config:
     "registry-session.csrf":
       "@type": type.googleapis.com/envoy.extensions.filters.http.csrf.v3.CsrfPolicy
@@ -126,6 +142,10 @@
         key: "cache-control"
         value: "no-store"
       append_action: OVERWRITE_IF_EXISTS_OR_ADD
+  request_headers_to_remove:
+    - "registry-source-authorization"
+  response_headers_to_remove:
+    - "registry-source-authorization"
   typed_per_filter_config:
     "registry-session.csrf":
       "@type": type.googleapis.com/envoy.extensions.filters.http.csrf.v3.CsrfPolicy
@@ -152,6 +172,7 @@
     status: 404
   response_headers_to_remove:
     - "registry-session-answer"
+    - "registry-source-authorization"
   typed_per_filter_config:
     "envoy.filters.http.cors":
       "@type": type.googleapis.com/envoy.config.route.v3.FilterConfig
@@ -171,8 +192,10 @@
     timeout: 60s
   request_headers_to_remove:
     - "cookie"
+    - "registry-source-authorization"
   response_headers_to_remove:
     - "registry-session-answer"
+    - "registry-source-authorization"
   typed_per_filter_config:
     "registry-session.csrf":
       "@type": type.googleapis.com/envoy.extensions.filters.http.csrf.v3.CsrfPolicy
@@ -201,8 +224,10 @@
     timeout: 120s
   request_headers_to_remove:
     - "cookie"
+    - "registry-source-authorization"
   response_headers_to_remove:
     - "registry-session-answer"
+    - "registry-source-authorization"
   typed_per_filter_config:
     "registry-session.csrf":
       "@type": type.googleapis.com/envoy.extensions.filters.http.csrf.v3.CsrfPolicy
@@ -231,8 +256,10 @@
     timeout: 60s
   request_headers_to_remove:
     - "cookie"
+    - "registry-source-authorization"
   response_headers_to_remove:
     - "registry-session-answer"
+    - "registry-source-authorization"
   typed_per_filter_config:
     "registry-session.csrf":
       "@type": type.googleapis.com/envoy.extensions.filters.http.csrf.v3.CsrfPolicy
@@ -263,6 +290,7 @@
     - "cookie"
   response_headers_to_remove:
     - "registry-session-answer"
+    - "registry-source-authorization"
   typed_per_filter_config:
     "registry-session.csrf":
       "@type": type.googleapis.com/envoy.extensions.filters.http.csrf.v3.CsrfPolicy
@@ -291,8 +319,10 @@
     timeout: 30s
   request_headers_to_remove:
     - "cookie"
+    - "registry-source-authorization"
   response_headers_to_remove:
     - "registry-session-answer"
+    - "registry-source-authorization"
   typed_per_filter_config:
     "registry-session.csrf":
       "@type": type.googleapis.com/envoy.extensions.filters.http.csrf.v3.CsrfPolicy
@@ -321,8 +351,10 @@
     timeout: 30s
   request_headers_to_remove:
     - "cookie"
+    - "registry-source-authorization"
   response_headers_to_remove:
     - "registry-session-answer"
+    - "registry-source-authorization"
   typed_per_filter_config:
     "registry-session.csrf":
       "@type": type.googleapis.com/envoy.extensions.filters.http.csrf.v3.CsrfPolicy
@@ -353,8 +385,10 @@
         key: "cache-control"
         value: "no-cache"
       append_action: OVERWRITE_IF_EXISTS_OR_ADD
+    - "registry-source-authorization"
   response_headers_to_remove:
     - "registry-session-answer"
+    - "registry-source-authorization"
   typed_per_filter_config:
     "registry-session.csrf":
       "@type": type.googleapis.com/envoy.extensions.filters.http.csrf.v3.CsrfPolicy
@@ -388,8 +422,10 @@
         key: "cache-control"
         value: "no-cache"
       append_action: OVERWRITE_IF_EXISTS_OR_ADD
+    - "registry-source-authorization"
   response_headers_to_remove:
     - "registry-session-answer"
+    - "registry-source-authorization"
   typed_per_filter_config:
     "registry-session.csrf":
       "@type": type.googleapis.com/envoy.extensions.filters.http.csrf.v3.CsrfPolicy

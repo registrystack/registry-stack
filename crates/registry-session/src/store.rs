@@ -295,6 +295,12 @@ pub struct Access {
     pub retry_after: Option<Instant>,
 }
 
+pub(crate) enum CheckedAccess<const N: usize> {
+    Gone,
+    Missing,
+    Present { now: Instant, grants: [Access; N] },
+}
+
 impl Access {
     /// When the token is due for renewal: `renew_before` ahead of its expiry,
     /// or half its lifetime ahead when the issuer issues shorter tokens.
@@ -666,16 +672,64 @@ impl Store {
     pub fn access(&self, cookie: &str, audience: &str) -> Option<Access> {
         let sessions = lock(&self.sessions);
         let session = sessions.entries.get(&digest(cookie))?;
+        Self::session_access(session, audience)
+    }
+
+    fn session_access(session: &Session, audience: &str) -> Option<Access> {
         let grant = session
             .audiences
             .iter()
             .find(|grant| grant.audience == audience)?;
-        Some(Access {
+        Some(Self::access_from_grant(session, grant))
+    }
+
+    fn access_from_grant(session: &Session, grant: &AudienceGrant) -> Access {
+        Access {
             token: grant.access_token.clone(),
             expires_at: grant.expires_at,
             issued_at: grant.issued_at,
             retry_after: session.backoff.map(|backoff| backoff.retry_after),
-        })
+        }
+    }
+
+    /// Observe liveness and every required grant at one point in time.
+    pub(crate) fn checked_access<const N: usize>(
+        &self,
+        cookie: &str,
+        audiences: [&str; N],
+    ) -> CheckedAccess<N> {
+        let key = digest(cookie);
+        let mut sessions = lock(&self.sessions);
+        let now = self.now();
+        let Some(session) = sessions.entries.get(&key) else {
+            return CheckedAccess::Gone;
+        };
+        let grants = audiences.map(|audience| {
+            session
+                .audiences
+                .iter()
+                .find(|grant| grant.audience == audience)
+        });
+        let unrefreshable = grants
+            .iter()
+            .flatten()
+            .any(|grant| grant.expires_at <= now && grant.refresh_token.is_none());
+        if self.over(session, now) || unrefreshable {
+            let ended = sessions.take(&key);
+            drop(sessions);
+            if let Some(ended) = ended {
+                self.release(&ended);
+            }
+            return CheckedAccess::Gone;
+        }
+        if grants.iter().any(Option::is_none) {
+            return CheckedAccess::Missing;
+        }
+        CheckedAccess::Present {
+            now,
+            grants: grants
+                .map(|grant| Self::access_from_grant(session, grant.expect("complete grant set"))),
+        }
     }
 
     /// The refresh token the session holds for `audience`, if it has one.
@@ -701,11 +755,20 @@ impl Store {
         audience: &str,
         renewed: Renewed,
     ) -> Result<(), Renewed> {
-        let now = self.now();
+        let key = digest(cookie);
         let mut sessions = lock(&self.sessions);
-        let Some(session) = sessions.entries.get_mut(&digest(cookie)) else {
+        let now = self.now();
+        let Some(session) = sessions.entries.get_mut(&key) else {
             return Err(renewed);
         };
+        if self.over(session, now) {
+            let ended = sessions.take(&key);
+            drop(sessions);
+            if let Some(ended) = ended {
+                self.release(&ended);
+            }
+            return Err(renewed);
+        }
         let Some(grant) = session
             .audiences
             .iter_mut()
