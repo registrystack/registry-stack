@@ -1077,7 +1077,11 @@ def json_type_ok(value: object, kind: str) -> bool:
     }.get(kind, True)
 
 
-def valid(value: object, node: object, root: object, depth: int = 0) -> bool:
+class PatternCheckError(ValueError):
+    """A schema pattern the default validator cannot evaluate."""
+
+
+def valid(value: object, node: object, root: object, tokens: tuple[str, ...], depth: int = 0) -> bool:
     """A small JSON Schema validator, enough to check declared defaults."""
 
     if depth > 20 or node is True or node is None:
@@ -1086,15 +1090,20 @@ def valid(value: object, node: object, root: object, depth: int = 0) -> bool:
         return False
     if not isinstance(node, dict):
         return True
+
+    def below(item: object, sub: object, *step: str) -> bool:
+        return valid(item, sub, root, tokens + step, depth + 1)
+
     if isinstance(node.get("$ref"), str):
-        target = resolve_ref(root, node["$ref"])
-        if target is not None and not valid(value, target, root, depth + 1):
+        reference = node["$ref"]
+        target = resolve_ref(root, reference)
+        if target is not None and not valid(value, target, root, tuple(split_pointer(reference[1:])), depth + 1):
             return False
-    if not all(valid(value, sub, root, depth + 1) for sub in node.get("allOf", []) or []):
+    if not all(below(value, sub, "allOf", str(index)) for index, sub in enumerate(node.get("allOf") or [])):
         return False
-    if node.get("anyOf") and not any(valid(value, sub, root, depth + 1) for sub in node["anyOf"]):
+    if node.get("anyOf") and not any(below(value, sub, "anyOf", str(index)) for index, sub in enumerate(node["anyOf"])):
         return False
-    if node.get("oneOf") and sum(valid(value, sub, root, depth + 1) for sub in node["oneOf"]) != 1:
+    if node.get("oneOf") and sum(below(value, sub, "oneOf", str(index)) for index, sub in enumerate(node["oneOf"])) != 1:
         return False
     declared = node.get("type")
     if declared is not None:
@@ -1112,8 +1121,10 @@ def valid(value: object, node: object, root: object, depth: int = 0) -> bool:
             try:
                 if re.search(node["pattern"], value) is None:
                     return False
-            except re.error:
-                pass
+            except re.error as problem:
+                raise PatternCheckError(
+                    f"{pointer(tokens + ('pattern',))} cannot check default using Python re: {problem.msg}"
+                ) from problem
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         if "minimum" in node and value < node["minimum"]:
             return False
@@ -1128,7 +1139,7 @@ def valid(value: object, node: object, root: object, depth: int = 0) -> bool:
             return False
         if node.get("uniqueItems") and len({json.dumps(item, sort_keys=True) for item in value}) != len(value):
             return False
-        if isinstance(node.get("items"), dict) and not all(valid(item, node["items"], root, depth + 1) for item in value):
+        if isinstance(node.get("items"), dict) and not all(below(item, node["items"], "items") for item in value):
             return False
     if isinstance(value, dict):
         if any(name not in value for name in node.get("required", []) or []):
@@ -1139,7 +1150,7 @@ def valid(value: object, node: object, root: object, depth: int = 0) -> bool:
         patterns = node.get("patternProperties") or {}
         for key, item in value.items():
             if key in properties:
-                if not valid(item, properties[key], root, depth + 1):
+                if not below(item, properties[key], "properties", key):
                     return False
                 continue
             if any(re.search(pattern, key) for pattern in patterns):
@@ -1147,7 +1158,7 @@ def valid(value: object, node: object, root: object, depth: int = 0) -> bool:
             extra = node.get("additionalProperties")
             if extra is False:
                 return False
-            if isinstance(extra, dict) and not valid(item, extra, root, depth + 1):
+            if isinstance(extra, dict) and not below(item, extra, "additionalProperties"):
                 return False
     return True
 
@@ -1888,12 +1899,16 @@ class Lint:
                 # the format states unset values explicitly.
                 find("CFG-EMPTY-1", visit, "accepts null as a record value through $defs/DataLiteral",
                      "State unset values explicitly; until then record a stable-move entry")
-            if "default" in node:
+            if "default" in node and applies("CFG-EMPTY-4"):
                 if node["default"] is None:
                     find("CFG-EMPTY-4", visit, "default: null", "Remove the default and describe what omitting the member means")
-                elif not valid(node["default"], {k: v for k, v in node.items() if k != "default"}, document):
-                    find("CFG-EMPTY-4", visit, f"the default {json.dumps(node['default'])[:60]} does not validate against the member's schema",
-                         "Declare the default the reader uses, valid under the member's schema")
+                else:
+                    try:
+                        if not valid(node["default"], node, document, visit.tokens):
+                            find("CFG-EMPTY-4", visit, f"the default {json.dumps(node['default'])[:60]} does not validate against the member's schema",
+                                 "Declare the default the reader uses, valid under the member's schema")
+                    except PatternCheckError as problem:
+                        self.error(f"CFG-EMPTY-4 {path}#{problem}")
             if "integer" in types_of(node) and isinstance(node.get("type"), (str, list)) and "const" not in node and "enum" not in node:
                 # Read formats need product bounds; native unsigned limits alone
                 # do not bound configured work. Reports may state the writer's
