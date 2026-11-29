@@ -256,6 +256,7 @@ test('project generator: Adapter example with generated/openapi.json generates a
   assert.doesNotMatch(moduleCode, /export const profiles =/u)
   assert.match(service, /tracker: member0/u)
   assert.match(service, /"\/legacy"/u)
+  assert.match(service, /export function createRegistryClient\(options: PageClientOptions\): RegistryClient/u)
   writeFileSync(join(dir, 'app', 'check.ts'), `
 import { createRegistryClient, createRegistryServerClient } from './service.js'
 const page = createRegistryClient({ baseUrl: 'https://registry.example' })

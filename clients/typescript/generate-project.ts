@@ -304,7 +304,7 @@ function generateProject(): void {
       settings[member] = { source, import: './' + basename(module, '.ts') + '.js', routePrefix }
     }
     const service = generateService({ registers, products }, {
-      registers: settings, sessionRoutes,
+      registers: settings, ...(checkedMode ? { sessionRoutes } : {}),
     })
     const parent = dirname(output)
     mkdirSync(parent, { recursive: true })
