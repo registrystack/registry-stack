@@ -1,6 +1,6 @@
 ---
 title: Run a project with rstack dev
-description: Run one registry product, or several together, from a project checkout with its own development PostgreSQL server, call them with development tokens, and recover a failed run, with the full plan, scenario, isolation, recovery, and error-report reference.
+description: Run one registry product, or several together, from a project checkout with its own development PostgreSQL server, call them with development tokens, and recover a failed run, with the full plan, journey, isolation, recovery, and error-report reference.
 status: current
 owner: registry-docs
 source_repos:
@@ -16,7 +16,7 @@ standards_referenced: []
 import ConfigurationFormatChecks from '../../../components/ConfigurationFormatChecks.astro';
 
 If you are writing a registry project, `rstack dev` runs it on your machine. It starts the products
-the project lists, runs short scenarios against them, and keeps managed PostgreSQL data between runs. One
+the project lists, runs short journeys against them, and keeps managed PostgreSQL data between runs. One
 product is enough: you do not need the others to try yours. This page starts with one product on its
 own, then runs several together, and ends with the reference for the plan, applications, issuer
 binding, isolation and recovery.
@@ -106,13 +106,13 @@ in the order BReg, Casework, Evidence, Messaging, Scheduling, Documents, Coordin
 ## Run one product on its own
 
 The BReg minimal example is a small directory registry with a plan file, `dev.yaml`, and one
-scenario. Copy it from your checkout and work in the copy:
+journey. Copy it from your checkout and work in the copy:
 
 ```sh test-skip="needs a Registry Stack checkout"
 cp -R path/to/registry-stack/products/breg/examples/minimal ./directory
 ```
 
-`rstack dev` reads `dev.yaml` and the scenario file it names. Product files stay byte-for-byte
+`rstack dev` reads `dev.yaml` and the journey file it names. Product files stay byte-for-byte
 unchanged, and generated settings, keys and packages live in the run's owner-only scratch
 directory. Check the plan, then start a shorter run with an explicit time limit:
 
@@ -128,21 +128,21 @@ global `--format json` option, `check` writes a `BRegCtlReport` with `command` s
 Fix every error before you start: the report names the plan field that caused it.
 
 `start` pulls the PostgreSQL image on the first run, creates databases and logins for the run,
-starts BReg on a loopback port, runs the scenario, and returns while BReg keeps running. The time to
+starts BReg on a loopback port, runs the journey, and returns while BReg keeps running. The time to
 live (TTL) begins when the run is ready and defaults to eight hours. `--ttl` takes one whole number
 from `1s` to `24h` with an `s`, `m` or `h` suffix:
 
 ```text test-excerpt
 Run 2f17770cb47d4502ad0b809a529f4309 ready
   breg http://127.0.0.1:64930
-  Scenario directory-contact passed
+  Journey directory-contact passed
   Logs STATE_DIRECTORY/2f17770cb47d4502ad0b809a529f4309/logs
   rstack dev token 2f17770cb47d4502ad0b809a529f4309 --as editor
   rstack dev token 2f17770cb47d4502ad0b809a529f4309 --as foreign-editor
 ```
 
 Your run ID and port differ, and `STATE_DIRECTORY` stands for the state directory your run reports.
-Copy the run ID: every later command takes it. The scenario has already created a contact and read
+Copy the run ID: every later command takes it. The journey has already created a contact and read
 it back. `rstack dev status RUN_ID` repeats this report at any time.
 
 ### Call the product with a token
@@ -157,7 +157,7 @@ HEADERS="$(rstack dev token "$RUN" --as editor | awk '$1 == "breg" && $2 == "hea
 curl -sS --header @"$HEADERS" http://127.0.0.1:64930/v1/records/contacts
 ```
 
-Use the BReg URL from your own report. The response lists the contact the scenario created:
+Use the BReg URL from your own report. The response lists the contact the journey created:
 
 ```json test-excerpt
 {"items":[{"domainData":{"email":"contact@example.test","jurisdiction":"zone-a","name":"Example contact"},"recordIdentifier":"1a34839c-66d8-44d2-a7aa-136de5615d07","revisionIdentifier":"1"}],"meta":{"datasetIdentifier":"directory","recordTypeIdentifier":"contact","registryIdentifier":"local-directory"},"pageInfo":{"nextCursor":null}}
@@ -167,7 +167,7 @@ Use the BReg URL from your own report. The response lists the contact the scenar
     crates/registry-rstack-dev/src/issuer.rs TOKEN_LIFETIME_SECONDS;
     crates/registry-rstack-dev/src/lib.rs header_file, dev-check;
     products/breg/examples/minimal/dev.yaml;
-    products/breg/examples/minimal/dev/scenarios.yaml. */}
+    products/breg/examples/minimal/dev-journeys.yaml. */}
 
 ### Stop the run
 
@@ -199,7 +199,7 @@ Then run the plan from another terminal in the same directory:
 rstack dev start .
 ```
 
-Success is `Scenario ask-adult-status passed` and one `evidence` URL. The run is its own issuer, so
+Success is `Journey ask-adult-status passed` and one `evidence` URL. The run is its own issuer, so
 the plan sets `issuer: run` and the test token's requester tag is the grant's `profile`, which
 must be a tag the `requesterTags` of an access profile in your `dev-authority.yaml` lists. The run
 uses your `local-target.yaml` and the authority it names. The run packages the project, activates
@@ -213,7 +213,7 @@ Messaging runs without contacting a real provider. For each provider in the proj
 answers each send with `queued` and then posts a signed `delivered` callback to the run's Messaging
 runtime. A plan with an `smtp` provider needs Docker for Mailpit even when you supply the database
 by address. `stop`, TTL expiry and `--recover` remove Mailpit with the run. The
-`products/messaging/examples/starter` example sends one SMS through the gateway as a scenario.
+`products/messaging/examples/starter` example sends one SMS through the gateway as a journey.
 [Messaging and its sinks](#messaging-and-its-sinks) has the details.
 
 ### Read the run report
@@ -258,13 +258,13 @@ rstack dev check ./licensing
 rstack dev start ./licensing
 ```
 
-The report names a URL for each product and a scenario result, and lists every test person:
+The report names a URL for each product and a journey result, and lists every test person:
 
 ```text test-excerpt
 Run 2f17770cb47d4502ad0b809a529f4309 ready
   breg http://127.0.0.1:64930
   casework http://127.0.0.1:64931
-  Scenario licensing-approval passed
+  Journey licensing-approval passed
   Logs STATE_DIRECTORY/2f17770cb47d4502ad0b809a529f4309/logs
   rstack dev token 2f17770cb47d4502ad0b809a529f4309 --as administrator
   rstack dev token 2f17770cb47d4502ad0b809a529f4309 --as applicant
@@ -272,7 +272,7 @@ Run 2f17770cb47d4502ad0b809a529f4309 ready
   rstack dev token 2f17770cb47d4502ad0b809a529f4309 --as reviewer
 ```
 
-The scenario has already created an application in BReg and had a reviewer approve it in Casework.
+The journey has already created an application in BReg and had a reviewer approve it in Casework.
 A test person's header file covers each product the person has a grant for, so ask for the token of
 the person you want and pass the header line that names the product you call:
 
@@ -284,14 +284,14 @@ curl -sS --header @"$HEADERS" \
 ```
 
 BReg needs the selected profile as the `accessProfile` query parameter when the project declares
-more than one profile. The response lists the application the scenario created:
+more than one profile. The response lists the application the journey created:
 
 ```json test-excerpt
 {"items":[{"domainData":{"profession":"Surveyor","reference":"application-001"},"recordIdentifier":"23257c7f-1acd-4fbf-8a3c-4b253238043c","revisionIdentifier":"1"}],"meta":{"datasetIdentifier":"licensing","recordTypeIdentifier":"application","registryIdentifier":"licensing"},"pageInfo":{"nextCursor":null}}
 ```
 
 Casework needs no query parameter, because its header file carries the profile. This asks for the
-reviewer's open tasks. The queue is empty because the scenario already decided the request:
+reviewer's open tasks. The queue is empty because the journey already decided the request:
 
 ```sh test-skip="needs a running development run"
 HEADERS="$(rstack dev token "$RUN" --as reviewer | awk '$1 == "casework" && $2 == "headers" {print $3}')"
@@ -326,13 +326,13 @@ To adapt a plan to your own project, change these parts and leave the structure 
   selects an access profile of that product's project, its scopes, and extra claims. A BReg grant
   must name a profile the BReg project declares. When several people could fill a BReg schema-test
   step, `schemaTestPeople` names the one that does.
-- `scenarioFile` names the project-relative file (for example `tests/scenarios.yaml`) whose
-  scenarios the run makes before it reports ready. Move any inline `journey` steps into this file.
-  Follow the [scenario step rules](#scenario-steps). Keep `..` and backslashes out of the file path.
+- `journeyFile` names the project-relative file (for example `dev-journeys.yaml`) whose
+  journeys run after the products start. Move any inline `journey` steps into this file.
+  Follow the [journey step rules](#journey-steps). Keep `..` and backslashes out of the file path.
   The start and status reports include `scenarioDigest` for the exact file bytes captured at start.
-  When the BReg project is the development project root (`project: .`), keep the scenario file out
-  of `tests/`, as the minimal example does with `dev/scenarios.yaml`: `bregctl check` reads every
-  YAML file directly under `tests/` as a BReg test. A scenario takes its BReg access profile from
+  When the BReg project is the development project root (`project: .`), keep the journey file out
+  of `tests/`, as the minimal example does with `dev-journeys.yaml`: `bregctl check` reads every
+  YAML file directly under `tests/` as a BReg test. A journey takes its BReg access profile from
   the test person's grant, so do not repeat it as `accessProfile` in a step path. A path that names
   a different profile than the grant's is refused at check time.
 
@@ -343,10 +343,10 @@ To adapt a plan to your own project, change these parts and leave the structure 
 A BReg project with encrypted fields runs without extra setup. The runner keeps the development
 data key for managed PostgreSQL and generates a new one for each run using an attached server. A step in the
 project's `tests/journeys.yaml` that touches an encrypted Record type fails the pre-activation
-test, because that test has no key. Exercise those Record types in an authored Stack scenario
+test, because that test has no key. Exercise those Record types in an authored Stack journey
 file instead.
 
-{/* Evidence: crates/registry-rstack-dev/src/plan.rs scenarioFile, schemaTestPeople;
+{/* Evidence: crates/registry-rstack-dev/src/plan.rs journeyFile, schemaTestPeople;
     crates/registry-rstack-dev/src/products.rs field-key, local-file. */}
 
 A plan can also start one already-built local application beside the products
@@ -357,7 +357,7 @@ Most projects need neither.
 
 ## When a run fails
 
-A failed scenario is different from a startup failure. `start` exits 1 but prints the normal run
+A failed journey is different from a startup failure. `start` exits 1 but prints the normal run
 report, with the failed step and its reason. With the global `--format json` option, its
 `schema_version` is `registry.rstack.dev.v1` and its `status` is `ready`. The report has
 `scenarios[*].result`, with at least one `failed`, and `scenarioDigest` (`sha256:<hex>`) identifies
@@ -412,7 +412,7 @@ Use numeric loopback HTTP with an explicit port for the issuer, key endpoint and
 Tokens from an issuer you run carry no development mark, so use an issuer that only this run trusts.
 BReg expects RS256 access tokens from an external issuer.
 
-Set `scenarios: []` in the scenario file and drive the run with credentials obtained from
+Set `journeys: []` in the journey file and drive the run with credentials obtained from
 the external issuer. `rstack dev token` only issues tokens for the runner's own issuer.
 
 When a BReg project declares the corresponding connection, the plan can bind external fixtures:
@@ -570,7 +570,7 @@ Every BReg grant must name an access profile the BReg project declares, includin
 `rstack dev check` refuses a grant that does not, and so does `start`, before it provisions anything.
 The error names the plan pointer, for example `/people/NAME/grants/breg/profile`.
 A Casework grant must name an access profile of the Casework project, reported at `/people/NAME/grants/casework/profile`.
-The run does not compare scopes with the profile: a profile's required scopes are a per-entity rule, and a mismatch appears as a failed scenario step.
+The run does not compare scopes with the profile: a profile's required scopes are a per-entity rule, and a mismatch appears as a failed journey step.
 
 {/* Evidence: crates/registry-rstack-dev/src/plan.rs schemaTestPeople, person_audience;
     products/platform/generated/dev/dev.v1alpha1.schema.json RStackDev. */}
@@ -594,7 +594,7 @@ The run pairs the provider on a private copy before packaging.
 
 A reviewer who reads current-source work through Casework declares separate `breg` and `casework` grants with each product's own scopes.
 `rstack dev` writes `humanSourceAuthentication.audience` on the Casework context provider binding from the BReg product's audience and signs one single-audience token per granted product.
-Authored scenario steps that call Casework with `Registry-Source-Profile` automatically send the person's BReg token in `Registry-Source-Authorization`, and `rstack dev token RUN --as PERSON` writes a companion `casework-source` header file containing `Registry-Source-Authorization` and `Registry-Source-Profile` alongside the `breg` and `casework` header files.
+Authored journey steps that call Casework with `Registry-Source-Profile` automatically send the person's BReg token in `Registry-Source-Authorization`, and `rstack dev token RUN --as PERSON` writes a companion `casework-source` header file containing `Registry-Source-Authorization` and `Registry-Source-Profile` alongside the `breg` and `casework` header files.
 The retired `caseworkContext` key on a person is refused with migration guidance.
 The native review example at `products/breg/acceptance/reviewed-evidence-journey/dev.yaml` shows this layout.
 
@@ -646,27 +646,27 @@ It starts a sink for each provider the project's `messaging.yaml` declares, on l
   The gateway keeps the last 1000 sends and lists them at `GET /sent` on its origin.
 
 The run report lists each sink under `sinks`.
-A scenario can call the Messaging API as a test person and poll for the delivery report, as the starter example, `products/messaging/examples/starter/dev.yaml`, does with `send-a-reminder-sms`.
+A journey can call the Messaging API as a test person and poll for the delivery report, as the starter example, `products/messaging/examples/starter/dev.yaml`, does with `send-a-reminder-sms`.
 
 {/* Evidence: crates/registry-rstack-dev/src/messaging.rs mailpit;
     crates/registry-rstack-dev/src/sinks.rs;
     crates/registry-rstack-dev/src/docker.rs org.registrystack.rstack.dev-run;
     products/messaging/examples/starter/dev.yaml. */}
 
-### Authored scenario file
+### Authored journey file
 
-`dev.yaml` must set `scenarioFile`, for example `scenarioFile: tests/scenarios.yaml`.
-A plan without it is refused, and so is a plan with an inline `journey` key: move its steps into the scenarios file and set `scenarioFile`.
+`dev.yaml` must set `journeyFile`, for example `journeyFile: dev-journeys.yaml`.
+A plan without it is refused, and so is a plan with an inline `journey` key: move its steps into the journeys file and set `journeyFile`.
 The path must stay inside the development project.
 Absolute paths, parent components, backslashes, and symlinks escaping the project are refused.
-When the BReg project is the development project root (`project: .`), keep the scenario file out of `tests/`, as the BReg minimal example does with `dev/scenarios.yaml`.
+When the BReg project is the development project root (`project: .`), keep the journey file out of `tests/`, as the BReg minimal example does with `dev-journeys.yaml`.
 `bregctl check` reads every YAML file directly under `tests/` as a BReg test and warns about a directory it does not read.
-The file follows the Stack scenarios schema, `products/platform/generated/dev/scenarios.v1alpha1.schema.json`:
+The file follows the Stack journeys schema, `products/platform/generated/dev/journeys.v1alpha1.schema.json`:
 
 ```yaml
-apiVersion: id.registrystack.org/formats/rstack/scenarios/v1alpha1
-kind: RStackScenarios
-scenarios:
+apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+journeys:
   - id: read
     steps:
       - id: list
@@ -678,27 +678,26 @@ scenarios:
           status: 200
 ```
 
-The file contains 1 to 16 uniquely named scenarios, each with 1 to 32 steps, and no more than 64 steps in total.
-Each scenario follows the step, expectation, and capture rules in [Scenario steps](#scenario-steps).
-Captures are available only to later steps in the same scenario.
+The file contains 1 to 16 uniquely named journeys, each with 1 to 32 steps, and no more than 64 steps in total.
+Each journey follows the step, expectation, and capture rules in [Journey steps](#journey-steps).
+Captures are available only to later steps in the same journey.
 `{{run.issuer}}` is the one run value available in strings; it resolves to the effective issuer URL after the runner binds its loopback port.
 Other references must name an earlier capture.
 The runner reads and validates the file during `check` and `start`, then snapshots its content before execution, so edits after `start` do not alter that run.
-Scenarios execute in file order and each gets fresh captures.
-A scenario that succeeded against kept state, including a read-only scenario, runs again only after it changes or you clear the state with `--clean`.
+Journeys execute in file order and each gets fresh captures.
+A journey that succeeded against kept state, including a read-only journey, runs again only after it changes or you clear the state with `--clean`.
 
-The BReg project's `tests/journeys.yaml` remains its separate native schema test input.
-The Stack scenario file does not replace or change it.
+BReg's `tests/journeys.yaml` holds native schema tests. The runner exercises those tests before the registry starts.
 
-A scenario step takes its BReg access profile from the grant of the test person it runs as.
+A journey step takes its BReg access profile from the grant of the test person it runs as.
 A step path that names `accessProfile` itself is accepted only when it names that same profile, and the check refuses any other value with the step, both profiles and the fix.
 
-{/* Evidence: crates/registry-rstack-dev/src/plan.rs SCENARIOS_API_VERSION, SCENARIOS_KIND, scenarioFile;
-    products/platform/generated/dev/scenarios.v1alpha1.schema.json RStackScenarios. */}
+{/* Evidence: crates/registry-rstack-dev/src/plan.rs JOURNEYS_API_VERSION, JOURNEYS_KIND, journeyFile;
+    products/platform/generated/dev/journeys.v1alpha1.schema.json RStackJourneys. */}
 
-### Scenario steps
+### Journey steps
 
-A scenario runs 1 to 32 steps in order.
+A journey runs 1 to 32 steps in order.
 Each step names the product, HTTP method and relative path. Include `as` for products that verify
 tokens. Omit it for Discovery. Use a path under `/v1/` or the Adapter contract path
 `/.well-known/registry-adapter/effective-contract`.
@@ -721,7 +720,7 @@ Each step asserts the response with `expect`:
 A step remembers values from its response under `capture`.
 Refer to a capture as `{{capture-name}}` in a later step's path, request body, header, expected value, or `find` value.
 A step cannot use its own captures.
-Capture names are unique across the scenario.
+Capture names are unique across the journey.
 A capture has one `type`:
 
 - `pointer` remembers the string or number at a JSON pointer in the body.
@@ -734,7 +733,7 @@ A capture has one `type`:
 
 Use a bounded GET `poll` for asynchronous delivery or result retrieval.
 Set `maximumWaitMilliseconds` up to 60 seconds and choose a `pollIntervalMilliseconds` from 50 to 5000.
-A scenario can make at most 512 requests and transfer at most 8 MiB of request and response bodies in total.
+A journey can make at most 512 requests and transfer at most 8 MiB of request and response bodies in total.
 
 {/* Evidence: crates/registry-rstack-dev/src/plan.rs maximumWaitMilliseconds, pollIntervalMilliseconds;
     crates/registry-rstack-dev/src/journey.rs JOURNEY_ATTEMPT_LIMIT, JOURNEY_TRANSFER_LIMIT. */}
@@ -763,7 +762,7 @@ The entry is explicit, including when the application uses its own default entry
 
 Before provisioning, `start` checks Node 24, the built files, and the configuration command's `--version` output.
 The runner picks a loopback issuer and application port.
-After the product scenarios, it writes an owner-only run input with the declared schema name, real addresses, product audiences, and paths to a fresh browser-client secret and an optional Casework recovery key.
+After the product journeys, it writes an owner-only run input with the declared schema name, real addresses, product audiences, and paths to a fresh browser-client secret and an optional Casework recovery key.
 It requests separate resource grants when Casework is present, invokes the declared command with `--deployment`, `--run`, and `--out`, then invokes the checker with the generated configuration path.
 The child receives only the declared configuration-file environment variable and runs in the built root.
 The ready report adds `issuer` and `application` URLs.
@@ -902,7 +901,7 @@ Managed runs keep the PostgreSQL volume, project keys and audit journals.
 On restart, the runner checks the retained database, roles, schemas and extensions against the provisioning plan.
 It creates missing objects and restores the planned schema access.
 The runner then rotates the retained login passwords and verifies both logins before starting the products.
-The next start skips unchanged scenarios that previously passed.
+The next start skips unchanged journeys that previously passed.
 {/* Evidence: crates/registry-rstack-dev/src/database.rs provision_verified, rotate_retained_passwords, verify_logins;
     crates/registry-platform-provision/src/execute.rs probe_is_satisfied. */}
 Use `rstack dev stop RUN_ID --clean` to delete the managed volume and project state, even after a normal stop or TTL expiry.
@@ -938,7 +937,7 @@ Runs using a supplied PostgreSQL server draw a new key each time.
 
 The schema test that `start` runs before activation has no field-encryption key.
 A step in `tests/journeys.yaml` that touches a Record type with an encrypted field fails it, and `start` reports `breg test failed (test.step.failed)`.
-Exercise those Record types in a scenario instead.
+Exercise those Record types in a journey instead.
 
 This key custody is for development only.
 A deployment supplies its key as [Encrypt a field](../breg-field-encryption/) describes.

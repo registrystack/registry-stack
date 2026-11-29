@@ -22,7 +22,7 @@ use std::{
 };
 
 /// Refuses every `${...}` substitution expression in a development file: the
-/// plan and the scenarios are read as written (CFG-SEC-2). Text that is not an
+/// plan and the journeys are read as written (CFG-SEC-2). Text that is not an
 /// expression, such as a lone `${`, is accepted.
 struct LiteralText {
     /// What to write instead, the refusal's suggested action.
@@ -60,9 +60,9 @@ use url::Url as ParsedUrl;
 
 pub(crate) const API_VERSION: &str = "id.registrystack.org/formats/rstack/dev/v1alpha1";
 pub(crate) const KIND: &str = "RStackDev";
-pub(crate) const SCENARIOS_API_VERSION: &str =
-    "id.registrystack.org/formats/rstack/scenarios/v1alpha1";
-pub(crate) const SCENARIOS_KIND: &str = "RStackScenarios";
+pub(crate) const JOURNEYS_API_VERSION: &str =
+    "id.registrystack.org/formats/rstack/journeys/v1alpha1";
+pub(crate) const JOURNEYS_KIND: &str = "RStackJourneys";
 
 pub(crate) const FORMAT: FormatSpec<'static> = FormatSpec {
     kind: KIND,
@@ -73,7 +73,7 @@ pub(crate) const FORMAT: FormatSpec<'static> = FormatSpec {
     removed_keys: &[
         RemovedKey {
             pointer: "/journey",
-            replacement: "Move the inline journey steps into a scenarios file (for example tests/scenarios.yaml, under `scenarios`) and set `scenarioFile` to its project-relative path.",
+            replacement: "Move the inline journey steps into a journeys file (for example dev-journeys.yaml, under `journeys`) and set `journeyFile` to its project-relative path.",
         },
         RemovedKey {
             pointer: "/people/*/caseworkContext",
@@ -82,10 +82,10 @@ pub(crate) const FORMAT: FormatSpec<'static> = FormatSpec {
     ],
 };
 
-pub(crate) const SCENARIOS_FORMAT: FormatSpec<'static> = FormatSpec {
-    kind: SCENARIOS_KIND,
+pub(crate) const JOURNEYS_FORMAT: FormatSpec<'static> = FormatSpec {
+    kind: JOURNEYS_KIND,
     envelope: EnvelopeRule::ApiVersionKind {
-        api_versions: &[ApiVersion::current(SCENARIOS_API_VERSION)],
+        api_versions: &[ApiVersion::current(JOURNEYS_API_VERSION)],
         retired_api_versions: &[],
     },
     removed_keys: &[],
@@ -97,8 +97,8 @@ pub(crate) fn schema() -> schemars::Schema {
 }
 
 #[cfg(feature = "schema")]
-pub(crate) fn scenarios_schema() -> schemars::Schema {
-    schemars::schema_for!(ScenarioFile)
+pub(crate) fn journeys_schema() -> schemars::Schema {
+    schemars::schema_for!(JourneyFile)
 }
 
 #[cfg(feature = "schema")]
@@ -294,7 +294,7 @@ impl Product {
 /// synthetic caller its own principal and per-principal rate limit.
 const MAXIMUM_PEOPLE: usize = 256;
 
-/// The development plan: the products to start, the test people who call them, and the scenarios to run.
+/// The development plan: the products to start, the test people who call them, and the journeys to run.
 #[derive(Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -322,8 +322,8 @@ pub(super) struct Plan {
         schemars(schema_with = "keyed_schema::<LocalId, TestPerson>")
     )]
     pub people: BTreeMap<String, TestPerson>,
-    /// Project-relative path to the authored Stack scenarios file. Required: a development run exists to run scenarios.
-    pub scenario_file: PathBuf,
+    /// Project-relative path to the authored Stack journeys file. Required: a development run exists to run journeys.
+    pub journey_file: PathBuf,
     /// Run-local connections between BReg and Casework. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`.
     #[serde(default)]
     pub bindings: super::bindings::Bindings,
@@ -506,21 +506,21 @@ impl Identified for Journey {
     }
 }
 
-fn deserialize_scenarios<'de, D>(deserializer: D) -> std::result::Result<Vec<Journey>, D::Error>
+fn deserialize_journeys<'de, D>(deserializer: D) -> std::result::Result<Vec<Journey>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     UniqueIdList::<Journey>::deserialize(deserializer).map(UniqueIdList::into_vec)
 }
 
-/// Authored HTTP scenarios shared by standalone rstack dev and Studio.
+/// Authored HTTP journeys shared by standalone rstack dev and Studio.
 #[derive(Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-struct ScenarioFile {
-    /// Ordered scenarios. Each uses the development runner's Journey, Step, Expected and Capture contract.
-    #[serde(deserialize_with = "deserialize_scenarios")]
-    scenarios: Vec<Journey>,
+struct JourneyFile {
+    /// Ordered journeys. Each uses the development runner's Journey, Step, Expected and Capture contract.
+    #[serde(deserialize_with = "deserialize_journeys")]
+    journeys: Vec<Journey>,
 }
 
 /// One HTTP request, what to expect back, and what to remember from the response.
@@ -611,7 +611,7 @@ pub(super) struct Expected {
 }
 
 // Only each asserted JSON value is foreign data; the pointer map and the
-// surrounding scenario remain ordinary, strictly decoded configuration.
+// surrounding journey remain ordinary, strictly decoded configuration.
 fn expected_json_values<'de, D>(deserializer: D) -> Result<BTreeMap<String, Value>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -977,18 +977,18 @@ fn validate_plan(root: &Path, decoded: &Decoded<Plan>) -> Result<()> {
         .map_err(|refusal| refusal_report(decoded, &refusal).into())
 }
 
-fn read_scenarios(root: &Path, plan: &Plan) -> Result<(Vec<Journey>, String)> {
-    let file = root.join(&plan.scenario_file);
+fn read_journeys(root: &Path, plan: &Plan) -> Result<(Vec<Journey>, String)> {
+    let file = root.join(&plan.journey_file);
     let bytes = read(
         &file,
         registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64 + 1,
     )
-    .context("cannot read the authored scenario file")?;
+    .context("cannot read the authored journey file")?;
     let mut decoded = Reader::new(file.display().to_string())
         .with_hook(&mut LiteralText {
             remedy: WRITE_THE_VALUE,
         })
-        .decode::<ScenarioFile>(&bytes, &Expect::one(&SCENARIOS_FORMAT))?;
+        .decode::<JourneyFile>(&bytes, &Expect::one(&JOURNEYS_FORMAT))?;
     if let Err(refusal) = decoded.value.validate(plan) {
         let diagnostic = decoded.document.diagnostic_at_value(
             Severity::Error,
@@ -1006,7 +1006,7 @@ fn read_scenarios(root: &Path, plan: &Plan) -> Result<(Vec<Journey>, String)> {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()
     );
-    Ok((std::mem::take(&mut decoded.value.scenarios), revision))
+    Ok((std::mem::take(&mut decoded.value.journeys), revision))
 }
 
 pub(super) struct LoadedPlan {
@@ -1018,7 +1018,7 @@ pub(super) struct LoadedPlan {
 pub(crate) fn check(root: &Path) -> Result<Report> {
     let decoded = read_plan(root)?;
     validate_plan(root, &decoded)?;
-    read_scenarios(root, &decoded.value)?;
+    read_journeys(root, &decoded.value)?;
     if let Err(refusal) = super::products::schema_people(root, &decoded.value, false) {
         return Err(refusal_report(&decoded, &refusal).into());
     }
@@ -1040,7 +1040,7 @@ pub(crate) fn check(root: &Path) -> Result<Report> {
 pub(super) fn load(root: &Path) -> Result<LoadedPlan> {
     let decoded = read_plan(root)?;
     validate_plan(root, &decoded)?;
-    let (scenarios, scenario_digest) = read_scenarios(root, &decoded.value)?;
+    let (scenarios, scenario_digest) = read_journeys(root, &decoded.value)?;
     Ok(LoadedPlan {
         plan: decoded.value,
         scenarios,
@@ -1079,18 +1079,18 @@ impl Plan {
     }
 
     fn validate(&self, root: &Path) -> SemanticResult<()> {
-        let path = &self.scenario_file;
+        let path = &self.journey_file;
         require(
             !path.as_os_str().is_empty()
                 && !path.to_string_lossy().contains('\\')
                 && path
                     .components()
                     .all(|part| matches!(part, Component::Normal(_))),
-            "/scenarioFile",
-            "The scenario file path must be relative to the project without `.`, `..`, or backslashes.",
+            "/journeyFile",
+            "The journey file path must be relative to the project without `.`, `..`, or backslashes.",
             "Use normal relative path components inside the development project.",
         )?;
-        require_file_inside(root, path, "/scenarioFile", "authored scenario file")?;
+        require_file_inside(root, path, "/journeyFile", "authored journey file")?;
         require(
             self.issuer == "run"
                 || if self.jwks_uri().is_some() {
@@ -1500,7 +1500,7 @@ impl Journey {
                             step.id, person
                         ),
                         format!(
-                            "Remove `accessProfile={named}` from the path (the scenario takes the profile from the test person's grant), or run the step as a test person whose BReg grant selects `{named}`."
+                            "Remove `accessProfile={named}` from the path (the journey takes the profile from the test person's grant), or run the step as a test person whose BReg grant selects `{named}`."
                         ),
                     )?;
                 }
@@ -1728,34 +1728,34 @@ impl Journey {
     }
 }
 
-impl ScenarioFile {
+impl JourneyFile {
     fn validate(&self, plan: &Plan) -> SemanticResult<()> {
         if plan.jwks_uri().is_some() {
             return require(
-                self.scenarios.is_empty(),
-                "/scenarios",
-                "An external issuer run cannot mint tokens for authored scenarios.",
-                "Set scenarios to an empty list and run the scenario using externally acquired tokens.",
+                self.journeys.is_empty(),
+                "/journeys",
+                "An external issuer run cannot mint tokens for authored journeys.",
+                "Set journeys to an empty list and run the journey using externally acquired tokens.",
             );
         }
         require(
-            (1..=16).contains(&self.scenarios.len()),
-            "/scenarios",
-            "The authored file must contain 1 to 16 scenarios.",
-            "Add a scenario or reduce the pack to at most 16 scenarios.",
+            (1..=16).contains(&self.journeys.len()),
+            "/journeys",
+            "The authored file must contain 1 to 16 journeys.",
+            "Add a journey or reduce the pack to at most 16 journeys.",
         )?;
         require(
-            self.scenarios
+            self.journeys
                 .iter()
-                .map(|scenario| scenario.steps.len())
+                .map(|journey| journey.steps.len())
                 .sum::<usize>()
                 <= 64,
-            "/scenarios",
-            "The authored scenarios contain more than 64 steps in total.",
+            "/journeys",
+            "The authored journeys contain more than 64 steps in total.",
             "Reduce the total to at most 64 steps.",
         )?;
-        for (index, scenario) in self.scenarios.iter().enumerate() {
-            scenario.validate(plan, &format!("/scenarios/{index}"))?;
+        for (index, journey) in self.journeys.iter().enumerate() {
+            journey.validate(plan, &format!("/journeys/{index}"))?;
         }
         Ok(())
     }
@@ -1897,24 +1897,24 @@ mod tests {
                 "subject": "operator", "client": "operator-client",
                 "grants": {"breg": {"profile": "operator", "scopes": []}}
             }},
-            "scenarioFile": "tests/scenarios.yaml"
+            "journeyFile": "dev-journeys.yaml"
         }))
         .unwrap();
-        write_scenarios(root.path(), json!({"id": "smoke", "steps": [step]}));
+        write_journeys(root.path(), json!({"id": "smoke", "steps": [step]}));
         (root, plan)
     }
 
     #[test]
-    fn an_external_issuer_accepts_loopback_keys_and_requires_an_empty_scenario_pack() {
+    fn an_external_issuer_accepts_loopback_keys_and_requires_an_empty_journey_pack() {
         let (root, mut plan) = plan(json!({"id": "read", "product": "breg",
             "as": "operator", "method": "GET", "path": "/v1/records", "expect": {"status": 200}}));
         plan.issuer = "http://127.0.0.1:41000".to_owned();
         assert!(plan.validate(root.path()).is_err());
         plan.external_jwks_uri = Some(format!("{}/keys", plan.issuer));
         plan.validate(root.path()).unwrap();
-        assert!(scenario_file(root.path(), &plan).validate(&plan).is_err());
-        let empty = ScenarioFile {
-            scenarios: Vec::new(),
+        assert!(journey_file(root.path(), &plan).validate(&plan).is_err());
+        let empty = JourneyFile {
+            journeys: Vec::new(),
         };
         empty.validate(&plan).unwrap();
 
@@ -2010,33 +2010,32 @@ mod tests {
         assert!(refusal.contains("at most 256 test people"), "{refusal}");
     }
 
-    /// Writes `tests/scenarios.yaml` holding one scenario.
-    fn write_scenarios(root: &Path, journey: Value) {
-        fs::create_dir_all(root.join("tests")).unwrap();
+    /// Writes `dev-journeys.yaml` holding one journey.
+    fn write_journeys(root: &Path, journey: Value) {
         fs::write(
-            root.join("tests/scenarios.yaml"),
+            root.join("dev-journeys.yaml"),
             format!(
-                "apiVersion: {SCENARIOS_API_VERSION}\nkind: {SCENARIOS_KIND}\nscenarios:\n  - {journey}\n"
+                "apiVersion: {JOURNEYS_API_VERSION}\nkind: {JOURNEYS_KIND}\njourneys:\n  - {journey}\n"
             ),
         )
         .unwrap();
     }
 
-    fn scenario_file(root: &Path, plan: &Plan) -> ScenarioFile {
-        let bytes = fs::read(root.join(&plan.scenario_file)).unwrap();
-        Reader::new("scenarios")
+    fn journey_file(root: &Path, plan: &Plan) -> JourneyFile {
+        let bytes = fs::read(root.join(&plan.journey_file)).unwrap();
+        Reader::new("journeys")
             .with_hook(&mut LiteralText {
                 remedy: WRITE_THE_VALUE,
             })
-            .decode::<ScenarioFile>(&bytes, &Expect::one(&SCENARIOS_FORMAT))
+            .decode::<JourneyFile>(&bytes, &Expect::one(&JOURNEYS_FORMAT))
             .unwrap()
             .value
     }
 
-    /// Validates the plan and then its scenarios file, as `check` does.
+    /// Validates the plan and then its journeys file, as `check` does.
     fn validate_all(root: &Path, plan: &Plan) -> SemanticResult<()> {
         plan.validate(root)?;
-        scenario_file(root, plan).validate(plan)
+        journey_file(root, plan).validate(plan)
     }
 
     // Exercise the production file readers, not serde_json's independent decoder.
@@ -2049,20 +2048,19 @@ mod tests {
         let journey = format!(
             r#"{{"id":"smoke","steps":[{{"id":"read","product":"breg","as":"operator","method":"GET","path":"/v1/records/widgets/00000000-0000-4000-8000-000000000001","expect":{expected}}}]}}"#
         );
-        fs::create_dir(root.path().join("tests"))?;
         fs::write(
-            root.path().join("tests/scenarios.yaml"),
+            root.path().join("dev-journeys.yaml"),
             format!(
-                "apiVersion: {SCENARIOS_API_VERSION}\nkind: {SCENARIOS_KIND}\nscenarios:\n  - {journey}\n"
+                "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - {journey}\n"
             ),
         )?;
         fs::write(
             root.path().join("dev.yaml"),
-            format!("{base}scenarioFile: tests/scenarios.yaml\n"),
+            format!("{base}journeyFile: dev-journeys.yaml\n"),
         )?;
         let decoded = read_plan(root.path())?;
         validate_plan(root.path(), &decoded)?;
-        let mut journeys = read_scenarios(root.path(), &decoded.value)?.0;
+        let mut journeys = read_journeys(root.path(), &decoded.value)?.0;
         Ok(journeys.remove(0).steps.remove(0).expect)
     }
 
@@ -2071,6 +2069,77 @@ mod tests {
         let expected =
             read_expected_json(r#"{"status":200,"json":{"/data/domainData":null}}"#).unwrap();
         assert_eq!(expected.json["/data/domainData"], Value::Null);
+    }
+
+    #[test]
+    fn authored_plan_refuses_scenario_file_as_an_unknown_key() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("dev.yaml"),
+            "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
+kind: RStackDev
+issuer: https://issuer.example.invalid
+products: [{product: breg, project: ., audience: registry}]
+people:
+  operator:
+    subject: operator
+    client: operator-client
+    grants:
+      breg: {profile: operator, scopes: []}
+scenarioFile: tests/scenarios.yaml
+",
+        )
+        .unwrap();
+        let error = read_plan(root.path()).err().unwrap().to_string();
+        assert!(error.contains("config.unknown-key"), "{error}");
+        assert!(error.contains("scenarioFile"), "{error}");
+    }
+
+    #[test]
+    fn authored_journeys_refuse_the_old_kind_version_and_list_key_independently() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("registry.yaml"), "fixture").unwrap();
+        fs::write(
+            root.path().join("dev.yaml"),
+            "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
+kind: RStackDev
+issuer: https://issuer.example.invalid
+products: [{product: breg, project: ., audience: registry}]
+people:
+  operator:
+    subject: operator
+    client: operator-client
+    grants:
+      breg: {profile: operator, scopes: []}
+journeyFile: dev-journeys.yaml
+",
+        )
+        .unwrap();
+        let authored = "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+journeys: []
+";
+        for (member, old, code) in [
+            (
+                "kind: RStackJourneys",
+                "kind: RStackScenarios",
+                "config.wrong-kind",
+            ),
+            (
+                "/rstack/journeys/",
+                "/rstack/scenarios/",
+                "config.unsupported-api-version",
+            ),
+            ("journeys:", "scenarios:", "config.unknown-key"),
+        ] {
+            fs::write(
+                root.path().join("dev-journeys.yaml"),
+                authored.replace(member, old),
+            )
+            .unwrap();
+            let error = load(root.path()).err().unwrap().to_string();
+            assert!(error.contains(code), "{old}: {error}");
+        }
     }
 
     #[test]
@@ -2298,7 +2367,7 @@ mod tests {
                 "subject": "operator", "client": "operator-client",
                 "grants": {"breg": {"profile": "operator", "scopes": []}}
             }},
-            "scenarioFile": "tests/scenarios.yaml"
+            "journeyFile": "dev-journeys.yaml"
         });
         for display_name in [
             "unsafe\u{202e}name".to_owned(),
@@ -2649,8 +2718,8 @@ mod tests {
                 }
             }
         }));
-        let scenarios = scenario_file(root.path(), &plan).scenarios;
-        let step = &scenarios[0].steps[0];
+        let journeys = journey_file(root.path(), &plan).journeys;
+        let step = &journeys[0].steps[0];
         assert_eq!(step.expect.status.first(), 200);
         assert!(step.expect.status.contains(201));
         assert!(matches!(step.capture["etag"], Capture::Header { .. }));
@@ -2687,7 +2756,7 @@ mod tests {
                 "expect": {"status": 200}
             }
         ]});
-        write_scenarios(root.path(), journey);
+        write_journeys(root.path(), journey);
         value["schemaTestPeople"] = json!({
             "review_flow": {"read.v1": "date_of_birth"}
         });
@@ -2710,27 +2779,27 @@ mod tests {
     }
 
     #[test]
-    fn a_scenario_file_symlinked_outside_the_project_is_refused() {
+    fn a_journey_file_symlinked_outside_the_project_is_refused() {
         let (root, plan) = plan(json!({
             "id": "read", "product": "breg", "as": "operator",
             "method": "GET", "path": "/v1/records", "expect": {"status": 200}
         }));
         let outside = tempfile::tempdir().unwrap();
         fs::copy(
-            root.path().join("tests/scenarios.yaml"),
-            outside.path().join("scenarios.yaml"),
+            root.path().join("dev-journeys.yaml"),
+            outside.path().join("dev-journeys.yaml"),
         )
         .unwrap();
-        fs::remove_file(root.path().join("tests/scenarios.yaml")).unwrap();
+        fs::remove_file(root.path().join("dev-journeys.yaml")).unwrap();
         std::os::unix::fs::symlink(
-            outside.path().join("scenarios.yaml"),
-            root.path().join("tests/scenarios.yaml"),
+            outside.path().join("dev-journeys.yaml"),
+            root.path().join("dev-journeys.yaml"),
         )
         .unwrap();
 
         let refusal = plan.validate(root.path()).unwrap_err().to_string();
 
-        assert!(refusal.contains("/scenarioFile"), "{refusal}");
+        assert!(refusal.contains("/journeyFile"), "{refusal}");
         assert!(
             refusal.contains("resolves outside the development project"),
             "{refusal}"
@@ -2757,16 +2826,16 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_scenario_file_is_reported_as_not_found() {
+    fn a_missing_journey_file_is_reported_as_not_found() {
         let (root, plan) = plan(json!({
             "id": "read", "product": "breg", "as": "operator",
             "method": "GET", "path": "/v1/records", "expect": {"status": 200}
         }));
-        fs::remove_file(root.path().join("tests/scenarios.yaml")).unwrap();
+        fs::remove_file(root.path().join("dev-journeys.yaml")).unwrap();
 
         let refusal = plan.validate(root.path()).unwrap_err().to_string();
 
-        assert!(refusal.contains("/scenarioFile"), "{refusal}");
+        assert!(refusal.contains("/journeyFile"), "{refusal}");
         assert!(
             refusal.contains("not found or is not a regular file"),
             "{refusal}"
@@ -2935,7 +3004,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_with_an_inline_journey_is_told_to_use_a_scenarios_file() {
+    fn a_plan_with_an_inline_journey_is_told_to_use_a_journeys_file() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("registry.yaml"), "fixture").unwrap();
         fs::write(
@@ -2947,14 +3016,14 @@ mod tests {
         .unwrap();
         let error = read_plan(root.path()).err().unwrap().to_string();
         assert!(error.contains("journey"), "{error}");
-        assert!(error.contains("scenarioFile"), "{error}");
+        assert!(error.contains("journeyFile"), "{error}");
     }
 
     #[test]
     fn evidence_grant_requires_profile() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("evidence.yaml"), "fixture").unwrap();
-        write_scenarios(
+        write_journeys(
             root.path(),
             json!({"id": "ask", "steps": [{
                 "id": "assert", "product": "evidence", "as": "caller",
@@ -2964,7 +3033,7 @@ mod tests {
         );
         let plan = |grant: &str| {
             format!(
-                "apiVersion: {API_VERSION}\nkind: {KIND}\nissuer: run\nproducts:\n  - {{product: evidence, project: ., audience: evidence}}\npeople:\n  caller:\n    subject: caller\n    client: caller-client\n    grants:\n      evidence: {grant}\nscenarioFile: tests/scenarios.yaml\n"
+                "apiVersion: {API_VERSION}\nkind: {KIND}\nissuer: run\nproducts:\n  - {{product: evidence, project: ., audience: evidence}}\npeople:\n  caller:\n    subject: caller\n    client: caller-client\n    grants:\n      evidence: {grant}\njourneyFile: dev-journeys.yaml\n"
             )
         };
 
@@ -2996,7 +3065,7 @@ mod tests {
     fn messaging_plan_and_grant_decode_and_validate() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("messaging.yaml"), "fixture").unwrap();
-        write_scenarios(
+        write_journeys(
             root.path(),
             json!({"id": "send", "steps": [{
                 "id": "list", "product": "messaging", "as": "operator",
@@ -3006,7 +3075,7 @@ mod tests {
         );
         let plan = |issuer: &str, grant: &str| {
             format!(
-                "apiVersion: {API_VERSION}\nkind: {KIND}\nissuer: {issuer}\nproducts:\n  - {{product: messaging, project: ., audience: urn:example:messaging}}\npeople:\n  operator:\n    subject: operator\n    client: operations-console\n    grants:\n      messaging: {grant}\nscenarioFile: tests/scenarios.yaml\n"
+                "apiVersion: {API_VERSION}\nkind: {KIND}\nissuer: {issuer}\nproducts:\n  - {{product: messaging, project: ., audience: urn:example:messaging}}\npeople:\n  operator:\n    subject: operator\n    client: operations-console\n    grants:\n      messaging: {grant}\njourneyFile: dev-journeys.yaml\n"
             )
         };
 
@@ -3057,8 +3126,7 @@ mod tests {
         ] {
             let root = tempfile::tempdir().unwrap();
             fs::write(root.path().join(manifest), "fixture").unwrap();
-            fs::create_dir(root.path().join("tests")).unwrap();
-            fs::write(root.path().join("tests/scenarios.yaml"), "fixture").unwrap();
+            fs::write(root.path().join("dev-journeys.yaml"), "fixture").unwrap();
             let plan = |people: Value| {
                 json!({
                     "apiVersion": API_VERSION,
@@ -3066,7 +3134,7 @@ mod tests {
                     "issuer": "https://issuer.example.invalid",
                     "products": [{"product": name, "project": ".", "audience": name}],
                     "people": people,
-                    "scenarioFile": "tests/scenarios.yaml",
+                    "journeyFile": "dev-journeys.yaml",
                 })
             };
             let people = if name == "discovery" {
@@ -3108,7 +3176,7 @@ mod tests {
     fn coordinator_grant_conflicts_are_reported_at_the_grant() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("workflow.yaml"), "fixture").unwrap();
-        fs::write(root.path().join("scenarios.yaml"), "fixture").unwrap();
+        fs::write(root.path().join("dev-journeys.yaml"), "fixture").unwrap();
         let mut plan = json!({
             "apiVersion": API_VERSION, "kind": KIND,
             "issuer": "https://issuer.example.invalid",
@@ -3119,7 +3187,7 @@ mod tests {
                 "second": {"subject": "second", "client": "console",
                     "grants": {"coordinator": {"profile": "reader", "scopes": ["start"]}}},
             },
-            "scenarioFile": "scenarios.yaml",
+            "journeyFile": "dev-journeys.yaml",
         });
         for (field, fix) in [("profile", json!("console")), ("scopes", json!(["status"]))] {
             let pointer = format!("/people/second/grants/coordinator/{field}");
@@ -3143,7 +3211,7 @@ mod tests {
             "products": [{"product": "scheduling", "project": ".", "audience": "urn:scheduling"}],
             "people": {"reader": {"subject": "reader", "client": "console",
                 "grants": {"scheduling": {"profile": "reader", "scopes": []}}}},
-            "scenarioFile": "scenarios.yaml",
+            "journeyFile": "dev-journeys.yaml",
         });
         for (pointer, field) in [
             ("", "issuerUrl"),
@@ -3205,7 +3273,7 @@ mod tests {
                     "action": "correct-status"
                 }
             },
-            "scenarioFile": "scenarios.yaml",
+            "journeyFile": "dev-journeys.yaml",
         });
         fs::write(root.path().join("dev.yaml"), plan.to_string()).unwrap();
         let error = read_plan(root.path())

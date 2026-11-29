@@ -94,8 +94,8 @@ pub fn init(path: &Path, id: Option<&str>) -> Result<Vec<&'static str>> {
         }
         _ => return Err(occupied("the path exists and is not a directory")),
     }
-    let dev_scenario =
-        include_str!("../../../products/coordinator/examples/delayed-follow-up/dev-scenarios.yaml")
+    let dev_journey =
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/dev-journeys.yaml")
             .replace(
                 "/v1/workflows/delayed-follow-up",
                 &format!("/v1/workflows/{}", project_id.as_str()),
@@ -105,7 +105,7 @@ pub fn init(path: &Path, id: Option<&str>) -> Result<Vec<&'static str>> {
             "dev.yaml",
             include_str!("../../../products/coordinator/examples/delayed-follow-up/dev.yaml"),
         ),
-        ("dev-scenarios.yaml", dev_scenario.as_str()),
+        ("dev-journeys.yaml", dev_journey.as_str()),
         ("workflow.yaml", workflow.as_str()),
         ("functions.rhai", FUNCTIONS),
         ("runtime.yaml", runtime.as_str()),

@@ -27,7 +27,7 @@ export const exampleFiles = [
   'fhir/local-target.yaml',
   'fhir/serve-source.py',
   'fhir/source.openapi.yaml',
-  'fhir/tests/scenarios.yaml',
+  'fhir/dev-journeys.yaml',
   'fhir/test_source.py',
   'standalone/.gitignore',
   'standalone/README.md',
@@ -53,7 +53,7 @@ export const exampleFiles = [
   'standalone/projections/person-facts.rhai',
   'standalone/schemas/person-facts.json',
   'standalone/serve-source.py',
-  'standalone/tests/scenarios.yaml',
+  'standalone/dev-journeys.yaml',
 ].sort();
 
 export const sourceRecipeFiles = [

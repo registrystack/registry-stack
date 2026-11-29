@@ -1,0 +1,50 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+journeys:
+  - id: seed-records
+    steps:
+      - id: active
+        product: breg
+        as: operator
+        method: POST
+        path: /v1/records/records
+        headers:
+          Idempotency-Key: active
+        body:
+          data:
+            code: SYNTHETIC-ACTIVE
+            registrationNumber: SYNTHETIC-REG-001
+            status: active
+            label: SYNTHETIC-PRIVATE-LABEL
+        expect:
+          status: 201
+      - id: retired
+        product: breg
+        as: operator
+        method: POST
+        path: /v1/records/records
+        headers:
+          Idempotency-Key: retired
+        body:
+          data:
+            code: SYNTHETIC-RETIRED
+            registrationNumber: SYNTHETIC-REG-002
+            status: retired
+            label: SYNTHETIC-PRIVATE-LABEL
+        expect:
+          status: 201
+      - id: missing-status
+        product: breg
+        as: operator
+        method: POST
+        path: /v1/records/records
+        headers:
+          Idempotency-Key: missing-status
+        body:
+          data:
+            code: SYNTHETIC-MISSING
+            registrationNumber: SYNTHETIC-REG-003
+            label: SYNTHETIC-PRIVATE-LABEL
+        expect:
+          status: 201

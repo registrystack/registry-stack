@@ -536,7 +536,7 @@ fn package_excludes_development_companions() {
     std::fs::copy(bundle.join("dev.yaml"), bundle.join("copy-of-dev.yml")).unwrap();
     std::fs::write(
         bundle.join("alternate.json"),
-        r#"{"apiVersion":"id.registrystack.org/formats/rstack/scenarios/v1alpha1","kind":"RStackScenarios"}"#,
+        r#"{"apiVersion":"id.registrystack.org/formats/rstack/journeys/v1alpha1","kind":"RStackJourneys"}"#,
     ).unwrap();
 
     let output = run(&[
@@ -554,7 +554,7 @@ fn package_excludes_development_companions() {
     let sums = std::fs::read_to_string(package.join("SHA256SUMS")).unwrap();
     for companion in [
         "dev.yaml",
-        "dev-scenarios.yaml",
+        "dev-journeys.yaml",
         "copy-of-dev.yml",
         "alternate.json",
     ] {

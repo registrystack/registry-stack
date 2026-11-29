@@ -74,8 +74,8 @@ Initialized a registry project. 7 artifacts written.
   revision  sha256:<digest>
 
   README.md
+  dev-journeys.yaml
   dev.yaml
-  dev/scenarios.yaml
   model/selection.yaml
   registry.yaml
   runtime.example.yaml
@@ -248,20 +248,16 @@ people:
         claims:
           registry_actor_kind: human
           registry_purpose: registry-reporting
-scenarioFile: dev/scenarios.yaml
+journeyFile: dev-journeys.yaml
 ```
 
-The plan names a scenario file that `rstack dev` runs after the registry starts. Use the generated
-directory and replace its scenario file with a request that lists people as `reader`:
+The plan names a journey file that `rstack dev` runs after the registry starts. Use the generated
+directory and replace its journey file with a request that lists people as `reader`:
 
-```sh
-mkdir -p household-registry/dev
-```
-
-```yaml title="household-registry/dev/scenarios.yaml" test-file
-apiVersion: id.registrystack.org/formats/rstack/scenarios/v1alpha1
-kind: RStackScenarios
-scenarios:
+```yaml title="household-registry/dev-journeys.yaml" test-file
+apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+journeys:
   - id: reader-lists-people
     steps:
       - id: list-people
@@ -285,14 +281,14 @@ Run <run-id> ready
   Created kept key <data-directory>/breg-audit-key
   Created kept key <data-directory>/breg-cursor-key
   Runtime config breg <runtime-config>
-  Scenario reader-lists-people passed
+  Journey reader-lists-people passed
   Logs <logs-directory>
   rstack dev token <run-id> --as operator
   rstack dev token <run-id> --as reader
 ```
 
 The first start downloads PostgreSQL's image, so allow a few minutes. Before it reports `ready`,
-`rstack dev` runs the read-only scenario in `dev/scenarios.yaml` against your local registry.
+`rstack dev` runs the read-only journey in `dev-journeys.yaml` against your local registry.
 Each run gets a free port of its own, so your address differs. The run ends after four hours,
 or when you stop it.
 [Run a project with rstack dev](../../configure/run-a-project-with-rstack-dev/) describes the rest

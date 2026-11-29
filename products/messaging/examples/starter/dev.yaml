@@ -25,4 +25,4 @@ people:
       messaging:
         profile: operations
         scopes: ["messaging:operate"]
-scenarioFile: tests/scenarios.yaml
+journeyFile: dev-journeys.yaml

@@ -521,7 +521,7 @@
   "$id": "https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "The development plan: the products to start, the test people who call them, and the scenarios to run.",
+  "description": "The development plan: the products to start, the test people who call them, and the journeys to run.",
   "properties": {
     "apiVersion": {
       "const": "id.registrystack.org/formats/rstack/dev/v1alpha1",
@@ -556,6 +556,10 @@
       ],
       "description": "The issuer name written into every test token. Use an HTTPS URL that the products' trusted issuers and producers name. Set `run` instead only when the plan declares an `application` or a paired BReg and Casework `runIssuerBinding`: each of those requires `run`, and `run` requires one of them."
     },
+    "journeyFile": {
+      "description": "Project-relative path to the authored Stack journeys file. Required: a development run exists to run journeys.",
+      "type": "string"
+    },
     "kind": {
       "const": "RStackDev",
       "description": "The kind of document this file is.",
@@ -585,10 +589,6 @@
         "$ref": "#/$defs/ProductPlan"
       },
       "type": "array"
-    },
-    "scenarioFile": {
-      "description": "Project-relative path to the authored Stack scenarios file. Required: a development run exists to run scenarios.",
-      "type": "string"
     },
     "schemaTestPeople": {
       "additionalProperties": {
@@ -621,7 +621,7 @@
     "issuer",
     "products",
     "people",
-    "scenarioFile"
+    "journeyFile"
   ],
   "title": "Registry Stack development plan",
   "type": "object"

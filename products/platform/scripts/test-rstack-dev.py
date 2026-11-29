@@ -608,7 +608,7 @@ def verify_messaging_alone(root, bin_dir):
             line.split(" -> ")[1].startswith("127.0.0.1:") for line in published
         ), published
 
-        # The SMS scenario reached the gateway.
+        # The SMS journey reached the gateway.
         gateway = sinks["sms-gateway"]["url"]
         sent = get_json(gateway)["sent"]
         assert [entry["provider"] for entry in sent] == ["sms-gateway"], sent
@@ -681,7 +681,7 @@ def exercise(root, bin_dir, pg, project, ca, url, pg_env, spatial):
     }
     try:
         exercise_runs(root, bin_dir, pg, checkout, state, env, pg_env)
-        verify_authored_scenarios(root, bin_dir, checkout, state, env)
+        verify_authored_journeys(root, bin_dir, checkout, state, env)
         baseline_alone = inventory(pg, pg_env)
         verify_alone(root, bin_dir, env)
         assert inventory(pg, pg_env) == baseline_alone
@@ -803,10 +803,10 @@ def exercise_runs(root, bin_dir, pg, checkout, state, env, pg_env):
     )
 
 
-def verify_authored_scenarios(root, bin_dir, checkout, state, env):
-    project = root / "authored-scenarios"
+def verify_authored_journeys(root, bin_dir, checkout, state, env):
+    project = root / "authored-journeys"
     shutil.copytree(checkout, project)
-    scenarios = project / "tests/scenarios.yaml"
+    scenarios = project / "dev-journeys.yaml"
     scenario = scenarios.read_text().replace(
         "https://identity.licensing.example.test", "'{{run.issuer}}'"
     )
@@ -856,13 +856,13 @@ def verify_authored_scenarios(root, bin_dir, checkout, state, env):
     finally:
         assert dev(bin_dir, env, project, "stop", second_run)["status"] == "stopped"
     nothing_left_behind(state)
-    print("Authored Stack scenarios passed, pinned their revision, and reported a failed expectation")
+    print("Authored Stack journeys passed, pinned their revision, and reported a failed expectation")
 
 
 def verify_failed_journey(root, bin_dir, checkout, state, env):
     project = root / "failed-journey"
     shutil.copytree(checkout, project)
-    scenarios = project / "tests/scenarios.yaml"
+    scenarios = project / "dev-journeys.yaml"
     authored = scenarios.read_text()
     expectation = "        expect: {status: 201}"
     assert expectation in authored
@@ -1256,9 +1256,8 @@ def verify_native_handoff(root, bin_dir, env):
     for product in ("registry", "casework"):
         shutil.copytree(NATIVE_REVIEW / product, checkout / product)
     shutil.copyfile(NATIVE_REVIEW / "dev.yaml", checkout / "dev.yaml")
-    (checkout / "tests").mkdir()
     shutil.copyfile(
-        NATIVE_REVIEW / "tests/scenarios.yaml", checkout / "tests/scenarios.yaml"
+        NATIVE_REVIEW / "dev-journeys.yaml", checkout / "dev-journeys.yaml"
     )
     before = files(checkout)
     report = dev(bin_dir, env, checkout, "start", ".")
@@ -1313,7 +1312,7 @@ def spatial_project(root, name):
         "issuer": "https://spatial-smoke.example.invalid",
         "products": [{"product": "breg", "project": "registry", "audience": "breg"}],
         "people": people,
-        "scenario": {
+        "journey": {
             "id": "spatial-smoke",
             "steps": [
                 {
@@ -1345,20 +1344,19 @@ def spatial_project(root, name):
 
 
 def write_plan(checkout, plan):
-    """Write a plan whose `scenario` entry moves into the project's scenarios file."""
-    scenario = plan.pop("scenario")
-    (checkout / "tests").mkdir(exist_ok=True)
-    (checkout / "tests/scenarios.yaml").write_text(
+    """Write the plan and its separate development journeys file."""
+    journey = plan.pop("journey")
+    (checkout / "dev-journeys.yaml").write_text(
         json.dumps(
             {
-                "apiVersion": "id.registrystack.org/formats/rstack/scenarios/v1alpha1",
-                "kind": "RStackScenarios",
-                "scenarios": [scenario],
+                "apiVersion": "id.registrystack.org/formats/rstack/journeys/v1alpha1",
+                "kind": "RStackJourneys",
+                "journeys": [journey],
             }
         )
     )
     (checkout / "dev.yaml").write_text(
-        json.dumps({**plan, "scenarioFile": "tests/scenarios.yaml"})
+        json.dumps({**plan, "journeyFile": "dev-journeys.yaml"})
     )
 
 
@@ -1472,7 +1470,7 @@ def encrypted_project(root, name):
             for principal, (alias, jurisdiction) in people.items()
         },
         "schemaTestPeople": schema_test_people,
-        "scenario": {
+        "journey": {
             "id": "encrypted-note",
             "steps": [
                 {
@@ -1730,9 +1728,8 @@ def verify_offline_plan(root, bin_dir, project):
     binding.mkdir()
     for product in ("registry", "casework"):
         shutil.copytree(NATIVE_REVIEW / product, binding / product)
-    (binding / "tests").mkdir()
     shutil.copyfile(
-        NATIVE_REVIEW / "tests/scenarios.yaml", binding / "tests/scenarios.yaml"
+        NATIVE_REVIEW / "dev-journeys.yaml", binding / "dev-journeys.yaml"
     )
     authored = (NATIVE_REVIEW / "dev.yaml").read_text()
     audience = 'audience: "urn:journey:breg"'
@@ -1852,7 +1849,7 @@ def verify_restart(root, bin_dir, product):
         finally:
             generation.write_bytes(saved_generation)
         if product == "breg":
-            scenario = checkout / "dev/scenarios.yaml"
+            scenario = checkout / "dev-journeys.yaml"
             original = scenario.read_text()
             scenario.write_text(original.replace("contact@example.test", "changed@example.test"))
             try:
@@ -2030,10 +2027,10 @@ def verify_production_refusal(root, bin_dir, product):
         assert text.count(marker) == 1
         authored.write_text(text.replace(marker, "canonicalBaseIri: https://directory.example.invalid"))
     if product == "evidence":
-        (checkout / "tests/scenarios.yaml").write_text(
-            "apiVersion: id.registrystack.org/formats/rstack/scenarios/v1alpha1\n"
-            "kind: RStackScenarios\n"
-            "scenarios:\n"
+        (checkout / "dev-journeys.yaml").write_text(
+            "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\n"
+            "kind: RStackJourneys\n"
+            "journeys:\n"
             "  - id: list-definitions\n"
             "    steps:\n"
             "      - {id: list, product: evidence, as: caller, method: GET, "
@@ -2079,8 +2076,8 @@ def verify_production_refusal(root, bin_dir, product):
             plan_text = plan.read_text()
             assert plan_text.count("issuer: run") == 1
             plan.write_text(plan_text.replace("issuer: run", f"issuer: {issuer}\nexternalJwksUri: {issuer}{path}"))
-            scenarios = checkout / "tests/scenarios.yaml"
-            scenarios.write_text(scenarios.read_text().split("scenarios:", 1)[0] + "scenarios: []\n")
+            scenarios = checkout / "dev-journeys.yaml"
+            scenarios.write_text(scenarios.read_text().split("journeys:", 1)[0] + "journeys: []\n")
         else:
             origins = checkout / "origins.yaml"
             origins.write_text(origins.read_text().replace("38090", str(source.server_port)).replace("enabled: false", "enabled: true"))

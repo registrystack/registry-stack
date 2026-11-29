@@ -1431,7 +1431,7 @@ mod tests {
         let project = temporary.path();
         std::fs::create_dir(project.join("fixtures")).unwrap();
         for file in [
-            "dev-scenarios.yaml",
+            "dev-journeys.yaml",
             "dev.yaml",
             "fixtures/counter-stations.yaml",
             "fixtures/fold-day-rebooking.yaml",

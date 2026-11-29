@@ -45,7 +45,7 @@ with the caller's source of record.
 
 `rstack dev` runs a package end to end on one machine from a development plan. It needs Docker for
 PostgreSQL and, when a provider is `smtp`, Mailpit. `messagingctl init` writes the plan, `dev.yaml`,
-and a scenario file with the starter:
+and a journey file with the starter:
 
 ```bash
 messagingctl init ./notices
@@ -200,7 +200,7 @@ Mailpit. It starts a fresh Messaging run after issuer key rotation to verify
 key loading and refusal of stale tokens. That restart exercises fresh-start
 key loading only. Live JWKS refresh and issuer outages are outside this journey.
 The harness's `--messaging` mode needs Docker: it runs the starter under `rstack dev` with no other
-product, requires the scenario's SMS to reach the run's gateway, sends an email that reaches the
+product, requires the journey's SMS to reach the run's gateway, sends an email that reaches the
 run's Mailpit, and requires the stopped run to leave no container.
 Each PostgreSQL suite works in its own schema inside the database the
 URL names and fails, rather than skipping, when the URL is absent. A test

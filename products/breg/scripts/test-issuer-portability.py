@@ -264,7 +264,7 @@ def journey(root: Path, rstack: str, bregctl: str, breg: str, docker: str,
         report = rstack_json(rstack, environment, "start", str(project), "--ttl", "30m")
         run_id = report["run_id"]
         if report["status"] != "ready" or any(item["result"] != "passed" for item in report["scenarios"]):
-            raise RuntimeError("rstack dev run did not pass its scenarios")
+            raise RuntimeError("rstack dev run did not pass its journeys")
         run_directory = Path(report["runtimeConfigs"]["breg"]).parent
         stock_origin = plan["issuer"]
         audience = plan["products"][0]["audience"]

@@ -308,12 +308,12 @@ class EvidenceHarnessTests(unittest.TestCase):
             dev_plan = (project / "dev.yaml").read_text(encoding="utf-8")
             self.assertIn("kind: RStackDev", dev_plan)
             self.assertIn("issuer: run", dev_plan)
-            self.assertIn("scenarioFile: tests/scenarios.yaml", dev_plan)
+            self.assertIn("journeyFile: dev-journeys.yaml", dev_plan)
             self.assertEqual(dev_plan.count("profile: standalone-service"), 3)
             for client in ("loadtest-001", "loadtest-002", "loadtest-003"):
                 self.assertIn(f"  {client}:\n", dev_plan)
             self.assertNotIn("loadtest-004", dev_plan)
-            scenario = (project / "tests/scenarios.yaml").read_text(encoding="utf-8")
+            scenario = (project / "dev-journeys.yaml").read_text(encoding="utf-8")
             self.assertIn("as: loadtest-001", scenario)
             self.assertIn("record-id: lt-subject-0001", scenario)
             with self.assertRaises(loadenv.LoadtestError):

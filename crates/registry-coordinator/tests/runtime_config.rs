@@ -784,7 +784,7 @@ fn init_writes_seven_entries_for_an_offline_checkable_project_and_never_overwrit
         names,
         [
             ".gitignore",
-            "dev-scenarios.yaml",
+            "dev-journeys.yaml",
             "dev.yaml",
             "functions.rhai",
             "runtime.yaml",

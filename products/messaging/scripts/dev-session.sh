@@ -65,14 +65,14 @@ dev_prepare() {
     "$dev_project/providers/sms-gateway/provider.yaml"
   cp -R "$dev_repo_root/products/messaging/examples/providers/mock/scripts" \
     "$dev_project/providers/sms-gateway/scripts"
-  # The script below does its own sends. Keep the starter's read-only scenario.
-  python3 - "$dev_project/tests/scenarios.yaml" <<'SCENARIOS'
+  # The script below does its own sends. Keep the starter's read-only journey.
+  python3 - "$dev_project/dev-journeys.yaml" <<'JOURNEYS'
 import pathlib
 import sys
 
 path = pathlib.Path(sys.argv[1])
 path.write_text(path.read_text().split("  - id: send-a-reminder-sms", 1)[0])
-SCENARIOS
+JOURNEYS
   export RSTACK_DEV_STATE_DIR="$dev_work/runs"
 }
 

@@ -44,14 +44,14 @@ people:
         claims:
           registry_actor_kind: human
           registry_purpose: business-administration
-scenarioFile: dev/scenarios.yaml
+journeyFile: dev-journeys.yaml
 """
 
 # The authored journeys carry the fixture's checks. This one read proves the
 # served registry answers the load client before the harness seeds it.
-DEV_SCENARIOS = """apiVersion: id.registrystack.org/formats/rstack/scenarios/v1alpha1
-kind: RStackScenarios
-scenarios:
+DEV_JOURNEYS = """apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+journeys:
   - id: operator-lists-establishments
     steps:
       - id: list-establishments
@@ -138,8 +138,7 @@ def local_project(fixture: Path, project: Path) -> None:
         encoding="utf-8",
     )
     (project / "dev.yaml").write_text(DEV_PLAN, encoding="utf-8")
-    (project / "dev").mkdir()
-    (project / "dev/scenarios.yaml").write_text(DEV_SCENARIOS, encoding="utf-8")
+    (project / "dev-journeys.yaml").write_text(DEV_JOURNEYS, encoding="utf-8")
 
 
 def _hex(value: object, length: int) -> bool:

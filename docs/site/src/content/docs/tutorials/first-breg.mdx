@@ -119,7 +119,7 @@ accessProfiles:
 
 `rstack dev` runs the project on your machine from a development plan. The plan lists the products
 to run and the synthetic people who call them, with the claims each person's test token carries.
-`rstack breg init` wrote a starter `dev.yaml` and `dev/scenarios.yaml`. Replace `dev.yaml` with this
+`rstack breg init` wrote a starter `dev.yaml` and `dev-journeys.yaml`. Replace `dev.yaml` with this
 plan, which gives the test caller `editor` the claim `zone-a` and `foreign-editor` the claim
 `zone-b`:
 
@@ -163,22 +163,17 @@ schemaTestPeople:
     read-updated-contact: editor
     start-registration: editor
     submit-registration: editor
-scenarioFile: dev/scenarios.yaml
+journeyFile: dev-journeys.yaml
 ```
 
-The plan also names a scenario file: requests that `rstack dev` sends once the registry is running.
-It sits in `dev/` because the registry reads every file under `tests/` as one of its own checks.
-Keep the generated `dev/` directory and replace `dev/scenarios.yaml` with a scenario that adds one
-contact in `zone-a` as `editor` and reads it back:
+The plan's `journeyFile` names the HTTP requests that `rstack dev` sends once the registry is
+running. Replace `dev-journeys.yaml` at the project root with a journey that adds one contact in
+`zone-a` as `editor` and reads it back.
 
-```sh
-mkdir -p dev
-```
-
-```yaml title="dev/scenarios.yaml" test-file
-apiVersion: id.registrystack.org/formats/rstack/scenarios/v1alpha1
-kind: RStackScenarios
-scenarios:
+```yaml title="dev-journeys.yaml" test-file
+apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+journeys:
   - id: directory-contact
     steps:
       - id: create-contact
@@ -224,14 +219,14 @@ Run <run-id> ready
   Created kept key <data-directory>/breg-audit-key
   Created kept key <data-directory>/breg-cursor-key
   Runtime config breg <runtime-config>
-  Scenario directory-contact passed
+  Journey directory-contact passed
   Logs <logs-directory>
   rstack dev token <run-id> --as editor
   rstack dev token <run-id> --as foreign-editor
 ```
 
 `rstack dev` started a PostgreSQL server in Docker for this run, ran the project's tests, started
-the registry at the `breg` address, and sent the scenario, which added the test contact. The first
+the registry at the `breg` address, and sent the journey, which added the test contact. The first
 start downloads the PostgreSQL image and takes longer. Each run gets a free port of its own, so your
 address differs. The run ends after four hours, or when you stop it; development data and keys stay
 in `<data-directory>` until you start the project with `--clean`.
@@ -298,7 +293,7 @@ rstack breg api /v1/records/contacts --url "$BREG_URL" --header @"$FOREIGN_HEADE
 The registry applied the access profile: the contact exists, and `foreign-editor` cannot see it.
 
 {/* Evidence: crates/registry-bregctl/src/starters.rs; products/breg/examples/minimal/registry.yaml;
-    products/breg/examples/minimal/dev.yaml; products/breg/examples/minimal/dev/scenarios.yaml;
+    products/breg/examples/minimal/dev.yaml; products/breg/examples/minimal/dev-journeys.yaml;
     crates/registry-rstack-dev/src/lib.rs; crates/registry-cli-api/src/api.rs. */}
 
 ## Leave the registry running

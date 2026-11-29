@@ -10,4 +10,4 @@ people:
     client: starter-client
     grants:
       scheduling: {profile: reader, scopes: ["scheduling:read"], claims: {registry_actor_kind: service}}
-scenarioFile: dev-scenarios.yaml
+journeyFile: dev-journeys.yaml

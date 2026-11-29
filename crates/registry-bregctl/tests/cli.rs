@@ -2769,8 +2769,8 @@ fn init_creates_the_complete_canonical_minimal_project_that_checks_immediately()
     assert!(output.status.success(), "{output:?}");
     let files = [
         ("README.md", "text/markdown"),
+        ("dev-journeys.yaml", "text/yaml"),
         ("dev.yaml", "text/yaml"),
-        ("dev/scenarios.yaml", "text/yaml"),
         ("examples/inputs/contact.json", "application/json"),
         ("examples/inputs/email-update.json", "application/json"),
         ("examples/inputs/registration.json", "application/json"),
@@ -3574,6 +3574,92 @@ fn run_backed_commands_refuse_explicit_production_before_opening_state() {
             );
         }
     }
+}
+
+#[test]
+fn examples_list_opens_a_pre_rename_development_run() {
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    let state = tempfile::tempdir().unwrap();
+    let project = minimal_example();
+    let run_id = "0123456789abcdef0123456789abcdef";
+    let run = state.path().join(run_id);
+    fs::DirBuilder::new().mode(0o700).create(&run).unwrap();
+    let mut snapshot = json!({
+        "run_id": run_id, "project": project, "ttl_seconds": 120,
+        "plan": {
+            "issuer": "https://issuer.example.invalid",
+            "products": [{"product": "breg", "project": ".", "audience": "fixture"}],
+            "people": {},
+            "scenarioFile": "dev/scenarios.yaml"
+        },
+        "schema_people": [],
+        "casework_principals": {},
+        "binaries": {}
+    });
+    let input = run.join("input.json");
+    fs::write(&input, snapshot.to_string()).unwrap();
+    fs::write(
+        run.join("report.json"),
+        json!({
+            "status": "ready", "expires_at": 9999999999_u64,
+            "products": {"breg": "http://127.0.0.1:42000"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        run.join("breg-runtime.yaml"),
+        json!({
+            "package": {"root": run.join("package")},
+            "identity": {"databaseId": "fixture"},
+            "authentication": {"authorityClaims": {"principal": "sub"}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let list = || {
+        Command::new(env!("CARGO_BIN_EXE_bregctl"))
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .env("RSTACK_DEV_STATE_DIR", state.path())
+            .args([
+                "--format",
+                "json",
+                "examples",
+                "list",
+                path(&project),
+                "--run-id",
+                run_id,
+            ])
+            .output()
+            .unwrap()
+    };
+
+    let output = list();
+    assert!(output.status.success(), "{output:?}");
+    let report = json_stdout(&output);
+    assert_eq!(report["attempts"], json!([]));
+    let scenarios: Vec<_> = report["scenarios"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|scenario| scenario["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        scenarios,
+        ["contact", "update-contact-email", "register-contact"]
+    );
+
+    snapshot["plan"]["journeyFile"] = json!("dev-journeys.yaml");
+    fs::write(&input, snapshot.to_string()).unwrap();
+    let output = list();
+    assert!(!output.status.success(), "{output:?}");
+    let report = json_stdout(&output);
+    assert_eq!(report["diagnostics"][0]["code"], "examples.failed");
+    assert!(report["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("duplicate field `journeyFile`"));
 }
 
 #[test]
@@ -4843,8 +4929,8 @@ fn init_from_publicschema_starter_writes_a_derived_project_that_checks_immediate
         artifacts,
         [
             "README.md",
+            "dev-journeys.yaml",
             "dev.yaml",
-            "dev/scenarios.yaml",
             "model/selection.yaml",
             "registry.yaml",
             "runtime.example.yaml",

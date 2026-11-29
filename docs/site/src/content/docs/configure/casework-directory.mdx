@@ -36,10 +36,10 @@ Only an [access profile](../../reference/glossary/#access-profile) with the `adm
 
 ## Seed it for the development run
 
-A new directory is empty. The run's scenario, `tests/scenarios.yaml`, seated the team with the same
+A new directory is empty. The run's journey, `dev-journeys.yaml`, seated the team with the same
 bootstrap call a deployment uses, as the plan's `administrator` person:
 
-```yaml title="tests/scenarios.yaml" test-excerpt="tutorial-work/casework/tests/scenarios.yaml"
+```yaml title="dev-journeys.yaml" test-excerpt="tutorial-work/casework/dev-journeys.yaml"
 body:
   teamId: decisions-team
   staff: [{issuer: https://identity.standalone.example.test, subject: staff}]
@@ -95,7 +95,7 @@ A deployment's first administrator creates the first team with one call, naming 
 }
 ```
 
-```sh test-skip="the run's scenario already seeded its directory, so revision 0 is refused"
+```sh test-skip="the run's journey already seeded its directory, so revision 0 is refused"
 curl -sS --fail-with-body --header @"$(headers_for administrator)" \
   --header 'Content-Type: application/json' \
   --header 'If-Match: "0"' \

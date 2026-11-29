@@ -462,7 +462,7 @@ mod tests {
                     "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"],
                         "claims": {"registry_actor_kind": "human", "role": "viewer"}}
                 }}},
-                "scenarioFile": "tests/scenarios.yaml"
+                "journeyFile": "dev-journeys.yaml"
             },
             "schema_people": [],
             "breg_authority": {"principal": "registry_principal", "purpose": false,

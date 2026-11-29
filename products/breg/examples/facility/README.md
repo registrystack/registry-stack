@@ -13,22 +13,22 @@ bregctl explain proposals .
 rstack dev start . --ttl 4h
 ```
 
-`rstack dev start` runs the authored journeys, starts the registry and sends the scenarios in the
-scenario file that `dev.yaml` names. Write a header file for a caller with `rstack dev token RUN --as
+`rstack dev start` runs the native journeys, starts the registry and sends the requests in the
+development journey file that `dev.yaml` names. Write a header file for a caller with `rstack dev token RUN --as
 PERSON` and send further requests with `rstack breg api PATH --url BREG_URL --header @HEADER_FILE`.
 [Run a project with rstack dev](https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/)
 describes the report and token expiry.
 
-The `register-facility` scenario in `dev/scenarios.yaml` creates an operator, registers a facility
+The `register-facility` journey in `dev-journeys.yaml` creates an operator, registers a facility
 and assignment in one atomic Action, captures both result record IDs, reads both records, and
 checks that a caller from another jurisdiction cannot see the facility. Proposal flows are
 exercised by `tests/journeys.yaml`, which `rstack dev start` runs first. In the journeys,
 `captureResults` maps each caller-visible Action result alias to the local capture alias later
 steps use.
 
-The deactivation scenario starts and inspects a draft, edits it, submits the frozen effects,
+The deactivation journey starts and inspects a draft, edits it, submits the frozen effects,
 and manually applies them as the separately authorized `applier`. No independent
-review service is required. The cancellation scenario cancels a draft without applying it.
+review service is required. The cancellation journey cancels a draft without applying it.
 
 `bregctl check` reports an intentional related-disclosure advisory. The
 `operators` related read uses the selected facility root profile, so review that
@@ -52,7 +52,7 @@ the run's records.
 ## Optional independent review
 
 With matching `casework` and `caseworkctl` binaries also on `PATH`, a facility run can submit
-changes to a Casework authority for independent review. The `correct-address` scenario freezes a
+changes to a Casework authority for independent review. The `correct-address` journey freezes a
 Rhai plan, sends it to the configured `casework` review authority, and applies it automatically
 only after fresh approval. The registry independently checks current source authority and target
 revisions. Startup, registration, reads, and no-review changes work without Casework.

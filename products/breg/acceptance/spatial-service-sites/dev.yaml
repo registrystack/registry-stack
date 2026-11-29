@@ -1,9 +1,8 @@
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json
 apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
-# BReg alone on a spatial project: the run starts PostGIS. The scenario file
-# sits under dev/, not tests/, because bregctl check reads every YAML file
-# directly under tests/ as a BReg test.
+# BReg alone on a spatial project: the run starts PostGIS. Keep dev-journeys.yaml
+# at the project root and BReg's native schema checks under tests/.
 issuer: https://identity.service-sites.example.test
 products:
   - {product: breg, project: ., audience: "urn:example:service-sites"}
@@ -64,4 +63,4 @@ people:
         profile: directory-reader
         scopes: ["service-sites:public:read"]
         claims: {registry_actor_kind: human, registry_purpose: service-site-public-directory}
-scenarioFile: dev/scenarios.yaml
+journeyFile: dev-journeys.yaml

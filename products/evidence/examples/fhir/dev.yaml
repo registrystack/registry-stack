@@ -28,4 +28,4 @@ people:
         profile: unlisted-service
         scopes: ["evidence:request"]
         claims: {evidence_audience: "urn:example:audience:fhir-record-evidence"}
-scenarioFile: tests/scenarios.yaml
+journeyFile: dev-journeys.yaml

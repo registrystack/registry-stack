@@ -77,7 +77,7 @@ calls carry. Add `age-check-app` to `dev.yaml` with the same grant `caller` hold
 +        profile: standalone-service
 +        scopes: ["evidence:request"]
 +        claims: {evidence_audience: "urn:example:audience:standalone-app"}
- scenarioFile: tests/scenarios.yaml
+ journeyFile: dev-journeys.yaml
 ```
 
 The run reads `dev.yaml` only as it starts, so restart it:

@@ -38,7 +38,7 @@ bregctl check products/breg/examples/external-views
 ```
 
 The [development plan](dev.yaml) defines synthetic identities for an isolated deployment. Its
-[scenarios](dev/scenarios.yaml) create the seed records. This directory is an
+[journeys](dev-journeys.yaml) create the seed records. This directory is an
 acceptance example and is not included in the shipped starter catalog.
 
 ## Run the synthetic source
@@ -133,7 +133,7 @@ repeat run needs fresh databases and a new work directory.
 
 To exercise an equivalent native project saved by Studio, add
 `--project-dir "$FIXTURE_STUDIO_PROJECT_DIR"`. Supply the saved
-`registry.yaml`, `dev.yaml`, `dev/scenarios.yaml`, and `tests/journeys.yaml`. The runner
+`registry.yaml`, `dev.yaml`, `dev-journeys.yaml`, and `tests/journeys.yaml`. The runner
 stages these files unchanged and applies the same binding and HTTP
 checks.
 

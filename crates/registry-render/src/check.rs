@@ -1057,8 +1057,8 @@ mod development_companion_tests {
                 true,
             ),
             (
-                "id.registrystack.org/formats/rstack/scenarios/v1alpha1",
-                "RStackScenarios",
+                "id.registrystack.org/formats/rstack/journeys/v1alpha1",
+                "RStackJourneys",
                 true,
             ),
             (

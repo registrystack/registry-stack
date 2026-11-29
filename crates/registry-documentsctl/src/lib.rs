@@ -1623,7 +1623,7 @@ mod tests {
                 "documents.yaml",
                 "runtime.example.yaml",
                 "dev.yaml",
-                "dev-scenarios.yaml"
+                "dev-journeys.yaml"
             ])
         );
         let (code, _) = json_report(&["check", "--project", target]);

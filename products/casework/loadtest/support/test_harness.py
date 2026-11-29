@@ -289,7 +289,7 @@ class RegistryCaseworkHarnessTests(unittest.TestCase):
             self.assertEqual(
                 (project / "dev.yaml").read_text(encoding="utf-8"), (EXAMPLE / "dev.yaml").read_text(encoding="utf-8")
             )
-            scenarios = (project / "tests/scenarios.yaml").read_text(encoding="utf-8")
+            scenarios = (project / "dev-journeys.yaml").read_text(encoding="utf-8")
             self.assertIn("path: /v1/directory/bootstrap", scenarios)
             self.assertIn("queueId: decisions", scenarios)
             self.assertNotIn("request-a-decision", scenarios)
@@ -305,7 +305,7 @@ class RegistryCaseworkHarnessTests(unittest.TestCase):
         for person in (loadenv.PRODUCER_PERSON, loadenv.STAFF_PERSON):
             self.assertIn(f"\n  {person}:\n", plan)
         self.assertIn(f"    subject: {loadenv.STAFF_PERSON}\n", plan)
-        self.assertIn(f"subject: {loadenv.STAFF_PERSON}}}", loadenv.SCENARIOS)
+        self.assertIn(f"subject: {loadenv.STAFF_PERSON}}}", loadenv.JOURNEYS)
 
     def test_local_project_refuses_symbolic_links(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -8,8 +8,8 @@ use serde_json::Value;
 use zeroize::Zeroizing;
 
 use super::{
-    ensure_private, read_json, run_dir, status, Issuer, Product, RunInput,
-    MAXIMUM_CAPTURED_INPUT_BYTES, MAXIMUM_RUN_REPORT_BYTES,
+    ensure_private, read_json, read_run_input, run_dir, status, Issuer, Product, RunInput,
+    MAXIMUM_RUN_REPORT_BYTES,
 };
 
 /// A ready, owner-only run bound to one BReg project directory.
@@ -42,7 +42,7 @@ impl BregRun {
             report["status"] == "ready",
             "The BReg development run is not ready."
         );
-        let input: RunInput = read_json(&root.join("input.json"), MAXIMUM_CAPTURED_INPUT_BYTES)?;
+        let input = read_run_input(&root)?;
         let entry = input
             .plan
             .products
@@ -159,7 +159,7 @@ mod tests {
                 "issuer": "https://issuer.example.invalid",
                 "products": [{"product": product, "project": ".", "audience": "fixture"}],
                 "people": {},
-                "scenarioFile": "tests/scenarios.yaml"
+                "journeyFile": "dev-journeys.yaml"
             },
             "schema_people": [],
             "casework_principals": {},

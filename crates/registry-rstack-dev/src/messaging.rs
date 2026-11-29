@@ -334,7 +334,7 @@ mod tests {
                 "subject": "operator", "client": "operations-console",
                 "grants": {"messaging": {"profile": "operations", "scopes": ["messaging:operate"]}}
             }},
-            "scenarioFile": "tests/scenarios.yaml"
+            "journeyFile": "dev-journeys.yaml"
         }))
         .unwrap()
     }

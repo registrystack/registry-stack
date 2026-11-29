@@ -33,9 +33,9 @@ check the registry's answer to each, and finish with three contacts in the regis
 ## Return to your project
 
 Open a terminal in the directory that holds `tutorial-work` and go to the project. The run from
-the first tutorial holds one contact. This tutorial adds two scenarios to the project's scenario
+the first tutorial holds one contact. This tutorial adds two journeys to the project's journey
 file, so you stop and restart the run to send them. Stopping a run keeps its development data, so
-the next start skips the first scenario and runs the two new ones:
+the next start skips the first journey and runs the two new ones:
 
 ```sh test-cwd="tutorial-work/project"
 RUN="$(awk '$1 == "Run" {print $2}' dev-run.txt)"
@@ -107,11 +107,11 @@ contacts in its own jurisdiction:
 ## Change a contact's email
 
 An immediate Action asks the registry which state of the contact the change is based on, then
-sends the change with that condition. A scenario does both. Add the `update-contact-email` scenario
-to the end of `dev/scenarios.yaml`. It creates a contact with the email `old@example.test`, and
+sends the change with that condition. A journey does both. Add the `update-contact-email` journey
+to the end of `dev-journeys.yaml`. It creates a contact with the email `old@example.test`, and
 changes it with the Action:
 
-```yaml title="dev/scenarios.yaml" test-append
+```yaml title="dev-journeys.yaml" test-append
   - id: update-contact-email
     steps:
       - id: create-contact
@@ -152,10 +152,10 @@ Record's new revision. Revision `2` is the contact after the change.
 
 ## Register a contact through a Proposal
 
-Add the `register-contact` scenario to the end of the file. It takes the Proposal through three
+Add the `register-contact` journey to the end of the file. It takes the Proposal through three
 steps as `editor`: start it, submit it, and read it until the registry has applied it.
 
-```yaml title="dev/scenarios.yaml" test-append
+```yaml title="dev-journeys.yaml" test-append
   - id: register-contact
     steps:
       - id: start
@@ -186,12 +186,12 @@ steps as `editor`: start it, submit it, and read it until the registry has appli
         poll: {maximumWaitMilliseconds: 10000, pollIntervalMilliseconds: 500}
 ```
 
-Starting the Proposal creates a draft that is the caller's turn to work on, and the scenario
+Starting the Proposal creates a draft that is the caller's turn to work on, and the journey
 expects `state: draft`. Submitting it freezes the inputs. Because no review is required, the
 registry schedules the application itself, after its answer to the submit. The last step reads the
 Proposal until its state is `applied`.
 
-## Run the scenarios
+## Run the journeys
 
 Check the plan and start a new run:
 
@@ -207,17 +207,17 @@ Run <run-id> ready
   Development data is kept after stop in <data-directory>; start this project with --clean to clear it.
   breg http://127.0.0.1:<port>
   Runtime config breg <runtime-config>
-  Scenario directory-contact skipped
-  Scenario update-contact-email passed
-  Scenario register-contact passed
+  Journey directory-contact skipped
+  Journey update-contact-email passed
+  Journey register-contact passed
   Logs <logs-directory>
   rstack dev token <run-id> --as editor
   rstack dev token <run-id> --as foreign-editor
 ```
 
-The first scenario was skipped because the kept database already holds its contact, and both new
-scenarios passed. Their steps expected the registry's own answers, so the Action's receipt
-and the applied Proposal were checked as the scenario ran.
+The first journey was skipped because the kept database already holds its contact, and both new
+journeys passed. Their steps expected the registry's own answers, so the Action's receipt
+and the applied Proposal were checked as the journey ran.
 
 ## Read the new contact
 
@@ -249,7 +249,7 @@ The registry is still running with three contacts. The next tutorial reads and c
 contacts from Python and Node.
 
 {/* Evidence: products/breg/examples/minimal/registry.yaml;
-    products/breg/examples/minimal/dev/scenarios.yaml; crates/registry-rstack-dev/src/lib.rs. */}
+    products/breg/examples/minimal/dev-journeys.yaml; crates/registry-rstack-dev/src/lib.rs. */}
 
 ## Next
 

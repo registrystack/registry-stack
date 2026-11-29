@@ -38,4 +38,4 @@ people:
         profile: reviewer
         scopes: ["casework:review"]
         claims: {registry_actor_kind: human}
-scenarioFile: tests/scenarios.yaml
+journeyFile: dev-journeys.yaml

@@ -143,7 +143,7 @@ fn init_check_and_explain_work_without_database_or_signing_keys() {
         result["created"],
         serde_json::json!([
             "dev.yaml",
-            "dev-scenarios.yaml",
+            "dev-journeys.yaml",
             "workflow.yaml",
             "functions.rhai",
             "runtime.yaml",

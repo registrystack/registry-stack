@@ -25,4 +25,4 @@ people:
     client: partner-portal
     grants:
       documents: {profile: reader, scopes: ["documents:read"], claims: {registry_actor_kind: human}}
-scenarioFile: dev-scenarios.yaml
+journeyFile: dev-journeys.yaml

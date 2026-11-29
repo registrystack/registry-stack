@@ -29,4 +29,4 @@ people:
         claims:
           registry_purpose: evidence-source-read
           registry_actor_kind: service
-scenarioFile: dev/scenarios.yaml
+journeyFile: dev-journeys.yaml

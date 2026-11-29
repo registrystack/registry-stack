@@ -2,9 +2,8 @@
 apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
 # One synthetic service caller. A run signs its test tokens with a throwaway
-# local key under this logical issuer. The scenario file sits under dev/, not
-# tests/, because bregctl check reads every YAML file directly under tests/ as
-# a BReg test.
+# local key under this logical issuer. Keep dev-journeys.yaml at the project
+# root so bregctl discovers native schema checks under tests/ independently.
 issuer: https://identity.portability.example.test
 products:
   - {product: breg, project: ., audience: "urn:example:issuer-portability"}
@@ -20,4 +19,4 @@ people:
           registry_actor_kind: service
           registry_purpose: registry-administration
           districts: district-a
-scenarioFile: dev/scenarios.yaml
+journeyFile: dev-journeys.yaml

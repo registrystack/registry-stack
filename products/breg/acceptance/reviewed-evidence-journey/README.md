@@ -119,7 +119,7 @@ submissions, substituted asks, files, requests or deciding tasks, undelivered
 markers, different answer content, and applicant-token disclosure to Casework.
 `ask-loop.json` retains only identifiers and states. Answer text and file bytes
 are compared in memory and are never written into proof summaries or traffic
-logs. The authored scenario is `native-review-ask-answer-handoff`; the live
+logs. The authored journey is `native-review-ask-answer-handoff`; the live
 runner additionally checks signed hooks, exact bytes, request uniqueness and
 the token boundary.
 `products/breg/scripts/check-contracts.sh` runs this unit suite. The live run

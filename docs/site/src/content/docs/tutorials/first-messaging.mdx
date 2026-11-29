@@ -75,7 +75,7 @@ The package holds `dev.yaml`, the development plan, beside `messaging.yaml`. The
 ## Start the run
 
 `dev.yaml` lists Messaging as the one product and names two synthetic people: `case-system`, who
-may send, and `operator`, who may read and operate. Its scenario file sends one SMS before the run
+may send, and `operator`, who may read and operate. Its journey file sends one SMS before the run
 reports ready. The plan holds no keys and no addresses:
 
 ```yaml title="dev.yaml" test-excerpt="tutorial-work/notices/dev.yaml"
@@ -98,7 +98,7 @@ people:
       messaging:
         profile: operations
         scopes: ["messaging:operate"]
-scenarioFile: tests/scenarios.yaml
+journeyFile: dev-journeys.yaml
 ```
 
 :::caution[Use synthetic data only]
@@ -127,7 +127,7 @@ unknown-message-is-not-visible: passed
 send-a-reminder-sms: passed
 ```
 
-The run sent the scenario's SMS through the mock gateway and read back its delivery report.
+The run sent the journey's SMS through the mock gateway and read back its delivery report.
 `messaging_url` is the runtime's address and `mailpit_url` is the mailbox every email provider
 sends to. Your ports differ. Each call below needs a short-lived token for `case-system`. This
 function asks for one and prints the header file to pass to the commands:

@@ -37,7 +37,7 @@ concepts:
   - id: audience
     meaning: The audience a token names for the API.
   - id: test-person
-    meaning: A person a development scenario signs in as.
+    meaning: A person a development journey signs in as.
   - id: client
     meaning: An OAuth client.
   - id: grant
@@ -50,10 +50,10 @@ concepts:
     meaning: The `registry_actor_kind` claim.
   - id: registry-purpose
     meaning: The `registry_purpose` claim.
-  - id: scenario-file
-    meaning: The scenario file a plan names.
-  - id: scenario-journey-and-step-ids
-    meaning: The journey and step identifiers inside a scenario.
+  - id: journey-file
+    meaning: The journey file a plan names.
+  - id: journey-and-step-ids
+    meaning: The journey and step identifiers inside the journeys file.
   - id: run-id-and-ttl
     meaning: The run identifier and its time to live.
   - id: header-file

@@ -436,7 +436,7 @@ write_keep() {
 # status; the caller records the outcome.
 start_run() {
 	local step=$1 project=$2 status=0
-	journey_step "$step" --timeout 240 --concepts run-id-and-ttl,scenario-file \
+	journey_step "$step" --timeout 240 --concepts run-id-and-ttl,journey-file \
 		--typed "rstack dev start $project" -- rstack_dev start "$project" || status=$?
 	START_FILE=$JOURNEY_STEP_STDOUT
 	if [[ $status -eq 0 ]]; then
@@ -539,7 +539,7 @@ walk_product() {
 		return 0
 	fi
 	if ! jq -e 'all(.scenarios[]; .result == "passed")' "$START_FILE" >/dev/null; then
-		journey_harness_failure "the start report of $product holds a scenario that did not pass; see $START_FILE"
+		journey_harness_failure "the start report of $product holds a journey that did not pass; see $START_FILE"
 	fi
 	journey_pass start
 	local run=$RUN
@@ -634,7 +634,7 @@ walk_product() {
 			(.scenarios | map(.id)) == ($first[0].scenarios | map(.id))
 			and all(.scenarios[]; .result == "skipped")
 		' "$START_FILE" >/dev/null ||
-			journey_harness_failure "the keep start of $product did not skip every authored scenario"
+			journey_harness_failure "the keep start of $product did not skip every authored journey"
 		issue_token keep "$RUN" "$KEEP_PERSON" token2
 		local -a keep_options=(--bearer token2)
 		local method=GET

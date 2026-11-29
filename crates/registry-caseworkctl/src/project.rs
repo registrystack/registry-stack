@@ -290,11 +290,8 @@ pub(super) fn init(project: &Path, template: &str) -> Result<Value> {
         )?,
     )?;
     let policy = load_and_check_policy(stage.path())?;
-    let (plan, scenarios) = development_plan(&policy)?;
-    fs::DirBuilder::new()
-        .mode(0o755)
-        .create(stage.path().join("tests"))?;
-    for (relative, content) in [("dev.yaml", plan), ("tests/scenarios.yaml", scenarios)] {
+    let (plan, journeys) = development_plan(&policy)?;
+    for (relative, content) in [("dev.yaml", plan), ("dev-journeys.yaml", journeys)] {
         fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -313,7 +310,7 @@ fn development_plan(project: &CaseworkProject) -> Result<(String, String)> {
         .access_profiles
         .iter()
         .find(|profile| profile.acts_as == CaseworkActsAs::Staff)
-        .context("the template needs a staff profile for the development scenario")?;
+        .context("the template needs a staff profile for the development journey")?;
     // A logical HTTPS issuer for the run. The starter's producer pins may
     // identify a different teaching issuer and stay in the authored policy.
     let issuer = "https://identity.casework.example.test";
@@ -336,19 +333,17 @@ fn development_plan(project: &CaseworkProject) -> Result<(String, String)> {
         "issuer": issuer,
         "products": [{"product": "casework", "project": ".", "audience": "urn:example:casework"}],
         "people": people,
-        "scenarioFile": "tests/scenarios.yaml",
+        "journeyFile": "dev-journeys.yaml",
     }))?;
-    let scenarios = serde_norway::to_string(&json!({
-        "apiVersion": "id.registrystack.org/formats/rstack/scenarios/v1alpha1",
-        "kind": "RStackScenarios",
-        "scenarios": [{"id": "read-starter", "steps": [{
+    let journeys = serde_norway::to_string(&json!({
+        "journeys": [{"id": "read-starter", "steps": [{
             "id": "list-policies", "product": "casework", "as": staff.id,
             "method": "GET", "path": "/v1/review-policies", "expect": {"status": 200},
         }]}],
     }))?;
     Ok((
         format!("# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json\n{plan}"),
-        format!("# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/scenarios/scenarios.v1alpha1.schema.json\n{scenarios}"),
+        format!("# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json\napiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\n{journeys}"),
     ))
 }
 

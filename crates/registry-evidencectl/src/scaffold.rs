@@ -151,12 +151,12 @@ fn create(
                     &mut starter_files,
                     &mut bytes,
                 )?;
-                let scenario = starter_scenario_path(
+                let journey = starter_journey_path(
                     &starter,
                     &starter_files.last().expect("plan was just added").contents,
                 )?;
-                if !starter_files.iter().any(|file| file.relative == scenario) {
-                    append_starter_file(&starter, &scenario, &mut starter_files, &mut bytes)?;
+                if !starter_files.iter().any(|file| file.relative == journey) {
+                    append_starter_file(&starter, &journey, &mut starter_files, &mut bytes)?;
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -287,7 +287,7 @@ fn create(
     if command == "init" && args.directory.join("dev.yaml").is_file() {
         if args.directory.join("serve-source.py").is_file() {
             println!(
-                "  Before the assertion scenario, run python3 {} --port 8081 in another terminal.",
+                "  Before the assertion journey, run python3 {} --port 8081 in another terminal.",
                 args.directory.join("serve-source.py").display()
             );
         }
@@ -497,35 +497,35 @@ fn push_starter_file(
     append_starter_file(root, relative, files, bytes)
 }
 
-fn starter_scenario_path(root: &Path, bytes: &[u8]) -> Result<PathBuf> {
+fn starter_journey_path(root: &Path, bytes: &[u8]) -> Result<PathBuf> {
     use registry_platform_yaml::{NodeValue, Reader};
     use std::path::Component;
 
     let plan = Reader::new("dev.yaml")
         .scan(bytes)
         .map_err(|_| anyhow::anyhow!("the starter development plan is unreadable"))?;
-    let scenario = plan
+    let journey = plan
         .as_ref()
         .filter(|plan| registry_rstack_dev::is_development_companion(plan))
-        .and_then(|plan| plan.get("scenarioFile"))
+        .and_then(|plan| plan.get("journeyFile"))
         .and_then(|entry| match &entry.value.value {
             NodeValue::String(value) => Some(value.text.as_str()),
             _ => None,
         })
-        .context("the starter development plan must name scenarioFile")?;
-    let relative = Path::new(scenario);
+        .context("the starter development plan must name journeyFile")?;
+    let relative = Path::new(journey);
     anyhow::ensure!(
-        !scenario.is_empty()
-            && !scenario.contains('\\')
+        !journey.is_empty()
+            && !journey.contains('\\')
             && relative
                 .components()
                 .all(|component| matches!(component, Component::Normal(part)
             if part.to_str().is_some_and(|part| !part.starts_with('.')))),
-        "scenarioFile must name a relative path inside the starter"
+        "journeyFile must name a relative path inside the starter"
     );
     anyhow::ensure!(
         relative != Path::new("dev.yaml"),
-        "scenarioFile cannot name the development plan"
+        "journeyFile cannot name the development plan"
     );
 
     let mut ancestor = root.to_path_buf();
@@ -534,7 +534,7 @@ fn starter_scenario_path(root: &Path, bytes: &[u8]) -> Result<PathBuf> {
             ancestor.push(part);
             anyhow::ensure!(
                 fs::symlink_metadata(&ancestor)?.is_dir(),
-                "development scenarios must be under ordinary starter directories"
+                "development journeys must be under ordinary starter directories"
             );
         }
     }

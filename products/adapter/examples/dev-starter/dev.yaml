@@ -10,4 +10,4 @@ people:
     client: starter-client
     grants:
       adapter: {profile: records-writer, scopes: ["records.write"]}
-scenarioFile: dev-scenarios.yaml
+journeyFile: dev-journeys.yaml

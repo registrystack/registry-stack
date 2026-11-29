@@ -263,7 +263,7 @@ def seed(origin, token):
 
 
 def stage_project(source, work):
-    paths = ("registry.yaml", "dev.yaml", "dev/scenarios.yaml", "tests/journeys.yaml")
+    paths = ("registry.yaml", "dev.yaml", "dev-journeys.yaml", "tests/journeys.yaml")
     contents = {}
     for name in paths:
         path = source / name

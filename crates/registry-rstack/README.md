@@ -105,7 +105,7 @@ offline. See [Generate ThunderID configuration](../../docs/site/src/content/docs
 Run a project's BReg, Casework, Evidence and Messaging services, alone or
 together, with `rstack dev start PROJECT`. Each run starts its own PostgreSQL
 in Docker unless `RSTACK_DEV_DATABASE_URL` names a server. The project's
-`dev.yaml` declares the products, test people and the scenarios file it names. See [Run a project for development](https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/).
+`dev.yaml` declares the products, test people and the journeys file it names. See [Run a project for development](https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/).
 
 ## Command migration
 

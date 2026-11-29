@@ -91,8 +91,8 @@ pub(crate) const FILES: [(&str, &str); 21] = [
         include_str!("../../../products/messaging/examples/starter/templates/appointment-reminder/1/template.yaml"),
     ),
     (
-        "tests/scenarios.yaml",
-        include_str!("../../../products/messaging/examples/starter/tests/scenarios.yaml"),
+        "dev-journeys.yaml",
+        include_str!("../../../products/messaging/examples/starter/dev-journeys.yaml"),
     ),
 ];
 

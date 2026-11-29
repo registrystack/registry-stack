@@ -8,7 +8,7 @@ export const starterFiles = [
   'organization-selection.yaml',
   'registry/registry.yaml',
   'registry/dev.yaml',
-  'registry/dev/scenarios.yaml',
+  'registry/dev-journeys.yaml',
   'registry/tests/journeys.yaml',
   'offline-starter/README.md',
   'offline-starter/evidence.yaml',

@@ -25,8 +25,8 @@ pub(crate) const FILES: [(&str, &str); 4] = [
         include_str!("../../../products/documents/examples/development-starter/dev.yaml"),
     ),
     (
-        "dev-scenarios.yaml",
-        include_str!("../../../products/documents/examples/development-starter/dev-scenarios.yaml"),
+        "dev-journeys.yaml",
+        include_str!("../../../products/documents/examples/development-starter/dev-journeys.yaml"),
     ),
 ];
 
@@ -125,7 +125,7 @@ mod tests {
                 "documents.yaml",
                 "runtime.example.yaml",
                 "dev.yaml",
-                "dev-scenarios.yaml"
+                "dev-journeys.yaml"
             ]
         );
         for (name, contents) in FILES {
