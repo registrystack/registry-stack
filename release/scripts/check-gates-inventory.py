@@ -180,7 +180,7 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         " -p registry-evidencectl -p registry-evidence --bins",
     ),
     (
-        "rstack dev plan and scenario schema drift check",
+        "rstack dev plan and journey schema drift check",
         "run: products/platform/scripts/check-dev-schemas.sh",
     ),
     ("Runtime configuration conformance job", "config-conformance:"),

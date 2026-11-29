@@ -33,12 +33,12 @@ RUN_ID = re.compile(r"[0-9a-f]{32}")
 # development run cannot change it, so the evidence records the constant.
 RUNTIME_POOL_MAX = 32
 BUILD_PROFILES = ("debug", "release")
-# The scenario only staffs the decisions queue. The example's own scenario
+# The journey only staffs the decisions queue. The example's own journey
 # also decides a request, which the load-test seed counts must not include.
-SCENARIOS = """# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/scenarios/scenarios.v1alpha1.schema.json
-apiVersion: id.registrystack.org/formats/rstack/scenarios/v1alpha1
-kind: RStackScenarios
-scenarios:
+JOURNEYS = """# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+journeys:
   - id: staff-the-queue
     steps:
       - id: staff-the-queue
@@ -101,9 +101,8 @@ def local_project(example: Path, project: Path) -> None:
         raise LoadtestError("standalone-decision example must not contain symbolic links")
     if project.exists() or project.is_symlink():
         raise LoadtestError("load-test project output must not already exist")
-    shutil.copytree(example, project, symlinks=False, ignore=shutil.ignore_patterns("tests"))
-    (project / "tests").mkdir()
-    (project / "tests/scenarios.yaml").write_text(SCENARIOS, encoding="utf-8")
+    shutil.copytree(example, project, symlinks=False, ignore=shutil.ignore_patterns("dev-journeys.yaml"))
+    (project / "dev-journeys.yaml").write_text(JOURNEYS, encoding="utf-8")
 
 
 def _run_id(value: object) -> str:

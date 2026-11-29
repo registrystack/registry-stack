@@ -66,9 +66,9 @@ Changing the blocklist is a boundary decision: record it in this file.
   `reference/breg-api.mdx`. Focused guides sit beside them as `configure/breg-*.mdx`,
   `operate/breg-*.mdx`, and `reference/breg-*.mdx`.
 - Local loops: `rstack dev` runs a project from its `dev.yaml` plan and
-  scenario file (`configure/run-a-project-with-rstack-dev.mdx`),
+  journey file (`configure/run-a-project-with-rstack-dev.mdx`),
   `products/breg/quickstart/` for the scripted first hour, and
-  `products/breg/examples/` for the canonical projects and their scenario
+  `products/breg/examples/` for the canonical projects and their journey
   files for the local development workflow.
 - Canonical projects: `products/breg/examples/`, `products/breg/acceptance/`,
   and `products/breg/fixtures/`. `products/breg/examples/README.md` indexes the

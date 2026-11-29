@@ -49,7 +49,7 @@ contracts and authoring schemas are reproduced by their documented generators.
 ## Start a development run
 
 Set `STARTER` to the absolute path of the reviewed
-[standalone Evidence starter](examples/standalone/). Its assertion scenario reads a
+[standalone Evidence starter](examples/standalone/). Its assertion journey reads a
 synthetic HTTP source. Run the following commands in the same shell.
 
 ```sh

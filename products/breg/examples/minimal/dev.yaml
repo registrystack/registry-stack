@@ -1,10 +1,9 @@
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json
 apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
-# BReg alone: no Casework, no Evidence. The scenario file sits under dev/,
-# not tests/, because bregctl check reads every YAML file directly under tests/
-# as a BReg test. A run
-# signs its test tokens with a throwaway local key under this logical issuer.
+# The run signs test tokens with a throwaway local key under this logical
+# issuer. BReg's native schema checks live under tests/, and dev-journeys.yaml
+# holds the run's HTTP requests at the project root.
 issuer: https://identity.directory.example.test
 products:
   - {product: breg, project: ., audience: "urn:example:local-directory"}
@@ -42,4 +41,4 @@ schemaTestPeople:
     read-updated-contact: editor
     start-registration: editor
     submit-registration: editor
-scenarioFile: dev/scenarios.yaml
+journeyFile: dev-journeys.yaml

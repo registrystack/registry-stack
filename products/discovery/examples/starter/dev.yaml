@@ -5,4 +5,4 @@ issuer: https://identity.starter.example.test
 products:
   - {product: discovery, project: ., audience: "urn:example:discovery"}
 people: {}
-scenarioFile: dev-scenarios.yaml
+journeyFile: dev-journeys.yaml

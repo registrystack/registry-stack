@@ -31,4 +31,4 @@ people:
       casework:
         profile: requester
         scopes: ["casework:request"]
-scenarioFile: tests/scenarios.yaml
+journeyFile: dev-journeys.yaml

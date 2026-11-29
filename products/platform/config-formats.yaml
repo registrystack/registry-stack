@@ -859,51 +859,51 @@ formats:
       - pointer: /bindings/bregReviewAuthority/runIssuerBinding/initiator
         whenOmitted: closed
     restrictingMembers: [/issuer, /application/client, /application/callbackPath, /products/*/audience, /people/*/grants/breg/profile, /people/*/grants/casework/profile]
-  - id: rstack/scenarios
+  - id: rstack/journeys
     product: rstack
-    title: Registry Stack authored development scenarios
-    files: [tests/scenarios.yaml]
+    title: Registry Stack authored development journeys
+    files: [dev-journeys.yaml]
     syntax: yaml
     audience: authored
     stability: experimental
     current:
-      apiVersion: id.registrystack.org/formats/rstack/scenarios/v1alpha1
-      kind: RStackScenarios
+      apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+      kind: RStackJourneys
       checkedBy:
         file: crates/registry-rstack-dev/src/plan.rs
-        symbol: SCENARIOS_API_VERSION
+        symbol: JOURNEYS_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/rstack/scenarios/v1alpha1
-      kind: RStackScenarios
+      apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+      kind: RStackJourneys
     schema:
-      path: products/platform/generated/dev/scenarios.v1alpha1.schema.json
-      id: https://id.registrystack.org/schemas/rstack/scenarios/scenarios.v1alpha1.schema.json
+      path: products/platform/generated/dev/journeys.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json
       origin: generated
       generator: cargo run -p registry-rstack-dev --features schema --example dev-schema -- --output products/platform/generated/dev
       driftCheck: products/platform/scripts/check-dev-schemas.sh
     reader:
       crate: registry-rstack-dev
       file: crates/registry-rstack-dev/src/plan.rs
-      function: read_scenarios
-      type: ScenarioFile
+      function: read_journeys
+      type: JourneyFile
     check: rstack dev check {project}
-    example: products/platform/conformance/projects/breg-project-dev/tests/scenarios.yaml
+    example: products/platform/conformance/projects/breg-project-dev/dev-journeys.yaml
     conformance:
-      requiredText: /scenarios/0/id
+      requiredText: /journeys/0/id
       optionalText: none
-      integer: /scenarios/0/steps/0/expect/status
+      integer: /journeys/0/steps/0/expect/status
       boolean: none
-      idList: /scenarios
+      idList: /journeys
       set: none
-      reference: /scenarios/0/steps/0/as
+      reference: /journeys/0/steps/0/as
       operand: none
       relativePath: none
     securityMembers:
-      - pointer: /scenarios/*/steps/*/product
+      - pointer: /journeys/*/steps/*/product
         whenOmitted: refused
-      - pointer: /scenarios/*/steps/*/as
+      - pointer: /journeys/*/steps/*/as
         whenOmitted: refused
-    restrictingMembers: [/scenarios/*/steps/*/product, /scenarios/*/steps/*/as]
+    restrictingMembers: [/journeys/*/steps/*/product, /journeys/*/steps/*/as]
   - id: breg/example-scenarios
     product: breg
     title: Example scenarios

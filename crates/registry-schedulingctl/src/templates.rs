@@ -43,8 +43,8 @@ pub(super) fn template_files(template: &str) -> Option<Vec<(&'static str, &'stat
             ),
             ("dev.yaml", example!("resource-reservations", "dev.yaml")),
             (
-                "dev-scenarios.yaml",
-                example!("resource-reservations", "dev-scenarios.yaml"),
+                "dev-journeys.yaml",
+                example!("resource-reservations", "dev-journeys.yaml"),
             ),
         ]),
         "standalone-exact-time" => Some(vec![
@@ -70,8 +70,8 @@ pub(super) fn template_files(template: &str) -> Option<Vec<(&'static str, &'stat
             ),
             ("dev.yaml", example!("standalone-exact-time", "dev.yaml")),
             (
-                "dev-scenarios.yaml",
-                example!("standalone-exact-time", "dev-scenarios.yaml"),
+                "dev-journeys.yaml",
+                example!("standalone-exact-time", "dev-journeys.yaml"),
             ),
         ]),
         "standalone-arrival-window" => Some(vec![
@@ -106,8 +106,8 @@ pub(super) fn template_files(template: &str) -> Option<Vec<(&'static str, &'stat
                 example!("standalone-arrival-window", "dev.yaml"),
             ),
             (
-                "dev-scenarios.yaml",
-                example!("standalone-arrival-window", "dev-scenarios.yaml"),
+                "dev-journeys.yaml",
+                example!("standalone-arrival-window", "dev-journeys.yaml"),
             ),
         ]),
         _ => None,
@@ -163,7 +163,7 @@ mod tests {
                     "records.yaml" => ("scheduling", "records"),
                     "runtime.example.yaml" => ("scheduling", "runtime"),
                     "dev.yaml" => ("rstack", "dev"),
-                    "dev-scenarios.yaml" => ("rstack", "scenarios"),
+                    "dev-journeys.yaml" => ("rstack", "journeys"),
                     _ if relative.starts_with("fixtures/") => ("scheduling", "fixture"),
                     _ => panic!("{template}: unexpected file {relative}"),
                 };
@@ -345,7 +345,7 @@ mod tests {
                 "fixtures/counter-stations.yaml",
                 "fixtures/fold-day-rebooking.yaml",
                 "dev.yaml",
-                "dev-scenarios.yaml",
+                "dev-journeys.yaml",
             ]
         );
     }

@@ -24,15 +24,15 @@ kind: RStackDev\n\
 issuer: https://issuer.example.invalid\n\
 products:\n  - {{product: breg, project: ., audience: registry}}\n\
 people:\n  operator:\n    subject: operator\n    client: operator-client\n    grants:\n      breg: {{profile: operator, scopes: []}}\n\
-scenarioFile: tests/scenarios.yaml\n\
+journeyFile: dev-journeys.yaml\n\
 {extra}"
         ),
     )
     .unwrap();
     fs::create_dir_all(root.join("tests")).unwrap();
     fs::write(
-        root.join("tests/scenarios.yaml"),
-        "apiVersion: id.registrystack.org/formats/rstack/scenarios/v1alpha1\nkind: RStackScenarios\nscenarios:\n  - id: smoke\n    steps:\n      - {id: read, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
+        root.join("dev-journeys.yaml"),
+        "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: smoke\n    steps:\n      - {id: read, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
     )
     .unwrap();
 }

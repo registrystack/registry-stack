@@ -631,10 +631,10 @@ class Journey:
         coord_dir = issuer_dir / "coordinator"
         coord_dir.mkdir(mode=0o700)
         shutil.copy2(Path(coordinator_project) / "workflow.yaml", coord_dir / "workflow.yaml")
-        private(issuer_dir / "scenarios.yaml", {
-            "apiVersion": "id.registrystack.org/formats/rstack/scenarios/v1alpha1",
-            "kind": "RStackScenarios",
-            "scenarios": [{
+        private(issuer_dir / "dev-journeys.yaml", {
+            "apiVersion": "id.registrystack.org/formats/rstack/journeys/v1alpha1",
+            "kind": "RStackJourneys",
+            "journeys": [{
                 "id": "read-applications",
                 "steps": [{
                     "id": "list",
@@ -650,7 +650,7 @@ class Journey:
             "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1",
             "kind": "RStackDev",
             "issuer": "https://dev-issuer.local.test",
-            "scenarioFile": "scenarios.yaml",
+            "journeyFile": "dev-journeys.yaml",
             "products": [
                 {"product": "breg", "project": "breg", "audience": self.issuer_resource},
                 {"product": "casework", "project": "casework", "audience": self.casework_resource},
@@ -993,11 +993,11 @@ class Journey:
             "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1", "kind": "RStackDev",
             "issuer": issuer, "externalJwksUri": issuer + "/oauth2/jwks",
             "products": [{"product": "breg", "project": ".", "audience": resource}],
-            "people": people, "scenarioFile": "dev/scenarios.yaml", "externalBreg": external,
+            "people": people, "journeyFile": "dev-journeys.yaml", "externalBreg": external,
         })
-        private(project / "dev/scenarios.yaml", {
-            "apiVersion": "id.registrystack.org/formats/rstack/scenarios/v1alpha1", "kind": "RStackScenarios",
-            "scenarios": [],
+        private(project / "dev-journeys.yaml", {
+            "apiVersion": "id.registrystack.org/formats/rstack/journeys/v1alpha1", "kind": "RStackJourneys",
+            "journeys": [],
         })
         report = self.ctl("rstack", "dev", "start", project, track_run=True)
         self.urls["breg"] = report["products"]["breg"]

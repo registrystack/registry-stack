@@ -11,9 +11,9 @@ formats:
   breg/journeys:
     project: products/breg/acceptance/asset-site-placement
     init: {command: "bregctl init {directory}", file: tests/journeys.yaml}
-  # The scenario reader needs its enclosing development project, which
-  # names the scenarios file in its `scenarioFile`.
-  rstack/scenarios:
+  # The journey reader needs its enclosing development project, which
+  # names the journey file in its `journeyFile`.
+  rstack/journeys:
     project: products/platform/conformance/projects/breg-project-dev
   breg/migration-descriptor:
     project: products/breg/examples/formats/reviewed-migrations

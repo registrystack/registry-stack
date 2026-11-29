@@ -233,8 +233,8 @@ pub fn scaffold(dir: &Path, labels: &[String]) -> Result<i32, RenderProblem> {
         include_str!("../../../products/render/examples/starter/dev.yaml"),
     )?;
     write_new(
-        &dir.join("dev-scenarios.yaml"),
-        include_str!("../../../products/render/examples/starter/dev-scenarios.yaml"),
+        &dir.join("dev-journeys.yaml"),
+        include_str!("../../../products/render/examples/starter/dev-journeys.yaml"),
     )?;
     println!(
         "scaffolded {}. First render:\n  registry-render compile --bundle {} --type letter --data {} --issued-at 2026-01-01T00:00:00Z --output letter.pdf",

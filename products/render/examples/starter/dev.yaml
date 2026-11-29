@@ -10,4 +10,4 @@ people:
     client: starter-client
     grants:
       render: {profile: reader, scopes: ["render:render"]}
-scenarioFile: dev-scenarios.yaml
+journeyFile: dev-journeys.yaml

@@ -5267,7 +5267,7 @@
       },
       "artifact": {
         "path": "products/adapter/schemas/job-runtime.v1alpha1.schema.json",
-        "sha256": "6887c4a66daee7ced7c5b9a7de701a2c38adee4dfaff5756e0a0bb842f354aeb",
+        "sha256": "0449f7d543ff800396616fe2464f8feefb4288d1e3efc67caf1d97f8e7e93083",
         "mediaType": "application/schema+json"
       }
     },
@@ -5641,7 +5641,7 @@
       "description": "Base Registry Engine citizen MCP gateway runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-breg-mcp/src/schema.rs",
-        "sha256": "c128bd1313b3a246292c0ae5be400700b91df8b8bdadd6bb0d00f9b6538497a4"
+        "sha256": "02721c0057d05bac2693da934606637fb04d684f39663e63436279e97de2021b"
       },
       "artifact": {
         "path": "products/breg/generated/mcp-runtime/mcp-runtime.schema.json",
@@ -5785,7 +5785,7 @@
       "description": "Base Registry Engine citizen review page runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-breg-review/src/schema.rs",
-        "sha256": "88a916f23e3a50eb7f392a708ce6b089ffbb51b98e5cf102eccfc2e753da8814"
+        "sha256": "3e09371f8fea57dbf2579279d282beb76f18772a6cc9e5fc9fbfa3030e9c1b7f"
       },
       "artifact": {
         "path": "products/breg/generated/review-runtime/review-runtime.schema.json",
@@ -6631,7 +6631,7 @@
       "description": "Report of the shared `provision` command that creates a product's PostgreSQL roles, database, schemas and extensions.",
       "source": {
         "path": "crates/registry-platform-provision/src/cli.rs",
-        "sha256": "2391073dbd2c50edb940a532d5e8cf364a97b3564a4195a52a5d78bee182df83"
+        "sha256": "29625dd439514b1351a0d36cba1102895a13416aa65a5675a10435d71bb4549b"
       },
       "artifact": {
         "path": "crates/registry-platform-provision/schema/provision-report.schema.json",
@@ -6685,7 +6685,7 @@
       "description": "Configurable Registry Stack MCP gateway runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-mcp/src/schema.rs",
-        "sha256": "13749f3d2323b3cd1dfc3faee0bf13c48e6f7a745df15a0ce702b0619943438d"
+        "sha256": "4fa0f77b79f64c26959d72167d0f7393eb164a826cfa0af7d6b166bf0fa58b1e"
       },
       "artifact": {
         "path": "products/platform/generated/mcp-runtime/mcp-runtime.schema.json",
@@ -6703,7 +6703,7 @@
       "description": "rstack error report JSON Schema.",
       "source": {
         "path": "crates/registry-rstack/src/cli.rs",
-        "sha256": "a2fc81c97f1e91065d760c9cdb541c4ef5c091f5f609a32e56a938aab13ffc34"
+        "sha256": "33e895bbd7eb6192305006d0ffa3e97377295905b96c3d8b12ca0d3b08677233"
       },
       "artifact": {
         "path": "products/platform/schemas/rstack-dev-error.v1.schema.json",
@@ -6826,32 +6826,32 @@
       "compatibilityLine": "v1alpha1",
       "owner": "platform",
       "title": "Registry Stack development plan",
-      "description": "Development plan and scenario JSON Schemas that `rstack dev` reads.",
+      "description": "Development plan and journey JSON Schemas that `rstack dev` reads.",
       "source": {
         "path": "crates/registry-rstack-dev/src/schema.rs",
-        "sha256": "d48c047ab665b9d09373c7db98ff8ef1b4001aa4af8c3f48bf4613cd9315cd12"
+        "sha256": "2b8dead3b9689d1735e14da2aa1ad012b29538fff6150a6622c56f3e80cc4266"
       },
       "artifact": {
         "path": "products/platform/generated/dev/dev.v1alpha1.schema.json",
-        "sha256": "0f0264ec3a7e3d1d17e7af62c9f408f1c5b46202913f698622c391cb65d3ad1c",
+        "sha256": "0a194c7ca5a08f2686890575b312a278a0b34323cf653302b31d1a8c6153c2cd",
         "mediaType": "application/schema+json"
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/rstack/scenarios/scenarios.v1alpha1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json",
       "kind": "schema",
       "status": "active",
       "compatibilityLine": "v1alpha1",
       "owner": "platform",
-      "title": "Registry Stack authored development scenarios",
-      "description": "Development plan and scenario JSON Schemas that `rstack dev` reads.",
+      "title": "Registry Stack authored development journeys",
+      "description": "Development plan and journey JSON Schemas that `rstack dev` reads.",
       "source": {
         "path": "crates/registry-rstack-dev/src/schema.rs",
-        "sha256": "d48c047ab665b9d09373c7db98ff8ef1b4001aa4af8c3f48bf4613cd9315cd12"
+        "sha256": "2b8dead3b9689d1735e14da2aa1ad012b29538fff6150a6622c56f3e80cc4266"
       },
       "artifact": {
-        "path": "products/platform/generated/dev/scenarios.v1alpha1.schema.json",
-        "sha256": "682aafe1fb23850fe14714116ecf38c678334f0f786e05c4e8ea4f2cac7d9779",
+        "path": "products/platform/generated/dev/journeys.v1alpha1.schema.json",
+        "sha256": "4e933255a3d9e913972661164f86dafda9aad635d1da2f76c93175bbe0506416",
         "mediaType": "application/schema+json"
       }
     },

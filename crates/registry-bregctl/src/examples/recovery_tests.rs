@@ -77,7 +77,7 @@ impl OwnedRun {
             .unwrap()
             .to_owned();
         assert_success(&self.dev(&[OsStr::new("stop"), OsStr::new(self.id())]));
-        let scenario = self.project.join("dev/scenarios.yaml");
+        let scenario = self.project.join("dev-journeys.yaml");
         let original = fs::read_to_string(&scenario).unwrap();
         let edited = original.replace("contact@example.test", "different@example.test");
         assert_ne!(original, edited);

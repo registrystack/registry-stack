@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+journeys:
+  - id: read-starter
+    steps:
+      - id: read
+        product: adapter
+        as: reader
+        method: GET
+        path: /.well-known/registry-adapter/effective-contract
+        expect: {status: 200}

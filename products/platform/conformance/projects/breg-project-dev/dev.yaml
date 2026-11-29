@@ -14,4 +14,4 @@ people:
       breg:
         profile: operator
         scopes: [registry:read]
-scenarioFile: tests/scenarios.yaml
+journeyFile: dev-journeys.yaml

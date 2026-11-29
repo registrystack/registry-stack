@@ -8,14 +8,14 @@ rather than defining parallel semantics.
 AI-assisted tools may invoke this CLI, but receive no separate authority to
 sign or apply production changes.
 
-Use `rstack dev` to run a project locally. Its `dev.yaml` plan names the callers and a scenario
-file, and `rstack dev start` sends the scenarios once the registry is running (see
+Use `rstack dev` to run a project locally. Its `dev.yaml` plan names the callers and a journey
+file, and `rstack dev start` sends the journeys once the registry is running (see
 [Run a project with rstack dev](https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/)). `bregctl examples list PROJECT` describes the authored catalogue offline.
 Use `bregctl examples list PROJECT --run-id RUN_ID` to include attempts for a ready run.
 `bregctl examples run SCENARIO PROJECT --run-id RUN_ID` runs a scenario against the
-ready development run for that project. The fixed scenarios are `starter-data`, `first-record`
-and `reviewed-change`. Inputs default to the file declared in
-`examples/scenarios.json`; `--input FILE` selects a separately editable JSON file.
+ready development run for that project. Choose a scenario ID from the project's
+catalogue. Inputs default to the file declared in `examples/scenarios.json`.
+Use `--input FILE` to select a separately editable JSON file.
 The runner uses ordinary native client authorization and never issues a schema-test
 receipt. It accepts no remote endpoint, database credential or script.
 
@@ -23,26 +23,20 @@ The example scenarios catalogue is a closed JSON object that starts with
 `"apiVersion": "id.registrystack.org/formats/breg/example-scenarios/v1alpha1"`
 and `"kind": "BRegExampleScenarios"`, followed by a `scenarios` array. Each scenario
 declares `id`, `description`, `input` (a relative file under `examples/`) and
-`steps`. Every step declares `id`, `operation`, `entity`, `client` and
-`accessProfile`. A `create` step additionally declares an
-`input` payload key and `capture` alias; other steps declare a `record` alias.
+`steps`. Every step declares `id`, `operation`, `client` and `accessProfile`.
+A `create` step names its `recordType`, `input` payload key and `capture` alias.
+A `get` or `history` step names its `recordType` and a `record` alias.
 Inputs contain exactly those named payload objects. A field reference uses the
 same exact `{ "recordCapture": "alias" }` form as authored fixtures. Captures must
 precede references, and their entity must match the native metadata's reference
-field target. The catalogue and input files are each bounded to 1 MiB; scenarios
+field target. The catalogue and input files are each bounded to 1 MiB. Scenarios
 have at most 100 steps and nested reference inputs at most 32 levels. Payloads
 are checked against caller-filtered create schemas before the first mutation.
 
-`first-record` creates one independent record and reads its returned UUID. Running
-it again with `--attempt ID` reads that same record without repeating the create.
-`reviewed-change` imports one completed first-record attempt; use
-`--from-attempt ID` when more than one exists. Its seven declared steps are
-`draft` (`create`), `submit`, `inspect` (`get`), `approve`, `reject`, `apply` and
-`history`. Run `--step submit` (the default) to create and submit the draft, then
-explicitly run `--step inspect`, `--step approve` or `--step reject`, and
-`--step apply` after approval. Approval alone does not change the target record.
-`--step history` reads the native revision endpoint's first page and retains its
-pagination information in the output; the runner does not follow pages.
+The minimal starter's `contact` scenario creates one directory contact and reads
+it using its returned UUID. Use `--attempt ID` to resume that attempt without
+repeating a completed create. A `history` step reads the native revision endpoint's
+first page and includes its pagination information in the output.
 
 Every mutation first persists its exact native request or action, preconditions
 and attempt-scoped idempotency key in the runner's owner-only example state.

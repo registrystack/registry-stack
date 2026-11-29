@@ -36,8 +36,8 @@ pub(crate) fn render(plan: &Plan, selection: &Selection) -> BTreeMap<String, Vec
         ("registry.yaml".to_owned(), registry(plan).into_bytes()),
         ("dev.yaml".to_owned(), development_plan(plan).into_bytes()),
         (
-            "dev/scenarios.yaml".to_owned(),
-            development_scenarios(plan).into_bytes(),
+            "dev-journeys.yaml".to_owned(),
+            development_journeys(plan).into_bytes(),
         ),
         (
             "runtime.example.yaml".to_owned(),
@@ -96,19 +96,19 @@ fn development_plan(plan: &Plan) -> String {
         yaml.entry(5, "registry_purpose", purpose);
         yaml.line(5, "registry_actor_kind: service");
     }
-    yaml.line(0, "scenarioFile: dev/scenarios.yaml");
+    yaml.line(0, "journeyFile: dev-journeys.yaml");
     yaml.finish()
 }
 
-fn development_scenarios(plan: &Plan) -> String {
+fn development_journeys(plan: &Plan) -> String {
     let mut yaml = Yaml::default();
-    yaml.line(0, "# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/scenarios/scenarios.v1alpha1.schema.json");
+    yaml.line(0, "# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json");
     yaml.line(
         0,
-        "apiVersion: id.registrystack.org/formats/rstack/scenarios/v1alpha1",
+        "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1",
     );
-    yaml.line(0, "kind: RStackScenarios");
-    yaml.line(0, "scenarios:");
+    yaml.line(0, "kind: RStackJourneys");
+    yaml.line(0, "journeys:");
     yaml.line(1, "- id: read-starter");
     yaml.line(2, "steps:");
     yaml.line(3, "- id: list-records");
@@ -1327,7 +1327,7 @@ fn readme(plan: &Plan) -> String {
     );
     let _ = writeln!(
         out,
-        "| `dev.yaml` | Local callers, grants and the scenario file for `rstack dev`. |"
+        "| `dev.yaml` | Local callers, grants and the journey file for `rstack dev`. |"
     );
     let _ = writeln!(
         out,
@@ -1667,8 +1667,8 @@ mod tests {
             files.keys().collect::<Vec<_>>(),
             vec![
                 "README.md",
+                "dev-journeys.yaml",
                 "dev.yaml",
-                "dev/scenarios.yaml",
                 SELECTION_PATH,
                 "registry.yaml",
                 "runtime.example.yaml",

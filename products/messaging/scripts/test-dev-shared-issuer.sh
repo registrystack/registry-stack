@@ -46,8 +46,8 @@ plan = project / "dev.yaml"
 text = plan.read_text()
 plan.write_text(text.replace("issuer: https://identity.starter.example.test",
                              f"issuer: {issuer}\nexternalJwksUri: {issuer}/oauth2/jwks"))
-scenarios = project / "tests/scenarios.yaml"
-scenarios.write_text(scenarios.read_text().split("scenarios:", 1)[0] + "scenarios: []\n")
+journeys = project / "dev-journeys.yaml"
+journeys.write_text(journeys.read_text().split("journeys:", 1)[0] + "journeys: []\n")
 PY
 chmod 600 "$registration"
 

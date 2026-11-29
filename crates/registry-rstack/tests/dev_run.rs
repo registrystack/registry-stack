@@ -210,19 +210,19 @@ fn product_starters_write_plans_that_pass_dev_check() {
         .join("../../products/breg/evidence/organization-selection.yaml")
         .canonicalize()
         .unwrap();
-    let moved_scenario = scratch.path().join("evidence-with-renamed-scenario");
-    copy_tree(&evidence_starter, &moved_scenario);
+    let moved_journey = scratch.path().join("evidence-with-renamed-journey");
+    copy_tree(&evidence_starter, &moved_journey);
     fs::rename(
-        moved_scenario.join("tests/scenarios.yaml"),
-        moved_scenario.join("tests/starter-scenario.yaml"),
+        moved_journey.join("dev-journeys.yaml"),
+        moved_journey.join("starter-journeys.yaml"),
     )
     .unwrap();
-    let plan = moved_scenario.join("dev.yaml");
+    let plan = moved_journey.join("dev.yaml");
     fs::write(
         &plan,
         fs::read_to_string(&plan)
             .unwrap()
-            .replace("tests/scenarios.yaml", "tests/starter-scenario.yaml"),
+            .replace("dev-journeys.yaml", "starter-journeys.yaml"),
     )
     .unwrap();
     let mut starters = vec![
@@ -243,7 +243,7 @@ fn product_starters_write_plans_that_pass_dev_check() {
             "evidence",
             "evidencectl",
             "RSTACK_EVIDENCECTL_BIN",
-            vec!["--profile", "local", "--starter", utf8(&moved_scenario)],
+            vec!["--profile", "local", "--starter", utf8(&moved_journey)],
         ),
         (
             "messaging",
@@ -511,25 +511,25 @@ kind: RStackDev\n\
 issuer: https://issuer.example.invalid\n\
 products:\n  - {{product: breg, project: ., audience: registry}}\n\
 people:\n  operator:\n    subject: operator\n    client: operator-client\n    grants:\n      breg: {{profile: operator, scopes: []}}\n\
-scenarioFile: tests/scenarios.yaml\n\
+journeyFile: dev-journeys.yaml\n\
 {extra}"
         ),
     )
     .unwrap();
     fs::create_dir_all(root.join("tests")).unwrap();
     fs::write(
-        root.join("tests/scenarios.yaml"),
-        "apiVersion: id.registrystack.org/formats/rstack/scenarios/v1alpha1\nkind: RStackScenarios\nscenarios:\n  - id: smoke\n    steps:\n      - {id: read, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
+        root.join("dev-journeys.yaml"),
+        "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: smoke\n    steps:\n      - {id: read, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
     )
     .unwrap();
 }
 
-fn authored_scenarios(root: &std::path::Path, scenarios: &str) {
+fn authored_journeys(root: &std::path::Path, journeys: &str) {
     project(root, "");
     fs::write(
-        root.join("tests/scenarios.yaml"),
+        root.join("dev-journeys.yaml"),
         format!(
-            "apiVersion: id.registrystack.org/formats/rstack/scenarios/v1alpha1\nkind: RStackScenarios\nscenarios:\n{scenarios}"
+            "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n{journeys}"
         ),
     )
     .unwrap();
@@ -866,7 +866,7 @@ fn lost_managed_run(state: &std::path::Path) -> std::path::PathBuf {
                 "subject": "operator", "client": "operator-client",
                 "grants": {"breg": {"profile": "operator", "scopes": []}}
             }},
-            "scenarioFile": "tests/scenarios.yaml"
+            "journeyFile": "dev-journeys.yaml"
         },
         "schema_people": [],
         "breg_authority": {
@@ -1012,15 +1012,15 @@ kind: RStackDev\n\
 issuer: https://issuer.example.invalid\n\
 products:\n  - {{product: breg, project: ., audience: private-audience-marker}}\n\
 people:\n  operator:\n    subject: private-subject-marker\n    client: private-client-marker\n    grants:\n      {grant}: {{profile: private-profile-marker, scopes: []}}\n\
-scenarioFile: tests/scenarios.yaml\n"
+journeyFile: dev-journeys.yaml\n"
         ),
     )
     .unwrap();
     fs::create_dir_all(root.join("tests")).unwrap();
     fs::write(
-        root.join("tests/scenarios.yaml"),
+        root.join("dev-journeys.yaml"),
         format!(
-            "apiVersion: id.registrystack.org/formats/rstack/scenarios/v1alpha1\nkind: RStackScenarios\nscenarios:\n  - id: smoke\n    steps:\n      - id: read\n        product: breg\n        as: operator\n        method: GET\n        path: /v1/records\n        expect: {{status: 200}}\n{step_extra}"
+            "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: smoke\n    steps:\n      - id: read\n        product: breg\n        as: operator\n        method: GET\n        path: /v1/records\n        expect: {{status: 200}}\n{step_extra}"
         ),
     )
     .unwrap();
@@ -1048,20 +1048,20 @@ fn fixture_project(root: &std::path::Path, extra: &str) {
 }
 
 #[test]
-fn authored_stack_scenarios_coexist_with_native_breg_fixture_journeys() {
+fn authored_stack_journeys_coexist_with_native_breg_fixture_journeys() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
     fixture_project(scratch.path(), "");
     let dev = fs::read_to_string(scratch.path().join("dev.yaml")).unwrap();
-    let (prefix, _) = dev.split_once("scenarioFile:").unwrap();
+    let (prefix, _) = dev.split_once("journeyFile:").unwrap();
     fs::write(
         scratch.path().join("dev.yaml"),
-        format!("{prefix}scenarioFile: tests/scenarios.yaml\nschemaTestPeople:\n  real-journey:\n    real-step: operator\n"),
+        format!("{prefix}journeyFile: dev-journeys.yaml\nschemaTestPeople:\n  real-journey:\n    real-step: operator\n"),
     )
     .unwrap();
     fs::write(
-        scratch.path().join("tests/scenarios.yaml"),
-        "apiVersion: id.registrystack.org/formats/rstack/scenarios/v1alpha1\nkind: RStackScenarios\nscenarios:\n  - id: read\n    steps:\n      - {id: list, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
+        scratch.path().join("dev-journeys.yaml"),
+        "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: read\n    steps:\n      - {id: list, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
     )
     .unwrap();
 
@@ -1211,14 +1211,14 @@ kind: RStackDev\n\
 issuer: https://issuer.example.invalid\n\
 products:\n  - {{product: breg, project: ., audience: \"urn:example:registry\"}}\n  - {{product: casework, project: casework, audience: \"urn:example:review\"}}\n\
 people:\n  operator:\n    subject: operator\n    client: operator-client\n    grants:\n      breg: {{profile: operator, scopes: [registry:read]}}\n  reviewer:\n    subject: reviewer\n    client: reviewer-client\n    grants:\n      casework: {{profile: {casework_profile}, scopes: [casework:review]}}\n\
-scenarioFile: tests/scenarios.yaml\n\
+journeyFile: dev-journeys.yaml\n\
 {bindings}"
         ),
     )
     .unwrap();
     fs::write(
-        root.join("tests/scenarios.yaml"),
-        "apiVersion: id.registrystack.org/formats/rstack/scenarios/v1alpha1\nkind: RStackScenarios\nscenarios:\n  - id: smoke\n    steps:\n      - {id: read, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
+        root.join("dev-journeys.yaml"),
+        "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: smoke\n    steps:\n      - {id: read, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
     )
     .unwrap();
     fake_casework_tool(root)
@@ -1280,10 +1280,10 @@ fn check_validates_the_closed_plan_without_allocating_run_state() {
 }
 
 #[test]
-fn check_reads_authored_scenarios_without_allocating_run_state() {
+fn check_reads_authored_journeys_without_allocating_run_state() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
-    authored_scenarios(
+    authored_journeys(
         scratch.path(),
         "  - id: read\n    steps:\n      - {id: list, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n  - id: refusal\n    steps:\n      - id: submit\n        product: breg\n        as: operator\n        method: POST\n        path: /v1/actions/missing\n        body: {issuer: '{{run.issuer}}'}\n        expect: {status: 403}\n",
     );
@@ -1299,13 +1299,13 @@ fn check_reads_authored_scenarios_without_allocating_run_state() {
 fn check_accepts_scoped_null_assertions_but_refuses_null_native_input() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
-    let scenario = |body: &str, expected: &str| {
+    let journey = |body: &str, expected: &str| {
         format!(
             "  - id: nullable\n    steps:\n      - id: compare\n        product: breg\n        as: operator\n        method: POST\n        path: /v1/actions/fixture\n{body}        expect: {expected}\n"
         )
     };
     let expected = "{status: 200, json: {/data: {optional: null, nested: [null, 'null', false]}}}";
-    authored_scenarios(scratch.path(), &scenario("", expected));
+    authored_journeys(scratch.path(), &journey("", expected));
     let accepted = check(scratch.path(), &state, true);
     assert!(accepted.status.success(), "{accepted:?}");
     assert!(!state.exists());
@@ -1317,7 +1317,7 @@ fn check_accepts_scoped_null_assertions_but_refuses_null_native_input() {
     ] {
         let scratch = tempfile::tempdir().unwrap();
         let state = scratch.path().join("state");
-        authored_scenarios(scratch.path(), &scenario(body, expected));
+        authored_journeys(scratch.path(), &journey(body, expected));
         let refused = check(scratch.path(), &state, true);
         assert!(!refused.status.success(), "{refused:?}");
         let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
@@ -1328,10 +1328,10 @@ fn check_accepts_scoped_null_assertions_but_refuses_null_native_input() {
 }
 
 #[test]
-fn check_refuses_duplicate_authored_scenarios() {
+fn check_refuses_duplicate_authored_journeys() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
-    authored_scenarios(
+    authored_journeys(
         scratch.path(),
         "  - id: repeated\n    steps:\n      - {id: first, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n  - id: repeated\n    steps:\n      - {id: second, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
     );
@@ -1340,23 +1340,23 @@ fn check_refuses_duplicate_authored_scenarios() {
 
     assert_eq!(result.status.code(), Some(1), "{result:?}");
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert!(report.to_string().contains("scenarios"), "{report}");
+    assert!(report.to_string().contains("journeys"), "{report}");
     assert!(!state.exists());
 }
 
 #[test]
-fn check_refuses_a_scenario_file_outside_the_project() {
+fn check_refuses_a_journey_file_outside_the_project() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
-    authored_scenarios(
+    authored_journeys(
         scratch.path(),
         "  - id: read\n    steps:\n      - {id: list, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
     );
     let dev = fs::read_to_string(scratch.path().join("dev.yaml")).unwrap();
-    for outside in ["../scenarios.yaml", "/private/tmp/scenarios.yaml"] {
+    for outside in ["../dev-journeys.yaml", "/private/tmp/dev-journeys.yaml"] {
         fs::write(
             scratch.path().join("dev.yaml"),
-            dev.replace("tests/scenarios.yaml", outside),
+            dev.replace("dev-journeys.yaml", outside),
         )
         .unwrap();
 
@@ -1364,49 +1364,49 @@ fn check_refuses_a_scenario_file_outside_the_project() {
 
         assert_eq!(result.status.code(), Some(1), "{result:?}");
         let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert!(report.to_string().contains("scenarioFile"), "{report}");
+        assert!(report.to_string().contains("journeyFile"), "{report}");
         assert!(!state.exists());
     }
 }
 
 #[test]
-fn check_refuses_a_scenario_file_symlink_escaping_the_project() {
+fn check_refuses_a_journey_file_symlink_escaping_the_project() {
     let scratch = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
-    authored_scenarios(
+    authored_journeys(
         scratch.path(),
         "  - id: read\n    steps:\n      - {id: list, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
     );
-    let file = scratch.path().join("tests/scenarios.yaml");
-    fs::rename(&file, outside.path().join("scenarios.yaml")).unwrap();
-    symlink(outside.path().join("scenarios.yaml"), &file).unwrap();
+    let file = scratch.path().join("dev-journeys.yaml");
+    fs::rename(&file, outside.path().join("dev-journeys.yaml")).unwrap();
+    symlink(outside.path().join("dev-journeys.yaml"), &file).unwrap();
 
     let result = check(scratch.path(), &state, true);
 
     assert_eq!(result.status.code(), Some(1), "{result:?}");
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert!(report.to_string().contains("scenarioFile"), "{report}");
+    assert!(report.to_string().contains("journeyFile"), "{report}");
     assert!(!state.exists());
 }
 
 #[cfg(unix)]
 #[test]
-fn check_refuses_a_backslash_in_an_existing_scenario_file_name() {
+fn check_refuses_a_backslash_in_an_existing_journey_file_name() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
-    authored_scenarios(
+    authored_journeys(
         scratch.path(),
         "  - id: read\n    steps:\n      - {id: list, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
     );
-    let source = scratch.path().join("tests/scenarios.yaml");
-    let backslash = scratch.path().join("tests\\scenarios.yaml");
+    let source = scratch.path().join("dev-journeys.yaml");
+    let backslash = scratch.path().join("tests\\dev-journeys.yaml");
     fs::copy(&source, &backslash).unwrap();
     assert!(backslash.is_file());
     let dev = fs::read_to_string(scratch.path().join("dev.yaml")).unwrap();
     fs::write(
         scratch.path().join("dev.yaml"),
-        dev.replace("tests/scenarios.yaml", "tests\\scenarios.yaml"),
+        dev.replace("dev-journeys.yaml", "tests\\dev-journeys.yaml"),
     )
     .unwrap();
 
@@ -1414,15 +1414,15 @@ fn check_refuses_a_backslash_in_an_existing_scenario_file_name() {
 
     assert_eq!(result.status.code(), Some(1), "{result:?}");
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert!(report.to_string().contains("scenarioFile"), "{report}");
+    assert!(report.to_string().contains("journeyFile"), "{report}");
     assert!(!state.exists());
 }
 
 #[test]
-fn check_refuses_an_inline_journey_or_a_missing_scenario_file() {
+fn check_refuses_an_inline_journey_or_a_missing_journey_file() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
-    authored_scenarios(
+    authored_journeys(
         scratch.path(),
         "  - id: read\n    steps:\n      - {id: list, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
     );
@@ -1431,30 +1431,30 @@ fn check_refuses_an_inline_journey_or_a_missing_scenario_file() {
     let inline = "journey:\n  id: inline\n  steps:\n    - {id: list, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n";
     for changed in [
         format!("{authored}{inline}"),
-        authored.replace("scenarioFile: tests/scenarios.yaml\n", ""),
+        authored.replace("journeyFile: dev-journeys.yaml\n", ""),
     ] {
         fs::write(&plan, changed).unwrap();
         let result = check(scratch.path(), &state, true);
         assert_eq!(result.status.code(), Some(1), "{result:?}");
         let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert!(report.to_string().contains("scenarioFile"), "{report}");
+        assert!(report.to_string().contains("journeyFile"), "{report}");
         assert!(!state.exists());
     }
 }
 
 #[test]
-fn check_refuses_unknown_scenario_members_and_dynamic_references() {
+fn check_refuses_unknown_journey_members_and_dynamic_references() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
-    authored_scenarios(
+    authored_journeys(
         scratch.path(),
         "  - id: submit\n    steps:\n      - {id: create, product: breg, as: operator, method: POST, path: /v1/actions/missing, body: {issuer: '{{run.issuer}}'}, expect: {status: 400}}\n",
     );
-    let file = scratch.path().join("tests/scenarios.yaml");
+    let file = scratch.path().join("dev-journeys.yaml");
     let authored = fs::read_to_string(&file).unwrap();
     for (changed, expected) in [
         (
-            authored.replace("scenarios:\n", "unexpected: true\nscenarios:\n"),
+            authored.replace("journeys:\n", "unexpected: true\njourneys:\n"),
             "unexpected",
         ),
         (
@@ -1475,7 +1475,7 @@ fn check_refuses_unknown_scenario_members_and_dynamic_references() {
 fn check_reports_a_capture_union_error_in_the_authored_file() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
-    authored_scenarios(
+    authored_journeys(
         scratch.path(),
         "  - id: read\n    steps:\n      - id: list\n        product: breg\n        as: operator\n        method: GET\n        path: /v1/records\n        expect: {status: 200}\n        capture: {result: {type: pointer, pointer: /items, surprise: true}}\n",
     );
@@ -1486,7 +1486,7 @@ fn check_reports_a_capture_union_error_in_the_authored_file() {
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     let diagnostic = &report["diagnostics"][0];
     assert_eq!(
-        diagnostic["path"], "/scenarios/0/steps/0/capture/result/surprise",
+        diagnostic["path"], "/journeys/0/steps/0/capture/result/surprise",
         "{report}"
     );
     assert_eq!(diagnostic["source"]["line"], 12, "{report}");
@@ -1570,8 +1570,8 @@ fn implicit_fixture_person_refusals_keep_the_intended_assignment_pointer() {
         let plan = fs::read_to_string(scratch.path().join("dev.yaml")).unwrap();
         let plan = if ambiguous {
             plan.replace(
-                "scenarioFile:",
-                "  second:\n    subject: second\n    client: second-client\n    grants:\n      breg: {profile: operator, scopes: []}\nscenarioFile:",
+                "journeyFile:",
+                "  second:\n    subject: second\n    client: second-client\n    grants:\n      breg: {profile: operator, scopes: []}\njourneyFile:",
             )
         } else {
             plan.replace("profile: operator", "profile: other")
@@ -1888,7 +1888,7 @@ fn check_reports_an_actionable_value_free_poll_relationship() {
     assert_eq!(diagnostic["code"], "rstack.dev.invalid-scenarios");
     assert_eq!(
         diagnostic["path"],
-        "/scenarios/0/steps/0/poll/pollIntervalMilliseconds"
+        "/journeys/0/steps/0/poll/pollIntervalMilliseconds"
     );
     assert_eq!(
         diagnostic["message"],
@@ -2006,12 +2006,12 @@ kind: RStackDev\n\
 issuer: https://issuer.example.invalid\n\
 products:\n  - {product: breg, project: ., audience: registry}\n\
 people:\n  editor:\n    subject: editor\n    client: editor-client\n    grants:\n      breg:\n        profile: directory-editor\n        scopes: [registry:directory:write]\n        claims: {registry_purpose: directory-administration}\n  unused:\n    subject: unused\n    client: unused-client\n    grants:\n      breg: {profile: private-profile-marker, scopes: []}\n\
-scenarioFile: tests/scenarios.yaml\n",
+journeyFile: dev-journeys.yaml\n",
     )
     .unwrap();
     fs::write(
-        scratch.path().join("tests/scenarios.yaml"),
-        "apiVersion: id.registrystack.org/formats/rstack/scenarios/v1alpha1\nkind: RStackScenarios\nscenarios:\n  - id: smoke\n    steps:\n      - {id: read, product: breg, as: editor, method: GET, path: /v1/records, expect: {status: 200}}\n",
+        scratch.path().join("dev-journeys.yaml"),
+        "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: smoke\n    steps:\n      - {id: read, product: breg, as: editor, method: GET, path: /v1/records, expect: {status: 200}}\n",
     )
     .unwrap();
 
@@ -2407,7 +2407,7 @@ fn a_malformed_plan_names_its_field_before_allocating_run_state() {
     let state = scratch.path().join("state");
     fs::write(
         scratch.path().join("dev.yaml"),
-        "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\nkind: RStackDev\nissuer: https://example.test\nproducts: [{product: unrecognised, project: registry, audience: test}]\npeople: {}\nscenarioFile: tests/scenarios.yaml\n",
+        "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\nkind: RStackDev\nissuer: https://example.test\nproducts: [{product: unrecognised, project: registry, audience: test}]\npeople: {}\njourneyFile: dev-journeys.yaml\n",
     )
     .unwrap();
     // The plan lists no hosting product, so the first available host reports
@@ -2533,24 +2533,24 @@ fn worker_restores_a_valid_plan_whose_captured_input_exceeds_512_kib() {
             "subject": "operator", "client": "operator-client",
             "grants": {"breg": {"profile": "operator", "scopes": []}}
         }},
-        "scenarioFile": "tests/scenarios.yaml"
+        "journeyFile": "dev-journeys.yaml"
     });
-    let scenarios = serde_json::json!({
-        "apiVersion": "id.registrystack.org/formats/rstack/scenarios/v1alpha1",
-        "kind": "RStackScenarios",
-        "scenarios": [{"id": "smoke", "steps": [{
+    let journeys = serde_json::json!({
+        "apiVersion": "id.registrystack.org/formats/rstack/journeys/v1alpha1",
+        "kind": "RStackJourneys",
+        "journeys": [{"id": "smoke", "steps": [{
             "id": "send-raw", "product": "breg", "as": "operator", "method": "POST",
             "path": "/v1/records",
             "raw": {"contentType": "application/octet-stream", "base64": raw},
             "expect": {"status": 200}
         }]}]
     });
-    let document = serde_json::to_vec(&scenarios).unwrap();
+    let document = serde_json::to_vec(&journeys).unwrap();
     assert!(
         document.len() <= registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES,
-        "the regression fixture must remain a valid-size scenarios file"
+        "the regression fixture must remain a valid-size journeys file"
     );
-    fs::write(project_root.join("tests/scenarios.yaml"), &document).unwrap();
+    fs::write(project_root.join("dev-journeys.yaml"), &document).unwrap();
     fs::write(
         project_root.join("dev.yaml"),
         serde_json::to_vec(&plan).unwrap(),
@@ -2752,7 +2752,7 @@ fn missing_docker_names_both_ways_out() {
 }
 
 /// A project whose plan lists only Casework: the standalone decision example
-/// and one scenario that reads its review policies.
+/// and one journey that reads its review policies.
 fn casework_only_project(root: &std::path::Path) {
     fs::create_dir_all(root.join("casework")).unwrap();
     fs::write(
@@ -2774,17 +2774,17 @@ fn casework_only_project(root: &std::path::Path) {
             "    client: staff-client\n",
             "    grants:\n",
             "      casework: {profile: staff, scopes: [\"casework:staff\"], claims: {registry_actor_kind: human}}\n",
-            "scenarioFile: tests/scenarios.yaml\n",
+            "journeyFile: dev-journeys.yaml\n",
         ),
     )
     .unwrap();
     fs::create_dir_all(root.join("tests")).unwrap();
     fs::write(
-        root.join("tests/scenarios.yaml"),
+        root.join("dev-journeys.yaml"),
         concat!(
-            "apiVersion: id.registrystack.org/formats/rstack/scenarios/v1alpha1\n",
-            "kind: RStackScenarios\n",
-            "scenarios:\n",
+            "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\n",
+            "kind: RStackJourneys\n",
+            "journeys:\n",
             "  - id: smoke\n",
             "    steps:\n",
             "      - {id: read, product: casework, as: staff, method: GET, path: /v1/review-policies, expect: {status: 200}}\n",
@@ -3507,8 +3507,8 @@ fn messaging_alone_runs_end_to_end() {
         panic!("{started:?}");
     }
     assert_eq!(report["status"], "ready", "{report}");
-    for scenario in report["scenarios"].as_array().unwrap() {
-        assert_eq!(scenario["result"], "passed", "{report}");
+    for journey in report["scenarios"].as_array().unwrap() {
+        assert_eq!(journey["result"], "passed", "{report}");
     }
     let products = report["products"].as_object().unwrap();
     assert_eq!(products.len(), 1, "{report}");

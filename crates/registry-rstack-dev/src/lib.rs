@@ -176,6 +176,7 @@ struct RunInput {
     application_root: Option<PathBuf>,
     #[serde(default)]
     application_node: Option<PathBuf>,
+    #[serde(deserialize_with = "deserialize_captured_plan")]
     plan: Plan,
     #[serde(default)]
     scenarios: Vec<plan::Journey>,
@@ -386,8 +387,7 @@ fn lost_supervisor_facts(root: &Path, run_id: &str) -> Value {
 }
 
 fn captured_input(root: &Path) -> Result<RunInput> {
-    read_json(&root.join("input.json"), MAXIMUM_CAPTURED_INPUT_BYTES)
-        .context("cannot read the captured development plan")
+    read_run_input(root).context("cannot read the captured development plan")
 }
 
 /// Name, never read, the development data key a run left behind.
@@ -844,7 +844,7 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
         };
         writeln!(
             output,
-            "  Scenario {} {result}",
+            "  Journey {} {result}",
             journey["id"].as_str().expect("journey ID")
         )?;
         if let Some(action) = journey["action"].as_str() {
@@ -1409,8 +1409,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
     );
     ensure_private(root, false)?;
     let mut restored =
-        read_json::<RunInput>(&root.join("input.json"), MAXIMUM_CAPTURED_INPUT_BYTES)
-            .context("cannot restore the captured development plan")?;
+        read_run_input(root).context("cannot restore the captured development plan")?;
     ensure!(
         restored.run_id == name,
         "captured development plan has a different run ID"
@@ -1588,7 +1587,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             Some(path) => read_private(path)?
                 .map(|bytes| serde_json::from_slice(&bytes))
                 .transpose()
-                .context("cannot read retained scenarios. Start with --clean")?
+                .context("cannot read retained journeys. Start with --clean")?
                 .unwrap_or_default(),
             None => BTreeMap::new(),
         };
@@ -1602,7 +1601,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             let mut report = serde_json::to_value(
                 products
                     .journey(&issuer, &urls, journey)
-                    .context("cannot run the scenario")?,
+                    .context("cannot run the journey")?,
             )?;
             if report["result"] == "passed" {
                 if let Some(path) = &scenario_state {
@@ -1611,7 +1610,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                 }
             } else if retained_volume && kept_scenario_conflict(&report) {
                 report["action"] =
-                    json!("Start with --clean to clear kept data before running this scenario.");
+                    json!("Start with --clean to clear kept data before running this journey.");
             }
             journey_reports.push(report);
         }
@@ -2005,7 +2004,7 @@ fn token_from_report(root: &Path, run_id: &str, person: &str, report: &Value) ->
         report["status"] == "ready",
         "development run {run_id} is not ready"
     );
-    let input: RunInput = read_json(&root.join("input.json"), MAXIMUM_CAPTURED_INPUT_BYTES)?;
+    let input = read_run_input(root)?;
     ensure!(
         input.plan.jwks_uri().is_none(),
         "This run uses an external issuer. Obtain tokens from that issuer."
@@ -2689,8 +2688,71 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path, limit: u64) -> Result<
     Ok(serde_json::from_slice(&plan::read(path, limit)?)?)
 }
 
+fn read_run_input(root: &Path) -> Result<RunInput> {
+    read_json(&root.join("input.json"), MAXIMUM_CAPTURED_INPUT_BYTES)
+}
+
+/// Translate the old path key only inside a captured plan. Feed both spellings
+/// to Plan as the same field so its typed decoder still refuses duplicates.
+fn deserialize_captured_plan<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Plan, D::Error> {
+    use serde::de::{
+        value::{MapAccessDeserializer, SeqAccessDeserializer, StrDeserializer},
+        DeserializeSeed, MapAccess, SeqAccess, Visitor,
+    };
+
+    struct CapturedPlanFields<M>(M);
+
+    impl<'de, M: MapAccess<'de>> MapAccess<'de> for CapturedPlanFields<M> {
+        type Error = M::Error;
+
+        fn next_key_seed<K: DeserializeSeed<'de>>(
+            &mut self,
+            seed: K,
+        ) -> Result<Option<K::Value>, Self::Error> {
+            let Some(key) = self.0.next_key::<String>()? else {
+                return Ok(None);
+            };
+            let field = if key == "scenarioFile" {
+                "journeyFile"
+            } else {
+                &key
+            };
+            seed.deserialize(StrDeserializer::new(field)).map(Some)
+        }
+
+        fn next_value_seed<V: DeserializeSeed<'de>>(
+            &mut self,
+            seed: V,
+        ) -> Result<V::Value, Self::Error> {
+            self.0.next_value_seed(seed)
+        }
+    }
+
+    struct CapturedPlanVisitor;
+
+    impl<'de> Visitor<'de> for CapturedPlanVisitor {
+        type Value = Plan;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("struct Plan")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Plan, M::Error> {
+            Plan::deserialize(MapAccessDeserializer::new(CapturedPlanFields(map)))
+        }
+
+        fn visit_seq<S: SeqAccess<'de>>(self, seq: S) -> Result<Plan, S::Error> {
+            Plan::deserialize(SeqAccessDeserializer::new(seq))
+        }
+    }
+
+    deserializer.deserialize_struct("Plan", &[], CapturedPlanVisitor)
+}
+
 /// Whether an authored document is a runner companion. Product checkers use
-/// this to leave plan and scenario validation to `rstack dev check`.
+/// this to leave plan and journey validation to `rstack dev check`.
 pub fn is_development_companion(document: &registry_platform_yaml::Node) -> bool {
     let text = |name| match &document.get(name)?.value.value {
         registry_platform_yaml::NodeValue::String(value) => Some(value.text.as_str()),
@@ -2699,10 +2761,7 @@ pub fn is_development_companion(document: &registry_platform_yaml::Node) -> bool
     matches!(
         (text("apiVersion"), text("kind")),
         (Some(plan::API_VERSION), Some(plan::KIND))
-            | (
-                Some(plan::SCENARIOS_API_VERSION),
-                Some(plan::SCENARIOS_KIND)
-            )
+            | (Some(plan::JOURNEYS_API_VERSION), Some(plan::JOURNEYS_KIND))
     )
 }
 
@@ -3046,7 +3105,7 @@ mod tests {
     }
 
     #[test]
-    fn human_run_report_calls_authored_scenarios_scenarios() {
+    fn human_run_report_calls_authored_journeys() {
         let mut output = Vec::new();
         emit(
             &mut output,
@@ -3058,8 +3117,8 @@ mod tests {
         )
         .unwrap();
         let text = String::from_utf8(output).unwrap();
-        assert!(text.contains("Scenario apply-and-read passed"), "{text}");
-        assert!(!text.contains("Journey"), "{text}");
+        assert!(text.contains("Journey apply-and-read passed"), "{text}");
+        assert!(!text.contains("Scenario"), "{text}");
     }
 
     fn fake_run(root: &Path, products: Value, postgis: bool) {
@@ -3072,7 +3131,7 @@ mod tests {
                     "subject": "operator", "client": "operator-client",
                     "grants": {"breg": {"profile": "operator", "scopes": []}}
                 }},
-                "scenarioFile": "tests/scenarios.yaml"
+                "journeyFile": "dev-journeys.yaml"
             },
             "schema_people": [],
             "breg_authority": {
@@ -3084,6 +3143,154 @@ mod tests {
             "binaries": {}
         });
         fs::write(root.join("input.json"), input.to_string()).unwrap();
+    }
+
+    #[test]
+    fn captured_input_restores_both_plan_path_spellings_and_preserves_other_values() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        fake_run(
+            root,
+            json!([{"product": "breg", "project": ".", "audience": "registry"}]),
+            false,
+        );
+        let path = root.join("input.json");
+        let mut snapshot: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        snapshot["plan"]["journeyFile"] = json!("tests/scenarios.yaml");
+        snapshot["plan"]["people"]["operator"]["grants"]["breg"]["claims"] =
+            json!({"fixture": {"scenarioFile": "unrelated", "journeyFile": "also unrelated"}});
+        let current = snapshot.to_string();
+        let legacy = current.replace(
+            r#""journeyFile":"tests/scenarios.yaml""#,
+            r#""scenarioFile":"tests/scenarios.yaml""#,
+        );
+        assert_ne!(legacy, current);
+
+        for bytes in [current, legacy] {
+            fs::write(&path, bytes).unwrap();
+            let restored = read_run_input(root).unwrap();
+            assert_eq!(
+                restored.plan.journey_file,
+                Path::new("tests/scenarios.yaml")
+            );
+            assert_eq!(restored.plan.products[0].audience, "registry");
+            assert_eq!(
+                restored.plan.people["operator"].grants[&Product::Breg].claims["fixture"],
+                snapshot["plan"]["people"]["operator"]["grants"]["breg"]["claims"]["fixture"]
+            );
+        }
+    }
+
+    #[test]
+    fn captured_input_refuses_repeated_typed_members() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        fake_run(
+            root,
+            json!([{"product": "breg", "project": ".", "audience": "registry"}]),
+            false,
+        );
+        let path = root.join("input.json");
+        let current = fs::read_to_string(&path).unwrap();
+        let plan_path = r#""journeyFile":"dev-journeys.yaml""#;
+        let plan = &serde_json::from_str::<Value>(&current).unwrap()["plan"];
+        let repeated_plan = format!(r#""plan":{plan},"plan":{{"#);
+        for (member, replacement, field) in [
+            (
+                plan_path,
+                r#""scenarioFile":"tests/first.yaml","scenarioFile":"tests/second.yaml""#,
+                "journeyFile",
+            ),
+            (
+                plan_path,
+                r#""journeyFile":"dev-first.yaml","journeyFile":"dev-second.yaml""#,
+                "journeyFile",
+            ),
+            (
+                plan_path,
+                r#""scenarioFile":"tests/first.yaml","journeyFile":"dev-journeys.yaml""#,
+                "journeyFile",
+            ),
+            (
+                plan_path,
+                r#""journeyFile":"dev-journeys.yaml","scenarioFile":"tests/first.yaml""#,
+                "journeyFile",
+            ),
+            (
+                r#""ttl_seconds":60"#,
+                r#""ttl_seconds":120,"ttl_seconds":60"#,
+                "ttl_seconds",
+            ),
+            (r#""plan":{"#, repeated_plan.as_str(), "plan"),
+            (
+                r#""issuer":"https://issuer.example.invalid""#,
+                r#""issuer":"https://other.example.invalid","issuer":"https://issuer.example.invalid""#,
+                "issuer",
+            ),
+            (
+                r#""audience":"registry""#,
+                r#""audience":"other","audience":"registry""#,
+                "audience",
+            ),
+            (
+                r#""profile":"operator""#,
+                r#""profile":"other","profile":"operator""#,
+                "profile",
+            ),
+        ] {
+            let malformed = current.replacen(member, replacement, 1);
+            assert_ne!(malformed, current, "fixture for {field}");
+            fs::write(&path, malformed).unwrap();
+            let error = read_run_input(root)
+                .err()
+                .unwrap_or_else(|| panic!("accepted {replacement}"));
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("duplicate field `{field}`")),
+                "{replacement}: {error:#}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pre_rename_run_snapshot_still_issues_tokens() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        fake_run(
+            root,
+            json!([{"product": "breg", "project": ".", "audience": "registry"}]),
+            false,
+        );
+        let path = root.join("input.json");
+        let mut snapshot: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let plan = snapshot["plan"].as_object_mut().unwrap();
+        plan.remove("journeyFile");
+        plan.insert("scenarioFile".to_owned(), json!("tests/scenarios.yaml"));
+        snapshot["scenarios"] = json!([{"id": "smoke", "steps": [{
+            "id": "read", "product": "breg", "as": "operator",
+            "method": "GET", "path": "/v1/records", "expect": {"status": 200}
+        }]}]);
+        snapshot["scenario_digest"] = json!("sha256:retained");
+        fs::write(&path, snapshot.to_string()).unwrap();
+
+        let restored = captured_input(root).expect("pre-rename run snapshot loads");
+        assert_eq!(
+            restored.plan.journey_file,
+            Path::new("tests/scenarios.yaml")
+        );
+        assert_eq!(restored.scenarios[0].id, "smoke");
+        assert_eq!(restored.scenario_digest, "sha256:retained");
+        Issuer::create(root).unwrap();
+        let report = json!({"status": "ready", "expires_at": clock().unwrap() + 3600});
+        let issued = token_from_report(root, RUN_ID, "operator", &report).unwrap();
+        assert_eq!(issued["status"], "token");
+        assert_eq!(issued["alias"], "operator");
+        assert_eq!(issued["credentials"][0]["product"], "breg");
+
+        snapshot["plan"]["journeyFile"] = json!("dev-journeys.yaml");
+        fs::write(&path, snapshot.to_string()).unwrap();
+        assert!(captured_input(root).is_err());
     }
 
     #[test]
@@ -3685,7 +3892,7 @@ mod tests {
                         }
                     }
                 },
-                "scenarioFile": "dev/scenarios.yaml"
+                "journeyFile": "dev-journeys.yaml"
             },
             "schema_people": [],
             "breg_authority": {
@@ -3890,11 +4097,11 @@ mod tests {
         )
         .unwrap();
         fs::write(
-            project.join("scenarios.yaml"),
+            project.join("dev-journeys.yaml"),
             serde_json::to_string_pretty(&json!({
-                "apiVersion": "id.registrystack.org/formats/rstack/scenarios/v1alpha1",
-                "kind": "RStackScenarios",
-                "scenarios": [{
+                "apiVersion": "id.registrystack.org/formats/rstack/journeys/v1alpha1",
+                "kind": "RStackJourneys",
+                "journeys": [{
                     "id": "read-records",
                     "steps": [{
                         "id": "list",
@@ -3915,7 +4122,7 @@ mod tests {
                 "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1",
                 "kind": "RStackDev",
                 "issuer": "https://issuer.example.test",
-                "scenarioFile": "scenarios.yaml",
+                "journeyFile": "dev-journeys.yaml",
                 "products": [
                     {"product": "breg", "project": "breg", "audience": "urn:dev:breg"},
                     {"product": "casework", "project": "casework", "audience": "urn:dev:casework"}
@@ -4056,7 +4263,7 @@ EOF
                     }
                 }
             },
-            "scenarioFile": "tests/scenarios.yaml"
+            "journeyFile": "dev-journeys.yaml"
         }))
         .unwrap();
         let input = RunInput {

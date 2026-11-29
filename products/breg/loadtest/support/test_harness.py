@@ -163,8 +163,8 @@ class BaseRegistryEngineHarnessTests(unittest.TestCase):
             self.assertIn("kind: RStackDev", plan)
             self.assertIn("loadtest-driver:", plan)
             self.assertIn("profile: business-operator", plan)
-            self.assertIn("scenarioFile: dev/scenarios.yaml", plan)
-            self.assertIn("kind: RStackScenarios", (project / "dev/scenarios.yaml").read_text(encoding="utf-8"))
+            self.assertIn("journeyFile: dev-journeys.yaml", plan)
+            self.assertIn("kind: RStackJourneys", (project / "dev-journeys.yaml").read_text(encoding="utf-8"))
             self.assertNotIn(
                 "operator-without-purpose-is-concealed",
                 (project / "tests/journeys.yaml").read_text(encoding="utf-8"),

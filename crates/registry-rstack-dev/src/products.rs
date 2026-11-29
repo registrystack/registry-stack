@@ -3892,7 +3892,7 @@ mod tests {
                     "casework": {"profile": "reviewer", "scopes": [], "claims": casework_claims}
                 }
             }},
-            "scenarioFile": "tests/scenarios.yaml"
+            "journeyFile": "dev-journeys.yaml"
         }))
         .unwrap()
     }
@@ -4349,7 +4349,7 @@ mod tests {
                 "subject": "reviewer", "client": "reviewer-client",
                 "grants": {"casework": {"profile": "reviewer", "scopes": ["casework:review"]}}
             }},
-            "scenarioFile": "tests/scenarios.yaml"
+            "journeyFile": "dev-journeys.yaml"
         }))
         .unwrap();
         let identity = format!("dev-{}-casework", input.run_id);
@@ -4752,7 +4752,7 @@ mod tests {
                     "profile": "review-producer", "scopes": ["review.write"]
                 }}
             }},
-            "scenarioFile": "tests/scenarios.yaml",
+            "journeyFile": "dev-journeys.yaml",
             "bindings": {"bregReviewAuthority": {
                 "id": "authority", "producer": "producer", "identity": "authority",
                 "runIssuerBinding": guard
@@ -5283,7 +5283,7 @@ mod tests {
                     "subject": "reader", "client": "reader-client",
                     "grants": {"breg": {"profile": "reader", "scopes": []}}
                 }},
-                "scenarioFile": "tests/scenarios.yaml"
+                "journeyFile": "dev-journeys.yaml"
             }))
             .unwrap(),
             scenarios: Vec::new(),

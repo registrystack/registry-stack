@@ -39,4 +39,4 @@ schemaTestPeople:
     read-zone-a-first: clerk-a
     start-proposal: clerk-a
     submit-proposal: clerk-a
-scenarioFile: dev/scenarios.yaml
+journeyFile: dev-journeys.yaml

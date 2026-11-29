@@ -60,14 +60,14 @@ created: my-documents
   documents.yaml
   runtime.example.yaml
   dev.yaml
-  dev-scenarios.yaml
+  dev-journeys.yaml
 next: Run documentsctl check --project my-documents --runtime-config my-documents/runtime.example.yaml.
 next: Run documentsctl package my-documents --output my-documents-package, point runtime.yaml at my-documents-package and pin its digest, run documentsctl plan, then documentsctl apply, then documents serve.
 ```
 
 `documents.yaml` defines access profiles and three document policies. `runtime.example.yaml`
-gives you a starting runtime configuration. `dev.yaml` and `dev-scenarios.yaml` give you a local
-development plan and scenario. Choose a new directory for `init`.
+gives you a starting runtime configuration. `dev.yaml` and `dev-journeys.yaml` give you a local
+development plan and journey. Choose a new directory for `init`.
 
 {/* Evidence: crates/registry-documentsctl/src/lib.rs, init;
     products/documents/examples/development-starter/documents.yaml. */}

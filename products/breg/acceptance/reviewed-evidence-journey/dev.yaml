@@ -69,4 +69,4 @@ people:
         profile: review-status
         scopes: ["registry:review-status"]
         claims: {registry_actor_kind: service, registry_purpose: registry-operations}
-scenarioFile: tests/scenarios.yaml
+journeyFile: dev-journeys.yaml

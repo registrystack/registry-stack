@@ -1518,7 +1518,7 @@ mod tests {
                     action: "reviewed-change".to_owned(),
                 }),
             },
-            scenario_file: PathBuf::from("tests/scenarios.yaml"),
+            journey_file: PathBuf::from("dev-journeys.yaml"),
             schema_test_people: BTreeMap::new(),
             application: None,
         }

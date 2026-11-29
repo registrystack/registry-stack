@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+# The authored journeys in tests/journeys.yaml carry the fixture's checks. This
+# HTTP journey only proves the served registry answers a loader.
+journeys:
+  - id: loader-lists-authorities
+    steps:
+      - id: list-authorities
+        product: breg
+        as: reference-loader
+        method: GET
+        path: /v1/records/public-authorities
+        expect: {status: 200}

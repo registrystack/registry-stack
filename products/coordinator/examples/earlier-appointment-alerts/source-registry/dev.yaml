@@ -29,4 +29,4 @@ people:
         claims:
           registry_actor_kind: service
           alert_source: earlier-alert-source
-scenarioFile: dev/scenarios.yaml
+journeyFile: dev-journeys.yaml

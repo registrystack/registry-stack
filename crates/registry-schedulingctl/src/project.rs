@@ -917,7 +917,7 @@ mod tests {
                 "fixtures/household-morning.yaml",
                 "fixtures/household-afternoon.yaml",
                 "dev.yaml",
-                "dev-scenarios.yaml"
+                "dev-journeys.yaml"
             ])
         );
         // The printed sequence names the runtime file by a path that is

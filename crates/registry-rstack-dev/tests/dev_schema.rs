@@ -3,7 +3,7 @@
     reason = "tests read back a published contract or fixture to assert on it; they read no operator configuration"
 )]
 // SPDX-License-Identifier: Apache-2.0
-//! The generated development plan and scenario schemas accept each format's
+//! The generated development plan and journey schemas accept each format's
 //! committed example and refuse the shapes the reader refuses.
 
 use std::path::Path;
@@ -19,15 +19,15 @@ const EXAMPLES: &[(&str, &str)] = &[
         "products/platform/examples/licensing/dev.yaml",
     ),
     (
-        "scenarios.v1alpha1.schema.json",
-        "products/platform/conformance/projects/breg-project-dev/tests/scenarios.yaml",
+        "journeys.v1alpha1.schema.json",
+        "products/platform/conformance/projects/breg-project-dev/dev-journeys.yaml",
     ),
 ];
 
 /// The identifiers the catalog records, in file-name order.
 const IDENTIFIERS: [&str; 2] = [
     "https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json",
-    "https://id.registrystack.org/schemas/rstack/scenarios/scenarios.v1alpha1.schema.json",
+    "https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json",
 ];
 
 fn repository_root() -> &'static Path {
@@ -88,28 +88,21 @@ fn the_plan_schema_names_the_rstack_dev_format() {
 fn the_single_product_examples_satisfy_the_plan_schema() {
     let documents = documents().expect("the development schemas generate");
     let plan = compile(&documents["dev.v1alpha1.schema.json"]);
-    let scenarios = compile(&documents["scenarios.v1alpha1.schema.json"]);
+    let journeys = compile(&documents["journeys.v1alpha1.schema.json"]);
 
-    // BReg reads every YAML file directly under tests/ as a BReg test, so its
-    // scenario file lives outside tests/.
-    for (directory, scenario_file) in [
-        ("products/breg/examples/minimal", "dev/scenarios.yaml"),
-        (
-            "products/casework/examples/standalone-decision",
-            "tests/scenarios.yaml",
-        ),
-        (
-            "products/evidence/examples/standalone",
-            "tests/scenarios.yaml",
-        ),
+    for directory in [
+        "products/breg/examples/minimal",
+        "products/casework/examples/standalone-decision",
+        "products/evidence/examples/standalone",
     ] {
+        let journey_file = "dev-journeys.yaml";
         assert!(
             plan.is_valid(&example(&format!("{directory}/dev.yaml"))),
             "{directory}/dev.yaml"
         );
         assert!(
-            scenarios.is_valid(&example(&format!("{directory}/{scenario_file}"))),
-            "{directory}/{scenario_file}"
+            journeys.is_valid(&example(&format!("{directory}/{journey_file}"))),
+            "{directory}/{journey_file}"
         );
     }
 }
@@ -129,15 +122,15 @@ fn project_dev_with_studio_identifiers() -> Value {
     plan
 }
 
-fn scenarios_with_studio_identifiers() -> Value {
-    let mut scenarios =
-        example("products/platform/conformance/projects/breg-project-dev/tests/scenarios.yaml");
-    scenarios["scenarios"][0]["id"] = json!("review_flow");
-    scenarios["scenarios"][0]["steps"][0]["id"] = json!("read.v1");
-    scenarios["scenarios"][0]["steps"][0]["as"] = json!("date_of_birth");
-    scenarios["scenarios"][0]["steps"][0]["capture"] =
+fn journeys_with_studio_identifiers() -> Value {
+    let mut journeys =
+        example("products/platform/conformance/projects/breg-project-dev/dev-journeys.yaml");
+    journeys["journeys"][0]["id"] = json!("review_flow");
+    journeys["journeys"][0]["steps"][0]["id"] = json!("read.v1");
+    journeys["journeys"][0]["steps"][0]["as"] = json!("date_of_birth");
+    journeys["journeys"][0]["steps"][0]["capture"] =
         json!({"draftEtag": {"type": "pointer", "pointer": "/etag"}});
-    scenarios
+    journeys
 }
 
 #[test]
@@ -149,11 +142,11 @@ fn project_dev_schema_accepts_the_readers_local_and_derived_identifiers() {
 }
 
 #[test]
-fn scenarios_schema_accepts_the_readers_local_derived_and_capture_identifiers() {
+fn journeys_schema_accepts_the_readers_local_derived_and_capture_identifiers() {
     let documents = documents().expect("the development schemas generate");
-    let schema = compile(&documents["scenarios.v1alpha1.schema.json"]);
+    let schema = compile(&documents["journeys.v1alpha1.schema.json"]);
 
-    assert!(schema.is_valid(&scenarios_with_studio_identifiers()));
+    assert!(schema.is_valid(&journeys_with_studio_identifiers()));
 }
 
 #[test]
@@ -226,53 +219,53 @@ fn project_dev_schema_refuses_person_audiences_the_reader_refuses() {
 }
 
 #[test]
-fn scenarios_schema_refuses_identifiers_the_reader_refuses() {
+fn journeys_schema_refuses_identifiers_the_reader_refuses() {
     let documents = documents().expect("the development schemas generate");
-    let schema = compile(&documents["scenarios.v1alpha1.schema.json"]);
-    let valid = scenarios_with_studio_identifiers();
+    let schema = compile(&documents["journeys.v1alpha1.schema.json"]);
+    let valid = journeys_with_studio_identifiers();
 
     for step in ["-read", "1read", ".read", "read.", "read..v1", "read.-v1"] {
         let mut changed = valid.clone();
-        changed["scenarios"][0]["steps"][0]["id"] = json!(step);
+        changed["journeys"][0]["steps"][0]["id"] = json!(step);
         assert!(!schema.is_valid(&changed), "step identifier: {step}");
     }
     for capture in ["1draft", "draft_etag", "draft.etag"] {
         let mut changed = valid.clone();
-        let value = changed["scenarios"][0]["steps"][0]["capture"]
+        let value = changed["journeys"][0]["steps"][0]["capture"]
             .as_object_mut()
             .unwrap()
             .remove("draftEtag")
             .unwrap();
-        changed["scenarios"][0]["steps"][0]["capture"][capture] = value;
+        changed["journeys"][0]["steps"][0]["capture"][capture] = value;
         assert!(!schema.is_valid(&changed), "capture identifier: {capture}");
     }
 
     let mut bad_person_alias = valid.clone();
-    bad_person_alias["scenarios"][0]["steps"][0]["as"] = json!("date.of.birth");
+    bad_person_alias["journeys"][0]["steps"][0]["as"] = json!("date.of.birth");
     assert!(!schema.is_valid(&bad_person_alias));
 
-    let mut bad_scenario_id = valid;
-    bad_scenario_id["scenarios"][0]["id"] = json!("review.flow");
-    assert!(!schema.is_valid(&bad_scenario_id));
+    let mut bad_journey_id = valid;
+    bad_journey_id["journeys"][0]["id"] = json!("review.flow");
+    assert!(!schema.is_valid(&bad_journey_id));
 }
 
 #[test]
-fn authored_scenarios_schema_closes_the_envelope_and_reuses_runner_steps() {
+fn authored_journeys_schema_closes_the_envelope_and_reuses_runner_steps() {
     let documents = documents().expect("the development schemas generate");
-    let schema = compile(&documents["scenarios.v1alpha1.schema.json"]);
+    let schema = compile(&documents["journeys.v1alpha1.schema.json"]);
     let valid =
-        example("products/platform/conformance/projects/breg-project-dev/tests/scenarios.yaml");
+        example("products/platform/conformance/projects/breg-project-dev/dev-journeys.yaml");
     assert!(schema.is_valid(&valid));
     let mut unknown = valid.clone();
     unknown["unexpected"] = json!(true);
     assert!(!schema.is_valid(&unknown));
     let mut invalid_step = valid;
-    invalid_step["scenarios"][0]["steps"][0]["product"] = json!("other");
+    invalid_step["journeys"][0]["steps"][0]["product"] = json!("other");
     assert!(!schema.is_valid(&invalid_step));
 }
 
 #[test]
-fn project_dev_schema_requires_a_scenario_file_and_refuses_an_inline_journey() {
+fn project_dev_schema_requires_a_journey_file_and_refuses_an_inline_journey() {
     let documents = documents().expect("the development schemas generate");
     let schema = compile(&documents["dev.v1alpha1.schema.json"]);
     let valid = example("products/platform/examples/licensing/dev.yaml");
@@ -283,7 +276,7 @@ fn project_dev_schema_requires_a_scenario_file_and_refuses_an_inline_journey() {
     assert!(!schema.is_valid(&inline));
 
     let mut missing = valid;
-    missing.as_object_mut().unwrap().remove("scenarioFile");
+    missing.as_object_mut().unwrap().remove("journeyFile");
     assert!(!schema.is_valid(&missing));
 }
 

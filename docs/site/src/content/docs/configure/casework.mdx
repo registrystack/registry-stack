@@ -27,7 +27,7 @@ still going.
 
 ## Read the project files
 
-`casework.yaml` is the policy. `dev.yaml` and `tests/scenarios.yaml`, which you wrote in the
+`casework.yaml` is the policy. `dev.yaml` and `dev-journeys.yaml`, which you wrote in the
 tutorial, describe the local run for `rstack dev`. `fixtures/` holds the cases `test` proves, and
 `runtime.example.yaml` is a starting runtime configuration for a deployment. `.casework/schemas/` holds the JSON Schemas your
 editor reads through each file's first-line comment. Check the project as it stands:
@@ -262,7 +262,7 @@ time. [Deploy Registry Casework](../../operate/casework/) activates the package.
 ## Restart the run on the edited project
 
 A run serves the package it built when it started, so stop it and start a fresh one on the edited
-files. This deletes the ReviewRequest you decided earlier and the run's credentials. The scenario
+files. This deletes the ReviewRequest you decided earlier and the run's credentials. The journey
 seats the staff team again. Find the run first. The start report you saved in `run.json` names it:
 
 ```sh
@@ -650,7 +650,7 @@ Casework requires all three even when only Staff decide the review.
 Use a separate `actsAs: requester` profile for the trusted producer that submits the review.
 The canonical project gives each role its own scope.
 
-For local development, give the plan one person bound to the Administrator profile, whose authority seeds the directory through a scenario step that calls `POST /v1/directory/bootstrap`.
+For local development, give the plan one person bound to the Administrator profile, whose authority seeds the directory through a journey step that calls `POST /v1/directory/bootstrap`.
 Use a separate Staff person for claims and decisions, and list that person under `staff` in the bootstrap body for the review queue's team.
 The plan's `people` entries show the Casework scopes, as in the standalone decision plan:
 
@@ -675,7 +675,7 @@ people:
 ```
 
 {/* Evidence: products/casework/examples/standalone-decision/dev.yaml administrator, staff;
-    products/casework/examples/standalone-decision/tests/scenarios.yaml */}
+    products/casework/examples/standalone-decision/dev-journeys.yaml */}
 
 ### Generate the policy from a BReg Action
 

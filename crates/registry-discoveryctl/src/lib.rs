@@ -526,7 +526,7 @@ fn run(
                 ("origins.yaml", include_bytes!("../../../products/discovery/examples/starter/origins.yaml")),
                 ("mappings/adult-status.yaml", include_bytes!("../../../products/discovery/examples/starter/mappings/adult-status.yaml")),
                 ("dev.yaml", include_bytes!("../../../products/discovery/examples/starter/dev.yaml")),
-                ("dev-scenarios.yaml", include_bytes!("../../../products/discovery/examples/starter/dev-scenarios.yaml")),
+                ("dev-journeys.yaml", include_bytes!("../../../products/discovery/examples/starter/dev-journeys.yaml")),
             ]).map_err(|error| format!("discoveryctl init: {error:#}"))?;
             Ok((
                 format!("Next: rstack dev start {}", directory.display()),

@@ -3,7 +3,7 @@
 
 ``rstack dev`` owns the run issuer, the compiled authority, and the Evidence
 process. ``evidencectl source mock serve`` owns the synthetic source. This
-module prepares only the authored load-test project (its run plan, scenario,
+module prepares only the authored load-test project (its run plan, journey,
 and synthetic subject pool) and validates the non-secret references that the
 load harness consumes.
 """
@@ -194,17 +194,17 @@ def dev_plan(clients: int) -> str:
                 '        claims: {evidence_audience: "urn:example:audience:standalone-app"}',
             ]
         )
-    lines.append("scenarioFile: tests/scenarios.yaml")
+    lines.append("journeyFile: dev-journeys.yaml")
     return "\n".join(lines) + "\n"
 
 
-def scenarios_plan() -> str:
+def journeys_plan() -> str:
     """One adult-status request that proves the run answers before it is reported ready."""
     return "\n".join(
         [
-            "apiVersion: id.registrystack.org/formats/rstack/scenarios/v1alpha1",
-            "kind: RStackScenarios",
-            "scenarios:",
+            "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1",
+            "kind: RStackJourneys",
+            "journeys:",
             "  - id: ask-adult-status",
             "    steps:",
             "      - id: request-adult-status",
@@ -275,7 +275,7 @@ def local_project(
     )
     shutil.copyfile(source_openapi, project / "source.openapi.yaml")
     _write_new(project / "dev.yaml", dev_plan(clients))
-    _write_new(project / "tests/scenarios.yaml", scenarios_plan())
+    _write_new(project / "dev-journeys.yaml", journeys_plan())
 
     mocks = project / "mocks"
     (mocks / "cases").mkdir(parents=True, exist_ok=True)

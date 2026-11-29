@@ -1,9 +1,9 @@
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json
 apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
-# The run executes tests/journeys.yaml before serving, so this plan has no
-# scenario file. The people differ only in the allowed_jurisdictions claim, so
-# each refusal step names its person.
+# The run executes tests/journeys.yaml before serving and checks the loader's
+# HTTP access in dev-journeys.yaml. The people differ only in the
+# allowed_jurisdictions claim, so each refusal step names its person.
 issuer: https://identity.permits.example.test
 products:
   - {product: breg, project: ., audience: "urn:example:permit-registry"}
@@ -67,4 +67,4 @@ schemaTestPeople:
     refuse-one-reference-outside-claim: north-only-transfer-clerk
     refuse-source-reference-outside-claim: south-only-transfer-clerk
     refuse-missing-array-claim: transfer-clerk-without-claim
-scenarioFile: dev/scenarios.yaml
+journeyFile: dev-journeys.yaml

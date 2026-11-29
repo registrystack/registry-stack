@@ -22,8 +22,8 @@ Use an active `rstack` installation that includes the Evidence component. Use
 Python 3. It needs no Docker and no database.
 Start from a writable copy outside the repository. Keep the example's generated
 credentials and responses private. The commands below run in that copy.
-`dev.yaml` is the development plan: the people who may call, and the scenario
-in `tests/scenarios.yaml` that the run checks before it reports ready.
+`dev.yaml` is the development plan: the people who may call, and the journey
+in `dev-journeys.yaml` that the run checks before it reports ready.
 
 ```sh
 umask 077

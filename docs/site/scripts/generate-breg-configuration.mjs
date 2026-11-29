@@ -24,7 +24,7 @@ export const CONTRACTS = [
 ].map(contract('beta', 'configure/breg.mdx'));
 
 // Files `rstack dev` reads beside a project: the development plan and its
-// scenarios, published by the registry-rstack-dev `dev-schema` example under
+// journeys, published by the registry-rstack-dev `dev-schema` example under
 // products/platform/generated/dev.
 const DEV_CONTRACTS = [
   {
@@ -34,9 +34,9 @@ const DEV_CONTRACTS = [
     reference: 'reference/breg-configuration.mdx',
   },
   {
-    id: 'rstack-scenarios',
-    title: 'tests/scenarios.yaml',
-    file: 'scenarios.v1alpha1.schema.json',
+    id: 'rstack-journeys',
+    title: 'dev-journeys.yaml',
+    file: 'journeys.v1alpha1.schema.json',
     reference: 'configure/run-a-project-with-rstack-dev.mdx',
   },
 ].map(contract('tooling', undefined, 'products/platform/generated/dev'));

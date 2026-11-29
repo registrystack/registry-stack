@@ -3723,8 +3723,8 @@ on:
 
     def test_development_schema_drift_runs_in_the_conformance_job(self) -> None:
         for path in (
-            "products/platform/generated/dev/project-dev.v1alpha1.schema.json",
-            "products/platform/generated/dev/scenarios.v1alpha1.schema.json",
+            "products/platform/generated/dev/dev.v1alpha1.schema.json",
+            "products/platform/generated/dev/journeys.v1alpha1.schema.json",
             "products/platform/scripts/check-dev-schemas.sh",
             "crates/registry-rstack-dev/src/schema.rs",
         ):

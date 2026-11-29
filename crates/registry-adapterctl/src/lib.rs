@@ -278,8 +278,8 @@ fn init(directory: &std::path::Path) -> Result<(), String> {
                 include_bytes!("../../../products/adapter/examples/dev-starter/dev.yaml"),
             ),
             (
-                "dev-scenarios.yaml",
-                include_bytes!("../../../products/adapter/examples/dev-starter/dev-scenarios.yaml"),
+                "dev-journeys.yaml",
+                include_bytes!("../../../products/adapter/examples/dev-starter/dev-journeys.yaml"),
             ),
         ],
     )

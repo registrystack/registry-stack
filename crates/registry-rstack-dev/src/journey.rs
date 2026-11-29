@@ -815,7 +815,7 @@ mod tests {
                 "subject": "reader", "client": "reader-client",
                 "grants": {"breg": {"profile": "reader", "scopes": ["registry:read"]}}
             }},
-            "scenarioFile": "tests/scenarios.yaml"
+            "journeyFile": "dev-journeys.yaml"
         }))
         .unwrap();
         let journey: Journey = serde_json::from_value(json!({"id": "poll", "steps": [{
@@ -854,7 +854,7 @@ mod tests {
     }
 
     #[test]
-    fn separate_scenario_runs_do_not_share_captures() {
+    fn separate_journeys_do_not_share_captures() {
         let server = synthetic_server(vec![(Duration::ZERO, 200, r#"{"id":"record-1"}"#)]);
         let root = tempfile::tempdir().unwrap();
         let issuer = Issuer::create(root.path()).unwrap();

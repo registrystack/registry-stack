@@ -124,7 +124,7 @@ its test tokens under an HTTPS issuer name of your choosing:
 +    subject: requester
 ```
 
-Replace the generated plan with the following plan. It lists the product, test people and their grants. It names a scenario file, which
+Replace the generated plan with the following plan. It lists the product, test people and their grants. It names a journey file, which
 runs when the run starts:
 
 ```yaml title="dev.yaml" test-file
@@ -157,20 +157,16 @@ people:
       casework:
         profile: requester
         scopes: ["casework:request"]
-scenarioFile: tests/scenarios.yaml
+journeyFile: dev-journeys.yaml
 ```
 
-A new Casework directory has no staff. The scenario has the administrator seat one team on the
+A new Casework directory has no staff. The journey has the administrator seat one team on the
 `decisions` queue and put the person `staff` in it:
 
-```sh
-mkdir -p tests
-```
-
-```yaml title="tests/scenarios.yaml" test-file
-apiVersion: id.registrystack.org/formats/rstack/scenarios/v1alpha1
-kind: RStackScenarios
-scenarios:
+```yaml title="dev-journeys.yaml" test-file
+apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+journeys:
   - id: staff-the-queue
     steps:
       - id: staff-the-queue

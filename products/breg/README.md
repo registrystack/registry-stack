@@ -105,8 +105,8 @@ for a BReg project.
 
 `bregctl init <destination>` writes the complete [minimal directory](examples/minimal/README.md).
 Use `--template facility-registry` for the complete [facility project](examples/facility/README.md).
-Both are ordinary authored projects. A project's scenarios are requests in a
-scenario file that its `dev.yaml` names, and `rstack dev start` sends them once
+Both are ordinary authored projects. A project's development journeys are requests in a
+journey file that its `dev.yaml` names, and `rstack dev start` sends them once
 the registry is running. `bregctl init <destination> --from publicschema` derives
 a new project from the PublicSchema reference model snapshot pinned in
 `crates/registry-linkml`, either from the shipped `household` starter
