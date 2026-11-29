@@ -176,7 +176,7 @@ fn generated_identifier_scopes_navigate_and_complete_within_the_record_type() {
 fn manifest_competent_authority_navigates_and_completes_to_declared_authorities() {
     let project = Project::new(&[file(
         "registry.yaml",
-        "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\nkind: BRegProject\nproject: {id: authorities}\nmanifestProjection:\n  authorities:\n    - {id: registry-authority, name: Registry Authority}\n    - {id: <|authority|>service-agency, name: Service Agency}\n  publicService: {id: registry-service, title: Registry service, competentAuthority: <|competent|>service-agency}\n",
+        "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\nkind: BRegProject\nproject: {id: authorities}\nmanifestProjection:\n  authorities:\n    - {id: registry-authority, name: Registry Authority}\n    - {id: <|authority|>service-agency, name: Service Agency}\n  publicServices:\n    - {id: registry-service, title: Registry service, competentAuthority: <|competent|>service-agency}\n",
     )]);
     let index = ProjectIndex::load_product(project.root(), ProductKind::Breg).unwrap();
     assert!(index.diagnostics().is_empty(), "{:?}", index.diagnostics());
@@ -239,7 +239,7 @@ fn module_extension_generated_identifier_scopes_use_the_extended_record_type() {
 fn manifest_competent_authority_reports_an_unresolved_reference() {
     let project = Project::new(&[file(
         "registry.yaml",
-        "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\nkind: BRegProject\nproject: {id: authorities}\nmanifestProjection:\n  authorities:\n    - {id: registry-authority, name: Registry Authority}\n  publicService: {id: registry-service, title: Registry service, competentAuthority: <|missing|>service-agency}\n",
+        "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\nkind: BRegProject\nproject: {id: authorities}\nmanifestProjection:\n  authorities:\n    - {id: registry-authority, name: Registry Authority}\n  publicServices:\n    - {id: registry-service, title: Registry service, competentAuthority: <|missing|>service-agency}\n",
     )]);
     let index = ProjectIndex::load_product(project.root(), ProductKind::Breg).unwrap();
     let path = project.path("registry.yaml");
@@ -252,6 +252,30 @@ fn manifest_competent_authority_reports_an_unresolved_reference() {
         "{:?}",
         index.diagnostics()
     );
+}
+
+#[test]
+fn public_services_report_duplicate_ids_at_both_declarations() {
+    let project = Project::new(&[file(
+        "registry.yaml",
+        "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\nkind: BRegProject\nproject: {id: services}\nmanifestProjection:\n  publicServices:\n    - {id: <|first|>registry-service, title: First service}\n    - {id: <|second|>registry-service, title: Second service}\n",
+    )]);
+    let index = ProjectIndex::load_product(project.root(), ProductKind::Breg).unwrap();
+    let path = project.path("registry.yaml");
+    for declaration in ["first", "second"] {
+        assert!(
+            index.diagnostics().iter().any(|diagnostic| {
+                diagnostic.path == path
+                    && diagnostic.range.start == project.cursor("registry.yaml", declaration)
+                    && diagnostic.code.as_deref() == Some("breg/duplicate")
+                    && diagnostic
+                        .message
+                        .contains("Duplicate BReg public service definition 'registry-service'")
+            }),
+            "{:?}",
+            index.diagnostics()
+        );
+    }
 }
 
 #[tokio::test]
@@ -387,4 +411,264 @@ fn access_profile_ids_are_declared_by_their_map_keys() {
         "{:?}",
         index.document_symbols(&module)
     );
+}
+
+#[test]
+fn lookup_declarations_extensions_and_permissions_resolve_within_record_type_scope() {
+    let project = Project::new(&[
+        file(
+            "registry.yaml",
+            concat!(
+                "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\n",
+                "kind: BRegProject\n",
+                "project: {id: lookups-scope}\n",
+                "modules: {extra: {}}\n",
+                "recordTypes:\n",
+                "  person:\n",
+                "    fields: [{id: <|person-field|>code, type: string}]\n",
+                "    lookups:\n",
+                "      - {id: <|person-lookup|>by-code, fields: [code]}\n",
+                "    accessProfiles:\n",
+                "      inline-reader:\n",
+                "        lookups:\n",
+                "          - {selector: <|inline-perm|>by-code, valueOrigin: request}\n",
+                "  facility:\n",
+                "    fields: [{id: facility-code, type: string}]\n",
+                "    lookups:\n",
+                "      - {id: <|facility-lookup|>by-code, fields: [facility-code]}\n",
+                "      - {id: by-facility-only, fields: [facility-code]}\n",
+                "accessProfiles:\n",
+                "  person-reader:\n",
+                "    permissions:\n",
+                "      records:\n",
+                "        - recordType: person\n",
+                "          lookups:\n",
+                "            - {selector: <|person-perm|>by-code, valueOrigin: request}\n",
+                "            - {selector: <|person-ext-perm|>by-ext-code, valueOrigin: request}\n",
+                "  facility-reader:\n",
+                "    permissions:\n",
+                "      records:\n",
+                "        - recordType: facility\n",
+                "          lookups:\n",
+                "            - {selector: <|facility-perm|>by-code, valueOrigin: request}\n",
+            ),
+        ),
+        file(
+            "modules/extra/module.yaml",
+            concat!(
+                "apiVersion: id.registrystack.org/formats/breg/module/v1alpha1\n",
+                "kind: BRegModule\n",
+                "id: extra\n",
+                "extendRecordTypes:\n",
+                "  person:\n",
+                "    fields: [{id: <|ext-field|>ext-code, type: string}]\n",
+                "    lookups:\n",
+                "      - {id: <|ext-lookup|>by-ext-code, fields: [<|ext-lookup-field|>ext-code, <|base-lookup-field|>code]}\n",
+                "    accessProfiles:\n",
+                "      ext-reader:\n",
+                "        lookups:\n",
+                "          - {selector: <|ext-ap-lookup|>by-ext-code, valueOrigin: request}\n",
+                "          - {selector: <|ext-ap-base-lookup|>by-code, valueOrigin: request}\n",
+            ),
+        ),
+    ]);
+    let index = ProjectIndex::load_product(project.root(), ProductKind::Breg).unwrap();
+    assert!(index.diagnostics().is_empty(), "{:?}", index.diagnostics());
+
+    let registry = project.path("registry.yaml");
+    let module = project.path("modules/extra/module.yaml");
+
+    // Project record permissions resolve only within the named recordType.
+    let person_perm_defs =
+        index.definitions_at(&registry, project.cursor("registry.yaml", "person-perm"));
+    assert_eq!(person_perm_defs.len(), 1, "{person_perm_defs:?}");
+    assert_eq!(person_perm_defs[0].path, registry);
+    assert_eq!(
+        person_perm_defs[0].range.start,
+        project.cursor("registry.yaml", "person-lookup")
+    );
+
+    let facility_perm_defs =
+        index.definitions_at(&registry, project.cursor("registry.yaml", "facility-perm"));
+    assert_eq!(facility_perm_defs.len(), 1, "{facility_perm_defs:?}");
+    assert_eq!(facility_perm_defs[0].path, registry);
+    assert_eq!(
+        facility_perm_defs[0].range.start,
+        project.cursor("registry.yaml", "facility-lookup")
+    );
+
+    // Project record permissions resolve module-contributed lookups for the same recordType.
+    let ext_perm_defs = index.definitions_at(
+        &registry,
+        project.cursor("registry.yaml", "person-ext-perm"),
+    );
+    assert_eq!(ext_perm_defs.len(), 1, "{ext_perm_defs:?}");
+    assert_eq!(ext_perm_defs[0].path, module);
+    assert_eq!(
+        ext_perm_defs[0].range.start,
+        project.cursor("modules/extra/module.yaml", "ext-lookup")
+    );
+
+    // Inline recordType and extendRecordTypes access profiles stay scoped to their recordType.
+    let inline_defs =
+        index.definitions_at(&registry, project.cursor("registry.yaml", "inline-perm"));
+    assert_eq!(inline_defs.len(), 1, "{inline_defs:?}");
+    assert_eq!(
+        inline_defs[0].range.start,
+        project.cursor("registry.yaml", "person-lookup")
+    );
+    let ext_ap_defs = index.definitions_at(
+        &module,
+        project.cursor("modules/extra/module.yaml", "ext-ap-lookup"),
+    );
+    assert_eq!(ext_ap_defs.len(), 1, "{ext_ap_defs:?}");
+    assert_eq!(
+        ext_ap_defs[0].range.start,
+        project.cursor("modules/extra/module.yaml", "ext-lookup")
+    );
+    let ext_ap_base_defs = index.definitions_at(
+        &module,
+        project.cursor("modules/extra/module.yaml", "ext-ap-base-lookup"),
+    );
+    assert_eq!(ext_ap_base_defs.len(), 1, "{ext_ap_base_defs:?}");
+    assert_eq!(ext_ap_base_defs[0].path, registry);
+    assert_eq!(
+        ext_ap_base_defs[0].range.start,
+        project.cursor("registry.yaml", "person-lookup")
+    );
+
+    // Extension lookup fields resolve both extension and base fields without leaking other record types.
+    let ext_field_defs = index.definitions_at(
+        &module,
+        project.cursor("modules/extra/module.yaml", "ext-lookup-field"),
+    );
+    assert_eq!(ext_field_defs.len(), 1, "{ext_field_defs:?}");
+    assert_eq!(
+        ext_field_defs[0].range.start,
+        project.cursor("modules/extra/module.yaml", "ext-field")
+    );
+    let base_field_defs = index.definitions_at(
+        &module,
+        project.cursor("modules/extra/module.yaml", "base-lookup-field"),
+    );
+    assert_eq!(base_field_defs.len(), 1, "{base_field_defs:?}");
+    assert_eq!(base_field_defs[0].path, registry);
+    assert_eq!(
+        base_field_defs[0].range.start,
+        project.cursor("registry.yaml", "person-field")
+    );
+    let ext_field_completions = index.completions_at(
+        &module,
+        project.cursor("modules/extra/module.yaml", "ext-lookup-field"),
+    );
+    assert!(ext_field_completions.iter().any(|c| c.label == "ext-code"));
+    assert!(ext_field_completions.iter().any(|c| c.label == "code"));
+    assert!(!ext_field_completions
+        .iter()
+        .any(|c| c.label == "facility-code"));
+
+    // References to person's by-code include all three person scopes and exclude facility-reader.
+    let person_refs = index.references_at(
+        &registry,
+        project.cursor("registry.yaml", "person-lookup"),
+        false,
+    );
+    assert_eq!(person_refs.len(), 3, "{person_refs:?}");
+    assert!(person_refs.iter().any(|loc| loc.path == registry
+        && loc.range.start == project.cursor("registry.yaml", "inline-perm")));
+    assert!(person_refs.iter().any(|loc| loc.path == registry
+        && loc.range.start == project.cursor("registry.yaml", "person-perm")));
+    assert!(person_refs.iter().any(|loc| loc.path == module
+        && loc.range.start == project.cursor("modules/extra/module.yaml", "ext-ap-base-lookup")));
+    assert!(!person_refs.iter().any(|loc| loc.path == registry
+        && loc.range.start == project.cursor("registry.yaml", "facility-perm")));
+
+    // Completions and hover stay scoped to person and use the BReg lookup label.
+    let lookup_completions =
+        index.completions_at(&registry, project.cursor("registry.yaml", "person-perm"));
+    assert!(lookup_completions.iter().any(|c| c.label == "by-code"));
+    assert!(lookup_completions.iter().any(|c| c.label == "by-ext-code"));
+    assert!(!lookup_completions
+        .iter()
+        .any(|c| c.label == "by-facility-only"));
+    let hover = index
+        .hover_at(&registry, project.cursor("registry.yaml", "person-perm"))
+        .expect("hover on lookup selector");
+    assert!(
+        hover.markdown.starts_with("**BReg lookup** `by-code`"),
+        "{}",
+        hover.markdown
+    );
+}
+
+#[test]
+fn lookup_permission_and_extension_field_references_report_cross_scope_and_unknown_targets() {
+    let project = Project::new(&[
+        file(
+            "registry.yaml",
+            concat!(
+                "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\n",
+                "kind: BRegProject\n",
+                "project: {id: lookups-errors}\n",
+                "modules: {extra: {}}\n",
+                "recordTypes:\n",
+                "  person:\n",
+                "    fields: [{id: code, type: string}]\n",
+                "    lookups: [{id: by-code, fields: [code]}]\n",
+                "  facility:\n",
+                "    fields: [{id: facility-code, type: string}]\n",
+                "    lookups: [{id: by-facility-only, fields: [facility-code]}]\n",
+                "accessProfiles:\n",
+                "  person-reader:\n",
+                "    permissions:\n",
+                "      records:\n",
+                "        - recordType: person\n",
+                "          lookups:\n",
+                "            - {selector: <|wrong-scope|>by-facility-only, valueOrigin: request}\n",
+                "        - lookups:\n",
+                "            - {selector: <|unscoped|>by-code, valueOrigin: request}\n",
+            ),
+        ),
+        file(
+            "modules/extra/module.yaml",
+            concat!(
+                "apiVersion: id.registrystack.org/formats/breg/module/v1alpha1\n",
+                "kind: BRegModule\n",
+                "id: extra\n",
+                "extendRecordTypes:\n",
+                "  person:\n",
+                "    lookups:\n",
+                "      - {id: by-bad, fields: [<|wrong-field|>facility-code]}\n",
+            ),
+        ),
+    ]);
+    let index = ProjectIndex::load_product(project.root(), ProductKind::Breg).unwrap();
+    let registry = project.path("registry.yaml");
+    let module = project.path("modules/extra/module.yaml");
+
+    assert!(
+        index.diagnostics().iter().any(|diagnostic| {
+            diagnostic.path == registry
+                && diagnostic.range.start == project.cursor("registry.yaml", "wrong-scope")
+                && diagnostic.message.contains("BReg lookup")
+                && diagnostic.message.contains("by-facility-only")
+        }),
+        "{:?}",
+        index.diagnostics()
+    );
+    assert!(
+        index.diagnostics().iter().any(|diagnostic| {
+            diagnostic.path == module
+                && diagnostic.range.start
+                    == project.cursor("modules/extra/module.yaml", "wrong-field")
+                && diagnostic.message.contains("BReg field")
+                && diagnostic.message.contains("facility-code")
+        }),
+        "{:?}",
+        index.diagnostics()
+    );
+    // Without recordType on the permission item, lookup selectors do not fall back to global resolution.
+    assert!(index
+        .definitions_at(&registry, project.cursor("registry.yaml", "unscoped"))
+        .is_empty());
 }

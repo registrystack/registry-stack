@@ -12,7 +12,7 @@ kind: EvidenceProject
 project:
   id: synthetic
   version: "1"
-selectorProfiles:
+lookups:
   person-by-id: {maximumAggregateBytes: 64, fields: {person-id: {type: string, minimumBytes: 1, maximumBytes: 64}}}
 functions:
   derive-status: {interface: assertion-derive/v1, source: functions/derive.rhai}
@@ -54,7 +54,7 @@ accessProfiles:
         audienceFrom: authenticated-requester
         representations: [signed-jws]
         subjectBinding: audience-scoped
-        subjects: [{role: person, selectorProfile: person-by-id, valueOrigin: request}]
+        subjects: [{role: person, lookup: person-by-id, valueOrigin: request}]
 "#;
 pub struct Project {
     _temp: tempfile::TempDir,

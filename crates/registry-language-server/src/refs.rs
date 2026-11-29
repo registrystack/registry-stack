@@ -135,7 +135,7 @@ impl EvidenceKind {
             Self::AssertionDefinition => "assertion definition",
             Self::Output => "output",
             Self::Source => "source",
-            Self::SelectorProfile => "selector profile",
+            Self::SelectorProfile => "lookup",
             Self::FunctionFile => "function file",
             Self::SchemaFile => "schema file",
             Self::FixtureFile => "fixture file",
@@ -162,7 +162,7 @@ impl EvidenceKind {
     }
 
     /// The part of a diagnostic code that names this kind. It is [`Self::label`] without the
-    /// spaces, so `evidence.project.unknown-source` and `evidence.project.unknown-selector-profile` read as the
+    /// spaces, so `evidence.project.unknown-source` and `evidence.project.unknown-lookup` read as the
     /// sentences they accompany.
     pub(crate) fn slug(self) -> &'static str {
         match self {
@@ -172,7 +172,7 @@ impl EvidenceKind {
             Self::AssertionDefinition => "assertion-definition",
             Self::Output => "output",
             Self::Source => "source",
-            Self::SelectorProfile => "selector-profile",
+            Self::SelectorProfile => "lookup",
             Self::FunctionFile => "function-file",
             Self::SchemaFile => "schema-file",
             Self::FixtureFile => "fixture-file",

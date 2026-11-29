@@ -40,14 +40,14 @@ Former question envelopes and inline operation sources are rejected.
 
 | Written in | Field | Resolves to |
 |---|---|---|
-| `assertionDefinitions` | acquisition `source`, `search`, and `fetch` | named `sources` |
-| definitions and sources | selector profile references | `selectorProfiles` |
+| `assertionDefinitions` | acquisition `source` and `holderPresented.source` | named `sources` |
+| definitions and sources | lookup references | `lookups` |
 | definitions | `derive.function` | an `assertion-derive/v1` named Function |
 | sources | `prepare.function`, `extract.function` | a Function with the matching interface |
 | named Functions | `source` | the contained Rhai function asset |
 | definition outputs | `schema` | the contained schema asset |
 | definitions | `fixtures` | the contained fixture asset |
-| target authority grants | `definition`, subject `selectorProfile` | project definitions and selector profiles |
+| target authority grants | `definition`, subject `lookup` | project definitions and lookups |
 | derivation function release entries | `output` | the calling definition's declared outputs |
 | generated TypeScript and Python project types | definition and output names | the same normalized declarations |
 

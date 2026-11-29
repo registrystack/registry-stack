@@ -395,8 +395,8 @@ and a `transient-failure` record with `dependency-failure`, and the caller gets
 Every record carries `assuranceProfile`, `eventId`, `occurredAt`, `operation`, `phase`,
 `requirement`, `bundleRevision`, `authorityRevision`, `effectiveGrantDigest`, `purpose`,
 `subjects`, `sourceId`, `adapterId`, `decision`, `reason`, and `durationMilliseconds`. `reason` is
-always `public-check.activated`. `subjects` holds the one presented selector bundle as a role, a
-selector profile, and a keyed `selectorBundlePseudonym`. Repeated checks of one document number
+always `public-check.activated`. `subjects` holds the one presented selector bundle as `role`, `lookup`,
+and a keyed `selectorBundlePseudonym`. Repeated checks of one document number
 share that pseudonym, so you can see one number tried repeatedly without the log holding the number.
 
 A record never carries the presented or stored check code, the document number or any selector

@@ -71,7 +71,7 @@ grant each. Add these profiles to the end of `dev-authority.yaml`, at the same i
       subjectBinding: audience-scoped
       subjects:
       - role: subject
-        selectorProfile: record-by-id
+        lookup: record-by-id
         valueOrigin: request
   region-router-service:
     authority: organizational
@@ -87,7 +87,7 @@ grant each. Add these profiles to the end of `dev-authority.yaml`, at the same i
       subjectBinding: audience-scoped
       subjects:
       - role: subject
-        selectorProfile: record-by-id
+        lookup: record-by-id
         valueOrigin: request
 ```
 

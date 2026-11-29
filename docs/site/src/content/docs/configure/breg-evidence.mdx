@@ -12,7 +12,7 @@ standards_referenced: []
 ---
 
 Base Registry Engine (BReg) exports an explicitly selected compiled lookup as a reviewed Source contract.
-Import merges that Source, its selector profiles, and named preparation and extraction Functions into an existing normalised EvidenceProject.
+Import merges that Source, its lookups, and named preparation and extraction Functions into an existing normalised EvidenceProject.
 Evidence owns the AssertionDefinitions those facts answer, caller grants, minimum disclosure, signing, and deployment configuration.
 Live acquisition uses BReg's ordinary HTTP lookup API.
 
@@ -128,7 +128,7 @@ evidencectl check ./evidence
 evidencectl test ./evidence --target ./evidence/local-target.yaml
 ```
 
-Its `evidence.yaml` owns Sources, selector profiles, named Functions, and AssertionDefinitions.
+Its `evidence.yaml` owns Sources, lookups, named Functions, and AssertionDefinitions.
 `local-target.yaml` binds local resources, and `dev-authority.yaml` supplies complete disposable caller authority.
 The tracked inputs contain secret references, and initialisation creates owner-only local keys.
 

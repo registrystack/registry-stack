@@ -35,7 +35,7 @@ To find a record by an encrypted value, add a `lookup` block to the field. BReg 
 index beside the ciphertext: an HMAC-SHA-256 of the value after the `normalization` steps you list
 (`nfc`, `case-fold`, `trim`, `collapse-whitespace`, `remove-separators`, `uppercase`, `lowercase`,
 in your order, at most eight). Set `unique: true` to make the index unique; a second record with the
-same normalised value is refused as a conflict. Expose the lookup through a selector profile and the
+same normalised value is refused as a conflict. Expose the lookup through the Record type's `lookups` list and the
 access profile's `lookups` grant. A `structured` field cannot declare a lookup.
 
 The index answers equality and nothing else, and it shows a database reader which rows hold a

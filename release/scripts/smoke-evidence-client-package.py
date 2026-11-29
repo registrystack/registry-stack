@@ -26,7 +26,7 @@ SPEC = {
     "provided_by": "urn:example:provider",
     "configuration_revision": "sha256:" + "0" * 64,
     "expected_assurance_profile": "local",
-    "subjects": [{"role": "subject", "selector_profile": "national-id"}],
+    "subjects": [{"role": "subject", "lookup": "national-id"}],
     "expected_outputs": [
         {"concept": "urn:example:concept:status-holds", "form": {"type": "boolean"}}
     ],

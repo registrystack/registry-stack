@@ -25,7 +25,7 @@ A registry publisher or integrator writes `metadata.yaml` by hand to publish cat
 for a registry, whatever runs it. A Base Registry Engine (BReg) project does not write one by
 hand: `bregctl generate manifest` projects one from the project's `manifestProjection` through
 the Registry Manifest library, with a DCAT catalogue. The projection's `authorities` become the
-manifest's `authorities[]`, and its `publicService.competentAuthority` becomes the public
+manifest's `authorities[]`, and each `publicServices[].competentAuthority` becomes that public
 service's `competentAuthority`. The projection carries only the datasets within its access
 profile and classification ceiling, and keeps the labels and identifiers of every other dataset
 out of both the manifest and the catalogue, relationship edges included.

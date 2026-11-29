@@ -282,3 +282,56 @@ fn target_authority_paths_never_navigate_through_links_or_traversal() {
             .any(|x| x.code.as_deref() == Some("evidence.project.missing-authority-file")));
     }
 }
+
+#[test]
+fn holder_presented_acquisition_resolves_sources_and_lookups() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/evidence/examples/wallet-presentation");
+    let index = registry_language_server::ProjectIndex::load_evidence(&root).unwrap();
+    assert!(index.diagnostics().is_empty(), "{:?}", index.diagnostics());
+
+    let project_path = root.canonicalize().unwrap().join(PROJECT);
+    let source = std::fs::read_to_string(&project_path).unwrap();
+
+    let source_decl = at(&source, "presented-possession:");
+    let holder_source = after(&source, "holderPresented:\n        source: ");
+    assert_eq!(
+        index.definitions_at(&project_path, holder_source)[0]
+            .range
+            .start,
+        source_decl
+    );
+    assert!(index
+        .references_at(&project_path, source_decl, false)
+        .iter()
+        .any(|location| location.range.start == holder_source));
+    assert!(index
+        .completions_at(&project_path, holder_source)
+        .iter()
+        .any(|candidate| candidate.label == "presented-possession"));
+
+    let lookup_decl = at(&source, "wallet-session:");
+    let holder_lookup = after(&source, "lookups:\n        - ");
+    assert_eq!(
+        index.definitions_at(&project_path, holder_lookup)[0]
+            .range
+            .start,
+        lookup_decl
+    );
+    assert!(index
+        .references_at(&project_path, lookup_decl, false)
+        .iter()
+        .any(|location| location.range.start == holder_lookup));
+    assert!(index
+        .completions_at(&project_path, holder_lookup)
+        .iter()
+        .any(|candidate| candidate.label == "wallet-session"));
+    let hover = index
+        .hover_at(&project_path, holder_lookup)
+        .expect("hover on holderPresented lookup");
+    assert!(
+        hover.markdown.starts_with("**lookup** `wallet-session`"),
+        "{}",
+        hover.markdown
+    );
+}
