@@ -648,7 +648,7 @@ To change a hook's URL, current key reference, transport, private ranges, timeou
    is. Before rollout, review each `platform.posture.destination-private-plaintext` setting
    reported by `documentsctl check` in either posture. Add `--environment` to check a transport
    supplied through an environment expression. Check the receiver, network path, and
-   acknowledgement requirements against the [security model](/security/documents/).
+   acknowledgement requirements against the [security model](../../security/documents/#scope-and-trust-boundaries).
 2. Point the hook's `handler.destinationId` at the new id, package and apply the project, and
    restart. New events go to the new destination. Events already captured keep the old one.
 3. Remove the old entry once nothing waits on it: every event captured for it has been delivered,
