@@ -96,9 +96,17 @@ The hook step requires Python 3. It uploads a disposable document under institut
 obtains a rejection from a loopback verifier, and checks the exact signed rejection event at the
 loopback observer.
 
-Scheduling's stock Keycloak service account can read the catalogue. Its signed hook requires an
-appointment committed with an approved Casework grant exchanged for Scheduling, which the Keycloak
-realm does not issue and which `--issuer thunderid` exercises through the live composition above.
+The strict stock Keycloak Scheduling cell requires HTTP 200 on the authenticated
+`GET /v1/locations` and records the `hook` step as unreached. Stock Keycloak
+has no supported exact-resource exchange for the Casework-approved assertion
+needed to commit an appointment. Promotion repeats the catalogue request in a
+fresh production process using the saved Keycloak run.
+
+The acceptance aggregate also requires a separate strict ThunderID leg with
+its own table. The Scheduling cell must complete the live Casework approval
+and grant exchange, commit a hold and an appointment, and verify a signed
+appointment hook correlated to that appointment. A skipped hook cannot
+satisfy the ThunderID cell.
 
 ## Reading the ratchet table
 
