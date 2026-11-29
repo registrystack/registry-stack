@@ -309,16 +309,17 @@ fn verify_manager(
     let filters = manager["http_filters"]
         .as_array()
         .ok_or_else(|| profile(&http_filters))?;
-    if filters.len() != expected.filters.len() + 1
-        || filters.last()
-            != Some(&json!({
+    let (router, generated_filters) = filters.split_last().ok_or_else(|| profile(&http_filters))?;
+    if generated_filters.len() > expected.filters.len()
+        || router
+            != &json!({
                 "name": "envoy.filters.http.router",
                 "typed_config": {"@type": ROUTER_TYPE},
-            }))
+            })
     {
         return Err(profile(&http_filters));
     }
-    if !filters.starts_with(&expected.filters) {
+    if generated_filters != expected.filters.as_slice() {
         return Err((Finding::AssemblyMismatch, http_filters));
     }
     if manager["local_reply_config"] != expected.local_reply["local_reply_config"] {
