@@ -17,7 +17,7 @@ accessProfiles:
       subjectBinding: audience-scoped
       subjects:
       - role: subject
-        selectorProfile: wallet-session
+        lookup: wallet-session
         valueOrigin: request
     - definition: identity-match
       purpose: identity-check
@@ -27,5 +27,5 @@ accessProfiles:
       subjectBinding: audience-scoped
       subjects:
       - role: subject
-        selectorProfile: wallet-session-with-name
+        lookup: wallet-session-with-name
         valueOrigin: request

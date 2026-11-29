@@ -398,7 +398,7 @@ fn the_normalized_reader_refuses_values_at_the_bounded_field() {
             "maximumAggregateBytes: 64",
             "maximumAggregateBytes: 0",
             "config.out-of-range",
-            "/selectorProfiles/record-by-id/maximumAggregateBytes",
+            "/lookups/record-by-id/maximumAggregateBytes",
         ),
         (
             "validitySeconds: 300",

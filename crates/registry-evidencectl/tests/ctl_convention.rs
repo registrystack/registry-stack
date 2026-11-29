@@ -119,7 +119,7 @@ fn assert_camel_case(value: &Value, path: &str) {
             "properties"
                 | "facts"
                 | "outputs"
-                | "selectorProfiles"
+                | "lookups"
                 | "accessProfiles"
                 | "parameters"
                 | "profiles"

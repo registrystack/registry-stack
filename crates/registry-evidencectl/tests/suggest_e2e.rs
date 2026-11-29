@@ -2091,28 +2091,28 @@ fn pack_to_parameters(pack: &Value) -> &Value {
 
 fn add_string_selector_field(project: &Path, field: &str, maximum_bytes: u64) {
     edit_project(project, |document| {
-        document["selectorProfiles"]["subject-reference-v1"]["fields"][field] = serde_json::json!({
+        document["lookups"]["subject-reference-v1"]["fields"][field] = serde_json::json!({
             "type":"string", "minimumBytes":1, "maximumBytes":maximum_bytes
         });
-        document["selectorProfiles"]["subject-reference-v1"]["maximumAggregateBytes"] =
+        document["lookups"]["subject-reference-v1"]["maximumAggregateBytes"] =
             serde_json::json!(8192);
     });
 }
 
 fn set_reference_selector_maximum(project: &Path, maximum_bytes: u64) {
     edit_project(project, |document| {
-        document["selectorProfiles"]["subject-reference-v1"]["fields"]["reference"]
-            ["maximumBytes"] = serde_json::json!(maximum_bytes);
-        document["selectorProfiles"]["subject-reference-v1"]["maximumAggregateBytes"] =
+        document["lookups"]["subject-reference-v1"]["fields"]["reference"]["maximumBytes"] =
+            serde_json::json!(maximum_bytes);
+        document["lookups"]["subject-reference-v1"]["maximumAggregateBytes"] =
             serde_json::json!(8192);
     });
 }
 
 fn set_integer_selector_bounds(project: &Path, minimum: i64, maximum: i64) {
     edit_project(project, |document| {
-        document["selectorProfiles"]["integer-v1"]["fields"]["value"]["minimum"] =
+        document["lookups"]["integer-v1"]["fields"]["value"]["minimum"] =
             serde_json::json!(minimum);
-        document["selectorProfiles"]["integer-v1"]["fields"]["value"]["maximum"] =
+        document["lookups"]["integer-v1"]["fields"]["value"]["maximum"] =
             serde_json::json!(maximum);
     });
 }
@@ -2139,11 +2139,11 @@ fn scaffold(root: &Path, openapi: &str) -> PathBuf {
         stderr_of(&output)
     );
     edit_project(&project, |document| {
-        document["selectorProfiles"]["subject-reference-v1"] = serde_json::json!({
+        document["lookups"]["subject-reference-v1"] = serde_json::json!({
             "maximumAggregateBytes":128,
             "fields":{"reference":{"type":"string","minimumBytes":1,"maximumBytes":128}}
         });
-        document["selectorProfiles"]["integer-v1"] = serde_json::json!({
+        document["lookups"]["integer-v1"] = serde_json::json!({
             "maximumAggregateBytes":32,
             "fields":{"value":{"type":"integer","minimum":0,"maximum":100}}
         });

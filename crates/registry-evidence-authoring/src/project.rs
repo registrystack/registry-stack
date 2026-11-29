@@ -51,6 +51,7 @@ pub struct EvidenceProject {
     /// presentation for authors and reviewers: stable references use the
     /// identifier, and neither enters a behavior revision.
     pub project: ProjectIdentity,
+    #[serde(rename = "lookups")]
     pub selector_profiles: BTreeMap<LocalId, SelectorProfile>,
     pub functions: BTreeMap<LocalId, Function>,
     pub sources: BTreeMap<LocalId, Source>,
@@ -389,6 +390,7 @@ pub struct Acquisition {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HolderPresented {
     pub source: LocalId,
+    #[serde(rename = "lookups")]
     #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 16)))]
     pub selector_profiles: UniqueList<LocalId>,
 }
@@ -720,7 +722,7 @@ fn project_id_namespaces(project: &EvidenceProject) -> Vec<ProjectIdNamespace<'_
         (
             "selector-profile-id-collision",
             true,
-            map_ids("selectorProfiles", &project.selector_profiles),
+            map_ids("lookups", &project.selector_profiles),
         ),
         (
             "source-id-collision",
@@ -740,7 +742,7 @@ fn project_id_namespaces(project: &EvidenceProject) -> Vec<ProjectIdNamespace<'_
     ];
     for (profile_id, profile) in &project.selector_profiles {
         let base = FieldPath::root()
-            .key("selectorProfiles")
+            .key("lookups")
             .map_key(profile_id.to_string())
             .key("fields");
         namespaces.push((
@@ -885,7 +887,7 @@ fn project_integrity_diagnostics(decoded: &mut Decoded<EvidenceProject>) -> Vec<
                 .filter_map(|(id, item)| {
                     item.label.as_ref().map(|label| {
                         let pointer = format!(
-                            "/selectorProfiles/{}/label",
+                            "/lookups/{}/label",
                             registry_platform_yaml::escape_pointer_segment(id.as_str())
                         );
                         (id.as_str().to_owned(), label.clone(), pointer)
@@ -957,7 +959,7 @@ fn project_integrity_diagnostics(decoded: &mut Decoded<EvidenceProject>) -> Vec<
             .filter_map(|(id, field)| {
                 field.label().map(|label| {
                     let pointer = format!(
-                        "/selectorProfiles/{}/fields/{}/label",
+                        "/lookups/{}/fields/{}/label",
                         registry_platform_yaml::escape_pointer_segment(profile_id.as_str()),
                         registry_platform_yaml::escape_pointer_segment(id.as_str())
                     );
@@ -1015,9 +1017,7 @@ fn validate_project_without_id_collisions(project: &EvidenceProject) -> Vec<Find
             .flat_map(|(id, profile)| {
                 crate::selector::validate(
                     profile,
-                    &FieldPath::root()
-                        .key("selectorProfiles")
-                        .map_key(id.to_string()),
+                    &FieldPath::root().key("lookups").map_key(id.to_string()),
                 )
             })
             .collect::<Vec<_>>(),
@@ -1207,7 +1207,7 @@ fn validate_project_without_id_collisions(project: &EvidenceProject) -> Vec<Find
             for (index, profile) in block.selector_profiles.iter().enumerate() {
                 if !allowed.contains(profile) {
                     push(
-                        block_at.clone().key("selectorProfiles").index(index),
+                        block_at.clone().key("lookups").index(index),
                         "acquisition-channel-profile",
                         "list only a selector profile the subject roles allow",
                     );
@@ -1219,7 +1219,7 @@ fn validate_project_without_id_collisions(project: &EvidenceProject) -> Vec<Find
                     .any(|profile| !block.selector_profiles.iter().any(|p| p == *profile))
             {
                 push(
-                    block_at.clone().key("selectorProfiles"),
+                    block_at.clone().key("lookups"),
                     "acquisition-channel-profile",
                     "without acquisition.source, list every selector profile the subject roles allow",
                 );

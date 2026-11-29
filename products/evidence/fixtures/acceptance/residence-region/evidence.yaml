@@ -54,7 +54,7 @@ signing:
   verifierClockSkewSeconds: 30
 responseFormats:
   - signed-jws
-selectorProfiles:
+lookups:
   residence-record-v1:
     maximumAggregateBytes: 96
     fields:
@@ -92,7 +92,7 @@ authorityProfiles:
           - signed-jws
         subjects:
           - role: subject
-            selectorProfile: residence-record-v1
+            lookup: residence-record-v1
             valueOrigin: request
 requirements:
   - handle: residence-region
@@ -105,7 +105,7 @@ requirements:
     subjectRoles:
       - role: subject
         cardinality: one
-        selectorProfiles:
+        lookups:
           - residence-record-v1
     referenceFrameworks:
       - urn:example:fixture:framework:residence-region:v1

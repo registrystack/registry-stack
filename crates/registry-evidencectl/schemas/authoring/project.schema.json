@@ -574,7 +574,7 @@
     "HolderPresented": {
       "additionalProperties": false,
       "properties": {
-        "selectorProfiles": {
+        "lookups": {
           "items": {
             "$ref": "#/$defs/LocalId"
           },
@@ -589,7 +589,7 @@
       },
       "required": [
         "source",
-        "selectorProfiles"
+        "lookups"
       ],
       "type": "object"
     },
@@ -1195,6 +1195,15 @@
       "const": "EvidenceProject",
       "type": "string"
     },
+    "lookups": {
+      "additionalProperties": {
+        "$ref": "#/$defs/SelectorProfile"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    },
     "maximumHolderBoundBatchSize": {
       "description": "Maximum assertions released together in one holder-bound batch; omission means one.",
       "format": "uint64",
@@ -1208,15 +1217,6 @@
     "project": {
       "$ref": "#/$defs/ProjectIdentity",
       "description": "The shared identity: `project.id` names this project and\n`project.version` is a human release label. The compiled bundle carries\nonly the id. The optional `project.label` and `project.description` are\npresentation for authors and reviewers: stable references use the\nidentifier, and neither enters a behavior revision."
-    },
-    "selectorProfiles": {
-      "additionalProperties": {
-        "$ref": "#/$defs/SelectorProfile"
-      },
-      "propertyNames": {
-        "$ref": "#/$defs/LocalId"
-      },
-      "type": "object"
     },
     "sources": {
       "additionalProperties": {
@@ -1232,7 +1232,7 @@
     "apiVersion",
     "kind",
     "project",
-    "selectorProfiles",
+    "lookups",
     "functions",
     "sources",
     "assertionDefinitions"

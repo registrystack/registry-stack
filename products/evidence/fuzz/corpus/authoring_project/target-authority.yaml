@@ -17,5 +17,5 @@ accessProfiles:
       subjectBinding: audience-scoped
       subjects:
       - role: operator
-        selectorProfile: operator-by-id
+        lookup: operator-by-id
         valueOrigin: request

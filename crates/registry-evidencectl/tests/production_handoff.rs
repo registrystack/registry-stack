@@ -990,7 +990,7 @@ impl Fixture {
             "apiVersion":"id.registrystack.org/formats/evidence/project/v1alpha1",
             "kind":"EvidenceProject",
             "project":{"id":"production-handoff","version":"1"},
-            "selectorProfiles":{"person-reference-v1":{"maximumAggregateBytes":200,"fields":{"person-id":{"type":"string","minimumBytes":1,"maximumBytes":200}}}},
+            "lookups":{"person-reference-v1":{"maximumAggregateBytes":200,"fields":{"person-id":{"type":"string","minimumBytes":1,"maximumBytes":200}}}},
             "functions":{
                 "adult-status-derive":{"interface":"assertion-derive/v1","source":"functions/adult-status-derive.rhai"}
             },
@@ -1142,8 +1142,8 @@ privacyExpectation:
 
     fn stage_four_shape_project(&self) {
         edit_json_document(&self.project.join("evidence.yaml"), |project| {
-            project["selectorProfiles"]["child-reference-v1"] = json!({"maximumAggregateBytes":200,"fields":{"child-id":{"type":"string","minimumBytes":1,"maximumBytes":200}}});
-            project["selectorProfiles"]["candidate-reference-v1"] = json!({"maximumAggregateBytes":200,"fields":{"candidate-id":{"type":"string","minimumBytes":1,"maximumBytes":200}}});
+            project["lookups"]["child-reference-v1"] = json!({"maximumAggregateBytes":200,"fields":{"child-id":{"type":"string","minimumBytes":1,"maximumBytes":200}}});
+            project["lookups"]["candidate-reference-v1"] = json!({"maximumAggregateBytes":200,"fields":{"candidate-id":{"type":"string","minimumBytes":1,"maximumBytes":200}}});
             for function in [
                 "age-bracket-derive",
                 "immunization-summary-derive",
@@ -2223,7 +2223,7 @@ fn authority_grant(definition: &str, purpose: &str, subjects: Vec<(&str, &str)>)
         "representations":["signed-jws"],
         "subjectBinding":"audience-scoped",
         "subjects":subjects.iter().map(|(role, profile)| {
-            json!({"role":role, "selectorProfile":profile, "valueOrigin":"request"})
+            json!({"role":role, "lookup":profile, "valueOrigin":"request"})
         }).collect::<Vec<_>>()
     })
 }

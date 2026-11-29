@@ -3,7 +3,7 @@ kind: EvidenceProject
 project:
   id: standalone-evidence
   version: "1"
-selectorProfiles:
+lookups:
   record-by-id:
     maximumAggregateBytes: 64
     fields:

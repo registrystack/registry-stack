@@ -16,7 +16,7 @@ const DEFINITION: &str = "certificate-status";
 fn project_value() -> Value {
     json!({
         "project": {"id": "certificate-check", "version": "1"},
-        "selectorProfiles": {"certificate-number": {"maximumAggregateBytes": 32, "fields": {"number": {"type": "string", "minimumBytes": 4, "maximumBytes": 32}}}},
+        "lookups": {"certificate-number": {"maximumAggregateBytes": 32, "fields": {"number": {"type": "string", "minimumBytes": 4, "maximumBytes": 32}}}},
         "functions": {"derive-certificate-check": {"interface": "assertion-derive/v1", "source": "functions/derive.rhai"}},
         "sources": {"certificate-record": {"pack": {"id": "synthetic-register", "version": "1"}, "route": "certificate", "connection": "synthetic-register", "inputs": {"recordId": {"selector": {"role": "certificate", "profile": "certificate-number", "field": "number"}}}, "acquisitionPosture": "record-transformed"}},
         "assertionDefinitions": {DEFINITION: {
@@ -229,7 +229,7 @@ fn refusal_4_the_certificate_number_is_one_role_one_profile_one_field() {
 #[test]
 fn refusal_4_a_profile_with_two_fields_is_refused() {
     let mut value = project_value();
-    value["selectorProfiles"]["certificate-number"]["fields"]["extra"] =
+    value["lookups"]["certificate-number"]["fields"]["extra"] =
         json!({"type": "string", "minimumBytes": 1, "maximumBytes": 8});
     let project: EvidenceProject = serde_json::from_value(value).unwrap();
     only_code(&project, "public-check-subject-shape");
@@ -238,8 +238,7 @@ fn refusal_4_a_profile_with_two_fields_is_refused() {
 #[test]
 fn refusal_4_a_role_with_two_profiles_is_refused() {
     let mut value = project_value();
-    value["selectorProfiles"]["second-number"] =
-        value["selectorProfiles"]["certificate-number"].clone();
+    value["lookups"]["second-number"] = value["lookups"]["certificate-number"].clone();
     value["assertionDefinitions"][DEFINITION]["subjects"][0]["selectors"] =
         json!(["certificate-number", "second-number"]);
     let project: EvidenceProject = serde_json::from_value(value).unwrap();
@@ -253,7 +252,7 @@ fn refusal_4_a_number_field_the_route_cannot_send_as_text_is_refused() {
         json!({"type": "boolean"}),
     ] {
         let mut value = project_value();
-        value["selectorProfiles"]["certificate-number"]["fields"]["number"] = field;
+        value["lookups"]["certificate-number"]["fields"]["number"] = field;
         let project: EvidenceProject = serde_json::from_value(value).unwrap();
         only_code(&project, "public-check-subject-shape");
     }
@@ -451,9 +450,8 @@ fn refusal_6_existence_disclosure_must_stay_collapse_unresolved() {
 fn refusal_7_the_check_acquires_through_one_source_only() {
     let mut value = project_value();
     value["sources"]["wallet"] = json!({"pack": {"id": "synthetic-register", "version": "1"}, "route": "certificate", "connection": "synthetic-register", "inputs": {}, "acquisitionPosture": "record-transformed"});
-    value["selectorProfiles"]["wallet-number"] =
-        value["selectorProfiles"]["certificate-number"].clone();
-    value["assertionDefinitions"][DEFINITION]["acquisition"] = json!({"source": "certificate-record", "holderPresented": {"source": "wallet", "selectorProfiles": ["wallet-number"]}});
+    value["lookups"]["wallet-number"] = value["lookups"]["certificate-number"].clone();
+    value["assertionDefinitions"][DEFINITION]["acquisition"] = json!({"source": "certificate-record", "holderPresented": {"source": "wallet", "lookups": ["wallet-number"]}});
     value["assertionDefinitions"][DEFINITION]["subjects"][0]["selectors"] =
         json!(["certificate-number", "wallet-number"]);
     let project: EvidenceProject = serde_json::from_value(value).unwrap();

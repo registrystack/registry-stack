@@ -453,7 +453,7 @@ kind: EvidenceProject
 project:
   id: source-command-test
   version: "1"
-selectorProfiles:
+lookups:
   baseline-reference:
     maximumAggregateBytes: 64
     fields: {value: {type: string, minimumBytes: 1, maximumBytes: 64}}

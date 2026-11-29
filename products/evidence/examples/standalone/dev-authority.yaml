@@ -17,7 +17,7 @@ accessProfiles:
       subjectBinding: audience-scoped
       subjects:
       - role: subject
-        selectorProfile: record-by-id
+        lookup: record-by-id
         valueOrigin: request
     - definition: residence-region
       purpose: residence-check
@@ -27,7 +27,7 @@ accessProfiles:
       subjectBinding: audience-scoped
       subjects:
       - role: subject
-        selectorProfile: record-by-id
+        lookup: record-by-id
         valueOrigin: request
     - definition: professional-licence-status
       purpose: licence-check
@@ -37,7 +37,7 @@ accessProfiles:
       subjectBinding: audience-scoped
       subjects:
       - role: licence
-        selectorProfile: record-by-id
+        lookup: record-by-id
         valueOrigin: request
     - definition: legal-parent-relationship
       purpose: relationship-check
@@ -47,8 +47,8 @@ accessProfiles:
       subjectBinding: audience-scoped
       subjects:
       - role: child
-        selectorProfile: record-by-id
+        lookup: record-by-id
         valueOrigin: request
       - role: candidate-parent
-        selectorProfile: record-by-id
+        lookup: record-by-id
         valueOrigin: request

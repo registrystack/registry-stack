@@ -169,10 +169,10 @@
     "GrantedSubject": {
       "additionalProperties": false,
       "properties": {
-        "role": {
+        "lookup": {
           "$ref": "#/$defs/LocalId"
         },
-        "selectorProfile": {
+        "role": {
           "$ref": "#/$defs/LocalId"
         },
         "valueClaims": {
@@ -193,7 +193,7 @@
       },
       "required": [
         "role",
-        "selectorProfile",
+        "lookup",
         "valueOrigin"
       ],
       "type": "object"

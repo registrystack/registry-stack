@@ -3,7 +3,7 @@ kind: EvidenceProject
 project:
   id: fhir-record-evidence
   version: "1"
-selectorProfiles:
+lookups:
   patient-by-id:
     maximumAggregateBytes: 64
     fields:

@@ -37,7 +37,7 @@ function requestBatchSpec() {
         subjects: [
           {
             role: 'subject',
-            selectorProfile: 'record-lookup-v1',
+            lookup: 'record-lookup-v1',
             selectorValues: { record_reference: 'R-002' },
           },
         ],

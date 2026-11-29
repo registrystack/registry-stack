@@ -661,7 +661,7 @@ fn write_normalized_starter(root: &Path, source: AuthoringSource<'_>) -> anyhow:
         "apiVersion": registry_evidence_authoring::project::PROJECT_API_VERSION,
         "kind": registry_evidence_authoring::project::PROJECT_KIND,
         "project":{"id":"local-evidence","version":"1"},
-        "selectorProfiles":{"record-reference":{"maximumAggregateBytes":64,"fields":{"record-reference":{"type":"string","minimumBytes":1,"maximumBytes":64}}}},
+        "lookups":{"record-reference":{"maximumAggregateBytes":64,"fields":{"record-reference":{"type":"string","minimumBytes":1,"maximumBytes":64}}}},
         "functions":{"derive-record-status":{"interface":"assertion-derive/v1","source":"functions/derive-record-status.rhai"}},
         "sources":{"record-status":source_document},
         "assertionDefinitions":{"record-status":{
@@ -868,7 +868,7 @@ privacyExpectation:
         "apiVersion":registry_evidence_authoring::target::AUTHORITY_API_VERSION,
         "kind":registry_evidence_authoring::target::AUTHORITY_KIND,
         "target":"local", "project":"local-evidence",
-        "accessProfiles":{"local-service":{"authority":"organizational","actorKind":"service","requesterTags":["local-service"],"grants":[{"definition":"record-status","purpose":"record-status-check","audienceFrom":"authenticated-requester","representations":["signed-jws"],"subjectBinding":"audience-scoped","subjects":[{"role":"subject","selectorProfile":"record-reference","valueOrigin":"request"}]}]}}
+        "accessProfiles":{"local-service":{"authority":"organizational","actorKind":"service","requesterTags":["local-service"],"grants":[{"definition":"record-status","purpose":"record-status-check","audienceFrom":"authenticated-requester","representations":["signed-jws"],"subjectBinding":"audience-scoped","subjects":[{"role":"subject","lookup":"record-reference","valueOrigin":"request"}]}]}}
     });
     let authority_yaml = authored::to_indented_yaml(&authority)?;
     let project = registry_evidence_authoring::project::read_project(

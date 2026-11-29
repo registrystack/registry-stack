@@ -464,7 +464,7 @@ fn the_project_schema_closes_its_shape_and_requires_the_normalized_keys() {
         "apiVersion",
         "kind",
         "project",
-        "selectorProfiles",
+        "lookups",
         "functions",
         "sources",
         "assertionDefinitions",
@@ -488,7 +488,7 @@ fn the_project_schema_exposes_pack_bindings_and_derivation_contracts() {
     let document = &documents[PROJECT_SCHEMA_FILE];
     for member in [
         "assertionDefinitions",
-        "selectorProfiles",
+        "lookups",
         "label",
         "description",
         "assertion-derive/v1",
@@ -1224,8 +1224,7 @@ fn project_check_keeps_duplicate_label_warnings_beside_semantic_errors() {
 #[test]
 fn project_check_refuses_separator_lookalikes_in_the_selector_profile_namespace() {
     let mut document = yaml_as_json(NORMALIZED_PROJECT);
-    document["selectorProfiles"]["record_by_id"] =
-        document["selectorProfiles"]["record-by-id"].clone();
+    document["lookups"]["record_by_id"] = document["lookups"]["record-by-id"].clone();
     let bytes = serde_json::to_vec(&document).expect("the project renders");
     let report = project::read_project("evidence.json", &bytes)
         .expect_err("separator-lookalike definitions must be refused");
@@ -1235,8 +1234,8 @@ fn project_check_refuses_separator_lookalikes_in_the_selector_profile_namespace(
         .iter()
         .find(|diagnostic| diagnostic.code == "evidence.project.selector-profile-id-collision")
         .expect("the selector profile collision has its own finding");
-    assert_eq!(finding.path, "/selectorProfiles/record_by_id");
-    assert_eq!(finding.related[0].path, "/selectorProfiles/record-by-id");
+    assert_eq!(finding.path, "/lookups/record_by_id");
+    assert_eq!(finding.related[0].path, "/lookups/record-by-id");
     assert!(finding.message.contains("`record-by-id`"));
     assert!(finding.message.contains("`record_by_id`"));
 }
@@ -1244,7 +1243,7 @@ fn project_check_refuses_separator_lookalikes_in_the_selector_profile_namespace(
 #[test]
 fn project_check_bounds_mixed_semantic_errors_and_duplicate_label_warnings_once() {
     let mut document = yaml_as_json(NORMALIZED_PROJECT);
-    document["selectorProfiles"]["record-by-id"]["maximumAggregateBytes"] = serde_json::json!(32);
+    document["lookups"]["record-by-id"]["maximumAggregateBytes"] = serde_json::json!(32);
     let template = document["functions"]["derive-adult-status"].clone();
     let functions = document["functions"]
         .as_object_mut()
@@ -1293,7 +1292,7 @@ fn a_bad_typed_value_is_rejected_by_schema_and_reader_at_the_authored_field() {
     let diagnostic = &report.diagnostics()[0];
     assert_eq!(
         diagnostic.path,
-        "/selectorProfiles/record-by-id/maximumAggregateBytes"
+        "/lookups/record-by-id/maximumAggregateBytes"
     );
     assert_eq!(diagnostic.source.as_ref().unwrap().file, "evidence.yaml");
     assert!(diagnostic.source.as_ref().unwrap().line.is_some());
@@ -1503,7 +1502,7 @@ fn holder_presented_findings(
 #[test]
 fn a_wallet_only_acquisition_is_accepted() {
     let acquisition = serde_json::json!({"holderPresented": {
-        "source": "person-record", "selectorProfiles": ["record-by-id"]}});
+        "source": "person-record", "lookups": ["record-by-id"]}});
     let bytes = with_adult_status_acquisition(acquisition);
     assert!(schema(PROJECT_SCHEMA_FILE).is_valid(&serde_json::from_slice(&bytes).unwrap()));
     project::read_project("evidence.json", &bytes)
@@ -1513,7 +1512,7 @@ fn a_wallet_only_acquisition_is_accepted() {
 #[test]
 fn holder_presented_acquisition_reports_the_startup_refusals_at_their_members() {
     let base = "/assertionDefinitions/adult-status";
-    let block = |source: &str, profiles: Value| serde_json::json!({"holderPresented": {"source": source, "selectorProfiles": profiles}});
+    let block = |source: &str, profiles: Value| serde_json::json!({"holderPresented": {"source": source, "lookups": profiles}});
     let cases = [
         (
             serde_json::json!({}),
@@ -1531,7 +1530,7 @@ fn holder_presented_acquisition_reports_the_startup_refusals_at_their_members() 
             block("person-record", serde_json::json!(["no-such-profile"])),
             None,
             "evidence.project.acquisition-channel-profile",
-            format!("{base}/acquisition/holderPresented/selectorProfiles/0"),
+            format!("{base}/acquisition/holderPresented/lookups/0"),
         ),
         (
             block("person-record", serde_json::json!(["record-by-id"])),
@@ -1568,7 +1567,7 @@ fn holder_presented_acquisition_reports_the_startup_refusals_at_their_members() 
 #[test]
 fn a_holder_presented_definition_refuses_unsigned_json_with_the_signed_only_message() {
     let acquisition = serde_json::json!({"holderPresented": {
-        "source": "person-record", "selectorProfiles": ["record-by-id"]}});
+        "source": "person-record", "lookups": ["record-by-id"]}});
     for representation in ["unsigned-json", "sd-jwt-vc", "sd-jwt-vc-batch"] {
         let findings = holder_presented_findings(acquisition.clone(), Some(representation));
         assert!(
@@ -1587,7 +1586,7 @@ fn a_holder_presented_definition_refuses_unsigned_json_with_the_signed_only_mess
 /// allowing both profiles. `person-record` reads `record-by-id`.
 fn two_channel_project(wallet_profile: &str, acquisition: Value) -> Vec<u8> {
     let mut document = yaml_as_json(NORMALIZED_PROJECT);
-    document["selectorProfiles"]["session-ref"] = serde_json::json!({
+    document["lookups"]["session-ref"] = serde_json::json!({
         "maximumAggregateBytes": 64,
         "fields": {"session-id": {"type": "string", "minimumBytes": 1, "maximumBytes": 64}}
     });
@@ -1625,7 +1624,7 @@ fn project_findings(bytes: &[u8]) -> Vec<(String, String)> {
 fn a_source_reading_the_profiles_of_its_own_channel_is_accepted() {
     let acquisition = serde_json::json!({
         "source": "person-record",
-        "holderPresented": {"source": "wallet-person", "selectorProfiles": ["session-ref"]}
+        "holderPresented": {"source": "wallet-person", "lookups": ["session-ref"]}
     });
     let found = project_findings(&two_channel_project("session-ref", acquisition));
     assert_eq!(found, Vec::<(String, String)>::new());
@@ -1639,7 +1638,7 @@ fn a_source_reading_a_profile_of_the_other_channel_is_refused_like_the_runtime()
     // that profile selects the source channel.
     let wallet_reads_a_source_profile = serde_json::json!({
         "source": "person-record",
-        "holderPresented": {"source": "wallet-person", "selectorProfiles": ["session-ref"]}
+        "holderPresented": {"source": "wallet-person", "lookups": ["session-ref"]}
     });
     let found = project_findings(&two_channel_project(
         "record-by-id",
@@ -1655,7 +1654,7 @@ fn a_source_reading_a_profile_of_the_other_channel_is_refused_like_the_runtime()
         "source": "person-record",
         "holderPresented": {
             "source": "wallet-person",
-            "selectorProfiles": ["record-by-id", "session-ref"]
+            "lookups": ["record-by-id", "session-ref"]
         }
     });
     let found = project_findings(&two_channel_project(
@@ -1671,7 +1670,7 @@ fn a_source_reading_a_profile_of_the_other_channel_is_refused_like_the_runtime()
     // accepted; one whose Source reads an unlisted profile is refused.
     let wallet_only = |listed: Value| {
         serde_json::json!({"holderPresented": {
-            "source": "wallet-person", "selectorProfiles": listed}})
+            "source": "wallet-person", "lookups": listed}})
     };
     let found = project_findings(&two_channel_project(
         "session-ref",

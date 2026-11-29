@@ -15,5 +15,5 @@ accessProfiles:
       subjectBinding: audience-scoped
       subjects:
       - role: subject
-        selectorProfile: dhis2-tracked-entity-id-v1
+        lookup: dhis2-tracked-entity-id-v1
         valueOrigin: request

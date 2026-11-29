@@ -27,7 +27,7 @@ Keys are case-sensitive, and unknown keys are refused. The current formats are:
 
 The schemas state each format's complete envelope. There are no separate
 question, source, selector or access-policy document formats. Sources,
-selector profiles and Functions are members of `evidence.yaml`.
+lookups and Functions are members of `evidence.yaml`.
 
 Keep reviewed Function programs under `functions/`, fixture documents under
 `fixtures/`, and referenced codelists, JSON Schemas and SQL statements as plain
@@ -44,7 +44,7 @@ that check and inspect reports show. The optional `project.label` and
 `project.description` name and explain the project for readers; a top-level
 `label` or `description` is refused. The compiled bundle carries only the id.
 Stable identifiers connect `assertionDefinitions`, `sources`,
-`selectorProfiles` and `functions`, each a map keyed by its identifier.
+`lookups` and `functions`, each a map keyed by its identifier.
 Optional `label` and `description` fields are presentation metadata. They do
 not change a definition's behavior revision; presentation bytes included in a
 package remain covered by its integrity digest.
@@ -192,15 +192,15 @@ acquisition:
   source: person-record
   holderPresented:
     source: wallet-session
-    selectorProfiles: [session-reference-v1]
+    lookups: [session-reference-v1]
 ```
 
 The request's selector profile selects exactly one channel. A profile listed in
-`holderPresented.selectorProfiles` acquires only through
+`holderPresented.lookups` acquires only through
 `holderPresented.source`; every other profile acquires only through `source`.
 There is no fallback from one channel to the other, and grants keep restricting
 callers by selector profile (a grant has no `channels` member). `source` may be
-omitted only when `holderPresented.selectorProfiles` lists every selector
+omitted only when `holderPresented.lookups` lists every selector
 profile the subject roles allow. Omitting `holderPresented` leaves the
 definition, its compiled configuration and its revision unchanged.
 
@@ -209,9 +209,9 @@ Startup refuses, at the named member and without echoing a value:
 1. `holderPresented.source` naming a Source whose pack route does not reach the
    `wallet-presentation-v1` host protocol, or `source` naming one that does
    (`acquisition/holderPresented/source`, `acquisition/source`);
-2. a `holderPresented.selectorProfiles` list that is empty, repeats a profile,
+2. a `holderPresented.lookups` list that is empty, repeats a profile,
    names a profile no subject role allows, leaves an allowed profile without a
-   channel when `source` is absent (`acquisition/holderPresented/selectorProfiles`),
+   channel when `source` is absent (`acquisition/holderPresented/lookups`),
    or the same Source on both channels;
 3. an `sd-jwt-vc` or `sd-jwt-vc-batch` representation on a definition with
    `holderPresented`, which answers as signed JWS only (`representations`);
@@ -363,7 +363,7 @@ without `--map-selector` keeps the incomplete mechanical draft workflow.
 
 ### Selector fields and derivation references
 
-Each `selectorProfiles.<id>.fields.<field>` declares a closed `type` and only
+Each `lookups.<id>.fields.<field>` declares a closed `type` and only
 its applicable constraints:
 
 | `type` | Required constraints |
@@ -517,7 +517,7 @@ an authority kind and optional actor narrowing, then carries one or more
 complete grants. An entry may also carry a `label` and a `description` for
 authoring and tooling, which compilation drops; neither is matched against a caller. A grant declares its definition, purpose,
 `audienceFrom: authenticated-requester`, representations, subject binding and
-every subject's role, selector profile and value origin. `valueClaims` is
+each subject's `role`, `lookup`, and `valueOrigin`. `valueClaims` is
 required for authenticated-context or authenticated-grant values and forbidden
 for request-origin values. Task profiles additionally bind requester clients
 and their grant-source issuer. Partial grants are never combined to authorize
@@ -601,8 +601,8 @@ assertionDefinitions
 assertionDefinitions.*
 assertionDefinitions.*.acquisition
 assertionDefinitions.*.acquisition.holderPresented
-assertionDefinitions.*.acquisition.holderPresented.selectorProfiles
-assertionDefinitions.*.acquisition.holderPresented.selectorProfiles[]
+assertionDefinitions.*.acquisition.holderPresented.lookups
+assertionDefinitions.*.acquisition.holderPresented.lookups[]
 assertionDefinitions.*.acquisition.holderPresented.source
 assertionDefinitions.*.acquisition.source
 assertionDefinitions.*.derive
@@ -686,28 +686,28 @@ functions.*.interface
 functions.*.label
 functions.*.source
 kind
+lookups
+lookups.*
+lookups.*.description
+lookups.*.fields
+lookups.*.fields.*
+lookups.*.fields.*.codelist
+lookups.*.fields.*.codelistVersion
+lookups.*.fields.*.description
+lookups.*.fields.*.label
+lookups.*.fields.*.maximum
+lookups.*.fields.*.maximumBytes
+lookups.*.fields.*.minimum
+lookups.*.fields.*.minimumBytes
+lookups.*.fields.*.type
+lookups.*.label
+lookups.*.maximumAggregateBytes
 maximumHolderBoundBatchSize
 project
 project.description
 project.id
 project.label
 project.version
-selectorProfiles
-selectorProfiles.*
-selectorProfiles.*.description
-selectorProfiles.*.fields
-selectorProfiles.*.fields.*
-selectorProfiles.*.fields.*.codelist
-selectorProfiles.*.fields.*.codelistVersion
-selectorProfiles.*.fields.*.description
-selectorProfiles.*.fields.*.label
-selectorProfiles.*.fields.*.maximum
-selectorProfiles.*.fields.*.maximumBytes
-selectorProfiles.*.fields.*.minimum
-selectorProfiles.*.fields.*.minimumBytes
-selectorProfiles.*.fields.*.type
-selectorProfiles.*.label
-selectorProfiles.*.maximumAggregateBytes
 sources
 sources.*
 sources.*.acquisitionPosture
@@ -1020,8 +1020,8 @@ accessProfiles.*.grants[].representations[]
 accessProfiles.*.grants[].subjectBinding
 accessProfiles.*.grants[].subjects
 accessProfiles.*.grants[].subjects[]
+accessProfiles.*.grants[].subjects[].lookup
 accessProfiles.*.grants[].subjects[].role
-accessProfiles.*.grants[].subjects[].selectorProfile
 accessProfiles.*.grants[].subjects[].valueClaims
 accessProfiles.*.grants[].subjects[].valueClaims.*
 accessProfiles.*.grants[].subjects[].valueOrigin

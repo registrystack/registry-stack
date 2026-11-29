@@ -1087,7 +1087,7 @@ async fn normalized_runtime_with(include_optional_actor_profile: bool) -> Normal
     for model_member in [
         "project",
         "maximumHolderBoundBatchSize",
-        "selectorProfiles",
+        "lookups",
         "sources",
         "requirements",
         "authorityProfiles",
@@ -1316,7 +1316,7 @@ fn normalized_project() -> EvidenceProject {
     let mut document = json!({
         "project": {"id": "normalized-retention", "version": "1"},
         "maximumHolderBoundBatchSize": 2,
-        "selectorProfiles": {
+        "lookups": {
             "record-by-id": {
                 "maximumAggregateBytes": 64,
                 "fields": {"record-id": {"type": "string", "minimumBytes": 1, "maximumBytes": 64}}
@@ -1773,7 +1773,7 @@ fn grant<const R: usize>(
 ) -> Value {
     let mut subject = json!({
         "role": "subject",
-        "selectorProfile": "record-by-id",
+        "lookup": "record-by-id",
         "valueOrigin": origin
     });
     if let Some(claim) = claim {

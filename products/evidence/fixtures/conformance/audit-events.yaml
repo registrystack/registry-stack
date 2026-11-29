@@ -14,7 +14,7 @@ access_attempt:
   authority: {kind: statutory}
   subjects:
     - role: subject
-      selectorProfile: opaque-record-v1
+      lookup: opaque-record-v1
       selectorBundlePseudonym: hmac-sha256:v1:2222222222222222222222222222222222222222222222222222222222222222
   responseProtection: signed
   sourceId: source-a
@@ -40,7 +40,7 @@ disclosure_release:
   authority: {kind: statutory}
   subjects:
     - role: subject
-      selectorProfile: opaque-record-v1
+      lookup: opaque-record-v1
       selectorBundlePseudonym: hmac-sha256:v1:2222222222222222222222222222222222222222222222222222222222222222
   responseProtection: signed
   sourceId: source-a
@@ -65,7 +65,7 @@ unsigned_disclosure_release:
   authority: {kind: statutory}
   subjects:
     - role: subject
-      selectorProfile: opaque-record-v1
+      lookup: opaque-record-v1
       selectorBundlePseudonym: hmac-sha256:v1:2222222222222222222222222222222222222222222222222222222222222222
   responseProtection: unsigned
   sourceId: source-a
@@ -89,7 +89,7 @@ disclosure_release_fetch_set:
   authority: {kind: statutory}
   subjects:
     - role: subject
-      selectorProfile: opaque-record-v1
+      lookup: opaque-record-v1
       selectorBundlePseudonym: hmac-sha256:v1:2222222222222222222222222222222222222222222222222222222222222222
   responseProtection: signed
   sourceId: source-c

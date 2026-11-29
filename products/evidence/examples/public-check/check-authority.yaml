@@ -20,7 +20,7 @@ accessProfiles:
       subjectBinding: audience-scoped
       subjects:
       - role: certificate
-        selectorProfile: certificate-number
+        lookup: certificate-number
         valueOrigin: request
 publicCheck:
   definition: certificate-status

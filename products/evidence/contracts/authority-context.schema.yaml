@@ -56,10 +56,10 @@ $defs:
   subject-authorization:
     type: object
     additionalProperties: false
-    required: [role, selectorProfile, valueOrigin]
+    required: [role, lookup, valueOrigin]
     properties:
       role: {type: string, pattern: '^[a-z][a-z0-9._-]{0,63}$'}
-      selectorProfile: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}
+      lookup: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}
       valueOrigin: {enum: [authenticated-context, authenticated-grant, request]}
       valueClaims:
         type: object
@@ -82,10 +82,10 @@ $defs:
   selector-source:
     type: object
     additionalProperties: false
-    required: [role, selectorProfile, valueOrigin, values]
+    required: [role, lookup, valueOrigin, values]
     properties:
       role: {type: string, pattern: '^[a-z][a-z0-9._-]{0,63}$'}
-      selectorProfile: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}
+      lookup: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}
       valueOrigin: {enum: [authenticated-context, authenticated-grant]}
       grantId: {type: string, minLength: 1, maxLength: 512}
       values:

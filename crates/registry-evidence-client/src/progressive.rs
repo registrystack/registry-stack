@@ -127,6 +127,7 @@ pub struct SubjectBindingReceipt {
     pub evidence_type: String,
     pub purpose: String,
     pub configuration_revision: String,
+    #[serde(rename = "lookups")]
     pub selector_profiles: BTreeMap<String, String>,
     pub subjects: Vec<ExpectedSubjectDocument>,
 }
@@ -883,6 +884,14 @@ mod tests {
                 binding: format!("urn:evidence:subject:v1_{}", "A".repeat(43)),
             }],
         };
+        let mut wire = serde_json::to_value(&receipt).expect("the receipt serializes");
+        assert_eq!(wire["lookups"], serde_json::json!({"person": "person-id"}));
+        let decoded: SubjectBindingReceipt =
+            serde_json::from_value(wire.clone()).expect("the receipt round-trips");
+        assert_eq!(serde_json::to_value(decoded).unwrap(), wire);
+        wire["selectorProfiles"] = wire["lookups"].clone();
+        assert!(serde_json::from_value::<SubjectBindingReceipt>(wire).is_err());
+
         let matched = request().with_binding_receipt(receipt.clone());
         let spec = spec_from_definition(&definitions, definition, &matched, 300, 30)
             .expect("matching receipt closes");

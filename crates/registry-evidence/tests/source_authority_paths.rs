@@ -62,12 +62,12 @@ fn disjoint_profiles() -> Value {
                     "subjects": [
                         {
                             "role": "subject",
-                            "selectorProfile": "licence-register-v1",
+                            "lookup": "licence-register-v1",
                             "valueOrigin": "request"
                         },
                         {
                             "role": "jurisdiction",
-                            "selectorProfile": "other-region-v1",
+                            "lookup": "other-region-v1",
                             "valueOrigin": "request"
                         }
                     ]
@@ -80,12 +80,12 @@ fn disjoint_profiles() -> Value {
                     "subjects": [
                         {
                             "role": "subject",
-                            "selectorProfile": "other-licence-v1",
+                            "lookup": "other-licence-v1",
                             "valueOrigin": "request"
                         },
                         {
                             "role": "jurisdiction",
-                            "selectorProfile": "region-v1",
+                            "lookup": "region-v1",
                             "valueOrigin": "request"
                         }
                     ]
@@ -108,12 +108,12 @@ fn complete_narrowed_profile() -> Value {
                 "subjects": [
                     {
                         "role": "subject",
-                        "selectorProfile": "licence-register-v1",
+                        "lookup": "licence-register-v1",
                         "valueOrigin": "request"
                     },
                     {
                         "role": "jurisdiction",
-                        "selectorProfile": "region-v1",
+                        "lookup": "region-v1",
                         "valueOrigin": "request"
                     }
                 ]
@@ -138,7 +138,7 @@ fn configure_two_input_authority_paths(config: &mut Value, normalized: bool, pro
         "profile": "region-v1",
         "field": "region"
     });
-    config["selectorProfiles"]["other-licence-v1"] = json!({
+    config["lookups"]["other-licence-v1"] = json!({
         "maximumAggregateBytes": 96,
         "fields": {
             "licence_reference": {
@@ -147,7 +147,7 @@ fn configure_two_input_authority_paths(config: &mut Value, normalized: bool, pro
         }
     });
     for profile in ["region-v1", "other-region-v1"] {
-        config["selectorProfiles"][profile] = json!({
+        config["lookups"][profile] = json!({
             "maximumAggregateBytes": 16,
             "fields": {
                 "region": {"type": "string", "minimumBytes": 1, "maximumBytes": 16}
@@ -158,12 +158,12 @@ fn configure_two_input_authority_paths(config: &mut Value, normalized: bool, pro
         {
             "role": "subject",
             "cardinality": "one",
-            "selectorProfiles": ["licence-register-v1", "other-licence-v1"]
+            "lookups": ["licence-register-v1", "other-licence-v1"]
         },
         {
             "role": "jurisdiction",
             "cardinality": "one",
-            "selectorProfiles": ["region-v1", "other-region-v1"]
+            "lookups": ["region-v1", "other-region-v1"]
         }
     ]);
 

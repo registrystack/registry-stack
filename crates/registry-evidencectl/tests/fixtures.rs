@@ -1476,7 +1476,9 @@ fn a_fresh_local_target_journey_checks_and_explains_complete_normalized_grants()
     let grant = &profiles.values().next().unwrap()["grants"][0];
     assert_eq!(grant["definition"], "record-status");
     assert_eq!(grant["purpose"], "record-status-check");
-    assert_eq!(grant["subjects"][0]["selectorProfile"], "record-reference");
+    let subject = grant["subjects"][0].as_object().expect("granted subject");
+    assert_eq!(subject["lookup"], "record-reference");
+    assert!(!subject.contains_key("selectorProfile"));
 
     let explained = evidencectl()
         .args(["--format", "json", "target", "explain"])

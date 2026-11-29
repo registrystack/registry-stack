@@ -58,10 +58,10 @@ properties:
     items:
       type: object
       additionalProperties: false
-      required: [role, selectorProfile]
+      required: [role, lookup]
       properties:
         role: {type: string, pattern: '^[a-z][a-z0-9._-]{0,63}$'}
-        selectorProfile: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}
+        lookup: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}
         selectorBundlePseudonym: {$ref: '#/$defs/pseudonym'}
   responseProtection: {enum: [signed, unsigned, sd-jwt-vc]}
   sourceId: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}

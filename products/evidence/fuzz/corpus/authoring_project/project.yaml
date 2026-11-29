@@ -3,7 +3,7 @@ kind: EvidenceProject
 project:
   id: operator-evidence
   version: "1"
-selectorProfiles:
+lookups:
   operator-by-id:
     maximumAggregateBytes: 64
     fields:

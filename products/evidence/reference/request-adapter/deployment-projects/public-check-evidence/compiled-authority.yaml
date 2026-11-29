@@ -10,8 +10,8 @@ accessProfiles:
         subjectBindingModes:
           - audience-scoped
         subjects:
-          - role: certificate
-            selectorProfile: certificate-number
+          - lookup: certificate-number
+            role: certificate
             valueOrigin: request
     kind: organizational
     requesterTags:

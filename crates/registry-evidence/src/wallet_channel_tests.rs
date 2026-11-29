@@ -429,7 +429,7 @@ fn declare_wallet_channel(
 ) {
     let field =
         |maximum: u32| json!({"type": "string", "minimumBytes": 1, "maximumBytes": maximum});
-    config["selectorProfiles"][SESSION_PROFILE] = json!({
+    config["lookups"][SESSION_PROFILE] = json!({
         "maximumAggregateBytes": 640,
         "fields": {
             "session_reference": field(128),
@@ -464,18 +464,18 @@ fn declare_wallet_channel(
             "responseFormats": ["signed-jws"],
             "subjects": [{
                 "role": "subject",
-                "selectorProfile": SESSION_PROFILE,
+                "lookup": SESSION_PROFILE,
                 "valueOrigin": "request",
             }],
         }));
     let requirement = configuration_requirement_mut(config, "adult-status");
     requirement["acquisition"] = json!({
         "source": "source-a",
-        "holderPresented": {"source": "wallet-source", "selectorProfiles": [SESSION_PROFILE]},
+        "holderPresented": {"source": "wallet-source", "lookups": [SESSION_PROFILE]},
     });
     // A holder-presented definition answers only as signed JWS.
     requirement["representations"] = json!(["signed-jws"]);
-    requirement["subjectRoles"][0]["selectorProfiles"]
+    requirement["subjectRoles"][0]["lookups"]
         .as_array_mut()
         .expect("the role lists its selector profiles")
         .push(json!(SESSION_PROFILE));
@@ -1109,7 +1109,7 @@ async fn two_channels_that_accept_one_selector_profile_refuse_at_startup() {
         // The holder-presented channel also lists the source channel's own
         // profile.
         edit: |config| {
-            config["requirements"][0]["acquisition"]["holderPresented"]["selectorProfiles"] =
+            config["requirements"][0]["acquisition"]["holderPresented"]["lookups"] =
                 json!([SESSION_PROFILE, "person-demographics-v1"]);
         },
         regenerate_discovery: false,

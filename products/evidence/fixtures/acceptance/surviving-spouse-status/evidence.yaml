@@ -12,7 +12,7 @@ rateLimits: {requestsPerPrincipalPerMinute: 60, burstPerPrincipal: 10, failedSel
 signing: {format: flattened-jws-json, algorithm: ES256, activePublicJwkFile: public-keys/_QkPweRjMZxmIHnz7v8tj3coTKx-90L2LRsZbkeP_Bo.jwk.json, publishedPublicJwkFiles: [], revokedKeyIds: [], jwksPath: /.well-known/evidence/jwks.json, maximumAssertionValiditySeconds: 300, verifierClockSkewSeconds: 30}
 responseFormats: [signed-jws]
 
-selectorProfiles:
+lookups:
   compound-demographic-v1:
     maximumAggregateBytes: 420
     fields:
@@ -61,14 +61,14 @@ authorityProfiles:
         purpose: fixture-survivor-benefit
         audienceFrom: authenticated-requester
         responseFormats: [signed-jws]
-        subjects: [{role: subject, selectorProfile: compound-demographic-v1, valueOrigin: request}]
+        subjects: [{role: subject, lookup: compound-demographic-v1, valueOrigin: request}]
 requirements:
   - handle: surviving-spouse-status
     uri: urn:example:fixture:requirement:surviving-spouse-status:v1
     kind: criterion
     acquisition: {source: survivorship-registers}
     purposes: [fixture-survivor-benefit]
-    subjectRoles: [{role: subject, cardinality: one, selectorProfiles: [compound-demographic-v1]}]
+    subjectRoles: [{role: subject, cardinality: one, lookups: [compound-demographic-v1]}]
     referenceFrameworks: [urn:example:fixture:framework:surviving-spouse-status:v1]
     evidenceType: urn:example:fixture:evidence-type:surviving-spouse-status:v1
     validitySeconds: 300

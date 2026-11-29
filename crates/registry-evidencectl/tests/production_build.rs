@@ -2238,7 +2238,7 @@ fn project_document() -> Value {
     json!({
         "apiVersion":"id.registrystack.org/formats/evidence/project/v1alpha1",
         "kind":"EvidenceProject", "project":{"id":"production-fixture","version":"1"},
-        "selectorProfiles":{"subject-reference-v1":{"maximumAggregateBytes":128,"fields":{"reference":{"type":"string","minimumBytes":1,"maximumBytes":128}}}},
+        "lookups":{"subject-reference-v1":{"maximumAggregateBytes":128,"fields":{"reference":{"type":"string","minimumBytes":1,"maximumBytes":128}}}},
         "functions":{
             "answer":{"interface":"assertion-derive/v1","source":"functions/answer.rhai"}
         },
@@ -2273,7 +2273,7 @@ fn authority_document() -> Value {
         "kind":"EvidenceTargetAuthority", "target":"production", "project":"production-fixture",
         "accessProfiles":{"requester":{"authority":"statutory","actorKind":"service","requesterTags":["requester"],"grants":[{
             "definition":"answer","purpose":"eligibility","audienceFrom":"authenticated-requester","representations":["signed-jws"],"subjectBinding":"audience-scoped",
-            "subjects":[{"role":"subject","selectorProfile":"subject-reference-v1","valueOrigin":"request"}]
+            "subjects":[{"role":"subject","lookup":"subject-reference-v1","valueOrigin":"request"}]
         }]}}
     })
 }

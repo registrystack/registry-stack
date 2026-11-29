@@ -10,8 +10,8 @@ accessProfiles:
         subjectBindingModes:
           - audience-scoped
         subjects:
-          - role: subject
-            selectorProfile: record-by-id
+          - lookup: record-by-id
+            role: subject
             valueOrigin: request
       - audienceFrom: authenticated-requester
         purpose: residence-check
@@ -21,8 +21,8 @@ accessProfiles:
         subjectBindingModes:
           - audience-scoped
         subjects:
-          - role: subject
-            selectorProfile: record-by-id
+          - lookup: record-by-id
+            role: subject
             valueOrigin: request
       - audienceFrom: authenticated-requester
         purpose: licence-check
@@ -32,8 +32,8 @@ accessProfiles:
         subjectBindingModes:
           - audience-scoped
         subjects:
-          - role: licence
-            selectorProfile: record-by-id
+          - lookup: record-by-id
+            role: licence
             valueOrigin: request
       - audienceFrom: authenticated-requester
         purpose: relationship-check
@@ -43,11 +43,11 @@ accessProfiles:
         subjectBindingModes:
           - audience-scoped
         subjects:
-          - role: child
-            selectorProfile: record-by-id
+          - lookup: record-by-id
+            role: child
             valueOrigin: request
-          - role: candidate-parent
-            selectorProfile: record-by-id
+          - lookup: record-by-id
+            role: candidate-parent
             valueOrigin: request
     kind: organizational
     requesterTags:

@@ -44,7 +44,7 @@ def request_spec() -> dict:
         "provided_by": "urn:example:provider",
         "configuration_revision": "sha256:" + "0" * 64,
         "expected_assurance_profile": "local",
-        "subjects": [{"role": "subject", "selector_profile": "national-id"}],
+        "subjects": [{"role": "subject", "lookup": "national-id"}],
         "expected_outputs": [
             {
                 "handle": "status-holds",
@@ -81,7 +81,7 @@ def request_batch_spec() -> dict:
                 "subjects": [
                     {
                         "role": "subject",
-                        "selector_profile": "national-id",
+                        "lookup": "national-id",
                         "selector_values": {"record_reference": "synthetic-001"},
                     }
                 ],
@@ -91,7 +91,7 @@ def request_batch_spec() -> dict:
                 "subjects": [
                     {
                         "role": "subject",
-                        "selector_profile": "national-id",
+                        "lookup": "national-id",
                         "selector_values": {"record_reference": "synthetic-002"},
                     }
                 ],

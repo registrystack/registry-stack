@@ -3213,8 +3213,8 @@ fn rewrite_for_task_grant_profile(bundle_root: &Path, authority_issuer: &str) {
     );
     replace_exact(
         &mut document,
-        "        subjects:\n          - role: subject\n            selectorProfile: person-demographics-v1\n            valueOrigin: request\n",
-        "        subjects:\n          - role: subject\n            selectorProfile: person-demographics-v1\n            valueOrigin: authenticated-grant\n            valueClaims: {given_name: identity.given_name, family_name: identity.family_name, birth_date: identity.birth_date}\n",
+        "        subjects:\n          - role: subject\n            lookup: person-demographics-v1\n            valueOrigin: request\n",
+        "        subjects:\n          - role: subject\n            lookup: person-demographics-v1\n            valueOrigin: authenticated-grant\n            valueClaims: {given_name: identity.given_name, family_name: identity.family_name, birth_date: identity.birth_date}\n",
         1,
     );
     fs::write(&configuration_path, document).expect("the task-grant configuration is written");

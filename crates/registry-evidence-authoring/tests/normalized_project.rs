@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 fn project() -> project::EvidenceProject {
     serde_json::from_value(json!({
-        "project":{"id":"synthetic-evidence","version":"1"}, "selectorProfiles":{"person-by-id":{"maximumAggregateBytes":64,"fields":{"person-id":{"type":"string","minimumBytes":1,"maximumBytes":64}}}},
+        "project":{"id":"synthetic-evidence","version":"1"}, "lookups":{"person-by-id":{"maximumAggregateBytes":64,"fields":{"person-id":{"type":"string","minimumBytes":1,"maximumBytes":64}}}},
         "functions":{"derive-status":{"interface":"assertion-derive/v1","source":"functions/derive.rhai"}},
         "sources":{"person":{"pack":{"id":"synthetic-register","version":"0.1.0"},"route":"evidence-person","connection":"population","inputs":{"personId":{"selector":{"role":"person","profile":"person-by-id","field":"person-id"}}},"acquisitionPosture":"record-transformed"}},
         "assertionDefinitions":{"active-status":{"question":"Is the person active?","semantics":{"requirement":"urn:example:requirement:active","kind":"criterion","evidenceType":"urn:example:evidence:active","referenceFrameworks":["urn:example:framework:status"]},"purpose":"status-verification","grantCeiling":{"authorities":["organizational"],"actorKinds":["service"],"valueOrigins":["request"],"audiences":["urn:example:audience:consumer"]},"subjects":[{"role":"person","selectors":["person-by-id"]}],"acquisition":{"source":"person"},"derive":{"function":"derive-status"},"outputs":{"active":{"concept":"urn:example:concept:active","type":"boolean"}},"validitySeconds":300,"subjectBinding":"audience-scoped","representations":["signed-jws"]}}
@@ -144,7 +144,7 @@ fn constructed_project_id_collisions_are_checked_before_compilation() {
     ] {
         assert!(findings.iter().any(|finding| {
             finding.code == "selector-profile-id-collision"
-                && finding.field.to_json_pointer() == "/selectorProfiles/person_by_id"
+                && finding.field.to_json_pointer() == "/lookups/person_by_id"
         }));
     }
 }
@@ -159,19 +159,16 @@ fn constructed_presentation_fields_share_display_text_validation() {
         ("/project/description", |project, value| {
             project.project.description = Some(value.to_owned())
         }),
+        ("/lookups/person-by-id/description", |project, value| {
+            project
+                .selector_profiles
+                .values_mut()
+                .next()
+                .unwrap()
+                .description = Some(value.to_owned());
+        }),
         (
-            "/selectorProfiles/person-by-id/description",
-            |project, value| {
-                project
-                    .selector_profiles
-                    .values_mut()
-                    .next()
-                    .unwrap()
-                    .description = Some(value.to_owned());
-            },
-        ),
-        (
-            "/selectorProfiles/person-by-id/fields/person-id/label",
+            "/lookups/person-by-id/fields/person-id/label",
             |project, value| {
                 let field = project
                     .selector_profiles
@@ -322,7 +319,7 @@ fn definition_dependencies_ignore_functions_the_definition_does_not_name() {
     );
 
     let mut changed = serde_json::to_value(&original).unwrap();
-    changed["selectorProfiles"]["person-by-id"]["maximumAggregateBytes"] = json!(65);
+    changed["lookups"]["person-by-id"]["maximumAggregateBytes"] = json!(65);
     let changed: project::EvidenceProject = serde_json::from_value(changed).unwrap();
     assert_ne!(
         compile::definition_dependencies(&original, "active-status"),
@@ -331,7 +328,7 @@ fn definition_dependencies_ignore_functions_the_definition_does_not_name() {
 }
 
 fn authority() -> Value {
-    json!({"target":"local","project":"synthetic-evidence","accessProfiles":{"consumer":{"authority":"organizational","actorKind":"service","requesterTags":["consumer"],"grants":[{"definition":"active-status","purpose":"status-verification","audienceFrom":"authenticated-requester","representations":["signed-jws"],"subjectBinding":"audience-scoped","subjects":[{"role":"person","selectorProfile":"person-by-id","valueOrigin":"request"}]}]}}})
+    json!({"target":"local","project":"synthetic-evidence","accessProfiles":{"consumer":{"authority":"organizational","actorKind":"service","requesterTags":["consumer"],"grants":[{"definition":"active-status","purpose":"status-verification","audienceFrom":"authenticated-requester","representations":["signed-jws"],"subjectBinding":"audience-scoped","subjects":[{"role":"person","lookup":"person-by-id","valueOrigin":"request"}]}]}}})
 }
 use serde_json::Value;
 #[test]
@@ -574,7 +571,7 @@ fn presentation_metadata_does_not_change_compiled_semantics_or_behavior_dependen
     edited["project"]["version"] = json!("2");
     edited["sources"]["person"]["description"] = json!("Reviewed source explanation");
     edited["functions"]["derive-status"]["label"] = json!("Extract a person");
-    edited["selectorProfiles"]["person-by-id"]["label"] = json!("Person identifier");
+    edited["lookups"]["person-by-id"]["label"] = json!("Person identifier");
     edited["assertionDefinitions"]["active-status"]["description"] = json!("Presentation only");
     edited["assertionDefinitions"]["active-status"]["outputs"]["active"]["label"] = json!("Active");
     let edited: project::EvidenceProject = serde_json::from_value(edited).unwrap();
@@ -817,7 +814,7 @@ fn malformed_selector_fields_and_derive_inputs_are_refused_before_type_projectio
         json!({"type":"boolean","maximumBytes":4}),
     ] {
         let mut value = serde_json::to_value(project()).unwrap();
-        value["selectorProfiles"]["person-by-id"]["fields"]["person-id"] = field;
+        value["lookups"]["person-by-id"]["fields"]["person-id"] = field;
         assert!(serde_json::from_value::<project::EvidenceProject>(value).is_err());
     }
     let mut value = serde_json::to_value(project()).unwrap();
@@ -933,14 +930,13 @@ fn selector_semantic_bounds_remain_checked_after_typed_decoding() {
         json!({"type":"controlled-code","codelist":"codelists/codes.yaml","codelistVersion":"1","maximumBytes":65}),
     ] {
         let mut value = serde_json::to_value(project()).unwrap();
-        value["selectorProfiles"]["person-by-id"]["fields"]["person-id"] = field;
+        value["lookups"]["person-by-id"]["fields"]["person-id"] = field;
         let project: project::EvidenceProject = serde_json::from_value(value).unwrap();
         let findings = compile_project(&project, &scripts()).unwrap_err();
         assert!(findings
             .iter()
             .any(|finding| finding.code == "selector-field-bounds"
-                && finding.field.to_json_pointer()
-                    == "/selectorProfiles/person-by-id/fields/person-id"));
+                && finding.field.to_json_pointer() == "/lookups/person-by-id/fields/person-id"));
     }
 }
 
@@ -957,10 +953,10 @@ fn typed_selector_fields_round_trip_and_compile_without_presentation() {
         authored["label"] = json!("Selector label");
         authored["description"] = json!("Selector explanation");
         let mut value = serde_json::to_value(project()).unwrap();
-        value["selectorProfiles"]["person-by-id"]["fields"]["person-id"] = authored.clone();
+        value["lookups"]["person-by-id"]["fields"]["person-id"] = authored.clone();
         let project: project::EvidenceProject = serde_json::from_value(value).unwrap();
         assert_eq!(
-            serde_json::to_value(&project).unwrap()["selectorProfiles"]["person-by-id"]["fields"]
+            serde_json::to_value(&project).unwrap()["lookups"]["person-by-id"]["fields"]
                 ["person-id"],
             authored
         );
@@ -969,7 +965,7 @@ fn typed_selector_fields_round_trip_and_compile_without_presentation() {
         if field["type"] == "string" {
             let compiled = compile_project(&project, &scripts).unwrap();
             assert_eq!(
-                compiled.model["selectorProfiles"]["person-by-id"]["fields"]["person-id"],
+                compiled.model["lookups"]["person-by-id"]["fields"]["person-id"],
                 field
             );
             assert!(!project::typescript(&project, &compiled).is_empty());

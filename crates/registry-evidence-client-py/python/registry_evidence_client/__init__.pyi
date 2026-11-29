@@ -75,13 +75,13 @@ PresentedCredential = TypedDict(
 )
 
 SubjectRequest = TypedDict(
-    "SubjectRequest", {"role": str, "selector_profile": str}
+    "SubjectRequest", {"role": str, "lookup": str}
 )
 SubjectRequestWithValues = TypedDict(
     "SubjectRequestWithValues",
     {
         "role": str,
-        "selector_profile": str,
+        "lookup": str,
         "selector_values": Mapping[str, Union[str, int, bool]],
     },
 )

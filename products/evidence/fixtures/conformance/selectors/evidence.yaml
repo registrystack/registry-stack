@@ -48,7 +48,7 @@ signing:
   verifierClockSkewSeconds: 30
 responseFormats:
 - signed-jws
-selectorProfiles:
+lookups:
   opaque-record-v1:
     maximumAggregateBytes: 96
     fields:
@@ -281,7 +281,7 @@ authorityProfiles:
       - signed-jws
       subjects:
       - role: subject
-        selectorProfile: opaque-record-v1
+        lookup: opaque-record-v1
         valueOrigin: request
     - requirement: urn:example:fixture:requirement:relationship:v1
       purpose: fixture-procedure
@@ -290,10 +290,10 @@ authorityProfiles:
       - signed-jws
       subjects:
       - role: subject-a
-        selectorProfile: opaque-record-v1
+        lookup: opaque-record-v1
         valueOrigin: request
       - role: subject-b
-        selectorProfile: demographics-v1
+        lookup: demographics-v1
         valueOrigin: request
     - requirement: urn:example:fixture:requirement:opaque:v1
       purpose: fixture-procedure
@@ -302,7 +302,7 @@ authorityProfiles:
       - signed-jws
       subjects:
       - role: subject
-        selectorProfile: opaque-coordinates-v1
+        lookup: opaque-coordinates-v1
         valueOrigin: request
   subject-bound-v1:
     kind: organizational
@@ -316,7 +316,7 @@ authorityProfiles:
       - signed-jws
       subjects:
       - role: subject
-        selectorProfile: demographics-v1
+        lookup: demographics-v1
         valueOrigin: authenticated-context
         valueClaims:
           given_name: identity.given_name
@@ -337,7 +337,7 @@ authorityProfiles:
       - signed-jws
       subjects:
       - role: subject
-        selectorProfile: demographics-with-event-v1
+        lookup: demographics-with-event-v1
         valueOrigin: authenticated-grant
         valueClaims:
           given_name: grant.subject.given_name
@@ -356,10 +356,10 @@ authorityProfiles:
       - signed-jws
       subjects:
       - role: subject-a
-        selectorProfile: opaque-coordinates-v1
+        lookup: opaque-coordinates-v1
         valueOrigin: request
       - role: subject-b
-        selectorProfile: demographics-with-event-v1
+        lookup: demographics-with-event-v1
         valueOrigin: request
 requirements:
 - handle: classification
@@ -372,7 +372,7 @@ requirements:
   subjectRoles:
   - role: subject
     cardinality: one
-    selectorProfiles:
+    lookups:
     - opaque-record-v1
   referenceFrameworks:
   - urn:example:fixture:framework:classification:v1
@@ -402,7 +402,7 @@ requirements:
   subjectRoles:
   - role: subject
     cardinality: one
-    selectorProfiles:
+    lookups:
     - demographics-v1
   referenceFrameworks:
   - urn:example:fixture:framework:property:v1
@@ -432,7 +432,7 @@ requirements:
   subjectRoles:
   - role: subject
     cardinality: one
-    selectorProfiles:
+    lookups:
     - demographics-with-event-v1
   referenceFrameworks:
   - urn:example:fixture:framework:property-with-event:v1
@@ -462,12 +462,12 @@ requirements:
   subjectRoles:
   - role: subject-a
     cardinality: one
-    selectorProfiles:
+    lookups:
     - opaque-record-v1
     - opaque-coordinates-v1
   - role: subject-b
     cardinality: one
-    selectorProfiles:
+    lookups:
     - demographics-v1
     - demographics-with-event-v1
   referenceFrameworks:
@@ -498,7 +498,7 @@ requirements:
   subjectRoles:
   - role: subject
     cardinality: one
-    selectorProfiles:
+    lookups:
     - opaque-coordinates-v1
   referenceFrameworks:
   - urn:example:fixture:framework:opaque:v1
