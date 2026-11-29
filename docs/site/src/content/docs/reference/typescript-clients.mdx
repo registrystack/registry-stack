@@ -12,15 +12,16 @@ standards_referenced: []
 ---
 
 `@registrystack/client` is the default for pages and edge functions that call Registry Stack over HTTP.
-They use Fetch and WebCrypto, so they run in browsers, Deno, edge functions and Node 24.
-They have no runtime dependencies.
+The client modules use Fetch and WebCrypto, so they run in browsers, Deno, edge functions and Node 24 without third-party runtime imports.
+The package has one production dependency, `yaml`, which the Node `registry-generate` CLI uses to read project manifests.
 Node.js services and tools that need the Rust core can use `@registrystack/client-node`.
 See the [client API reference](../client-api/).
 
 The TypeScript package exports JavaScript modules and type declarations. Generate your service in your application to get factories typed to its registers and installed products.
 
 {/* Evidence: clients/typescript/package.json; clients/typescript/README.md;
-    clients/typescript/browser.ts. */}
+    clients/typescript/browser.ts; clients/typescript/generate-project.ts#parseYamlManifestHeader;
+    clients/typescript/manifest-yaml.ts. */}
 
 ## Which products have a client
 
@@ -30,6 +31,7 @@ Each generated module exports one `Client` for one product contract.
 | --- | --- |
 | Base Registry Engine (BReg), minimal example | `generated/breg-minimal.ts` |
 | BReg, facility example | `generated/breg-facility.ts` |
+| Registry Adapter, DHIS2 Tracker example | `generated/adapter-dhis2-tracker.ts` |
 | Registry Casework | `generated/casework.ts` |
 | Registry Coordinator | `generated/coordinator.ts` |
 | Registry Discovery | `generated/discovery.ts` |
