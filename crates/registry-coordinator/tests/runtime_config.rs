@@ -786,9 +786,9 @@ fn init_writes_seven_entries_for_an_offline_checkable_project_and_never_overwrit
             ".gitignore",
             "dev-journeys.yaml",
             "dev.yaml",
+            "fixtures",
             "functions.rhai",
             "runtime.yaml",
-            "scenarios.yaml",
             "workflow.yaml"
         ]
     );

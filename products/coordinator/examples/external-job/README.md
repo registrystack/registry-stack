@@ -36,6 +36,6 @@ institutional deployment. Use HTTPS and separately configured service authorizat
 omitting authorization means a public read. Copy runtime configuration outside the package and
 follow the [deployment runbook](https://docs.registrystack.org/operate/coordinator/).
 
-Offline scenarios prove interpretation and routing with synthetic replies. They do not prove a
+Offline fixtures prove interpretation and routing with synthetic replies. They do not prove a
 live job service or downstream authority. HTTP adapter and PostgreSQL wait tests cover their own
 transport, floor, retry, timeout, and reconstruction boundaries.

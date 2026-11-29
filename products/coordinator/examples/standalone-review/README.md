@@ -34,7 +34,7 @@ become a negative business outcome. Inspect held work and recover under the orig
 
 Choose the policy from the owning Casework project's `caseworkctl check` report under
 `policyBindings`. Use its ID for default selection, or its complete ID, version and digest for
-strict selection. The offline scenarios exercise exact synthetic bindings; those digests are not
+strict selection. The offline fixtures exercise exact synthetic bindings; those digests are not
 deployment values. Configure the matching trusted producer, service credentials, completion
 destination, and Coordinator caller policies. A producer policy lists in `subjects` the
 service-account subject of one trusted backend client, and an operator policy lists the
@@ -44,7 +44,7 @@ requester reference for the person concerned, because Coordinator does not compa
 the caller's subject. The template contains synthetic HTTPS endpoints and secret references.
 Adapt it outside the package and follow the [deployment runbook](https://docs.registrystack.org/operate/coordinator/).
 
-Offline scenarios check results, timeout, cancellation, and races with synthetic replies.
+Offline fixtures check results, timeout, cancellation, and races with synthetic replies.
 Maintained Casework-client HTTP checks and Coordinator PostgreSQL checks cover the independent
 boundary, correlation, durable waits, and cleanup. None of these imply a Base Registry Engine application or
 Messaging delivery.

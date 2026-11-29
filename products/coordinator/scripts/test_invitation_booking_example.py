@@ -169,8 +169,11 @@ class InvitationBookingExample(unittest.TestCase):
         self.assertNotIn("beneficiary", issue_functions.lower().split("?", 1)[-1])
         self.assertNotIn("token", issue_functions.lower())
 
-        scenarios = load_yaml(EXAMPLE / "accept-invitation/scenarios.yaml")
-        case_ids = {case["id"] for case in scenarios["cases"]}
+        fixtures = [
+            load_yaml(path)
+            for path in sorted((EXAMPLE / "accept-invitation/fixtures").glob("*.yaml"))
+        ]
+        case_ids = {case["id"] for case in fixtures}
         self.assertTrue(
             {
                 "appointment-accepted",
@@ -186,7 +189,7 @@ class InvitationBookingExample(unittest.TestCase):
         )
         assigned = next(
             case
-            for case in scenarios["cases"]
+            for case in fixtures
             if case["id"] == "assigned-resource-accepted"
         )
         for step in ("read-invitation", "read-claimed-invitation"):

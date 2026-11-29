@@ -147,11 +147,17 @@ fn init_check_and_explain_work_without_database_or_signing_keys() {
             "workflow.yaml",
             "functions.rhai",
             "runtime.yaml",
-            "scenarios.yaml",
-            ".gitignore"
+            ".gitignore",
+            "fixtures/expired-receipt-does-not-prove-no-effect.yaml",
+            "fixtures/notice-accepted-after-virtual-wait.yaml",
+            "fixtures/permission-withdrawn.yaml",
+            "fixtures/read-only-reconciliation-after-response-loss.yaml",
+            "fixtures/refusal-after-unknown-preserves-unknown.yaml",
+            "fixtures/same-command-after-response-loss.yaml"
         ])
     );
     assert_eq!(fs::read_dir(&path).unwrap().count(), 7);
+    assert_eq!(fs::read_dir(path.join("fixtures")).unwrap().count(), 6);
     // Local secrets and caches under `.coordinator/` stay out of version control.
     assert_eq!(
         fs::read_to_string(path.join(".gitignore")).unwrap(),
@@ -497,7 +503,7 @@ fn test_without_scenarios_names_the_missing_file_and_how_to_add_it() {
     let path = root.path().canonicalize().unwrap().join("first-workflow");
     let directory = path.to_str().unwrap();
     assert!(cli(&["init", "--directory", directory]).status.success());
-    fs::remove_file(path.join("scenarios.yaml")).unwrap();
+    fs::remove_dir_all(path.join("fixtures")).unwrap();
     let refused = cli(&["--format", "json", "test", "--project", directory]);
     assert_eq!(refused.status.code(), Some(1));
     let result: Value = serde_json::from_slice(&refused.stdout).unwrap();
@@ -507,10 +513,10 @@ fn test_without_scenarios_names_the_missing_file_and_how_to_add_it() {
     assert!(finding["source"]["file"]
         .as_str()
         .unwrap()
-        .ends_with("scenarios.yaml"));
+        .ends_with("fixtures"));
     let action = finding["suggestedAction"].as_str().unwrap();
-    assert!(action.contains("scenarios.yaml"), "{action}");
-    assert!(action.contains("--scenarios"), "{action}");
+    assert!(action.contains("fixtures/"), "{action}");
+    assert!(action.contains("--fixtures"), "{action}");
 }
 
 #[test]
@@ -545,10 +551,10 @@ fn package_runs_the_project_scenarios_and_refuses_when_one_fails() {
     let path = root.path().canonicalize().unwrap().join("first-workflow");
     let directory = path.to_str().unwrap();
     assert!(cli(&["init", "--directory", directory]).status.success());
-    let scenarios = path.join("scenarios.yaml");
-    let text = fs::read_to_string(&scenarios).unwrap();
+    let fixture = path.join("fixtures/notice-accepted-after-virtual-wait.yaml");
+    let text = fs::read_to_string(&fixture).unwrap();
     fs::write(
-        &scenarios,
+        &fixture,
         text.replacen("state: completed", "state: refused", 1),
     )
     .unwrap();
@@ -570,7 +576,7 @@ fn package_runs_the_project_scenarios_and_refuses_when_one_fails() {
     assert!(findings[0]["source"]["file"]
         .as_str()
         .unwrap()
-        .ends_with("scenarios.yaml"));
+        .ends_with("fixtures"));
     assert!(findings[0]["suggestedAction"]
         .as_str()
         .unwrap()
@@ -581,7 +587,7 @@ fn package_runs_the_project_scenarios_and_refuses_when_one_fails() {
             .any(|finding| finding["code"] == "coordinator.scenario.expectation"),
         "{findings:?}"
     );
-    fs::write(&scenarios, text).unwrap();
+    fs::write(&fixture, text).unwrap();
     assert!(cli(&[
         "package",
         "--project",
@@ -841,4 +847,159 @@ fn check_deny_warnings_still_lists_development_settings() {
             }),
         "{report}"
     );
+}
+
+#[test]
+fn coordinator_scenarios_kind_and_file_are_refused_and_fixtures_dir_is_checked() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().canonicalize().unwrap().join("follow-up");
+    fs::create_dir(&project).unwrap();
+    fs::write(
+        project.join("workflow.yaml"),
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/workflow.yaml"),
+    )
+    .unwrap();
+    fs::write(
+        project.join("functions.rhai"),
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/functions.rhai"),
+    )
+    .unwrap();
+    let fixtures_dir = project.join("fixtures");
+    fs::create_dir(&fixtures_dir).unwrap();
+    let valid_fixture = r#"# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: permission-withdrawn
+admittedAt: '2026-10-09T09:00:00Z'
+input:
+  applicationId: 00000000-0000-4000-8000-000000000001
+  sendAfter: '2026-10-09T09:16:00Z'
+replies:
+  read-application:
+  - type: success
+    value:
+      meta:
+        registryIdentifier: applications-registry
+        datasetIdentifier: applications
+        recordTypeIdentifier: application
+      data:
+        recordIdentifier: 00000000-0000-4000-8000-000000000001
+        revisionIdentifier: revision-1
+        domainData:
+          noticeAllowed: false
+expect:
+  path:
+  - due
+  - read-application
+  - permission
+  - skipped
+  state: completed
+  outcome:
+    type: named
+    value: no-current-permission
+  output: null
+  workflowElapsedSeconds: 960
+"#;
+    fs::write(
+        fixtures_dir.join("permission-withdrawn.yaml"),
+        valid_fixture,
+    )
+    .unwrap();
+    let directory = project.to_str().unwrap();
+
+    let checked = cli(&["--format", "json", "check", "--project", directory]);
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stdout)
+    );
+    let tested = cli(&["--format", "json", "test", "--project", directory]);
+    assert!(
+        tested.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tested.stdout)
+    );
+    let test_report: Value = serde_json::from_slice(&tested.stdout).unwrap();
+    assert_eq!(test_report["passed"], 1);
+    assert_eq!(test_report["fixtures"][0]["name"], "permission-withdrawn");
+
+    // Old CoordinatorScenarios file at project root is refused.
+    let legacy = r#"apiVersion: id.registrystack.org/formats/coordinator/scenarios/v1alpha1
+kind: CoordinatorScenarios
+cases: []
+"#;
+    fs::write(project.join("scenarios.yaml"), legacy).unwrap();
+    let legacy_root = cli(&["--format", "json", "check", "--project", directory]);
+    assert_eq!(
+        legacy_root.status.code(),
+        Some(1),
+        "old scenarios.yaml must be refused: {}",
+        String::from_utf8_lossy(&legacy_root.stdout)
+    );
+    let output = root.path().join("package");
+    let legacy_package = cli(&[
+        "--format",
+        "json",
+        "package",
+        "--project",
+        directory,
+        "--output",
+        output.to_str().unwrap(),
+    ]);
+    assert_eq!(legacy_package.status.code(), Some(1));
+    assert!(
+        !output.exists(),
+        "a retired offline case file must prevent packaging"
+    );
+    let report: Value = serde_json::from_slice(&legacy_package.stdout).unwrap();
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| {
+                item["code"] == "coordinator.project.misplaced-kind"
+                    && item["source"]["file"]
+                        .as_str()
+                        .unwrap()
+                        .ends_with("/scenarios.yaml")
+            }),
+        "{report}"
+    );
+    fs::remove_file(project.join("scenarios.yaml")).unwrap();
+
+    // Old CoordinatorScenarios file inside fixtures/ is also refused.
+    fs::write(fixtures_dir.join("legacy.yaml"), legacy).unwrap();
+    let legacy_fixture = cli(&["--format", "json", "check", "--project", directory]);
+    assert_eq!(
+        legacy_fixture.status.code(),
+        Some(1),
+        "old CoordinatorScenarios inside fixtures/ must be refused: {}",
+        String::from_utf8_lossy(&legacy_fixture.stdout)
+    );
+}
+
+#[test]
+fn init_creates_the_native_fixture_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().canonicalize().unwrap().join("follow-up");
+    let path = project.to_str().unwrap();
+    let output = cli(&["--format", "json", "init", "--directory", path]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let fixture = project.join("fixtures/notice-accepted-after-virtual-wait.yaml");
+    assert!(fixture.is_file(), "{}", fixture.display());
+    assert!(!project.join("scenarios.yaml").exists());
+    let result = cli(&["--format", "json", "test", "--project", path]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["passed"], 6);
+    assert!(report["fixtures"].is_array(), "{report}");
 }

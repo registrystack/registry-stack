@@ -203,14 +203,14 @@ enum Command {
         #[command(flatten)]
         service: Service,
     },
-    /// Run deterministic scenarios with a virtual clock and fake products offline.
+    /// Run deterministic fixtures with a virtual clock and fake products offline.
     Test {
         #[arg(long)]
         /// Directory containing workflow.yaml and its declared code and contract assets.
         project: PathBuf,
         #[arg(long)]
-        /// Scenario YAML file; defaults to scenarios.yaml in the project.
-        scenarios: Option<PathBuf>,
+        /// Fixture directory or YAML file; defaults to fixtures/ in the project.
+        fixtures: Option<PathBuf>,
     },
     /// Build a new immutable package; existing output is never overwritten.
     Package {
@@ -520,20 +520,21 @@ fn check(
     }
     Ok(result)
 }
-/// Run every scenario case offline. Each case reports `passed` or `failed`,
-/// and the findings are those `check` reports for the same cases.
-fn test(project: &Path, scenarios: Option<&Path>) -> Result<Value> {
+/// Run every fixture case offline. Each case reports `passed` or `failed`,
+/// and the findings are those `check` reports for the same fixtures.
+fn test(project: &Path, fixtures: Option<&Path>) -> Result<Value> {
     let (definition, workflow) = Definition::load_project(project)?;
-    let path = match scenarios {
-        Some(path) => path.to_path_buf(),
-        None => project
-            .canonicalize()
-            .unwrap_or_else(|_| project.to_path_buf())
-            .join("scenarios.yaml"),
+    let loaded = match fixtures {
+        Some(path) => scenarios::load_fixtures(path)?,
+        None => {
+            let path = project
+                .canonicalize()
+                .unwrap_or_else(|_| project.to_path_buf())
+                .join(scenarios::FIXTURES_DIR);
+            scenarios::load_fixtures_directory(&path)?
+        }
     };
-    let (scenarios, document) = scenarios::load_with_document(&path)?;
-    let (cases, diagnostics) =
-        scenarios::run_project(&definition, &workflow, &document, &scenarios);
+    let (cases, diagnostics) = scenarios::run_fixtures(&definition, &workflow, &loaded);
     let failed = cases
         .iter()
         .filter(|case| case["status"] == "failed")
@@ -542,7 +543,7 @@ fn test(project: &Path, scenarios: Option<&Path>) -> Result<Value> {
         "status": if failed == 0 && diagnostics.is_empty() { "passed" } else { "failed" },
         "passed": cases.len() - failed,
         "failed": failed,
-        "scenarios": cases,
+        "fixtures": cases,
         "diagnostics": registry_platform_yaml::Report::new(diagnostics).to_json_value(),
     }))
 }
@@ -971,7 +972,7 @@ async fn execute(
         Command::Check { project, explain, deny_warnings, environment, .. } => check(project.as_deref(), runtime_config(cli)?.as_deref(), *explain, *deny_warnings, *environment, declared, explicit_settings),
         Command::Explain { topic: Some(ExplainTopic::Functions), .. } => Ok(crate::functions::explain()),
         Command::Explain { project, .. } => check(project.as_deref(), runtime_config(cli)?.as_deref(), true, false, false, declared, explicit_settings),
-        Command::Test { project, scenarios } => test(project, scenarios.as_deref()),
+        Command::Test { project, fixtures } => test(project, fixtures.as_deref()),
         Command::Package { project, output } => {
             Ok(json!({"packageDigest":deployment::package(project,output)?,"root":output}))
         }
@@ -1640,7 +1641,7 @@ fn render_human(cli: &Cli, value: &Value) -> String {
         }
         Command::Test { .. } => {
             let mut out = String::new();
-            for case in value["scenarios"].as_array().into_iter().flatten() {
+            for case in value["fixtures"].as_array().into_iter().flatten() {
                 let verdict = if case["status"] == "passed" {
                     "PASS"
                 } else {

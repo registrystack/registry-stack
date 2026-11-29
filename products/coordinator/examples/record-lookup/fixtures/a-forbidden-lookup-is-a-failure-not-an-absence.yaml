@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: a-forbidden-lookup-is-a-failure-not-an-absence
+admittedAt: '2026-10-09T09:00:00Z'
+input:
+  nationalId: synthetic-1
+replies:
+  lookup:
+  - type: refused
+    code: product-forbidden
+expect:
+  path:
+  - lookup
+  state: refused
+  outcome:
+    type: none

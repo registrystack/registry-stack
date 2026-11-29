@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: expired-approval-refuses-the-read
+admittedAt: '2026-10-09T09:00:00Z'
+input:
+  collection: applications
+  recordId: 00000000-0000-4000-8000-000000000001
+  notBefore: '2026-10-09T09:30:00Z'
+  grant:
+    id: 00000000-0000-4000-8000-000000000010
+    expiresAt: 1791540000
+replies:
+  read:
+  - type: refused
+    code: credential-refused
+expect:
+  path:
+  - due
+  - read
+  state: refused
+  outcome:
+    type: none
+  workflowElapsedSeconds: 1800

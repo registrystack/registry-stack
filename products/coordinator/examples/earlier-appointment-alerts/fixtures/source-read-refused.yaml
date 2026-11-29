@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: source-read-refused
+admittedAt: '2026-10-23T09:00:00Z'
+input:
+  subscriptionId: 00000000-0000-4000-8000-000000000201
+  detailGrant:
+    id: 00000000-0000-4000-8000-000000000401
+    expiresAt: 1792749600
+replies:
+  read-subscription:
+  - type: refused
+    code: product-forbidden
+expect:
+  path:
+  - read-subscription
+  state: refused
+  outcome:
+    type: none

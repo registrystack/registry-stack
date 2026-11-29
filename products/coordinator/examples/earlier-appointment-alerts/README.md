@@ -68,7 +68,7 @@ from the adjacent `notices` Messaging project and checks the notice's computed t
 and locale. Copy regenerated contracts into those paths when you change either owning project.
 Messaging's own access profile still authorizes the live call.
 
-The deterministic scenarios cover an accepted complete-bundle alert,
+The deterministic fixtures cover an accepted complete-bundle alert,
 withdrawal after claim, a rescheduled appointment, cross-run dispatch
 suppression, and an uncertain Messaging answer recovered with `retry-same`.
 They do not prove live PostgreSQL guards, real signed grant status, Scheduling

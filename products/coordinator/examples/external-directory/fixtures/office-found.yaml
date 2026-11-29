@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: office-found
+admittedAt: '2026-10-10T09:00:00Z'
+input:
+  district: north
+replies:
+  lookup:
+  - type: success
+    value:
+      status: 200
+      body:
+        items:
+        - id: north-office
+expect:
+  path:
+  - lookup
+  - result
+  - found
+  state: completed
+  outcome:
+    type: named
+    value: office-found
+  output:
+    officeId: north-office

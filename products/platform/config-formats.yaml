@@ -3946,42 +3946,41 @@ formats:
       - pointer: /deployment/packages/*/expectedDigest
         whenOmitted: refused
     restrictingMembers: [/deployment/authentication/issuers/*/allowedClients, /deployment/authentication/issuers/*/assertionIssuers, /deployment/authentication/policies/*/subjects]
-  - id: coordinator/scenarios
+  - id: coordinator/fixture
     product: coordinator
-    title: Coordinator offline scenarios
-    files: [scenarios.yaml]
+    title: Coordinator fixture
+    files: [fixtures/*.yaml, fixtures/*.yml]
     syntax: yaml
     audience: authored
     stability: promised
     current:
-      apiVersion: id.registrystack.org/formats/coordinator/scenarios/v1alpha1
-      kind: CoordinatorScenarios
+      apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+      kind: CoordinatorFixture
       checkedBy:
         file: crates/registry-coordinator/src/scenarios.rs
         symbol: API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/coordinator/scenarios/v1alpha1
-      kind: CoordinatorScenarios
+      apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+      kind: CoordinatorFixture
     schema:
-      path: products/coordinator/generated/scenarios/scenarios.schema.json
-      id: https://id.registrystack.org/schemas/coordinator/scenarios/scenarios.v1alpha1.schema.json
+      path: products/coordinator/generated/fixture/fixture.schema.json
+      id: https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
       origin: generated
-      generator: cargo run --locked -p registry-coordinator --features schema --example scenario-schema -- --output products/coordinator/generated/scenarios
+      generator: cargo run --locked -p registry-coordinator --features schema --example fixture-schema -- --output products/coordinator/generated/fixture
       driftCheck: products/coordinator/scripts/check-schemas.sh
     reader:
       crate: registry-coordinator
       file: crates/registry-coordinator/src/scenarios.rs
       function: load
-      type: CoordinatorScenarios
+      type: CoordinatorFixture
     check: coordinatorctl check --project {project}
-    example: products/coordinator/examples/delayed-follow-up/scenarios.yaml
+    example: products/coordinator/examples/delayed-follow-up/fixtures/notice-accepted-after-virtual-wait.yaml
     conformance:
-      requiredText: /cases/0/id
+      requiredText: /id
       optionalText: none
-      integer: /cases/0/expect/workflowElapsedSeconds
+      integer: /expect/workflowElapsedSeconds
       boolean: none
-      idList: /cases
-      reference: /cases/0/expect/path/0
+      reference: /expect/path/0
     securityMembers: []
     restrictingMembers: []
   - id: coordinator/ctl-report

@@ -52,7 +52,7 @@ A case file (`cases/<id>.yaml`) has these members:
                                           example its schema declares a set
                                           (uniqueItems), the list's first
                                           item copied after its last
-                separatorCollision: {role}
+                separatorCollision: {role, documentIdRole: optional role for separate files}
                                           a local-ID definition with a `-`
                                           or `_`, copied after the list with
                                           the other separator spelling
@@ -352,6 +352,7 @@ class Site:
 
     anchors: dict[str, tuple[int, int]]
     values: dict[str, str] = field(default_factory=dict)
+    sibling_files: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -813,6 +814,28 @@ def mutate_duplicate_set_items(text: str, spec: dict[str, Any], fmt: Format) -> 
 
 
 def mutate_separator_collision(text: str, spec: dict[str, Any], fmt: Format) -> list[Variant]:
+    if spec.get("documentIdRole") and not fmt.roles.get(spec.get("role")):
+        role, pointer = role_pointer(fmt, spec["documentIdRole"])
+        _, identifier = scalar_at(compose(text), pointer, fmt, role)
+        replacement = separator_lookalike(identifier.value)
+        if replacement is None:
+            raise NotApplicable(f"the {role} member has no local identifier containing a separator")
+        changed, _ = replace_span(text, identifier, json.dumps(replacement))
+        _, changed_id = scalar_at(compose(changed), pointer, fmt, role)
+        example = Path(fmt.example)
+        sibling = f"{example.stem}_separator_collision{example.suffix}"
+        site = Site(
+            anchors={"itemId": mark(changed_id.start_mark), "firstId": mark(identifier.start_mark)},
+            values=site_values(pointer),
+            sibling_files={"itemId": sibling},
+        )
+
+        def copy_fixture(current: str, staged: Staged) -> str:
+            with staged.target.with_name(sibling).open("x", encoding="utf-8") as stream:
+                stream.write(changed)
+            return current
+
+        return [Variant(text, [site], copy_fixture)]
     role, pointer = role_pointer(fmt, spec.get("role"))
     _, node = find(compose(text), pointer)
     if node is None:
@@ -821,18 +844,27 @@ def mutate_separator_collision(text: str, spec: dict[str, Any], fmt: Format) -> 
         raise HarnessError(f"{fmt.id}: the {role} member at {pointer} is not a list with an item")
     for index, item in enumerate(node.value):
         _, identifier = child(item, "id")
-        if not isinstance(identifier, yaml.ScalarNode) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", identifier.value):
+        if not isinstance(identifier, yaml.ScalarNode):
             continue
-        value = identifier.value
-        if "-" not in value and "_" not in value:
+        replacement = separator_lookalike(identifier.value)
+        if replacement is None:
             continue
-        replacement = value.replace("-", "_") if "-" in value else value.replace("_", "-")
         variant = mutate_duplicate_item(text, spec, fmt, index)[0]
         _, copied = find(compose(variant.text), f"{pointer}/{variant.sites[0].values['index']}/id")
         assert isinstance(copied, yaml.ScalarNode)
         changed, _ = replace_span(variant.text, copied, json.dumps(replacement))
         return [Variant(changed, variant.sites)]
     raise NotApplicable(f"the {role} definition list has no local identifier containing a separator")
+
+
+def separator_lookalike(value: str) -> str | None:
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", value):
+        return None
+    if "-" in value:
+        return value.replace("-", "_")
+    if "_" in value:
+        return value.replace("_", "-")
+    return None
 
 
 def mutate_path_outside(text: str, spec: dict[str, Any], fmt: Format) -> list[Variant]:
@@ -1252,11 +1284,13 @@ def resolve_expected(
             if "formats" in spec and format_id not in spec["formats"]:
                 continue
             line, column = resolve_position(spec, operation, site)
+            sibling = site.sibling_files.get(spec.get("from", DEFAULT_FROM.get(operation)))
+            file = str(Path(target_file).with_name(sibling)) if sibling else target_file
             entry: dict[str, Any] = {
                 "severity": spec.get("severity", "error"),
                 "code": spec["code"],
                 "path": expand(spec["path"], site.values),
-                "file": project_file if spec["at"] == "project" else target_file,
+                "file": project_file if spec["at"] == "project" else file,
                 "line": line,
                 "column": column,
             }

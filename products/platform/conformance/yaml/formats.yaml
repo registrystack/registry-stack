@@ -145,6 +145,9 @@ formats:
     init: {command: "coordinatorctl init --directory {directory}", file: workflow.yaml}
   coordinator/runtime:
     init: {command: "coordinatorctl init --directory {directory}", file: runtime.yaml}
+  coordinator/fixture:
+    project: products/coordinator/examples/delayed-follow-up
+    init: {command: "coordinatorctl init --directory {directory}", file: fixtures/notice-accepted-after-virtual-wait.yaml}
   # The adapter's check reads a whole authored workspace: the example stages
   # the project directory, and copies land the pinned profile, pack, and
   # fixtures beside it where the check's flags name them. A profile or pack

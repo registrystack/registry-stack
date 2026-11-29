@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: pending-until-timeout-remains-unresolved
+admittedAt: '2026-11-12T00:00:00Z'
+input:
+  instructionRecordId: 00000000-0000-4000-8000-000000000101
+  instructionVersion: 1
+replies:
+  request-disbursement:
+  - type: success
+    value:
+      disbursementId: 00000000-0000-4000-8000-000000000201
+      instructionRecordId: 00000000-0000-4000-8000-000000000101
+      instructionId: 00000000-0000-4000-8000-000000000301
+      instructionVersion: 1
+      bindingRevision: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      simulation: true
+waits:
+  await-disbursement:
+    type: timeout
+expect:
+  path:
+  - request-disbursement
+  - await-disbursement
+  - disbursement-unresolved
+  state: completed
+  outcome:
+    type: named
+    value: disbursement-unresolved
+  output: null
+  workflowElapsedSeconds: 3600

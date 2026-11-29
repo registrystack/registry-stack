@@ -234,13 +234,38 @@ const REFERENCES: &[N] = &[
     ),
 ];
 
-pub(super) const DOCUMENTS: &[DocumentRules] = &[DocumentRules {
-    pattern: "workflow.yaml",
-    declarations: DECLARATIONS,
-    references: REFERENCES,
-    // Assets remain navigation targets; no Rhai or generated contract bytes are indexed.
-    files: &[
-        FileRule::root("functions/*/source", false),
-        FileRule::root("contracts/*/source", false),
-    ],
-}];
+const FIXTURE_REFERENCES: &[N] = &[
+    N::global("replies/$key", "Coordinator Step"),
+    N::global("recovery/$key", "Coordinator Step"),
+    N::global("waits/$key", "Coordinator Step"),
+    N::global("expect/path/*", "Coordinator Step"),
+    N {
+        only_when: Some(("type", "named")),
+        ..N::global("expect/outcome/value", "Coordinator outcome")
+    },
+];
+
+pub(super) const DOCUMENTS: &[DocumentRules] = &[
+    DocumentRules {
+        pattern: "workflow.yaml",
+        declarations: DECLARATIONS,
+        references: REFERENCES,
+        // Assets remain navigation targets; no Rhai or generated contract bytes are indexed.
+        files: &[
+            FileRule::root("functions/*/source", false),
+            FileRule::root("contracts/*/source", false),
+        ],
+    },
+    DocumentRules {
+        pattern: "fixtures/*.yaml",
+        declarations: &[],
+        references: FIXTURE_REFERENCES,
+        files: &[],
+    },
+    DocumentRules {
+        pattern: "fixtures/*.yml",
+        declarations: &[],
+        references: FIXTURE_REFERENCES,
+        files: &[],
+    },
+];

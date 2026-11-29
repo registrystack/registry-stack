@@ -168,6 +168,44 @@ fn coordinator_native_review_and_event_edges_resolve_without_claiming_external_n
 }
 
 #[test]
+fn native_fixture_step_and_outcome_references_resolve() {
+    let fixture = r#"
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: record-found
+replies:
+  <|reply-step|>read: [{type: success, value: {step: external-data}}]
+expect:
+  path: [<|path-step|>read, complete]
+  outcome: {type: named, value: <|fixture-outcome|>handled}
+"#;
+    for filename in ["fixtures/record-found.yaml", "fixtures/record-found.yml"] {
+        let project = Project::new(&[
+            file("workflow.yaml", WORKFLOW),
+            file("functions.rhai", ""),
+            file("generated/registry.json", "{}"),
+            file(filename, fixture),
+        ]);
+        let index = ProjectIndex::load_product(project.root(), ProductKind::Coordinator).unwrap();
+        assert!(index.diagnostics().is_empty(), "{:?}", index.diagnostics());
+        for (reference, target) in [
+            ("reply-step", "step"),
+            ("path-step", "step"),
+            ("fixture-outcome", "outcome"),
+        ] {
+            let definitions =
+                index.definitions_at(&project.path(filename), project.cursor(filename, reference));
+            assert_eq!(definitions.len(), 1, "{filename} {reference}");
+            assert_eq!(definitions[0].path, project.path("workflow.yaml"));
+            assert_eq!(
+                definitions[0].range.start,
+                project.cursor("workflow.yaml", target)
+            );
+        }
+    }
+}
+
+#[test]
 fn every_maintained_coordinator_workflow_has_no_invented_missing_local_references() {
     let examples =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../products/coordinator/examples");

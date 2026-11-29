@@ -1,0 +1,90 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: timeout-cancelled
+admittedAt: '2026-10-14T00:00:00Z'
+input:
+  policy:
+    id: notice-review
+    version: '1'
+    digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  subject:
+    source: notices
+    type: notice
+    id: notice-7
+    version: '3'
+    digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  requesterReference: notice-request-7
+  context:
+    mode: submitted
+    snapshot:
+      summary: A synthetic notice for review.
+replies:
+  submit:
+  - type: success
+    value:
+      requestId: 00000000-0000-4000-8000-000000000001
+      subject:
+        source: notices
+        type: notice
+        id: notice-7
+        version: '3'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: notice-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+  withdraw-timeout:
+  - type: success
+    value:
+      outcome: cancelled
+      result:
+        requestId: 00000000-0000-4000-8000-000000000001
+        subject:
+          source: notices
+          type: notice
+          id: notice-7
+          version: '3'
+          digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        policy:
+          id: notice-review
+          version: '1'
+          digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+        resultId: 00000000-0000-4000-8000-000000000002
+        status: cancelled
+        completedAt: '2026-10-14T00:01:00Z'
+        availableUntil: '2026-11-14T00:00:00Z'
+waits:
+  await-result:
+    type: timeout
+expect:
+  path:
+  - submit
+  - await-result
+  - withdraw-timeout
+  - report-timeout-withdrawal
+  state: completed
+  outcome:
+    type: named
+    value: timeout-withdrawal-result
+  output:
+    outcome: cancelled
+    result:
+      requestId: 00000000-0000-4000-8000-000000000001
+      subject:
+        source: notices
+        type: notice
+        id: notice-7
+        version: '3'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: notice-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      resultId: 00000000-0000-4000-8000-000000000002
+      status: cancelled
+      completedAt: '2026-10-14T00:01:00Z'
+      availableUntil: '2026-11-14T00:00:00Z'

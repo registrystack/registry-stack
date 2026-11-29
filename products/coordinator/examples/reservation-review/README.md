@@ -19,7 +19,7 @@ cancellation, and record `hold-expired` without confirming at or after the
 deadline. The source registry models both capacity policies, and the
 `scheduling_adapter` tests cover the Coordinator hold operations.
 
-The agreement wait is a deterministic scenario boundary. It models only a
+The agreement wait is a deterministic fixture boundary. It models only a
 completed or failed external agreement result. It is not an agreement service, signature provider, legal determination or
 authority grant.
 Likewise, a source record or reviewer decision grants no Scheduling access.
@@ -76,7 +76,7 @@ coordinatorctl check --project products/coordinator/examples/reservation-review/
 coordinatorctl test --project products/coordinator/examples/reservation-review/request-only
 ```
 
-The scenarios are deterministic composition checks. They establish routing,
+The fixtures are deterministic composition checks. They establish routing,
 source action inputs and the approval and rejection branches.
 They do not establish runtime authorization, PostgreSQL lock behavior or
 product HTTP interoperability.

@@ -1,0 +1,77 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: confirmation-report-retries-the-same-command
+admittedAt: '2026-11-12T00:00:00Z'
+input:
+  instructionRecordId: 00000000-0000-4000-8000-000000000101
+  instructionVersion: 1
+replies:
+  request-disbursement:
+  - type: success
+    value:
+      disbursementId: 00000000-0000-4000-8000-000000000201
+      instructionRecordId: 00000000-0000-4000-8000-000000000101
+      instructionId: 00000000-0000-4000-8000-000000000301
+      instructionVersion: 1
+      bindingRevision: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      simulation: true
+  record-provider-confirmation:
+  - type: uncertain
+    code: payment-outcome-unknown
+  - type: success
+    value:
+      disbursementId: 00000000-0000-4000-8000-000000000201
+      instructionRecordId: 00000000-0000-4000-8000-000000000101
+      instructionId: 00000000-0000-4000-8000-000000000301
+      instructionVersion: 1
+      bindingRevision: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      simulation: true
+      money:
+        value: '125.00'
+        currency: USD
+        scale: 2
+      providerReference: MIFOS-G2P-001
+      providerResultDigest: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+recovery:
+  record-provider-confirmation: retry-same
+waits:
+  await-disbursement:
+    type: event
+    value:
+      disbursementId: 00000000-0000-4000-8000-000000000201
+      instructionRecordId: 00000000-0000-4000-8000-000000000101
+      instructionId: 00000000-0000-4000-8000-000000000301
+      instructionVersion: 1
+      bindingRevision: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      simulation: true
+      state: provider-confirmed
+      money:
+        value: '125.00'
+        currency: USD
+        scale: 2
+      providerReference: MIFOS-G2P-001
+expect:
+  path:
+  - request-disbursement
+  - await-disbursement
+  - route-disbursement
+  - record-provider-confirmation
+  - confirmation-recorded
+  state: completed
+  outcome:
+    type: named
+    value: confirmation-recorded
+  output:
+    disbursementId: 00000000-0000-4000-8000-000000000201
+    instructionRecordId: 00000000-0000-4000-8000-000000000101
+    instructionId: 00000000-0000-4000-8000-000000000301
+    instructionVersion: 1
+    bindingRevision: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    simulation: true
+    money:
+      value: '125.00'
+      currency: USD
+      scale: 2
+    providerReference: MIFOS-G2P-001
+    providerResultDigest: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb

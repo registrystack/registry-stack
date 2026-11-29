@@ -5,7 +5,7 @@ national ID, but not the Base Registry Engine (BReg) record identifier. The run
 looks the record up with `breg.lookup-record/v1`, reads it again with
 `breg.read-record/v2`, and finishes with the record identifier, its revision
 and `observedAt`: when the Coordinator looked. The workflow, deterministic
-scenarios and runtime template form one complete project. The project has no
+fixtures and runtime template form one complete project. The project has no
 `functions.rhai`, because every mapping is a reference in `workflow.yaml`.
 
 From the repository root, run the offline authoring commands:
@@ -40,7 +40,7 @@ identifier, the revision identifier, the `etag` BReg sent, and `observedAt`.
 `observedAt` is the Coordinator's clock when the read returned. It says when the
 workflow looked, not when the fact became true.
 
-The scenarios cover a record found and read with provenance, `unresolved`
+The fixtures cover a record found and read with provenance, `unresolved`
 finishing without a change, and a forbidden lookup, which fails the run
 rather than reading as "not registered". They use synthetic replies only, so
 they do not prove BReg lookup selectors, profile grants or access policy.

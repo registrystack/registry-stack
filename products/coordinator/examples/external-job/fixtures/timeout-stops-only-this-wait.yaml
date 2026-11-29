@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: timeout-stops-only-this-wait
+admittedAt: '2026-10-14T00:00:00Z'
+input:
+  jobId: job-001
+replies:
+  read:
+  - type: success
+    value:
+      status: 200
+      body:
+        jobId: job-001
+        state: running
+waits:
+  await-terminal:
+    type: timeout
+expect:
+  path:
+  - read
+  - await-terminal
+  - stopped-waiting
+  state: completed
+  outcome:
+    type: named
+    value: job-wait-expired
+  output: null
+  workflowElapsedSeconds: 600

@@ -58,7 +58,7 @@ coordinatorctl test --project ./my-follow-up
 For subsequent commands, install the executable as the
 [deployment guide](https://docs.registrystack.org/operate/coordinator/#install-and-package) describes, or use
 that `cargo run` prefix followed by `--`. Init accepts a new or empty directory. The starter
-contains `workflow.yaml`, `functions.rhai`, `runtime.yaml`, `scenarios.yaml`, and a `.gitignore`
+contains `workflow.yaml`, `functions.rhai`, `runtime.yaml`, starter fixtures under `fixtures/`, and a `.gitignore`
 for local `.coordinator/` state.
 [Author a Coordinator workflow](https://docs.registrystack.org/configure/coordinator/) covers the
 project, its mappings, waits, and checks.

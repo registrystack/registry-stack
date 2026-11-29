@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: action-response-loss-then-declared-refusal-stays-unknown
+admittedAt: '2026-10-10T09:00:00Z'
+input:
+  applicationId: 00000000-0000-4000-8000-000000000001
+replies:
+  read-application:
+  - type: success
+    value:
+      meta:
+        registryIdentifier: applications-registry
+        datasetIdentifier: applications
+        recordTypeIdentifier: application
+      data:
+        recordIdentifier: 00000000-0000-4000-8000-000000000001
+        revisionIdentifier: revision-1
+        domainData:
+          complete: false
+          missingField: proof of address
+  request-information:
+  - type: uncertain
+    code: transport-uncertain
+  - type: declared-refusal
+    refusalCode: invalid-reason
+recovery:
+  request-information: retry-same
+expect:
+  path:
+  - read-application
+  - needs-information
+  - request-information
+  state: uncertain
+  outcome:
+    type: none

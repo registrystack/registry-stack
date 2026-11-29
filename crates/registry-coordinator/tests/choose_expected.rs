@@ -322,11 +322,14 @@ fn json_check_explain_and_offline_scenarios_preserve_both_branches() {
     let explain: Value = serde_json::from_slice(&checked.stdout).unwrap();
     assert_eq!(explained_step(&explain, "route")["expected"], "unmatched");
 
-    let scenarios = json!({
-        "apiVersion": "id.registrystack.org/formats/coordinator/scenarios/v1alpha1",
-        "kind": "CoordinatorScenarios",
-        "cases": [
-            {
+    let fixtures = root.join("fixtures");
+    fs::create_dir(&fixtures).unwrap();
+    for (name, body) in [
+        (
+            "01-matched-branch.yaml",
+            json!({
+                "apiVersion": "id.registrystack.org/formats/coordinator/fixture/v1alpha1",
+                "kind": "CoordinatorFixture",
                 "id": "matched-branch",
                 "admittedAt": "2026-10-10T09:00:00Z",
                 "input": {"score": 8},
@@ -336,8 +339,13 @@ fn json_check_explain_and_offline_scenarios_preserve_both_branches() {
                     "state": "completed",
                     "outcome": {"type": "named", "value": "high"}
                 }
-            },
-            {
+            }),
+        ),
+        (
+            "02-unmatched-branch.yaml",
+            json!({
+                "apiVersion": "id.registrystack.org/formats/coordinator/fixture/v1alpha1",
+                "kind": "CoordinatorFixture",
                 "id": "unmatched-branch",
                 "admittedAt": "2026-10-10T09:00:00Z",
                 "input": {"score": 2},
@@ -347,14 +355,11 @@ fn json_check_explain_and_offline_scenarios_preserve_both_branches() {
                     "state": "completed",
                     "outcome": {"type": "named", "value": "low"}
                 }
-            }
-        ]
-    });
-    fs::write(
-        root.join("scenarios.yaml"),
-        serde_norway::to_string(&scenarios).unwrap(),
-    )
-    .unwrap();
+            }),
+        ),
+    ] {
+        fs::write(fixtures.join(name), serde_norway::to_string(&body).unwrap()).unwrap();
+    }
     let tested = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
         .args([
             "--format",
@@ -374,6 +379,6 @@ fn json_check_explain_and_offline_scenarios_preserve_both_branches() {
     assert_eq!(report["status"], "passed");
     assert_eq!(report["passed"], 2);
     assert_eq!(report["failed"], 0);
-    assert_eq!(report["scenarios"][0]["path"], json!(["route", "high"]));
-    assert_eq!(report["scenarios"][1]["path"], json!(["route", "low"]));
+    assert_eq!(report["fixtures"][0]["path"], json!(["route", "high"]));
+    assert_eq!(report["fixtures"][1]["path"], json!(["route", "low"]));
 }

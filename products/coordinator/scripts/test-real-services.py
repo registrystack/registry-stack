@@ -1817,11 +1817,14 @@ class Journey:
         private(short_workflow, source.replace("  id: reviewed-notice\n",
             "  id: reviewed-notice-short-timeout\n").replace(
             "    timeoutSeconds: 1209600\n", "    timeoutSeconds: 2\n"))
-        short_scenarios = short_timeout_project / "scenarios.yaml"
-        scenarios = short_scenarios.read_text()
-        assert scenarios.count("workflowElapsedSeconds: 1209600") == 2
-        private(short_scenarios, scenarios.replace(
-            "workflowElapsedSeconds: 1209600", "workflowElapsedSeconds: 2"))
+        updated_fixtures = 0
+        for short_fixture in sorted((short_timeout_project / "fixtures").glob("*.yaml")):
+            text = short_fixture.read_text()
+            if "workflowElapsedSeconds: 1209600" in text:
+                updated_fixtures += text.count("workflowElapsedSeconds: 1209600")
+                private(short_fixture, text.replace(
+                    "workflowElapsedSeconds: 1209600", "workflowElapsedSeconds: 2"))
+        assert updated_fixtures == 2
         runtime, url, worker = self.coordinator_service(owner, "reviewed-notice", keys, {
             "applications": {"type": "breg", "baseUrl": self.urls["breg"],
                 "profile": "follow-up-reader",

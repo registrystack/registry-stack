@@ -12,14 +12,14 @@ coordinatorctl check --project products/coordinator/examples/decision-follow-up 
 coordinatorctl test --project products/coordinator/examples/decision-follow-up
 ```
 
-The check validates the graph, script, scenarios, and runtime configuration without
+The check validates the graph, script, fixtures, and runtime configuration without
 resolving the referenced keys or contacting a model. The tests cover a governed
 action, no action, low confidence, model refusal, product refusal, lost or
 malformed model replies, and a credential failure. The model-refusal case uses
 an OpenAI normalized reply
 to demonstrate the same authored policy with that binding. System One HTTP
 refusal instead stops the call; it cannot produce this per-question answer.
-A nonzero exit identifies the failed check or scenario; repair that case before
+A nonzero exit identifies the failed check or fixture; repair that case before
 packaging or activation.
 
 The example uses an illustrative confidence threshold of 0.8. Validate thresholds

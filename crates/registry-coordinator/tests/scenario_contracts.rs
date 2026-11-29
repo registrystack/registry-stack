@@ -62,33 +62,32 @@ fn declared_refusal_case(id: &str) -> Value {
     })
 }
 
-fn scenarios(cases: Vec<Value>) -> String {
-    // A YAML document per line keeps each case at a stable source line.
-    let mut text = format!(
-        "apiVersion: {}\nkind: {}\ncases:\n",
-        scenarios::API_VERSION,
-        scenarios::KIND
-    );
-    for case in cases {
-        text.push_str(&format!("- {}\n", serde_json::to_string(&case).unwrap()));
-    }
-    text
-}
-
 fn project(root: &Path, cases: Vec<Value>) {
     fs::write(
         root.join("workflow.yaml"),
         serde_json::to_string(&workflow()).unwrap(),
     )
     .unwrap();
-    fs::write(root.join("scenarios.yaml"), scenarios(cases)).unwrap();
+    let fixtures_dir = root.join("fixtures");
+    fs::create_dir_all(&fixtures_dir).unwrap();
+    for (index, mut case) in cases.into_iter().enumerate() {
+        let object = case.as_object_mut().unwrap();
+        object.insert("apiVersion".into(), json!(scenarios::API_VERSION));
+        object.insert("kind".into(), json!(scenarios::KIND));
+        let id = object["id"].as_str().unwrap().to_owned();
+        fs::write(
+            fixtures_dir.join(format!("{index:02}-{id}.yaml")),
+            serde_json::to_string(&case).unwrap(),
+        )
+        .unwrap();
+    }
 }
 
 fn tested(cases: Vec<Value>) -> registry_coordinator::Result<Vec<scenarios::ScenarioReport>> {
     let root = tempfile::tempdir().unwrap();
     project(root.path(), cases);
     let definition = Definition::load(root.path()).unwrap();
-    let document = scenarios::load(&root.path().join("scenarios.yaml")).unwrap();
+    let document = scenarios::load(&root.path().join("fixtures")).unwrap();
     scenarios::check(&definition, &document)
 }
 
@@ -130,19 +129,19 @@ fn a_computed_call_input_outside_the_operation_input_is_refused() {
     .err()
     .unwrap();
     assert_eq!(error.code, "scenario.call-input");
-    assert_eq!(error.field.as_deref(), Some("/cases/1"));
+    assert_eq!(error.field.as_deref(), Some(""));
     assert_eq!(error.message, INPUT_MESSAGE);
     assert_eq!(error.suggested_action.as_deref(), Some(INPUT_ACTION));
 
     let finding = checked(vec![case("number", json!(7), record(json!("v-1")))]);
     assert_eq!(finding["code"], "coordinator.scenario.call-input");
-    assert_eq!(finding["path"], "/cases/0");
+    assert_eq!(finding["path"], "");
     assert_eq!(
         finding["message"],
         format!("scenario case number: {INPUT_MESSAGE}")
     );
     assert_eq!(finding["suggestedAction"], INPUT_ACTION);
-    assert_eq!(finding["source"]["line"], 4);
+    assert_eq!(finding["source"]["line"], 1);
 }
 
 #[test]
@@ -156,7 +155,7 @@ fn a_synthetic_success_outside_the_operation_output_is_refused() {
     assert_eq!(error.code, "scenario.reply-output");
     assert_eq!(
         error.field.as_deref(),
-        Some("/cases/1/replies/read/0/value/data/revisionIdentifier")
+        Some("/replies/read/0/value/data/revisionIdentifier")
     );
     assert_eq!(error.message, OUTPUT_MESSAGE);
     assert_eq!(error.suggested_action.as_deref(), Some(OUTPUT_ACTION));
@@ -165,14 +164,14 @@ fn a_synthetic_success_outside_the_operation_output_is_refused() {
     assert_eq!(finding["code"], "coordinator.scenario.reply-output");
     assert_eq!(
         finding["path"],
-        "/cases/0/replies/read/0/value/data/revisionIdentifier"
+        "/replies/read/0/value/data/revisionIdentifier"
     );
     assert_eq!(
         finding["message"],
         format!("scenario case number: {OUTPUT_MESSAGE}")
     );
     assert_eq!(finding["suggestedAction"], OUTPUT_ACTION);
-    assert_eq!(finding["source"]["line"], 4);
+    assert_eq!(finding["source"]["line"], 1);
 }
 
 #[test]
@@ -191,7 +190,7 @@ fn a_declared_refusal_reply_is_rejected_for_an_operation_without_that_contract()
         .err()
         .unwrap();
     assert_eq!(error.code, "scenario.reply");
-    assert_eq!(error.field.as_deref(), Some("/cases/0/replies/read/0"));
+    assert_eq!(error.field.as_deref(), Some("/replies/read/0"));
     assert_eq!(
         error.message,
         "step read calls breg.read-record/v1, which cannot return a package-declared business refusal"
@@ -208,10 +207,7 @@ fn a_missing_member_is_reported_at_the_object_that_lacks_it() {
     let error = tested(vec![case("missing", json!("a-1"), reply)])
         .err()
         .unwrap();
-    assert_eq!(
-        error.field.as_deref(),
-        Some("/cases/0/replies/read/0/value/meta")
-    );
+    assert_eq!(error.field.as_deref(), Some("/replies/read/0/value/meta"));
     assert_eq!(
         error.message,
         "expected the required member datasetIdentifier at /meta in a success reply to step read, as the breg.read-record/v1 output declares; the synthetic value does not match"

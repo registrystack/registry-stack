@@ -1,0 +1,94 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: consent-revoked-after-approval
+admittedAt: '2026-10-12T09:00:00Z'
+input:
+  applicationId: 00000000-0000-4000-8000-000000000001
+  applicationRevision: '3'
+  applicationDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+replies:
+  read-for-review:
+  - type: success
+    value:
+      '@context': https://id.registrystack.org/contexts/registry-record/v1
+      data:
+        recordIdentifier: 00000000-0000-4000-8000-000000000001
+        revisionIdentifier: '3'
+        domainData:
+          applicantName: Amina Example
+          benefitProgram: housing-support
+          requestedAmount: 1200
+          email: person@example.invalid
+          noticeAllowed: true
+      meta:
+        registryIdentifier: coordinator-source
+        datasetIdentifier: synthetic-applications
+        recordTypeIdentifier: application
+  submit-review:
+  - type: success
+    value:
+      requestId: 00000000-0000-4000-8000-000000000010
+      subject:
+        source: applications
+        type: application
+        id: 00000000-0000-4000-8000-000000000001
+        version: '3'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: application-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+  read-for-notice:
+  - type: success
+    value:
+      '@context': https://id.registrystack.org/contexts/registry-record/v1
+      data:
+        recordIdentifier: 00000000-0000-4000-8000-000000000001
+        revisionIdentifier: '4'
+        domainData:
+          applicantName: Amina Example
+          benefitProgram: housing-support
+          requestedAmount: 1200
+          email: person@example.invalid
+          noticeAllowed: false
+      meta:
+        registryIdentifier: coordinator-source
+        datasetIdentifier: synthetic-applications
+        recordTypeIdentifier: application
+waits:
+  await-review:
+    type: event
+    value:
+      resultId: 00000000-0000-4000-8000-000000000011
+      requestId: 00000000-0000-4000-8000-000000000010
+      subject:
+        source: applications
+        type: application
+        id: 00000000-0000-4000-8000-000000000001
+        version: '3'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: application-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      status: approved
+      outcome: approved
+      completedAt: '2026-10-13T09:00:00Z'
+      availableUntil: '2026-11-13T09:00:00Z'
+expect:
+  path:
+  - read-for-review
+  - verify-review-subject
+  - submit-review
+  - await-review
+  - decide
+  - read-for-notice
+  - verify-notice
+  - notice-permission-gone
+  state: completed
+  outcome:
+    type: named
+    value: notice-permission-gone

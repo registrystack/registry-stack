@@ -2,7 +2,7 @@
 
 Use this reviewed example for one current eligibility read, a durable wait, one
 approved appointment and a separate accepted notice. The workflow, pure
-functions, deterministic scenarios and runtime template form one complete
+functions, deterministic fixtures and runtime template form one complete
 project. Configure the owning product policies before sending real work.
 
 ```sh

@@ -11,9 +11,8 @@ use crate::{
 use chrono::{DateTime, Utc};
 use registry_platform_config::AuthoredExpressions;
 use registry_platform_yaml::{
-    local_id_collision_diagnostics, ApiVersion, AuthoredId, BoundedU32, Diagnostic, Document,
-    EnvelopeRule, Expect, ForeignValue, FormatSpec, Identified, Invalid, LocalId, Reader, Severity,
-    UniqueIdList, UniqueList,
+    lookalike_local_id_pairs, ApiVersion, BoundedU32, Diagnostic, Document, EnvelopeRule, Expect,
+    ForeignValue, FormatSpec, Invalid, LocalId, Reader, Severity, Source, UniqueList,
 };
 use registry_review_protocol::{ReviewRequestAccepted, ReviewResult};
 use serde::{Deserialize, Serialize};
@@ -24,12 +23,18 @@ use std::{
     path::Path,
 };
 
-pub const API_VERSION: &str = "id.registrystack.org/formats/coordinator/scenarios/v1alpha1";
-pub const KIND: &str = "CoordinatorScenarios";
+pub const API_VERSION: &str = "id.registrystack.org/formats/coordinator/fixture/v1alpha1";
+pub const KIND: &str = "CoordinatorFixture";
 pub const SCHEMA_ID: &str =
-    "https://id.registrystack.org/schemas/coordinator/scenarios/scenarios.v1alpha1.schema.json";
-/// The file a scenario refusal names before it is placed in a project.
-const SCENARIOS_FILE: &str = "scenarios.yaml";
+    "https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json";
+/// The project directory holding authored offline fixture files.
+pub const FIXTURES_DIR: &str = "fixtures";
+/// The sentinel file name a case refusal carries before it is placed in its fixture document.
+const SCENARIOS_FILE: &str = "fixture.yaml";
+/// The most fixture files one project may declare.
+pub const MAX_FIXTURES_PER_PROJECT: usize = 64;
+/// The most directory entries scanned inside a `fixtures/` directory.
+pub(crate) const MAX_FIXTURES_DIR_ENTRIES: usize = 1024;
 /// The most synthetic replies one call step may declare. The `replies` field
 /// documentation states the same number.
 const MAX_REPLIES_PER_STEP: usize = 8;
@@ -43,24 +48,15 @@ const FORMAT: FormatSpec<'static> = FormatSpec {
 };
 
 // The authored format is separate from the stable offline execution types.
-/// Offline cases for one workflow: each runs the workflow from a start input
+/// One offline fixture for a workflow: runs the workflow from a start input
 /// against synthetic product replies on a virtual clock, and states where the
-/// run must end. `coordinatorctl test` runs them; no product is contacted.
+/// run must end. `coordinatorctl test` runs every fixture under `fixtures/`;
+/// no product is contacted.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct CoordinatorScenarios {
-    /// The cases, 1 to 64, each with a unique `id`.
-    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 64)))]
-    cases: UniqueIdList<AuthoredScenario>,
-}
-
-/// One run of the workflow, from admission to where it stops.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-struct AuthoredScenario {
-    /// The case name test reports.
+pub struct CoordinatorFixture {
+    /// The fixture name test reports, unique across the project's fixtures.
     id: LocalId,
     /// The RFC 3339 instant the run is admitted; the virtual clock starts
     /// here and moves only to the instants waits select.
@@ -85,12 +81,6 @@ struct AuthoredScenario {
     waits: BTreeMap<LocalId, AuthoredWait>,
     /// Where the run must stop.
     expect: AuthoredExpectation,
-}
-
-impl Identified for AuthoredScenario {
-    fn id(&self) -> &str {
-        self.id.as_str()
-    }
 }
 
 #[derive(Deserialize)]
@@ -145,7 +135,7 @@ enum AuthoredReply {
     /// operation's pinned interpretation Function turns it into an accepted
     /// result, a declared refusal or an uncertain outcome, as it would at run
     /// time. The status must be one the worker hands to that Function: a
-    /// redirect, a 429 or a 5xx never reaches it, so a scenario models those
+    /// redirect, a 429 or a 5xx never reaches it, so a fixture models those
     /// with an `uncertain` or `retryable` reply.
     Response {
         /// The complete `{status, body}` response, which must satisfy the
@@ -262,7 +252,7 @@ struct AuthoredExpectation {
     workflow_elapsed_seconds: Option<BoundedU32<0, 31_536_000>>,
 }
 
-/// A state a scenario run stops in: `completed` (a finish step ran),
+/// A state a fixture run stops in: `completed` (a finish step ran),
 /// `refused`, `retryable`, `uncertain`, `cancelled` (a waiting run was
 /// cancelled), `timed-out` (a wait's timeout passed
 /// and the wait has no `onTimeout`), or `deadline-exceeded` (the workflow
@@ -415,26 +405,36 @@ pub struct ScenarioReport {
     pub frozen_commands: usize,
 }
 
-pub fn load(path: &Path) -> Result<ScenarioDocument> {
-    load_with_document(path).map(|(scenarios, _)| scenarios)
+/// One decoded fixture file with its source document for positioned diagnostics.
+pub(crate) struct LoadedFixture {
+    pub scenario: Scenario,
+    pub document: Document,
 }
 
-/// Load a scenarios file with the document its findings are placed in.
-pub(crate) fn load_with_document(path: &Path) -> Result<(ScenarioDocument, Document)> {
+/// Load every fixture from a directory (`fixtures/`) or a single fixture file.
+pub fn load(path: &Path) -> Result<ScenarioDocument> {
+    let loaded = load_fixtures(path)?;
+    Ok(ScenarioDocument {
+        cases: loaded.into_iter().map(|fixture| fixture.scenario).collect(),
+    })
+}
+
+/// Load one regular fixture file with the document its findings are placed in.
+pub(crate) fn load_file(path: &Path) -> Result<LoadedFixture> {
     let unreadable = || {
         error(
             "scenario.read",
             "",
-            "the scenarios file could not be read",
-            "Make the scenarios file a readable regular file, then rerun test.",
+            "the fixture file could not be read",
+            "Make the fixture file a readable regular file, then rerun test.",
         )
         .at(path, "")
     };
     let metadata = std::fs::symlink_metadata(path).map_err(|failure| {
         if failure.kind() == std::io::ErrorKind::NotFound {
-            CoordinatorError::new("scenario.missing", "the scenarios file is missing")
+            CoordinatorError::new("scenario.missing", "the fixture file is missing")
                 .at(path, "/")
-                .suggest("Add scenarios.yaml beside workflow.yaml with at least one case (coordinatorctl init writes a starter), or name another file with --scenarios.")
+                .suggest("Add CoordinatorFixture YAML files under fixtures/ beside workflow.yaml (coordinatorctl init writes a starter), or name another fixture path with --fixtures.")
         } else {
             unreadable()
         }
@@ -443,8 +443,8 @@ pub(crate) fn load_with_document(path: &Path) -> Result<(ScenarioDocument, Docum
         return Err(error(
             "scenario.bound",
             "",
-            "the scenarios path is not a regular file",
-            "Replace the link or special file with a regular scenarios file.",
+            "the fixture path is not a regular file",
+            "Replace the link or special file with a regular fixture file.",
         )
         .at(path, ""));
     }
@@ -454,45 +454,254 @@ pub(crate) fn load_with_document(path: &Path) -> Result<(ScenarioDocument, Docum
         .take(MAX_SCENARIO_BYTES + 1)
         .read_to_end(&mut source)
         .map_err(|_| unreadable())?;
-    decode_document(&source, &path.display().to_string())
+    let (scenario, document) = decode_fixture_bytes(&source, &path.display().to_string())?;
+    Ok(LoadedFixture { scenario, document })
 }
 
-/// Decode authored scenarios through the shared reader, keeping positioned findings.
+/// Load every fixture under a directory (`fixtures/`) or a single fixture file,
+/// enforcing cross-file unique IDs and separator-lookalike checks.
+pub(crate) fn load_fixtures(path: &Path) -> Result<Vec<LoadedFixture>> {
+    load_fixtures_with_mode(path, true)
+}
+
+/// Load every fixture under a project's `fixtures/` directory, refusing
+/// non-directories, symbolic links, nested child directories, and empty directories.
+pub(crate) fn load_fixtures_directory(path: &Path) -> Result<Vec<LoadedFixture>> {
+    load_fixtures_with_mode(path, false)
+}
+
+fn load_fixtures_with_mode(path: &Path, allow_single_file: bool) -> Result<Vec<LoadedFixture>> {
+    let unreadable = || {
+        error(
+            "scenario.read",
+            "",
+            "the fixtures path could not be read",
+            "Make fixtures/ a readable directory of regular YAML files, then rerun test.",
+        )
+        .at(path, "")
+    };
+    let metadata = std::fs::symlink_metadata(path).map_err(|failure| {
+        if failure.kind() == std::io::ErrorKind::NotFound {
+            CoordinatorError::new("scenario.missing", "the fixtures directory is missing")
+                .at(path, "/")
+                .suggest("Add CoordinatorFixture YAML files under fixtures/ beside workflow.yaml (coordinatorctl init writes a starter), or name another fixture path with --fixtures.")
+        } else {
+            unreadable()
+        }
+    })?;
+    if metadata.file_type().is_symlink() {
+        return Err(error(
+            "scenario.bound",
+            "",
+            "the fixtures path is a symbolic link",
+            "Replace the link with a regular fixtures/ directory or regular fixture file.",
+        )
+        .at(path, ""));
+    }
+    if metadata.is_file() {
+        if allow_single_file {
+            return Ok(vec![load_file(path)?]);
+        }
+        return Err(error(
+            "scenario.bound",
+            "",
+            "the project fixtures path must be a regular directory",
+            "Replace fixtures with a regular directory holding CoordinatorFixture YAML files.",
+        )
+        .at(path, ""));
+    }
+    if !metadata.is_dir() {
+        return Err(error(
+            "scenario.bound",
+            "",
+            if allow_single_file {
+                "the fixtures path is neither a directory nor a regular file"
+            } else {
+                "the project fixtures path must be a regular directory"
+            },
+            if allow_single_file {
+                "Use a fixtures/ directory of regular YAML files or a single fixture file."
+            } else {
+                "Replace fixtures with a regular directory holding CoordinatorFixture YAML files."
+            },
+        )
+        .at(path, ""));
+    }
+    let mut entries = std::fs::read_dir(path)
+        .map_err(|_| unreadable())?
+        .take(MAX_FIXTURES_DIR_ENTRIES + 1)
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(|_| unreadable())?;
+    if entries.len() > MAX_FIXTURES_DIR_ENTRIES {
+        let mut diagnostic = Diagnostic::error(
+            "coordinator.project.too-many-files",
+            "",
+            format!("the fixtures directory exceeds {MAX_FIXTURES_DIR_ENTRIES} entries"),
+            "Keep at most 64 fixture files under fixtures/.",
+        );
+        diagnostic.source = Some(Source {
+            file: path.display().to_string(),
+            line: None,
+            column: None,
+        });
+        return Err(CoordinatorError::from_diagnostics(&[diagnostic]));
+    }
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    let mut yaml_entries = Vec::new();
+    let mut diagnostics = Vec::new();
+    for entry in entries {
+        let entry_path = entry.path();
+        let kind = entry.file_type().map_err(|_| unreadable())?;
+        if kind.is_dir() {
+            let mut diagnostic = Diagnostic::error(
+                "coordinator.project.unread-directory",
+                "",
+                "fixtures/ contains a child directory; fixture files must sit directly under fixtures/",
+                "Move CoordinatorFixture YAML files directly into fixtures/ and remove nested directories.",
+            );
+            diagnostic.source = Some(Source {
+                file: entry_path.display().to_string(),
+                line: None,
+                column: None,
+            });
+            diagnostics.push(diagnostic);
+            continue;
+        }
+        if matches!(
+            entry_path.extension().and_then(|value| value.to_str()),
+            Some("yaml" | "yml")
+        ) {
+            yaml_entries.push(entry_path);
+        }
+    }
+    if yaml_entries.is_empty() {
+        if !diagnostics.is_empty() {
+            let mut missing = Diagnostic::error(
+                "coordinator.scenario.missing",
+                "/",
+                "the fixtures directory has no fixture files",
+                "Add at least one CoordinatorFixture YAML file under fixtures/ (coordinatorctl init writes a starter), or name another fixture path with --fixtures.",
+            );
+            missing.source = Some(Source {
+                file: path.display().to_string(),
+                line: None,
+                column: None,
+            });
+            diagnostics.push(missing);
+            return Err(CoordinatorError::from_diagnostics(&diagnostics));
+        }
+        return Err(
+            CoordinatorError::new("scenario.missing", "the fixtures directory has no fixture files")
+                .at(path, "/")
+                .suggest("Add at least one CoordinatorFixture YAML file under fixtures/ (coordinatorctl init writes a starter), or name another fixture path with --fixtures."),
+        );
+    }
+    if yaml_entries.len() > MAX_FIXTURES_PER_PROJECT {
+        let mut diagnostic = Diagnostic::error(
+            "coordinator.scenarios.invalid-length",
+            "",
+            format!("expected from 1 to {MAX_FIXTURES_PER_PROJECT} fixture files"),
+            "Keep at most 64 fixture files under fixtures/.",
+        );
+        diagnostic.source = Some(Source {
+            file: path.display().to_string(),
+            line: None,
+            column: None,
+        });
+        diagnostics.push(diagnostic);
+        return Err(CoordinatorError::from_diagnostics(&diagnostics));
+    }
+    let mut loaded = Vec::new();
+    for file in yaml_entries {
+        match load_file(&file) {
+            Ok(fixture) => loaded.push(fixture),
+            Err(failure) => diagnostics.extend(failure.report().into_diagnostics()),
+        }
+    }
+    diagnostics.extend(fixture_id_diagnostics(&loaded));
+    if !diagnostics.is_empty() {
+        return Err(CoordinatorError::from_diagnostics(&diagnostics));
+    }
+    Ok(loaded)
+}
+
+/// Check that every loaded fixture declares a distinct `id` and no two IDs
+/// collide after `-` / `_` normalization (CFG-ID-8).
+pub(crate) fn fixture_id_diagnostics(fixtures: &[LoadedFixture]) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+    for (index, fixture) in fixtures.iter().enumerate() {
+        let id = fixture.scenario.name.as_str();
+        if let Some(&first_index) = seen.get(id) {
+            let mut diagnostic = fixture.document.diagnostic_at_value(
+                Severity::Error,
+                "config.duplicate-id",
+                "/id",
+                &format!("duplicate fixture id `{id}`"),
+                "Give each fixture under fixtures/ a distinct id.",
+            );
+            fixtures[first_index].document.add_related_value(
+                &mut diagnostic,
+                "/id",
+                format!("first defined as `{id}` here"),
+            );
+            diagnostics.push(diagnostic);
+        } else {
+            seen.insert(id, index);
+        }
+    }
+    for (first_index, second_index) in lookalike_local_id_pairs(
+        fixtures
+            .iter()
+            .map(|fixture| fixture.scenario.name.as_str()),
+    ) {
+        let first = &fixtures[first_index];
+        let second = &fixtures[second_index];
+        let message = format!(
+            "local identifiers `{}` and `{}` differ only by `-` versus `_`",
+            first.scenario.name, second.scenario.name
+        );
+        let mut diagnostic = second.document.diagnostic_at_value(
+            Severity::Error,
+            "coordinator.scenarios.case-id-collision",
+            "/id",
+            &message,
+            "Rename one identifier so the two definitions remain distinct after separator normalization.",
+        );
+        first.document.add_related_value(
+            &mut diagnostic,
+            "/id",
+            format!("the other definition is `{}`", first.scenario.name),
+        );
+        diagnostics.push(diagnostic);
+    }
+    diagnostics
+}
+
+/// Decode one authored fixture through the shared reader, keeping positioned findings.
 pub fn decode(source: &str, file: &str) -> Result<ScenarioDocument> {
     decode_bytes(source.as_bytes(), file)
 }
 
 pub(crate) fn decode_bytes(source: &[u8], file: &str) -> Result<ScenarioDocument> {
-    decode_document(source, file).map(|(scenarios, _)| scenarios)
+    decode_fixture_bytes(source, file).map(|(scenario, _)| ScenarioDocument {
+        cases: vec![scenario],
+    })
 }
 
-fn decode_document(source: &[u8], file: &str) -> Result<(ScenarioDocument, Document)> {
+pub(crate) fn decode_fixture_bytes(source: &[u8], file: &str) -> Result<(Scenario, Document)> {
     let mut hook = AuthoredExpressions;
     let decoded = Reader::new(file)
         .with_hook(&mut hook)
-        .decode::<CoordinatorScenarios>(source, &Expect::one(&FORMAT))
+        .decode::<CoordinatorFixture>(source, &Expect::one(&FORMAT))
         .map_err(CoordinatorError::from_report)?;
-    let scenarios = decoded.value.into_document(&decoded.document)?;
-    Ok((scenarios, decoded.document))
+    let scenario = decoded.value.into_scenario(&decoded.document)?;
+    Ok((scenario, decoded.document))
 }
 
-impl CoordinatorScenarios {
-    fn into_document(self, document: &Document) -> Result<ScenarioDocument> {
-        let pointers = self
-            .cases
-            .iter()
-            .enumerate()
-            .map(|(index, case)| (case.id.as_str(), format!("/cases/{index}/id")))
-            .collect::<Vec<_>>();
-        let entries = pointers
-            .iter()
-            .map(|(id, pointer)| AuthoredId::at_value(id, pointer))
-            .collect::<Vec<_>>();
-        let mut findings = local_id_collision_diagnostics(
-            document,
-            "coordinator.scenarios.case-id-collision",
-            &entries,
-        );
+impl CoordinatorFixture {
+    fn into_scenario(self, document: &Document) -> Result<Scenario> {
+        let mut findings = Vec::new();
         let mut bound = |pointer: &str, valid: bool, message: &str| {
             if !valid {
                 findings.push(document.diagnostic_at_value(
@@ -505,151 +714,139 @@ impl CoordinatorScenarios {
             }
         };
         bound(
-            "/cases",
-            (1..=64).contains(&self.cases.len()),
-            "expected from 1 to 64 scenario cases",
+            "/replies",
+            self.replies.len() <= 64,
+            "expected at most 64 reply steps",
         );
-        for (index, case) in self.cases.iter().enumerate() {
-            let path = format!("/cases/{index}");
+        bound(
+            "/recovery",
+            self.recovery.len() <= 64,
+            "expected at most 64 recovery steps",
+        );
+        bound(
+            "/waits",
+            self.waits.len() <= 64,
+            "expected at most 64 wait steps",
+        );
+        bound(
+            "/expect/path",
+            (1..=64).contains(&self.expect.path.len()),
+            "expected from 1 to 64 visited steps",
+        );
+        for (step, replies) in &self.replies {
             bound(
-                &format!("{path}/replies"),
-                case.replies.len() <= 64,
-                "expected at most 64 reply steps",
+                &format!("/replies/{step}"),
+                (1..=MAX_REPLIES_PER_STEP).contains(&replies.len()),
+                &format!("expected from 1 to {MAX_REPLIES_PER_STEP} synthetic replies"),
             );
-            bound(
-                &format!("{path}/recovery"),
-                case.recovery.len() <= 64,
-                "expected at most 64 recovery steps",
-            );
-            bound(
-                &format!("{path}/waits"),
-                case.waits.len() <= 64,
-                "expected at most 64 wait steps",
-            );
-            bound(
-                &format!("{path}/expect/path"),
-                (1..=64).contains(&case.expect.path.len()),
-                "expected from 1 to 64 visited steps",
-            );
-            for (step, replies) in &case.replies {
-                bound(
-                    &format!("{path}/replies/{step}"),
-                    (1..=MAX_REPLIES_PER_STEP).contains(&replies.len()),
-                    &format!("expected from 1 to {MAX_REPLIES_PER_STEP} synthetic replies"),
-                );
+        }
+        let admitted_at = match DateTime::parse_from_rfc3339(&self.admitted_at) {
+            Ok(timestamp) => Some(timestamp.with_timezone(&Utc)),
+            Err(_) => {
+                findings.push(document.diagnostic_at_value(
+                    Severity::Error,
+                    "coordinator.scenarios.invalid-timestamp",
+                    "/admittedAt",
+                    "expected an RFC 3339 timestamp",
+                    "Write the admission instant with an explicit offset.",
+                ));
+                None
             }
-        }
-        let mut cases = Vec::new();
-        for (index, case) in self.cases.into_iter().enumerate() {
-            let path = format!("/cases/{index}");
-            let admitted_at = match DateTime::parse_from_rfc3339(&case.admitted_at) {
-                Ok(timestamp) => timestamp.with_timezone(&Utc),
-                Err(_) => {
-                    findings.push(document.diagnostic_at_value(
-                        Severity::Error,
-                        "coordinator.scenarios.invalid-timestamp",
-                        &format!("{path}/admittedAt"),
-                        "expected an RFC 3339 timestamp",
-                        "Write the admission instant with an explicit offset.",
-                    ));
-                    continue;
-                }
-            };
-            cases.push(Scenario {
-                name: case.id.into_string(),
-                admitted_at,
-                input: case.input.into_value(),
-                replies: case
-                    .replies
-                    .into_iter()
-                    .map(|(step, replies)| {
-                        (
-                            step.into_string(),
-                            replies
-                                .into_iter()
-                                .map(|reply| match reply {
-                                    AuthoredReply::Success { value } => Reply::Success {
-                                        success: value.into_value(),
-                                    },
-                                    AuthoredReply::Retryable { code } => Reply::Retryable {
-                                        retryable: code.into_string(),
-                                    },
-                                    AuthoredReply::Refused { code } => Reply::Refused {
-                                        refused: code.into_string(),
-                                    },
-                                    AuthoredReply::DeclaredRefusal { refusal_code } => {
-                                        Reply::DeclaredRefusal {
-                                            declared_refusal: refusal_code.0,
-                                        }
-                                    }
-                                    AuthoredReply::Uncertain { code } => Reply::Uncertain {
-                                        uncertain: code.into_string(),
-                                    },
-                                    AuthoredReply::ReceiptExpired {} => Reply::ReceiptExpired {
-                                        receipt_expired: true,
-                                    },
-                                    AuthoredReply::Response { value } => Reply::Response {
-                                        response: value.into_value(),
-                                    },
-                                })
-                                .collect(),
-                        )
-                    })
-                    .collect(),
-                recovery: case
-                    .recovery
-                    .into_iter()
-                    .map(|(step, recovery)| (step.into_string(), recovery))
-                    .collect(),
-                waits: case
-                    .waits
-                    .into_iter()
-                    .map(|(step, wait)| {
-                        (
-                            step.into_string(),
-                            match wait {
-                                AuthoredWait::Event { value } => Wait::Event {
-                                    value: value.into_value(),
-                                },
-                                AuthoredWait::Observations { responses } => Wait::Observations {
-                                    responses: responses
-                                        .into_iter()
-                                        .map(ForeignValue::into_value)
-                                        .collect(),
-                                },
-                                AuthoredWait::Timeout {} => Wait::Timeout,
-                                AuthoredWait::Cancel {} => Wait::Cancel,
-                            },
-                        )
-                    })
-                    .collect(),
-                expect: Expectation {
-                    path: case
-                        .expect
-                        .path
-                        .into_iter()
-                        .map(LocalId::into_string)
-                        .collect(),
-                    state: case.expect.state.name().into(),
-                    skip_outcome_check: case.expect.outcome.is_none(),
-                    outcome: match case.expect.outcome {
-                        Some(ExpectedOutcome::Named { value }) => Some(value.into_string()),
-                        Some(ExpectedOutcome::None {}) | None => None,
-                    },
-                    output: case.expect.output.map(ForeignValue::into_value),
-                    elapsed_seconds: case
-                        .expect
-                        .workflow_elapsed_seconds
-                        .map(|seconds| i64::from(seconds.get())),
-                },
-            });
-        }
+        };
         if !findings.is_empty() {
             return Err(CoordinatorError::from_report(
                 document.report_with(findings),
             ));
         }
-        Ok(ScenarioDocument { cases })
+        let admitted_at = admitted_at.expect("validated timestamp");
+        Ok(Scenario {
+            name: self.id.into_string(),
+            admitted_at,
+            input: self.input.into_value(),
+            replies: self
+                .replies
+                .into_iter()
+                .map(|(step, replies)| {
+                    (
+                        step.into_string(),
+                        replies
+                            .into_iter()
+                            .map(|reply| match reply {
+                                AuthoredReply::Success { value } => Reply::Success {
+                                    success: value.into_value(),
+                                },
+                                AuthoredReply::Retryable { code } => Reply::Retryable {
+                                    retryable: code.into_string(),
+                                },
+                                AuthoredReply::Refused { code } => Reply::Refused {
+                                    refused: code.into_string(),
+                                },
+                                AuthoredReply::DeclaredRefusal { refusal_code } => {
+                                    Reply::DeclaredRefusal {
+                                        declared_refusal: refusal_code.0,
+                                    }
+                                }
+                                AuthoredReply::Uncertain { code } => Reply::Uncertain {
+                                    uncertain: code.into_string(),
+                                },
+                                AuthoredReply::ReceiptExpired {} => Reply::ReceiptExpired {
+                                    receipt_expired: true,
+                                },
+                                AuthoredReply::Response { value } => Reply::Response {
+                                    response: value.into_value(),
+                                },
+                            })
+                            .collect(),
+                    )
+                })
+                .collect(),
+            recovery: self
+                .recovery
+                .into_iter()
+                .map(|(step, recovery)| (step.into_string(), recovery))
+                .collect(),
+            waits: self
+                .waits
+                .into_iter()
+                .map(|(step, wait)| {
+                    (
+                        step.into_string(),
+                        match wait {
+                            AuthoredWait::Event { value } => Wait::Event {
+                                value: value.into_value(),
+                            },
+                            AuthoredWait::Observations { responses } => Wait::Observations {
+                                responses: responses
+                                    .into_iter()
+                                    .map(ForeignValue::into_value)
+                                    .collect(),
+                            },
+                            AuthoredWait::Timeout {} => Wait::Timeout,
+                            AuthoredWait::Cancel {} => Wait::Cancel,
+                        },
+                    )
+                })
+                .collect(),
+            expect: Expectation {
+                path: self
+                    .expect
+                    .path
+                    .into_iter()
+                    .map(LocalId::into_string)
+                    .collect(),
+                state: self.expect.state.name().into(),
+                skip_outcome_check: self.expect.outcome.is_none(),
+                outcome: match self.expect.outcome {
+                    Some(ExpectedOutcome::Named { value }) => Some(value.into_string()),
+                    Some(ExpectedOutcome::None {}) | None => None,
+                },
+                output: self.expect.output.map(ForeignValue::into_value),
+                elapsed_seconds: self
+                    .expect
+                    .workflow_elapsed_seconds
+                    .map(|seconds| i64::from(seconds.get())),
+            },
+        })
     }
 }
 
@@ -687,8 +884,8 @@ fn waits_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
 }
 
 #[cfg(feature = "schema")]
-pub fn scenario_schema() -> std::result::Result<String, serde_json::Error> {
-    let mut schema = serde_json::to_value(schemars::schema_for!(CoordinatorScenarios))?;
+pub fn fixture_schema() -> std::result::Result<String, serde_json::Error> {
+    let mut schema = serde_json::to_value(schemars::schema_for!(CoordinatorFixture))?;
     crate::schema::finish(&mut schema, API_VERSION, KIND, SCHEMA_ID);
     Ok(format!("{}\n", serde_json::to_string_pretty(&schema)?))
 }
@@ -1861,13 +2058,12 @@ pub fn check(definition: &Definition, document: &ScenarioDocument) -> Result<Vec
     document
         .cases
         .iter()
-        .enumerate()
-        .map(|(index, scenario)| {
+        .map(|scenario| {
             run(definition, scenario).map_err(|error| {
                 if error.file.as_deref().map(std::path::PathBuf::as_path)
                     == Some(Path::new(SCENARIOS_FILE))
                 {
-                    let pointer = case_pointer(&error, index);
+                    let pointer = case_pointer(&error);
                     error.at(SCENARIOS_FILE, pointer)
                 } else {
                     error
@@ -1877,20 +2073,21 @@ pub fn check(definition: &Definition, document: &ScenarioDocument) -> Result<Vec
         .collect()
 }
 
-/// Every case of one project's scenarios, as `check` and `test` both report
-/// them. Each refusal is placed where it was authored: in the workflow when a
-/// step refused the value it computed, otherwise in the case. One refusal
-/// that several cases reach is reported once and names each of them.
-pub(crate) fn run_project(
+/// Every fixture of one project, as `check` and `test` both report them. Each
+/// refusal is placed where it was authored: in the workflow when a step
+/// refused the value it computed, otherwise in the fixture file. One workflow
+/// refusal that several fixtures reach is reported once and names each of them.
+pub(crate) fn run_fixtures(
     definition: &Definition,
     workflow: &Document,
-    document: &Document,
-    scenarios: &ScenarioDocument,
+    fixtures: &[LoadedFixture],
 ) -> (Vec<Value>, Vec<Diagnostic>) {
     let mut found: Vec<(Diagnostic, Vec<&str>)> = Vec::new();
     let mut cases = Vec::new();
-    for (index, scenario) in scenarios.cases.iter().enumerate() {
-        let unknown = unknown_references(definition, document, index, scenario);
+    for fixture in fixtures {
+        let scenario = &fixture.scenario;
+        let document = &fixture.document;
+        let unknown = unknown_references(definition, document, scenario);
         let (mut value, findings) = if !unknown.is_empty() {
             (json!({"name": scenario.name}), unknown)
         } else {
@@ -1898,9 +2095,9 @@ pub(crate) fn run_project(
                 Ok(report) => {
                     let findings = mismatches(scenario, &report)
                         .into_iter()
-                        .flat_map(|mismatch| placed(mismatch, index, workflow, document))
+                        .flat_map(|mismatch| placed(mismatch, workflow, document))
                         .collect();
-                    // A case reports its name, its verdict and the declared
+                    // A fixture reports its name, its verdict and the declared
                     // steps, state and outcome its run reached; the values
                     // its run computed stay out of the report.
                     (
@@ -1915,7 +2112,7 @@ pub(crate) fn run_project(
                 }
                 Err(refused) => (
                     json!({"name": scenario.name}),
-                    placed(refused, index, workflow, document),
+                    placed(refused, workflow, document),
                 ),
             }
         };
@@ -1943,12 +2140,11 @@ pub(crate) fn run_project(
     (cases, diagnostics)
 }
 
-/// Steps and outcomes a case names that the workflow does not declare.
-/// Running such a case would only report them again as a later refusal.
+/// Steps and outcomes a fixture names that the workflow does not declare.
+/// Running such a fixture would only report them again as a later refusal.
 fn unknown_references(
     definition: &Definition,
     document: &Document,
-    index: usize,
     scenario: &Scenario,
 ) -> Vec<Diagnostic> {
     let workflow = &definition.workflow;
@@ -1969,7 +2165,7 @@ fn unknown_references(
         findings.push(document.diagnostic_at_value(
             Severity::Error,
             "coordinator.scenarios.unknown-reference",
-            &format!("/cases/{index}{pointer}"),
+            &pointer,
             &message,
             &action,
         ));
@@ -2026,14 +2222,9 @@ fn unknown_references(
     findings
 }
 
-/// The findings of one refusal from case `index`, placed in the workflow
-/// when a step refused what it computed, and otherwise in the case.
-fn placed(
-    refused: CoordinatorError,
-    index: usize,
-    workflow: &Document,
-    document: &Document,
-) -> Vec<Diagnostic> {
+/// The findings of one refusal from a fixture, placed in the workflow when a
+/// step refused what it computed, and otherwise in the fixture document.
+fn placed(refused: CoordinatorError, workflow: &Document, document: &Document) -> Vec<Diagnostic> {
     if refused.file.as_deref().map(std::path::PathBuf::as_path) == Some(Path::new("workflow.yaml"))
     {
         return authoring::positioned(workflow, refused)
@@ -2043,7 +2234,7 @@ fn placed(
     if !refused.diagnostics.is_empty() {
         return refused.diagnostics.into_vec();
     }
-    let pointer = case_pointer(&refused, index);
+    let pointer = case_pointer(&refused);
     refused
         .report()
         .into_diagnostics()
@@ -2060,11 +2251,10 @@ fn placed(
         .collect()
 }
 
-/// Where a refusal from `run` sits in its scenario document: inside case
-/// `index`, at the pointer a refusal carries relative to that case, or at the
-/// case itself.
-pub(crate) fn case_pointer(error: &CoordinatorError, index: usize) -> String {
-    let within = error
+/// Where a refusal from `run` sits in its fixture document: at the pointer a
+/// refusal carries relative to that fixture, or at the fixture root.
+pub(crate) fn case_pointer(error: &CoordinatorError) -> String {
+    error
         .field
         .as_deref()
         .filter(|field| {
@@ -2072,8 +2262,8 @@ pub(crate) fn case_pointer(error: &CoordinatorError, index: usize) -> String {
                 && error.file.as_deref().map(std::path::PathBuf::as_path)
                     == Some(Path::new(SCENARIOS_FILE))
         })
-        .unwrap_or_default();
-    format!("/cases/{index}{within}")
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// The status of a synthetic command response the worker would never hand to

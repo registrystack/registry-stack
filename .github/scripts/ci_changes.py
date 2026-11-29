@@ -1561,7 +1561,7 @@ def classify(
             "products/documents/generated/project/*",
             "products/documents/generated/runtime/*",
             "products/coordinator/generated/project/*",
-            "products/coordinator/generated/scenarios/*",
+            "products/coordinator/generated/fixture/*",
             "products/coordinator/generated/runtime/*",
             "products/coordinator/generated/operations/catalog.json",
             "products/render/schemas/*",

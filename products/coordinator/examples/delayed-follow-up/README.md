@@ -3,9 +3,10 @@
 Use this synthetic example when a run must wait until a set time, read the
 current Base Registry Engine (BReg) record, and send one notice through Registry
 Messaging only when the record still permits it. It is the starter that
-`coordinatorctl init` writes: the same four files, with the project id and the
-file secret root replaced. The workflow, pure functions, deterministic
-scenarios and runtime template form one complete project.
+`coordinatorctl init` writes `dev.yaml`, `dev-journeys.yaml`, `workflow.yaml`,
+`functions.rhai`, `runtime.yaml`, `.gitignore`, and the six `fixtures/*.yaml`
+files. A supplied project ID sets the workflow identity and its associated paths. The workflow, pure
+functions, deterministic fixtures and runtime template form one complete project.
 
 From the repository root, run the offline authoring commands:
 
@@ -33,7 +34,7 @@ the ones BReg holds at send time, not at admission. `message-accepted` means
 Messaging accepted the submission; provider delivery is a separate Messaging
 observation. The run's `deadlineSeconds` is 30 days from admission.
 
-The scenarios cover a notice accepted after the virtual wait, a permission
+The fixtures cover a notice accepted after the virtual wait, a permission
 withdrawn before the read, and four lost or unproven Messaging answers. After a
 lost response, `retry-same` resends the saved command and key, and `reconcile`
 reads the Messaging receipt for the original key; both cases finish with the

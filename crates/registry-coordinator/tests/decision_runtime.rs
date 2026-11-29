@@ -236,7 +236,7 @@ async fn deployed_decision_adapter_requires_frozen_preparation_and_preserves_pre
 fn decision_example_exercises_policy_without_network_and_preserves_data_minimization() {
     let root = example();
     let definition = Definition::load(&root).unwrap();
-    let scenarios = scenarios::load(&root.join("scenarios.yaml")).unwrap();
+    let scenarios = scenarios::load(&root.join("fixtures")).unwrap();
     let reports = registry_coordinator::scenarios::check(&definition, &scenarios).unwrap();
     assert_eq!(reports.len(), 8);
     for report in &reports {

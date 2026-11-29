@@ -46,23 +46,21 @@ fn service_deadline_is_checked_explained_and_pinned() {
     let restored = Definition::from_snapshot(&definition.snapshot().unwrap()).unwrap();
     assert_eq!(restored.digest, definition.digest);
     assert_eq!(restored.explain().unwrap()["onDeadline"], "escalate");
-    let scenario_path = root.path().join("scenarios.yaml");
+    let scenario_path = root.path().join("late.yaml");
     fs::write(
         &scenario_path,
         json!({
             "apiVersion": registry_coordinator::scenarios::API_VERSION,
             "kind": registry_coordinator::scenarios::KIND,
-            "cases": [{
-                "id": "late",
-                "admittedAt": "2026-11-10T00:00:00Z",
-                "input": {"at": "2026-11-10T00:10:00Z"},
-                "replies": {},
-                "expect": {
-                    "path": ["wait", "escalate"],
-                    "state": "completed",
-                    "outcome": {"type": "named", "value": "late"}
-                }
-            }]
+            "id": "late",
+            "admittedAt": "2026-11-10T00:00:00Z",
+            "input": {"at": "2026-11-10T00:10:00Z"},
+            "replies": {},
+            "expect": {
+                "path": ["wait", "escalate"],
+                "state": "completed",
+                "outcome": {"type": "named", "value": "late"}
+            }
         })
         .to_string(),
     )

@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: record-checked-after-virtual-wait
+admittedAt: '2026-10-09T09:00:00Z'
+input:
+  collection: applications
+  recordId: 00000000-0000-4000-8000-000000000001
+  notBefore: '2026-10-09T09:30:00Z'
+  grant:
+    id: 00000000-0000-4000-8000-000000000010
+    expiresAt: 1791540000
+replies:
+  read:
+  - type: success
+    value:
+      meta:
+        registryIdentifier: applications-registry
+        datasetIdentifier: applications
+        recordTypeIdentifier: application
+      data:
+        recordIdentifier: 00000000-0000-4000-8000-000000000001
+        revisionIdentifier: revision-1
+        domainData:
+          status: approved
+expect:
+  path:
+  - due
+  - read
+  - checked
+  state: completed
+  outcome:
+    type: named
+    value: record-checked
+  output:
+    recordId: 00000000-0000-4000-8000-000000000001
+  workflowElapsedSeconds: 1800

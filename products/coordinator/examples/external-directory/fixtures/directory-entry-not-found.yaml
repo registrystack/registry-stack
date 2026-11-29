@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: directory-entry-not-found
+admittedAt: '2026-10-10T09:00:00Z'
+input:
+  district: north
+replies:
+  lookup:
+  - type: success
+    value:
+      status: 404
+      body: null
+expect:
+  path:
+  - lookup
+  - result
+  - missing
+  state: completed
+  outcome:
+    type: named
+    value: no-directory-entry
+  output: null

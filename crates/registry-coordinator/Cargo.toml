@@ -46,7 +46,7 @@ name = "project-schema"
 required-features = ["schema"]
 
 [[example]]
-name = "scenario-schema"
+name = "fixture-schema"
 required-features = ["schema"]
 
 [[example]]

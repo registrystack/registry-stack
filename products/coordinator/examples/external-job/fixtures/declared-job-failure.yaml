@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: declared-job-failure
+admittedAt: '2026-10-14T00:00:00Z'
+input:
+  jobId: job-001
+replies:
+  read:
+  - type: success
+    value:
+      status: 200
+      body:
+        jobId: job-001
+        state: queued
+waits:
+  await-terminal:
+    type: observations
+    responses:
+    - status: 200
+      body:
+        jobId: job-001
+        state: failed
+expect:
+  path:
+  - read
+  - await-terminal
+  - report-terminal
+  state: completed
+  outcome:
+    type: named
+    value: job-result
+  output:
+    state: refused
+    code: external-job-failed

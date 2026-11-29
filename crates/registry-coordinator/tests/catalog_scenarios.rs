@@ -26,7 +26,7 @@ fn check_example_runtime(root: &Path) -> registry_platform_config::RuntimeFileCh
     RuntimeConfig::check_file(&config, false)
 }
 
-const SCENARIOS_MODELINE: &str = "# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/scenarios/scenarios.v1alpha1.schema.json";
+const FIXTURE_MODELINE: &str = "# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json";
 
 #[test]
 fn every_example_has_editor_checked_scenarios_covering_its_outcomes_and_a_stopped_run() {
@@ -38,19 +38,32 @@ fn every_example_has_editor_checked_scenarios_covering_its_outcomes_and_a_stoppe
         if !root.join("workflow.yaml").is_file() {
             continue;
         }
-        let file = root.join("scenarios.yaml");
-        let text = std::fs::read_to_string(&file)
-            .unwrap_or_else(|_| panic!("{} has no scenarios.yaml", root.display()));
-        assert_eq!(
-            text.lines().next(),
-            Some(SCENARIOS_MODELINE),
-            "{}",
-            file.display()
+        let fixtures_dir = root.join("fixtures");
+        assert!(fixtures_dir.is_dir(), "{} has no fixtures/", root.display());
+        let mut fixture_files = std::fs::read_dir(&fixtures_dir)
+            .unwrap()
+            .map(|item| item.unwrap().path())
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("yaml"))
+            .collect::<Vec<_>>();
+        fixture_files.sort();
+        assert!(
+            !fixture_files.is_empty(),
+            "{} has no fixtures",
+            root.display()
         );
+        for file in &fixture_files {
+            let text = std::fs::read_to_string(file).unwrap();
+            assert_eq!(
+                text.lines().next(),
+                Some(FIXTURE_MODELINE),
+                "{}",
+                file.display()
+            );
+        }
         let definition = Definition::load(&root).unwrap();
-        let document = scenarios::load(&file).unwrap();
+        let document = scenarios::load(&fixtures_dir).unwrap();
         let reports = scenarios::check(&definition, &document)
-            .unwrap_or_else(|error| panic!("{}: {error:?}", file.display()));
+            .unwrap_or_else(|error| panic!("{}: {error:?}", fixtures_dir.display()));
         let reached = reports
             .iter()
             .filter_map(|report| report.outcome.as_deref())
@@ -59,13 +72,13 @@ fn every_example_has_editor_checked_scenarios_covering_its_outcomes_and_a_stoppe
             assert!(
                 reached.contains(outcome.as_str()),
                 "{}: no case ends with outcome {outcome}",
-                file.display()
+                fixtures_dir.display()
             );
         }
         assert!(
             reports.iter().any(|report| report.state != "completed"),
             "{}: no case stops on a refusal or failure",
-            file.display()
+            fixtures_dir.display()
         );
         checked += 1;
     }
@@ -76,7 +89,7 @@ fn fixture(name: &str) -> (Definition, ScenarioDocument) {
     let root = example(name);
     (
         Definition::load(&root).unwrap(),
-        scenarios::load(&root.join("scenarios.yaml")).unwrap(),
+        scenarios::load(&root.join("fixtures")).unwrap(),
     )
 }
 
@@ -183,7 +196,7 @@ fn declared_refusal_without_an_authored_edge_preserves_refused_behavior() {
     )
     .unwrap();
     let definition = Definition::load(root.path()).unwrap();
-    let mut document = scenarios::load(&source.join("scenarios.yaml")).unwrap();
+    let mut document = scenarios::load(&source.join("fixtures")).unwrap();
     let scenario = document
         .cases
         .iter_mut()

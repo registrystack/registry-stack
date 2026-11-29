@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: unrecognised-answer-holds
+admittedAt: '2026-10-27T00:00:00Z'
+input:
+  applicationId: application-001
+  amount: 2500
+replies:
+  create:
+  - type: response
+    value:
+      status: 202
+      body: {}
+expect:
+  path:
+  - create
+  state: uncertain

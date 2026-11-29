@@ -1,0 +1,115 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: approved-review-but-agreement-fails
+admittedAt: '2026-10-23T09:00:00Z'
+input:
+  reservationId: 00000000-0000-4000-8000-000000000235
+  sourceVersion: '1'
+  sourceDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  agreementCompleteAt: '2026-10-25T09:00:00Z'
+  agreementCallbackId: agreement-callback-failed
+  agreementOutcome: failed
+  grant:
+    id: 00000000-0000-4000-8000-000000000250
+    expiresAt: 1792918860
+replies:
+  read-source:
+  - type: success
+    value:
+      '@context': https://id.registrystack.org/contexts/registry-record/v1
+      data:
+        recordIdentifier: 00000000-0000-4000-8000-000000000235
+        revisionIdentifier: '1'
+        domainData:
+          requestKey: test-request-0000000000000000
+          requesterReference: organization-42
+          notificationDestination: requester@example.invalid
+          offering: room-reservation
+          start: '2026-11-03T09:00:00Z'
+          durationMinutes: 240
+          resourceId: room-a
+          attendees: 12
+          agreementRequired: true
+          capacityPolicy: request-only
+          reviewState: pending
+          agreementState: not-started
+          capacityState: uncommitted
+          reservationOutcome: pending
+      meta:
+        registryIdentifier: reservation-source
+        datasetIdentifier: reservation-requests
+        recordTypeIdentifier: reservation-request
+  submit-review:
+  - type: success
+    value:
+      requestId: 00000000-0000-4000-8000-000000000240
+      subject:
+        source: reservations
+        type: reservation-request
+        id: 00000000-0000-4000-8000-000000000235
+        version: '1'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: reservation-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+  record-approved:
+  - type: success
+    value:
+      action: record-review-approved
+      applicationId: 00000000-0000-4000-8000-000000000246
+      results:
+        reservation:
+          recordType: reservation-request
+          recordId: 00000000-0000-4000-8000-000000000235
+          revision: 2
+  record-agreement-failed:
+  - type: success
+    value:
+      action: record-agreement-failed
+      applicationId: 00000000-0000-4000-8000-000000000247
+      results:
+        reservation:
+          recordType: reservation-request
+          recordId: 00000000-0000-4000-8000-000000000235
+          revision: 3
+waits:
+  await-review:
+    type: event
+    value:
+      resultId: 00000000-0000-4000-8000-000000000239
+      requestId: 00000000-0000-4000-8000-000000000240
+      subject:
+        source: reservations
+        type: reservation-request
+        id: 00000000-0000-4000-8000-000000000235
+        version: '1'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: reservation-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      status: approved
+      outcome: approved
+      completedAt: '2026-10-24T09:00:00Z'
+      availableUntil: '2026-11-24T09:00:00Z'
+expect:
+  path:
+  - read-source
+  - submit-review
+  - await-review
+  - decide-review
+  - record-approved
+  - await-agreement-fixture
+  - decide-agreement
+  - record-agreement-failed
+  - agreement-failed
+  state: completed
+  outcome:
+    type: named
+    value: agreement-failed
+  output: null
+  workflowElapsedSeconds: 172800

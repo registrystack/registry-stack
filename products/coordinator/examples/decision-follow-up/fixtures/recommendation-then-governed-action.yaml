@@ -1,0 +1,49 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: recommendation-then-governed-action
+admittedAt: '2026-10-10T09:00:00Z'
+input:
+  applicationId: 00000000-0000-4000-8000-000000000001
+  summary: The submitted application is missing proof of address.
+replies:
+  assess:
+  - type: success
+    value:
+      protocol: system-one
+      requestedModel: jev-latest
+      returnedModel: jev-fixture
+      answers:
+        action:
+          type: choice
+          choice: request-information
+          nativeConfidence: 0.91
+          probabilities:
+            request-information: 0.94
+            no-action: 0.02
+            review: 0.04
+      usage:
+        input_tokens: 12
+        output_tokens: 0
+  request-information:
+  - type: success
+    value:
+      action: request-information
+      applicationId: 00000000-0000-4000-8000-000000000002
+      results:
+        application:
+          recordType: application
+          recordId: 00000000-0000-4000-8000-000000000001
+          revision: 2
+expect:
+  path:
+  - assess
+  - route
+  - request-information
+  - accepted
+  state: completed
+  outcome:
+    type: named
+    value: information-requested
+  output:
+    actionApplicationId: 00000000-0000-4000-8000-000000000002

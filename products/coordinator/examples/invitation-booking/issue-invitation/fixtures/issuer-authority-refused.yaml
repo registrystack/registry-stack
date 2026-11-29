@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: issuer-authority-refused
+admittedAt: '2026-10-23T09:00:00Z'
+input:
+  acceptanceId: acceptance-one
+  beneficiaryReference: beneficiary-one
+  notificationDestination: person@example.invalid
+  offering: consultation
+  location: service-centre
+  searchStart: '2026-10-24T09:00:00Z'
+  searchEnd: '2026-10-24T12:00:00Z'
+  durationMinutes: 30
+  resourceRequired: false
+  acceptanceAuthorized: true
+  relationshipValidThrough: '2026-10-31'
+  expiresOn: '2026-10-31'
+replies:
+  issue:
+  - type: refused
+    code: product-forbidden
+expect:
+  path:
+  - issue
+  state: refused
+  outcome:
+    type: none

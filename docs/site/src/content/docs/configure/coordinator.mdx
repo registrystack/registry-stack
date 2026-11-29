@@ -43,8 +43,13 @@ created: follow-up
   workflow.yaml
   functions.rhai
   runtime.yaml
-  scenarios.yaml
   .gitignore
+  fixtures/expired-receipt-does-not-prove-no-effect.yaml
+  fixtures/notice-accepted-after-virtual-wait.yaml
+  fixtures/permission-withdrawn.yaml
+  fixtures/read-only-reconciliation-after-response-loss.yaml
+  fixtures/refusal-after-unknown-preserves-unknown.yaml
+  fixtures/same-command-after-response-loss.yaml
 next: coordinatorctl test --project follow-up
 ```
 
@@ -57,16 +62,16 @@ coordinatorctl test --project follow-up
 ```
 
 ```text test-expect
+PASS expired-receipt-does-not-prove-no-effect
 PASS notice-accepted-after-virtual-wait
 PASS permission-withdrawn
-PASS same-command-after-response-loss
 PASS read-only-reconciliation-after-response-loss
-PASS expired-receipt-does-not-prove-no-effect
 PASS refusal-after-unknown-preserves-unknown
+PASS same-command-after-response-loss
 6 passed, 0 failed
 ```
 
-Each case in `scenarios.yaml` runs the workflow on a virtual clock against fake product replies:
+Each fixture under `fixtures/` runs the workflow on a virtual clock against fake product replies:
 the record allows a notice, the record no longer allows one, and four cases where a response is
 lost or refused after the call may have taken effect. No case sends a request or reads a
 credential.
@@ -349,7 +354,7 @@ The failure edge receives no output from the call, so a mapping cannot turn an o
 A mutation cannot declare this edge, and `check` refuses an unknown target and any use on a mutation operation.
 Authentication, authorisation, credential configuration, preparation, binding, command or response validation, and protocol refusals still stop the run.
 An uncertain outcome never routes, including a model request whose reply was lost after dispatch.
-In a scenario, one `retryable` reply stands for the step's automatic retries, all failed, so a reply in one of those categories takes `onFailure` at once unless an earlier reply was `uncertain`.
+In a fixture, one `retryable` reply stands for the step's automatic retries, all failed, so a reply in one of those categories takes `onFailure` at once unless an earlier reply was `uncertain`.
 
 {/* Evidence: crates/registry-coordinator/src/authoring.rs on_failure;
     crates/registry-coordinator/src/scenarios.rs on_failure. */}
@@ -411,7 +416,7 @@ coordinatorctl --runtime-config ./follow-up/runtime.yaml check --deny-warnings
 ```
 
 `check`, `explain`, `test`, `package`, and `types` work offline.
-Scenario tests use a virtual clock and fake replies; they prove workflow logic, not downstream acceptance.
+Fixture tests exercise workflow logic on a virtual clock with fake product replies.
 Diagnostics name source positions and repairs without echoing protected values.
 `--environment` explicitly substitutes runtime environment expressions, and an offline check never resolves secrets.
 Commands print text by default, or a `CoordinatorCtlReport` with `--format json`.
@@ -845,7 +850,7 @@ Only a verified `provider-confirmed` disbursement lets `payments.record-provider
 Provider confirmation records what the provider reported; it does not claim credit to the recipient or final settlement, and a timeout establishes none of those facts.
 
 The [payment collection example](https://github.com/registrystack/registry-stack/tree/main/products/coordinator/examples/payment-collections) runs against the synthetic payment simulator through the Adapter payment host.
-The [disbursement example](https://github.com/registrystack/registry-stack/tree/main/products/coordinator/examples/g2p-disbursements) is checked and tested offline with `coordinatorctl` scenarios only: the simulator has no disbursement pack, and no Adapter example defines its `g2p-disbursements` connection.
+The [disbursement example](https://github.com/registrystack/registry-stack/tree/main/products/coordinator/examples/g2p-disbursements) is checked and tested offline with `coordinatorctl` fixtures only: the simulator has no disbursement pack, and no Adapter example defines its `g2p-disbursements` connection.
 
 {/* Evidence: crates/registry-coordinator/src/operations.rs payments.request-collection/v1,
     payments.request-disbursement/v1;
@@ -907,7 +912,7 @@ Return `uncertain` for any answer the Function does not recognise, so the run ho
 An accepted result is the provider's answer as the project interprets it; Coordinator does not independently verify the provider's effect.
 
 Only a response whose status Coordinator neither holds nor retries reaches the Function: a redirect, a 429, and any 5xx never do.
-Scenarios reply to the step with `type: response` and a `{status, body}` value, which the same Function interprets, and the status must be one the Function sees at run time.
+Fixtures reply to the step with `type: response` and a `{status, body}` value, which the same Function interprets, and the status must be one the Function sees at run time.
 A `success` or `declared-refusal` reply to the step is refused.
 `coordinatorctl test` refuses a `response` reply with a redirect, 429, or 5xx status at `scenario.reply`, naming the `uncertain` or `retryable` reply that models it.
 
@@ -934,7 +939,7 @@ The operation has no original-result receipt, so `reconcile` cannot settle it.
 
 ## Import record and template contracts
 
-Import a BReg record schema when you want scenarios to reject field names the record type does not serve.
+Import a BReg record schema when you want fixtures to reject field names the record type does not serve.
 Import Messaging's template export when you want computed message data checked against the template before deployment.
 Generate both from the owning projects, then copy the selected artifacts into your Coordinator project:
 
@@ -1021,7 +1026,7 @@ created: follow-up-package
 package digest: sha256:<digest>
 ```
 
-`package` runs `scenarios.yaml` first and writes nothing unless every case passes. It writes
+`package` runs `fixtures/` first and writes nothing unless every fixture passes. It writes
 `definition.json` and `SHA256SUMS` into a new directory and refuses one that exists. The package
 digest is the SHA-256 of `SHA256SUMS`, so it covers the exact bytes; the operator pins it.
 `project.version` is a label for people; the revision is what tells two definitions apart.

@@ -238,12 +238,25 @@ pub(crate) fn check_directory(
                 continue;
             }
         };
+        if name == scenarios::FIXTURES_DIR {
+            if kind.is_dir() {
+                check_fixtures_directory(&path, project, &mut report, &mut exit);
+            } else {
+                report.push(file_error(
+                    &path,
+                    "coordinator.project.not-a-directory",
+                    "the project fixtures path must be a regular directory",
+                    "Replace fixtures with a regular directory holding CoordinatorFixture YAML files.",
+                ));
+            }
+            continue;
+        }
         if kind.is_dir() {
             let mut budget = MAXIMUM_ENTRIES;
             if declared_asset_directory(&path, &assets, &mut budget) {
                 continue;
             }
-            let mut diagnostic = file_error(&path, "coordinator.project.unread-directory", "check reads only the project root; this child directory was not checked", "Move authored YAML companions into the project root, or check the child as a separate project.");
+            let mut diagnostic = file_error(&path, "coordinator.project.unread-directory", "check reads only the project root and fixtures/; this child directory was not checked", "Move authored YAML companions into the project root (or fixtures/ for CoordinatorFixture files), or check the child as a separate project.");
             diagnostic.severity = Severity::Warning;
             report.push(diagnostic);
             continue;
@@ -282,7 +295,6 @@ pub(crate) fn check_directory(
             continue;
         }
         if name != "runtime.yaml"
-            && name != "scenarios.yaml"
             && Reader::new(path.display().to_string())
                 .scan(&bytes)
                 .ok()
@@ -302,7 +314,7 @@ pub(crate) fn check_directory(
             };
         let expected = match document.envelope().kind.as_str() {
             runtime::KIND => "runtime.yaml",
-            scenarios::KIND => "scenarios.yaml",
+            scenarios::KIND => "fixtures/",
             _ => "workflow.yaml",
         };
         if name != expected {
@@ -311,29 +323,131 @@ pub(crate) fn check_directory(
                 "coordinator.project.misplaced-kind",
                 "/kind",
                 &format!("this document belongs in {expected}"),
-                &format!("Keep exactly the owned {expected} companion at the project root."),
+                &format!("Move this document into {expected}."),
             ));
             continue;
         }
-        if expected == "runtime.yaml" {
-            let (findings, runtime_exit, _) =
-                check_runtime(&path, definition, environment, declared);
-            report.extend(findings);
-            exit = exit.max(runtime_exit);
-        } else {
-            match scenarios::decode_bytes(&bytes, &path.display().to_string()) {
-                Ok(scenarios) => {
-                    if let Some((definition, workflow)) = project {
-                        let (_, findings) =
-                            scenarios::run_project(definition, workflow, &document, &scenarios);
-                        report.extend(Report::new(findings));
-                    }
-                }
-                Err(error) => report.extend(error.report()),
-            }
-        }
+        let (findings, runtime_exit, _) = check_runtime(&path, definition, environment, declared);
+        report.extend(findings);
+        exit = exit.max(runtime_exit);
     }
     (report, exit)
+}
+
+fn check_fixtures_directory(
+    fixtures_dir: &Path,
+    project: Option<(&Definition, &Document)>,
+    report: &mut Report,
+    exit: &mut u8,
+) {
+    let entries = match fs::read_dir(fixtures_dir) {
+        Ok(entries) => entries
+            .take(MAXIMUM_ENTRIES + 1)
+            .collect::<std::io::Result<Vec<_>>>(),
+        Err(error) => Err(error),
+    };
+    let mut entries = match entries {
+        Ok(entries) if entries.len() <= MAXIMUM_ENTRIES => entries,
+        Ok(_) => {
+            report.push(file_error(
+                fixtures_dir,
+                "coordinator.project.too-many-files",
+                "the fixtures directory exceeds 1024 entries",
+                "Keep at most 64 fixture files under fixtures/.",
+            ));
+            return;
+        }
+        Err(_) => {
+            report.push(unreadable(fixtures_dir));
+            *exit = 3;
+            return;
+        }
+    };
+    entries.sort_by_key(fs::DirEntry::file_name);
+    let mut yaml_files = Vec::new();
+    let mut had_yaml_entry_error = false;
+    for entry in entries {
+        let path = entry.path();
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(_) => {
+                report.push(unreadable(&path));
+                *exit = 3;
+                had_yaml_entry_error = true;
+                continue;
+            }
+        };
+        if kind.is_dir() {
+            report.push(file_error(
+                &path,
+                "coordinator.project.unread-directory",
+                "fixtures/ contains a child directory; fixture files must sit directly under fixtures/",
+                "Move CoordinatorFixture YAML files directly into fixtures/ and remove nested directories.",
+            ));
+            continue;
+        }
+        if !matches!(
+            path.extension().and_then(|value| value.to_str()),
+            Some("yaml" | "yml")
+        ) {
+            continue;
+        }
+        if !kind.is_file() {
+            report.push(file_error(
+                &path,
+                "coordinator.project.not-a-regular-file",
+                "the fixture YAML path is not a regular file",
+                "Replace the link or special file with a regular fixture file.",
+            ));
+            had_yaml_entry_error = true;
+            continue;
+        }
+        yaml_files.push(path);
+    }
+    if yaml_files.is_empty() && !had_yaml_entry_error {
+        report.push(file_error(
+            fixtures_dir,
+            "coordinator.scenario.missing",
+            "the fixtures directory has no fixture files",
+            "Add at least one CoordinatorFixture YAML file under fixtures/ (coordinatorctl init writes a starter), or remove the empty fixtures/ directory.",
+        ));
+        return;
+    }
+    if yaml_files.len() > scenarios::MAX_FIXTURES_PER_PROJECT {
+        report.push(file_error(
+            fixtures_dir,
+            "coordinator.scenarios.invalid-length",
+            "expected at most 64 fixture files",
+            "Keep at most 64 fixture files under fixtures/.",
+        ));
+        return;
+    }
+    let mut loaded = Vec::new();
+    for path in yaml_files {
+        let mut bytes = Vec::new();
+        if fs::File::open(&path)
+            .and_then(|file| {
+                file.take(registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)
+            })
+            .is_err()
+        {
+            report.push(unreadable(&path));
+            *exit = 3;
+            continue;
+        }
+        match scenarios::decode_fixture_bytes(&bytes, &path.display().to_string()) {
+            Ok((scenario, document)) => {
+                loaded.push(scenarios::LoadedFixture { scenario, document })
+            }
+            Err(error) => report.extend(error.report()),
+        }
+    }
+    report.extend(Report::new(scenarios::fixture_id_diagnostics(&loaded)));
+    if let Some((definition, workflow)) = project {
+        let (_, findings) = scenarios::run_fixtures(definition, workflow, &loaded);
+        report.extend(Report::new(findings));
+    }
 }
 
 /// Inspect names only along declared asset paths. The compiler already read
@@ -368,7 +482,12 @@ fn declared_asset_directory(path: &Path, assets: &BTreeSet<PathBuf>, budget: &mu
     true
 }
 
-fn file_error(path: &Path, code: &'static str, message: &str, action: &str) -> Diagnostic {
+pub(crate) fn file_error(
+    path: &Path,
+    code: &'static str,
+    message: &str,
+    action: &str,
+) -> Diagnostic {
     let mut diagnostic = Diagnostic::error(code, "", message, action);
     diagnostic.source = Some(Source {
         file: path.display().to_string(),
@@ -378,7 +497,7 @@ fn file_error(path: &Path, code: &'static str, message: &str, action: &str) -> D
     diagnostic
 }
 
-fn unreadable(path: &Path) -> Diagnostic {
+pub(crate) fn unreadable(path: &Path) -> Diagnostic {
     file_error(
         path,
         registry_platform_config::UNAVAILABLE_CODE,
@@ -393,17 +512,15 @@ mod development_companion_tests {
 
     #[test]
     fn development_plans_cannot_occupy_reserved_project_paths() {
-        for file in ["runtime.yaml", "scenarios.yaml"] {
-            let root = tempfile::tempdir().unwrap();
-            fs::write(
-                root.path().join(file),
-                "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\nkind: RStackDev\n",
-            )
-            .unwrap();
-            let posture = registry_platform_config::declared_from(None, None).unwrap();
-            let (report, _) = check_directory(root.path(), None, None, false, posture);
-            assert!(report.has_errors(), "{file}");
-        }
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("runtime.yaml"),
+            "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\nkind: RStackDev\n",
+        )
+        .unwrap();
+        let posture = registry_platform_config::declared_from(None, None).unwrap();
+        let (report, _) = check_directory(root.path(), None, None, false, posture);
+        assert!(report.has_errors(), "runtime.yaml");
     }
 
     #[test]

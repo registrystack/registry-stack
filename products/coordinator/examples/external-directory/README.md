@@ -4,7 +4,7 @@ Use this synthetic example when a run needs one read from an HTTP service that
 is not a Registry Stack product, such as an office directory. The run sends one
 GET for the input's `district` and finishes with the first office identifier,
 with `no-directory-entry`, or with `directory-unavailable`. The workflow, pure
-functions, deterministic scenarios and runtime template form one complete
+functions, deterministic fixtures and runtime template form one complete
 project.
 
 From the repository root, run the offline authoring commands:
@@ -42,10 +42,10 @@ stays busy reach `directory-unavailable` instead of ending the run `expired`.
 A reply the schema does not permit, such as status 500, stops the run with
 `external-invalid-response` on its first attempt.
 
-The scenarios cover an office found, a 404, an empty result, each of the four
+The fixtures cover an office found, a 404, an empty result, each of the four
 busy or failing statuses on the last attempt, and a transport failure.
-Scenarios do not run the automatic retries: a 429, 502, 503 or 504 reply in a
-scenario stands for the final attempt, and the transport failure scenario
+Fixtures do not run the automatic retries: a 429, 502, 503 or 504 reply in a
+fixture stands for the final attempt, and the transport failure fixture
 stops at the first `external-unavailable` answer.
 
 The connection has no `authorization` block. It is a public read, and the

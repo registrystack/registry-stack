@@ -9,8 +9,9 @@ const FUNCTIONS: &str =
     include_str!("../../../products/coordinator/examples/delayed-follow-up/functions.rhai");
 const RUNTIME: &str =
     include_str!("../../../products/coordinator/examples/delayed-follow-up/runtime.yaml");
-const SCENARIOS: &str =
-    include_str!("../../../products/coordinator/examples/delayed-follow-up/scenarios.yaml");
+const FIXTURE: &str = include_str!(
+    "../../../products/coordinator/examples/delayed-follow-up/fixtures/notice-accepted-after-virtual-wait.yaml"
+);
 
 fn project(path: &Path) {
     fs::write(path.join("workflow.yaml"), WORKFLOW).unwrap();
@@ -54,16 +55,21 @@ fn project_check_discovers_companions_and_aggregates_stray_yaml_refusals() {
         RUNTIME.replace("namespace: coordinator_demo", "namespace: null"),
     )
     .unwrap();
+    fs::create_dir(root.join("fixtures")).unwrap();
     fs::write(
-        root.join("scenarios.yaml"),
-        SCENARIOS.replace("type: success", "type: unsupported"),
+        root.join("fixtures/notice-accepted-after-virtual-wait.yaml"),
+        FIXTURE.replace("type: success", "type: unsupported"),
     )
     .unwrap();
     fs::write(root.join("stray.yml"), "apiVersion: id.registrystack.org/formats/scheduling/project/v1alpha1\nkind: SchedulingProject\n").unwrap();
     let (exit, report) = check(&root, &[]);
     assert_eq!(exit, 1);
     let findings = report["diagnostics"].as_array().unwrap();
-    for file in ["runtime.yaml", "scenarios.yaml", "stray.yml"] {
+    for file in [
+        "runtime.yaml",
+        "notice-accepted-after-virtual-wait.yaml",
+        "stray.yml",
+    ] {
         assert!(
             findings.iter().any(|finding| finding["source"]["file"]
                 .as_str()
@@ -165,7 +171,9 @@ fn project_check_executes_scenarios_and_checks_unused_step_references() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().canonicalize().unwrap();
     project(&root);
-    fs::write(root.join("scenarios.yaml"), SCENARIOS).unwrap();
+    fs::create_dir(root.join("fixtures")).unwrap();
+    let fixture = root.join("fixtures/notice-accepted-after-virtual-wait.yaml");
+    fs::write(&fixture, FIXTURE).unwrap();
     assert_eq!(check(&root, &[]).0, 0);
     let tested = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
         .args([
@@ -181,16 +189,16 @@ fn project_check_executes_scenarios_and_checks_unused_step_references() {
     let tested: Value = serde_json::from_slice(&tested.stdout).unwrap();
     assert_eq!(tested["diagnostics"], serde_json::json!([]));
     fs::write(
-        root.join("scenarios.yaml"),
-        SCENARIOS.replacen("state: completed", "state: refused", 1),
+        &fixture,
+        FIXTURE.replacen("state: completed", "state: refused", 1),
     )
     .unwrap();
     assert_eq!(check(&root, &[]).0, 1);
     fs::write(
-        root.join("scenarios.yaml"),
-        SCENARIOS.replacen(
+        &fixture,
+        FIXTURE.replacen(
             "replies:\n",
-            "replies:\n    missing-step: [{type: success, value: null}]\n",
+            "replies:\n  missing-step: [{type: success, value: null}]\n",
             1,
         ),
     )
@@ -206,18 +214,14 @@ fn project_check_executes_scenarios_and_checks_unused_step_references() {
         "{report}"
     );
     for (old, new, pointer) in [
-        (
-            "- read-application",
-            "- missing-step",
-            "/cases/0/expect/path/1",
-        ),
+        ("- read-application", "- missing-step", "/expect/path/1"),
         (
             "value: message-accepted",
             "value: missing-outcome",
-            "/cases/0/expect/outcome/value",
+            "/expect/outcome/value",
         ),
     ] {
-        fs::write(root.join("scenarios.yaml"), SCENARIOS.replacen(old, new, 1)).unwrap();
+        fs::write(&fixture, FIXTURE.replacen(old, new, 1)).unwrap();
         let (exit, report) = check(&root, &[]);
         assert_eq!(exit, 1, "{report}");
         let findings = report["diagnostics"].as_array().unwrap();
@@ -330,7 +334,12 @@ fn relative_project_selection_resolves_discovered_runtime_files() {
     let root = temporary.path().canonicalize().unwrap();
     project(&root);
     fs::write(root.join("runtime.yaml"), RUNTIME).unwrap();
-    fs::write(root.join("scenarios.yaml"), SCENARIOS).unwrap();
+    fs::create_dir(root.join("fixtures")).unwrap();
+    fs::write(
+        root.join("fixtures/notice-accepted-after-virtual-wait.yaml"),
+        FIXTURE,
+    )
+    .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
         .current_dir(&root)
         .args(["--format", "json", "check", "--project", "./"])
@@ -557,4 +566,142 @@ fn declared_contract_and_code_directories_are_checked_without_hiding_other_compa
         .unwrap()
         .ends_with("/code"));
     assert!(!report.to_string().contains("PRIVATE-UNREAD-CANARY"));
+}
+
+fn run_coordinatorctl(args: &[&str]) -> (i32, Value) {
+    let output = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
+        .args(["--format", "json"])
+        .args(args)
+        .env_remove("COORDINATOR_TEST_DATABASE_URL")
+        .env_remove("COORDINATOR_CHECK_PRODUCT")
+        .output()
+        .unwrap();
+    let report = serde_json::from_slice(&output.stdout).expect("a JSON coordinatorctl report");
+    (output.status.code().unwrap(), report)
+}
+
+#[test]
+fn fixtures_path_handling_agrees_across_check_test_and_package() {
+    let assert_all_refuse = |root: &Path, label: &str| {
+        let project_arg = root.to_str().unwrap();
+        let (check_exit, check_report) = check(root, &[]);
+        assert_ne!(check_exit, 0, "{label}: check accepted: {check_report}");
+
+        let (test_exit, test_report) = run_coordinatorctl(&["test", "--project", project_arg]);
+        assert_ne!(test_exit, 0, "{label}: test accepted: {test_report}");
+
+        let package_dir = root.parent().unwrap().join(format!("pkg-{label}"));
+        let (pkg_exit, pkg_report) = run_coordinatorctl(&[
+            "package",
+            "--project",
+            project_arg,
+            "--output",
+            package_dir.to_str().unwrap(),
+        ]);
+        assert_ne!(pkg_exit, 0, "{label}: package accepted: {pkg_report}");
+        assert!(
+            !package_dir.exists(),
+            "{label}: refused package must not create output directory"
+        );
+        (check_report, test_report, pkg_report)
+    };
+
+    // 1. Empty fixtures/ directory.
+    {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap().join("proj");
+        fs::create_dir(&root).unwrap();
+        project(&root);
+        fs::create_dir(root.join("fixtures")).unwrap();
+        let (check_report, _, _) = assert_all_refuse(&root, "empty-fixtures");
+        assert!(check_report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "coordinator.scenario.missing"));
+    }
+
+    // 2. Regular file at project/fixtures.
+    {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap().join("proj");
+        fs::create_dir(&root).unwrap();
+        project(&root);
+        fs::write(root.join("fixtures"), FIXTURE).unwrap();
+        let (check_report, _, _) = assert_all_refuse(&root, "regular-file-fixtures");
+        assert!(check_report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "coordinator.project.not-a-directory"));
+    }
+
+    // 3. Symlink at project/fixtures.
+    #[cfg(unix)]
+    {
+        let temporary = tempfile::tempdir().unwrap();
+        let base = temporary.path().canonicalize().unwrap();
+        let shared = base.join("shared-fixtures");
+        fs::create_dir(&shared).unwrap();
+        fs::write(shared.join("case.yaml"), FIXTURE).unwrap();
+        let root = base.join("proj");
+        fs::create_dir(&root).unwrap();
+        project(&root);
+        std::os::unix::fs::symlink(&shared, root.join("fixtures")).unwrap();
+        let (check_report, _, _) = assert_all_refuse(&root, "symlink-fixtures");
+        assert!(check_report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "coordinator.project.not-a-directory"));
+    }
+
+    // 4. Nested subdirectory under fixtures/ (both alone and beside a valid fixture).
+    {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap().join("proj");
+        fs::create_dir(&root).unwrap();
+        project(&root);
+        fs::create_dir_all(root.join("fixtures/regression")).unwrap();
+        fs::write(root.join("fixtures/regression/case.yaml"), FIXTURE).unwrap();
+        let (check_report, _, _) = assert_all_refuse(&root, "nested-only");
+        assert!(check_report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "coordinator.project.unread-directory"));
+
+        fs::write(root.join("fixtures/valid.yaml"), FIXTURE).unwrap();
+        let (check_report, test_report, _) = assert_all_refuse(&root, "nested-with-valid");
+        assert!(check_report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "coordinator.project.unread-directory"));
+        assert!(test_report
+            .to_string()
+            .contains("coordinator.project.unread-directory"));
+    }
+
+    // 5. Over-limit directory entries (> 1024) inside fixtures/.
+    {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap().join("proj");
+        fs::create_dir(&root).unwrap();
+        project(&root);
+        fs::create_dir(root.join("fixtures")).unwrap();
+        fs::write(root.join("fixtures/valid.yaml"), FIXTURE).unwrap();
+        for index in 0..1024 {
+            fs::write(root.join(format!("fixtures/entry-{index}.txt")), "").unwrap();
+        }
+        let (check_report, test_report, _) = assert_all_refuse(&root, "too-many-entries");
+        assert!(check_report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "coordinator.project.too-many-files"));
+        assert!(test_report
+            .to_string()
+            .contains("coordinator.project.too-many-files"));
+    }
 }
