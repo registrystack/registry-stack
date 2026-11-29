@@ -120,7 +120,7 @@ def main() -> None:
                 if calls_before_refusal is not None and call_count() != calls_before_refusal + expected_calls:
                     raise SystemExit(f"live {label} refusal made an unexpected source request")
             status, denied = request("/v1/records/landholdings?accessProfile=landholding-registrar", "registrar", {"data": {"farmerNumber": "TH-00043", "parcelCode": "BYPASS"}}, "farmer-no-crud")
-            if status != 404 or denied.get("code") != "resource.not_found":
+            if status != 404 or denied.get("code") != "resource.not-found":
                 raise SystemExit("action-only profile gained direct create authority")
             # Fresh retained evidence must survive an ordinary expiry maintenance run.
             erased = cli("retention", "evidence-retention", "erase-expired", "--runtime-config", str(active_runtime), "--before", datetime.now(timezone.utc).isoformat())

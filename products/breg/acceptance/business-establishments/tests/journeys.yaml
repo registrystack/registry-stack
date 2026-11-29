@@ -372,4 +372,4 @@ journeys:
         expect:
           outcome: refusal
           status: 404
-          problemCode: resource.not_found
+          problemCode: resource.not-found

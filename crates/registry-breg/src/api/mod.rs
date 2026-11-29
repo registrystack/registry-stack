@@ -6563,7 +6563,7 @@ mod held_body_encryption_tests {
         let problem = parse_json_strict(&bytes).unwrap();
         assert_eq!(
             problem["code"],
-            json!("runtime.field_encryption.unavailable")
+            json!("runtime.field-encryption.unavailable")
         );
         assert!(!bytes
             .windows(FIRST_PLAINTEXT.len())
@@ -6596,7 +6596,7 @@ mod held_body_encryption_tests {
             let problem = parse_json_strict(&bytes).unwrap();
             assert_eq!(
                 problem["code"],
-                json!("runtime.field_encryption.unavailable")
+                json!("runtime.field-encryption.unavailable")
             );
             assert!(!String::from_utf8_lossy(&bytes).contains(FIRST_PLAINTEXT));
         }
@@ -6625,7 +6625,7 @@ mod native_handler_problem_tests {
             assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
             let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
             let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(body["code"], "action.handler_failed");
+            assert_eq!(body["code"], "action.handler-failed");
             assert_eq!(
                 body["detail"],
                 "The action handler could not produce an accepted result."

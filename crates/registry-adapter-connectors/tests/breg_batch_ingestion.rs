@@ -676,7 +676,7 @@ async fn ingestion_refusal_surfaces_the_product_word() {
     assert_eq!(outcome.category, OutcomeCategory::Refused);
     assert_eq!(
         outcome.native_problem.as_deref(),
-        Some("ingestion.run_not_open")
+        Some("ingestion.run-not-open")
     );
 }
 

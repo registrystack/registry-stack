@@ -91,7 +91,7 @@ journeys:
           actorKind: service
           requesterClient: food-agency-portal
         request: {type: get, recordCapture: amina}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
       - id: amina-gives-consent
         action: give-person-consent
         accessProfile: person-consent-self
@@ -195,7 +195,7 @@ journeys:
           actorKind: service
           requesterClient: health-ngo-portal
         request: {type: get, recordCapture: amina}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
       - id: amina-cannot-give-for-bruno
         action: give-person-consent
         accessProfile: person-consent-self
@@ -228,7 +228,7 @@ journeys:
           actorKind: service
           requesterClient: food-agency-portal
         request: {type: get, recordCapture: bruno}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
       - id: amina-withdraws-consent
         action: withdraw-person-consent
         accessProfile: person-consent-self
@@ -261,7 +261,7 @@ journeys:
           actorKind: service
           requesterClient: food-agency-portal
         request: {type: get, recordCapture: amina}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
       - id: late-synced-backdated-give
         action: give-person-consent
         accessProfile: person-consent-self
@@ -294,7 +294,7 @@ journeys:
           actorKind: service
           requesterClient: food-agency-portal
         request: {type: get, recordCapture: amina}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
       - id: food-agency-feed-shows-gives-and-the-withdrawal
         recordType: person-consent-decision
         accessProfile: person-consent-recipient
@@ -485,7 +485,7 @@ journeys:
           actorKind: service
           requesterClient: health-ngo-portal
         request: {type: get, recordCapture: chen}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
       - id: refusal-is-never-in-the-feed
         recordType: person-consent-decision
         accessProfile: person-consent-recipient
@@ -526,7 +526,7 @@ journeys:
           actorKind: service
           requesterClient: health-ngo-portal
         request: {type: get, recordCapture: dara}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
       - id: eli-gives-consent-that-expired-by-maximum-duration
         action: give-person-consent
         accessProfile: person-consent-self
@@ -560,7 +560,7 @@ journeys:
           actorKind: service
           requesterClient: health-ngo-portal
         request: {type: get, recordCapture: eli}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
       - id: farid-gives-consent-that-has-already-ended
         action: give-person-consent
         accessProfile: person-consent-self
@@ -594,7 +594,7 @@ journeys:
           actorKind: service
           requesterClient: health-ngo-portal
         request: {type: get, recordCapture: farid}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
   - id: group-recipient-and-assisted-capture
     steps:
       - id: publish-notice
@@ -813,7 +813,7 @@ journeys:
           actorKind: service
           requesterClient: health-ngo-portal
         request: {type: get, recordCapture: hamid}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
       # Journeys share one database, so the feed holds every decision addressed
       # to health-ngo or its group so far: the three earlier gives (future,
       # expired, ended) and the group give, but never Chen's refusal.

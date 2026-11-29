@@ -393,7 +393,7 @@ async fn old_activation_hook_answer_is_terminal_and_names_both_activations() {
     let row = delivery_row(&setup, event.event_id, delivery_id).await;
     assert_eq!(
         row.code.as_deref(),
-        Some("hook.proposal.package_unavailable")
+        Some("hook.proposal.package-unavailable")
     );
     assert_eq!(record_count(&setup, "followup").await, 0);
     let summary = row.summary.unwrap();
@@ -402,15 +402,61 @@ async fn old_activation_hook_answer_is_terminal_and_names_both_activations() {
         .iter()
         .find(|row| row.event_id == event.event_id)
         .unwrap();
+    assert!(listed.binding_active && listed.payload_available);
+    assert_eq!(listed.generation, 1);
+    let configured_replay: bool = setup
+        .database
+        .admin
+        .query_one(
+            "SELECT operator_replay FROM registry_internal.registry_webhook_deliveries
+             WHERE event_id = $1 AND compiled_delivery_id = $2",
+            &[&event.event_id, &delivery_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(configured_replay);
     assert!(!listed.replay_eligible);
     assert!(listed.discard_eligible);
     assert_eq!(
         listed.proposal_code.as_deref(),
-        Some("hook.proposal.package_unavailable")
+        Some("hook.proposal.package-unavailable")
     );
     assert_eq!(listed.proposal_summary.as_deref(), Some(summary.as_str()));
     let replay = service.replay(event.event_id, delivery_id, 1).await;
     assert!(summary.contains(&setup.identity.activation_id) && summary.contains(&active_id) && replay == Err(HookDeliveryError::Unavailable), "old-activation refusal must name both activations and forbid replay; summary: {summary}; replay: {replay:?}");
+    // Model a terminal row retained across the spelling change.
+    let updated = setup
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_webhook_delivery_state
+         SET proposal_code = $1 WHERE event_id = $2 AND compiled_delivery_id = $3",
+            &[
+                &"hook.proposal.package_unavailable",
+                &event.event_id,
+                &delivery_id,
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated, 1);
+    let retained = service.list(10).await.unwrap();
+    let retained = retained
+        .iter()
+        .find(|row| row.event_id == event.event_id)
+        .unwrap();
+    assert!(!retained.replay_eligible);
+    assert_eq!(
+        retained.proposal_code.as_deref(),
+        Some("hook.proposal.package-unavailable")
+    );
+    assert_eq!(retained.proposal_summary.as_deref(), Some(summary.as_str()));
+    assert_eq!(
+        service.replay(event.event_id, delivery_id, 1).await,
+        Err(HookDeliveryError::Unavailable)
+    );
+    assert_eq!(record_count(&setup, "followup").await, 0);
     assert_eq!(service.discard(event.event_id, delivery_id, 1).await, Ok(2));
     drop(service);
     setup.teardown().await;
@@ -600,7 +646,7 @@ async fn predecessor_answer_across_activation(committed: bool, unreadable_state:
         let replayed = delivery_row(&setup, event.event_id, delivery_id).await;
         assert_eq!(
             replayed.code.as_deref(),
-            Some("hook.proposal.package_unavailable")
+            Some("hook.proposal.package-unavailable")
         );
         let summary = replayed.summary.unwrap();
         assert!(summary.contains(&setup.identity.activation_id));
@@ -644,7 +690,7 @@ async fn predecessor_answer_across_activation(committed: bool, unreadable_state:
         assert_eq!(row.state, "dead-lettered");
         assert_eq!(
             row.code.as_deref(),
-            Some("hook.proposal.package_unavailable")
+            Some("hook.proposal.package-unavailable")
         );
         let summary = row.summary.unwrap();
         assert!(summary.contains(&setup.identity.activation_id));

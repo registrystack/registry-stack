@@ -2847,7 +2847,7 @@ async fn domain_violation_is_value_free_and_persists_no_release() {
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = body_bytes(response).await;
     let text = String::from_utf8(body).expect("problem body is UTF-8");
-    assert!(text.contains("statistical_dataset.domain_violation"));
+    assert!(text.contains("statistical-dataset.domain-violation"));
     let problem: Value = serde_json::from_str(&text).expect("domain problem is JSON");
     assert_eq!(
         problem["fieldPath"],
@@ -3424,7 +3424,7 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
     let refused =
         validate_openapi_json_response(&publisher_openapi, publish_path, "post", refused, 422)
             .await;
-    assert_eq!(refused["code"], "statistical_dataset.release_refused");
+    assert_eq!(refused["code"], "statistical-dataset.release-refused");
     assert_eq!(refused["refusalCode"], "period-not-ended");
 
     let publish_body = json!({"status":"provisional"});
@@ -3494,7 +3494,7 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
     let conflict =
         validate_openapi_json_response(&publisher_openapi, publish_path, "post", conflict, 409)
             .await;
-    assert_eq!(conflict["code"], "statistical_dataset.version_conflict");
+    assert_eq!(conflict["code"], "statistical-dataset.version-conflict");
 
     let limit = operation_parameter(&reader_openapi, list_path, "get", "query", "limit");
     assert_eq!(
@@ -3636,7 +3636,7 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
     )
     .await;
     let gone = validate_openapi_json_response(&reader_openapi, exact_path, "get", gone, 410).await;
-    assert_eq!(gone["code"], "statistical_dataset.version_withdrawn");
+    assert_eq!(gone["code"], "statistical-dataset.version-withdrawn");
     assert_eq!(gone["reasonCode"], "source-data-error");
 
     corrupt_category_dimension(&database, &compiled).await;
@@ -3651,7 +3651,7 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
     .await;
     let domain =
         validate_openapi_json_response(&analyst_openapi, live_path, "get", domain, 500).await;
-    assert_eq!(domain["code"], "statistical_dataset.domain_violation");
+    assert_eq!(domain["code"], "statistical-dataset.domain-violation");
     assert_eq!(
         domain["fieldPath"],
         "statisticalDatasets[id=records-by-category].dimensions[id=category]"
@@ -5226,7 +5226,7 @@ async fn exercise_statistical_profile_admission(releases: bool) {
         (
             "/v1/statistics/canary-unknown-dataset:live?accessProfile=canary-unknown-profile",
             StatusCode::NOT_FOUND,
-            "resource.not_found",
+            "resource.not-found",
         ),
     ] {
         let before = database.audit_records().len();

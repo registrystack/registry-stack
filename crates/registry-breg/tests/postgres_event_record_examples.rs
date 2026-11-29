@@ -356,7 +356,7 @@ async fn atomic_success_and_refusal() {
         "{}",
         refused.body
     );
-    assert_eq!(refused.body["code"], "action.guard_failed");
+    assert_eq!(refused.body["code"], "action.guard-failed");
     assert_eq!(refused.body["guardReason"], "grant-not-active");
     assert_eq!(fixture.row_count("grant-pause-decision").await, 1);
 

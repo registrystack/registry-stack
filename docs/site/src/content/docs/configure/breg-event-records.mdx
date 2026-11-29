@@ -425,7 +425,7 @@ Grouping never hides an item.
 Writing an event record is an ordinary create-only Action: one or more effects, an idempotency key, and commit guards.
 The observed behaviour is:
 
-- A failed guard returns `412 action.guard_failed`, with `guardReason` when the caller may read every guard fact.
+- A failed guard returns `412 action.guard-failed`, with `guardReason` when the caller may read every guard fact.
 - A violated unique source-event constraint returns `409 mutation.conflict`.
 - The same idempotency key with a changed body returns `409 idempotency.key-reused`; the exact same command replays the retained result.
 - Two concurrent Actions with the same precondition token commit once: one receives `200`, the other `412`.

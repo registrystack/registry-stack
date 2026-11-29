@@ -127,7 +127,7 @@ It is covered, its external fields are absent, and lists, predicates, sorts, and
 The refresh still logs and counts the key as `invalid-key` and as unavailable in its report, so you can find and correct it.
 
 A write of such a key to a field an external view links from is refused as `request.invalid` on create, patch, Action, Proposal, batch, and import writes, and it writes nothing.
-Two paths differ: a mutation returned in an Action hook's answer is refused as `hook.proposal.mutation_refused`, and the SQL steps of a history migration write current rows without this check, so reads guard those rows.
+Two paths differ: a mutation returned in an Action hook's answer is refused as `hook.proposal.mutation-refused`, and the SQL steps of a history migration write current rows without this check, so reads guard those rows.
 The same value in a field no view links from is accepted.
 A key stored before the view was configured is read as having no outside value, as described above, until it is corrected.
 A label sweep applies the same rules to each related row's label key, so one invalid label key leaves only that row without its label.
@@ -145,7 +145,7 @@ They need their own retention policy; see [Physical backups, WAL, and replicas](
 
 {/* Evidence: crates/registry-breg/src/postgres/external_view_query.rs 6144;
     crates/registry-breg/src/postgres/external_runtime.rs invalid-key, "external projection retention tick failed";
-    crates/registry-breg/src/mutation/action.rs hook.proposal.mutation_refused;
+    crates/registry-breg/src/mutation/action.rs hook.proposal.mutation-refused;
     crates/registry-breg/tests/postgres_mutation.rs invalid-key;
     crates/registry-breg/tests/external_views.rs. */}
 {/* TODO[evidence]: no named test shows the five-second retention interval with eight batches of a thousand rows, the 8 KiB cursor payload bound, or the 1024-byte and 512-byte key limits. */}

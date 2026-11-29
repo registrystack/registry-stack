@@ -323,7 +323,7 @@ async fn already_failed_local_guard_refuses_before_external_evidence() {
     let before = counts(&database, &registry).await;
     let refused = send(app, ACTION, "failed-guard", body, true).await;
     assert_eq!(refused.0, StatusCode::PRECONDITION_FAILED, "{}", refused.1);
-    assert_eq!(refused.1["code"], "action.guard_failed");
+    assert_eq!(refused.1["code"], "action.guard-failed");
     assert_eq!(
         provider.calls(),
         0,

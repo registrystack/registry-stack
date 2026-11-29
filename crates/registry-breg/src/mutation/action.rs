@@ -978,7 +978,7 @@ impl MutationTransaction {
             .map_err(|_| UncertainApply)?;
         if application.package_revision != active_activation_id {
             return dead_lettered_proposal(
-                "hook.proposal.package_unavailable",
+                "hook.proposal.package-unavailable",
                 format!(
                     "The delivery was captured under activation {}, replaced by active activation {}. Derive a new change from a fresh event; this answer cannot be replayed.",
                     application.package_revision, active_activation_id,
@@ -996,7 +996,7 @@ impl MutationTransaction {
             HookEnvelope::from_canonical_bytes(application.envelope, &EnvelopeLimits::default())
         else {
             return dead_lettered_proposal(
-                "hook.proposal.envelope_refused",
+                "hook.proposal.envelope-refused",
                 "The delivered envelope bytes could not be re-read as an envelope.",
             );
         };
@@ -1017,7 +1017,7 @@ impl MutationTransaction {
                 })
         {
             return dead_lettered_proposal(
-                "hook.proposal.observer_only",
+                "hook.proposal.observer-only",
                 "A Proposal lifecycle observer carries no callback application authority.",
             );
         }
@@ -1025,13 +1025,13 @@ impl MutationTransaction {
             HookMessage::from_canonical_json(application.answer, &HandlerOutputLimits::default())
         else {
             return dead_lettered_proposal(
-                "hook.proposal.answer_refused",
+                "hook.proposal.answer-refused",
                 "The settled answer bytes could not be re-read as a handler message.",
             );
         };
         let HookMessage::Proposal { document } = message else {
             return dead_lettered_proposal(
-                "hook.proposal.answer_refused",
+                "hook.proposal.answer-refused",
                 "The settled answer does not carry a proposal.",
             );
         };
@@ -1041,7 +1041,7 @@ impl MutationTransaction {
         // preconditions.
         let Value::Object(members) = &document.0 else {
             return refused_proposal(
-                "hook.proposal.document_refused",
+                "hook.proposal.document-refused",
                 "Return the proposal document as a JSON object.",
             );
         };
@@ -1052,7 +1052,7 @@ impl MutationTransaction {
             )
         }) {
             return refused_proposal(
-                "hook.proposal.document_refused",
+                "hook.proposal.document-refused",
                 "The proposal document may contain only action, input, outcome, and preconditions.",
             );
         }
@@ -1062,20 +1062,20 @@ impl MutationTransaction {
             .filter(|action_id| !action_id.is_empty())
         else {
             return refused_proposal(
-                "hook.proposal.document_refused",
+                "hook.proposal.document-refused",
                 "Name the proposed action as a non-empty string.",
             );
         };
         let Some(input_values) = members.get("input").and_then(Value::as_object) else {
             return refused_proposal(
-                "hook.proposal.document_refused",
+                "hook.proposal.document-refused",
                 "Carry the proposal input as a JSON object.",
             );
         };
         let input_values = input_values.clone();
         let Some(outcome_value) = members.get("outcome") else {
             return refused_proposal(
-                "hook.proposal.document_refused",
+                "hook.proposal.document-refused",
                 "Carry the proposed outcome under outcome.",
             );
         };
@@ -1086,7 +1086,7 @@ impl MutationTransaction {
                 for (input_id, value) in entries {
                     let Some(record_id) = value.as_str().filter(|id| !id.is_empty()) else {
                         return refused_proposal(
-                            "hook.proposal.document_refused",
+                            "hook.proposal.document-refused",
                             "Carry each precondition as the target record id string.",
                         );
                     };
@@ -1095,7 +1095,7 @@ impl MutationTransaction {
             }
             Some(_) => {
                 return refused_proposal(
-                    "hook.proposal.document_refused",
+                    "hook.proposal.document-refused",
                     "Carry the proposal preconditions as a JSON object.",
                 );
             }
@@ -1108,7 +1108,7 @@ impl MutationTransaction {
             .find(|delivery| delivery.id == application.compiled_delivery_id)
         else {
             return dead_lettered_proposal(
-                "hook.proposal.package_unavailable",
+                "hook.proposal.package-unavailable",
                 "The compiled package declares no delivery under this binding.",
             );
         };
@@ -1130,13 +1130,13 @@ impl MutationTransaction {
             .find(|action| action.id == action_id)
         else {
             return refused_proposal(
-                "hook.proposal.action_not_found",
+                "hook.proposal.action-not-found",
                 "The proposal names an action the compiled package does not declare.",
             );
         };
         let Some(handler) = action.handler.as_ref() else {
             return refused_proposal(
-                "hook.proposal.action_without_handler",
+                "hook.proposal.action-without-handler",
                 "The proposal names an action that declares no reviewed handler.",
             );
         };
@@ -1158,7 +1158,7 @@ impl MutationTransaction {
         }
         if grant.results.is_empty() {
             return refused_proposal(
-                "hook.proposal.no_visible_results",
+                "hook.proposal.no-visible-results",
                 "The declared principal's grant declares no result effects, so nothing could be recorded.",
             );
         }
@@ -1182,7 +1182,7 @@ impl MutationTransaction {
                 target_authority.insert(target.entity_id.clone(), Vec::new());
             } else {
                 return refused_proposal(
-                    "hook.proposal.boundaries_unsatisfiable",
+                    "hook.proposal.boundaries-unsatisfiable",
                     "The declared principal's grant carries row boundaries a hook holds no claims to satisfy.",
                 );
             }
@@ -1199,14 +1199,14 @@ impl MutationTransaction {
                 Err(MutationError::Unavailable) => return Err(UncertainApply),
                 Err(_) => {
                     return refused_proposal(
-                        "hook.proposal.input_refused",
+                        "hook.proposal.input-refused",
                         "The proposal input does not satisfy the action's declared inputs.",
                     );
                 }
             };
         if validate_precondition_set(action, &preconditions).is_err() {
             return refused_proposal(
-                "hook.proposal.precondition_refused",
+                "hook.proposal.precondition-refused",
                 "The proposal preconditions do not match the action's existing-target inputs.",
             );
         }
@@ -1233,7 +1233,7 @@ impl MutationTransaction {
             Ok(ActionHandlerOutcome::Effects(effects)) => effects,
             Ok(ActionHandlerOutcome::Refusal(refusal)) => {
                 return refused_proposal(
-                    "hook.proposal.handler_refusal",
+                    "hook.proposal.handler-refusal",
                     format!(
                         "The proposed outcome refused the action with the declared refusal {}.",
                         refusal.code
@@ -1262,7 +1262,7 @@ impl MutationTransaction {
             canonical_action_request_digest(action, &normalized_input, &preconditions, &[])
         else {
             return refused_proposal(
-                "hook.proposal.input_refused",
+                "hook.proposal.input-refused",
                 "The proposal input could not be canonicalized for idempotency.",
             );
         };
@@ -1286,7 +1286,7 @@ impl MutationTransaction {
             Ok(binding) => binding,
             Err(_) => {
                 return dead_lettered_proposal(
-                    "hook.proposal.binding_refused",
+                    "hook.proposal.binding-refused",
                     "The proposal's idempotency binding could not be resolved.",
                 );
             }
@@ -1302,7 +1302,7 @@ impl MutationTransaction {
             .map(|route| route.id.clone())
         else {
             return refused_proposal(
-                "hook.proposal.action_not_found",
+                "hook.proposal.action-not-found",
                 "The proposed action declares no invoke route.",
             );
         };
@@ -1371,7 +1371,7 @@ impl MutationTransaction {
                 | MutationError::ActionEvidenceFailure { .. },
             ) => {
                 return refused_proposal(
-                    "hook.proposal.handler_refusal",
+                    "hook.proposal.handler-refusal",
                     "The proposed outcome was refused by the action's handler contract.",
                 );
             }
@@ -1385,13 +1385,13 @@ impl MutationTransaction {
             }
             Err(MutationError::PreconditionFailed | MutationError::FieldGuardFailed { .. }) => {
                 return refused_proposal(
-                    "hook.proposal.precondition_failed",
+                    "hook.proposal.precondition-failed",
                     "The proposed mutation found its target in an unexpected state.",
                 );
             }
             Err(MutationError::InvalidRequest | MutationError::InvalidRequestAt(_)) => {
                 return refused_proposal(
-                    "hook.proposal.mutation_refused",
+                    "hook.proposal.mutation-refused",
                     "The proposed mutation was refused by the mutation contract.",
                 );
             }

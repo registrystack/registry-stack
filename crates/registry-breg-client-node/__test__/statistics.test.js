@@ -88,12 +88,12 @@ test('statistics methods preserve route, representation, status and caller key',
         body: Buffer.concat(chunks).toString('utf8'),
       });
       const failures = [
-        ['/statistics/missing:live', 404, 'resource.not_found', 'The requested resource was not found.', {}],
-        ['/statistics/missing:exact', 404, 'resource.not_found', 'The requested resource was not found.', {}],
-        ['/statistics/release-refused/', 422, 'statistical_dataset.release_refused', 'The statistical dataset release operation is not eligible.', { refusalCode: 'period-not-ended' }],
-        ['/statistics/version-conflict/', 409, 'statistical_dataset.version_conflict', 'The statistical dataset computation was superseded or its package changed.', {}],
-        ['/statistics/version-withdrawn/', 410, 'statistical_dataset.version_withdrawn', 'The statistical dataset version was withdrawn.', { reasonCode: 'source-data-error' }],
-        ['/statistics/domain-violation:live', 500, 'statistical_dataset.domain_violation', 'A statistical dataset contains a code outside its declared domain.', { fieldPath: 'statisticalDatasets[id=domain-violation].dimensions[id=category]' }],
+        ['/statistics/missing:live', 404, 'resource.not-found', 'The requested resource was not found.', {}],
+        ['/statistics/missing:exact', 404, 'resource.not-found', 'The requested resource was not found.', {}],
+        ['/statistics/release-refused/', 422, 'statistical-dataset.release-refused', 'The statistical dataset release operation is not eligible.', { refusalCode: 'period-not-ended' }],
+        ['/statistics/version-conflict/', 409, 'statistical-dataset.version-conflict', 'The statistical dataset computation was superseded or its package changed.', {}],
+        ['/statistics/version-withdrawn/', 410, 'statistical-dataset.version-withdrawn', 'The statistical dataset version was withdrawn.', { reasonCode: 'source-data-error' }],
+        ['/statistics/domain-violation:live', 500, 'statistical-dataset.domain-violation', 'A statistical dataset contains a code outside its declared domain.', { fieldPath: 'statisticalDatasets[id=domain-violation].dimensions[id=category]' }],
       ];
       const failure = failures.find(([path]) => request.url.includes(path));
       if (failure) {
@@ -234,29 +234,29 @@ test('statistics methods preserve route, representation, status and caller key',
 
     await assert.rejects(
       client.statisticsExact('missing', '2025-01', '2025-02'),
-      error => error.kind === 'not-found' && error.code === 'resource.not_found',
+      error => error.kind === 'not-found' && error.code === 'resource.not-found',
     );
-    await assert.rejects(client.statisticsLive('missing'), error => error.kind === 'not-found' && error.code === 'resource.not_found');
+    await assert.rejects(client.statisticsLive('missing'), error => error.kind === 'not-found' && error.code === 'resource.not-found');
     await assert.rejects(
       client.statisticsPublish('release-refused', '2025-01', 'final', 'publisher', 'refusal-key'),
-      error => error.code === 'statistical_dataset.release_refused' && error.refusalCode === 'period-not-ended',
+      error => error.code === 'statistical-dataset.release-refused' && error.refusalCode === 'period-not-ended',
     );
     await assert.rejects(
       client.statisticsReleaseDryRun('release-refused', '2025-01', 'final', 'publisher'),
-      error => error.code === 'statistical_dataset.release_refused' && error.refusalCode === 'period-not-ended',
+      error => error.code === 'statistical-dataset.release-refused' && error.refusalCode === 'period-not-ended',
     );
     await assert.rejects(
       client.statisticsPublish('version-conflict', '2025-01', 'final', 'publisher', 'conflict-key'),
-      error => error.code === 'statistical_dataset.version_conflict',
+      error => error.code === 'statistical-dataset.version-conflict',
     );
     await assert.rejects(
       client.statisticsReleaseVersion('version-withdrawn', '2025-01', 7, 'reader'),
-      error => error.code === 'statistical_dataset.version_withdrawn'
+      error => error.code === 'statistical-dataset.version-withdrawn'
         && error.reasonCode === 'source-data-error' && error.refusalCode === undefined,
     );
     await assert.rejects(
       client.statisticsLive('domain-violation', null, null, 'reader'),
-      error => error.code === 'statistical_dataset.domain_violation'
+      error => error.code === 'statistical-dataset.domain-violation'
         && error.fieldPath === 'statisticalDatasets[id=domain-violation].dimensions[id=category]'
         && Object.prototype.propertyIsEnumerable.call(error, 'fieldPath') === false
         && String(error).includes('domain-violation') === false

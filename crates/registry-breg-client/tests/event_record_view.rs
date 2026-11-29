@@ -1787,7 +1787,7 @@ async fn a_concealed_or_absent_history_is_none_and_never_a_substitute_time() {
     let not_found = problem_body(
         404,
         "Not Found",
-        "resource.not_found",
+        "resource.not-found",
         "The requested resource was not found.",
     );
     let forbidden = problem_body(

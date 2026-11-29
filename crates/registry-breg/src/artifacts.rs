@@ -2029,14 +2029,14 @@ fn action_problem_responses(
         (
             "404",
             vec![ProblemExample {
-                code: "resource.not_found",
+                code: "resource.not-found",
                 detail: "The requested resource was not found.",
             }],
         ),
         (
             "415",
             vec![ProblemExample {
-                code: "unsupported.media_type",
+                code: "unsupported.media-type",
                 detail: "The request media type is not supported.",
             }],
         ),
@@ -2059,7 +2059,7 @@ fn action_problem_responses(
         || (kind == ActionRouteKind::Invoke && !action.execution.is_proposal())
     {
         responses.entry("503").or_default().push(ProblemExample {
-            code: "runtime.field_encryption.unavailable",
+            code: "runtime.field-encryption.unavailable",
             detail: "The Registry field-encryption service is unavailable.",
         });
     }
@@ -2067,7 +2067,7 @@ fn action_problem_responses(
         if !action.execution.is_proposal() {
             if !action.evidence.is_empty() || !action.commit_evidence.is_empty() {
                 responses.entry("503").or_default().push(ProblemExample {
-                    code: "action.evidence_failed",
+                    code: "action.evidence-failed",
                     detail: "The declared Evidence dependency could not be accepted.",
                 });
             }
@@ -2075,7 +2075,7 @@ fn action_problem_responses(
                 responses.insert(
                     "500",
                     vec![ProblemExample {
-                        code: "action.handler_failed",
+                        code: "action.handler-failed",
                         detail: "The action handler could not produce an accepted result.",
                     }],
                 );
@@ -2112,7 +2112,7 @@ fn action_problem_responses(
             precondition_problems.insert(
                 0,
                 ProblemExample {
-                    code: "action.guard_failed",
+                    code: "action.guard-failed",
                     detail: "The action guard was not satisfied.",
                 },
             );
@@ -4478,7 +4478,7 @@ fn problem_responses(
         (
             "404",
             vec![ProblemExample {
-                code: "resource.not_found",
+                code: "resource.not-found",
                 detail: "The requested resource was not found.",
             }],
         ),
@@ -4507,7 +4507,7 @@ fn problem_responses(
                 detail: "The query request is invalid.",
             },
             ProblemExample {
-                code: "query.cursor_invalid",
+                code: "query.cursor-invalid",
                 detail: "The query cursor is invalid.",
             },
         ]);
@@ -4523,7 +4523,7 @@ fn problem_responses(
         responses.insert(
             "415",
             vec![ProblemExample {
-                code: "unsupported.media_type",
+                code: "unsupported.media-type",
                 detail: "The request media type is not supported.",
             }],
         );
@@ -4562,7 +4562,7 @@ fn problem_responses(
         responses.insert(
             "415",
             vec![ProblemExample {
-                code: "unsupported.media_type",
+                code: "unsupported.media-type",
                 detail: "The request media type is not supported.",
             }],
         );
@@ -4607,7 +4607,18 @@ fn problem_responses(
 
 fn problem_schema() -> Value {
     let write_outside_boundary = crate::problem::ProblemCode::WriteOutsideBoundary;
+    let problem_identities = crate::problem::ProblemCode::DOCUMENTED
+        .iter()
+        .map(|code| {
+            json!({"properties": {
+                "code": {"const": code.code()},
+                "type": {"const": code.type_uri()},
+                "status": {"const": code.status()}
+            }})
+        })
+        .collect::<Vec<_>>();
     json!({
+        "anyOf": problem_identities,
         "type": "object",
         "additionalProperties": false,
         "required": ["type", "title", "status", "detail", "code", "traceId"],
@@ -4691,7 +4702,7 @@ fn problem_schema() -> Value {
                 }
             },
             {
-                "if":{"properties":{"code":{"not":{"const":"action.guard_failed"}}}},
+                "if":{"properties":{"code":{"not":{"const":"action.guard-failed"}}}},
                 "then":{"not":{"required":["guardReason"]}}
             },
             {
@@ -4699,7 +4710,7 @@ fn problem_schema() -> Value {
                 "then": {"required": ["refusalCode"], "properties": {"status": {"const": 422}}}
             },
             {
-                "if": {"properties": {"code": {"const": "statistical_dataset.release_refused"}}},
+                "if": {"properties": {"code": {"const": "statistical-dataset.release-refused"}}},
                 "then": {
                     "required": ["refusalCode"],
                     "properties": {
@@ -4717,16 +4728,16 @@ fn problem_schema() -> Value {
             {
                 "if": {"properties": {"code": {"not": {"enum": [
                     "action.refused",
-                    "statistical_dataset.release_refused"
+                    "statistical-dataset.release-refused"
                 ]}}}},
                 "then": {"not": {"required": ["refusalCode"]}}
             },
             {
-                "if": {"properties": {"code": {"const": "statistical_dataset.version_withdrawn"}}},
+                "if": {"properties": {"code": {"const": "statistical-dataset.version-withdrawn"}}},
                 "then": {"required": ["reasonCode"], "properties": {"status": {"const": 410}}}
             },
             {
-                "if": {"properties": {"code": {"not": {"const": "statistical_dataset.version_withdrawn"}}}},
+                "if": {"properties": {"code": {"not": {"const": "statistical-dataset.version-withdrawn"}}}},
                 "then": {"not": {"required": ["reasonCode"]}}
             },
             {
@@ -4743,7 +4754,7 @@ fn problem_schema() -> Value {
                 "then": {"not": {"required": ["accessProfiles"]}}
             },
             {
-                "if": {"properties": {"code": {"const": "action.evidence_failed"}}},
+                "if": {"properties": {"code": {"const": "action.evidence-failed"}}},
                 "then": {"properties": {
                     "status": {"const": 503},
                     "detail": {"const": "The declared Evidence dependency could not be accepted."},
@@ -4751,7 +4762,7 @@ fn problem_schema() -> Value {
                 }}
             },
             {
-                "if": {"properties": {"code": {"const": "action.handler_failed"}}},
+                "if": {"properties": {"code": {"const": "action.handler-failed"}}},
                 "then": {"properties": {"status": {"const": 500}}}
             },
             {
@@ -5320,7 +5331,7 @@ mod problem_contract_tests {
 
         let mut fault = problem_example(
             "500",
-            "action.handler_failed",
+            "action.handler-failed",
             "The action handler could not produce an accepted result.",
         );
         assert!(validator.is_valid(&fault));
@@ -5341,7 +5352,7 @@ mod problem_contract_tests {
 
         let mut refused = problem_example(
             "422",
-            "statistical_dataset.release_refused",
+            "statistical-dataset.release-refused",
             "The statistical release was refused.",
         );
         refused["refusalCode"] = json!("period-not-ended");
@@ -5356,7 +5367,7 @@ mod problem_contract_tests {
 
         let mut withdrawn = problem_example(
             "410",
-            "statistical_dataset.version_withdrawn",
+            "statistical-dataset.version-withdrawn",
             "The statistical release version was withdrawn.",
         );
         withdrawn["reasonCode"] = json!("source-data-error");
@@ -5369,7 +5380,7 @@ mod problem_contract_tests {
         withdrawn["status"] = json!(422);
         assert!(!validator.is_valid(&withdrawn));
 
-        let mut unrelated = problem_example("404", "resource.not_found", "Not found.");
+        let mut unrelated = problem_example("404", "resource.not-found", "Not found.");
         unrelated["reasonCode"] = json!("computation-error");
         assert!(!validator.is_valid(&unrelated));
     }
@@ -5383,7 +5394,7 @@ mod problem_contract_tests {
             .unwrap();
         let mut problem = problem_example(
             "503",
-            "action.evidence_failed",
+            "action.evidence-failed",
             "The declared Evidence dependency could not be accepted.",
         );
         assert!(validator.is_valid(&problem));
@@ -5425,7 +5436,7 @@ mod problem_contract_tests {
         problem.as_object_mut().unwrap().remove("right");
         problem["constraintKind"] = json!("vocabulary");
         assert!(validator.is_valid(&problem));
-        problem["code"] = json!("resource.not_found");
+        problem["code"] = json!("resource.not-found");
         assert!(!validator.is_valid(&problem));
         problem["code"] = json!("mutation.conflict");
         problem["refusalCode"] = json!("undeclared-refusal");

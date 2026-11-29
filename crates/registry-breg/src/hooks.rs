@@ -571,13 +571,23 @@ impl BregDeliverySeams {
     }
 }
 
+const PROPOSAL_PACKAGE_UNAVAILABLE: &str = "hook.proposal.package-unavailable";
+
+fn stored_proposal_package_unavailable(code: Option<&str>) -> bool {
+    // A terminal result can outlive the spelling used when it was stored.
+    matches!(
+        code,
+        Some(PROPOSAL_PACKAGE_UNAVAILABLE | "hook.proposal.package_unavailable")
+    )
+}
+
 #[async_trait::async_trait]
 impl DeliverySeams for BregDeliverySeams {
     type Destination = SharedUrlDestination;
     type Handler = LocalHookHandler;
 
     fn proposal_replay_allowed(&self, code: Option<&str>) -> bool {
-        code != Some("hook.proposal.package_unavailable")
+        !stored_proposal_package_unavailable(code)
     }
 
     async fn apply_proposal(
@@ -1151,7 +1161,13 @@ impl HookDeliveryService {
 
     /// Return bounded, value-free pending and terminal operator metadata.
     pub async fn list(&self, limit: u16) -> Result<Vec<HookDeliveryStatus>, HookDeliveryError> {
-        self.delivery.list(limit).await
+        let mut statuses = self.delivery.list(limit).await?;
+        for status in &mut statuses {
+            if stored_proposal_package_unavailable(status.proposal_code.as_deref()) {
+                status.proposal_code = Some(PROPOSAL_PACKAGE_UNAVAILABLE.to_owned());
+            }
+        }
+        Ok(statuses)
     }
 
     /// Reset one terminal delivery for an explicitly permitted operator replay

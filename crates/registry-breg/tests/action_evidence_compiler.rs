@@ -170,13 +170,13 @@ fn proposal_apply_declares_commit_evidence_failure_but_submit_does_not() {
             .unwrap();
     assert_eq!(
         api["paths"]["/v1/proposals/{proposal_id}/apply"]["post"]["responses"]["503"]["content"]
-            ["application/problem+json"]["examples"]["action.evidence_failed"]["value"]["code"],
-        "action.evidence_failed"
+            ["application/problem+json"]["examples"]["action.evidence-failed"]["value"]["code"],
+        "action.evidence-failed"
     );
     assert!(
         api["paths"]["/v1/proposals/{proposal_id}/submit"]["post"]["responses"]["503"]["content"]
             ["application/problem+json"]["examples"]
-            .get("action.evidence_failed")
+            .get("action.evidence-failed")
             .is_none()
     );
 }

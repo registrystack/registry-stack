@@ -1289,7 +1289,7 @@ export function describeError(error: unknown, options: DescribeOptions = {}): st
     return sentence(typeof reason === 'string' && Object.hasOwn(availabilityMessages, reason) ? reason : error.code, options)
   }
   if (error.outcomeUnknown) return 'The change may or may not have been made, so check before trying again.'
-  if (error.kind === 'refused' && error.code === 'action.guard_failed') {
+  if (error.kind === 'refused' && error.code === 'action.guard-failed') {
     return guardLabel(error.problem?.guardReason, options) ?? sentence('availability.guard-not-satisfied', options)
   }
   switch (error.reason) {

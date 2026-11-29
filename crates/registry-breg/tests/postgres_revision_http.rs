@@ -210,7 +210,7 @@ async fn real_postgres_revision_http_is_bounded_authorized_atomic_and_audit_gate
     ] {
         let response = send(&app, &uri, Some(history_claims("case-review", ["zone-a"]))).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
-        assert_eq!(body_json(response).await["code"], "resource.not_found");
+        assert_eq!(body_json(response).await["code"], "resource.not-found");
     }
 
     let unauthenticated = send(

@@ -218,7 +218,7 @@ A request batch audits both items as not available, and the metric still counts 
 BReg counts each request it refuses by the check that refused it, in `breg_request_refusals_total{check}` on the private metrics listener.
 The `check` label is a closed set of 45 names, every one published at zero, and no caller value becomes a label.
 Each refusal also writes one `request refused` log line with `failed_check` and the request's trace id when it has one, at most five lines per check per minute, with `suppressed` counting what a window held back.
-In production, a request that BReg answers `404 resource.not_found` because the caller may not see the target reads the same to the caller whatever the reason.
+In production, a request that BReg answers `404 resource.not-found` because the caller may not see the target reads the same to the caller whatever the reason.
 The operator can tell the reasons apart: the counter holds the request under the rule that refused it, for example `scope`, `purpose`, `requester-client`, `row-boundary`, `task-grant-binding`, `disclosure` or `visibility`.
 A refused write the engine answers with `write.outside-boundary` counts under `row-boundary`.
 Once the route admits the caller, BReg counts a missing or inaccessible Proposal under `visibility`.
@@ -303,7 +303,7 @@ writes under `system-proposal-apply`, which no condition can exempt.
 
 A profile with `requireAccessReason` must send a `Registry-Access-Reason` header on each Record read
 and direct write.
-BReg refuses a missing or invalid header with `400 request.access_reason_required` before any Record
+BReg refuses a missing or invalid header with `400 request.access-reason-required` before any Record
 is read, and stores the reason on the subject access log entry of a Record type with `accessLog`.
 The compiler refuses the key on a profile that grants an operation that does not check the header.
 BReg writes no subject-log entry for a Proposal attachment download or a Proposal review read, even
@@ -482,7 +482,7 @@ It then finds the record through the Record type's ordinary read relation, so ro
 consent and lifecycle apply as they do on `GET`.
 It loads the reference and the bytes in the same transaction, under the lock that deletion takes.
 It releases the bytes only when they match the stored size and digest.
-A profile without the grant gets `404 resource.not_found`, with no digest.
+A profile without the grant gets `404 resource.not-found`, with no digest.
 So do a record outside the boundary, an empty slot and a file that verification has not approved.
 A download is recorded in BReg's read audit and, when the Record type has `accessLog`, in the
 subject access log.

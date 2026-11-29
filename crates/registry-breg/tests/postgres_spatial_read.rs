@@ -759,7 +759,7 @@ async fn real_postgres_spatial_bbox_reads_preserve_authority_and_geojson_audit()
     assert_eq!(unsupported_historical.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         body_json(unsupported_historical).await["code"],
-        "resource.not_found"
+        "resource.not-found"
     );
 
     let geojson = send(
@@ -1104,7 +1104,7 @@ async fn real_postgres_spatial_paging_cursor_replay_and_pool_reset_are_bounded()
             format!("/v1/records/service-sites?$skiptoken={replay_cursor}"),
             claims(["zone-a"]),
             None,
-            "query.cursor_invalid",
+            "query.cursor-invalid",
         ),
         (
             format!(
@@ -1112,19 +1112,19 @@ async fn real_postgres_spatial_paging_cursor_replay_and_pool_reset_are_bounded()
             ),
             claims(["zone-a"]),
             Some("application/geo+json"),
-            "query.cursor_invalid",
+            "query.cursor-invalid",
         ),
         (
             format!("/v1/records/service-sites?$skiptoken={replay_cursor}"),
             claims_with(PRINCIPAL_CANARY, "case-management", ["zone-b"]),
             Some("application/geo+json"),
-            "query.cursor_invalid",
+            "query.cursor-invalid",
         ),
         (
             format!("/v1/records/service-sites?$skiptoken={replay_cursor}"),
             claims_with("other-principal", "case-management", ["zone-a"]),
             Some("application/geo+json"),
-            "query.cursor_invalid",
+            "query.cursor-invalid",
         ),
         (
             format!("/v1/records/service-sites?$skiptoken={replay_cursor}&bbox=100,13,101,14"),
@@ -1174,7 +1174,7 @@ async fn real_postgres_spatial_paging_cursor_replay_and_pool_reset_are_bounded()
     assert_eq!(native_replay.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         body_json(native_replay).await["code"],
-        "query.cursor_invalid"
+        "query.cursor-invalid"
     );
 
     let package_changed = harness.router_with_identity(
@@ -1195,7 +1195,7 @@ async fn real_postgres_spatial_paging_cursor_replay_and_pool_reset_are_bounded()
     assert_eq!(package_replay.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         body_json(package_replay).await["code"],
-        "query.cursor_invalid"
+        "query.cursor-invalid"
     );
 
     let expiring = harness.router(None, immediately_expiring_cursor_codec());
@@ -1216,7 +1216,7 @@ async fn real_postgres_spatial_paging_cursor_replay_and_pool_reset_are_bounded()
     assert_eq!(expired_replay.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         body_json(expired_replay).await["code"],
-        "query.cursor_invalid"
+        "query.cursor-invalid"
     );
 
     assert_spatial_candidate_context_resets_after_statement_timeout(&harness).await;
@@ -2866,12 +2866,12 @@ async fn gis_profile_admission_refusals_are_audited_without_changing_discovery()
         (
             "/v1/gis/collections/canary-unknown-collection/items",
             StatusCode::NOT_FOUND,
-            "resource.not_found",
+            "resource.not-found",
         ),
         (
             "/v1/gis/collections/service-site.no-bbox/items",
             StatusCode::NOT_FOUND,
-            "resource.not_found",
+            "resource.not-found",
         ),
     ] {
         let before = harness.database.audit_records().len();

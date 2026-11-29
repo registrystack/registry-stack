@@ -3039,7 +3039,7 @@ fn compile_problem_bindings(
             }
         }
     }
-    if expectation.problem_code.as_deref() == Some("action.guard_failed") {
+    if expectation.problem_code.as_deref() == Some("action.guard-failed") {
         if let Some(action) = action {
             bindings.guard_labels = action
                 .requires
@@ -3050,7 +3050,7 @@ fn compile_problem_bindings(
     }
     if matches!(
         expectation.problem_code.as_deref(),
-        Some("action.refused" | "action.handler_failed" | "action.evidence_failed")
+        Some("action.refused" | "action.handler-failed" | "action.evidence-failed")
     ) {
         if !matches!(
             request,
@@ -4789,7 +4789,7 @@ fn assert_response_with_observations_for_posture(
                         .as_deref()
                         .ok_or(FixtureError::ResponseShapeRefused)?,
                 )
-            } else if code == "action.guard_failed" && document.get("guardReason").is_some() {
+            } else if code == "action.guard-failed" && document.get("guardReason").is_some() {
                 keys.push("guardReason");
                 let Some(reason) = document
                     .get("guardReason")
@@ -5317,17 +5317,17 @@ fn problem_contract(
             "Forbidden",
             &["No access profile admits this caller for this request."],
         )),
-        (503, "action.evidence_failed") => Some((
+        (503, "action.evidence-failed") => Some((
             "Service Unavailable",
             &["The declared Evidence dependency could not be accepted."],
         )),
-        (500, "action.handler_failed") => Some(("Internal Server Error", &HANDLER_FAILED_DETAILS)),
-        (412, "action.guard_failed") => Some((
+        (500, "action.handler-failed") => Some(("Internal Server Error", &HANDLER_FAILED_DETAILS)),
+        (412, "action.guard-failed") => Some((
             "Precondition Failed",
             &["The action guard was not satisfied."],
         )),
         (422, "action.refused") => Some(("Unprocessable Entity", &[])),
-        (404, "resource.not_found") => {
+        (404, "resource.not-found") => {
             Some(("Not Found", &["The requested resource was not found."]))
         }
         (404, "lookup.unresolved") => Some((
@@ -5345,7 +5345,7 @@ fn problem_contract(
             "Precondition Failed",
             &["The mutation precondition failed."],
         )),
-        (415, "unsupported.media_type") => Some((
+        (415, "unsupported.media-type") => Some((
             "Unsupported Media Type",
             &["The request media type is not supported."],
         )),
@@ -8535,15 +8535,15 @@ journeys:
             (400, "request.invalid"),
             (400, "access-profile.ambiguous"),
             (403, "profile.not-authorized"),
-            (404, "resource.not_found"),
+            (404, "resource.not-found"),
             (404, "lookup.unresolved"),
             (409, "mutation.conflict"),
             (409, "idempotency.key-reused"),
-            (412, "action.guard_failed"),
+            (412, "action.guard-failed"),
             (412, "precondition.failed"),
-            (415, "unsupported.media_type"),
+            (415, "unsupported.media-type"),
             (428, "precondition.required"),
-            (500, "action.handler_failed"),
+            (500, "action.handler-failed"),
             (503, "source.unavailable"),
             (503, "service.unavailable"),
         ] {
@@ -8767,18 +8767,18 @@ journeys:
         let label = "Only an active parent takes a child.";
         let mut guard_step = suite.journeys[0].steps[0].clone();
         guard_step.expect.status = 412;
-        guard_step.expect.problem_code = Some("action.guard_failed".to_owned());
+        guard_step.expect.problem_code = Some("action.guard-failed".to_owned());
         guard_step
             .problem_bindings
             .guard_labels
             .insert(("parent-inactive".to_owned(), label.to_owned()));
         let problem = |reason: &str, detail: &str| {
             json!({
-                "type": crate::problem::type_uri("action.guard_failed"),
+                "type": crate::problem::type_uri("action.guard-failed"),
                 "title": "Precondition Failed",
                 "status": 412,
                 "detail": detail,
-                "code": "action.guard_failed",
+                "code": "action.guard-failed",
                 "traceId": "11111111111111111111111111111111",
                 "guardReason": reason
             })
@@ -8819,13 +8819,13 @@ journeys:
         );
         let mut guard_step = suite.journeys[0].steps[0].clone();
         guard_step.expect.status = 412;
-        guard_step.expect.problem_code = Some("action.guard_failed".to_owned());
+        guard_step.expect.problem_code = Some("action.guard-failed".to_owned());
         let guard_problem = json!({
-            "type": crate::problem::type_uri("action.guard_failed"),
+            "type": crate::problem::type_uri("action.guard-failed"),
             "title": "Precondition Failed",
             "status": 412,
             "detail": "The action guard was not satisfied.",
-            "code": "action.guard_failed",
+            "code": "action.guard-failed",
             "traceId": "11111111111111111111111111111111",
             "guardReason": "parent-inactive"
         });

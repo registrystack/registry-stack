@@ -45,7 +45,7 @@ journeys:
         expect:
           outcome: refusal
           status: 404
-          problemCode: resource.not_found
+          problemCode: resource.not-found
       - id: obtain-email-condition
         action: update-contact-email
         accessProfile: directory-editor

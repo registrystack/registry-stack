@@ -66,7 +66,7 @@ journeys:
           purpose: facility-administration
           directClaims: {jurisdiction: zone-b}
         request: {type: get, recordCapture: facility}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
       - id: start-deactivation
         action: deactivate-facility
         accessProfile: facility-correction-author
@@ -87,7 +87,7 @@ journeys:
           purpose: facility-administration
           directClaims: {jurisdiction: zone-a}
         request: {type: proposal, transition: get, proposalCapture: deactivation-draft}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
       - id: edit-deactivation
         action: deactivate-facility
         accessProfile: facility-correction-author

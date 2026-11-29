@@ -216,7 +216,7 @@ configured issuer and audience plus `client_id`, `sub`, `jti`,
 `registry_actor_kind`, `registry_principal`, `registry_purpose`, and the exact
 space-separated `scope` claim. The Coordinator receives no bind or receipt
 scope. The runtime additionally probes that its credential sees both Adapter
-Action routes as `404 resource.not_found` and that an unauthenticated caller
+Action routes as `404 resource.not-found` and that an unauthenticated caller
 receives `401`.
 
 The schema test uses additional one-scope token files for each Action profile,

@@ -104,7 +104,7 @@ fn lookups_and_gets_are_not_governed() {
 }
 
 /// A bulk export lists its pages with no `$filter`, so under `requiredFilters`
-/// its first page would always answer `query.filter_required`.
+/// its first page would always answer `query.filter-required`.
 #[test]
 fn a_grant_with_required_filters_cannot_export() {
     let mut value = source(json!([{"fields":["national-id"]}]), json!(["get", "list"]));

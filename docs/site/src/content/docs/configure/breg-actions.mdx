@@ -502,7 +502,7 @@ inputs:
 The stored field is the subject, and both bounds are inclusive: `atMostFromInput` passes when the stored value is less than or equal to the input, and `atLeastFromInput` when it is greater than or equal to it.
 The two ordered keys accept `int64`, `date`, and `timestamp` fields only, and the input must be a `required` input of the same type.
 
-`bregctl check` refuses a pairing of different types, a field with no order (such as `string` or `decimal`), an undeclared input, and an optional input (`breg.action.commit_guards.targets-value-invalid`).
+`bregctl check` refuses a pairing of different types, a field with no order (such as `string` or `decimal`), an undeclared input, and an optional input (`breg.action.commit-guards.targets-value-invalid`).
 A missing input therefore never reaches a guard at commit, and an availability check that lacks it answers `input-required` with `missingInputs`, as for `equalsFromInput`.
 The comparisons use no new operators or expressions.
 A guard cannot express "one of several values". For a rule such as "revoke a licence that is active or suspended", `equals` takes one scalar and `bregctl check` refuses an array literal.
@@ -511,7 +511,7 @@ Declare one Action per allowed state, each guarded on one value and producing th
 Dates compare as calendar dates and timestamps compare as instants, not as text, so `2026-10-30T10:00:00Z`, `2026-10-30T10:00:00+00:00`, and `2026-10-30T12:00:00+02:00` are the same instant.
 A stored `timestamp` is an instant that the registry reads back in UTC with a `+00:00` offset (see [Model event records](../breg-event-records/)); a client never needs to match that text.
 A stored value that is absent fails the guard, so an unset optional field is never at least or at most any input.
-A failed guard answers like any other field guard: `412 action.guard_failed` when the guard facts are readable, else `412 precondition.failed`, with no Record changed.
+A failed guard answers like any other field guard: `412 action.guard-failed` when the guard facts are readable, else `412 precondition.failed`, with no Record changed.
 
 {/* Evidence: crates/registry-breg/src/contract.rs at_least_from_input;
     crates/registry-breg/src/immediate_actions.rs targets-value-invalid (the `choices != 1` check and
@@ -553,7 +553,7 @@ commitGuards:
 ```
 
 The label travels exactly where `guardReason` travels, and nowhere else.
-An immediate Action refusal and a Proposal Submit or Apply refusal answer `412 action.guard_failed` with the label as `detail`, and the availability response carries it as `guardLabel`.
+An immediate Action refusal and a Proposal Submit or Apply refusal answer `412 action.guard-failed` with the label as `detail`, and the availability response carries it as `guardLabel`.
 The answer for a guard whose facts the caller cannot read stays the fixed `precondition.failed` body, so a label never discloses a hidden guard.
 A label is presentation copy: rewording one needs no reviewed migration and does not change the Action revision a frozen Proposal binds.
 
@@ -581,7 +581,7 @@ It does not run a Function, test SQL uniqueness or Evidence, mint a condition to
 Invoke remains responsible for current authority, concurrency, form completeness, every guard, Functions, and Evidence; all required checks must succeed before effects commit.
 `available: true` means only that this target's field guards are currently satisfied, including the case where it has no field guards.
 
-A safely disclosed field guard that fails at commit answers `412 action.guard_failed` after current-target admission checks pass.
+A safely disclosed field guard that fails at commit answers `412 action.guard-failed` after current-target admission checks pass.
 The code confirms that blocker; effect application, proposed-value authorisation, and database constraints run only after guards pass.
 An earlier refusal retains its normal response.
 Stale conditions and guard failures that cannot be disclosed remain `412 precondition.failed`.

@@ -462,7 +462,7 @@ mod tests {
             title: "Resource not found".to_owned(),
             status: 404,
             detail: "the requested resource was not found".to_owned(),
-            code: "resource.not_found".to_owned(),
+            code: "resource.not-found".to_owned(),
             trace_id: TraceId::parse(TRACE_ID).unwrap(),
         };
         let body = serde_json::to_vec(&json!({

@@ -82,18 +82,18 @@ test('a concealed record attachment surfaces the service Problem', async t => {
     response.statusCode = 404;
     response.setHeader('content-type', 'application/problem+json');
     response.end(JSON.stringify({
-      type: 'https://id.registrystack.org/problems/registry-breg/resource/not_found',
+      type: 'https://id.registrystack.org/problems/registry-breg/resource/not-found',
       title: 'Not Found',
       status: 404,
       detail: 'The requested resource was not found.',
-      code: 'resource.not_found',
+      code: 'resource.not-found',
       traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
     }));
   });
   await assert.rejects(
     client.downloadRecordAttachment('applications', id, slot),
     error => error.kind === 'not-found' && error.status === 404
-      && error.code === 'resource.not_found' && error.traceId === '4bf92f3577b34da6a3ce929d0e0e4736',
+      && error.code === 'resource.not-found' && error.traceId === '4bf92f3577b34da6a3ce929d0e0e4736',
   );
 });
 

@@ -1388,8 +1388,8 @@ fn fixture_proposal_planner_outcomes_are_submit_only() {
         proposal_journey_source().replace("action: deactivate-facility", "action: correct-address");
     for expectation in [
         "expect: {outcome: refusal, status: 422, problemCode: action.refused, refusalCode: invalid-postal-code}",
-        "expect: {outcome: refusal, status: 500, problemCode: action.handler_failed}",
-        "expect: {outcome: refusal, status: 503, problemCode: action.evidence_failed}",
+        "expect: {outcome: refusal, status: 500, problemCode: action.handler-failed}",
+        "expect: {outcome: refusal, status: 503, problemCode: action.evidence-failed}",
     ] {
         let changed = source
             .replacen(
@@ -1417,7 +1417,7 @@ fn fixture_proposal_planner_outcomes_are_submit_only() {
         let changed = source
             .replacen(
                 marker,
-                "expect: {outcome: refusal, status: 500, problemCode: action.handler_failed}",
+                "expect: {outcome: refusal, status: 500, problemCode: action.handler-failed}",
                 1,
             )
             .replacen(capture, "", 1);
@@ -1450,7 +1450,7 @@ fn fixture_proposal_start_accepts_success_and_concealed_not_found() {
           purpose: facility-administration
           directClaims: {jurisdiction: zone-b}
         request: {type: proposal, transition: start, input: {facilityId: {recordCapture: facility}}}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
 "#;
     let changed = source.replacen(
         "      - id: start-deactivation\n",
@@ -1459,6 +1459,13 @@ fn fixture_proposal_start_accepts_success_and_concealed_not_found() {
     );
     validate_fixture_journeys(changed.as_bytes(), &registry)
         .expect("Proposal Start admits the disclosure-preserving 404 refusal");
+    let retired = changed.replace("resource.not-found", "resource.not_found");
+    let error = validate_fixture_journeys(retired.as_bytes(), &registry)
+        .expect_err("the retired code is outside the admitted refusal vocabulary");
+    assert_eq!(
+        underlying_fixture_error(&error),
+        &FixtureError::JourneyShapeRefused
+    );
 }
 
 #[test]

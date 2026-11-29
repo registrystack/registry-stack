@@ -196,7 +196,7 @@ whose mode is Proposal Start. Then:
   `revise`, `rebase`, `retry`, `cancel`, or `apply`), and `executeProposal(prepared)` sends it.
 - `readProposalSubmission(proposal, version)` returns one frozen submission exactly as it was
   submitted: its Action, version, effect digest, review, application status, and decision. Once
-  retention has removed it, the call fails with `410 proposal.submission_expired`.
+  retention has removed it, the call fails with `410 proposal.submission-expired`.
 - `readProposalReviewContext(proposal)`, `readProposalReviewStatus(proposal)`,
   `readProposalReviewById(binding, identifier)`, and `downloadProposalReviewDocument(binding,
   context, field)` read the review. The review context carries no attachment bytes.
@@ -270,7 +270,7 @@ returns the new revision. Permitted retained history stays readable.
 ## Statistical datasets
 
 The `statistics*` methods read live figures and releases, and publish or withdraw a release. A withdrawn version answers `410` with code
-`statistical_dataset.version_withdrawn` and the withdrawal reason in `reasonCode`. A refused release
+`statistical-dataset.version-withdrawn` and the withdrawal reason in `reasonCode`. A refused release
 carries `refusalCode`. Datasets are declared in the
 [statistics configuration](../../configure/breg-statistics/).
 
@@ -290,11 +290,11 @@ digest, the SHA-256 of the raw input through the end of that chunk. Build it wit
 `BRegIngestionPrefixDigest` and `encodeIngestionChunk` (`encode_ingestion_chunk` in Python). A
 resubmitted chunk replays its saved receipt instead of running twice.
 
-An erased chunk receipt answers `ingestion.receipt_erased`. Cancelling a run stops further chunks;
+An erased chunk receipt answers `ingestion.receipt-erased`. Cancelling a run stops further chunks;
 committed chunks stay.
 
 {/* Evidence: crates/registry-breg-client/src/ingestion.rs,
-    crates/registry-breg-client/src/error.rs, ingestion.receipt_erased,
+    crates/registry-breg-client/src/error.rs, ingestion.receipt-erased,
     crates/registry-breg-client-node/client.d.ts, BRegIngestionPrefixDigest, encodeIngestionChunk,
     crates/registry-breg-client-node/__test__/ingestion.test.js,
     crates/registry-breg-client-py/tests/python/test_ingestion_runs.py */}
@@ -356,8 +356,8 @@ attribute the failure does not carry is absent in Node and `None` in Python.
 | `traceId` | `trace_id` | Validated trace identifier |
 | `fieldPath` | `field_path` | The field a Problem names |
 | `constraint` | `constraint` | A row-local constraint conflict |
-| `refusalCode` | `refusal_code` | The declared reason for `action.refused` or `statistical_dataset.release_refused` |
-| `reasonCode` | `reason_code` | The reason for `statistical_dataset.version_withdrawn` |
+| `refusalCode` | `refusal_code` | The declared reason for `action.refused` or `statistical-dataset.release-refused` |
+| `reasonCode` | `reason_code` | The reason for `statistical-dataset.version-withdrawn` |
 | `transportKind` | `transport_kind` | The transport failure category |
 | `tokenKind` | `token_kind` | The token failure category |
 
@@ -367,7 +367,7 @@ attribute the failure does not carry is absent in Node and `None` in Python.
 | `invalid-request` | An input was refused before any exchange | none |
 | `token` | The token provider could not supply a bearer | `tokenKind`, and `transportKind`, `code`, or `status` depending on the failure |
 | `transport` | The exchange failed below HTTP | `transportKind` |
-| `not-found` | The server answered `resource.not_found` | `status`, `code`, `traceId` |
+| `not-found` | The server answered `resource.not-found` | `status`, `code`, `traceId` |
 | `problem` | The server answered with any other Problem | `status`, `traceId`; a known code adds `code` and any `fieldPath`, `constraint`, `refusalCode`, or `reasonCode` |
 | `protocol` | The response broke the contract | `status`, `traceId` when valid, and `code`: `header-bounds`, `trace-context`, `media-type`, `body`, `problem`, `entity-tag`, `profile-link`, `location`, `cache-policy`, `representation-digest`, `status`, or `protocol` |
 | `metadata-selection` | No binding matched | `code`: `not-found`, `unbound-source`, `profile-mismatch`, `unsupported-operation`, `required-capability`, or `contract-mismatch` |

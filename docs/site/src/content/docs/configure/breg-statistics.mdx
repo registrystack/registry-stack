@@ -518,7 +518,7 @@ The `exactReads` profile is one the project declares or a module contributes to 
 
 The consumer reads one range of ended periods.
 Both `from` and `to` are required, because the current period has not ended.
-A range that reaches a period that has not ended is refused with `422 statistical_dataset.release_refused` and refusal code `period-not-ended`.
+A range that reaches a period that has not ended is refused with `422 statistical-dataset.release-refused` and refusal code `period-not-ended`.
 `firstPeriod` applies as on a live read, and so do the cell and document size limits.
 A dataset that depends on the evaluation date accepts one period per request, computed at that period's reference date:
 
@@ -709,7 +709,7 @@ A direct read of that version then returns 410 with the reason, and a latest rea
 
 The database records the withdrawal and deletes the content in one fixed PostgreSQL function, and
 the immutable version header remains.
-A direct read of the withdrawn version returns `410 statistical_dataset.version_withdrawn` with the
+A direct read of the withdrawn version returns `410 statistical-dataset.version-withdrawn` with the
 reason code.
 A second withdrawal is refused, and an identical idempotent retry returns its original response.
 
@@ -725,7 +725,7 @@ identical retry of the publication returns the response the publisher first rece
     statistical_http_full_journey_preserves_visibility_release_and_withdrawal_rules;
     crates/registry-breg/tests/postgres_statistics.rs
     withdrawal_records_reason_and_removes_only_content_atomically;
-    crates/registry-breg/src/problem.rs statistical_dataset.version_withdrawn. */}
+    crates/registry-breg/src/problem.rs statistical-dataset.version-withdrawn. */}
 
 {/* Evidence: crates/registry-bregctl/src/lib.rs, StatisticsPublishArgs,
     StatisticsWithdrawArgs;

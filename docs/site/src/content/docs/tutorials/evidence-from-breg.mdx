@@ -238,7 +238,7 @@ rstack breg api '/v1/records/records/<recordId>?accessProfile=operator' \
   --output source-refusal.json
 ```
 
-This one must fail with HTTP 404 and the problem `resource.not_found`, which is also how the
+This one must fail with HTTP 404 and the problem `resource.not-found`, which is also how the
 registry answers a missing record, so ask the registry operator to confirm with their own
 credential, in their own workspace, that the record exists under `operator`. [Read
 refusals](../../reference/breg-api/#read-refusals) lists these answers. If the request succeeds,

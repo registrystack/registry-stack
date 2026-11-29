@@ -125,14 +125,14 @@ BReg then returns at most two items, selected after access rules, and the item c
 Coordinator's `breg.read-in-force/v1` uses this read with an equality filter built from its structured subject.
 
 A list read never turns a missing row boundary into an empty answer.
-A caller whose row-boundary claim is missing receives `404 resource.not_found` on the plain list, `:current` and `:as-of` reads, and a caller whose claim is an empty array receives `401 authentication.refused`.
+A caller whose row-boundary claim is missing receives `404 resource.not-found` on the plain list, `:current` and `:as-of` reads, and a caller whose claim is an empty array receives `401 authentication.refused`.
 Only a successful read with zero rows means that nothing matched.
 
 {/* Evidence: crates/registry-breg/tests/temporal_reads.rs as_of_takes_a_calendar_date_on_a_date_interval_and_an_instant_on_a_timestamp_interval;
     crates/registry-breg/tests/temporal_reads.rs current_and_as_of_responses_echo_the_as_of_they_used_in_meta;
     crates/registry-breg/tests/postgres_historical.rs snapshot_http_reconstructs_before_filters_and_keeps_pages_pinned. */}
 
-{/* TODO[evidence]: the $top=2 in-force read and the missing or empty row-boundary claim answers (404 resource.not_found, 401 authentication.refused) have no located test. */}
+{/* TODO[evidence]: the $top=2 in-force read and the missing or empty row-boundary claim answers (404 resource.not-found, 401 authentication.refused) have no located test. */}
 
 ## Query a saved state
 

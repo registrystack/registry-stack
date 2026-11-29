@@ -672,14 +672,14 @@ impl Harness {
     }
 
     /// Submit the chunk and prove the run blocked on its authority: the
-    /// refusal is `ingestion.run_blocked`, the run and its last attempt both
+    /// refusal is `ingestion.run-blocked`, the run and its last attempt both
     /// report `importAuthorityClosed`, and no widget was written by the chunk.
     async fn blocked_chunk(&self, run_id: &str, plan: &Plan, index: usize) {
         let before = self.widget_count().await;
         let response = self.submit("widgets", "loader", run_id, plan, index).await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let problem = body_json(response).await;
-        assert_eq!(problem["code"], "ingestion.run_blocked");
+        assert_eq!(problem["code"], "ingestion.run-blocked");
         // The run names why it blocked; the refusal names no single cause.
         assert_eq!(
             problem["detail"],

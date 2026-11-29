@@ -40,11 +40,11 @@
   },
   "record-id-is-not-a-uuid": {
     "body": {
-      "code": "resource.not_found",
+      "code": "resource.not-found",
       "detail": "The requested resource was not found.",
       "status": 404,
       "title": "Not Found",
-      "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found"
+      "type": "https://id.registrystack.org/problems/registry-breg/resource/not-found"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
@@ -53,11 +53,11 @@
   },
   "record-is-absent-or-outside-the-boundary": {
     "body": {
-      "code": "resource.not_found",
+      "code": "resource.not-found",
       "detail": "The requested resource was not found.",
       "status": 404,
       "title": "Not Found",
-      "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found"
+      "type": "https://id.registrystack.org/problems/registry-breg/resource/not-found"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",
@@ -92,11 +92,11 @@
   },
   "schema-of-a-record-type-the-caller-cannot-read": {
     "body": {
-      "code": "resource.not_found",
+      "code": "resource.not-found",
       "detail": "The requested resource was not found.",
       "status": 404,
       "title": "Not Found",
-      "type": "https://id.registrystack.org/problems/registry-breg/resource/not_found"
+      "type": "https://id.registrystack.org/problems/registry-breg/resource/not-found"
     },
     "cacheControl": "no-store",
     "contentType": "application/problem+json",

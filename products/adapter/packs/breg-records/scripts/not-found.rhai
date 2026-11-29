@@ -5,7 +5,7 @@ fn is_not_found(exchange) {
     exchange.headers.camelhttpresponsecode == 404
         && type_of(body) == "map"
         && body.status == 404
-        && body.code == "resource.not_found"
+        && body.code == "resource.not-found"
 }
 
 fn is_invalid_request(exchange) {

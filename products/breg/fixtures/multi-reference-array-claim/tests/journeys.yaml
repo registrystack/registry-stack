@@ -94,4 +94,4 @@ journeys:
             sourceAuthorityId: {recordCapture: north-authority}
             destinationAuthorityId: {recordCapture: south-authority}
             transferReference: TRANSFER-004
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}

@@ -73,7 +73,7 @@ bound.
     FieldLookupSource; crates/registry-breg/src/derived_sql.rs, refuse_encrypted_columns();
     crates/registry-breg/src/compiler/statistics.rs, breg.statistical-dataset.field-encrypted;
     crates/registry-breg/src/immediate_actions.rs,
-    breg.action.commit_guards.targets-field-encrypted;
+    breg.action.commit-guards.targets-field-encrypted;
     crates/registry-breg/tests/field_encryption_contract.rs,
     native_proposal_context_refuses_encrypted_record_fields();
     crates/registry-platform-crypto/src/field_encryption.rs, blind_index_hmac();
@@ -121,7 +121,7 @@ any unreadable field, and a request that selects it explicitly is refused. No AP
 carries ciphertext. Someone reading the database directly sees ciphertext and the blind index.
 
 If a stored value cannot be opened, the read answers HTTP `503` with
-`runtime.field_encryption.unavailable`; Record types without encrypted fields keep serving.
+`runtime.field-encryption.unavailable`; Record types without encrypted fields keep serving.
 
 {/* Evidence: crates/registry-breg/src/api/mod.rs, record reads select `readable_fields`,
     field_encryption_refusal(), field_encryption_unavailable(), and opened_held_body();

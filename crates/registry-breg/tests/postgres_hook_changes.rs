@@ -2708,7 +2708,7 @@ async fn real_postgres_a_proposal_failing_a_commit_guard_settles_as_refused() {
     assert_eq!(row.resulting_revision, None);
     assert_eq!(
         row.code.as_deref(),
-        Some("hook.proposal.precondition_failed"),
+        Some("hook.proposal.precondition-failed"),
         "{:?}",
         row.summary
     );

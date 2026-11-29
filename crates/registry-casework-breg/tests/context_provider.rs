@@ -682,7 +682,7 @@ async fn current_row_disclosure_refusal_never_falls_back_to_service_credentials(
         // BReg's published Problem namespace, as its client requires.
         let (code, title, detail) = if status == 404 {
             (
-                "resource.not_found",
+                "resource.not-found",
                 "Not Found",
                 "The requested resource was not found.",
             )

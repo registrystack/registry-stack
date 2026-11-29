@@ -221,7 +221,7 @@ scripts:
   - path: scripts/batch-request.rhai
     digest: sha256:95d1a1444c8861f7b5b6001f273e7ffa3e5bfe66388120bc3f0d6283d35c9b24
   - path: scripts/not-found.rhai
-    digest: sha256:c3ebff5545c34589c9e54cb8205c2835622cc03995d3525f7d327a538f05ac8e
+    digest: sha256:e8df38e0fb6a6aeae6cc0c2cc0505ebd6976877f42c0f417d7905b452c96413a
   - path: scripts/source-read-one.rhai
     digest: sha256:de9e8933cf512a6ac20d63f603a15d3ee9916312168df79641a06f3da8dbe618
 capabilities:

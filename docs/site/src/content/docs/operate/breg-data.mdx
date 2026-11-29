@@ -308,7 +308,7 @@ keyed pseudonym.
 A chunk receipt holds what the batch route answers the same authorised caller with. It is erased
 when the record history it describes is erased, through the revision the erasure names. A receipt
 that describes only later revisions of the same record survives. A later read, or an exact replay
-of that chunk, answers `410 ingestion.receipt_erased`, and the chunk and its counts stay in the
+of that chunk, answers `410 ingestion.receipt-erased`, and the chunk and its counts stay in the
 run. An erasure that commits while a release waits on the registry lock answers the same `410` and
 never the erased values.
 

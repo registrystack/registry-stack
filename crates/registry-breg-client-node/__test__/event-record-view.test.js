@@ -89,9 +89,9 @@ test('the metadata accessor and the creation-revision read follow the declared c
         response.setHeader('content-type', 'application/problem+json');
         response.setHeader('cache-control', 'no-store');
         return response.end(JSON.stringify({
-          type: 'https://id.registrystack.org/problems/registry-breg/resource/not_found',
+          type: 'https://id.registrystack.org/problems/registry-breg/resource/not-found',
           title: 'Not Found', status: 404, detail: 'The requested resource was not found.',
-          code: 'resource.not_found', traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+          code: 'resource.not-found', traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
         }));
       }
       response.setHeader('content-type', 'application/json');

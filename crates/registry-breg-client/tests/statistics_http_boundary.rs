@@ -95,14 +95,14 @@ async fn handler(
                 BRegProblemCode::StatisticalDatasetVersionWithdrawn,
                 Some(("reasonCode", "response-invented")),
             ))
-        } else if uri.contains("/statistics/domain-violation:live")
-            || uri.contains("/statistics/domain-violation:exact")
+        } else if uri.contains("/statistics/dataset-disclosure-canary:live")
+            || uri.contains("/statistics/dataset-disclosure-canary:exact")
         {
             Some((
                 BRegProblemCode::StatisticalDatasetDomainViolation,
                 Some((
                     "fieldPath",
-                    "statisticalDatasets[id=domain-violation].dimensions[id=category]",
+                    "statisticalDatasets[id=dataset-disclosure-canary].dimensions[id=category]",
                 )),
             ))
         } else {
@@ -454,7 +454,7 @@ async fn statistics_exact_keeps_concealment_and_domain_problem_details() {
     );
     let violation = client
         .statistics_exact(
-            "domain-violation",
+            "dataset-disclosure-canary",
             "2025-01",
             "2025-03",
             Some("reader"),
@@ -649,7 +649,7 @@ async fn statistics_problems_keep_concealment_and_closed_domain_details() {
 
     let domain = client
         .statistics_live(
-            "domain-violation",
+            "dataset-disclosure-canary",
             None,
             None,
             Some("reader"),
@@ -663,10 +663,10 @@ async fn statistics_problems_keep_concealment_and_closed_domain_details() {
     );
     assert_eq!(
         domain.field_path().map(BRegProblemFieldPath::as_str),
-        Some("statisticalDatasets[id=domain-violation].dimensions[id=category]")
+        Some("statisticalDatasets[id=dataset-disclosure-canary].dimensions[id=category]")
     );
     let rendered = format!("{domain:?}: {domain}");
-    assert!(!rendered.contains("domain-violation"));
+    assert!(!rendered.contains("dataset-disclosure-canary"));
     assert!(!rendered.contains("category"));
 
     for error in [

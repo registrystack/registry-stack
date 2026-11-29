@@ -85,7 +85,7 @@ reference with `action_availability(action, "targetId", inputs)`. The input may
 omit unrelated required form fields, while every supplied value is validated
 before token acquisition or I/O. This single unkeyed POST is only a current
 hint. Invocation remains authoritative and a readable field-guard failure is
-reported as 412 `action.guard_failed`. Proposal submit and apply report the
+reported as 412 `action.guard-failed`. Proposal submit and apply report the
 same problem for a readable field-guard failure; a stale Record revision stays
 `precondition.failed`.
 
@@ -139,7 +139,7 @@ whose outcome is unknown is resent identically under the same key up to
 to 2, default 2, and 0 sends it once, while the default permits up to three
 total attempts. The outcome is unknown after a timeout or broken
 exchange once the request was sent, an unusable answer, or a 5xx other than
-`action.handler_failed` and `statistical_dataset.domain_violation`, which the
+`action.handler-failed` and `statistical-dataset.domain-violation`, which the
 engine returns only with the attempt rolled back. When the returned
 `BaseRegistryClientError` still reports `outcome_unknown`, the mutation may
 have taken effect: recover by sending it again under the same key, because a
@@ -226,7 +226,7 @@ review has decided, a `decision` with its status, `decidedAt` and optional
 `publicReason`. `read_proposal_submission(proposal, version)` reads one
 retained submission version, its review, application receipt and decision,
 with the Proposal Get authority; an expired version is the
-`proposal.submission_expired` problem.
+`proposal.submission-expired` problem.
 When that profile also holds `get-application-actor`, Proposal Get and the
 submission read include `appliedBy` and `appliedAt` together in the application
 member. Proposal List omits both.

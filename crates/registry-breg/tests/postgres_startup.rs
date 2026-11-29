@@ -1042,11 +1042,11 @@ async fn prepared_server_sessions_are_named_bounded_and_pg_stat_statements_stays
         .iter()
         .map(|advisory| advisory.code())
         .collect::<Vec<_>>();
-    assert!(codes.contains(&"postgres.pg_stat_statements.unavailable"));
+    assert!(codes.contains(&"postgres.pg-stat-statements.unavailable"));
     let pg_stat_statements = prepared
         .postgres_advisories()
         .iter()
-        .find(|advisory| advisory.code() == "postgres.pg_stat_statements.unavailable")
+        .find(|advisory| advisory.code() == "postgres.pg-stat-statements.unavailable")
         .expect("pg_stat_statements is not installed yet");
     assert!(pg_stat_statements.message().contains("not installed"));
     let connections = prepared
@@ -1079,7 +1079,7 @@ async fn prepared_server_sessions_are_named_bounded_and_pg_stat_statements_stays
     let pg_stat_statements = prepared
         .postgres_advisories()
         .iter()
-        .find(|advisory| advisory.code() == "postgres.pg_stat_statements.unavailable")
+        .find(|advisory| advisory.code() == "postgres.pg-stat-statements.unavailable")
         .expect("pg_stat_statements is installed but this server never preloaded it");
     assert!(pg_stat_statements
         .message()
@@ -1106,7 +1106,7 @@ async fn prepared_server_sessions_are_named_bounded_and_pg_stat_statements_stays
     let pg_stat_statements = prepared
         .postgres_advisories()
         .iter()
-        .find(|advisory| advisory.code() == "postgres.pg_stat_statements.unavailable")
+        .find(|advisory| advisory.code() == "postgres.pg-stat-statements.unavailable")
         .expect("a placeholder setting does not mean the module is loaded");
     assert!(pg_stat_statements
         .message()

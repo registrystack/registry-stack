@@ -338,7 +338,7 @@ fn changed_problem_prose() -> Response<Body> {
     let mut response = response(
         StatusCode::NOT_FOUND,
         "application/problem+json",
-        br#"{"type":"https://id.registrystack.org/problems/registry-breg/resource/not_found","title":"Changed bounded title canary","status":404,"detail":"Changed bounded detail canary.","code":"resource.not_found","traceId":"4bf92f3577b34da6a3ce929d0e0e4736"}"#,
+        br#"{"type":"https://id.registrystack.org/problems/registry-breg/resource/not-found","title":"Changed bounded title canary","status":404,"detail":"Changed bounded detail canary.","code":"resource.not-found","traceId":"4bf92f3577b34da6a3ce929d0e0e4736"}"#,
         Some(TRACEPARENT),
     );
     response
@@ -380,10 +380,10 @@ fn unknown_problem(status: u16, change: Option<ProblemChange>) -> Response<Body>
         }
         Some(ProblemChange::KnownExtraMember) => {
             document["type"] =
-                json!("https://id.registrystack.org/problems/registry-breg/resource/not_found");
+                json!("https://id.registrystack.org/problems/registry-breg/resource/not-found");
             document["title"] = json!("Not Found");
             document["detail"] = json!("The requested resource was not found.");
-            document["code"] = json!("resource.not_found");
+            document["code"] = json!("resource.not-found");
             document["future"] = json!({"annotation": true});
         }
         Some(ProblemChange::LongTitle) => document["title"] = json!("x".repeat(129)),

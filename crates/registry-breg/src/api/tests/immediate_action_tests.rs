@@ -1698,7 +1698,7 @@ async fn correlated_evidence_problem_exposes_only_a_safe_declared_capability_pat
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         let body = parse_json_strict(&bytes).unwrap();
-        assert_eq!(body["code"], "action.evidence_failed");
+        assert_eq!(body["code"], "action.evidence-failed");
         assert_eq!(
             body["detail"],
             "The declared Evidence dependency could not be accepted."

@@ -765,7 +765,7 @@ fn action_requirements_cannot_name_encrypted_fields() {
     assert!(failure
         .diagnostics()
         .iter()
-        .any(|diagnostic| diagnostic.code == "breg.action.commit_guards.targets-field-encrypted"));
+        .any(|diagnostic| diagnostic.code == "breg.action.commit-guards.targets-field-encrypted"));
 }
 
 #[cfg(feature = "runtime")]

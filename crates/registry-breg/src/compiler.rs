@@ -6446,7 +6446,7 @@ fn validate_required_filters(
         ));
     }
     // A bulk export lists its pages with no `$filter`, so its first page would
-    // always answer `query.filter_required`.
+    // always answer `query.filter-required`.
     if access.allow_data_export {
         errors.push(Diagnostic::error(
             "breg.access-profile.required-filters-export-unsupported",

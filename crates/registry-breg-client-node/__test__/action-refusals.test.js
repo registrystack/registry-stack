@@ -27,11 +27,11 @@ const refusal = (extra) => ({
 });
 
 const guardFailure = (extra) => ({
-  type: 'https://id.registrystack.org/problems/registry-breg/action/guard_failed',
+  type: 'https://id.registrystack.org/problems/registry-breg/action/guard-failed',
   title: 'Precondition Failed',
   status: 412,
   detail: 'The action guard was not satisfied.',
-  code: 'action.guard_failed',
+  code: 'action.guard-failed',
   traceId: TRACE_ID,
   guardReason: 'legal_name_unchanged',
   ...extra,
@@ -91,7 +91,7 @@ test('a failed guard exposes only its bounded authored copy key', async () => {
     const error = await answer(guardFailure({guardReason: reason}));
     assert.equal(error.kind, 'problem');
     assert.equal(error.status, 412);
-    assert.equal(error.code, 'action.guard_failed');
+    assert.equal(error.code, 'action.guard-failed');
     assert.equal(error.guardReason, reason);
     assert.equal(error.refusalCode, undefined);
     assert.equal(error.reasonCode, undefined);

@@ -346,7 +346,7 @@ with one of the `breg.external-refresh.*` codes in [Troubleshooting](#troublesho
 it, since the process started. Every `check` value is published from the first scrape at zero, so a
 rate needs no `absent()` guard. A missing or refused credential, a refused token, an unreachable
 key source and a refused review completion callback all count. So does a request answered
-`404 resource.not_found` because the caller may not see the target (a missing scope or purpose, a
+`404 resource.not-found` because the caller may not see the target (a missing scope or purpose, a
 row outside the caller's boundary, a refused task grant, a field beyond the profile), and a write
 refused as outside the caller's boundary. A batch of Proposal review contexts answers `200`, and
 each concealed item counts once under its own check. A `412` for a stale version and a request for an unknown route are not counted. A failed field guard counts under `action-guard`, also when it answers the generic `412`.
@@ -477,7 +477,7 @@ Find the code the command, log, or HTTP problem printed. A `*` stands for any pa
 | `postgres.connections.pool-over-half` | One pool may take over half the connections. | Lower the pool or raise `max_connections`. |
 | `postgres.autovacuum.off` | Dead rows accumulate. | Turn it on and run `ANALYZE`. |
 | `postgres.track-counts.off` | Planner statistics go stale. | Turn it on and run `ANALYZE`. |
-| `runtime.not_ready` | `/ready` answers 503: the database is unreachable, below PostgreSQL 17, or misconfigured for the runtime role; an apply holds the lock or left maintenance unfinished; a successor's apply replaced this process's package; the issuer's key set cannot be loaded; or the audit writer refused a write. | After a successor's apply, point `package.root` at the successor and restart; after an audit refusal, repair the destination and restart; after a failed apply, retry it or run `migration reconcile`; otherwise fix the database or issuer, or wait for the apply. |
+| `runtime.not-ready` | `/ready` answers 503: the database is unreachable, below PostgreSQL 17, or misconfigured for the runtime role; an apply holds the lock or left maintenance unfinished; a successor's apply replaced this process's package; the issuer's key set cannot be loaded; or the audit writer refused a write. | After a successor's apply, point `package.root` at the successor and restart; after an audit refusal, repair the destination and restart; after a failed apply, retry it or run `migration reconcile`; otherwise fix the database or issuer, or wait for the apply. |
 | `*.in-progress` | Another session holds the migration lock. Nothing changed, except that a Proposal detail erasure which committed before the wait stays erased. | Wait, then rerun. |
 | `*.package.refused` | `package.expectedDigest` pins another package; both digests are named. | Deploy the pinned package or update the pin. |
 | `apply.package.refused` | The package does not follow the active one. | Rebuild with `--baseline-package` naming the active package. |

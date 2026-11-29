@@ -239,9 +239,9 @@ class BRegQuickstartTests(unittest.TestCase):
                     self.assertIn("/contacts/contact-id?accessProfile=directory-editor", request.full_url)
                     return _FakeHttpResponse(status, json.dumps(document).encode())
                 return fake_urlopen
-            with mock.patch("urllib.request.urlopen", reply(404, {"code": "resource.not_found"})):
+            with mock.patch("urllib.request.urlopen", reply(404, {"code": "resource.not-found"})):
                 helper.directory(root, "refusal", record_id="contact-id")
-            for status, body in ((200, {"data": {}}), (404, {"code": "wrong"}), (404, {"code": "resource.not_found", "data": {}})):
+            for status, body in ((200, {"data": {}}), (404, {"code": "wrong"}), (404, {"code": "resource.not-found", "data": {}})):
                 with mock.patch("urllib.request.urlopen", reply(status, body)):
                     with self.assertRaises(helper.QuickstartError):
                         helper.directory(root, "refusal", record_id="contact-id")

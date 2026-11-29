@@ -109,12 +109,12 @@ class IngestionRunTests(unittest.TestCase):
                     body = json.dumps(
                         {
                             "type": "https://id.registrystack.org/problems/"
-                            "registry-breg/ingestion/receipt_erased",
+                            "registry-breg/ingestion/receipt-erased",
                             "title": "Gone",
                             "status": 410,
                             "detail": "The stored receipt of the chunk was "
                             "erased.",
-                            "code": "ingestion.receipt_erased",
+                            "code": "ingestion.receipt-erased",
                             "traceId": TRACE_ID,
                         }
                     ).encode()
@@ -384,7 +384,7 @@ class IngestionRunTests(unittest.TestCase):
         with self.assertRaises(BaseRegistryClientError) as raised:
             self.client.ingestion_chunk_receipt("people", RUN_ID, 1, "importer.v1")
         self.assertEqual(raised.exception.kind, "problem")
-        self.assertEqual(raised.exception.code, "ingestion.receipt_erased")
+        self.assertEqual(raised.exception.code, "ingestion.receipt-erased")
         self.assertEqual(raised.exception.status, 410)
 
 

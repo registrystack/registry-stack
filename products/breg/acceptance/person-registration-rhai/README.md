@@ -180,7 +180,7 @@ registration, successful receipt or event. Correct the indicated name input and
 resubmit. The same key can be used after this refusal because it has no stored
 successful receipt; the live journey verifies that recovery.
 
-A thrown script error or invalid output returns `500 action.handler_failed`.
+A thrown script error or invalid output returns `500 action.handler-failed`.
 The operator should use the bounded diagnostic to identify the action, slot or
 field, repair and test the project, then package and activate the corrected
 candidate. Do not change caller input merely to work around a package fault.

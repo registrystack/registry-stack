@@ -255,8 +255,8 @@ conflict. A credential the BReg token provider could not supply is known too: th
 once, before the first send. BReg's `410 idempotency.expired` is a known refusal as well: the first
 attempt committed, and only its held response is gone.
 
-Two typed BReg 500 failures are known outcomes too: `action.handler_failed` and
-`statistical_dataset.domain_violation`. The engine returns them only with the attempt rolled back,
+Two typed BReg 500 failures are known outcomes too: `action.handler-failed` and
+`statistical-dataset.domain-violation`. The engine returns them only with the attempt rolled back,
 and the same request fails the same way, so the client never resends them. Every other 5xx answer
 stays unknown.
 
@@ -992,7 +992,7 @@ optional `code`, `refusalCode`, `reasonCode`, `fieldPath`, `constraint`, `status
 | `invalid-request` | An input was refused before any exchange |
 | `token` | The token provider could not supply a bearer |
 | `transport` | The exchange failed below HTTP |
-| `not-found` | The server answered `resource.not_found` |
+| `not-found` | The server answered `resource.not-found` |
 | `problem` | The server answered with any other Problem |
 | `protocol` | The response broke the contract |
 | `metadata-selection` | No binding matched the metadata |
@@ -1000,8 +1000,8 @@ optional `code`, `refusalCode`, `reasonCode`, `fieldPath`, `constraint`, `status
 | `client` | Any other client-side failure |
 
 `refusalCode` carries the declared reason for `action.refused` or
-`statistical_dataset.release_refused`, and `reasonCode` the reason for
-`statistical_dataset.version_withdrawn`. A row-local constraint conflict sets `constraint`, with
+`statistical-dataset.release-refused`, and `reasonCode` the reason for
+`statistical-dataset.version-withdrawn`. A row-local constraint conflict sets `constraint`, with
 `recordType`, `constraintId`, `constraintKind`, and `left` and `right` for `compare` or `field` for
 `int-range` and `vocabulary`. The server omits it when any field involved is unreadable to the
 caller, and default error rendering leaves it out.

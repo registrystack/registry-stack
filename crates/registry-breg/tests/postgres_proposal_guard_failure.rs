@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A failed field commit guard on Proposal submit or apply answers the same
-//! `action.guard_failed` problem an immediate Action answers, only when the
+//! `action.guard-failed` problem an immediate Action answers, only when the
 //! selected profile can read the facts that establish it. A stale Record
 //! revision stays `precondition.failed`. A guard that compares a field with an
 //! input reads that input from the frozen submission.
@@ -470,7 +470,7 @@ async fn submit_and_apply_carry_the_guard_label_only_where_the_reason_rides() {
     let (status, problem) =
         raw_transition(&fixture, &retired, "submit", json!({}), "label-submit-key").await;
     assert_eq!(status, 412, "{problem}");
-    assert_eq!(problem["code"], "action.guard_failed");
+    assert_eq!(problem["code"], "action.guard-failed");
     assert_eq!(problem["guardReason"], "target-not-open");
     assert_eq!(problem["detail"], TARGET_NOT_OPEN_LABEL);
 
@@ -489,7 +489,7 @@ async fn submit_and_apply_carry_the_guard_label_only_where_the_reason_rides() {
     )
     .await;
     assert_eq!(status, 412, "{problem}");
-    assert_eq!(problem["code"], "action.guard_failed");
+    assert_eq!(problem["code"], "action.guard-failed");
     assert_eq!(problem["guardReason"], "target-not-open");
     assert_eq!(problem["detail"], TARGET_NOT_OPEN_LABEL);
     fixture.finish().await;

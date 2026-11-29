@@ -444,7 +444,7 @@ fn list_item(status: HookDeliveryStatus) -> HookListItem {
     // Other proposal summaries may contain handler-authored text and are
     // not part of the value-free operator list.
     let package_unavailable =
-        status.proposal_code.as_deref() == Some("hook.proposal.package_unavailable");
+        status.proposal_code.as_deref() == Some("hook.proposal.package-unavailable");
     HookListItem {
         event_id: status.event_id.to_string(),
         delivery_id: status.compiled_delivery_id,
@@ -935,7 +935,7 @@ mod tests {
             binding_active: true,
             discard_eligible: true,
             replay_eligible: false,
-            proposal_code: Some("hook.proposal.package_unavailable".to_owned()),
+            proposal_code: Some("hook.proposal.package-unavailable".to_owned()),
             proposal_summary: Some(
                 "Captured activation A, replaced by active activation B.".to_owned(),
             ),
@@ -944,7 +944,7 @@ mod tests {
         assert!(!item.replay_eligible);
         assert!(item.discard_eligible);
         assert_eq!(item.proposal_summary, status.proposal_summary);
-        status.proposal_code = Some("hook.proposal.document_refused".to_owned());
+        status.proposal_code = Some("hook.proposal.document-refused".to_owned());
         status.proposal_summary = Some("handler-authored-value-canary".to_owned());
         let encoded = serde_json::to_string(&list_item(status)).unwrap();
         assert!(!encoded.contains("handler-authored-value-canary"));

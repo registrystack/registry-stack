@@ -2400,7 +2400,7 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
             ],
             create_body.clone(),
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "unsupported.media_type",
+            "unsupported.media-type",
             None,
         ),
         (
@@ -2675,7 +2675,7 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
     )
     .await;
     assert_eq!(log_patch.status(), StatusCode::NOT_FOUND);
-    assert_eq!(body_json(log_patch).await["code"], "resource.not_found");
+    assert_eq!(body_json(log_patch).await["code"], "resource.not-found");
     let log_delete = send(
         &app,
         Method::DELETE,
@@ -2907,7 +2907,7 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
             ],
             Vec::new(),
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "unsupported.media_type",
+            "unsupported.media-type",
             None,
         ),
         (
@@ -3124,7 +3124,7 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
     )
     .await;
     assert_eq!(bad_query.status(), StatusCode::NOT_FOUND);
-    assert_eq!(body_json(bad_query).await["code"], "resource.not_found");
+    assert_eq!(body_json(bad_query).await["code"], "resource.not-found");
     assert_refusal_counted(&counted_before_bad_query, "visibility", "bad query").await;
     assert_eq!(
         durable_counts(&database, &table).await.audit,
@@ -3158,8 +3158,8 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
         serde_json::from_slice(&refusal_fault_body).expect("problem JSON");
     assert_eq!(refusal_fault_json["code"], "service.unavailable");
     assert!(!refusal_fault_body
-        .windows(b"unsupported.media_type".len())
-        .any(|window| window == b"unsupported.media_type"));
+        .windows(b"unsupported.media-type".len())
+        .any(|window| window == b"unsupported.media-type"));
     assert_eq!(
         durable_counts(&database, &table).await,
         before_refusal_fault,

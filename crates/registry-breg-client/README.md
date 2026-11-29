@@ -159,7 +159,7 @@ I/O, but unrelated required form inputs may remain absent. The result distinguis
 available, guard-not-satisfied, input-required, and not-disclosed observations.
 This unkeyed POST is sent once. It evaluates current field-guard availability
 only; invocation remains the authoritative commit check, and a readable guard
-failure is the typed 412 `action.guard_failed` problem. Proposal submit and
+failure is the typed 412 `action.guard-failed` problem. Proposal submit and
 apply answer the same problem, with `guard_reason()`, when a readable field
 guard fails; a stale Record revision stays `precondition.failed`.
 
@@ -197,9 +197,9 @@ false for a request or configuration defect, a token failure, a connection
 that was never established, every typed 4xx refusal such as
 `idempotency.key-reused` (409) and `idempotency.expired` (410), and two typed
 500 failures:
-`action.handler_failed` and `statistical_dataset.domain_violation`. The engine
+`action.handler-failed` and `statistical-dataset.domain-violation`. The engine
 returns those two only with the attempt rolled back, and the same request
-fails the same way, so the client never resends them. `action.evidence_failed`
+fails the same way, so the client never resends them. `action.evidence-failed`
 and `service.unavailable` (503) stay unknown and are resent.
 
 The client resends a keyed mutation (Create, PATCH, attachment upload and
@@ -328,7 +328,7 @@ their existing validation.
 A valid unrecognized Problem code returns `UnrecognizedProblem` with only its
 HTTP status and trace identifier. Node.js and Python expose kind `problem` with
 no code or typed extensions, including for an unknown `404`. Known
-`resource.not_found` still exposes `not-found`. Unknown `4xx` outcomes are known
+`resource.not-found` still exposes `not-found`. Unknown `4xx` outcomes are known
 refusals; unknown `5xx` outcomes may have committed and use the existing bounded
 same-key retry rules. Malformed envelopes and mismatched status, trace, or BReg
 type/code URI still fail as protocol errors. Malformed known codes cannot fall

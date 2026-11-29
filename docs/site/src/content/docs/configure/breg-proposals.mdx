@@ -335,11 +335,11 @@ The boundary belongs to that caller, so the Proposal stays as it was and a calle
 Read the current Proposal before choosing the next authorised operation.
 
 Submit and Apply check the Action's field commit guards against the current target Record.
-A failed field guard answers `412 action.guard_failed`, with `guardReason` when the guard declares one.
+A failed field guard answers `412 action.guard-failed`, with `guardReason` when the guard declares one.
 That answer appears only when the selected profile can perform the ordinary target Get, read the guard field and every row-boundary field, and the guard still fails against the value that Get returns.
 The response names no guard ID and no Record value.
 A profile without that authority, a guard that no longer fails on the re-read, and every revision mismatch answer `412 precondition.failed`.
-A revision guard is concurrency, not a business-state blocker, so it never answers `action.guard_failed`.
+A revision guard is concurrency, not a business-state blocker, so it never answers `action.guard-failed`.
 
 The `apply` link's availability reports Review separately:
 
@@ -358,7 +358,7 @@ When Revise is the recovery, the Retry link reports the same reason instead of `
 
 {/* Evidence: crates/registry-breg/tests/postgres_proposal.rs pending-review;
     crates/registry-breg/tests/postgres_proposal_guard_failure.rs apply_names_a_failed_field_guard_and_keeps_stale_revisions_generic;
-    crates/registry-breg/src/problem.rs action.guard_failed;
+    crates/registry-breg/src/problem.rs action.guard-failed;
     crates/registry-breg/src/review_store.rs review-ended. */}
 
 ### Complete required attachment slots
@@ -582,14 +582,14 @@ Submission bodies and credentials are excluded from the warning.
 It returns that version's frozen `effectDigest`, its review result, its `decision` when one was made, and its application status as separate members, and `current` says whether it is still the Proposal's latest version.
 The Rust, Node.js and Python clients read it with `read_proposal_submission` (`readProposalSubmission` in Node.js).
 An unknown or non-canonical version is concealed like an unknown Proposal.
-Once neither the review result nor the application receipt is retained, the read answers 410 `proposal.submission_expired`, and its audit entry records a result count of zero.
+Once neither the review result nor the application receipt is retained, the read answers 410 `proposal.submission-expired`, and its audit entry records a result count of zero.
 
 Settle a followed Proposal only from this per-version read, or from the current Proposal Get for the current version.
 Never settle it from a Casework result for the Proposal subject.
 Revise and Rebase are allowed while a review submission is uncertain or cancelling, so a late Casework result for an earlier version can still arrive after BReg has moved on.
 
-{/* Evidence: crates/registry-breg/src/problem.rs proposal.submission_expired;
-    crates/registry-breg/tests/postgres_proposal.rs submission_expired. */}
+{/* Evidence: crates/registry-breg/src/problem.rs proposal.submission-expired;
+    crates/registry-breg/tests/postgres_proposal.rs proposal.submission-expired. */}
 
 ### Who applied a Proposal
 
@@ -602,7 +602,7 @@ The pseudonym lets a holder link Proposals applied by the same actor within one 
 A holder who knows the applier of one Proposal from another source can associate that actor with other matching pseudonyms.
 An audit hash-key holder can also recompute it for a known issuer and subject.
 
-Mutation refusals intentionally share a generic 412 for unavailable authority and failed preconditions; the one distinct 412 is `action.guard_failed` for a field commit guard the selected profile can read.
+Mutation refusals intentionally share a generic 412 for unavailable authority and failed preconditions; the one distinct 412 is `action.guard-failed` for a field commit guard the selected profile can read.
 To show or test why Apply is unavailable, first read the authorised Proposal and inspect `links.apply.availability.reason`, such as `pending-review`.
 Check the expected Proposal revision as well.
 A 412 alone does not prove that Review is pending, and availability is an observation, not a promise that a later mutation will pass its current checks.

@@ -75,14 +75,14 @@ fn apply_declares_encryption_failure_for_an_encrypted_write() {
             .unwrap();
     assert_eq!(
         api["paths"]["/v1/proposals/{proposal_id}/apply"]["post"]["responses"]["503"]["content"]
-            ["application/problem+json"]["examples"]["runtime.field_encryption.unavailable"]
+            ["application/problem+json"]["examples"]["runtime.field-encryption.unavailable"]
             ["value"]["code"],
-        "runtime.field_encryption.unavailable"
+        "runtime.field-encryption.unavailable"
     );
     assert!(
         api["paths"]["/v1/proposals/{proposal_id}/submit"]["post"]["responses"]["503"]["content"]
             ["application/problem+json"]["examples"]
-            .get("runtime.field_encryption.unavailable")
+            .get("runtime.field-encryption.unavailable")
             .is_none()
     );
 }

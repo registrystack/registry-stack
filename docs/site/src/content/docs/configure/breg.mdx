@@ -217,7 +217,7 @@ BReg checks every file before it writes anything:
 | `attachment.content-type` | 415 | The media type is not one the slot declares. |
 | `attachment.too-large` | 413 | The file is larger than the slot's `maximumBytes`. |
 | `attachment.digest-mismatch` | 422 | The digest does not match the bytes. |
-| `action.guard_failed` | 412 | A commit guard failed, so nothing was written. |
+| `action.guard-failed` | 412 | A commit guard failed, so nothing was written. |
 | `attachment.slot-write-once` | 409 | The slot already holds a file. |
 
 The record, its history, the file reference, the idempotency receipt and any hook event commit together, or none of them commits.

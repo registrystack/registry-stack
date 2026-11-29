@@ -3564,7 +3564,7 @@ impl BaseRegistryClient {
 
     /// Read the retained receipt of one committed chunk under the run's
     /// access profile. An erased receipt answers with the
-    /// `ingestion.receipt_erased` problem instead.
+    /// `ingestion.receipt-erased` problem instead.
     #[pyo3(signature = (record_route, run_id, chunk_index, profile_id))]
     fn ingestion_chunk_receipt<'py>(
         &self,

@@ -163,8 +163,8 @@ class BaseRegistryClientError(Exception):
     token_kind: str | None
     # Whether the request may have taken effect although this error was
     # raised: a timeout or broken exchange after sending, an unusable answer,
-    # or a 5xx other than action.handler_failed and
-    # statistical_dataset.domain_violation, which the engine returns only with
+    # or a 5xx other than action.handler-failed and
+    # statistical-dataset.domain-violation, which the engine returns only with
     # the attempt rolled back. When True, recover a keyed mutation by sending
     # it again under the same idempotency key; a new key could apply it twice.
     # False for a configuration or request defect, a credential the token

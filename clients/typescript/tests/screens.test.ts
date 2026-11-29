@@ -132,7 +132,7 @@ test('a client. code that arrived on the wire is a product failure, never client
 })
 
 test('describeError uses only the caller-supplied label for a refused guard', () => {
-  const guard = failure({ status: 412, problem: { code: 'action.guard_failed', guardReason: 'case-closed',
+  const guard = failure({ status: 412, problem: { code: 'action.guard-failed', guardReason: 'case-closed',
     detail: 'Free text from the answer.', traceId: trace } })
   assert.equal(describeError(guard), 'The action is not possible in the current state.')
   assert.equal(describeError(guard, { guardLabels: { 'case-closed': 'Only open cases can be closed.' } }),
@@ -198,7 +198,7 @@ test('describeError has one fixed sentence per failure class', () => {
     [failure({ status: 403 }), /not allowed/u],
     [failure({ status: 404 }), /not found/u],
     [failure({ status: 409 }), /conflicts/u],
-    [failure({ status: 409, problem: { code: 'action.guard_failed', detail: secret } }), /not possible/u],
+    [failure({ status: 409, problem: { code: 'action.guard-failed', detail: secret } }), /not possible/u],
     [failure({ status: 428 }), /conflicts/u],
     [failure({ status: 429 }), /too many/iu],
     [failure({ status: 400 }), /not valid/u],

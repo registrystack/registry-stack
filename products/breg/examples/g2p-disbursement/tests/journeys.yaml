@@ -52,7 +52,7 @@ journeys:
           idempotencyKey: unauthorized-bind
           preconditions: {instructionRecordId: {conditionCapture: bind-condition-after-create}}
           input: {instructionRecordId: {recordCapture: instruction}, instructionId: 00000000-0000-4000-8000-000000000101, instructionVersion: 1, instructionDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, institutionId: ministry-social, serviceId: cash-transfer, programmeId: cash-programme, cycleId: cycle-2026-11, beneficiaryId: beneficiary-001, beneficiaryDestination: "254700000002", fundingAccountId: programme-account, amountMinor: 100000, currency: KES, currencyScale: 2, payoutAttemptId: 00000000-0000-4000-8000-000000000201, providerBindingRevision: mifos-synthetic-v1}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
 
       - id: changed-version-cannot-bind
         action: bind-payout-attempt
@@ -63,7 +63,7 @@ journeys:
           idempotencyKey: changed-version-bind
           preconditions: {instructionRecordId: {conditionCapture: bind-condition-after-create}}
           input: {instructionRecordId: {recordCapture: instruction}, instructionId: 00000000-0000-4000-8000-000000000101, instructionVersion: 2, instructionDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, institutionId: ministry-social, serviceId: cash-transfer, programmeId: cash-programme, cycleId: cycle-2026-11, beneficiaryId: beneficiary-001, beneficiaryDestination: "254700000002", fundingAccountId: programme-account, amountMinor: 100000, currency: KES, currencyScale: 2, payoutAttemptId: 00000000-0000-4000-8000-000000000201, providerBindingRevision: mifos-synthetic-v1}
-        expect: {outcome: refusal, status: 412, problemCode: action.guard_failed}
+        expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}
 
       - id: changed-destination-cannot-bind
         action: bind-payout-attempt
@@ -74,7 +74,7 @@ journeys:
           idempotencyKey: changed-destination-bind
           preconditions: {instructionRecordId: {conditionCapture: bind-condition-after-create}}
           input: {instructionRecordId: {recordCapture: instruction}, instructionId: 00000000-0000-4000-8000-000000000101, instructionVersion: 1, instructionDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, institutionId: ministry-social, serviceId: cash-transfer, programmeId: cash-programme, cycleId: cycle-2026-11, beneficiaryId: beneficiary-001, beneficiaryDestination: "254700000099", fundingAccountId: programme-account, amountMinor: 100000, currency: KES, currencyScale: 2, payoutAttemptId: 00000000-0000-4000-8000-000000000201, providerBindingRevision: mifos-synthetic-v1}
-        expect: {outcome: refusal, status: 412, problemCode: action.guard_failed}
+        expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}
 
       - id: changed-funding-or-money-cannot-bind
         action: bind-payout-attempt
@@ -85,7 +85,7 @@ journeys:
           idempotencyKey: changed-funding-bind
           preconditions: {instructionRecordId: {conditionCapture: bind-condition-after-create}}
           input: {instructionRecordId: {recordCapture: instruction}, instructionId: 00000000-0000-4000-8000-000000000101, instructionVersion: 1, instructionDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, institutionId: ministry-social, serviceId: cash-transfer, programmeId: cash-programme, cycleId: cycle-2026-11, beneficiaryId: beneficiary-001, beneficiaryDestination: "254700000002", fundingAccountId: other-account, amountMinor: 100001, currency: KES, currencyScale: 2, payoutAttemptId: 00000000-0000-4000-8000-000000000201, providerBindingRevision: mifos-synthetic-v1}
-        expect: {outcome: refusal, status: 412, problemCode: action.guard_failed}
+        expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}
 
       - id: bind-exact-payout-attempt
         action: bind-payout-attempt
@@ -134,7 +134,7 @@ journeys:
           idempotencyKey: second-payout-attempt
           preconditions: {instructionRecordId: {conditionCapture: bind-condition-after-binding}}
           input: {instructionRecordId: {recordCapture: instruction}, instructionId: 00000000-0000-4000-8000-000000000101, instructionVersion: 1, instructionDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, institutionId: ministry-social, serviceId: cash-transfer, programmeId: cash-programme, cycleId: cycle-2026-11, beneficiaryId: beneficiary-001, beneficiaryDestination: "254700000002", fundingAccountId: programme-account, amountMinor: 100000, currency: KES, currencyScale: 2, payoutAttemptId: 00000000-0000-4000-8000-000000000202, providerBindingRevision: mifos-synthetic-v1}
-        expect: {outcome: refusal, status: 412, problemCode: action.guard_failed}
+        expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}
 
       - id: pending-cannot-mark-provider-confirmed
         action: record-provider-confirmation
@@ -167,7 +167,7 @@ journeys:
           idempotencyKey: changed-fact-confirmation
           preconditions: {instructionRecordId: {conditionCapture: confirm-condition-after-binding}}
           input: {instructionRecordId: {recordCapture: instruction}, instructionId: 00000000-0000-4000-8000-000000000101, instructionVersion: 1, instructionDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, institutionId: ministry-social, serviceId: cash-transfer, programmeId: cash-programme, cycleId: cycle-2026-11, beneficiaryId: beneficiary-001, beneficiaryDestination: "254700000002", fundingAccountId: programme-account, amountMinor: 100001, currency: KES, currencyScale: 2, payoutAttemptId: 00000000-0000-4000-8000-000000000201, providerBindingRevision: mifos-synthetic-v1, providerStatus: COMPLETED, providerReference: synthetic-batch-001, providerResultDigest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc}
-        expect: {outcome: refusal, status: 412, problemCode: action.guard_failed}
+        expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}
 
       - id: unauthorized-service-cannot-confirm
         action: record-provider-confirmation
@@ -178,7 +178,7 @@ journeys:
           idempotencyKey: unauthorized-confirmation
           preconditions: {instructionRecordId: {conditionCapture: confirm-condition-after-binding}}
           input: {instructionRecordId: {recordCapture: instruction}, instructionId: 00000000-0000-4000-8000-000000000101, instructionVersion: 1, instructionDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, institutionId: ministry-social, serviceId: cash-transfer, programmeId: cash-programme, cycleId: cycle-2026-11, beneficiaryId: beneficiary-001, beneficiaryDestination: "254700000002", fundingAccountId: programme-account, amountMinor: 100000, currency: KES, currencyScale: 2, payoutAttemptId: 00000000-0000-4000-8000-000000000201, providerBindingRevision: mifos-synthetic-v1, providerStatus: COMPLETED, providerReference: synthetic-batch-001, providerResultDigest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
 
       - id: record-exact-provider-confirmation
         action: record-provider-confirmation
@@ -218,4 +218,4 @@ journeys:
           idempotencyKey: replacement-confirmation
           preconditions: {instructionRecordId: {conditionCapture: confirm-condition-after-confirmation}}
           input: {instructionRecordId: {recordCapture: instruction}, instructionId: 00000000-0000-4000-8000-000000000101, instructionVersion: 1, instructionDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, institutionId: ministry-social, serviceId: cash-transfer, programmeId: cash-programme, cycleId: cycle-2026-11, beneficiaryId: beneficiary-001, beneficiaryDestination: "254700000002", fundingAccountId: programme-account, amountMinor: 100000, currency: KES, currencyScale: 2, payoutAttemptId: 00000000-0000-4000-8000-000000000201, providerBindingRevision: mifos-synthetic-v1, providerStatus: COMPLETED, providerReference: synthetic-batch-002, providerResultDigest: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd}
-        expect: {outcome: refusal, status: 412, problemCode: action.guard_failed}
+        expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}

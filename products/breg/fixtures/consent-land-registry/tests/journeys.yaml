@@ -109,7 +109,7 @@ journeys:
           actorKind: service
           requesterClient: lender-a-portal
         request: {type: get, recordCapture: tenure-right}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
       - id: holder-gives-consent-to-lender-a
         action: give-tenure-right-consent
         accessProfile: tenure-right-consent-self
@@ -156,7 +156,7 @@ journeys:
           actorKind: service
           requesterClient: lender-b-portal
         request: {type: get, recordCapture: tenure-right}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
       - id: holder-gives-consent-to-the-consortium
         action: give-tenure-right-consent
         accessProfile: tenure-right-consent-self
@@ -255,7 +255,7 @@ journeys:
           actorKind: service
           requesterClient: lender-a-portal
         request: {type: get, recordCapture: tenure-right}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not_found}
+        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
       - id: lender-b-cannot-read-after-both-withdrawals
         recordType: tenure-right
         accessProfile: lender-assessment

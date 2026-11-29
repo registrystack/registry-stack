@@ -65,11 +65,11 @@ before(async () => {
       response.setHeader('content-type', 'application/problem+json');
       response.setHeader('cache-control', 'no-store');
       response.end(JSON.stringify({
-        type: 'https://id.registrystack.org/problems/registry-breg/resource/not_found',
+        type: 'https://id.registrystack.org/problems/registry-breg/resource/not-found',
         title: 'Not Found',
         status: 404,
         detail: 'The requested resource was not found.',
-        code: 'resource.not_found',
+        code: 'resource.not-found',
         traceId: TRACE_ID,
       }));
     }

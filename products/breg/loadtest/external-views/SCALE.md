@@ -84,7 +84,7 @@ rows plus filtered pages for both permitted parents. It inserts a new
 authorized root through the ordinary HTTP route after the fill and expects
 a coverage refusal for the filtered read, even though the requested surname
 would exclude that root. A filtered, sorted or counted list over an uncovered
-root answers 503 `external_view.incomplete`. A plain unfiltered, unsorted,
+root answers 503 `external-view.incomplete`. A plain unfiltered, unsorted,
 uncounted list over an uncovered root answers 200 and marks that row
 unavailable, so the refusal check uses the filtered read. The refusal is
 checked immediately after the insert, ahead of the next worker tick. It

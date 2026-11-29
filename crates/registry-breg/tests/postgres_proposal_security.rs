@@ -3515,7 +3515,7 @@ async fn proposal_target_refusals_are_identical_across_routes_and_postures() {
                 );
                 assert_eq!(
                     serde_json::from_slice::<Value>(body).unwrap()["code"],
-                    "resource.not_found"
+                    "resource.not-found"
                 );
             }
         }
@@ -3777,7 +3777,7 @@ async fn an_identity_only_token_reaches_only_its_own_rows_when_anyone_can_sign_u
     assert_eq!(resp.status(), AxumStatus::NOT_FOUND);
     let problem: Value =
         serde_json::from_slice(&to_bytes(resp.into_body(), 64 * 1024).await.unwrap()).unwrap();
-    assert_eq!(problem["code"], "resource.not_found");
+    assert_eq!(problem["code"], "resource.not-found");
 
     // Creating a row outside Alice's subject boundary is refused 403 write.outside-boundary.
     let resp = app

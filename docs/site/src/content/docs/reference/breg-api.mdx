@@ -55,7 +55,7 @@ returns `400 access-profile.ambiguous` with their sorted IDs in `accessProfiles`
 
 BReg returns `403 profile.not-authorized` when no profile admits the caller on a served route or
 when the supplied profile does not admit the request. Unknown routes and unsupported methods
-return `404 resource.not_found`. For Record reads, see [Read refusals](#read-refusals).
+return `404 resource.not-found`. For Record reads, see [Read refusals](#read-refusals).
 A direct Create, direct Batch item, or Patch that
 moves a visible Record outside the selected profile's row boundary answers
 `403 write.outside-boundary`. The fixed problem has no field, value, claim, or location extension,
@@ -185,7 +185,7 @@ is `items[0].domainData`, not `items[0].data.domainData`:
 `nextCursor` is `null` on the last page. To continue, send it as `$skiptoken` with no other option
 except `accessProfile`. The cursor is signed with the runtime `cursor.secretRef`, binds the whole
 original query, and expires after `cursor.maximumAgeSeconds`; a cursor that fails any of those
-checks answers `400 query.cursor_invalid`. With `$count`, the response carries the matching total.
+checks answers `400 query.cursor-invalid`. With `$count`, the response carries the matching total.
 
 {/* Evidence: crates/registry-record/src/lib.rs, RegistryRecordCollectionResponse and RegistryRecord;
     crates/registry-breg/src/query.rs, ParsedReadQueryMode;
@@ -201,7 +201,7 @@ withheld field return the same problem, and the field itself is never named.
 
 A grant that sets `requiredFilters` also refuses a list, and a `$count`, whose `$filter` does not
 pin every field of one listed set with a top-level `eq` predicate. The answer is
-`400 query.filter_required`, whose `requiredFilters` member names the acceptable sets as API field
+`400 query.filter-required`, whose `requiredFilters` member names the acceptable sets as API field
 names.
 See [Require search criteria for lists](../../configure/breg-access/#require-search-criteria-for-lists).
 
@@ -234,7 +234,7 @@ them against current data.
 ### Access reason
 
 A profile that sets `requireAccessReason` refuses a request without a `Registry-Access-Reason` header
-with `400 request.access_reason_required`. The value is the reason as UTF-8 text, base64url-encoded
+with `400 request.access-reason-required`. The value is the reason as UTF-8 text, base64url-encoded
 without padding. It must be one header, at most 684 characters encoded, decode to at most 512 bytes,
 and be neither blank nor contain a control character. The reason is checked on Record reads and
 direct writes, stored with each subject access log entry, and carried by a `read` event. On a Record
@@ -429,7 +429,7 @@ Record type holds an open import authority for the profile whose remaining volum
 A run whose binding no longer matches the active package reports `blocked` with
 `activePackageChanged`. An import run whose authority closed, expired, or ran out of volume reports
 `blocked` with `importAuthorityClosed` at its next chunk, which commits nothing and answers
-`409 ingestion.run_blocked`. A blocked run stays readable and never resumes; continue in a successor
+`409 ingestion.run-blocked`. A blocked run stays readable and never resumes; continue in a successor
 run.
 
 {/* Evidence: crates/registry-breg/src/api/ingestion.rs, ingestion_run_schema();
@@ -454,7 +454,7 @@ A committed chunk answers `200` with `{"run", "receipt"}`. Its records, revision
 and checkpoint advance commit in one transaction. A chunk index below `nextChunkIndex` is a replay:
 when its `digest` and `prefixDigest` equal the stored ones, the answer is the stored receipt with
 `replayed: true` and nothing is written. Any other mismatch of index, digest, prefix digest, count,
-or operation answers `409 ingestion.chunk_mismatch` and writes nothing.
+or operation answers `409 ingestion.chunk-mismatch` and writes nothing.
 
 An item whose prospective row falls outside the run profile's row boundary answers the run
 protocol's value-free `412 precondition.failed`, records `lastAttempt.outcome` as `refused`, and
@@ -470,7 +470,7 @@ leaves the checkpoint unchanged. An ingestion item never answers the distinct
 
 `GET /v1/records/{route}/ingestion-runs/{run_id}/chunks/{chunk_index}/receipt` returns the same
 receipt without resending the chunk. A receipt is erased with the record history it describes;
-then the read, and an exact replay of that chunk, answer `410 ingestion.receipt_erased`. The
+then the read, and an exact replay of that chunk, answer `410 ingestion.receipt-erased`. The
 chunk's counts stay in the run.
 
 {/* Evidence: crates/registry-breg/src/api/ingestion.rs, parse_chunk_body(), valid_digest(), submit_chunk_schema(), ingestion_chunk_receipt_schema(), chunk_receipt();
@@ -486,7 +486,7 @@ plan from the run document alone and never resends a committed chunk.
 
 `POST /v1/records/{route}/ingestion-runs/{run_id}/cancel` takes an empty body with no
 `Content-Type` and cancels an `open` or `blocked` run, answering `200` with `{"run"}`. A `complete`
-or `cancelled` run answers `409 ingestion.run_not_open`. The counts, committed prefix, receipts, and
+or `cancelled` run answers `409 ingestion.run-not-open`. The counts, committed prefix, receipts, and
 audit stay.
 
 {/* Evidence: crates/registry-breg/src/api/ingestion.rs, cancel handler and body_is_empty();
@@ -578,7 +578,7 @@ An Action with `execution.mode: proposal` starts a durable Proposal at
 <ApiReferenceTable id="proposal-transitions" />
 
 BReg checks route admission before looking up a Proposal ID. After admission, a missing Proposal
-and one outside the caller's Action, ownership or task-grant scope return the same `404 resource.not_found`.
+and one outside the caller's Action, ownership or task-grant scope return the same `404 resource.not-found`.
 The review-context batch preserves input order and returns each permitted context with `status: visible`.
 Each missing or inaccessible item has `status: concealed` and carries only its `id` and status.
 
@@ -598,7 +598,7 @@ representation promotes.
 the Proposal Get authority: its frozen `effectDigest`, its `review` result, its `decision`, and its
 `application` outcome as separate members. Only the current submission reports application
 progress. Once its result window has lapsed and no application receipt remains, it answers
-`410 proposal.submission_expired`; the Proposal stays readable.
+`410 proposal.submission-expired`; the Proposal stays readable.
 
 ### Proposal asks
 
@@ -1049,7 +1049,7 @@ A released-data reader needs no record permissions.
 `GET /v1/statistics/{dataset}:exact` serves exact values for ended periods to a profile holding
 `read-exact`, which needs no record permissions. `from` and `to` are required and name ended periods at or
 after `firstPeriod`; there is no default. A range that reaches a period that has not ended is refused with
-`422` `statistical_dataset.release_refused` and `refusalCode` `period-not-ended`. `accessProfile` and `Accept` (JSON or CSV) work as on the live
+`422` `statistical-dataset.release-refused` and `refusalCode` `period-not-ended`. `accessProfile` and `Accept` (JSON or CSV) work as on the live
 route, with the same cell and document size bounds. A dataset whose derived field reads the evaluation
 date accepts one period per request (`from` equal to `to`). The document carries
 `exact: {"evaluatedAt": "<date>", "accessProfile": "<caller profile>"}` in place of `live`, with no
@@ -1067,7 +1067,7 @@ between takes that number), and `suppressions` lists each suppressed cell as its
 `contains-suppressed-sum`. The list of reasons can grow. `suppressions` adds about 50 bytes per suppressed cell
 to a document of at most 8 MiB, so a client reading the dry run of a dataset near that bound needs a response
 limit above its 8 MiB default. A dry run stores nothing and reserves no version; it writes an audit attempt and
-one terminal entry. It is refused as a publication is, with `422` `statistical_dataset.release_refused`
+one terminal entry. It is refused as a publication is, with `422` `statistical-dataset.release-refused`
 and a `refusalCode` such as `negative-value`.
 
 Document reads from the live, exact, series, latest-version, and exact-version routes send
@@ -1096,15 +1096,15 @@ On a compiled statistical dataset route, a request with no admitting profile ans
 That covers an unknown or ineligible `accessProfile` on that route, token claims that no eligible profile admits, and malformed query options on a denied route.
 If you omit `accessProfile` and several profiles admit without an admitting default, BReg answers `400 access-profile.ambiguous` with their sorted IDs in `accessProfiles`.
 Unlike `403 profile.not-authorized`, `400 access-profile.ambiguous` returns directly without writing a refusal audit entry.
-An unknown dataset, an uncompiled dataset operation, or an unsupported method answers `404 resource.not_found`.
-After admission succeeds, individual release lookups (latest release, specific version, and withdrawal) answer `404 resource.not_found` when no matching release exists for the active definition.
+An unknown dataset, an uncompiled dataset operation, or an unsupported method answers `404 resource.not-found`.
+After admission succeeds, individual release lookups (latest release, specific version, and withdrawal) answer `404 resource.not-found` when no matching release exists for the active definition.
 By contrast, `GET /v1/statistics/{dataset}/releases` returns `200` with an empty `items` list when no releases exist.
 `releases:series` returns `200` with unpublished periods carrying no cells.
-After admission succeeds, invalid query parameters and ranges answer `400 query.invalid`, and an invalid release-list `cursor` answers `400 query.cursor_invalid`.
+After admission succeeds, invalid query parameters and ranges answer `400 query.invalid`, and an invalid release-list `cursor` answers `400 query.cursor-invalid`.
 
 Caller-specific filtering applies to discovery and live populations, not to direct requests against compiled dataset routes.
 `GET /v1/registry` and `GET /openapi.json` first try dataset admission (`list-releases`, then `:live`, then `:exact`), then project the selected profile's compiled dataset grants.
-They answer `404 resource.not_found` when nothing in the registry is visible to the caller.
+They answer `404 resource.not-found` when nothing in the registry is visible to the caller.
 Release-list admission checks only the dataset's authentication profile, which carries no unit row boundaries.
 Discovery can therefore advertise `:live` for a dual-grant profile even when direct `:live` admission refuses a missing row-boundary claim with `403 profile.not-authorized`.
 For a publisher profile, `GET /openapi.json` includes `POST /v1/statistics/{dataset}/releases/{period}/versions:dry-run`, while `GET /v1/registry` omits `dry-run-release` from the dataset's `operations` list for every caller.
