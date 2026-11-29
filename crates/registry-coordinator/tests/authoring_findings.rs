@@ -11,24 +11,51 @@ const WORKFLOW: &str =
     include_str!("../../../products/coordinator/examples/delayed-follow-up/workflow.yaml");
 const FUNCTIONS: &str =
     include_str!("../../../products/coordinator/examples/delayed-follow-up/functions.rhai");
-const SCENARIOS: &str =
-    include_str!("../../../products/coordinator/examples/delayed-follow-up/scenarios.yaml");
+const FIXTURES: [(&str, &str); 6] = [
+    (
+        "expired-receipt-does-not-prove-no-effect",
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/fixtures/expired-receipt-does-not-prove-no-effect.yaml"),
+    ),
+    (
+        "notice-accepted-after-virtual-wait",
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/fixtures/notice-accepted-after-virtual-wait.yaml"),
+    ),
+    (
+        "permission-withdrawn",
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/fixtures/permission-withdrawn.yaml"),
+    ),
+    (
+        "read-only-reconciliation-after-response-loss",
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/fixtures/read-only-reconciliation-after-response-loss.yaml"),
+    ),
+    (
+        "refusal-after-unknown-preserves-unknown",
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/fixtures/refusal-after-unknown-preserves-unknown.yaml"),
+    ),
+    (
+        "same-command-after-response-loss",
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/fixtures/same-command-after-response-loss.yaml"),
+    ),
+];
 const CASES: [&str; 6] = [
+    "expired-receipt-does-not-prove-no-effect",
     "notice-accepted-after-virtual-wait",
     "permission-withdrawn",
-    "same-command-after-response-loss",
     "read-only-reconciliation-after-response-loss",
-    "expired-receipt-does-not-prove-no-effect",
     "refusal-after-unknown-preserves-unknown",
+    "same-command-after-response-loss",
 ];
+const NOTICE_FIXTURE: &str = FIXTURES[1].1;
+const PERMISSION_FIXTURE: &str = FIXTURES[2].1;
 /// A scalar no finding may repeat, planted where a value is read or computed.
 const MARKER: &str = "coordinator-marker-d23";
 /// The record identifier every case reads; a function failure may not repeat
 /// it either.
 const RECORD_ID: &str = "00000000-0000-4000-8000-000000000001";
 
-/// The delayed follow-up example with one replacement in each named file.
-fn project(root: &Path, functions: (&str, &str), scenarios: (&str, &str)) {
+/// The delayed follow-up example with one replacement in `functions.rhai` and
+/// optionally one replacement in the first matching fixture file.
+fn project(root: &Path, functions: (&str, &str), fixture_edit: (&str, &str)) {
     fs::write(root.join("workflow.yaml"), WORKFLOW).unwrap();
     assert!(functions.0.is_empty() || FUNCTIONS.contains(functions.0));
     fs::write(
@@ -36,12 +63,23 @@ fn project(root: &Path, functions: (&str, &str), scenarios: (&str, &str)) {
         FUNCTIONS.replacen(functions.0, functions.1, 1),
     )
     .unwrap();
-    assert!(scenarios.0.is_empty() || SCENARIOS.contains(scenarios.0));
-    fs::write(
-        root.join("scenarios.yaml"),
-        SCENARIOS.replacen(scenarios.0, scenarios.1, 1),
-    )
-    .unwrap();
+    let fixtures_dir = root.join("fixtures");
+    fs::create_dir_all(&fixtures_dir).unwrap();
+    let mut applied = fixture_edit.0.is_empty();
+    for (id, body) in FIXTURES {
+        let content = if !applied && body.contains(fixture_edit.0) {
+            applied = true;
+            body.replacen(fixture_edit.0, fixture_edit.1, 1)
+        } else {
+            body.to_owned()
+        };
+        fs::write(fixtures_dir.join(format!("{id}.yaml")), content).unwrap();
+    }
+    assert!(
+        applied,
+        "replacement not found in fixtures: {}",
+        fixture_edit.0
+    );
 }
 
 fn cli(arguments: &[&str]) -> std::process::Output {
@@ -154,7 +192,7 @@ fn a_function_returning_an_undeclared_label_is_reported_at_its_step_by_check_and
     assert_eq!(test["status"], "failed");
     assert_eq!(test["passed"], 0);
     assert_eq!(test["failed"], 6);
-    assert!(test["scenarios"]
+    assert!(test["fixtures"]
         .as_array()
         .unwrap()
         .iter()
@@ -249,16 +287,16 @@ fn a_failing_expectation_names_the_case_and_the_expected_and_observed_state() {
     project(
         &root,
         ("", ""),
-        ("    state: completed\n", "    state: refused\n"),
+        ("  state: completed\n", "  state: refused\n"),
     );
     let (check, test) = refused(&root);
     assert_eq!(check["diagnostics"], test["diagnostics"], "{check}\n{test}");
     let finding = &check["diagnostics"][0];
     assert_eq!(finding["code"], "coordinator.scenario.expectation");
-    assert_eq!(finding["path"], "/cases/0/expect/state");
+    assert_eq!(finding["path"], "/expect/state");
     assert_eq!(
         finding["source"]["line"],
-        (SCENARIOS
+        (NOTICE_FIXTURE
             .lines()
             .position(|line| line.contains("state: completed"))
             .unwrap()
@@ -266,17 +304,14 @@ fn a_failing_expectation_names_the_case_and_the_expected_and_observed_state() {
     );
     assert_eq!(
         finding["message"],
-        format!(
-            "scenario case {}: /expect/state: expected state refused, observed state completed",
-            CASES[0]
-        )
+        "scenario case notice-accepted-after-virtual-wait: /expect/state: expected state refused, observed state completed"
     );
     assert_eq!(test["passed"], 5);
     assert_eq!(test["failed"], 1);
     assert_eq!(
-        test["scenarios"][0],
+        test["fixtures"][1],
         json!({
-            "name": CASES[0],
+            "name": "notice-accepted-after-virtual-wait",
             "status": "failed",
             "path": ["due", "read-application", "permission", "notify", "accepted"],
             "state": "completed",
@@ -284,9 +319,9 @@ fn a_failing_expectation_names_the_case_and_the_expected_and_observed_state() {
         })
     );
     assert_eq!(
-        test["scenarios"][1],
+        test["fixtures"][2],
         json!({
-            "name": CASES[1],
+            "name": "permission-withdrawn",
             "status": "passed",
             "path": ["due", "read-application", "permission", "skipped"],
             "state": "completed",
@@ -301,8 +336,11 @@ fn a_failing_expectation_names_the_case_and_the_expected_and_observed_state() {
         stdout.trim_end().ends_with("5 passed, 1 failed"),
         "{stdout}"
     );
-    assert!(stdout.contains(&format!("FAIL {}", CASES[0])), "{stdout}");
-    assert!(stdout.contains(&format!("PASS {}", CASES[1])), "{stdout}");
+    assert!(
+        stdout.contains("FAIL notice-accepted-after-virtual-wait"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("PASS permission-withdrawn"), "{stdout}");
 }
 
 #[test]
@@ -313,47 +351,55 @@ fn a_failing_case_names_its_steps_state_and_outcome_but_other_values_only_by_cla
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     project(&root, ("", ""), ("", ""));
-    let scenarios = replaced(
-        SCENARIOS,
+    let notice = replaced(
+        NOTICE_FIXTURE,
         &[
-            // The second case expects a step after its run ends.
+            // Expect another step where the run notified, and the run then
+            // reaches a step the expected path does not list.
             (
-                "    - skipped\n    state: completed\n",
-                "    - skipped\n    - notify\n    state: completed\n",
-            ),
-            // The first case expects another step where the run notified,
-            // and the run then reaches a step the expected path does not
-            // list.
-            (
-                "    - notify\n    - accepted\n    state: completed\n",
-                "    - skipped\n    state: completed\n",
+                "  - notify\n  - accepted\n  state: completed\n",
+                "  - skipped\n  state: completed\n",
             ),
             // The synthetic reply carries an identifier into the output.
             (
-                "        id: 00000000-0000-4000-8000-000000000002\n",
-                &format!("        id: {OBSERVED_ID}\n"),
+                "      id: 00000000-0000-4000-8000-000000000002\n",
+                &format!("      id: {OBSERVED_ID}\n"),
             ),
             (
-                "      value: message-accepted\n",
-                "      value: no-current-permission\n",
+                "    value: message-accepted\n",
+                "    value: no-current-permission\n",
             ),
             (
-                "      messageId: 00000000-0000-4000-8000-000000000002\n",
-                &format!("      messageId: {EXPECTED_ID}\n      extra: {MARKER}\n"),
+                "    messageId: 00000000-0000-4000-8000-000000000002\n",
+                &format!("    messageId: {EXPECTED_ID}\n    extra: {MARKER}\n"),
             ),
             (
-                "    workflowElapsedSeconds: 960\n",
-                &format!("    workflowElapsedSeconds: {ELAPSED}\n"),
-            ),
-            // The second case expects no outcome, and an object where the
-            // run has null.
-            (
-                "      type: named\n      value: no-current-permission\n    output: null\n",
-                &format!("      type: none\n    output:\n      note: {MARKER}\n"),
+                "  workflowElapsedSeconds: 960\n",
+                &format!("  workflowElapsedSeconds: {ELAPSED}\n"),
             ),
         ],
     );
-    fs::write(root.join("scenarios.yaml"), scenarios).unwrap();
+    let permission = replaced(
+        PERMISSION_FIXTURE,
+        &[
+            // Expect a step after its run ends.
+            (
+                "  - skipped\n  state: completed\n",
+                "  - skipped\n  - notify\n  state: completed\n",
+            ),
+            // Expect no outcome, and an object where the run has null.
+            (
+                "    type: named\n    value: no-current-permission\n  output: null\n",
+                &format!("    type: none\n  output:\n    note: {MARKER}\n"),
+            ),
+        ],
+    );
+    fs::write(
+        root.join("fixtures/notice-accepted-after-virtual-wait.yaml"),
+        notice,
+    )
+    .unwrap();
+    fs::write(root.join("fixtures/permission-withdrawn.yaml"), permission).unwrap();
     let (check, test) = refused(&root);
     assert_eq!(check["diagnostics"], test["diagnostics"], "{check}\n{test}");
     let mut findings = check["diagnostics"]
@@ -362,10 +408,12 @@ fn a_failing_case_names_its_steps_state_and_outcome_but_other_values_only_by_cla
         .iter()
         .map(|finding| {
             assert_eq!(finding["code"], "coordinator.scenario.expectation");
-            assert!(finding["source"]["file"]
-                .as_str()
-                .unwrap()
-                .ends_with("scenarios.yaml"));
+            let file = finding["source"]["file"].as_str().unwrap();
+            assert!(
+                file.ends_with("notice-accepted-after-virtual-wait.yaml")
+                    || file.ends_with("permission-withdrawn.yaml"),
+                "{file}"
+            );
             (
                 finding["path"].as_str().unwrap().to_owned(),
                 finding["message"].as_str().unwrap().to_owned(),
@@ -373,65 +421,56 @@ fn a_failing_case_names_its_steps_state_and_outcome_but_other_values_only_by_cla
         })
         .collect::<Vec<_>>();
     findings.sort();
-    let first = |message: &str| format!("scenario case {}: {message}", CASES[0]);
-    assert_eq!(
-        findings,
-        [
-            (
-                "/cases/0/expect/outcome/value".to_owned(),
-                first("/expect/outcome/value: expected outcome no-current-permission, observed outcome message-accepted"),
-            ),
-            (
-                "/cases/0/expect/output/extra".to_owned(),
-                first("/expect/output/extra: the run has no value here (expected class string, observed absent)"),
-            ),
-            (
-                "/cases/0/expect/output/messageId".to_owned(),
-                first("/expect/output/messageId: the values differ (expected class string, observed class string)"),
-            ),
-            (
-                "/cases/0/expect/path".to_owned(),
-                first("/expect/path/4: expected no step, observed step accepted"),
-            ),
-            (
-                "/cases/0/expect/path/3".to_owned(),
-                first("/expect/path/3: expected step skipped, observed step notify"),
-            ),
-            (
-                "/cases/0/expect/workflowElapsedSeconds".to_owned(),
-                first("/expect/workflowElapsedSeconds: the values differ (expected class integer, observed class integer)"),
-            ),
-            (
-                "/cases/1/expect/outcome".to_owned(),
-                format!(
-                    "scenario case {}: /expect/outcome: expected no outcome, observed outcome no-current-permission",
-                    CASES[1]
-                ),
-            ),
-            (
-                "/cases/1/expect/output".to_owned(),
-                format!(
-                    "scenario case {}: /expect/output: the classes differ (expected class object, observed class null)",
-                    CASES[1]
-                ),
-            ),
-            (
-                "/cases/1/expect/path/4".to_owned(),
-                format!(
-                    "scenario case {}: /expect/path/4: expected step notify, observed no step",
-                    CASES[1]
-                ),
-            ),
-        ]
-    );
+    let first =
+        |message: &str| format!("scenario case notice-accepted-after-virtual-wait: {message}");
+    let mut expected = vec![
+        (
+            "/expect/outcome/value".to_owned(),
+            first("/expect/outcome/value: expected outcome no-current-permission, observed outcome message-accepted"),
+        ),
+        (
+            "/expect/output/extra".to_owned(),
+            first("/expect/output/extra: the run has no value here (expected class string, observed absent)"),
+        ),
+        (
+            "/expect/output/messageId".to_owned(),
+            first("/expect/output/messageId: the values differ (expected class string, observed class string)"),
+        ),
+        (
+            "/expect/path".to_owned(),
+            first("/expect/path/4: expected no step, observed step accepted"),
+        ),
+        (
+            "/expect/path/3".to_owned(),
+            first("/expect/path/3: expected step skipped, observed step notify"),
+        ),
+        (
+            "/expect/workflowElapsedSeconds".to_owned(),
+            first("/expect/workflowElapsedSeconds: the values differ (expected class integer, observed class integer)"),
+        ),
+        (
+            "/expect/outcome".to_owned(),
+            "scenario case permission-withdrawn: /expect/outcome: expected no outcome, observed outcome no-current-permission".to_owned(),
+        ),
+        (
+            "/expect/output".to_owned(),
+            "scenario case permission-withdrawn: /expect/output: the classes differ (expected class object, observed class null)".to_owned(),
+        ),
+        (
+            "/expect/path/4".to_owned(),
+            "scenario case permission-withdrawn: /expect/path/4: expected step notify, observed no step".to_owned(),
+        ),
+    ];
+    expected.sort();
+    assert_eq!(findings, expected);
     assert_eq!(test["passed"], 4);
     assert_eq!(test["failed"], 2);
     // A case reports the declared steps, state and outcome its run reached,
     // and never its output.
     assert_eq!(
-        test["scenarios"][0],
+        test["fixtures"][1],
         json!({
-            "name": CASES[0],
+            "name": "notice-accepted-after-virtual-wait",
             "status": "failed",
             "path": ["due", "read-application", "permission", "notify", "accepted"],
             "state": "completed",
@@ -439,9 +478,9 @@ fn a_failing_case_names_its_steps_state_and_outcome_but_other_values_only_by_cla
         })
     );
     assert_eq!(
-        test["scenarios"][1],
+        test["fixtures"][2],
         json!({
-            "name": CASES[1],
+            "name": "permission-withdrawn",
             "status": "failed",
             "path": ["due", "read-application", "permission", "skipped"],
             "state": "completed",
@@ -456,18 +495,22 @@ fn a_case_lists_at_most_twenty_differences_and_counts_the_rest() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     project(&root, ("", ""), ("", ""));
-    // The first case expects 25 output members its run does not have.
+    // The fixture expects 25 output members its run does not have.
     let extra = (0..25)
-        .map(|index| format!("      e{index:02}: {MARKER}\n"))
+        .map(|index| format!("    e{index:02}: {MARKER}\n"))
         .collect::<String>();
-    let scenarios = replaced(
-        SCENARIOS,
+    let notice = replaced(
+        NOTICE_FIXTURE,
         &[(
-            "      messageId: 00000000-0000-4000-8000-000000000002\n",
-            &format!("      messageId: 00000000-0000-4000-8000-000000000002\n{extra}"),
+            "    messageId: 00000000-0000-4000-8000-000000000002\n",
+            &format!("    messageId: 00000000-0000-4000-8000-000000000002\n{extra}"),
         )],
     );
-    fs::write(root.join("scenarios.yaml"), scenarios).unwrap();
+    fs::write(
+        root.join("fixtures/notice-accepted-after-virtual-wait.yaml"),
+        notice,
+    )
+    .unwrap();
     let (check, test) = refused(&root);
     assert_eq!(check["diagnostics"], test["diagnostics"], "{check}\n{test}");
     let findings = check["diagnostics"].as_array().unwrap();
@@ -475,16 +518,16 @@ fn a_case_lists_at_most_twenty_differences_and_counts_the_rest() {
     for (index, finding) in findings[..20].iter().enumerate() {
         assert_eq!(
             finding["path"],
-            format!("/cases/0/expect/output/e{index:02}"),
+            format!("/expect/output/e{index:02}"),
             "{finding}"
         );
     }
     let last = &findings[20];
     assert_eq!(last["code"], "coordinator.scenario.expectation");
-    assert_eq!(last["path"], "/cases/0/expect");
+    assert_eq!(last["path"], "/expect");
     assert_eq!(
         last["message"],
-        format!("scenario case {}: and 5 more differences", CASES[0])
+        "scenario case notice-accepted-after-virtual-wait: and 5 more differences"
     );
     assert_eq!(test["failed"], 1);
     let text = cli(&["test", "--project", root.to_str().unwrap()]);
@@ -520,8 +563,8 @@ fn a_refused_step_value_is_named_by_its_class_and_rule_never_by_value() {
             }
             _ => {
                 fs::write(
-                    root.join("scenarios.yaml"),
-                    SCENARIOS.replacen(
+                    root.join("fixtures/notice-accepted-after-virtual-wait.yaml"),
+                    NOTICE_FIXTURE.replacen(
                         "sendAfter: '2026-10-09T09:16:00Z'",
                         "sendAfter: 7654321",
                         1,
@@ -570,7 +613,7 @@ fn a_passing_test_reports_each_case_and_the_tally() {
     assert_eq!(report["failed"], 0);
     // A case reports its name, status and the declared steps, state and
     // outcome its run reached; the values it computed stay out.
-    let names = report["scenarios"]
+    let names = report["fixtures"]
         .as_array()
         .unwrap()
         .iter()
@@ -588,7 +631,7 @@ fn a_passing_test_reports_each_case_and_the_tally() {
         .collect::<Vec<_>>();
     assert_eq!(names, CASES);
     assert_eq!(
-        report["scenarios"][0]["path"],
+        report["fixtures"][1]["path"],
         json!([
             "due",
             "read-application",

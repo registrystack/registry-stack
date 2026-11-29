@@ -337,12 +337,12 @@
       "description": "Registry Coordinator runtime configuration JSON Schema."
     },
     {
-      "glob": "products/coordinator/generated/scenarios/*.schema.json",
+      "glob": "products/coordinator/generated/fixture/*.schema.json",
       "sourcePath": "crates/registry-coordinator/src/scenarios.rs",
       "owner": "coordinator",
       "status": "active",
       "compatibilityLine": "v1alpha1",
-      "description": "Registry Coordinator deterministic scenario authoring JSON Schema."
+      "description": "Registry Coordinator deterministic fixture authoring JSON Schema."
     },
     {
       "glob": "products/identifiers/contracts/*.schema.json",

@@ -3,7 +3,7 @@
 Use this synthetic example when a run must read a Base Registry Engine (BReg)
 record, invoke one governed BReg action when the record needs it, and then send
 a separate notice through Registry Messaging. The workflow, pure functions,
-deterministic scenarios and runtime template form one complete project.
+deterministic fixtures and runtime template form one complete project.
 
 From the repository root, run the offline authoring commands:
 
@@ -48,7 +48,7 @@ action succeeded. When Messaging refuses the notice after BReg accepted the
 action, the run ends `refused` and the action stays accepted; cancellation does
 not roll it back.
 
-The scenarios cover an accepted action and notice, a complete application that
+The fixtures cover an accepted action and notice, a complete application that
 needs no action, an authority refusal, a routed declared refusal, a declared
 refusal after an uncertain attempt, a lost action response left unresolved, a
 lost action response recovered with `retry-same`, and a notice refused after an

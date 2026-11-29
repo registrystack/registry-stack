@@ -11,7 +11,7 @@ import {
 const generated = new URL('../../../products/coordinator/generated/', import.meta.url);
 
 test('Coordinator covers every committed configuration schema', async () => {
-  const directories = ['project', 'runtime', 'scenarios'];
+  const directories = ['project', 'runtime', 'fixture'];
   const files = (await Promise.all(directories.map(async (directory) =>
     (await readdir(new URL(`${directory}/`, generated)))
       .filter((name) => name.endsWith('.schema.json'))
@@ -19,7 +19,7 @@ test('Coordinator covers every committed configuration schema', async () => {
   ))).flat().sort();
   assert.deepEqual(files, CONTRACTS.map((contract) => contract.file.split('/generated/')[1]).sort());
   const document = await buildCoordinatorConfiguration();
-  assert.deepEqual(document.contracts.map((contract) => contract.id), ['project', 'scenarios', 'runtime']);
+  assert.deepEqual(document.contracts.map((contract) => contract.id), ['project', 'fixture', 'runtime']);
   for (const contract of document.contracts) {
     assert.ok(contract.field_count > 0, contract.id);
     assert.equal(contract.field_count, new Set(contract.fields.map((field) => field.key_path)).size);

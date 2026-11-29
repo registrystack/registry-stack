@@ -1,0 +1,51 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: an-unanswered-revision-review-finishes-as-review-timeout
+admittedAt: '2026-10-12T09:00:00Z'
+input:
+  kind: revised
+  event:
+    job:
+      id: kobotoolbox-submissions-workflow-example
+      version: '1'
+    key: '4103'
+    sequence: 2
+    digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+    item:
+      _id: 4103
+      respondent_name: Amina Example
+      household.household_size: 5
+replies:
+  lookup-revised:
+  - type: declared-refusal
+    refusalCode: unresolved
+  review-unresolved:
+  - type: success
+    value:
+      requestId: 00000000-0000-4000-8000-000000000010
+      subject:
+        source: adapter-ingestion
+        type: kobotoolbox-submissions-workflow-example
+        id: '4103'
+        version: '2'
+        digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+      policy:
+        id: household-ingestion-review
+        version: '1'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+waits:
+  await-unresolved-review:
+    type: timeout
+expect:
+  path:
+  - choose-kind
+  - lookup-revised
+  - review-unresolved
+  - await-unresolved-review
+  - review-timeout
+  state: completed
+  outcome:
+    type: named
+    value: review-timeout

@@ -361,15 +361,16 @@ fn second_follow() -> Value {
 }
 
 fn scenario(root: &Path, waits: Value, path: Value, outcome: &str) {
-    let cases = json!({
+    let fixture = json!({
         "apiVersion": scenarios::API_VERSION, "kind": scenarios::KIND,
-        "cases": [{"id": "followed", "admittedAt": "2026-10-09T09:00:00Z", "input": start_input(),
-            "replies": {"call": [{"type": "success", "value": receipt("draft")}]},
-            "waits": waits,
-            "expect": {"path": path, "state": "completed",
-                "outcome": {"type": "named", "value": outcome}}}]
+        "id": "followed", "admittedAt": "2026-10-09T09:00:00Z", "input": start_input(),
+        "replies": {"call": [{"type": "success", "value": receipt("draft")}]},
+        "waits": waits,
+        "expect": {"path": path, "state": "completed",
+            "outcome": {"type": "named", "value": outcome}}
     });
-    fs::write(root.join("scenarios.yaml"), cases.to_string()).unwrap();
+    fs::create_dir_all(root.join("fixtures")).unwrap();
+    fs::write(root.join("fixtures/followed.yaml"), fixture.to_string()).unwrap();
 }
 
 #[test]

@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: read-current-authority-refused
+admittedAt: '2026-10-14T00:00:00Z'
+input:
+  jobId: job-001
+replies:
+  read:
+  - type: refused
+    code: credential-refused
+expect:
+  path:
+  - read
+  state: refused
+  outcome:
+    type: none

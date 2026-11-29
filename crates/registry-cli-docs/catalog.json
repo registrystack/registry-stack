@@ -13923,7 +13923,7 @@
         {
           "name": "test",
           "invocation": "coordinatorctl test",
-          "about": "Run deterministic scenarios with a virtual clock and fake products offline",
+          "about": "Run deterministic fixtures with a virtual clock and fake products offline",
           "long_about": null,
           "usage": "coordinatorctl test [OPTIONS] --project <PROJECT>",
           "arguments": [],
@@ -13938,8 +13938,8 @@
               "environment": null
             },
             {
-              "display": "--scenarios <SCENARIOS>",
-              "description": "Scenario YAML file; defaults to scenarios.yaml in the project",
+              "display": "--fixtures <FIXTURES>",
+              "description": "Fixture directory or YAML file; defaults to fixtures/ in the project",
               "always_required": false,
               "repeatable": false,
               "default_values": [],

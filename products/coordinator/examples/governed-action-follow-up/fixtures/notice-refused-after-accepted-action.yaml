@@ -1,0 +1,44 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: notice-refused-after-accepted-action
+admittedAt: '2026-10-10T09:00:00Z'
+input:
+  applicationId: 00000000-0000-4000-8000-000000000001
+replies:
+  read-application:
+  - type: success
+    value:
+      meta:
+        registryIdentifier: applications-registry
+        datasetIdentifier: applications
+        recordTypeIdentifier: application
+      data:
+        recordIdentifier: 00000000-0000-4000-8000-000000000001
+        revisionIdentifier: revision-1
+        domainData:
+          complete: false
+          missingField: proof of address
+          email: person@example.invalid
+  request-information:
+  - type: success
+    value:
+      action: request-information
+      applicationId: 00000000-0000-4000-8000-000000000003
+      results:
+        application:
+          recordType: application
+          recordId: 00000000-0000-4000-8000-000000000001
+          revision: 2
+  notify:
+  - type: refused
+    code: product-forbidden
+expect:
+  path:
+  - read-application
+  - needs-information
+  - request-information
+  - notify
+  state: refused
+  outcome:
+    type: none

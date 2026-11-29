@@ -536,33 +536,36 @@ fn result(status: &str, extra: &str) -> String {
 
 /// One case: the submit step accepts, the wait receives `wait`, any further
 /// replies follow, and the run must stop as `expect` states.
-fn case(id: &str, wait: &str, replies: &str, expect: &str) -> String {
-    format!(
-        "- id: {id}\n  admittedAt: '2026-10-12T09:00:00Z'\n  input: {{applicationId: 00000000-0000-4000-8000-000000000001, applicationVersion: '3', applicationDigest: '{}', email: person@example.invalid}}\n  replies:\n    submit-review:\n    - {{type: success, value: {}}}\n{replies}  waits:\n    await-review: {wait}\n  expect:\n{expect}",
-        digest('a'),
-        accepted()
+fn case(id: &str, wait: &str, replies: &str, expect: &str) -> (String, String) {
+    (
+        id.to_owned(),
+        format!(
+            "apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1\nkind: CoordinatorFixture\nid: {id}\nadmittedAt: '2026-10-12T09:00:00Z'\ninput: {{applicationId: 00000000-0000-4000-8000-000000000001, applicationVersion: '3', applicationDigest: '{}', email: person@example.invalid}}\nreplies:\n  submit-review:\n  - {{type: success, value: {}}}\n{replies}waits:\n  await-review: {wait}\nexpect:\n{expect}",
+            digest('a'),
+            accepted()
+        ),
     )
 }
 
-const NOTICE: &str = "    notify:\n    - {type: success, value: {id: 00000000-0000-4000-8000-000000000020, status: queued, links: {self: /v1/messages/00000000-0000-4000-8000-000000000020, cancel: /v1/messages/00000000-0000-4000-8000-000000000020/cancel}}}\n";
+const NOTICE: &str = "  notify:\n  - {type: success, value: {id: 00000000-0000-4000-8000-000000000020, status: queued, links: {self: /v1/messages/00000000-0000-4000-8000-000000000020, cancel: /v1/messages/00000000-0000-4000-8000-000000000020/cancel}}}\n";
 
 /// The approved, rejected, timed-out and decided-late cases of the
 /// reviewed-notice workflow.
-fn scenarios() -> String {
+fn scenarios() -> Vec<(String, String)> {
     let withdrawn = format!(
-        "    withdraw:\n    - {{type: success, value: {{outcome: cancelled, result: {}}}}}\n",
+        "  withdraw:\n  - {{type: success, value: {{outcome: cancelled, result: {}}}}}\n",
         result("cancelled", "")
     );
     let decided_late = format!(
-        "    withdraw:\n    - {{type: success, value: {{outcome: already-terminal, result: {}}}}}\n",
+        "  withdraw:\n  - {{type: success, value: {{outcome: already-terminal, result: {}}}}}\n",
         result("approved", ", outcome: approved")
     );
-    [
+    vec![
         case(
             "approved",
             &format!("{{type: event, value: {}}}", result("approved", ", outcome: approved")),
             NOTICE,
-            "    path: [submit-review, await-review, decide, notify, notice-sent]\n    state: completed\n    outcome: {type: named, value: notice-sent}\n    output: {messageId: 00000000-0000-4000-8000-000000000020, resultId: 00000000-0000-4000-8000-000000000011}\n    workflowElapsedSeconds: 0\n",
+            "  path: [submit-review, await-review, decide, notify, notice-sent]\n  state: completed\n  outcome: {type: named, value: notice-sent}\n  output: {messageId: 00000000-0000-4000-8000-000000000020, resultId: 00000000-0000-4000-8000-000000000011}\n  workflowElapsedSeconds: 0\n",
         ),
         case(
             "rejected",
@@ -571,36 +574,36 @@ fn scenarios() -> String {
                 result("rejected", ", outcome: missing-evidence")
             ),
             "",
-            "    path: [submit-review, await-review, decide, rejected]\n    state: completed\n    outcome: {type: named, value: rejected}\n",
+            "  path: [submit-review, await-review, decide, rejected]\n  state: completed\n  outcome: {type: named, value: rejected}\n",
         ),
         case(
             "no-decision",
             "{type: timeout}",
             &withdrawn,
-            "    path: [submit-review, await-review, withdraw, confirm-withdrawal, withdrawn]\n    state: completed\n    outcome: {type: named, value: withdrawn}\n    output: {resultId: 00000000-0000-4000-8000-000000000011}\n    workflowElapsedSeconds: 1209600\n",
+            "  path: [submit-review, await-review, withdraw, confirm-withdrawal, withdrawn]\n  state: completed\n  outcome: {type: named, value: withdrawn}\n  output: {resultId: 00000000-0000-4000-8000-000000000011}\n  workflowElapsedSeconds: 1209600\n",
         ),
         case(
             "decided-late",
             "{type: timeout}",
             &decided_late,
-            "    path: [submit-review, await-review, withdraw, confirm-withdrawal, decided-late]\n    state: completed\n    outcome: {type: named, value: decided-late}\n    output: {status: approved, resultId: 00000000-0000-4000-8000-000000000011}\n    workflowElapsedSeconds: 1209600\n",
+            "  path: [submit-review, await-review, withdraw, confirm-withdrawal, decided-late]\n  state: completed\n  outcome: {type: named, value: decided-late}\n  output: {status: approved, resultId: 00000000-0000-4000-8000-000000000011}\n  workflowElapsedSeconds: 1209600\n",
         ),
     ]
-    .concat()
-}
-
-fn scenario_file(cases: &str) -> String {
-    format!(
-        "apiVersion: id.registrystack.org/formats/coordinator/scenarios/v1alpha1\nkind: CoordinatorScenarios\ncases:\n{cases}"
-    )
 }
 
 /// The JSON `test` report for the project with the replacements and cases,
 /// and everything `test` prints in either format.
-fn tested(replacements: &[(&str, &str)], cases: &str) -> (Option<i32>, Value, String) {
+fn tested(
+    replacements: &[(&str, &str)],
+    cases: &[(String, String)],
+) -> (Option<i32>, Value, String) {
     let root = tempfile::tempdir().unwrap();
     project(root.path(), replacements);
-    fs::write(root.path().join("scenarios.yaml"), scenario_file(cases)).unwrap();
+    let fixtures_dir = root.path().join("fixtures");
+    fs::create_dir_all(&fixtures_dir).unwrap();
+    for (index, (id, body)) in cases.iter().enumerate() {
+        fs::write(fixtures_dir.join(format!("{index:02}-{id}.yaml")), body).unwrap();
+    }
     let directory = root.path().to_str().unwrap();
     let output = cli(&["--format", "json", "test", "--project", directory]);
     let report: Value = serde_json::from_slice(&output.stdout)
@@ -615,7 +618,7 @@ fn tested(replacements: &[(&str, &str)], cases: &str) -> (Option<i32>, Value, St
 
 /// Each case's name, reached path, state and outcome, in case order.
 fn reached(report: &Value) -> Vec<(String, Vec<String>, String, Value)> {
-    report["scenarios"]
+    report["fixtures"]
         .as_array()
         .unwrap_or_else(|| panic!("{report}"))
         .iter()
@@ -693,7 +696,7 @@ fn a_scenario_states_the_review_result_each_route_receives() {
 #[test]
 fn a_scenario_exercises_authored_operator_cancellation_separately_from_timeout() {
     let withdrawn = format!(
-        "    withdraw:\n    - {{type: success, value: {{outcome: cancelled, result: {}}}}}\n",
+        "  withdraw:\n  - {{type: success, value: {{outcome: cancelled, result: {}}}}}\n",
         result("cancelled", "")
     );
     let (code, report, _) = tested(
@@ -701,12 +704,12 @@ fn a_scenario_exercises_authored_operator_cancellation_separately_from_timeout()
             "      onTimeout: withdraw\n",
             "      onTimeout: withdraw\n      onCancel: withdraw\n",
         )],
-        &case(
+        &[case(
             "operator-cancelled",
             "{type: cancel}",
             &withdrawn,
-            "    path: [submit-review, await-review, withdraw, confirm-withdrawal, withdrawn]\n    state: completed\n    outcome: {type: named, value: withdrawn}\n    output: {resultId: 00000000-0000-4000-8000-000000000011}\n    workflowElapsedSeconds: 0\n",
-        ),
+            "  path: [submit-review, await-review, withdraw, confirm-withdrawal, withdrawn]\n  state: completed\n  outcome: {type: named, value: withdrawn}\n  output: {resultId: 00000000-0000-4000-8000-000000000011}\n  workflowElapsedSeconds: 0\n",
+        )],
     );
     assert_eq!(code, Some(0), "{report}");
     assert_eq!(reached(&report)[0].2, "completed");
@@ -715,7 +718,7 @@ fn a_scenario_exercises_authored_operator_cancellation_separately_from_timeout()
 #[test]
 fn a_scenario_operator_cancel_wins_over_a_later_service_deadline() {
     let withdrawn = format!(
-        "    withdraw:\n    - {{type: success, value: {{outcome: cancelled, result: {}}}}}\n",
+        "  withdraw:\n  - {{type: success, value: {{outcome: cancelled, result: {}}}}}\n",
         result("cancelled", "")
     );
     let (code, report, _) = tested(
@@ -734,12 +737,12 @@ fn a_scenario_operator_cancel_wins_over_a_later_service_deadline() {
             ),
             ("  outcomes:\n", "  outcomes:\n    service-expired: {type: 'null'}\n"),
         ],
-        &case(
+        &[case(
             "cancelled-before-the-service-deadline",
             "{type: cancel}",
             &withdrawn,
-            "    path: [submit-review, await-review, withdraw, cleanup-until, confirm-withdrawal, withdrawn]\n    state: completed\n    outcome: {type: named, value: withdrawn}\n    output: {resultId: 00000000-0000-4000-8000-000000000011}\n    workflowElapsedSeconds: 3600\n",
-        ),
+            "  path: [submit-review, await-review, withdraw, cleanup-until, confirm-withdrawal, withdrawn]\n  state: completed\n  outcome: {type: named, value: withdrawn}\n  output: {resultId: 00000000-0000-4000-8000-000000000011}\n  workflowElapsedSeconds: 3600\n",
+        )],
     );
     assert_eq!(code, Some(0), "{report}");
     assert_eq!(reached(&report)[0].3, Value::from("withdrawn"));
@@ -749,12 +752,12 @@ fn a_scenario_operator_cancel_wins_over_a_later_service_deadline() {
 fn a_scenario_cancel_without_an_authored_route_stops_as_cancelled() {
     let (code, report, _) = tested(
         &[],
-        &case(
+        &[case(
             "ordinary-cancel",
             "{type: cancel}",
             "",
-            "    path: [submit-review, await-review]\n    state: cancelled\n    outcome: {type: none}\n    workflowElapsedSeconds: 0\n",
-        ),
+            "  path: [submit-review, await-review]\n  state: cancelled\n  outcome: {type: none}\n  workflowElapsedSeconds: 0\n",
+        )],
     );
     assert_eq!(code, Some(0), "{report}");
     assert_eq!(reached(&report)[0].2, "cancelled");
@@ -778,12 +781,12 @@ fn a_timeout_without_a_timeout_route_stops_the_run_as_timed_out() {
             (withdraw.0, &withdraw.1),
             (outcome.0, &outcome.1),
         ],
-        &case(
+        &[case(
             "no-decision",
             "{type: timeout}",
             "",
-            "    path: [submit-review, await-review]\n    state: timed-out\n    outcome: {type: none}\n    workflowElapsedSeconds: 1209600\n",
-        ),
+            "  path: [submit-review, await-review]\n  state: timed-out\n  outcome: {type: none}\n  workflowElapsedSeconds: 1209600\n",
+        )],
     );
     assert_eq!(code, Some(0), "{report}");
     assert_eq!(reached(&report)[0].2, "timed-out");
@@ -799,12 +802,12 @@ fn a_timeout_the_deadline_passes_first_stops_the_run_at_the_deadline() {
                 "steps:\n    hold:\n      type: wait-until\n      waitUntil: {type: literal, value: '2026-11-01T09:00:00Z'}\n      next: submit-review\n    submit-review:\n",
             ),
         ],
-        &case(
+        &[case(
             "no-decision",
             "{type: timeout}",
             "",
-            "    path: [hold, submit-review, await-review]\n    state: deadline-exceeded\n    outcome: {type: none}\n    workflowElapsedSeconds: 2592000\n",
-        ),
+            "  path: [hold, submit-review, await-review]\n  state: deadline-exceeded\n  outcome: {type: none}\n  workflowElapsedSeconds: 2592000\n",
+        )],
     );
     assert_eq!(code, Some(0), "{report}");
     assert_eq!(reached(&report)[0].2, "deadline-exceeded");
@@ -823,10 +826,7 @@ fn refused<'a>(
     let found = &findings[0];
     assert_eq!(found["path"], path, "{found}");
     assert_eq!(found["code"], code, "{found}");
-    assert!(found["source"]["file"]
-        .as_str()
-        .unwrap()
-        .ends_with("scenarios.yaml"));
+    assert!(found["source"]["file"].as_str().unwrap().ends_with(".yaml"));
     for value in hidden {
         assert!(!printed.contains(value), "{value}: {printed}");
     }
@@ -839,17 +839,17 @@ fn a_stated_event_outside_the_review_result_contract_is_refused_without_its_valu
     for (event, path, hidden) in [
         (
             approved.replace("status: approved", "status: private-verdict"),
-            "/cases/0/waits/await-review/value/status",
+            "/waits/await-review/value/status",
             vec!["private-verdict"],
         ),
         (
             result("cancelled", ", outcome: private-reason"),
-            "/cases/0/waits/await-review/value",
+            "/waits/await-review/value",
             vec!["private-reason"],
         ),
         (
             approved.replacen(&digest('a'), &digest('d'), 1),
-            "/cases/0/waits/await-review/value/subject",
+            "/waits/await-review/value/subject",
             vec!["dddddddd"],
         ),
         (
@@ -857,18 +857,18 @@ fn a_stated_event_outside_the_review_result_contract_is_refused_without_its_valu
                 "requestId: 00000000-0000-4000-8000-000000000010",
                 "requestId: 00000000-0000-4000-8000-000000000099",
             ),
-            "/cases/0/waits/await-review/value/requestId",
+            "/waits/await-review/value/requestId",
             vec!["000000000099"],
         ),
     ] {
         let (code, report, printed) = tested(
             &[],
-            &case(
+            &[case(
                 "approved",
                 &format!("{{type: event, value: {event}}}"),
                 NOTICE,
-                "    path: [submit-review, await-review, decide, notify, notice-sent]\n    state: completed\n",
-            ),
+                "  path: [submit-review, await-review, decide, notify, notice-sent]\n  state: completed\n",
+            )],
         );
         assert_eq!(code, Some(1), "{report}");
         let found = refused(
@@ -887,22 +887,16 @@ fn a_stated_event_outside_the_review_result_contract_is_refused_without_its_valu
 
 #[test]
 fn a_wait_the_case_does_not_state_is_refused_where_its_waits_belong() {
-    let text = case(
+    let (id, body) = case(
         "approved",
         "{type: timeout}",
         "",
-        "    path: [submit-review, await-review]\n    state: timed-out\n",
-    )
-    .replace("  waits:\n    await-review: {type: timeout}\n", "");
-    let (code, report, printed) = tested(&[], &text);
-    assert_eq!(code, Some(1), "{report}");
-    let found = refused(
-        &report,
-        &printed,
-        "/cases/0",
-        "coordinator.scenario.wait",
-        &[],
+        "  path: [submit-review, await-review]\n  state: timed-out\n",
     );
+    let body = body.replace("waits:\n  await-review: {type: timeout}\n", "");
+    let (code, report, printed) = tested(&[], &[(id, body)]);
+    assert_eq!(code, Some(1), "{report}");
+    let found = refused(&report, &printed, "", "coordinator.scenario.wait", &[]);
     assert!(found["suggestedAction"]
         .as_str()
         .unwrap()
@@ -912,20 +906,26 @@ fn a_wait_the_case_does_not_state_is_refused_where_its_waits_belong() {
 #[test]
 fn waits_name_only_the_wait_steps_of_the_workflow() {
     let stated = |step: &str| {
-        case(
+        let (id, body) = case(
             "approved",
             "{type: timeout}",
             "",
-            "    path: [submit-review, await-review, withdraw, confirm-withdrawal, withdrawn]\n    state: completed\n",
+            "  path: [submit-review, await-review, withdraw, confirm-withdrawal, withdrawn]\n  state: completed\n",
+        );
+        (
+            id,
+            body.replace(
+                "  await-review: {type: timeout}\n",
+                &format!("  {step}: {{type: timeout}}\n"),
+            ),
         )
-        .replace("    await-review: {type: timeout}\n", &format!("    {step}: {{type: timeout}}\n"))
     };
-    let (code, report, printed) = tested(&[], &stated("submit-review"));
+    let (code, report, printed) = tested(&[], &[stated("submit-review")]);
     assert_eq!(code, Some(1), "{report}");
     let found = refused(
         &report,
         &printed,
-        "/cases/0/waits/submit-review",
+        "/waits/submit-review",
         "coordinator.scenario.wait-step",
         &[],
     );
@@ -936,12 +936,12 @@ fn waits_name_only_the_wait_steps_of_the_workflow() {
             .contains("await-review"),
         "{found}"
     );
-    let (code, report, printed) = tested(&[], &stated("await-reveiw"));
+    let (code, report, printed) = tested(&[], &[stated("await-reveiw")]);
     assert_eq!(code, Some(1), "{report}");
     refused(
         &report,
         &printed,
-        "/cases/0/waits/await-reveiw",
+        "/waits/await-reveiw",
         "coordinator.scenarios.unknown-reference",
         &[],
     );

@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: submit-authority-refused
+admittedAt: '2026-10-14T00:00:00Z'
+input:
+  policy:
+    id: notice-review
+    version: '1'
+    digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  subject:
+    source: notices
+    type: notice
+    id: notice-7
+    version: '3'
+    digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  requesterReference: notice-request-7
+  context:
+    mode: submitted
+    snapshot:
+      summary: A synthetic notice for review.
+replies:
+  submit:
+  - type: refused
+    code: credential-refused
+expect:
+  path:
+  - submit
+  state: refused
+  outcome:
+    type: none

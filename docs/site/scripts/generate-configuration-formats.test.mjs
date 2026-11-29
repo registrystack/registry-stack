@@ -123,7 +123,7 @@ test('publishes the three Coordinator formats with their owned check commands', 
     'reference/coordinator-configuration',
   ]);
   assert.deepEqual(coordinator.formats.map((format) => format.id), [
-    'coordinator/project', 'coordinator/runtime', 'coordinator/scenarios',
+    'coordinator/project', 'coordinator/runtime', 'coordinator/fixture',
   ]);
   for (const format of coordinator.formats) {
     const name = format.id.split('/')[1];

@@ -24,14 +24,15 @@ fn workflow(uses: &str) -> Value {
 fn write_project(root: &Path, project: &Value, export: &Value, input: Value, reply: Value) {
     fs::write(root.join("workflow.yaml"), project.to_string()).unwrap();
     fs::write(root.join("contract.json"), export.to_string()).unwrap();
-    let cases = json!({
+    let fixture = json!({
         "apiVersion": scenarios::API_VERSION, "kind": scenarios::KIND,
-        "cases": [{"id": "contracted", "admittedAt": "2026-10-09T09:00:00Z", "input": input,
-            "replies": {"call": [{"type": "success", "value": reply}]},
-            "expect": {"path": ["call", "done"], "state": "completed",
-                "outcome": {"type": "named", "value": "accepted"}}}]
+        "id": "contracted", "admittedAt": "2026-10-09T09:00:00Z", "input": input,
+        "replies": {"call": [{"type": "success", "value": reply}]},
+        "expect": {"path": ["call", "done"], "state": "completed",
+            "outcome": {"type": "named", "value": "accepted"}}
     });
-    fs::write(root.join("scenarios.yaml"), cases.to_string()).unwrap();
+    fs::create_dir_all(root.join("fixtures")).unwrap();
+    fs::write(root.join("fixtures/contracted.yaml"), fixture.to_string()).unwrap();
 }
 
 fn cli(root: &Path, command: &str) -> (i32, Value) {
@@ -90,7 +91,7 @@ fn read_record_import_checks_names_without_requiring_visible_fields_or_value_typ
         record(json!({"licence-number": "LIC-1"})),
     );
     let definition = Definition::load(root.path()).unwrap();
-    let cases = scenarios::load(&root.path().join("scenarios.yaml")).unwrap();
+    let cases = scenarios::load(&root.path().join("fixtures")).unwrap();
     let error = scenarios::check(&definition, &cases)
         .err()
         .expect("unknown record field must fail");

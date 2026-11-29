@@ -1,0 +1,143 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: assigned-resource-accepted
+admittedAt: '2026-10-23T09:00:00Z'
+input:
+  invitationId: 00000000-0000-4000-8000-000000000001
+  grant:
+    id: 00000000-0000-4000-8000-000000000002
+    expiresAt: 1792828800
+replies:
+  read-invitation:
+  - type: success
+    value:
+      meta:
+        registryIdentifier: invitation-source
+        datasetIdentifier: invitations
+        recordTypeIdentifier: invitation
+      data:
+        recordIdentifier: 00000000-0000-4000-8000-000000000001
+        revisionIdentifier: revision-1
+        domainData:
+          acceptanceId: acceptance-one
+          beneficiaryReference: beneficiary-one
+          notificationDestination: person@example.invalid
+          offering: consultation
+          location: service-centre
+          searchStart: '2026-10-24T09:00:00Z'
+          searchEnd: '2026-10-24T12:00:00Z'
+          durationMinutes: 60
+          resourceRequired: true
+          resourceId: professional-one
+          acceptanceAuthorized: true
+          relationshipValidThrough: '2026-10-31'
+          expiresOn: '2026-10-31'
+          state: issued
+          appointmentId: null
+  claim:
+  - type: success
+    value:
+      action: claim-invitation
+      applicationId: 00000000-0000-4000-8000-000000000010
+      results:
+        invitation:
+          recordType: invitation
+          recordId: 00000000-0000-4000-8000-000000000001
+          revision: 2
+  read-claimed-invitation:
+  - type: success
+    value:
+      meta:
+        registryIdentifier: invitation-source
+        datasetIdentifier: invitations
+        recordTypeIdentifier: invitation
+      data:
+        recordIdentifier: 00000000-0000-4000-8000-000000000001
+        revisionIdentifier: revision-2
+        domainData:
+          acceptanceId: acceptance-one
+          beneficiaryReference: beneficiary-one
+          notificationDestination: person@example.invalid
+          offering: consultation
+          location: service-centre
+          searchStart: '2026-10-24T09:00:00Z'
+          searchEnd: '2026-10-24T12:00:00Z'
+          durationMinutes: 60
+          resourceRequired: true
+          resourceId: professional-one
+          acceptanceAuthorized: true
+          relationshipValidThrough: '2026-10-31'
+          expiresOn: '2026-10-31'
+          state: accepting
+          appointmentId: null
+  metadata:
+  - type: success
+    value:
+      schedulingId: appointments
+      policyRevision: 7
+      policyDigest: sha256:policy
+  availability:
+  - type: success
+    value:
+      items:
+      - kind: slot
+        start: '2026-10-24T10:00:00Z'
+        end: '2026-10-24T11:00:00Z'
+        free: 1
+      nextCursor: null
+  book:
+  - type: success
+    value:
+      appointmentId: appointment-resource-one
+      offering: consultation
+      start: '2026-10-24T10:00:00Z'
+      end: '2026-10-24T11:00:00Z'
+      resource: professional-one
+      units: 1
+      channel: null
+      revision: 1
+      state: confirmed
+      policyRevision: 7
+      createdAt: '2026-10-23T09:00:00Z'
+      cancelledAt: null
+      externalReferences: []
+  record-result:
+  - type: success
+    value:
+      action: record-booking-result
+      applicationId: 00000000-0000-4000-8000-000000000011
+      results:
+        invitation:
+          recordType: invitation
+          recordId: 00000000-0000-4000-8000-000000000001
+          revision: 3
+  notify:
+  - type: success
+    value:
+      id: 00000000-0000-4000-8000-000000000012
+      status: queued
+      links:
+        self: /v1/messages/00000000-0000-4000-8000-000000000012
+        cancel: /v1/messages/00000000-0000-4000-8000-000000000012/cancel
+expect:
+  path:
+  - read-invitation
+  - current-state
+  - claim
+  - read-claimed-invitation
+  - metadata
+  - availability
+  - capacity
+  - book
+  - record-result
+  - notify
+  - accepted
+  state: completed
+  outcome:
+    type: named
+    value: appointment-and-message-accepted
+  output:
+    acceptanceId: acceptance-one
+    appointmentId: appointment-resource-one
+    messageId: 00000000-0000-4000-8000-000000000012

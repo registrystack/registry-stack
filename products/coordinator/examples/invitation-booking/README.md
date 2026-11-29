@@ -163,7 +163,7 @@ Copy the generated `action-contracts.json` to each project's
 `generated/invitations.contract.json`, then review the changed revisions before
 packaging. The committed files were produced from the adjacent source project.
 
-The deterministic scenarios prove authored routing and recovery choices against
+The deterministic fixtures prove authored routing and recovery choices against
 synthetic product replies. They do not prove BReg PostgreSQL guards, live task
 grant status, Scheduling capacity transactions, Messaging acceptance, or
 cross-service restart. The reservation-review example's `test-native-services.py`

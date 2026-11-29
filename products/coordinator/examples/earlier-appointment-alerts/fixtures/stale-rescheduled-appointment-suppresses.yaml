@@ -1,0 +1,72 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: stale-rescheduled-appointment-suppresses
+admittedAt: '2026-10-23T09:00:00Z'
+input:
+  subscriptionId: 00000000-0000-4000-8000-000000000201
+  detailGrant:
+    id: 00000000-0000-4000-8000-000000000401
+    expiresAt: 1792749600
+replies:
+  read-subscription:
+  - type: success
+    value:
+      meta:
+        registryIdentifier: earlier-alert-source
+        datasetIdentifier: alert-subscriptions
+        recordTypeIdentifier: alert-subscription
+      data:
+        recordIdentifier: 00000000-0000-4000-8000-000000000201
+        revisionIdentifier: revision-7
+        domainData:
+          conditionId: condition-7
+          scope: appointment
+          state: active
+          consent: true
+          expiresAt: '2026-10-24T09:00:00Z'
+          expiresOn: '2026-10-24'
+          destination: person@example.invalid
+          appointmentId: 00000000-0000-4000-8000-000000000101
+          appointmentRevision: 3
+          appointmentStart: '2026-10-30T10:00:00Z'
+          appointmentEnd: '2026-10-30T10:30:00Z'
+          desiredStart: '2026-10-29T09:00:00Z'
+          durationMinutes: 30
+          offering: consultation
+          resource: clinician-a
+          resourceUnits: 1
+          partyRecipients: 1
+          partyAttendees: 1
+          additionalOffering: consultation-room
+          additionalResource: room-a
+          additionalUnits: 1
+  read-appointment:
+  - type: success
+    value:
+      appointmentId: 00000000-0000-4000-8000-000000000101
+      offering: consultation
+      resource: clinician-a
+      units: 1
+      channel: null
+      manager: schedulingManager
+      state: confirmed
+      policyRevision: 1
+      createdAt: '2026-10-20T09:00:00Z'
+      cancelledAt: null
+      externalReferences: []
+      revision: 4
+      start: '2026-10-30T11:00:00Z'
+      end: '2026-10-30T11:30:00Z'
+expect:
+  path:
+  - read-subscription
+  - source-state
+  - read-appointment
+  - appointment-state
+  - appointment-changed
+  state: completed
+  outcome:
+    type: named
+    value: appointment-changed
+  output: null

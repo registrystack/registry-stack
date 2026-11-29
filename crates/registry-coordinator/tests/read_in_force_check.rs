@@ -123,36 +123,55 @@ fn record_reply(domain_data: Value) -> Value {
     })
 }
 
-fn cases() -> Value {
+fn cases() -> Vec<Value> {
     let case = |id: &str, reply: Value, path: Value, state: &str, outcome: Value| {
         json!({
+            "apiVersion": registry_coordinator::scenarios::API_VERSION,
+            "kind": registry_coordinator::scenarios::KIND,
             "id": id, "admittedAt": "2026-10-09T09:00:00Z", "input": {"date": "2026-06-05", "subject": {"district": "Colombo"}},
             "replies": {"call": [reply]},
             "expect": {"path": path, "state": state, "outcome": outcome}
         })
     };
     let named = |name: &str| json!({"type": "named", "value": name});
-    json!({
-        "apiVersion": registry_coordinator::scenarios::API_VERSION,
-        "kind": registry_coordinator::scenarios::KIND,
-        "cases": [
-            case("one-record-in-force",
-                json!({"type": "success", "value": record_reply(json!({"district": "Colombo"}))}),
-                json!(["call", "found"]), "completed", named("found")),
-            case("none-in-force-takes-the-route",
-                json!({"type": "declared-refusal", "refusalCode": "none-in-force"}),
-                json!(["call", "absent"]), "completed", named("absent")),
-            case("a-refused-read-is-a-failure-not-an-absence",
-                json!({"type": "refused", "code": "product-forbidden"}),
-                json!(["call"]), "refused", json!({"type": "none"})),
-        ]
-    })
+    vec![
+        case(
+            "one-record-in-force",
+            json!({"type": "success", "value": record_reply(json!({"district": "Colombo"}))}),
+            json!(["call", "found"]),
+            "completed",
+            named("found"),
+        ),
+        case(
+            "none-in-force-takes-the-route",
+            json!({"type": "declared-refusal", "refusalCode": "none-in-force"}),
+            json!(["call", "absent"]),
+            "completed",
+            named("absent"),
+        ),
+        case(
+            "a-refused-read-is-a-failure-not-an-absence",
+            json!({"type": "refused", "code": "product-forbidden"}),
+            json!(["call"]),
+            "refused",
+            json!({"type": "none"}),
+        ),
+    ]
+}
+
+fn write_fixtures(root: &Path, items: &[Value]) {
+    let dir = root.join("fixtures");
+    fs::create_dir_all(&dir).unwrap();
+    for (index, item) in items.iter().enumerate() {
+        let id = item["id"].as_str().unwrap();
+        fs::write(dir.join(format!("{index:02}-{id}.yaml")), item.to_string()).unwrap();
+    }
 }
 
 fn write(root: &Path, project: &Value, schema: &Value) {
     fs::write(root.join("workflow.yaml"), project.to_string()).unwrap();
     fs::write(root.join("contract.json"), schema.to_string()).unwrap();
-    fs::write(root.join("scenarios.yaml"), cases().to_string()).unwrap();
+    write_fixtures(root, &cases());
 }
 
 fn cli(root: &Path, arguments: &[&str]) -> (i32, Value) {
@@ -535,10 +554,9 @@ fn a_reply_with_a_field_the_record_type_lacks_fails_the_scenario() {
         &project(district_subject(), true),
         &record_schema(Some("date"), json!([["district"]])),
     );
-    let mut scenarios = cases();
-    scenarios["cases"][0]["replies"]["call"][0]["value"]["domainData"] =
-        json!({"unknownField": "x"});
-    fs::write(root.path().join("scenarios.yaml"), scenarios.to_string()).unwrap();
+    let mut items = cases();
+    items[0]["replies"]["call"][0]["value"]["domainData"] = json!({"unknownField": "x"});
+    write_fixtures(root.path(), &items);
     let (exit, report) = cli(root.path(), &["test"]);
     assert_eq!(exit, 1, "{report}");
     assert_eq!(

@@ -1,6 +1,6 @@
 ---
 title: Registry Coordinator configuration reference
-description: Generated key-path reference for the Registry Coordinator project, runtime, and scenario files, and the host operations a workflow can call.
+description: Generated key-path reference for the Registry Coordinator project, runtime, and fixture files, and the host operations a workflow can call.
 status: current
 owner: registry-docs
 source_repos:
@@ -19,15 +19,15 @@ import ConfigurationReference from '../../../components/ConfigurationReference.a
 import CoordinatorOperationsTable from '../../../components/CoordinatorOperationsTable.astro';
 import reference from '../../../data/generated/coordinator-configuration.json';
 
-Registry Coordinator reads three files: the `workflow.yaml` project you author, the
-`scenarios.yaml` cases `coordinatorctl test` runs, and the `runtime.yaml` an operator deploys.
+Registry Coordinator reads three configuration formats: the `workflow.yaml` project you author,
+the `fixtures/*.yaml` cases `coordinatorctl test` runs, and the `runtime.yaml` an operator deploys.
 
 ## Contract status
 
 | File | Kind | Status | Source |
 | ---- | ---- | ------ | ------ |
 | `workflow.yaml` | `CoordinatorProject` | Promised at 1.0 | [`project.schema.json`](https://github.com/registrystack/registry-stack/blob/main/products/coordinator/generated/project/project.schema.json) |
-| `scenarios.yaml` | `CoordinatorScenarios` | Promised at 1.0 | [`scenarios.schema.json`](https://github.com/registrystack/registry-stack/blob/main/products/coordinator/generated/scenarios/scenarios.schema.json) |
+| `fixtures/*.yaml` | `CoordinatorFixture` | Promised at 1.0 | [`fixture.schema.json`](https://github.com/registrystack/registry-stack/blob/main/products/coordinator/generated/fixture/fixture.schema.json) |
 | `runtime.yaml` | `CoordinatorRuntimeConfig` | Promised at 1.0 | [`runtime.schema.json`](https://github.com/registrystack/registry-stack/blob/main/products/coordinator/generated/runtime/runtime.schema.json) |
 
 JSON Schema is not the acceptance path: a document these schemas accept still has to pass
@@ -41,14 +41,14 @@ Three rules in `runtime.yaml` are written as exclusions the tables do not show. 
 and `retain`) omits `workflows`, and every other policy sets it. On a `type: scheduling`
 connection, `observationAuthorization` is required when `authorization.taskAuthority` is set and
 omitted otherwise. On a `type: external-http` connection, `authorization.taskAuthority` is
-refused. The project and scenarios schemas carry no such rule.
+refused. The project and fixture schemas carry no such rule.
 
 {/* Evidence: docs/site/scripts/generate-coordinator-configuration.mjs, CONTRACTS;
     products/coordinator/generated/runtime/runtime.schema.json, ClientPolicy.allOf and
     ConnectionConfig.oneOf for the three not rules;
     crates/registry-coordinator/src/authoring.rs, CoordinatorProject;
     crates/registry-coordinator/src/runtime.rs, RuntimeConfig;
-    crates/registry-coordinator/src/scenarios.rs, CoordinatorScenarios;
+    crates/registry-coordinator/src/scenarios.rs, CoordinatorFixture;
     crates/registry-coordinator/src/project_check.rs. */}
 
 ## Key paths
@@ -60,7 +60,7 @@ choose as `name.*`, as in `workflow.steps.*.next` or `operations.*.uses`.
     docs/site/src/components/ConfigurationReference.astro. */}
 
 {/* Generated from src/data/generated/coordinator-configuration.json, built from
-    products/coordinator/generated/{project,scenarios,runtime}/*.schema.json and
+    products/coordinator/generated/{project,fixture,runtime}/*.schema.json and
     products/coordinator/generated/operations/catalog.json.
     Run npm run generate from docs/site. */}
 <ConfigurationReference contracts={reference.contracts} prefix="coordinator" />

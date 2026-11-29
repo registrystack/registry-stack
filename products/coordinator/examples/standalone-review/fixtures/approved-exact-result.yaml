@@ -1,0 +1,85 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: approved-exact-result
+admittedAt: '2026-10-14T00:00:00Z'
+input:
+  policy:
+    id: notice-review
+    version: '1'
+    digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  subject:
+    source: notices
+    type: notice
+    id: notice-7
+    version: '3'
+    digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  requesterReference: notice-request-7
+  context:
+    mode: submitted
+    snapshot:
+      summary: A synthetic notice for review.
+replies:
+  submit:
+  - type: success
+    value:
+      requestId: 00000000-0000-4000-8000-000000000001
+      subject:
+        source: notices
+        type: notice
+        id: notice-7
+        version: '3'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: notice-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+waits:
+  await-result:
+    type: event
+    value:
+      requestId: 00000000-0000-4000-8000-000000000001
+      subject:
+        source: notices
+        type: notice
+        id: notice-7
+        version: '3'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: notice-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      resultId: 00000000-0000-4000-8000-000000000002
+      status: approved
+      outcome: approved
+      completedAt: '2026-10-14T00:01:00Z'
+      availableUntil: '2026-11-14T00:00:00Z'
+expect:
+  path:
+  - submit
+  - await-result
+  - report-result
+  state: completed
+  outcome:
+    type: named
+    value: review-result
+  output:
+    requestId: 00000000-0000-4000-8000-000000000001
+    subject:
+      source: notices
+      type: notice
+      id: notice-7
+      version: '3'
+      digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    policy:
+      id: notice-review
+      version: '1'
+      digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+    resultId: 00000000-0000-4000-8000-000000000002
+    status: approved
+    outcome: approved
+    completedAt: '2026-10-14T00:01:00Z'
+    availableUntil: '2026-11-14T00:00:00Z'

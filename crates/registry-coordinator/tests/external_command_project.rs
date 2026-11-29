@@ -15,7 +15,20 @@ use std::{fs, path::Path, process::Command};
 const WORKFLOW: &str = include_str!("fixtures/external-command/workflow.yaml");
 const FUNCTIONS: &str = include_str!("fixtures/external-command/functions.rhai");
 const RUNTIME: &str = include_str!("fixtures/external-command/runtime.yaml");
-const SCENARIOS: &str = include_str!("fixtures/external-command/scenarios.yaml");
+const FIXTURE_ACCOUNT_CLOSED: &str =
+    include_str!("fixtures/external-command/fixtures/account-closed.yaml");
+const FIXTURE_BILLED: &str = include_str!("fixtures/external-command/fixtures/billed.yaml");
+const FIXTURE_LOST_ACK: &str = include_str!(
+    "fixtures/external-command/fixtures/lost-acknowledgement-sends-the-same-command.yaml"
+);
+const FIXTURE_UNRECOGNISED: &str =
+    include_str!("fixtures/external-command/fixtures/unrecognised-answer-holds.yaml");
+const ALL_FIXTURES: [&str; 4] = [
+    FIXTURE_ACCOUNT_CLOSED,
+    FIXTURE_BILLED,
+    FIXTURE_LOST_ACK,
+    FIXTURE_UNRECOGNISED,
+];
 
 fn replaced(text: &str, replacements: &[(&str, &str)]) -> String {
     let mut text = text.to_owned();
@@ -379,28 +392,29 @@ fn the_workflow_cannot_name_a_destination_path_or_credential() {
     }
 }
 
-fn scenario_reports(
-    scenarios: &str,
-) -> registry_coordinator::Result<Vec<scenarios::ScenarioReport>> {
-    scenario_reports_in(&[], scenarios)
+fn scenario_reports(fixture: &str) -> registry_coordinator::Result<Vec<scenarios::ScenarioReport>> {
+    scenario_reports_in(&[], fixture)
 }
 
 /// Scenario reports for the fee bill project with each workflow replacement
 /// applied once.
 fn scenario_reports_in(
     replacements: &[(&str, &str)],
-    scenarios: &str,
+    fixture: &str,
 ) -> registry_coordinator::Result<Vec<scenarios::ScenarioReport>> {
     let root = tempfile::tempdir().unwrap();
     project(root.path(), replacements);
     let definition = Definition::load(root.path()).unwrap();
-    let document = scenarios::decode(scenarios, "scenarios.yaml")?;
+    let document = scenarios::decode(fixture, "fixture.yaml")?;
     scenarios::check(&definition, &document)
 }
 
 #[test]
 fn scenarios_interpret_provider_responses_with_the_pinned_function() {
-    let reports = scenario_reports(SCENARIOS).unwrap();
+    let reports = ALL_FIXTURES
+        .into_iter()
+        .flat_map(|fixture| scenario_reports(fixture).unwrap())
+        .collect::<Vec<_>>();
     let report = |name: &str| {
         reports
             .iter()
@@ -426,9 +440,9 @@ fn scenarios_interpret_provider_responses_with_the_pinned_function() {
 
 #[test]
 fn a_synthetic_response_is_held_to_the_declared_response_schema() {
-    let error = scenario_reports(&SCENARIOS.replacen(
-        "value: {status: 201, body: {billId: bill-001}}",
-        "value: {status: 201, body: {billId: bill-001, extra: application-body-canary}}",
+    let error = scenario_reports(&FIXTURE_BILLED.replacen(
+        "        billId: bill-001",
+        "        billId: bill-001\n        extra: application-body-canary",
         1,
     ))
     .err()
@@ -444,10 +458,10 @@ fn a_provider_response_reply_belongs_only_to_the_command() {
         .canonicalize()
         .unwrap();
     let definition = Definition::load(&root).unwrap();
-    let source = fs::read_to_string(root.join("scenarios.yaml"))
+    let source = fs::read_to_string(root.join("fixtures/complete-after-pending.yaml"))
         .unwrap()
-        .replacen("    - type: success\n", "    - type: response\n", 1);
-    let document = scenarios::decode(&source, "scenarios.yaml").unwrap();
+        .replacen("  - type: success\n", "  - type: response\n", 1);
+    let document = scenarios::decode(&source, "complete-after-pending.yaml").unwrap();
     let error = scenarios::check(&definition, &document)
         .err()
         .expect("a read takes no provider response reply");
@@ -466,17 +480,17 @@ fn a_command_reply_reaches_its_result_only_through_the_interpret_function() {
     for (kind, reply) in [
         (
             "success",
-            "    - type: success\n      value: {billId: bill-001}\n",
+            "  - type: success\n    value: {billId: bill-001}\n",
         ),
         (
             "declared-refusal",
-            "    - type: declared-refusal\n      refusalCode: account-closed\n",
+            "  - type: declared-refusal\n    refusalCode: account-closed\n",
         ),
     ] {
         let error = scenario_reports(&replaced(
-            SCENARIOS,
+            FIXTURE_BILLED,
             &[(
-                "    - type: response\n      value: {status: 201, body: {billId: bill-001}}\n",
+                "  - type: response\n    value:\n      status: 201\n      body:\n        billId: bill-001\n",
                 reply,
             )],
         ))
@@ -500,29 +514,26 @@ fn a_command_reply_reaches_its_result_only_through_the_interpret_function() {
     // Replies that model an exchange the Function never sees stay accepted.
     for (reply, state) in [
         (
-            "    - type: uncertain\n      code: transport-uncertain\n",
+            "  - type: uncertain\n    code: transport-uncertain\n",
             "uncertain",
         ),
         (
-            "    - type: retryable\n      code: external-unavailable\n",
+            "  - type: retryable\n    code: external-unavailable\n",
             "retryable",
         ),
         (
-            "    - type: refused\n      code: external-destination-refused\n",
+            "  - type: refused\n    code: external-destination-refused\n",
             "refused",
         ),
     ] {
         let reports = scenario_reports(&replaced(
-            SCENARIOS,
+            FIXTURE_UNRECOGNISED,
             &[
                 (
-                    "    - type: response\n      value: {status: 202, body: {}}\n",
+                    "  - type: response\n    value:\n      status: 202\n      body: {}\n",
                     reply,
                 ),
-                (
-                    "    path: [create]\n    state: uncertain\n",
-                    &format!("    path: [create]\n    state: {state}\n"),
-                ),
+                ("  state: uncertain", &format!("  state: {state}")),
             ],
         ))
         .unwrap_or_else(|error| panic!("{state}: {}", error.message));
@@ -546,11 +557,8 @@ fn a_command_response_reply_carries_only_a_status_the_worker_interprets() {
     );
     let with_status = |status: u16| {
         replaced(
-            SCENARIOS,
-            &[(
-                "value: {status: 202, body: {}}",
-                &format!("value: {{status: {status}, body: {{}}}}"),
-            )],
+            FIXTURE_UNRECOGNISED,
+            &[("      status: 202\n", &format!("      status: {status}\n"))],
         )
     };
     for (status, modelled) in [
@@ -565,7 +573,7 @@ fn a_command_response_reply_carries_only_a_status_the_worker_interprets() {
         assert_eq!(error.code, "scenario.reply", "{status}");
         assert_eq!(
             error.field.as_deref(),
-            Some("/cases/2/replies/create/0/value/status"),
+            Some("/replies/create/0/value/status"),
             "{status}"
         );
         assert!(

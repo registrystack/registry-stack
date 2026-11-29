@@ -1,0 +1,54 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: failed-collection-does-not-record-receipt
+admittedAt: '2026-11-12T00:00:00Z'
+input:
+  billId: 00000000-0000-4000-8000-000000000101
+  billVersion: 1
+replies:
+  request-collection:
+  - type: success
+    value:
+      collectionId: 00000000-0000-4000-8000-000000000201
+      billId: 00000000-0000-4000-8000-000000000101
+      billVersion: 1
+      bindingRevision: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      simulation: true
+waits:
+  await-collection:
+    type: event
+    value:
+      collectionId: 00000000-0000-4000-8000-000000000201
+      billId: 00000000-0000-4000-8000-000000000101
+      billVersion: 1
+      bindingRevision: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      simulation: true
+      state: failed
+      money:
+        value: '25.00'
+        currency: USD
+        scale: 2
+      failureReason: provider-declined
+expect:
+  path:
+  - request-collection
+  - await-collection
+  - route-collection
+  - collection-failed
+  state: completed
+  outcome:
+    type: named
+    value: collection-failed
+  output:
+    collectionId: 00000000-0000-4000-8000-000000000201
+    billId: 00000000-0000-4000-8000-000000000101
+    billVersion: 1
+    bindingRevision: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    simulation: true
+    state: failed
+    money:
+      value: '25.00'
+      currency: USD
+      scale: 2
+    failureReason: provider-declined

@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: changed-before-review
+admittedAt: '2026-10-12T09:00:00Z'
+input:
+  applicationId: 00000000-0000-4000-8000-000000000001
+  applicationRevision: '2'
+  applicationDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+replies:
+  read-for-review:
+  - type: success
+    value:
+      '@context': https://id.registrystack.org/contexts/registry-record/v1
+      data:
+        recordIdentifier: 00000000-0000-4000-8000-000000000001
+        revisionIdentifier: '3'
+        domainData:
+          applicantName: Amina Example
+          benefitProgram: housing-support
+          requestedAmount: 1200
+          email: person@example.invalid
+          noticeAllowed: true
+      meta:
+        registryIdentifier: coordinator-source
+        datasetIdentifier: synthetic-applications
+        recordTypeIdentifier: application
+expect:
+  path:
+  - read-for-review
+  - verify-review-subject
+  - changed-before-review
+  state: completed
+  outcome:
+    type: named
+    value: application-changed

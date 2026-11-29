@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: permission-withdrawn
+admittedAt: '2026-10-09T09:00:00Z'
+input:
+  applicationId: 00000000-0000-4000-8000-000000000001
+  sendAfter: '2026-10-09T09:16:00Z'
+replies:
+  read-application:
+  - type: success
+    value:
+      meta:
+        registryIdentifier: applications-registry
+        datasetIdentifier: applications
+        recordTypeIdentifier: application
+      data:
+        recordIdentifier: 00000000-0000-4000-8000-000000000001
+        revisionIdentifier: revision-1
+        domainData:
+          noticeAllowed: false
+expect:
+  path:
+  - due
+  - read-application
+  - permission
+  - skipped
+  state: completed
+  outcome:
+    type: named
+    value: no-current-permission
+  output: null
+  workflowElapsedSeconds: 960

@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: invitation-ineligible
+admittedAt: '2026-10-23T09:00:00Z'
+input:
+  invitationId: 00000000-0000-4000-8000-000000000001
+  grant:
+    id: 00000000-0000-4000-8000-000000000002
+    expiresAt: 1792828800
+replies:
+  read-invitation:
+  - type: success
+    value:
+      meta:
+        registryIdentifier: invitation-source
+        datasetIdentifier: invitations
+        recordTypeIdentifier: invitation
+      data:
+        recordIdentifier: 00000000-0000-4000-8000-000000000001
+        revisionIdentifier: revision-2
+        domainData:
+          state: issued
+          acceptanceAuthorized: false
+expect:
+  path:
+  - read-invitation
+  - current-state
+  - ineligible
+  state: completed
+  outcome:
+    type: named
+    value: invitation-ineligible
+  output: null

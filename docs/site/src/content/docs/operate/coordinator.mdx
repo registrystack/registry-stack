@@ -127,7 +127,8 @@ coordinatorctl package --project ./follow-up --output ./follow-up-package
 ```
 
 `package` writes one immutable `definition.json` snapshot and `SHA256SUMS`.
-When the project has a `scenarios.yaml`, `package` runs it first and writes nothing unless every case passes; `coordinatorctl test --project DIR` runs the same cases on their own.
+When the project has a `fixtures/` directory, `package` runs it first and writes nothing unless every fixture passes.
+`coordinatorctl test --project DIR` runs the same fixtures on their own.
 Existing output is never overwritten, so build a fresh directory for each update.
 Install the directory read-only, record the package digest it prints, and pin it as that workflow's `deployment.packages` entry, with `root` and `expectedDigest`.
 

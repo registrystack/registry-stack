@@ -1,0 +1,105 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: review-timeout-withdraws-source-request
+admittedAt: '2026-10-23T09:00:00Z'
+input:
+  reservationId: 00000000-0000-4000-8000-000000000235
+  sourceVersion: '1'
+  sourceDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  agreementCompleteAt: '2026-10-25T09:00:00Z'
+  agreementCallbackId: agreement-callback-timeout
+  agreementOutcome: completed
+  grant:
+    id: 00000000-0000-4000-8000-000000000250
+    expiresAt: 1792918860
+replies:
+  read-source:
+  - type: success
+    value:
+      '@context': https://id.registrystack.org/contexts/registry-record/v1
+      data:
+        recordIdentifier: 00000000-0000-4000-8000-000000000235
+        revisionIdentifier: '1'
+        domainData:
+          requestKey: test-request-0000000000000000
+          requesterReference: organization-42
+          notificationDestination: requester@example.invalid
+          offering: room-reservation
+          start: '2026-11-03T09:00:00Z'
+          durationMinutes: 240
+          resourceId: room-a
+          attendees: 12
+          agreementRequired: true
+          capacityPolicy: request-only
+          reviewState: pending
+          agreementState: not-started
+          capacityState: uncommitted
+          reservationOutcome: pending
+      meta:
+        registryIdentifier: reservation-source
+        datasetIdentifier: reservation-requests
+        recordTypeIdentifier: reservation-request
+  submit-review:
+  - type: success
+    value:
+      requestId: 00000000-0000-4000-8000-000000000240
+      subject:
+        source: reservations
+        type: reservation-request
+        id: 00000000-0000-4000-8000-000000000235
+        version: '1'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: reservation-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+  cancel-review-timeout:
+  - type: success
+    value:
+      outcome: cancelled
+      result:
+        resultId: 00000000-0000-4000-8000-000000000248
+        requestId: 00000000-0000-4000-8000-000000000240
+        subject:
+          source: reservations
+          type: reservation-request
+          id: 00000000-0000-4000-8000-000000000235
+          version: '1'
+          digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        policy:
+          id: reservation-review
+          version: '1'
+          digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+        status: cancelled
+        completedAt: '2026-10-26T09:00:00Z'
+        availableUntil: '2026-11-26T09:00:00Z'
+  record-withdrawal-after-timeout:
+  - type: success
+    value:
+      action: withdraw-reservation-request
+      applicationId: 00000000-0000-4000-8000-000000000249
+      results:
+        reservation:
+          recordType: reservation-request
+          recordId: 00000000-0000-4000-8000-000000000235
+          revision: 2
+waits:
+  await-review:
+    type: timeout
+expect:
+  path:
+  - read-source
+  - submit-review
+  - await-review
+  - cancel-review-timeout
+  - record-withdrawal-after-timeout
+  - review-withdrawn
+  state: completed
+  outcome:
+    type: named
+    value: review-withdrawn
+  output: null
+  workflowElapsedSeconds: 259200

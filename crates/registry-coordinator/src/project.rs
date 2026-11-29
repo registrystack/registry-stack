@@ -9,8 +9,32 @@ const FUNCTIONS: &str =
     include_str!("../../../products/coordinator/examples/delayed-follow-up/functions.rhai");
 const RUNTIME: &str =
     include_str!("../../../products/coordinator/examples/delayed-follow-up/runtime.yaml");
-const SCENARIOS: &str =
-    include_str!("../../../products/coordinator/examples/delayed-follow-up/scenarios.yaml");
+const FIXTURES: &[(&str, &str)] = &[
+    (
+        "fixtures/expired-receipt-does-not-prove-no-effect.yaml",
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/fixtures/expired-receipt-does-not-prove-no-effect.yaml"),
+    ),
+    (
+        "fixtures/notice-accepted-after-virtual-wait.yaml",
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/fixtures/notice-accepted-after-virtual-wait.yaml"),
+    ),
+    (
+        "fixtures/permission-withdrawn.yaml",
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/fixtures/permission-withdrawn.yaml"),
+    ),
+    (
+        "fixtures/read-only-reconciliation-after-response-loss.yaml",
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/fixtures/read-only-reconciliation-after-response-loss.yaml"),
+    ),
+    (
+        "fixtures/refusal-after-unknown-preserves-unknown.yaml",
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/fixtures/refusal-after-unknown-preserves-unknown.yaml"),
+    ),
+    (
+        "fixtures/same-command-after-response-loss.yaml",
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/fixtures/same-command-after-response-loss.yaml"),
+    ),
+];
 
 /// Write the authored starter, development plan and a `.gitignore` for the local
 /// `.coordinator/` directory into an absent or empty directory and name them.
@@ -100,7 +124,7 @@ pub fn init(path: &Path, id: Option<&str>) -> Result<Vec<&'static str>> {
                 "/v1/workflows/delayed-follow-up",
                 &format!("/v1/workflows/{}", project_id.as_str()),
             );
-    let files = [
+    let mut files = vec![
         (
             "dev.yaml",
             include_str!("../../../products/coordinator/examples/delayed-follow-up/dev.yaml"),
@@ -109,10 +133,16 @@ pub fn init(path: &Path, id: Option<&str>) -> Result<Vec<&'static str>> {
         ("workflow.yaml", workflow.as_str()),
         ("functions.rhai", FUNCTIONS),
         ("runtime.yaml", runtime.as_str()),
-        ("scenarios.yaml", SCENARIOS),
         (".gitignore", ".coordinator/\n"),
     ];
-    for (file, text) in files {
+    files.extend_from_slice(FIXTURES);
+    std::fs::create_dir(destination.join("fixtures")).map_err(|_| {
+        failure(
+            &destination.join("fixtures"),
+            "inspect the project directory and its permissions",
+        )
+    })?;
+    for &(file, text) in &files {
         let file_path = destination.join(file);
         let mut output = std::fs::OpenOptions::new()
             .write(true)
@@ -131,7 +161,7 @@ pub fn init(path: &Path, id: Option<&str>) -> Result<Vec<&'static str>> {
             )
         })?;
     }
-    Ok(files.map(|(file, _)| file).to_vec())
+    Ok(files.into_iter().map(|(file, _)| file).collect())
 }
 /// One YAML scalar for `text`, quoted only when plain text would read differently.
 fn yaml_scalar(text: &str) -> String {

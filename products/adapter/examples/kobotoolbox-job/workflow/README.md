@@ -26,7 +26,7 @@ outcome: `coordinatorctl list --outcome review-timeout` and
 `coordinatorctl list --outcome proposal-timeout` (the same filter is
 `GET /v1/runs?outcome=review-timeout`).
 
-`scenarios.yaml` runs the revised branches and the timeout offline:
+The fixtures under `fixtures/` run the revised branches and the timeout offline:
 `coordinatorctl test --project .`.
 
 The checked-in Action contract is a synthetic authoring fixture. A deployment

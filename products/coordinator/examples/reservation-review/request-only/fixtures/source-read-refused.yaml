@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: source-read-refused
+admittedAt: '2026-10-23T09:00:00Z'
+input:
+  reservationId: 00000000-0000-4000-8000-000000000235
+  sourceVersion: '1'
+  sourceDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  agreementCompleteAt: '2026-10-25T09:00:00Z'
+  agreementCallbackId: agreement-callback-refused
+  agreementOutcome: completed
+  grant:
+    id: 00000000-0000-4000-8000-000000000250
+    expiresAt: 1792918860
+replies:
+  read-source:
+  - type: refused
+    code: product-forbidden
+expect:
+  path:
+  - read-source
+  state: refused
+  outcome:
+    type: none

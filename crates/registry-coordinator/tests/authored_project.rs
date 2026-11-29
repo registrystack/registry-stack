@@ -488,9 +488,12 @@ fn reads_and_evaluations_accept_on_failure_but_mutations_refuse_it() {
     // One retryable reply stands for the step's automatic retries, all
     // failed, so an availability category takes onFailure at once, as the
     // runtime does when those retries are exhausted.
-    let scenarios = root.path().join("scenarios.yaml");
+    let fixtures = root.path().join("fixtures");
+    fs::create_dir(&fixtures).unwrap();
     let case = |id: &str, replies: Value, expect: Value| {
         json!({
+            "apiVersion": registry_coordinator::scenarios::API_VERSION,
+            "kind": registry_coordinator::scenarios::KIND,
             "id": id,
             "admittedAt":"2026-11-10T00:00:00Z",
             "input":{},
@@ -499,44 +502,49 @@ fn reads_and_evaluations_accept_on_failure_but_mutations_refuse_it() {
             "expect": expect
         })
     };
-    fs::write(
-        &scenarios,
-        json!({
-            "apiVersion": registry_coordinator::scenarios::API_VERSION,
-            "kind": registry_coordinator::scenarios::KIND,
-            "cases": [
-                case(
-                    "availability-exhausted",
-                    json!([{"type":"retryable","code":"transport-unavailable"}]),
-                    json!({"path":["act","refused"],"state":"completed"}),
-                ),
-                case(
-                    "not-availability",
-                    json!([{"type":"retryable","code":"credential-unavailable"}]),
-                    json!({"path":["act"],"state":"retryable"}),
-                ),
-                case(
-                    "after-uncertain",
-                    json!([
-                        {"type":"uncertain","code":"transport-uncertain"},
-                        {"type":"retryable","code":"transport-unavailable"}
-                    ]),
-                    json!({"path":["act"],"state":"uncertain"}),
-                ),
-                case(
-                    "after-failure-route",
-                    json!([
-                        {"type":"retryable","code":"transport-unavailable"},
-                        {"type":"retryable","code":"transport-unavailable"}
-                    ]),
-                    json!({"path":["act","refused"],"state":"completed"}),
-                ),
-            ]
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let cases = registry_coordinator::scenarios::load(&scenarios).unwrap();
+    for (file, body) in [
+        (
+            "00-availability-exhausted.yaml",
+            case(
+                "availability-exhausted",
+                json!([{"type":"retryable","code":"transport-unavailable"}]),
+                json!({"path":["act","refused"],"state":"completed"}),
+            ),
+        ),
+        (
+            "01-not-availability.yaml",
+            case(
+                "not-availability",
+                json!([{"type":"retryable","code":"credential-unavailable"}]),
+                json!({"path":["act"],"state":"retryable"}),
+            ),
+        ),
+        (
+            "02-after-uncertain.yaml",
+            case(
+                "after-uncertain",
+                json!([
+                    {"type":"uncertain","code":"transport-uncertain"},
+                    {"type":"retryable","code":"transport-unavailable"}
+                ]),
+                json!({"path":["act"],"state":"uncertain"}),
+            ),
+        ),
+        (
+            "03-after-failure-route.yaml",
+            case(
+                "after-failure-route",
+                json!([
+                    {"type":"retryable","code":"transport-unavailable"},
+                    {"type":"retryable","code":"transport-unavailable"}
+                ]),
+                json!({"path":["act","refused"],"state":"completed"}),
+            ),
+        ),
+    ] {
+        fs::write(fixtures.join(file), body.to_string()).unwrap();
+    }
+    let cases = registry_coordinator::scenarios::load(&fixtures).unwrap();
     let result = registry_coordinator::scenarios::run(&definition, &cases.cases[0]).unwrap();
     assert_eq!(result.path, ["act", "refused"]);
     assert_eq!(result.outcome.as_deref(), Some("refused"));
@@ -1086,8 +1094,8 @@ fn authoring_schemas_describe_every_member_and_form() {
     for (name, text) in [
         ("project", authoring::project_schema().unwrap()),
         (
-            "scenarios",
-            registry_coordinator::scenarios::scenario_schema().unwrap(),
+            "fixture",
+            registry_coordinator::scenarios::fixture_schema().unwrap(),
         ),
     ] {
         let schema: Value = serde_json::from_str(&text).unwrap();

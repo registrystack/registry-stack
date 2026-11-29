@@ -2197,14 +2197,21 @@ class CommittedCorpusTest(unittest.TestCase):
             self.assertTrue(case.rules, case.id)
             self.assertLessEqual(set(case.rules), known, case.id)
 
-    def test_cfg_id_8_case_reaches_both_committed_definition_lists(self) -> None:
+    def test_cfg_id_8_case_reaches_both_committed_fixture_formats(self) -> None:
         case = next(case for case in self.cases if case.id == "separator-collision")
-        self.assertEqual(set(case.applies_to["formats"]), {"evidence/fixture", "coordinator/scenarios"})
+        self.assertEqual(set(case.applies_to["formats"]), {"evidence/fixture", "coordinator/fixture"})
         for fmt in self.registry:
             if fmt.id in case.applies_to["formats"]:
                 text = (ROOT / fmt.example).read_text(encoding="utf-8")
                 variant = one(runner.mutate(text, case.mutation, fmt))
-                self.assertEqual(len(runner.resolve_expected(case.expect, case.operation, variant, "cases.yaml")), 1)
+                finding = one(runner.resolve_expected(case.expect, case.operation, variant, fmt.example, fmt.id))
+                self.assertEqual(finding["related"][0]["file"], fmt.example)
+                if fmt.id == "coordinator/fixture":
+                    self.assertNotEqual(finding["file"], fmt.example)
+                    self.assertEqual(finding["path"], "/id")
+                    self.assertEqual(finding["related"][0]["path"], "/id")
+                else:
+                    self.assertEqual(finding["file"], fmt.example)
 
     def test_brief_reader_rules_each_have_a_case(self) -> None:
         ids = {case.id for case in self.cases}

@@ -790,7 +790,7 @@ fn deferred_appointment_graph_preserves_grant_and_maps_product_contracts() {
     );
     let _: registry_scheduling_client::CreateAppointmentRequest =
         serde_json::from_value(booking["appointment"].clone()).unwrap();
-    let scenarios = registry_coordinator::scenarios::load(&root.join("scenarios.yaml")).unwrap();
+    let scenarios = registry_coordinator::scenarios::load(&root.join("fixtures")).unwrap();
     let registry_coordinator::scenarios::Reply::Success { success: booked } =
         &scenarios.cases[0].replies["book"][0]
     else {
@@ -821,8 +821,7 @@ fn executable_scenarios_follow_real_graph_functions_and_frozen_commands() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(format!("../../products/coordinator/examples/{name}"));
         let definition = Definition::load(&root).unwrap();
-        let scenarios =
-            registry_coordinator::scenarios::load(&root.join("scenarios.yaml")).unwrap();
+        let scenarios = registry_coordinator::scenarios::load(&root.join("fixtures")).unwrap();
         let reports = registry_coordinator::scenarios::check(&definition, &scenarios).unwrap();
         assert!(reports.iter().any(|report| report.elapsed_seconds == 960));
         assert!(reports.iter().any(|report| report.state == "uncertain"));
@@ -932,7 +931,7 @@ fn scenario_recovery_is_explicit_and_freezes_each_mutation_once() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/coordinator/examples/deferred-appointment");
     let definition = Definition::load(&root).unwrap();
-    let mut document = registry_coordinator::scenarios::load(&root.join("scenarios.yaml")).unwrap();
+    let mut document = registry_coordinator::scenarios::load(&root.join("fixtures")).unwrap();
     let recovered = document
         .cases
         .iter_mut()
@@ -960,7 +959,7 @@ fn receipt_expiry_forbids_later_scenario_replies_for_retry_and_reconciliation() 
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/coordinator/examples/deferred-appointment");
     let definition = Definition::load(&root).unwrap();
-    let mut document = registry_coordinator::scenarios::load(&root.join("scenarios.yaml")).unwrap();
+    let mut document = registry_coordinator::scenarios::load(&root.join("fixtures")).unwrap();
     let case = document
         .cases
         .iter_mut()
@@ -1094,7 +1093,7 @@ fn scenario_reconciliation_requires_an_uncertain_mutation() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/coordinator/examples/deferred-appointment");
     let definition = Definition::load(&root).unwrap();
-    let mut document = registry_coordinator::scenarios::load(&root.join("scenarios.yaml")).unwrap();
+    let mut document = registry_coordinator::scenarios::load(&root.join("fixtures")).unwrap();
     let case = document
         .cases
         .iter_mut()

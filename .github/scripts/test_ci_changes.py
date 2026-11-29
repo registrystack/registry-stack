@@ -1578,7 +1578,7 @@ class CiChangesTest(unittest.TestCase):
         for path in (
             "products/coordinator/generated/project/project.schema.json",
             "products/coordinator/generated/runtime/runtime.schema.json",
-            "products/coordinator/generated/scenarios/scenarios.schema.json",
+            "products/coordinator/generated/fixture/fixture.schema.json",
             "products/coordinator/scripts/check-schemas.sh",
         ):
             with self.subTest(path=path):
@@ -3790,7 +3790,7 @@ on:
             "products/messaging/generated/authoring/provider.schema.json",
             "products/messaging/generated/runtime/runtime.schema.json",
             "products/coordinator/generated/project/project.schema.json",
-            "products/coordinator/generated/scenarios/scenarios.schema.json",
+            "products/coordinator/generated/fixture/fixture.schema.json",
             "products/coordinator/generated/runtime/runtime.schema.json",
             "products/coordinator/generated/operations/catalog.json",
             "products/render/schemas/project.schema.json",

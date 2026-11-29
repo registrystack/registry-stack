@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: uncertain-submit-is-held-without-a-fresh-send
+admittedAt: '2026-11-12T00:00:00Z'
+input:
+  instructionRecordId: 00000000-0000-4000-8000-000000000101
+  instructionVersion: 1
+replies:
+  request-disbursement:
+  - type: uncertain
+    code: payment-outcome-unknown
+expect:
+  path:
+  - request-disbursement
+  state: uncertain
+  outcome:
+    type: none

@@ -5,7 +5,7 @@ human approval in Registry Casework before Registry Messaging accepts a notice.
 The workflow checks the authoritative application both before review and after
 approval. It never accepts an email address in its input.
 
-From the repository root, check the project and its deterministic scenarios:
+From the repository root, check the project and its deterministic fixtures:
 
 ~~~sh
 coordinatorctl check --project products/coordinator/examples/reviewed-notice --explain
@@ -121,7 +121,7 @@ The institution supplies these independent authorities:
 
 Before packaging for your deployment, replace the synthetic offline PolicyBinding in
 `functions.rhai` with the exact ID, version, and digest in the owning Casework project's
-`caseworkctl check` report under `policyBindings`. Keep the Workflow and scenarios consistent with
+`caseworkctl check` report under `policyBindings`. Keep the Workflow and fixtures consistent with
 that reviewed policy. The local tutorial helper binds a private copy to the actual compiled policy;
 it does not deploy the offline placeholder digest.
 

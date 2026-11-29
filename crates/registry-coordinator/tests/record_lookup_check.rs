@@ -174,41 +174,62 @@ fn reply() -> Value {
     })
 }
 
-fn cases() -> Value {
+fn cases() -> Vec<Value> {
     let case = |id: &str, reply: Value, path: Value, state: &str, outcome: Value, output: Value| {
         let mut expect = json!({"path": path, "state": state, "outcome": outcome});
         if !output.is_null() {
             expect["output"] = output;
         }
         json!({
+            "apiVersion": registry_coordinator::scenarios::API_VERSION,
+            "kind": registry_coordinator::scenarios::KIND,
             "id": id, "admittedAt": "2026-10-09T09:00:00Z", "input": {"nationalId": "synthetic-1"},
             "replies": {"lookup": [reply]},
             "expect": expect
         })
     };
     let named = |name: &str| json!({"type": "named", "value": name});
-    json!({
-        "apiVersion": registry_coordinator::scenarios::API_VERSION,
-        "kind": registry_coordinator::scenarios::KIND,
-        "cases": [
-            case("one-record-found",
-                json!({"type": "success", "value": reply()}),
-                json!(["lookup", "found"]), "completed", named("found"),
-                json!({"observedAt": "2026-10-09T09:00:00Z"})),
-            case("unresolved-takes-the-route",
-                json!({"type": "declared-refusal", "refusalCode": "unresolved"}),
-                json!(["lookup", "absent"]), "completed", named("absent"), Value::Null),
-            case("a-refused-lookup-is-a-failure-not-an-absence",
-                json!({"type": "refused", "code": "product-forbidden"}),
-                json!(["lookup"]), "refused", json!({"type": "none"}), Value::Null),
-        ]
-    })
+    vec![
+        case(
+            "one-record-found",
+            json!({"type": "success", "value": reply()}),
+            json!(["lookup", "found"]),
+            "completed",
+            named("found"),
+            json!({"observedAt": "2026-10-09T09:00:00Z"}),
+        ),
+        case(
+            "unresolved-takes-the-route",
+            json!({"type": "declared-refusal", "refusalCode": "unresolved"}),
+            json!(["lookup", "absent"]),
+            "completed",
+            named("absent"),
+            Value::Null,
+        ),
+        case(
+            "a-refused-lookup-is-a-failure-not-an-absence",
+            json!({"type": "refused", "code": "product-forbidden"}),
+            json!(["lookup"]),
+            "refused",
+            json!({"type": "none"}),
+            Value::Null,
+        ),
+    ]
+}
+
+fn write_fixtures(root: &Path, items: &[Value]) {
+    let dir = root.join("fixtures");
+    fs::create_dir_all(&dir).unwrap();
+    for (index, item) in items.iter().enumerate() {
+        let id = item["id"].as_str().unwrap();
+        fs::write(dir.join(format!("{index:02}-{id}.yaml")), item.to_string()).unwrap();
+    }
 }
 
 fn write(root: &Path, project: &Value) {
     fs::write(root.join("workflow.yaml"), project.to_string()).unwrap();
     fs::write(root.join("facilities.json"), FACILITIES).unwrap();
-    fs::write(root.join("scenarios.yaml"), cases().to_string()).unwrap();
+    write_fixtures(root, &cases());
 }
 
 fn cli(root: &Path, arguments: &[&str]) -> (i32, Value) {
@@ -425,9 +446,9 @@ fn offline_scenarios_cover_found_unresolved_and_a_refused_lookup() {
 fn a_scenario_cannot_invent_another_refusal_code() {
     let root = tempfile::tempdir().unwrap();
     write(root.path(), &well_formed());
-    let mut scenarios = cases();
-    scenarios["cases"][1]["replies"]["lookup"][0]["refusalCode"] = json!("not-found");
-    fs::write(root.path().join("scenarios.yaml"), scenarios.to_string()).unwrap();
+    let mut items = cases();
+    items[1]["replies"]["lookup"][0]["refusalCode"] = json!("not-found");
+    write_fixtures(root.path(), &items);
     let (exit, report) = cli(root.path(), &["test"]);
     assert_eq!(exit, 1, "{report}");
 }
@@ -436,12 +457,12 @@ fn a_scenario_cannot_invent_another_refusal_code() {
 fn a_reply_without_provenance_fails_the_scenario() {
     let root = tempfile::tempdir().unwrap();
     write(root.path(), &well_formed());
-    let mut scenarios = cases();
-    scenarios["cases"][0]["replies"]["lookup"][0]["value"]
+    let mut items = cases();
+    items[0]["replies"]["lookup"][0]["value"]
         .as_object_mut()
         .unwrap()
         .remove("provenance");
-    fs::write(root.path().join("scenarios.yaml"), scenarios.to_string()).unwrap();
+    write_fixtures(root.path(), &items);
     let (exit, report) = cli(root.path(), &["test"]);
     assert_eq!(exit, 1, "{report}");
     assert_eq!(

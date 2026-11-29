@@ -875,23 +875,27 @@ workflow:
     small: {type: 'null'}
 "#;
 
-fn scenario(id: &str, season: &str, domain_data: &str, path: &str, outcome: &str) -> String {
+fn fixture_doc(id: &str, season: &str, domain_data: &str, path: &str, outcome: &str) -> String {
     format!(
-        "- id: {id}
-  admittedAt: '2026-10-09T09:00:00Z'
-  input: {{farmId: farm-1, season: '{season}'}}
-  replies:
-    read:
-    - type: success
-      value:
-        meta: {{registryIdentifier: r, datasetIdentifier: d, recordTypeIdentifier: e}}
-        data: {{recordIdentifier: farm-1, revisionIdentifier: '1', domainData: {domain_data}}}
-  expect:
-    path: [{path}]
-    state: completed
-    outcome: {{type: named, value: {outcome}}}
-    output: null
-"
+        "apiVersion: {}
+kind: {}
+id: {id}
+admittedAt: '2026-10-09T09:00:00Z'
+input: {{farmId: farm-1, season: '{season}'}}
+replies:
+  read:
+  - type: success
+    value:
+      meta: {{registryIdentifier: r, datasetIdentifier: d, recordTypeIdentifier: e}}
+      data: {{recordIdentifier: farm-1, revisionIdentifier: '1', domainData: {domain_data}}}
+expect:
+  path: [{path}]
+  state: completed
+  outcome: {{type: named, value: {outcome}}}
+  output: null
+",
+        scenarios::API_VERSION,
+        scenarios::KIND
     )
 }
 
@@ -899,42 +903,54 @@ fn scenario(id: &str, season: &str, domain_data: &str, path: &str, outcome: &str
 fn a_compare_routes_a_workflow_scenario_end_to_end() {
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("workflow.yaml"), WORKFLOW).unwrap();
-    let scenarios_file = format!(
-        "apiVersion: {}\nkind: {}\ncases:\n{}{}{}{}",
-        scenarios::API_VERSION,
-        scenarios::KIND,
-        scenario(
-            "large-farm",
-            "2026-10-01",
-            "{areaHectares: 5}",
-            "read, size, large-farm",
-            "large"
+    let fixtures_dir = root.path().join("fixtures");
+    fs::create_dir(&fixtures_dir).unwrap();
+    for (file, body) in [
+        (
+            "01-large-farm.yaml",
+            fixture_doc(
+                "large-farm",
+                "2026-10-01",
+                "{areaHectares: 5}",
+                "read, size, large-farm",
+                "large",
+            ),
         ),
-        scenario(
-            "small-farm",
-            "2026-10-01",
-            "{areaHectares: 1.5}",
-            "read, size, smallholding",
-            "small"
+        (
+            "02-small-farm.yaml",
+            fixture_doc(
+                "small-farm",
+                "2026-10-01",
+                "{areaHectares: 1.5}",
+                "read, size, smallholding",
+                "small",
+            ),
         ),
-        scenario(
-            "area-not-recorded",
-            "2026-10-01",
-            "{}",
-            "read, size, smallholding",
-            "small"
+        (
+            "03-area-not-recorded.yaml",
+            fixture_doc(
+                "area-not-recorded",
+                "2026-10-01",
+                "{}",
+                "read, size, smallholding",
+                "small",
+            ),
         ),
-        scenario(
-            "season-after-the-cutoff",
-            "2027-01-01",
-            "{areaHectares: 5}",
-            "read, size, smallholding",
-            "small"
+        (
+            "04-season-after-the-cutoff.yaml",
+            fixture_doc(
+                "season-after-the-cutoff",
+                "2027-01-01",
+                "{areaHectares: 5}",
+                "read, size, smallholding",
+                "small",
+            ),
         ),
-    );
-    fs::write(root.path().join("scenarios.yaml"), &scenarios_file).unwrap();
+    ] {
+        fs::write(fixtures_dir.join(file), body).unwrap();
+    }
     let definition = Definition::load(root.path()).unwrap();
-    let document = scenarios::load(&root.path().join("scenarios.yaml")).unwrap();
+    let document = scenarios::load(&fixtures_dir).unwrap();
     let reports = scenarios::check(&definition, &document).unwrap();
     assert_eq!(reports.len(), 4);
     assert_eq!(
@@ -947,17 +963,12 @@ fn a_compare_routes_a_workflow_scenario_end_to_end() {
 
     // A recorded area of the wrong type is a refusal, never a silent
     // unmatched route.
-    let wrong = scenario(
+    let wrong = fixture_doc(
         "area-is-text",
         "2026-10-01",
         "{areaHectares: wide}",
         "read, size, smallholding",
         "small",
-    );
-    let wrong = format!(
-        "apiVersion: {}\nkind: {}\ncases:\n{wrong}",
-        scenarios::API_VERSION,
-        scenarios::KIND
     );
     fs::write(root.path().join("wrong.yaml"), wrong).unwrap();
     let document = scenarios::load(&root.path().join("wrong.yaml")).unwrap();

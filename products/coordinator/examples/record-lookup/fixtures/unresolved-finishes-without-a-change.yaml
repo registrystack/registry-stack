@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: unresolved-finishes-without-a-change
+admittedAt: '2026-10-09T09:00:00Z'
+input:
+  nationalId: synthetic-unknown
+replies:
+  lookup:
+  - type: declared-refusal
+    refusalCode: unresolved
+expect:
+  path:
+  - lookup
+  - not-registered
+  state: completed
+  outcome:
+    type: named
+    value: not-registered

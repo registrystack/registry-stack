@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: model-refusal-needs-review
+admittedAt: '2026-10-10T09:00:00Z'
+input:
+  applicationId: 00000000-0000-4000-8000-000000000001
+  summary: The submitted application is missing proof of address.
+replies:
+  assess:
+  - type: success
+    value:
+      protocol: openai-decisions
+      requestedModel: fixture-model
+      returnedModel: fixture-model
+      answers:
+        action:
+          type: refusal
+      usage:
+        input_tokens: 12
+        output_tokens: 0
+expect:
+  path:
+  - assess
+  - route
+  - review
+  state: completed
+  outcome:
+    type: named
+    value: needs-review
+  output: null

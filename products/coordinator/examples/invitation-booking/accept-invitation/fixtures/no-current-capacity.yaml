@@ -1,0 +1,111 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: no-current-capacity
+admittedAt: '2026-10-23T09:00:00Z'
+input:
+  invitationId: 00000000-0000-4000-8000-000000000001
+  grant:
+    id: 00000000-0000-4000-8000-000000000002
+    expiresAt: 1792828800
+replies:
+  read-invitation:
+  - type: success
+    value:
+      meta:
+        registryIdentifier: invitation-source
+        datasetIdentifier: invitations
+        recordTypeIdentifier: invitation
+      data:
+        recordIdentifier: 00000000-0000-4000-8000-000000000001
+        revisionIdentifier: revision-1
+        domainData:
+          acceptanceId: acceptance-one
+          beneficiaryReference: beneficiary-one
+          notificationDestination: person@example.invalid
+          offering: consultation
+          location: service-centre
+          searchStart: '2026-10-24T09:00:00Z'
+          searchEnd: '2026-10-24T12:00:00Z'
+          durationMinutes: 30
+          resourceRequired: false
+          resourceId: null
+          acceptanceAuthorized: true
+          relationshipValidThrough: '2026-10-31'
+          expiresOn: '2026-10-31'
+          state: issued
+          appointmentId: null
+  claim:
+  - type: success
+    value:
+      action: claim-invitation
+      applicationId: 00000000-0000-4000-8000-000000000010
+      results:
+        invitation:
+          recordType: invitation
+          recordId: 00000000-0000-4000-8000-000000000001
+          revision: 2
+  read-claimed-invitation:
+  - type: success
+    value:
+      meta:
+        registryIdentifier: invitation-source
+        datasetIdentifier: invitations
+        recordTypeIdentifier: invitation
+      data:
+        recordIdentifier: 00000000-0000-4000-8000-000000000001
+        revisionIdentifier: revision-2
+        domainData:
+          acceptanceId: acceptance-one
+          beneficiaryReference: beneficiary-one
+          notificationDestination: person@example.invalid
+          offering: consultation
+          location: service-centre
+          searchStart: '2026-10-24T09:00:00Z'
+          searchEnd: '2026-10-24T12:00:00Z'
+          durationMinutes: 30
+          resourceRequired: false
+          resourceId: null
+          acceptanceAuthorized: true
+          relationshipValidThrough: '2026-10-31'
+          expiresOn: '2026-10-31'
+          state: accepting
+          appointmentId: null
+  metadata:
+  - type: success
+    value:
+      schedulingId: appointments
+      policyRevision: 7
+      policyDigest: sha256:policy
+  availability:
+  - type: success
+    value:
+      items: []
+      nextCursor: null
+  record-no-capacity:
+  - type: success
+    value:
+      action: record-no-capacity
+      applicationId: 00000000-0000-4000-8000-000000000013
+      results:
+        invitation:
+          recordType: invitation
+          recordId: 00000000-0000-4000-8000-000000000001
+          revision: 3
+expect:
+  path:
+  - read-invitation
+  - current-state
+  - claim
+  - read-claimed-invitation
+  - metadata
+  - availability
+  - capacity
+  - record-no-capacity
+  - no-capacity
+  state: completed
+  outcome:
+    type: named
+    value: no-current-capacity
+  output:
+    acceptanceId: acceptance-one

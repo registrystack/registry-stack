@@ -1,0 +1,89 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: booking-response-loss-same-command
+admittedAt: '2026-10-09T09:00:00Z'
+input:
+  applicationId: 00000000-0000-4000-8000-000000000001
+  bookAfter: '2026-10-09T09:16:00Z'
+  searchStart: '2026-10-10T10:00:00Z'
+  searchEnd: '2026-10-10T11:00:00Z'
+  grant:
+    id: 00000000-0000-4000-8000-000000000003
+    expiresAt: 1791620000
+replies:
+  read-application:
+  - type: success
+    value:
+      meta:
+        registryIdentifier: applications-registry
+        datasetIdentifier: applications
+        recordTypeIdentifier: application
+      data:
+        recordIdentifier: 00000000-0000-4000-8000-000000000001
+        revisionIdentifier: revision-1
+        domainData:
+          appointmentAllowed: true
+          email: person@example.invalid
+  metadata:
+  - type: success
+    value:
+      schedulingId: appointments
+      policyRevision: 7
+      policyDigest: sha256:policy
+  availability:
+  - type: success
+    value:
+      items:
+      - kind: slot
+        start: '2026-10-10T10:00:00Z'
+        end: '2026-10-10T10:30:00Z'
+        free: 1
+      nextCursor: null
+  book:
+  - type: uncertain
+    code: transport-uncertain
+  - type: success
+    value:
+      appointmentId: appointment-one
+      offering: application-review
+      start: '2026-10-10T10:00:00Z'
+      end: '2026-10-10T10:30:00Z'
+      resource: null
+      units: 1
+      channel: null
+      revision: 1
+      state: confirmed
+      policyRevision: 7
+      createdAt: '2026-10-09T09:16:00Z'
+      cancelledAt: null
+      externalReferences: []
+  notify:
+  - type: success
+    value:
+      id: 00000000-0000-4000-8000-000000000002
+      status: queued
+      links:
+        self: /v1/messages/00000000-0000-4000-8000-000000000002
+        cancel: /v1/messages/00000000-0000-4000-8000-000000000002/cancel
+recovery:
+  book: retry-same
+expect:
+  path:
+  - read-application
+  - eligibility
+  - due
+  - metadata
+  - availability
+  - capacity
+  - book
+  - notify
+  - accepted
+  state: completed
+  outcome:
+    type: named
+    value: appointment-and-message-accepted
+  output:
+    appointmentId: appointment-one
+    messageId: 00000000-0000-4000-8000-000000000002
+  workflowElapsedSeconds: 960

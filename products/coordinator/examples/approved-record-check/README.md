@@ -4,7 +4,7 @@ Use this synthetic example when a run must read one Base Registry Engine (BReg)
 record under a Casework approval instead of a standing service identity. The
 run waits until the input's `notBefore`, reads the record with the approved
 grant, and finishes with the record identifier. The workflow, deterministic
-scenarios and runtime template form one complete project. The project has no
+fixtures and runtime template form one complete project. The project has no
 `functions.rhai`, because every mapping is a reference in `workflow.yaml`.
 
 From the repository root, run the offline authoring commands:
@@ -40,13 +40,13 @@ refuses the read with `credential-refused` before BReg is contacted. The run's
 `deadlineSeconds` of one day is a run cutoff; it never extends the shorter
 Casework approval.
 
-The scenarios cover a read after the virtual wait, an expired approval refused
+The fixtures cover a read after the virtual wait, an expired approval refused
 with `credential-refused`, a record the profile no longer shows
 (`product-not-found`), and an unavailable credential service
 (`credential-unavailable`). In the service, the Coordinator retries
 `credential-unavailable` on its own within the deadline, as
-[Recover safely](https://docs.registrystack.org/operate/coordinator/#recover-a-run) describes; the scenario
-stops at the first such answer. The scenarios use synthetic replies only, so
+[Recover safely](https://docs.registrystack.org/operate/coordinator/#recover-a-run) describes; the fixture
+stops at the first such answer. The fixtures use synthetic replies only, so
 they do not prove Casework approval, task-grant exchange or BReg access policy.
 
 For a deployment, the institution must supply these prerequisites:

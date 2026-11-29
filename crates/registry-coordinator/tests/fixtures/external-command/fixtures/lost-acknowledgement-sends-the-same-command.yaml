@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: lost-acknowledgement-sends-the-same-command
+admittedAt: '2026-10-27T00:00:00Z'
+input:
+  applicationId: application-001
+  amount: 2500
+replies:
+  create:
+  - type: uncertain
+    code: transport-uncertain
+  - type: response
+    value:
+      status: 200
+      body:
+        billId: bill-001
+recovery:
+  create: retry-same
+expect:
+  path:
+  - create
+  - billed
+  state: completed
+  outcome:
+    type: named
+    value: billed
+  output:
+    billId: bill-001

@@ -399,12 +399,29 @@ pub fn load_workflows(config: &DeploymentConfig) -> Result<Workflows> {
     Ok(Workflows { packages, digest })
 }
 /// Write a checked project as a package into a new directory. A project
-/// with a scenarios file is packaged only when every case passes.
+/// with a fixtures directory is packaged only when every fixture passes.
 pub fn package(project: &Path, output: &Path) -> Result<String> {
     let (definition, workflow) = Definition::load_project(project)?;
-    let scenarios = project.join("scenarios.yaml");
-    if std::fs::symlink_metadata(&scenarios).is_ok() {
-        passing_scenarios(&definition, &workflow, &scenarios)?;
+    let retired = project.join("scenarios.yaml");
+    if std::fs::symlink_metadata(&retired).is_ok() {
+        let mut diagnostic = crate::project_check::file_error(
+            &retired,
+            "coordinator.project.misplaced-kind",
+            "the project contains a retired offline scenarios file",
+            "Split its cases into CoordinatorFixture files directly under fixtures/ and remove scenarios.yaml.",
+        );
+        diagnostic.path = "/kind".to_owned();
+        return Err(CoordinatorError::from_diagnostics(&[diagnostic]));
+    }
+    let fixtures = project.join(crate::scenarios::FIXTURES_DIR);
+    match std::fs::symlink_metadata(&fixtures) {
+        Ok(_) => passing_scenarios(&definition, &workflow, &fixtures)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => {
+            return Err(CoordinatorError::from_diagnostics(&[
+                crate::project_check::unreadable(&fixtures),
+            ]));
+        }
     }
     let files = BTreeMap::from([(
         "definition.json".into(),
@@ -419,9 +436,8 @@ pub fn package(project: &Path, output: &Path) -> Result<String> {
         })
 }
 fn passing_scenarios(definition: &Definition, workflow: &Document, path: &Path) -> Result<()> {
-    let (scenarios, document) = crate::scenarios::load_with_document(path)?;
-    let (cases, mut diagnostics) =
-        crate::scenarios::run_project(definition, workflow, &document, &scenarios);
+    let fixtures = crate::scenarios::load_fixtures_directory(path)?;
+    let (cases, mut diagnostics) = crate::scenarios::run_fixtures(definition, workflow, &fixtures);
     let failed = cases
         .iter()
         .filter(|case| case["status"] == "failed")
@@ -433,10 +449,10 @@ fn passing_scenarios(definition: &Definition, workflow: &Document, path: &Path) 
         "coordinator.package.scenarios-failed",
         "",
         format!(
-            "{failed} of {} scenario cases failed, so nothing was packaged",
+            "{failed} of {} fixture cases failed, so nothing was packaged",
             cases.len()
         ),
-        "Correct the findings that follow, run `coordinatorctl test --project DIR` until every case passes, then package again.",
+        "Correct the findings that follow, run `coordinatorctl test --project DIR` until every fixture passes, then package again.",
     );
     refusal.source = Some(Source {
         file: path.display().to_string(),

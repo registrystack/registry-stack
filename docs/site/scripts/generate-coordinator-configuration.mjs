@@ -15,7 +15,7 @@ const reference = 'docs/site/src/content/docs/reference/coordinator-configuratio
 
 export const CONTRACTS = [
   { id: 'project', title: 'workflow.yaml', file: 'project/project.schema.json' },
-  { id: 'scenarios', title: 'scenarios.yaml', file: 'scenarios/scenarios.schema.json' },
+  { id: 'fixture', title: 'fixtures/*.yaml', file: 'fixture/fixture.schema.json' },
   { id: 'runtime', title: 'runtime.yaml', file: 'runtime/runtime.schema.json' },
 ].map((contract) => ({
   ...contract,
