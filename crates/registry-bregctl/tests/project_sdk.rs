@@ -3,7 +3,7 @@
 use std::{fs, path::Path, process::Command};
 
 #[test]
-fn generate_sdk_emits_the_native_node_package_import() {
+fn generate_sdk_emits_native_client_contracts() {
     let workspace = tempfile::tempdir().unwrap();
     let output_dir = workspace.path().join("sdk");
     let project =
@@ -19,4 +19,10 @@ fn generate_sdk_emits_the_native_node_package_import() {
 
     let typescript = fs::read_to_string(output_dir.join("generated/sdk/project.ts")).unwrap();
     assert!(typescript.contains("import type { breg } from '@registrystack/client-node';"));
+
+    let python = fs::read_to_string(output_dir.join("generated/sdk/project.py")).unwrap();
+    assert!(python.contains(
+        "def get_record(self, route: str, identifier: str, **options: Any) -> Any: pass"
+    ));
+    assert!(!python.contains("overload"));
 }
