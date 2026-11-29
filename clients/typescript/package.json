@@ -30,6 +30,10 @@
       "types": "./dist/webhook.d.ts",
       "default": "./dist/webhook.js"
     },
+    "./mcp": {
+      "types": "./dist/mcp.d.ts",
+      "default": "./dist/mcp.js"
+    },
     "./products/*": {
       "types": "./dist/generated/*.d.ts",
       "default": "./dist/generated/*.js"

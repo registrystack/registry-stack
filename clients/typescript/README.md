@@ -301,6 +301,45 @@ Adapter members are exposed only on `createRegistryServerClient`, never on
 `createRegistryClient`, because the Adapter serves trusted-machine bearer tokens
 and does not support browser session delegation.
 
+## Call Registry MCP
+
+Use `@registrystack/client/mcp` from a backend or script. Give it the gateway
+base URL and a token source for the gateway's protected resource. Each POST
+goes to `/mcp` under that base and reads the current bearer token.
+
+```ts
+import { McpClient } from '@registrystack/client/mcp'
+
+const mcp = new McpClient({
+  baseUrl: 'https://gateway.example.org',
+  token: () => session.currentAccessToken(),
+})
+
+const server = await mcp.initialize()
+const { tools } = await mcp.listTools()
+const tool = tools.find(tool => tool.name === 'list_my_review_tasks')
+if (tool) {
+  const result = await mcp.callTool(tool.name, {})
+  console.log(result.structuredContent)
+}
+```
+
+`initialize` returns the server information and acknowledges initialization.
+The gateway uses stateless JSON replies. If an initialization response includes
+an MCP session ID, the client sends it on subsequent requests to the same
+endpoint. The tool catalog and argument schemas depend on the gateway's
+configured bindings and the caller's access. Each call accepts an optional
+`AbortSignal`. HTTP requests use the shared transport's timeout and response
+limit.
+
+HTTP failures, JSON-RPC errors and tool failures throw `RegistryError`.
+A validated gateway problem preserves its code. JSON-RPC errors expose their
+numeric code as `error.problem?.rpcCode`, and a failed tool result uses
+`mcp.tool-error`. If `outcomeUnknown` is true, check the operation's outcome
+with the service before trying it again. The client provides explicit JSON
+calls for initialization, listing and invocation. Streaming, server-initiated
+requests, automatic retries and running tool sequences are outside this API.
+
 ## Generate a service
 
 Install the package in your application with Node 24.
