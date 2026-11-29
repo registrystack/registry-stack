@@ -9,6 +9,7 @@ type Rule = boolean | {
   propertyNames?: Rule
   required?: string[]
   dependentRequired?: Record<string, string[]>
+  prefixItems?: Rule[]
   items?: Rule
   allOf?: Rule[]
   anyOf?: Rule[]
@@ -92,8 +93,16 @@ export function validator(schemas: unknown, schema: unknown): (value: unknown) =
     }
     if (Array.isArray(value)) {
       if (!bounded(value.length, rule.minItems, rule.maxItems)) return false
+      const prefix = rule.prefixItems ?? []
+      for (let index = 0; index < prefix.length && index < value.length; index++) {
+        if (!check(prefix[index]!, value[index])) return false
+      }
       const items = rule.items
-      if (items !== undefined && !value.every(item => check(items, item))) return false
+      if (items !== undefined) {
+        for (let index = prefix.length; index < value.length; index++) {
+          if (!check(items, value[index])) return false
+        }
+      }
       if (rule.uniqueItems && value.some((item, i) => value.slice(0, i).some(other => same(item, other)))) return false
     }
     if (isType('object', value)) {

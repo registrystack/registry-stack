@@ -298,3 +298,215 @@ test('marks problem responses with a required traceparent for correlation', () =
   } } })
   assert.ok(generate(JSON.stringify(source)).includes(String.raw`\"tracedProblems\":[\"400\"]`))
 })
+
+test('generates and validates JSON Schema 2020-12 prefixItems tuples', async t => {
+  const tuple = {
+    type: 'array',
+    prefixItems: [{ const: 'first' }, { type: 'integer' }],
+    items: false,
+    minItems: 2,
+    maxItems: 2,
+  }
+  const source = endpoint({ responses: { 200: { description: 'ok', content: { 'application/json': { schema: tuple } } } } })
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-tuple-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const root = dirname(fileURLToPath(new URL('../generate.ts', import.meta.url)))
+  const output = generate(JSON.stringify(source), {
+    coreImport: join(root, 'core.ts'), schemaImport: join(root, 'schema.ts'),
+  })
+  assert.match(output, /output: \(\["first", \(number\)\]\)/u)
+  const file = join(dir, 'client.ts')
+  writeFileSync(file, output)
+  const { Client } = await import(file)
+  const { Transport, RegistryError } = await import('../core.ts')
+  let reply: unknown = ['first', 2]
+  const client = new Client(new Transport({
+    baseUrl: 'https://adapter.example', token: () => 'fixture',
+    fetch: async () => Response.json(reply),
+  }))
+  assert.deepEqual((await client.call('example')).data, ['first', 2])
+  for (const invalid of [['wrong', 2], ['first', 'two'], ['first', 2, 'extra'], ['first']]) {
+    reply = invalid
+    await assert.rejects(client.call('example'), (error: unknown) =>
+      error instanceof RegistryError && error.kind === 'unexpected' && error.reason === 'schema')
+  }
+})
+
+test('prepends a single relative server path prefix and refuses conflicting relative servers', () => {
+  const relative = { ...endpoint({}), servers: [{ url: '/govstack/registries' }] }
+  const relativeDefs = definitionsOf(generate(JSON.stringify(relative)))
+  assert.equal(relativeDefs.example!.path, '/govstack/registries/v1/example')
+
+  const absolute = { ...endpoint({}), servers: [{ url: 'https://adapter.example' }] }
+  const absoluteDefs = definitionsOf(generate(JSON.stringify(absolute)))
+  assert.equal(absoluteDefs.example!.path, '/v1/example')
+
+  const conflicting = { ...endpoint({}), servers: [{ url: '/one' }, { url: '/two' }] }
+  assert.throws(() => generate(JSON.stringify(conflicting)), /\/servers/u)
+
+  const traversal = { ...endpoint({}), servers: [{ url: '/bad/../path' }] }
+  assert.throws(() => generate(JSON.stringify(traversal)), /\/servers\/0\/url/u)
+})
+
+test('quotes Structured Field Idempotency-Key values and marks GovStack POST lookup and search as reads', async t => {
+  const sfPattern = String.raw`^"(?:[\x20\x21\x23-\x5B\x5D-\x7E]|\\["\\]){1,200}"$`
+  const source = {
+    ...document({ type: 'string' }),
+    servers: [{ url: '/govstack/registries' }],
+    paths: {
+      '/v1/collections/contacts/records': {
+        post: {
+          operationId: 'createContacts',
+          parameters: [{ name: 'Idempotency-Key', in: 'header', required: true, schema: { type: 'string', minLength: 3, maxLength: 202, pattern: sfPattern } }],
+          requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] } } } },
+          responses: { 201: { description: 'created', content: { 'application/json': { schema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] } } } } },
+          'x-govstack-digital-registries-write': { capability: 'create' },
+        },
+      },
+      '/v1/collections/contacts/lookup': {
+        post: {
+          operationId: 'lookupContacts',
+          requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { selector: { const: 'by-id' } }, required: ['selector'] } } } },
+          responses: success,
+          'x-govstack-digital-registries': { capability: 'lookup' },
+        },
+      },
+      '/v1/collections/contacts/search': {
+        post: {
+          operationId: 'searchContacts',
+          requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { search: { const: 'by-unit' } }, required: ['search'] } } } },
+          responses: success,
+          'x-govstack-digital-registries': { capability: 'search' },
+        },
+      },
+    },
+  }
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-govstack-sf-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const root = dirname(fileURLToPath(new URL('../generate.ts', import.meta.url)))
+  const output = generate(JSON.stringify(source), {
+    coreImport: join(root, 'core.ts'), schemaImport: join(root, 'schema.ts'),
+  })
+  const defs = definitionsOf(output)
+  assert.equal(defs.createContacts!.keyed, true)
+  assert.equal(defs.createContacts!.quotedIdempotencyKey, true)
+  assert.equal(defs.createContacts!.mutating, true)
+  assert.equal(defs.lookupContacts!.mutating, false)
+  assert.equal(defs.searchContacts!.mutating, false)
+
+  const file = join(dir, 'client.ts')
+  writeFileSync(file, output)
+  const { Client } = await import(file)
+  const { Transport } = await import('../core.ts')
+  const headersSeen: string[] = []
+  const client = new Client(new Transport({
+    baseUrl: 'https://adapter.example', token: () => 'fixture',
+    fetch: async (url, init) => {
+      assert.equal(new URL(String(url)).pathname, '/govstack/registries/v1/collections/contacts/records')
+      headersSeen.push(new Headers(init?.headers).get('idempotency-key')!)
+      return Response.json({ id: 'contact-1' }, { status: 201 })
+    },
+  }))
+  const first = await client.call('createContacts', { body: { name: 'Ada' } })
+  assert.match(first.idempotencyKey!, /^[a-f0-9-]{36}$/u)
+  assert.equal(headersSeen[0], '"' + first.idempotencyKey + '"')
+  const replay = await client.call('createContacts', { body: { name: 'Ada' }, idempotencyKey: first.idempotencyKey })
+  assert.equal(headersSeen[1], headersSeen[0])
+  assert.equal(replay.idempotencyKey, first.idempotencyKey)
+  await client.call('createContacts', { body: { name: 'Ada' }, idempotencyKey: 'key "a\\b"' })
+  assert.equal(headersSeen[2], String.raw`"key \"a\\b\""`)
+  await assert.rejects(client.call('createContacts', { body: { name: 'Ada' }, idempotencyKey: 'bad\nkey' }), { name: 'TypeError' })
+  await assert.rejects(client.call('createContacts', { body: { name: 'Ada' }, idempotencyKey: 'a'.repeat(201) }), { name: 'TypeError' })
+})
+
+test('generates typed, runnable clients for the authored GovStack Consultation and Write Adapter examples', async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-govstack-examples-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const root = dirname(fileURLToPath(new URL('../generate.ts', import.meta.url)))
+  const { Transport, RegistryError, allPages } = await import('../core.ts')
+
+  const writeSource = readFileSync(new URL('../../../products/adapter/examples/breg-govstack/generated/openapi.json', import.meta.url), 'utf8')
+  const writeCode = generate(writeSource, { coreImport: join(root, 'core.ts'), schemaImport: join(root, 'schema.ts') })
+  assert.ok(writeCode.includes('// Unconstrained JSON /paths/~1v1~1capabilities/get/responses/200/content/application~1json/schema/properties/operations/items'))
+  const writeFile = join(dir, 'breg-govstack.ts')
+  writeFileSync(writeFile, writeCode)
+  const { Client: WriteClient } = await import(writeFile)
+  const writeClient = new WriteClient(new Transport({
+    baseUrl: 'https://adapter.example', token: () => 'fixture',
+    fetch: async (url, init) => {
+      const path = new URL(String(url)).pathname
+      const headers = new Headers(init?.headers)
+      if (init?.method === 'GET' && path === '/govstack/registries/v1/capabilities') {
+        return Response.json({ collections: [] })
+      }
+      if (init?.method === 'POST' && path === '/govstack/registries/v1/collections/contacts/records') {
+        assert.match(headers.get('idempotency-key') ?? '', /^"[a-f0-9-]{36}"$/u)
+        return Response.json({ collectionId: 'contacts', recordId: 'contact-1', etag: '"v1"' }, { status: 201 })
+      }
+      if (init?.method === 'PATCH' && path === '/govstack/registries/v1/collections/contacts/records/contact-1') {
+        assert.equal(headers.get('content-type'), 'application/merge-patch+json')
+        if (headers.get('if-match') === '"stale"') {
+          assert.equal(headers.get('idempotency-key'), '"update-2"')
+          return Response.json({
+            type: 'https://govstack.global/problems/digital-registries/precondition-failed',
+            title: 'Precondition failed', status: 412, traceId: 'a'.repeat(32),
+          }, { status: 412, headers: { 'content-type': 'application/problem+json' } })
+        }
+        assert.equal(headers.get('idempotency-key'), '"update-1"')
+        assert.equal(headers.get('if-match'), '"v1"')
+        return new Response(null, { status: 204, headers: { etag: '"v2"' } })
+      }
+      assert.fail('Unexpected GovStack Write route ' + init?.method + ' ' + path)
+    },
+  }))
+  assert.deepEqual((await writeClient.call('getCallerCapabilities')).data.collections, [])
+  const created = await writeClient.call('createContacts', { body: { data: { name: 'Ada', email: 'ada@example.org' } } })
+  assert.equal(created.data.recordId, 'contact-1')
+  const updated = await writeClient.call('updateContacts', {
+    path: { recordId: 'contact-1' },
+    headers: { 'If-Match': '"v1"' },
+    body: { data: { note: null } },
+    idempotencyKey: 'update-1',
+  })
+  assert.equal(updated.status, 204)
+  assert.equal(updated.data, undefined)
+  await assert.rejects(writeClient.call('updateContacts', {
+    path: { recordId: 'contact-1' },
+    headers: { 'If-Match': '"stale"' },
+    body: { data: { name: 'Ada' } },
+    idempotencyKey: 'update-2',
+  }), (error: unknown) => error instanceof RegistryError && error.kind === 'refused' && error.reason === 'stale' && error.status === 412)
+
+  const consultSource = readFileSync(new URL('../../../products/adapter/examples/dhis2-consultation/generated/openapi.json', import.meta.url), 'utf8')
+  const consultCode = generate(consultSource, { coreImport: join(root, 'core.ts'), schemaImport: join(root, 'schema.ts') })
+  const consultFile = join(dir, 'dhis2-consultation.ts')
+  writeFileSync(consultFile, consultCode)
+  const { Client: ConsultClient } = await import(consultFile)
+  let pageCount = 0
+  const consultClient = new ConsultClient(new Transport({
+    baseUrl: 'https://adapter.example', token: () => 'fixture',
+    fetch: async url => {
+      const address = new URL(String(url))
+      assert.equal(address.pathname, '/govstack/registries/v1/collections/people/records')
+      assert.equal(address.searchParams.get('pageSize'), '10')
+      if (++pageCount === 1) {
+        return Response.json({
+          items: [{ recordId: 'p1', data: { source: { id: 'p1', type: 'person' }, registration: { organisationUnit: 'OU-1', createdAt: '2026-01-01', updatedAt: '2026-01-01' } } }],
+          pageInfo: { nextCursor: 'c2' },
+        })
+      }
+      assert.equal(address.searchParams.get('cursor'), 'c2')
+      return Response.json({
+        items: [{ recordId: 'p2', data: { source: { id: 'p2', type: 'person' }, registration: { organisationUnit: 'OU-1', createdAt: '2026-01-01', updatedAt: '2026-01-01' } } }],
+        pageInfo: { nextCursor: null },
+      })
+    },
+  }))
+  const rows = await allPages(cursor => consultClient.listPeoplePage({ query: { pageSize: 10 } }, cursor))
+  assert.deepEqual(rows.map((row: unknown) => (row as { recordId: string }).recordId), ['p1', 'p2'])
+
+  // OpenCRVS consultation also compiles cleanly.
+  const opencrvsSource = readFileSync(new URL('../../../products/adapter/examples/opencrvs-consultation/generated/openapi.json', import.meta.url), 'utf8')
+  const opencrvsCode = generate(opencrvsSource, { coreImport: join(root, 'core.ts'), schemaImport: join(root, 'schema.ts') })
+  assert.match(opencrvsCode, /"lookupBirthRegistrations":/u)
+})

@@ -7,6 +7,8 @@ export interface RegisterDescription {
   register: string
   /** The Proposal author profiles, with the default first. */
   authorProfiles?: readonly string[]
+  /** Defaults to 'breg'. Adapter members are server-only and take no access profile or Proposals. */
+  kind?: 'breg' | 'adapter'
 }
 
 export interface ServiceDescription {
@@ -41,6 +43,16 @@ const serverOnly: readonly string[] = ['coordinator', 'evidence-oid4vci', 'messa
 
 function registerDetails(member: string, description: RegisterDescription, source: string) {
   const { register } = description
+  const kind = description.kind ?? 'breg'
+  if (kind === 'adapter') {
+    if (!/^adapter-[a-z0-9]+(-[a-z0-9]+)*$/u.test(register)) {
+      throw new Error('Invalid Adapter module ' + register)
+    }
+    if ((description.authorProfiles?.length ?? 0) > 0) {
+      throw new Error('Adapter member ' + member + ' does not support authorProfiles.')
+    }
+    return { kind, authors: [] as readonly string[], hasTypedProposals: false }
+  }
   if (!/^breg-[a-z0-9]+(-[a-z0-9]+)*$/u.test(register)) {
     throw new Error('Invalid BReg register module ' + register)
   }
@@ -65,7 +77,7 @@ function registerDetails(member: string, description: RegisterDescription, sourc
   }
   if (new Set(authors).size !== authors.length) throw new Error('List each author profile for ' + member + ' only once.')
   const hasTypedProposals = registerText.includes('export interface ProposalActions {')
-  return { authors, hasTypedProposals }
+  return { kind, authors, hasTypedProposals }
 }
 
 const productField = (product: string) => product === 'evidence-oid4vci' ? 'oid4vci' : product
@@ -96,6 +108,8 @@ export function generateService(description: ServiceDescription, settings: Servi
     const source = setting?.source ?? fileURLToPath(new URL('./generated/' + entry.register + '.ts', import.meta.url))
     return { name, entry, index, setting, ...registerDetails(name, entry, source) }
   })
+  const bregMembers = members.filter(member => member.kind === 'breg')
+  const adapterMembers = members.filter(member => member.kind === 'adapter')
   const typed = members.filter(member => member.hasTypedProposals)
   const typedNames = new Set(typed.map(({ name }) => name))
   const proposalTypeName = (name: string) => {
@@ -108,11 +122,21 @@ export function generateService(description: ServiceDescription, settings: Servi
   const modules = settings.modulesImport ?? packageName + '/products/'
   const tasks = settings.tasksImport ?? packageName + '/tasks'
   const extension = settings.modulesExtension ?? ''
-  const registerImports = members.map(({ entry, index, setting, hasTypedProposals }) =>
-    'import { Client as Register' + index + ', type AccessProfile as Profile' + index
+  const registerImports = members.map(({ entry, index, setting, kind, hasTypedProposals }) =>
+    'import { Client as Register' + index
+    + (kind === 'breg' ? ', type AccessProfile as Profile' + index : '')
     + (hasTypedProposals ? ', type ProposalActions as Actions' + index : '') + ' } from '
     + JSON.stringify(setting?.import ?? modules + entry.register + extension))
-  const memberFactories = members.flatMap(({ name, index, setting, authors, hasTypedProposals }) => {
+  const memberFactories = members.flatMap(({ name, index, setting, kind, authors, hasTypedProposals }) => {
+    if (kind === 'adapter') {
+      return [
+        'function member' + index + '(transport: Transport, options?: AdapterOptions) {',
+        '  return new Register' + index + '(transport.register(options?.routePrefix ?? '
+          + JSON.stringify(setting?.routePrefix ?? '') + '))',
+        '}',
+        '',
+      ]
+    }
     const commandType = hasTypedProposals ? ' as TypedProposalCommands<Actions' + index + '>' : ''
     return [
       'function member' + index + '(transport: Transport, options?: RegisterOptions<Profile' + index + '>) {',
@@ -144,6 +168,71 @@ export function generateService(description: ServiceDescription, settings: Servi
     product === 'documents' ? 'documentCommands(new ' + productClients[product] + '(transport))' : 'new ' + productClients[product] + '(transport)'
   const fields = (list: readonly (keyof typeof productClients)[]) =>
     list.map(product => '    ' + productField(product) + ': ' + construct(product) + ',')
+  const optionTypes = adapterMembers.length === 0
+    ? [
+        'type RegisterOptions<Profile> = { routePrefix?: string; profile?: Profile }',
+        'type ServiceClientOptions = Omit<ClientOptions, "token" | "profile"> & {',
+        ...(members.length === 1 ? ['  profile?: Profile0'] : []),
+        '  registers?: {',
+        ...members.map(({ name, index }) => '    ' + name + '?: RegisterOptions<Profile' + index + '>'),
+        '  }',
+        '}',
+        '',
+        '/** The options a page client takes. There is no `token`: the page\'s session part signs each call. */',
+        "export type PageClientOptions = ServiceClientOptions",
+        '',
+        '/** The options a server client takes. `token` runs on each call for a bearer credential. */',
+        "export type ServerClientOptions = ServiceClientOptions & { token: () => string | Promise<string> }",
+      ]
+    : [
+        ...(bregMembers.length ? ['type RegisterOptions<Profile> = { routePrefix?: string; profile?: Profile }'] : []),
+        'type AdapterOptions = { routePrefix?: string }',
+        'type ServiceClientOptions = Omit<ClientOptions, "token" | "profile">' + (bregMembers.length === 1 ? ' & { profile?: Profile' + bregMembers[0]!.index + ' }' : ''),
+        '',
+        '/** The options a page client takes. There is no `token`: the page\'s session part signs each call. */',
+        'export type PageClientOptions = ServiceClientOptions' + (bregMembers.length ? ' & {\n  registers?: {\n'
+          + bregMembers.map(({ name, index }) => '    ' + name + '?: RegisterOptions<Profile' + index + '>').join('\n')
+          + '\n  }\n}' : ''),
+        '',
+        '/** The options a server client takes. `token` runs on each call for a bearer credential. */',
+        'export type ServerClientOptions = ServiceClientOptions & {\n  registers?: {\n'
+          + members.map(({ name, index, kind }) => '    ' + name + '?: ' + (kind === 'adapter' ? 'AdapterOptions' : 'RegisterOptions<Profile' + index + '>')).join('\n')
+          + '\n  }\n  token: () => string | Promise<string>\n}',
+      ]
+  const memberResolvers = [
+    ...(bregMembers.length ? [
+      'function registerMembers(transport: Transport, options: ' + (adapterMembers.length ? 'PageClientOptions | ServerClientOptions' : 'ServiceClientOptions') + ') {',
+      '  return {',
+      ...bregMembers.map(({ name, index }) => '    ' + name + ': member' + index + '(transport, options.registers?.' + name + '),'),
+      '  }',
+      '}',
+      '',
+    ] : []),
+    ...(adapterMembers.length ? [
+      'function serverRegisterMembers(transport: Transport, options: ServerClientOptions) {',
+      '  return {',
+      ...adapterMembers.map(({ name, index }) => '    ' + name + ': member' + index + '(transport, options.registers?.' + name + '),'),
+      '  }',
+      '}',
+      '',
+    ] : []),
+  ]
+  const pageClientType = bregMembers.length
+    ? 'ReturnType<typeof registerMembers> & ReturnType<typeof pageProducts>'
+    : 'ReturnType<typeof pageProducts>'
+  const serverClientType = [
+    ...(bregMembers.length ? ['ReturnType<typeof registerMembers>'] : []),
+    ...(adapterMembers.length ? ['ReturnType<typeof serverRegisterMembers>'] : []),
+    'ReturnType<typeof serverProducts>',
+  ].join(' & ')
+  const pageReturn = bregMembers.length
+    ? '  return { ...registerMembers(transport, options), ...pageProducts(transport) }'
+    : '  return { ...pageProducts(transport) }'
+  const serverReturn = '  return { ' + [
+    ...(bregMembers.length ? ['...registerMembers(transport, options)'] : []),
+    ...(adapterMembers.length ? ['...serverRegisterMembers(transport, options)'] : []),
+    '...serverProducts(transport)',
+  ].join(', ') + ' }'
   return [
     '// Generated by generate-service.ts. Do not edit.',
     generatedVersionComment,
@@ -169,19 +258,7 @@ export function generateService(description: ServiceDescription, settings: Servi
       ] : []),
       '',
     ] : []),
-    'type RegisterOptions<Profile> = { routePrefix?: string; profile?: Profile }',
-    'type ServiceClientOptions = Omit<ClientOptions, "token" | "profile"> & {',
-    ...(members.length === 1 ? ['  profile?: Profile0'] : []),
-    '  registers?: {',
-    ...members.map(({ name, index }) => '    ' + name + '?: RegisterOptions<Profile' + index + '>'),
-    '  }',
-    '}',
-    '',
-    '/** The options a page client takes. There is no `token`: the page\'s session part signs each call. */',
-    "export type PageClientOptions = ServiceClientOptions",
-    '',
-    '/** The options a server client takes. `token` runs on each call for a bearer credential. */',
-    "export type ServerClientOptions = ServiceClientOptions & { token: () => string | Promise<string> }",
+    ...optionTypes,
     '',
     'function pageProducts(transport: Transport) {',
     '  return {',
@@ -197,25 +274,20 @@ export function generateService(description: ServiceDescription, settings: Servi
     '}',
     '',
     ...memberFactories,
-    'function registerMembers(transport: Transport, options: ServiceClientOptions) {',
-    '  return {',
-    ...members.map(({ name, index }) => '    ' + name + ': member' + index + '(transport, options.registers?.' + name + '),'),
-    '  }',
-    '}',
-    '',
-    'export type RegistryClient = ReturnType<typeof registerMembers> & ReturnType<typeof pageProducts>',
-    'export type RegistryServerClient = ReturnType<typeof registerMembers> & ReturnType<typeof serverProducts>',
+    ...memberResolvers,
+    'export type RegistryClient = ' + pageClientType,
+    'export type RegistryServerClient = ' + serverClientType,
     '',
     '/**',
     ' * The client for a page. It sends no `Authorization`, sends cookies to the page\'s own origin',
     ' * only and sends `Registry-Client: page` on every call. Coordinator, OID4VCI and Messaging',
-    ' * are server-only products.',
+    ...(adapterMembers.length ? [' * are server-only products, and Adapter members are server-only.'] : [' * are server-only products.']),
     ' */',
     'export function createRegistryClient(options: PageClientOptions): RegistryClient {',
     "  if ('token' in options) throw new TypeError('A page client takes no token, so use createRegistryServerClient on a server.')",
     '  assertClientVersion(' + JSON.stringify(packageVersion) + ')',
     '  const transport = new Transport(options)',
-    '  return { ...registerMembers(transport, options), ...pageProducts(transport) }',
+    pageReturn,
     '}',
     '',
     '/**',
@@ -230,7 +302,7 @@ export function generateService(description: ServiceDescription, settings: Servi
     "  if (typeof options.token !== 'function') throw new TypeError('A server client needs a token function.')",
     '  assertClientVersion(' + JSON.stringify(packageVersion) + ')',
     '  const transport = new Transport(options)',
-    '  return { ...registerMembers(transport, options), ...serverProducts(transport) }',
+    serverReturn,
     '}',
     '',
   ].join('\n')

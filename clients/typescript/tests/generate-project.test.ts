@@ -206,3 +206,207 @@ assert.equal(typeof client.documents.upload, 'function')
     }
   })
 }
+
+const adapterExample = fileURLToPath(new URL('../../../products/adapter/examples/dhis2-tracker', import.meta.url))
+const govstackExample = fileURLToPath(new URL('../../../products/adapter/examples/breg-govstack', import.meta.url))
+
+function installLocalPackage(dir: string, buildDist: boolean): void {
+  const installed = join(dir, 'node_modules', name)
+  mkdirSync(installed, { recursive: true })
+  writeFileSync(join(installed, 'package.json'), readFileSync(join(root, 'package.json')))
+  if (!buildDist) return
+  const tsc = join(root, 'node_modules/typescript/bin/tsc')
+  const build = spawnSync(process.execPath, [tsc, '-p', join(root, 'tsconfig.browser.json'), '--outDir', join(installed, 'dist')],
+    { encoding: 'utf8' })
+  assert.equal(build.status, 0, build.stdout + build.stderr)
+}
+
+function checkServiceTypes(dir: string, entry: string): void {
+  const tsc = join(root, 'node_modules/typescript/bin/tsc')
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module' }))
+  const config = join(dir, 'tsconfig.json')
+  for (const moduleResolution of ['NodeNext', 'Bundler']) {
+    writeFileSync(config, JSON.stringify({
+      compilerOptions: {
+        target: 'ES2023', module: moduleResolution === 'NodeNext' ? 'NodeNext' : 'ESNext',
+        moduleResolution, strict: true, types: [],
+      },
+      files: [entry],
+    }))
+    const check = spawnSync(process.execPath, [tsc, '--noEmit', '-p', config], { encoding: 'utf8' })
+    assert.equal(check.status, 0, moduleResolution + '\n' + check.stdout + check.stderr)
+  }
+}
+
+test('project generator: Adapter example with generated/openapi.json generates a server-only service member without bregctl', async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-adapter-example-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  installLocalPackage(dir, true)
+  const output = join(dir, 'app', 'service.ts')
+  const result = spawnSync(process.execPath, [
+    cli, '--register', 'tracker=' + adapterExample, '--route-prefix', 'tracker=/legacy', '--output', output,
+  ], {
+    encoding: 'utf8',
+    env: { ...process.env, RSTACK_BREGCTL_BIN: join(dir, 'missing-bregctl'), RSTACK_ADAPTERCTL_BIN: join(dir, 'missing-adapterctl') },
+  })
+  assert.equal(result.status, 0, result.stderr)
+  const service = readFileSync(output, 'utf8')
+  const moduleCode = readFileSync(join(dir, 'app', 'service.tracker.ts'), 'utf8')
+  assert.match(moduleCode, /"records-get\.person":/u)
+  assert.doesNotMatch(moduleCode, /export const profiles =/u)
+  assert.match(service, /tracker: member0/u)
+  assert.match(service, /"\/legacy"/u)
+  writeFileSync(join(dir, 'app', 'check.ts'), `
+import { createRegistryClient, createRegistryServerClient } from './service.js'
+const page = createRegistryClient({ baseUrl: 'https://registry.example' })
+// @ts-expect-error Adapter members are server-only
+void page.tracker
+const server = createRegistryServerClient({ baseUrl: 'https://registry.example', token: () => 'fixture' })
+void server.tracker.call('records-get.person', { path: { record_id: 'p1' } })
+`)
+  checkServiceTypes(dir, 'app/check.ts')
+  // Verify runtime server-only isolation and route prefix dispatch.
+  const tsc = join(root, 'node_modules/typescript/bin/tsc')
+  const compile = spawnSync(process.execPath, [tsc, '--strict', '--target', 'ES2023', '--module', 'NodeNext',
+    '--moduleResolution', 'NodeNext', '--outDir', join(dir, 'out'), output], { encoding: 'utf8' })
+  assert.equal(compile.status, 0, compile.stdout + compile.stderr)
+  const mod = await import(join(dir, 'out', 'service.js'))
+  const page = mod.createRegistryClient({ baseUrl: 'https://registry.example' })
+  assert.equal('tracker' in page, false)
+  let seenUrl = ''
+  const server = mod.createRegistryServerClient({
+    baseUrl: 'https://registry.example',
+    token: () => 'fixture',
+    fetch: async (url: string | URL) => {
+      seenUrl = String(url)
+      return Response.json({
+        data: { recordIdentifier: 'p1', domainData: { org_unit: 'OU-1', tracked_entity_type: 'person' } },
+        meta: { datasetIdentifier: 'persons', recordTypeIdentifier: 'person', registryIdentifier: 'dhis2-tracker-registry' },
+      })
+    },
+  })
+  assert.equal('tracker' in server, true)
+  const answer = await server.tracker.call('records-get.person', { path: { record_id: 'p1' } })
+  assert.equal(seenUrl, 'https://registry.example/legacy/v1/records/person/p1')
+  assert.equal(answer.data.data.recordIdentifier, 'p1')
+})
+
+test('project generator: mixed BReg and GovStack Adapter service keeps Adapter server-only', t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-adapter-mixed-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  installLocalPackage(dir, true)
+  const bregProject = join(dir, 'breg-project')
+  mkdirSync(bregProject)
+  writeFileSync(join(bregProject, 'registry.yaml'), 'kind: RegistryProject\n')
+  const stub = join(dir, 'bregctl')
+  writeFileSync(stub, [
+    '#!/bin/sh',
+    'set -eu',
+    '[ "$1" != --version ] || { printf "bregctl %s\\n" "$BREG_TEST_VERSION"; exit 0; }',
+    '[ "$1" = generate ] && [ "$2" = openapi ] && [ -d "$3" ] && [ "$4" = --output ] || exit 2',
+    'mkdir -p "$5/generated"',
+    'cp "$BREG_TEST_OPENAPI" "$5/generated/openapi.json"',
+  ].join('\n'), { mode: 0o755 })
+  const output = join(dir, 'app', 'service.ts')
+  const result = spawnSync(process.execPath, [
+    cli, '--register', 'licences=' + bregProject, '--register', 'contacts=' + govstackExample,
+    '--route-prefix', 'contacts=/adapter', '--products', 'casework', '--output', output,
+  ], {
+    encoding: 'utf8',
+    env: { ...process.env, RSTACK_BREGCTL_BIN: stub, BREG_TEST_OPENAPI: fixture, BREG_TEST_VERSION: version },
+  })
+  assert.equal(result.status, 0, result.stderr)
+  writeFileSync(join(dir, 'app', 'check.ts'), `
+import { createRegistryClient, createRegistryServerClient } from './service.js'
+const page = createRegistryClient({ baseUrl: 'https://registry.example' })
+void page.licences
+void page.casework
+// @ts-expect-error Adapter members are server-only
+void page.contacts
+const server = createRegistryServerClient({ baseUrl: 'https://registry.example', token: () => 'fixture' })
+void server.licences
+void server.casework
+void server.contacts.call('getCallerCapabilities')
+`)
+  checkServiceTypes(dir, 'app/check.ts')
+})
+
+for (const scenario of ['compiles with adapterctl', 'missing adapterctl', 'older adapterctl minor', 'failed adapterctl compile'] as const) {
+  test('project generator: self-contained Adapter project (' + scenario + ')', t => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-adapterctl-')))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    installLocalPackage(dir, false)
+    const project = join(dir, 'adapter')
+    mkdirSync(project)
+    writeFileSync(join(project, 'project.yaml'), 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\n')
+    writeFileSync(join(project, 'pack.yaml'), 'apiVersion: id.registrystack.org/formats/adapter/pack/v1alpha1\nkind: AdapterPack\n')
+    const [major, minor] = version.split('.').map(Number)
+    const toolVersion = scenario === 'older adapterctl minor' ? major + '.' + (minor! - 1) + '.0' : version
+    const stub = join(dir, 'adapterctl')
+    writeFileSync(stub, [
+      '#!/bin/sh',
+      'set -eu',
+      '[ "$1" != --version ] || { printf "adapterctl %s\\n" "$ADAPTER_TEST_VERSION"; exit 0; }',
+      '[ "$1" = compile ] && [ -d "$2" ] && [ "$3" = --output ] || exit 2',
+      scenario === 'failed adapterctl compile' ? 'exit 12' : 'cp "$ADAPTER_TEST_OPENAPI" "$4"',
+    ].join('\n'), { mode: 0o755 })
+    const output = join(dir, 'app', 'service.ts')
+    const result = spawnSync(process.execPath, [cli, '--register', 'tracker=' + project, '--output', output], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        RSTACK_BREGCTL_BIN: join(dir, 'missing-bregctl'),
+        RSTACK_ADAPTERCTL_BIN: scenario === 'missing adapterctl' ? join(dir, 'missing-adapterctl') : stub,
+        ADAPTER_TEST_OPENAPI: join(adapterExample, 'generated', 'openapi.json'),
+        ADAPTER_TEST_VERSION: toolVersion,
+      },
+    })
+    if (scenario === 'compiles with adapterctl') {
+      assert.equal(result.status, 0, result.stderr)
+      assert.ok(existsSync(join(dir, 'app', 'service.tracker.ts')))
+    } else {
+      assert.equal(result.status, 1, result.stdout + result.stderr)
+      const expected = {
+        'missing adapterctl': /adapterctl.*PATH.*RSTACK_ADAPTERCTL_BIN/u,
+        'older adapterctl minor': /adapterctl version .* is incompatible with client version /u,
+        'failed adapterctl compile': /adapterctl.*compile.*tracker.*12/u,
+      }[scenario]
+      assert.match(result.stderr, expected)
+      assert.ok(!existsSync(output))
+    }
+  })
+}
+
+for (const scenario of ['ambiguous manifests', 'non-adapter project.yaml', 'uncompiled without pack', 'author-profile on adapter'] as const) {
+  test('project generator: selection rule refuses ' + scenario, t => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-adapter-select-')))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    installLocalPackage(dir, false)
+    const project = join(dir, 'project')
+    mkdirSync(project)
+    const args = ['--register', 'tracker=' + project, '--output', join(dir, 'app', 'service.ts')]
+    if (scenario === 'ambiguous manifests') {
+      writeFileSync(join(project, 'registry.yaml'), 'kind: RegistryProject\n')
+      writeFileSync(join(project, 'project.yaml'), 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\n')
+    } else if (scenario === 'non-adapter project.yaml') {
+      writeFileSync(join(project, 'project.yaml'), 'kind: OtherProject\n')
+    } else if (scenario === 'uncompiled without pack') {
+      writeFileSync(join(project, 'project.yaml'), 'apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1\nkind: AdapterProject\n')
+    } else if (scenario === 'author-profile on adapter') {
+      args[1] = 'tracker=' + adapterExample
+      args.push('--author-profile', 'tracker=editor')
+    }
+    const result = spawnSync(process.execPath, [cli, ...args], {
+      encoding: 'utf8',
+      env: { ...process.env, RSTACK_BREGCTL_BIN: join(dir, 'missing-bregctl'), RSTACK_ADAPTERCTL_BIN: join(dir, 'missing-adapterctl') },
+    })
+    assert.equal(result.status, 1, result.stdout + result.stderr)
+    const expected = {
+      'ambiguous manifests': /both registry\.yaml and project\.yaml/u,
+      'non-adapter project.yaml': /AdapterProject/u,
+      'uncompiled without pack': /generated\/openapi\.json.*pack\.yaml/u,
+      'author-profile on adapter': /Adapter.*author-profile/iu,
+    }[scenario]
+    assert.match(result.stderr, expected)
+  })
+}
