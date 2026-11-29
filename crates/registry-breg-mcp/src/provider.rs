@@ -324,9 +324,7 @@ mod tests {
         use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
         use registry_platform_httputil::PeerPolicy;
 
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("runtime.yaml");
-        std::fs::write(&path, crate::config::tests::document()).unwrap();
+        let (_directory, path) = crate::config::tests::written(&crate::config::tests::document());
         for (posture, policy) in [
             (Posture::Production, PeerPolicy::RefuseDevelopmentPeer),
             (Posture::Development, PeerPolicy::AcceptDevelopmentPeer),

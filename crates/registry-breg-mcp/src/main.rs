@@ -87,6 +87,13 @@ fn main() -> ExitCode {
         }
         ExitCode::from(2)
     };
+    if registry_platform_config::has_repeated_posture_flag() {
+        return usage_error(
+            "platform.posture.conflict",
+            "--posture was declared more than once",
+            "Declare --posture only once.",
+        );
+    }
     if production && flag == Some("development") {
         return usage_error(
             "platform.posture.conflict",
@@ -108,7 +115,7 @@ fn main() -> ExitCode {
         command: GenerateCommand::IdentityFacts { output, issuer },
     } = &cli.command
     {
-        let Some(absolute) = check::absolute_lexical(&runtime_config) else {
+        let Some(absolute) = check::absolute_runtime_path(&runtime_config) else {
             eprintln!("the configuration path cannot be resolved");
             return ExitCode::from(3);
         };

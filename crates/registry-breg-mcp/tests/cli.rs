@@ -28,7 +28,7 @@ struct Project {
 
 impl Project {
     fn new() -> Self {
-        let directory = tempfile::tempdir().expect("temporary directory");
+        let directory = private_fixture_directory().expect("temporary directory");
         let root = directory
             .path()
             .canonicalize()
@@ -49,6 +49,10 @@ impl Project {
         });
         let config = root.join("runtime.yaml");
         std::fs::write(&config, text).expect("configuration writes");
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         Self {
             directory,
             config,
@@ -105,6 +109,13 @@ impl Outcome {
     fn output(&self) -> String {
         format!("{}{}", self.stdout, self.stderr)
     }
+}
+
+fn private_fixture_directory() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt as _;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir().canonicalize()?)
 }
 
 fn run(arguments: &[&str]) -> Outcome {
@@ -207,7 +218,7 @@ fn a_refused_configuration_reports_every_finding_by_code() {
 
 #[test]
 fn an_unreadable_runtime_file_is_an_operational_failure() {
-    let directory = tempfile::tempdir().expect("temporary directory");
+    let directory = private_fixture_directory().expect("temporary directory");
     let missing = directory
         .path()
         .canonicalize()
@@ -474,4 +485,139 @@ fn serve_answers_health_and_stops_on_terminate() {
     assert!(logs.contains("shutting down"), "{logs}");
     assert!(!logs.contains(&project.key_secret));
     assert!(!logs.contains(gateway::AUDIT_KEY));
+}
+
+#[test]
+#[cfg(unix)]
+fn runtime_file_ownership_follows_declared_posture() {
+    use std::os::unix::fs::{symlink, PermissionsExt as _};
+
+    let parent = private_fixture_directory().unwrap();
+    let root = parent.path().canonicalize().unwrap();
+    let path = root.join("runtime's config.yaml");
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(
+        &path,
+        include_bytes!("../../../products/breg/examples/mcp-runtime/runtime.yaml"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660)).unwrap();
+    let check = |path: &std::path::Path, posture: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_breg-mcp"))
+            .arg("--runtime-config")
+            .arg(path)
+            .args(posture)
+            .arg("check")
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .output()
+            .unwrap()
+    };
+    let quoted = path.display().to_string().replace('\'', "'\\''");
+    for flags in [&[][..], &["--posture", "production"][..]] {
+        let output = check(&path, flags);
+        let report = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(
+            report.contains("platform.runtime-config.unsafe-file"),
+            "{report}"
+        );
+        assert!(report.contains(&path.display().to_string()), "{report}");
+        assert!(
+            report.contains(&format!("chmod g-w -- '{quoted}'")),
+            "{report}"
+        );
+    }
+    let output = check(&path, &["--posture", "development"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let alias = root.join("alias.yaml");
+    symlink(&path, &alias).unwrap();
+    let output = check(&alias, &["--posture", "production"]);
+    let report = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        report.contains("platform.runtime-config.unsafe-file"),
+        "{report}"
+    );
+    assert!(report.contains(&alias.display().to_string()), "{report}");
+}
+
+#[test]
+fn repeated_posture_flags_are_refused_before_loading_configuration() {
+    for args in [
+        &[
+            "--posture",
+            "production",
+            "serve",
+            "--posture",
+            "development",
+        ][..],
+        &["--posture=production", "serve", "--posture=development"],
+        &["--posture=production", "serve", "--posture=production"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_breg-mcp"))
+            .args(["--runtime-config", "/nonexistent/runtime.yaml"])
+            .args(args)
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("platform.posture.conflict"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn check_preserves_relative_paths_and_refuses_ambiguous_components() {
+    use std::os::unix::fs::{symlink, PermissionsExt as _};
+
+    let root = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+        .unwrap();
+    let runtime = root.path().join("runtime.yaml");
+    std::fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../products/breg/examples/mcp-runtime/runtime.yaml"
+        ),
+        &runtime,
+    )
+    .unwrap();
+    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(root.path(), root.path().join("link")).unwrap();
+
+    let check = |path: &str| {
+        Command::new(env!("CARGO_BIN_EXE_breg-mcp"))
+            .current_dir(root.path())
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .args(["--runtime-config", path, "check", "--format", "json"])
+            .output()
+            .unwrap()
+    };
+    assert!(check("runtime.yaml").status.success());
+    for (path, code) in [
+        ("./runtime.yaml", "platform.runtime-config.path"),
+        ("link/../runtime.yaml", "platform.runtime-config.path"),
+        ("link/runtime.yaml", "platform.runtime-config.unsafe-file"),
+        ("missing.yaml", "platform.runtime-config.unavailable"),
+    ] {
+        let output = check(path);
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(if path == "missing.yaml" { 3 } else { 1 }),
+            "{report}"
+        );
+        assert_eq!(report["diagnostics"][0]["code"], code, "{report}");
+        assert_eq!(report["diagnostics"][0]["source"]["file"], path, "{report}");
+    }
 }
