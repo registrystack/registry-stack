@@ -1119,13 +1119,20 @@ fn the_openapi_document_declares_what_the_seal_route_answers() {
     assert_eq!(pdf.status, 200);
     let json = seal_json(&fixture, &server);
     let reply = request(server.port, "GET", "/openapi.json", &[], None);
-    let contract = include_bytes!("../../../products/render/generated/registry-render.openapi.json");
+    let contract =
+        include_bytes!("../../../products/render/generated/registry-render.openapi.json");
     assert_eq!(reply.body.as_slice(), contract);
     let openapi = reply.json();
     let operation = &openapi["paths"]["/v1/seal/{type}"]["post"];
-    assert!(operation["parameters"].as_array().unwrap().iter().any(|parameter| {
-        parameter["name"] == "type" && parameter["in"] == "path" && parameter["required"] == true
-    }));
+    assert!(operation["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|parameter| {
+            parameter["name"] == "type"
+                && parameter["in"] == "path"
+                && parameter["required"] == true
+        }));
     let answer = &operation["responses"]["200"];
     let declared: BTreeSet<String> = answer["headers"]
         .as_object()
