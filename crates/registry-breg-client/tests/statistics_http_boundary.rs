@@ -151,8 +151,8 @@ async fn handler(
         serde_json::to_vec(&json!({
             "items": [],
             "pageInfo": {
-                "hasMore": !uri.contains("$skiptoken"),
-                "nextCursor": (!uri.contains("$skiptoken"))
+                "hasMore": !uri.contains("cursor="),
+                "nextCursor": (!uri.contains("cursor="))
                     .then(|| "A".repeat(MAX_SERVER_ISSUED_CURSOR_BYTES)),
             }
         }))
@@ -355,7 +355,7 @@ async fn statistics_reads_map_every_route_query_and_media_type() {
     assert_eq!(requests[0].accept, "text/csv");
     assert_eq!(live.value.media_type(), "text/csv; charset=utf-8");
     assert!(live.value.representation_digest().is_some());
-    assert_eq!(requests[1].uri, "/tenant/v1/statistics/enrolments/releases?$top=25&$skiptoken=opaque%20cursor&accessProfile=reader");
+    assert_eq!(requests[1].uri, "/tenant/v1/statistics/enrolments/releases?limit=25&cursor=opaque%20cursor&accessProfile=reader");
     assert_eq!(
         requests[2].uri,
         "/tenant/v1/statistics/enrolments/releases/2025-01?status=final&accessProfile=reader"

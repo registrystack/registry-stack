@@ -689,7 +689,7 @@ The status vocabulary can grow, so treat an unknown status as no usable value.
 
 ## List and withdraw releases
 
-`GET /v1/statistics/<dataset>/releases` lists version headers of the active definition, newest first, up to 100 a page (`$top`, `$skiptoken`), withdrawn versions included.
+`GET /v1/statistics/<dataset>/releases` lists version headers of the active definition, newest first, up to 100 a page (`limit`, `cursor`), withdrawn versions included.
 
 Withdrawal deletes a version's stored content but keeps its header and reason. It cannot recall a copy a reader already downloaded. The reason is `computation-error`, `source-data-error`, or `disclosure-risk`:
 
@@ -737,7 +737,9 @@ identical retry of the publication returns the response the publisher first rece
 
 Live and series reads use `from` and `to`, and a series and an exact read require both.
 Latest and series reads accept `status=final`.
-Header listing accepts `$top` from one through 100 and an opaque `$skiptoken`.
+Header listing accepts `limit` from 1 through 100 (default 50).
+To continue, send the opaque `pageInfo.nextCursor` value as `cursor` with the same effective limit.
+The final page and an empty catalogue both return `pageInfo.hasMore: false` and `pageInfo.nextCursor: null`.
 The cursor binds the activation, dataset definition, selected profile, principal, purpose, and page
 size, so reauthorise before you open it.
 Listings order periods newest first, then versions newest first, and a consumer should tolerate

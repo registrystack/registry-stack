@@ -530,3 +530,59 @@ test('classifies x-registry-adapter-readOnly POST as read and refuses invalid or
   const keyedRead = endpoint({ 'x-registry-adapter-readOnly': true, parameters: [keyHeader] }, 'post')
   assert.throws(() => generate(JSON.stringify(keyedRead)), /keyed read is not a listed receipt lookup/u)
 })
+
+test('BReg statistics continuation keeps the profile and effective limit', async t => {
+  const path = '/v1/statistics/enrolments/releases'
+  const operationId = 'statistics.enrolments.list-releases'
+  const page = {
+    type: 'object',
+    required: ['items', 'pageInfo'],
+    properties: {
+      items: { type: 'array', items: { type: 'string' } },
+      pageInfo: {
+        type: 'object',
+        required: ['hasMore', 'nextCursor'],
+        properties: { hasMore: { type: 'boolean' }, nextCursor: { type: ['string', 'null'] } },
+      },
+    },
+  }
+  const source = {
+    ...document({ type: 'string' }),
+    paths: { [path]: { get: {
+      operationId,
+      parameters: [
+        { in: 'query', name: 'accessProfile', schema: { type: 'string' } },
+        { in: 'query', name: 'limit', schema: { type: 'integer', minimum: 1, maximum: 100, default: 50 } },
+        { in: 'query', name: 'cursor', schema: { type: 'string' } },
+      ],
+      responses: { 200: { description: 'Release headers', content: { 'application/json': { schema: page } } } },
+    } } },
+  }
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-statistics-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const root = dirname(fileURLToPath(new URL('../generate.ts', import.meta.url)))
+  const file = join(dir, 'client.ts')
+  writeFileSync(file, generate(JSON.stringify(source), {
+    breg: true, coreImport: join(root, 'core.ts'), schemaImport: join(root, 'schema.ts'),
+  }))
+  const { Client } = await import(file)
+  const { Transport, allPages } = await import('../core.ts')
+  const urls: URL[] = []
+  const client = new Client(new Transport({
+    baseUrl: 'https://registry.example/tenant', token: () => 'fixture',
+    fetch: async url => {
+      urls.push(new URL(String(url)))
+      const hasMore = urls.length === 1
+      return Response.json({ items: ['release'], pageInfo: { hasMore, nextCursor: hasMore ? 'opaque+/=' : null } })
+    },
+  }))
+  await allPages(cursor => client.statistics_enrolments_list_releasesPage({
+    query: { limit: 7, accessProfile: 'reader' },
+  }, cursor))
+  assert.deepEqual(urls.map(url => url.pathname), ['/tenant' + path, '/tenant' + path])
+  assert.deepEqual(urls.map(url => Object.fromEntries(url.searchParams)), [
+    { limit: '7', accessProfile: 'reader' },
+    { limit: '7', accessProfile: 'reader', cursor: 'opaque+/=' },
+  ])
+  assert.match(urls[1]!.search, /cursor=opaque%2B%2F%3D/u)
+})

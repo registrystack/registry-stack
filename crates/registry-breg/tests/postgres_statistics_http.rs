@@ -765,10 +765,60 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
     let series = body_json(series).await;
     assert_eq!(series["periods"][0]["version"]["version"], 4);
 
+    const CATALOGUE: &str = "/v1/statistics/records-by-category/releases";
+    for (query, field_path) in [
+        ("$top=1", "query"),
+        ("$skiptoken=x", "query"),
+        ("$top=1&$skiptoken=x", "query"),
+        ("limit=1&$skiptoken=x", "query"),
+        ("$top=1&cursor=x", "query"),
+        ("limit=1&cursor=x&%24top=1", "query"),
+        ("limit=1&cursor=x&%24skiptoken=x", "query"),
+        ("limit=1&%6cimit=1", "limit"),
+        ("cursor=x&cursor=y", "cursor"),
+        ("limit=", "limit"),
+        ("cursor=", "cursor"),
+        ("limit=%GG", "query"),
+        ("limit=0", "limit"),
+        ("limit=101", "limit"),
+        ("limit=01", "limit"),
+        ("limit=+1", "limit"),
+        ("limit=1.0", "limit"),
+        ("limit=one", "limit"),
+    ] {
+        let response = send(
+            &app,
+            Method::GET,
+            &format!("{CATALOGUE}?accessProfile=reader&{query}"),
+            Some(claims("reader", false)),
+            &[],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+        let problem = body_json(response).await;
+        assert_eq!(problem["code"], "query.invalid", "{query}");
+        assert_eq!(problem["fieldPath"], field_path, "{query}");
+    }
+
+    for query in ["limit=1", "cursor=x"] {
+        let response = send(
+            &app,
+            Method::GET,
+            &format!("{CATALOGUE}:series?accessProfile=reader&{query}"),
+            Some(claims("reader", false)),
+            &[],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(body_json(response).await["code"], "query.invalid");
+    }
+
     let releases = send(
         &app,
         Method::GET,
-        "/v1/statistics/records-by-category/releases?accessProfile=reader&$top=1",
+        "/v1/statistics/records-by-category/releases?accessProfile=reader&limit=1",
         Some(reader),
         &[],
         Vec::new(),
@@ -787,6 +837,50 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
         .expect("first page has a continuation")
         .to_owned();
 
+    for query in [
+        format!("cursor={cursor}"),
+        format!("cursor={cursor}&limit=2"),
+        "cursor=invalid&limit=1".to_owned(),
+    ] {
+        let response = send(
+            &app,
+            Method::GET,
+            &format!("{CATALOGUE}?accessProfile=reader&{query}"),
+            Some(claims("reader", false)),
+            &[],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(body_json(response).await["code"], "query.cursor_invalid");
+    }
+    for (path, profile, status, code) in [
+        (
+            CATALOGUE,
+            "missing-profile",
+            StatusCode::FORBIDDEN,
+            "profile.not-authorized",
+        ),
+        (
+            "/v1/statistics/unknown/releases",
+            "reader",
+            StatusCode::NOT_FOUND,
+            "resource.not_found",
+        ),
+    ] {
+        let response = send(
+            &app,
+            Method::GET,
+            &format!("{path}?accessProfile={profile}&cursor=invalid"),
+            Some(claims("reader", false)),
+            &[],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(response.status(), status);
+        assert_eq!(body_json(response).await["code"], code);
+    }
+
     let inserted_before_cursor = publish(
         &app,
         &prior_period,
@@ -800,12 +894,15 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
 
     let mut existing_after_first_page = Vec::new();
     for expected_version in [2, 1] {
+        let query = if expected_version == 2 {
+            format!("cursor={cursor}&limit=1")
+        } else {
+            format!("limit=1&cursor={cursor}")
+        };
         let page = send(
             &app,
             Method::GET,
-            &format!(
-                "/v1/statistics/records-by-category/releases?accessProfile=reader&$top=1&$skiptoken={cursor}"
-            ),
+            &format!("{CATALOGUE}?accessProfile=reader&{query}"),
             Some(claims("reader", false)),
             &[],
             Vec::new(),
@@ -819,13 +916,14 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
         assert_eq!(version, expected_version);
         existing_after_first_page.push(version);
         if expected_version == 2 {
+            assert_eq!(page["pageInfo"]["hasMore"], true);
             cursor = page["pageInfo"]["nextCursor"]
                 .as_str()
                 .expect("the middle page has a continuation")
                 .to_owned();
         } else {
             assert_eq!(page["pageInfo"]["hasMore"], false);
-            assert!(page["pageInfo"]["nextCursor"].is_null());
+            assert_eq!(page["pageInfo"].get("nextCursor"), Some(&Value::Null));
         }
     }
     assert_eq!(existing_after_first_page, [2, 1]);
@@ -833,7 +931,7 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
     let all_releases = send(
         &app,
         Method::GET,
-        "/v1/statistics/records-by-category/releases?accessProfile=reader&$top=10",
+        "/v1/statistics/records-by-category/releases?accessProfile=reader&limit=10",
         Some(claims("reader", false)),
         &[],
         Vec::new(),
@@ -1185,6 +1283,66 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
     }
     let audit_text = serde_json::to_string(&audit_entries).expect("audit serializes");
     assert!(!audit_text.contains(PRINCIPAL_CANARY));
+
+    // The catalogue reads headers independently of the released documents.
+    database
+        .admin
+        .execute(
+            "INSERT INTO registry_internal.registry_statistical_release_versions
+             (dataset_id, period_code, release_version, release_status,
+              history_head_position, snapshot_reference, computed_at,
+              package_digest, definition_digest, content_digest)
+         SELECT dataset_id, period_code, version, release_status,
+                history_head_position, snapshot_reference, computed_at,
+                package_digest, definition_digest, content_digest
+           FROM registry_internal.registry_statistical_release_versions
+           CROSS JOIN generate_series(6, 103) AS version
+          WHERE dataset_id = 'records-by-category' AND period_code = $1
+            AND release_version = 5",
+            &[&prior_period],
+        )
+        .await
+        .expect("fixture inserts 98 catalogue headers");
+
+    for (size, expected_len) in [("", 50), ("&limit=100", 100)] {
+        let response = send(
+            &recovered_app,
+            Method::GET,
+            &format!("{CATALOGUE}?accessProfile=reader{size}"),
+            Some(claims("reader", false)),
+            &[],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = body_json(response).await;
+        let items = page["items"].as_array().expect("release headers");
+        assert_eq!(items.len(), expected_len);
+        assert_eq!(items[0]["version"], 103);
+        assert_eq!(page["pageInfo"]["hasMore"], true);
+        let token = page["pageInfo"]["nextCursor"]
+            .as_str()
+            .expect("continuation");
+        if size.is_empty() {
+            for size in ["", "&limit=50"] {
+                let response = send(
+                    &recovered_app,
+                    Method::GET,
+                    &format!("{CATALOGUE}?accessProfile=reader&cursor={token}{size}"),
+                    Some(claims("reader", false)),
+                    &[],
+                    Vec::new(),
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::OK);
+                let page = body_json(response).await;
+                assert_eq!(page["items"].as_array().expect("release headers").len(), 50);
+                assert_eq!(page["items"][0]["version"], 53);
+                assert_eq!(page["pageInfo"]["hasMore"], true);
+                assert!(page["pageInfo"]["nextCursor"].is_string());
+            }
+        }
+    }
     database.cleanup().await;
 }
 
@@ -2996,8 +3154,8 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
         list_path,
         "get",
         &[
-            ("query", "$skiptoken", false),
-            ("query", "$top", false),
+            ("query", "cursor", false),
+            ("query", "limit", false),
             ("query", "accessProfile", false),
             ("header", "traceparent", false),
         ],
@@ -3338,10 +3496,35 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
             .await;
     assert_eq!(conflict["code"], "statistical_dataset.version_conflict");
 
+    let limit = operation_parameter(&reader_openapi, list_path, "get", "query", "limit");
+    assert_eq!(
+        limit["schema"],
+        json!({"type":"integer","minimum":1,"maximum":100,"default":50})
+    );
+    let cursor = operation_parameter(&reader_openapi, list_path, "get", "query", "cursor");
+    assert_eq!(cursor["schema"]["type"], "string");
+    for (query, code) in [
+        ("limit=0", "query.invalid"),
+        ("cursor=invalid", "query.cursor_invalid"),
+    ] {
+        let refused = send(
+            &app,
+            Method::GET,
+            &format!("{list_path}?accessProfile=reader&{query}"),
+            Some(claims("reader", false)),
+            &[],
+            Vec::new(),
+        )
+        .await;
+        let problem =
+            validate_openapi_json_response(&reader_openapi, list_path, "get", refused, 400).await;
+        assert_eq!(problem["code"], code);
+    }
+
     let list = send(
         &app,
         Method::GET,
-        "/v1/statistics/records-by-category/releases?accessProfile=reader&$top=10",
+        "/v1/statistics/records-by-category/releases?accessProfile=reader&limit=10",
         Some(claims("reader", false)),
         &[],
         Vec::new(),
@@ -3596,6 +3779,10 @@ async fn caller_filtered_openapi_hides_an_inaccessible_statistical_default() {
     let sole_reader =
         validate_openapi_json_response(&reader_openapi, list_path, "get", sole_reader, 200).await;
     assert_eq!(sole_reader["items"], json!([]));
+    assert_eq!(
+        sole_reader["pageInfo"],
+        json!({"hasMore":false,"nextCursor":null})
+    );
 
     // When no profile admits an omitted selector on :live, the route answers 403
     // profile.not-authorized (validating against OpenAPI) and journals a refusal.
