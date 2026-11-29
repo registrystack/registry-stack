@@ -852,7 +852,7 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
         )
         .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(body_json(response).await["code"], "query.cursor_invalid");
+        assert_eq!(body_json(response).await["code"], "query.cursor-invalid");
     }
     for (path, profile, status, code) in [
         (
@@ -865,7 +865,7 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
             "/v1/statistics/unknown/releases",
             "reader",
             StatusCode::NOT_FOUND,
-            "resource.not_found",
+            "resource.not-found",
         ),
     ] {
         let response = send(
@@ -3505,7 +3505,7 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
     assert_eq!(cursor["schema"]["type"], "string");
     for (query, code) in [
         ("limit=0", "query.invalid"),
-        ("cursor=invalid", "query.cursor_invalid"),
+        ("cursor=invalid", "query.cursor-invalid"),
     ] {
         let refused = send(
             &app,
