@@ -296,6 +296,30 @@ fn binding_digests_keep_the_shape_scheduling_records() {
 }
 
 #[test]
+fn root_targets_keep_their_authored_url_in_the_binding_digest() {
+    let (_directory, secrets) = keyed_secrets();
+    let activate_root = |url| {
+        let config = destination(url, 250, 3);
+        let (binding, digest_value) = activate_url_hook_destination(
+            SCHEDULING_BINDING_SCHEMA,
+            "events",
+            &config,
+            &secrets,
+            MAXIMUM_PAYLOAD_BYTES,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+        )
+        .unwrap();
+        assert_eq!(binding.request_target(), "/");
+        assert_eq!(digest_value["url"], url);
+        binding.binding_digest().to_owned()
+    };
+    assert_ne!(
+        activate_root("https://events.example.test"),
+        activate_root("https://events.example.test/"),
+    );
+}
+
+#[test]
 fn the_binding_schema_separates_digest_domains() {
     let (_directory, secrets) = keyed_secrets();
     let configured = BTreeMap::from([(
@@ -511,21 +535,23 @@ fn the_shared_check_reports_a_refused_fixed_path_before_signing_key_lookup() {
     let directory = tempfile::tempdir().expect("test directory");
     let secrets = SecretResolver::new([SecretProvider::File], directory.path())
         .expect("test resolver with a missing signing key");
-    let config = declared_destination(
+    for url in [
         "http://receiver:9000/hooks//events",
-        PRIVATE,
-        &["172.16.0.0/12"],
-    );
-    let diagnostics = check_url_hook_destination(&config, "/destinations/hooks/events");
-    assert_eq!(diagnostics.len(), 1);
-    let refusal = activate(&secrets, &config).expect_err("the path is refused");
-    assert_eq!(refusal.code(), Some("config.invalid-value"));
-    assert_eq!(refusal.code(), Some(diagnostics[0].code.as_str()));
-    assert_eq!(
-        refusal.pointer_under("/destinations/hooks").as_deref(),
-        Some(diagnostics[0].path.as_str())
-    );
-    assert_eq!(diagnostics[0].path, "/destinations/hooks/events/url");
+        "http://receiver:9000/hooks/./events",
+        "http://receiver:9000/hooks/%2e/events",
+    ] {
+        let config = declared_destination(url, PRIVATE, &["172.16.0.0/12"]);
+        let diagnostics = check_url_hook_destination(&config, "/destinations/hooks/events");
+        assert_eq!(diagnostics.len(), 1);
+        let refusal = activate(&secrets, &config).expect_err("the path is refused");
+        assert_eq!(refusal.code(), Some("config.invalid-value"));
+        assert_eq!(refusal.code(), Some(diagnostics[0].code.as_str()));
+        assert_eq!(
+            refusal.pointer_under("/destinations/hooks").as_deref(),
+            Some(diagnostics[0].path.as_str())
+        );
+        assert_eq!(diagnostics[0].path, "/destinations/hooks/events/url");
+    }
 }
 
 /// A retained delivery row is refused once its destination changed, so the
