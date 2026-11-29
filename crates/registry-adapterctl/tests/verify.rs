@@ -678,6 +678,46 @@ fn configured_private_ca_drives_a_real_https_probe() {
     assert_eq!(double.requests().len(), 1);
 }
 
+#[test]
+fn check_and_live_verify_refuse_plaintext_before_reading_the_ca() {
+    let (_root, project) = workspace("http://127.0.0.1:9", "TLS_PLAIN", "TLS_PLAIN");
+    let directory = Path::new(&project).parent().unwrap();
+    let runtime_path = directory.join("runtime.yaml");
+    let runtime = std::fs::read_to_string(&runtime_path).unwrap();
+    let runtime = runtime.replacen(
+        "    credential:\n",
+        "    tlsTrustProfile: fixture-ca\n    credential:\n",
+        1,
+    );
+    let runtime = runtime.replacen(
+        "allowedPrivateCidrs:\n",
+        &format!(
+            "outboundTls:\n  trustProfiles:\n    fixture-ca:\n      caBundleFile: {}\nallowedPrivateCidrs:\n",
+            directory.join("absent-ca.pem").display()
+        ),
+        1,
+    );
+    std::fs::write(&runtime_path, runtime).unwrap();
+
+    for mut arguments in [vec!["check"], vec!["verify", "--live"]] {
+        arguments.extend([
+            project.as_str(),
+            "--runtime",
+            runtime_path.to_str().unwrap(),
+        ]);
+        let (exit, report, stderr) = run_json(&arguments);
+        assert_ne!(exit, ExitCode::SUCCESS);
+        assert!(stderr.is_empty(), "{stderr:?}");
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 1, "{report}");
+        assert_eq!(
+            diagnostics[0]["code"],
+            "adapter.runtime.invalid-outbound-tls"
+        );
+        assert_eq!(diagnostics[0]["path"], "/endpoints/0/baseUrl");
+    }
+}
+
 /// The named acknowledgement admits exactly the pinned HTTPS source. The
 /// real TLS probe verifies the private CA and sends no source credential or
 /// caller-token header.

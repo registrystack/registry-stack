@@ -2117,6 +2117,35 @@ audit: {retentionDays: 90}
         }
     }
 
+    #[test]
+    fn facade_refuses_plaintext_source_tls_before_loading_ca() {
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let project = repository.join("products/adapter/examples/dhis2-tracker");
+        let profile = repository.join("products/adapter/profiles/breg-records/profile.yaml");
+        let pack = repository.join("products/adapter/packs/dhis2-tracker/pack.yaml");
+        let fixture = std::fs::read_to_string(project.join("runtime.example.yaml"))
+            .expect("the example runtime");
+        let directory = private_fixture_directory().expect("runtime directory");
+        let directory_path = directory.path().canonicalize().unwrap();
+        let runtime = directory_path.join("runtime.yaml");
+        let missing_ca = directory_path.join("absent-ca.pem");
+        let fixture = fixture
+            .replace("https://tracker.example.invalid", "http://127.0.0.1:9")
+            .replace(
+                "/etc/registry-adapter/trust/dhis2-private-ca.pem",
+                missing_ca.to_str().unwrap(),
+            );
+        write_test_runtime(&runtime, fixture);
+
+        match load(&project, Some(&profile), Some(&pack), &runtime).map(drop) {
+            Err(LoadError::Workspace(findings)) => assert!(
+                findings.contains("adapter.runtime.invalid-outbound-tls at /endpoints/0/baseUrl"),
+                "{findings}"
+            ),
+            other => panic!("expected the workspace to refuse plaintext source TLS: {other:?}"),
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn facade_file_provider_resolves_an_owner_only_secret() {
