@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { RegistryError, Transport, allPages } from '../core.ts'
+import { generate } from '../generate.ts'
 import { Client } from '../generated/adapter-dhis2-tracker.ts'
 
 const meta = {
@@ -261,6 +266,90 @@ test('Adapter decodes profile and protocol problem+json failures into RegistryEr
       && error.kind === 'unreachable'
       && error.status === 503
       && error.code === 'source.breaker'
+      && error.outcomeUnknown === false,
+  )
+})
+
+test('Adapter readOnly POST classifies dispatch failures and 5xx answers as known-outcome reads', async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-adapter-readonly-post-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const root = dirname(fileURLToPath(new URL('../generate.ts', import.meta.url)))
+  const source = readFileSync(
+    new URL('../../../products/adapter/fixtures/source-shapes/graphql-cursor-source/generated/openapi.json', import.meta.url),
+    'utf8',
+  )
+  const code = generate(source, { coreImport: join(root, 'core.ts'), schemaImport: join(root, 'schema.ts') })
+  const defStart = code.indexOf('const definitions')
+  const defBlock = code.slice(defStart, code.indexOf('\n])', defStart))
+  const definitions = Object.fromEntries(
+    [...defBlock.matchAll(/^ {2}\[("[^"]+"), JSON\.parse\((".*")\)\],$/gmu)]
+      .map(([, id, json]) => [JSON.parse(id!), JSON.parse(JSON.parse(json!))]),
+  )
+  assert.equal(definitions['cases-find.benefit_case']!.keyed, false)
+  assert.equal(definitions['cases-find.benefit_case']!.mutating, false)
+
+  const clientFile = join(dir, 'graphql-cursor-source.ts')
+  writeFileSync(clientFile, code)
+  const { Client: CasesClient } = await import(clientFile)
+  let step = 0
+  const client = new CasesClient(new Transport({
+    baseUrl: 'https://adapter.example',
+    token: () => 'fixture',
+    fetch: async (url, init) => {
+      assert.equal(init?.method, 'POST')
+      assert.equal(new URL(String(url)).pathname, '/v2/cases/benefit_case')
+      assert.equal(new Headers(init?.headers).has('idempotency-key'), false)
+      step += 1
+      if (step === 1) {
+        return Response.json({
+          cases: [{
+            applicant_national_id: 'ID-1',
+            opened_on: '2026-01-10',
+            programme: 'housing',
+            status: 'open',
+          }],
+        })
+      }
+      if (step === 2) throw new TypeError('network down')
+      if (step === 3) {
+        return Response.json(
+          { family: 'cases.breaker', message: 'the circuit protecting the case service is open', httpStatus: 503 },
+          { status: 503, headers: problemHeaders },
+        )
+      }
+      return Response.json(
+        { code: 'adapter.contract.unavailable', status: 503, title: 'Effective contract unavailable', requestId },
+        { status: 503, headers: problemHeaders },
+      )
+    },
+  }))
+
+  const ok = await client.call('cases-find.benefit_case', { body: { query: { status: 'open' } } })
+  assert.equal(ok.status, 200)
+  assert.equal(ok.data.cases.length, 1)
+
+  await assert.rejects(
+    client.call('cases-find.benefit_case', { body: { query: { status: 'open' } } }),
+    (error: unknown) => error instanceof RegistryError
+      && error.kind === 'unreachable'
+      && error.reason === 'network'
+      && error.outcomeUnknown === false,
+  )
+
+  await assert.rejects(
+    client.call('cases-find.benefit_case', { body: { query: { status: 'open' } } }),
+    (error: unknown) => error instanceof RegistryError
+      && error.kind === 'unreachable'
+      && error.status === 503
+      && error.outcomeUnknown === false,
+  )
+
+  await assert.rejects(
+    client.call('cases-find.benefit_case', { body: { query: { status: 'open' } } }),
+    (error: unknown) => error instanceof RegistryError
+      && error.kind === 'unreachable'
+      && error.status === 503
+      && error.code === 'adapter.contract.unavailable'
       && error.outcomeUnknown === false,
   )
 })

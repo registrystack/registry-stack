@@ -779,7 +779,8 @@
           {
             "bearerAuth": []
           }
-        ]
+        ],
+        "x-registry-adapter-readOnly": true
       }
     },
     "/v2/cases/benefit_case/{case_id}": {

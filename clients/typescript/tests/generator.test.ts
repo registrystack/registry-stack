@@ -510,3 +510,23 @@ test('generates typed, runnable clients for the authored GovStack Consultation a
   const opencrvsCode = generate(opencrvsSource, { coreImport: join(root, 'core.ts'), schemaImport: join(root, 'schema.ts') })
   assert.match(opencrvsCode, /"lookupBirthRegistrations":/u)
 })
+
+test('classifies x-registry-adapter-readOnly POST as read and refuses invalid or keyed forms', () => {
+  const readPost = endpoint({ 'x-registry-adapter-readOnly': true }, 'post')
+  const readDefs = definitionsOf(generate(JSON.stringify(readPost)))
+  assert.equal(readDefs.example!.keyed, false)
+  assert.equal(readDefs.example!.mutating, false)
+
+  const writePost = endpoint({ 'x-registry-adapter-readOnly': false }, 'post')
+  const writeDefs = definitionsOf(generate(JSON.stringify(writePost)))
+  assert.equal(writeDefs.example!.mutating, true)
+
+  const nonBoolean = endpoint({ 'x-registry-adapter-readOnly': 'true' }, 'post')
+  assert.throws(() => generate(JSON.stringify(nonBoolean)), /\/paths\/~1v1~1example\/post\/x-registry-adapter-readOnly/u)
+
+  const nonPost = endpoint({ 'x-registry-adapter-readOnly': true }, 'put')
+  assert.throws(() => generate(JSON.stringify(nonPost)), /\/paths\/~1v1~1example\/put\/x-registry-adapter-readOnly/u)
+
+  const keyedRead = endpoint({ 'x-registry-adapter-readOnly': true, parameters: [keyHeader] }, 'post')
+  assert.throws(() => generate(JSON.stringify(keyedRead)), /keyed read is not a listed receipt lookup/u)
+})
