@@ -525,8 +525,7 @@ fn encrypted_field_refuses_processing_row_boundaries_and_lookupless_selectors() 
     // A selector profile over an encrypted field is exact-match lookup and
     // must declare the blind index that serves it.
     let mut selector = encrypted_project();
-    selector["recordTypes"]["case"]["selectorProfiles"] =
-        json!([{"id":"by-secret","fields":["secret"]}]);
+    selector["recordTypes"]["case"]["lookups"] = json!([{"id":"by-secret","fields":["secret"]}]);
     selector["recordTypes"]["case"]["fields"][1]
         .as_object_mut()
         .unwrap()

@@ -3094,7 +3094,7 @@ fn lookup_grant_addition_uses_its_routed_authority_without_storage_ddl() {
     source["recordTypes"]["record"]
         .as_object_mut()
         .unwrap()
-        .remove("selectorProfiles");
+        .remove("lookups");
     source["accessProfiles"]
         .as_object_mut()
         .unwrap()
@@ -3104,7 +3104,7 @@ fn lookup_grant_addition_uses_its_routed_authority_without_storage_ddl() {
         compile_project(&project, &[], CompileProfile::Production).unwrap()
     };
     let previous = compile(&source);
-    source["recordTypes"]["record"]["selectorProfiles"] =
+    source["recordTypes"]["record"]["lookups"] =
         serde_json::json!([{"id":"by-code","fields":["code"]}]);
     source["accessProfiles"].as_object_mut().unwrap().insert("source".to_owned(), serde_json::json!({"principalClaim":"registry_principal","requiredScopes":["registry:source:lookup"],
         "permissions":{"records":[{"recordType":"record","operations":["lookup"],"readableFields":["code","status"],

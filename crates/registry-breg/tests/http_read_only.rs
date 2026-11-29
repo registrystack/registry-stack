@@ -115,7 +115,7 @@ recordTypes:
       - {id: administrative-area, type: string, required: true, maximumLength: 64, classification: restricted}
       - {id: local-household-number, type: int64, required: true, classification: restricted}
       - {id: private-note, type: string, required: false, maximumLength: 64, classification: restricted}
-    selectorProfiles:
+    lookups:
       - {id: by-household-code, fields: [household-code]}
       - {id: by-local-reference, fields: [administrative-area, local-household-number]}
       - {id: by-private-note, fields: [private-note]}

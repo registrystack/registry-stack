@@ -59,6 +59,24 @@ carry its Records, pending work, or audit history into the new database.
     crates/registry-bregctl/src/lib.rs, PRE_1_0_SCHEMA_RECOVERY;
     CONTRIBUTING.md, pre-1.0 compatibility contract. */}
 
+## Rebuild packages for lookups
+
+Write named Record type lookups under `lookups` in your project and module files.
+If a source preparation is pending, finish it with the release that wrote its journal before
+you edit the project. Refresh module locks with `bregctl project lock`.
+
+Predecessor loading checks the authored files and the compiled snapshot. Rebuild every package
+from before this change, including projects that declare no lookups. Keep earlier packages,
+databases, and audit journals for reconciliation. Use the current release to
+[check, test, and package](../breg/#check-test-package)
+an initial package, then [provision a fresh database](../breg/#provision-postgresql) and
+[activate the package](../breg/#activate-and-serve).
+
+{/* Evidence: crates/registry-breg/src/package.rs, load_predecessor_closure(),
+    parse_package_sources(), package_predecessor_governed_model();
+    crates/registry-breg/src/model.rs, CompiledEntity;
+    crates/registry-bregctl/src/prepare_source.rs, Pending::decode(). */}
+
 ## What changes safely and what needs review
 
 `bregctl` sorts every change between two packages into a class. A compatible additive change, such

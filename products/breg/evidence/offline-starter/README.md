@@ -6,7 +6,7 @@ Initialize this complete normalized project with `evidencectl init <directory>
 or running service. Initialization generates disposable owner-only local key
 material; the tracked project contains references only.
 
-`evidence.yaml` owns the SQLite Source binding, exact selector profile, derive
+`evidence.yaml` owns the SQLite Source binding, exact lookup, derive
 Function and `extract-record-active` definition. The pinned adapter pack owns the
 statement, response validation and fact extraction. `local-target.yaml` binds
 local process resources and names a placeholder path for the

@@ -4673,18 +4673,18 @@
             },
             "type": "array"
           },
+          "lookups": {
+            "items": {
+              "$ref": "#/$defs/SelectorProfileSource"
+            },
+            "type": "array"
+          },
           "mutationPolicy": {
             "$ref": "#/$defs/MutationPolicySource"
           },
           "readPaths": {
             "items": {
               "$ref": "#/$defs/ReadPathSource"
-            },
-            "type": "array"
-          },
-          "selectorProfiles": {
-            "items": {
-              "$ref": "#/$defs/SelectorProfileSource"
             },
             "type": "array"
           },
@@ -5054,6 +5054,12 @@
             },
             "type": "array"
           },
+          "lookups": {
+            "items": {
+              "$ref": "#/$defs/SelectorProfileSource"
+            },
+            "type": "array"
+          },
           "mutationMode": {
             "$ref": "#/$defs/MutationMode"
           },
@@ -5071,12 +5077,6 @@
           },
           "route": {
             "type": "string"
-          },
-          "selectorProfiles": {
-            "items": {
-              "$ref": "#/$defs/SelectorProfileSource"
-            },
-            "type": "array"
           },
           "temporal": {
             "$ref": "#/$defs/TemporalSource"

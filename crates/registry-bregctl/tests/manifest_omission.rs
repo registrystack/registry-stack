@@ -74,7 +74,7 @@ const PROJECT: &[u8] = br#"{
         }
       ],
       "constraints":[{"type":"unique","fields":["code"]}],
-      "selectorProfiles":[{"id":"by-code","fields":["code"]}]
+      "lookups":[{"id":"by-code","fields":["code"]}]
     },
     "target": {
       "primaryDataset":"targets",

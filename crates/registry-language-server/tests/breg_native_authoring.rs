@@ -236,6 +236,79 @@ fn module_extension_generated_identifier_scopes_use_the_extended_record_type() {
 }
 
 #[test]
+fn lookup_fields_and_permission_selectors_resolve_within_their_record_type() {
+    let registry = "registry.yaml";
+    let module = "modules/extra/module.yaml";
+    let project = Project::new(&[
+        file(
+            registry,
+            "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+kind: BRegProject
+project: {id: lookup-index}
+modules: {extra: {}}
+recordTypes:
+  item:
+    fields: [{id: <|field|>code, type: string}]
+    lookups: [{id: <|base|>by-code, fields: [code]}]
+    accessProfiles:
+      inline:
+        lookups: [{selector: <|inline|>by-code}]
+  other:
+    lookups: [{id: by-other-code, fields: []}]
+accessProfiles:
+  reader:
+    permissions:
+      records:
+        - recordType: item
+          lookups:
+            - {selector: <|project-permission|>by-extra}
+            - {selector: <|wrong-scope|>by-other-code}
+",
+        ),
+        file(
+            module,
+            "apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+kind: BRegModule
+id: extra
+extendRecordTypes:
+  item:
+    lookups: [{id: <|extension|>by-extra, fields: [<|extension-field|>code]}]
+    accessProfiles:
+      reader:
+        lookups: [{selector: <|extension-permission|>by-code}]
+",
+        ),
+    ]);
+    let index = ProjectIndex::load_product(project.root(), ProductKind::Breg).unwrap();
+    for (source, usage, target, declaration) in [
+        (registry, "inline", registry, "base"),
+        (registry, "project-permission", module, "extension"),
+        (module, "extension-field", registry, "field"),
+        (module, "extension-permission", registry, "base"),
+    ] {
+        let definitions =
+            index.definitions_at(&project.path(source), project.cursor(source, usage));
+        assert_eq!(definitions.len(), 1, "{usage}: {definitions:?}");
+        assert_eq!(definitions[0].path, project.path(target));
+        assert_eq!(
+            definitions[0].range.start,
+            project.cursor(target, declaration)
+        );
+    }
+
+    let position = project.cursor(registry, "project-permission");
+    let candidates = index.completions_at(&project.path(registry), position);
+    assert!(candidates.iter().any(|item| item.label == "by-code"));
+    assert!(candidates.iter().any(|item| item.label == "by-extra"));
+    assert!(!candidates.iter().any(|item| item.label == "by-other-code"));
+    assert!(index.diagnostics().iter().any(|diagnostic| {
+        diagnostic.path == project.path(registry)
+            && diagnostic.range.start == project.cursor(registry, "wrong-scope")
+            && diagnostic.message.contains("BReg lookup")
+    }));
+}
+
+#[test]
 fn manifest_competent_authority_reports_an_unresolved_reference() {
     let project = Project::new(&[file(
         "registry.yaml",

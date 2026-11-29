@@ -1170,6 +1170,7 @@
       "hooks": {},
       "id": "directory-entry",
       "indexes": {},
+      "lookups": {},
       "moduleOrigins": {},
       "mutationMode": "mutable",
       "mutationPolicy": {},
@@ -1178,7 +1179,6 @@
       "relationships": {},
       "revision": "sha256:e71d4b035e29425de197e952f1acfc4711d2e9a418b23a038e8fec525740c91b",
       "route": "directory-entries",
-      "selectorProfiles": {},
       "sourceModule": null,
       "temporal": null,
       "tombstone": false
@@ -1352,6 +1352,7 @@
       "hooks": {},
       "id": "facility",
       "indexes": {},
+      "lookups": {},
       "moduleOrigins": {},
       "mutationMode": "mutable",
       "mutationPolicy": {
@@ -1382,7 +1383,6 @@
       },
       "revision": "sha256:79cde2b1615cc8e6c537ec313ab3b9394fae8917b87e651a771caf87b3a6aeca",
       "route": "facilities",
-      "selectorProfiles": {},
       "sourceModule": null,
       "temporal": null,
       "tombstone": false
@@ -1478,6 +1478,7 @@
           "operator"
         ]
       },
+      "lookups": {},
       "moduleOrigins": {},
       "mutationMode": "create-only",
       "mutationPolicy": {},
@@ -1507,7 +1508,6 @@
       },
       "revision": "sha256:c96af95e58e87cae1572a6d53b9442216103af7f0941a32322e6dc82a067632a",
       "route": "facility-assignments",
-      "selectorProfiles": {},
       "sourceModule": null,
       "temporal": null,
       "tombstone": false
@@ -1605,6 +1605,7 @@
       "hooks": {},
       "id": "operator",
       "indexes": {},
+      "lookups": {},
       "moduleOrigins": {},
       "mutationMode": "mutable",
       "mutationPolicy": {},
@@ -1624,7 +1625,6 @@
       },
       "revision": "sha256:53fe18fc724aed52600ba3b4a34502bbfb84c24e0cb819c6f5608eb6ee8fa471",
       "route": "operators",
-      "selectorProfiles": {},
       "sourceModule": null,
       "temporal": null,
       "tombstone": false
@@ -1641,6 +1641,6 @@
       "protocol": "id.registrystack.org/protocols/review/v1"
     }
   ],
-  "revision": "sha256:487fd3b726d530a3f6e16bff03e73c3d34ea4ed961a097b12d6930eacd3ccbdc",
+  "revision": "sha256:784638fefe3c602470e3240785a49fea1c3efdf38008ca6feb771a9bfe77eaf2",
   "statisticalDatasets": []
 }

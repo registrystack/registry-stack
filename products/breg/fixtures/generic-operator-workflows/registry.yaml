@@ -111,12 +111,12 @@ recordTypes:
     # indexes `code`, and the compiler indexes every reference such as `group`.
     indexes:
       - {id: record-status, fields: [status]}
-    # A selector profile names an exact-match question a caller may ask by
+    # A lookup names an exact-match question a caller may ask by
     # value, rather than a filter over a listing. Every field it names must
     # refuse the empty value, which is why `code` declares `minimumLength: 1` above.
     # `bregctl generate evidence-source` exports one Evidence source per
     # selector an access profile grants a lookup on.
-    selectorProfiles:
+    lookups:
       - {id: by-code, fields: [code]}
 
 # A token selects one profile per request, and that profile decides everything

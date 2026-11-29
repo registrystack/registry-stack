@@ -58,9 +58,9 @@ pub(super) struct PrepareSourceArgs {
     /// Fresh lookup-only access profile ID for the selected Record type and facts.
     #[arg(long, default_value = "evidence-source")]
     access_profile: String,
-    /// Fresh selector profile ID for the selected unique identifier.
+    /// Fresh lookup ID for the selected unique identifier.
     #[arg(long, default_value = "evidence-source")]
-    selector_profile: String,
+    lookup: String,
     /// Technical Evidence source identity used to validate the exact export.
     #[arg(long, default_value = "evidence-source")]
     source_id: String,
@@ -80,7 +80,7 @@ fn evidence_source_options(
     registry_breg::evidence_source::EvidenceSourceOptions {
         access_profile: args.access_profile.clone(),
         entity,
-        selectors: vec![args.selector_profile.clone()],
+        selectors: vec![args.lookup.clone()],
         fields: args.readable_fields.clone(),
         source_id: args.source_id.clone(),
         connection: args.connection.clone(),
@@ -221,7 +221,7 @@ pub(super) fn run(args: PrepareSourceArgs) -> Result<Value> {
     let _lock = private::lock(&run.state.join("prepare-source.lock"))?;
     let journal = run.state.join("source-preparation.json");
     if journal.exists() {
-        let pending: Pending = serde_json::from_slice(&private::read(&journal, 8 * MAX_BYTES)?)?;
+        let pending = Pending::decode(&private::read(&journal, 8 * MAX_BYTES)?)?;
         pending.finish(&run, &journal)?;
         return Ok(pending.report);
     }
@@ -317,11 +317,9 @@ fn prepare_successor(
 ) -> Result<Pending> {
     let compiled = baseline.registry;
     let entity_id = args.entity.as_ref().context("select --record-type")?;
-    for value in [&args.client, &args.access_profile, &args.selector_profile] {
+    for value in [&args.client, &args.access_profile, &args.lookup] {
         if registry_platform_yaml::LocalId::new(value.as_str()).is_err() {
-            bail!(
-                "client, access profile and selector profile IDs must be bounded local identifiers"
-            );
+            bail!("client, access profile and lookup IDs must be bounded local identifiers");
         }
     }
     let selector = args
@@ -418,16 +416,16 @@ fn prepare_successor(
     } else {
         json!({"kind":"all-records"})
     };
-    if entity["selectorProfiles"].is_null() {
-        entity["selectorProfiles"] = json!([]);
+    if entity["lookups"].is_null() {
+        entity["lookups"] = json!([]);
     }
-    let selectors = entity["selectorProfiles"]
+    let lookups = entity["lookups"]
         .as_array_mut()
-        .context("selector profiles must be an array")?;
-    if selectors.iter().any(|s| s["id"] == args.selector_profile) {
-        bail!("selector profile already exists; choose a fresh ID");
+        .context("lookups must be an array")?;
+    if lookups.iter().any(|lookup| lookup["id"] == args.lookup) {
+        bail!("lookup already exists; choose a fresh ID");
     }
-    selectors.push(json!({"id":args.selector_profile,"fields":[selector]}));
+    lookups.push(json!({"id":args.lookup,"fields":[selector]}));
     let registry = docs
         .get_mut("registry.yaml")
         .context("registry document missing")?;
@@ -449,7 +447,7 @@ fn prepare_successor(
     registry["accessProfiles"].as_object_mut().context("access profiles missing")?.insert(args.access_profile.clone(), json!({
         "principalClaim":baseline.principal_claim,"requiredScopes":[scope],"requesterClients":[args.client],"requiredPurposes":["evidence-source-read"],
         "permissions":{"records":[{"recordType":entity_id,"operations":["lookup"],"readableFields":grant_fields,
-            "lookups":[{"selector":args.selector_profile,"valueOrigin":"request"}],"rowBoundaries":row_boundaries}]}}));
+            "lookups":[{"selector":args.lookup,"valueOrigin":"request"}],"rowBoundaries":row_boundaries}]}}));
 
     let people = plan["people"]
         .as_object_mut()
@@ -507,7 +505,7 @@ fn prepare_successor(
     check_policy_only(&migration)?;
     report["client"] = json!(args.client);
     report["accessProfile"] = json!(args.access_profile);
-    report["selectorProfile"] = json!(args.selector_profile);
+    report["lookup"] = json!(args.lookup);
     report["rowScope"] = row_scope;
     report["scopes"] = json!([scope]);
     report["status"] = json!(if args.apply { "prepared" } else { "preview" });
@@ -555,6 +553,15 @@ struct Pending {
 }
 
 impl Pending {
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        let pending: Self = serde_json::from_slice(bytes)?;
+        ensure!(
+            pending.report["lookup"].is_string() && pending.report.get("selectorProfile").is_none(),
+            "Complete the pending source preparation with the bregctl release that wrote it."
+        );
+        Ok(pending)
+    }
+
     fn finish(&self, run: &BregRun, journal: &Path) -> Result<()> {
         let registry = run.project.join("registry.yaml");
         let registry_pending = self.registry.pending(&registry)?;

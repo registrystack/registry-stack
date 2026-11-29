@@ -9767,7 +9767,7 @@ fn generate_requested(
             .map(|artifact| artifact_report(&artifact.path, &artifact.media_type, &artifact.bytes))
             .collect(),
         explanation: Some(
-            json!({"sourceId":options.source_id,"connection":options.connection,"behaviorRevision":export.behavior_revision,"selectorProfiles":export.selector_profiles,"additionalIdentityFields":export.identity_fields}),
+            json!({"sourceId":options.source_id,"connection":options.connection,"behaviorRevision":export.behavior_revision,"lookups":export.selector_profiles,"additionalIdentityFields":export.identity_fields}),
         ),
         next_steps: vec![],
     })
@@ -13880,13 +13880,7 @@ fn write_source_preparation(
     }
     let mut lines = report::Lines::new();
     lines.lead("BReg development Evidence source");
-    for key in [
-        "status",
-        "project",
-        "client",
-        "accessProfile",
-        "selectorProfile",
-    ] {
+    for key in ["status", "project", "client", "accessProfile", "lookup"] {
         if let Some(value) = report[key].as_str() {
             lines.pairs(&[(key, value.to_owned())]);
         }

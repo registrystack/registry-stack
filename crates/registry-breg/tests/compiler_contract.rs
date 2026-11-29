@@ -1722,7 +1722,7 @@ fn derived_fields_selectors_and_read_paths_compile_to_route_specific_inventories
             {"id":"registry-derived-key-cardinality","type":"int64","classification":"restricted"}
           ]
         }],
-        "selectorProfiles":[
+        "lookups":[
           {"id":"by-local-reference","fields":["administrative-area","local-household-number"]}
         ],
         "readPaths":[{"id":"people","through":"group-membership","to":"person","route":"people"}]
@@ -8373,7 +8373,7 @@ fn selector_project(fields: &str) -> Vec<u8> {
               {{"id":"area","type":"string","maximumLength":32,"classification":"internal"}},
               {{"id":"location","type":"crs84-point","precision":6,"classification":"internal"}}
             ],
-            "selectorProfiles":[{{"id":"by-code","fields":{fields}}}]
+            "lookups":[{{"id":"by-code","fields":{fields}}}]
           }}}},
           "accessProfiles":{{"operator":{{"default":true,"principalClaim":"sub","requiredScopes":"unrestricted","permissions":{{"records":[{{
               "rowBoundaries": "unrestricted", "recordType":"record","operations":["get"],"readableFields":["code","area"]
@@ -8385,6 +8385,123 @@ fn selector_project(fields: &str) -> Vec<u8> {
 }
 
 #[test]
+fn lookup_project_reader_uses_current_spelling() {
+    let project = parse_project_yaml(&selector_project(r#"["code"]"#)).unwrap();
+    let authored = serde_json::to_value(&project).unwrap();
+    let record = &authored["recordTypes"]["record"];
+    assert_eq!(
+        record["lookups"],
+        json!([{"id":"by-code","fields":["code"]}])
+    );
+    assert!(record.get("selectorProfiles").is_none());
+}
+
+#[test]
+fn lookup_module_reader_uses_current_spelling_for_new_and_extended_record_types() {
+    let project: Value = serde_json::from_slice(&selector_project(r#"["code"]"#)).unwrap();
+    let record = &project["recordTypes"]["record"];
+    let module = lookup_module(record);
+    let parsed = parse_module_yaml(&serde_json::to_vec(&module).unwrap()).unwrap();
+    let authored = serde_json::to_value(&parsed).unwrap();
+    assert_eq!(
+        authored["recordTypes"]["record"]["lookups"],
+        record["lookups"]
+    );
+    assert_eq!(
+        authored["extendRecordTypes"]["other"]["lookups"],
+        module["extendRecordTypes"]["other"]["lookups"]
+    );
+}
+
+#[test]
+fn lookup_compiled_record_and_provenance_round_trip_only_current_spelling() {
+    use registry_breg::model::{CompiledEntity, CompiledEntityModuleOrigins};
+
+    let compiled = compile_json(&selector_project(r#"["code"]"#)).unwrap();
+    let record = &compiled.entities()["record"];
+    let mut wire = serde_json::to_value(record).unwrap();
+    assert_eq!(wire["lookups"]["by-code"]["fields"], json!(["code"]));
+    assert_eq!(
+        serde_json::from_value::<CompiledEntity>(wire.clone()).unwrap(),
+        *record
+    );
+
+    let mut origins = CompiledEntityModuleOrigins::default();
+    origins
+        .selector_profiles
+        .insert("by-code".into(), "lookup-module".into());
+    let mut provenance = serde_json::to_value(&origins).unwrap();
+    assert_eq!(provenance, json!({"lookups": {"by-code": "lookup-module"}}));
+    assert_eq!(
+        serde_json::from_value::<CompiledEntityModuleOrigins>(provenance.clone()).unwrap(),
+        origins
+    );
+
+    add_old_lookup_spelling(&mut wire, true);
+    add_old_lookup_spelling(&mut provenance, true);
+    assert!(serde_json::from_value::<CompiledEntity>(wire.clone()).is_err());
+    assert!(serde_json::from_value::<CompiledEntityModuleOrigins>(provenance.clone()).is_err());
+    wire.as_object_mut().unwrap().remove("lookups");
+    provenance.as_object_mut().unwrap().remove("lookups");
+    assert!(serde_json::from_value::<CompiledEntity>(wire).is_err());
+    assert!(serde_json::from_value::<CompiledEntityModuleOrigins>(provenance).is_err());
+}
+
+#[test]
+fn lookup_readers_refuse_old_spelling_even_with_the_current_member_present() {
+    let project: Value = serde_json::from_slice(&selector_project(r#"["code"]"#)).unwrap();
+    for mixed in [false, true] {
+        let mut authored = project.clone();
+        add_old_lookup_spelling(&mut authored["recordTypes"]["record"], mixed);
+        let bytes = serde_json::to_vec(&authored).unwrap();
+        let failure = parse_project_yaml(&bytes).expect_err("old project member is refused");
+        assert_unknown_lookup_key(&failure, "project.recordTypes.record.selectorProfiles");
+
+        for (collection, id) in [("recordTypes", "record"), ("extendRecordTypes", "other")] {
+            let mut module = lookup_module(&project["recordTypes"]["record"]);
+            add_old_lookup_spelling(&mut module[collection][id], mixed);
+            let bytes = serde_json::to_vec(&module).unwrap();
+            let failure = parse_module_yaml(&bytes).expect_err("old module member is refused");
+            assert_unknown_lookup_key(
+                &failure,
+                &format!("module.{collection}.{id}.selectorProfiles"),
+            );
+        }
+    }
+}
+
+fn lookup_module(record: &Value) -> Value {
+    json!({
+        "apiVersion": MODULE_API_VERSION,
+        "kind": MODULE_KIND,
+        "id": "lookup-module",
+        "version": "1",
+        "recordTypes": {"record": record},
+        "extendRecordTypes": {"other": {"lookups": [{"id":"by-code","fields":["code"]}]}}
+    })
+}
+
+fn add_old_lookup_spelling(record: &mut Value, mixed: bool) {
+    let object = record.as_object_mut().unwrap();
+    let lookup = if mixed {
+        object["lookups"].clone()
+    } else {
+        object.remove("lookups").unwrap()
+    };
+    object.insert("selectorProfiles".into(), lookup);
+}
+
+fn assert_unknown_lookup_key(failure: &CompileFailure, path: &str) {
+    assert!(
+        failure.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "config.unknown-key" && diagnostic.path == path
+        }),
+        "{path}: {:?}",
+        failure.diagnostics()
+    );
+}
+
+#[test]
 fn selector_profile_field_refusals_separate_unknown_names_from_cardinality() {
     let failure = compile_json(&selector_project(r#"["code","missing-field"]"#))
         .expect_err("an unknown selector field is refused");
@@ -8393,10 +8510,7 @@ fn selector_profile_field_refusals_separate_unknown_names_from_cardinality() {
         .iter()
         .find(|item| item.code == "breg.selector-profile.fields-unknown")
         .unwrap_or_else(|| panic!("the unknown selector field is named: {failure:?}"));
-    assert_eq!(
-        diagnostic.path,
-        "recordTypes[id=record].selectorProfiles[].fields"
-    );
+    assert_eq!(diagnostic.path, "recordTypes[id=record].lookups[].fields");
     assert!(
         diagnostic.message.contains("`missing-field`"),
         "{diagnostic:?}"

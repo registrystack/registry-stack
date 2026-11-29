@@ -3,7 +3,7 @@ kind: EvidenceProject
 project:
   id: farmer-provider
   version: "1"
-selectorProfiles:
+lookups:
   farmer-number-v1:
     maximumAggregateBytes: 128
     fields:

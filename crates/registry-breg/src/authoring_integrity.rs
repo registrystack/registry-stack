@@ -362,7 +362,7 @@ fn entity_integrity(
         (
             "breg.selector-profile.id-collision",
             indexed_ids(
-                &format!("{base}/selectorProfiles"),
+                &format!("{base}/lookups"),
                 &entity.selector_profiles,
                 |item| &item.id,
             ),
@@ -447,7 +447,7 @@ fn extension_integrity(
             |item| &item.id,
         ));
         target.selectors.extend(indexed_ids(
-            &format!("{base}/selectorProfiles"),
+            &format!("{base}/lookups"),
             &entity.selector_profiles,
             |item| &item.id,
         ));
@@ -497,7 +497,7 @@ fn extension_integrity(
             |item| &item.id,
         ));
         target.selectors.extend(indexed_ids(
-            &format!("{base}/selectorProfiles"),
+            &format!("{base}/lookups"),
             &extension.selector_profiles,
             |item| &item.id,
         ));

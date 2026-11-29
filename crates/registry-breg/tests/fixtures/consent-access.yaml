@@ -44,7 +44,7 @@ recordTypes:
     fields:
     - {id: given-name, type: string, maximumLength: 80, required: true, classification: restricted}
     - {id: district, type: string, maximumLength: 80, required: true, classification: internal}
-    selectorProfiles:
+    lookups:
     - id: given-name
       fields: [given-name]
     readPaths:
@@ -72,7 +72,7 @@ recordTypes:
     fields:
     - {id: person, type: reference, target: person, required: true, classification: restricted}
     - {id: programme, type: string, maximumLength: 80, required: true, classification: internal}
-    selectorProfiles:
+    lookups:
     - id: programme
       fields: [programme]
     readPaths:

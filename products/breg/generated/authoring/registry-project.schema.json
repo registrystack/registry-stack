@@ -3635,7 +3635,7 @@
           "type": "string"
         },
         "authorities": {
-          "description": "The identified public authorities the Manifest names. The public\nservice names its competent authority from this list by id.",
+          "description": "The identified public authorities the Manifest names. Each public\nservice names its competent authority from this list by id.",
           "items": {
             "$ref": "#/$defs/ManifestProjectionAuthoritySource"
           },
@@ -3672,8 +3672,11 @@
           },
           "type": "array"
         },
-        "publicService": {
-          "$ref": "#/$defs/ManifestProjectionPublicServiceSource"
+        "publicServices": {
+          "items": {
+            "$ref": "#/$defs/ManifestProjectionPublicServiceSource"
+          },
+          "type": "array"
         },
         "vocabularies": {
           "default": [],
@@ -3688,7 +3691,7 @@
         "classificationCeiling",
         "catalog",
         "authorities",
-        "publicService",
+        "publicServices",
         "datasets",
         "dataServices"
       ],
@@ -6658,6 +6661,12 @@
             },
             "type": "array"
           },
+          "lookups": {
+            "items": {
+              "$ref": "#/$defs/SelectorProfileSource"
+            },
+            "type": "array"
+          },
           "mutationMode": {
             "$ref": "#/$defs/MutationMode"
           },
@@ -6675,12 +6684,6 @@
           },
           "route": {
             "type": "string"
-          },
-          "selectorProfiles": {
-            "items": {
-              "$ref": "#/$defs/SelectorProfileSource"
-            },
-            "type": "array"
           },
           "temporal": {
             "$ref": "#/$defs/TemporalSource"

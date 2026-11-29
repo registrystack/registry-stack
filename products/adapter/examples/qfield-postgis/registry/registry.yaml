@@ -54,7 +54,7 @@ recordTypes:
               name: {type: string, minLength: 1, maxLength: 80}
     constraints:
       - {type: unique, fields: [source-submission-id]}
-    selectorProfiles:
+    lookups:
       - {id: by-source-submission, fields: [source-submission-id]}
 
 actions:

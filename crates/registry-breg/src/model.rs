@@ -1101,6 +1101,7 @@ pub struct CompiledEntity {
     pub derived_fields: BTreeMap<String, CompiledDerivedField>,
     pub derived_relations: BTreeMap<String, CompiledDerivedRelation>,
     pub source_relation: CompiledSourceRelation,
+    #[serde(rename = "lookups")]
     pub selector_profiles: BTreeMap<String, CompiledSelectorProfile>,
     /// Write-once file slots keyed by slot id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1380,7 +1381,11 @@ pub struct CompiledEntityModuleOrigins {
     pub indexes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub access_profiles: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        rename = "lookups"
+    )]
     pub selector_profiles: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub timers: BTreeMap<String, String>,

@@ -264,7 +264,7 @@
       }
     ]
   },
-  "modules": {"business-establishment-summary":{"digest":"sha256:58d59ca93ad00732efb648e7dbe1bd4ddf2bc93087c01e81816058e8d88993c3","version":"0.1.0"},"business-establishments-core":{"digest":"sha256:a7c3694b8c082d4d1b3734346c2d17a7157b17788116ff0bd78c3054960a8972","version":"0.1.0"}},
+  "modules": {"business-establishment-summary":{"digest":"sha256:58d59ca93ad00732efb648e7dbe1bd4ddf2bc93087c01e81816058e8d88993c3","version":"0.1.0"},"business-establishments-core":{"digest":"sha256:dbb3b5f86d2d6c7df9d0db1c02c21eb0752b191d394ae1db397e44a6b2698db7","version":"0.1.0"}},
   "accessProfiles": {
     "business-operator": {
       "default": true,

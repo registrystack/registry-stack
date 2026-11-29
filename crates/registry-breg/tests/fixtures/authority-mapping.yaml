@@ -11,7 +11,7 @@ recordTypes:
     classification: internal
     fields:
       - {id: label, type: string, maximumLength: 32, required: true, classification: internal}
-    selectorProfiles:
+    lookups:
       - id: label
         fields: [label]
     constraints:

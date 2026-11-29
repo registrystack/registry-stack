@@ -117,7 +117,7 @@ recordTypes:
     tombstone: true
     classification: restricted
     batch: {maximumItems: 10, maximumBytes: 65536}
-    selectorProfiles:
+    lookups:
       - {id: by-secret, fields: [secret]}
     fields:
       - {id: jurisdiction, type: string, maximumLength: 32, required: true, classification: public}

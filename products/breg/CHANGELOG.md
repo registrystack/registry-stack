@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- BREAKING: Record type lookup declarations, compiled snapshots, and export reports use `lookups`. Source preparation reports one `lookup` and takes `--lookup`. Migration: finish any pending source preparation with its matching release, replace `selectorProfiles` with `lookups`, `selectorProfile` with `lookup`, and `--selector-profile` with `--lookup` in authoring and tooling, refresh module locks, then build an initial package for a fresh database.
 - BREAKING: BReg Manifest projections accept a list of public services.
   Migration: rename `manifestProjection.publicService` to
   `manifestProjection.publicServices` and wrap the existing object in a list.

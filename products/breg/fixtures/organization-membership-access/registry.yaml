@@ -92,7 +92,7 @@
           "classification": "internal"
         }
       ],
-      "selectorProfiles": [
+      "lookups": [
         {
           "id": "label",
           "fields": [

@@ -1468,7 +1468,7 @@ fn collect_entity_local_ids<'a>(
             .iter()
             .map(|selector| SourcedLocalId {
                 id: selector.id.clone(),
-                path: format!("{path}.selectorProfiles[id={}].id", selector.id),
+                path: format!("{path}.lookups[id={}].id", selector.id),
                 source,
             }),
     );
@@ -1570,7 +1570,7 @@ fn collect_extension_local_ids<'a>(
                 .iter()
                 .map(|selector| SourcedLocalId {
                     id: selector.id.clone(),
-                    path: format!("{path}.selectorProfiles[id={}].id", selector.id),
+                    path: format!("{path}.lookups[id={}].id", selector.id),
                     source: Some(source),
                 }),
         );
@@ -3852,7 +3852,7 @@ fn merge_extension(
         &extension.selector_profiles,
         |value| value.id.as_str(),
         "breg.extension.selector-profile-duplicate",
-        "modules[].extendRecordTypes[].selectorProfiles[].id",
+        "modules[].extendRecordTypes[].lookups[].id",
         "a selector profile identifier is contributed more than once",
         errors,
     );
@@ -5714,11 +5714,11 @@ fn validate_selector_profiles(entity: &EntitySource, errors: &mut Vec<Diagnostic
     let fields = stored_field_map(entity);
     let mut ids = BTreeSet::new();
     for selector in &entity.selector_profiles {
-        validate_id(&selector.id, "recordTypes[].selectorProfiles[].id", errors);
+        validate_id(&selector.id, "recordTypes[].lookups[].id", errors);
         if !ids.insert(selector.id.as_str()) {
             errors.push(Diagnostic::error(
                 "breg.selector-profile.id-duplicate",
-                "recordTypes[].selectorProfiles[].id",
+                "recordTypes[].lookups[].id",
                 "a selector profile identifier is duplicated",
             ));
         }
@@ -5726,7 +5726,7 @@ fn validate_selector_profiles(entity: &EntitySource, errors: &mut Vec<Diagnostic
         if selector.fields.is_empty() || selector.fields.len() > 16 {
             errors.push(Diagnostic::error(
                 "breg.selector-profile.fields-invalid",
-                "recordTypes[].selectorProfiles[].fields",
+                "recordTypes[].lookups[].fields",
                 &format!(
                     "selector profile `{}` names {} fields; a selector profile must name one to sixteen stored fields",
                     selector.id,
@@ -5739,7 +5739,7 @@ fn validate_selector_profiles(entity: &EntitySource, errors: &mut Vec<Diagnostic
         if !duplicates.is_empty() {
             errors.push(Diagnostic::error(
                 "breg.selector-profile.fields-duplicate",
-                "recordTypes[].selectorProfiles[].fields",
+                "recordTypes[].lookups[].fields",
                 &format!(
                     "selector profile `{}` repeats {}; name each stored field once",
                     selector.id,
@@ -5757,7 +5757,7 @@ fn validate_selector_profiles(entity: &EntitySource, errors: &mut Vec<Diagnostic
         if !unknown.is_empty() {
             errors.push(Diagnostic::error(
                 "breg.selector-profile.fields-unknown",
-                "recordTypes[].selectorProfiles[].fields",
+                "recordTypes[].lookups[].fields",
                 &format!(
                     "selector profile `{}` names {}, which record type `{}` does not store; a selector profile may name only stored fields",
                     selector.id,
@@ -5793,7 +5793,7 @@ fn validate_selector_profiles(entity: &EntitySource, errors: &mut Vec<Diagnostic
         if !spatial.is_empty() {
             errors.push(Diagnostic::error(
                 "breg.selector-profile.field-type-unsupported",
-                "recordTypes[].selectorProfiles[].fields",
+                "recordTypes[].lookups[].fields",
                 &format!(
                     "CRS84 geometry fields cannot be selector fields; {} must leave selector profile `{}`, use spatialQueries.bbox for bounded spatial search",
                     quoted_list(&spatial),
@@ -5803,7 +5803,7 @@ fn validate_selector_profiles(entity: &EntitySource, errors: &mut Vec<Diagnostic
         } else if !unsupported.is_empty() {
             errors.push(Diagnostic::error(
                 "breg.selector-profile.field-type-unsupported",
-                "recordTypes[].selectorProfiles[].fields",
+                "recordTypes[].lookups[].fields",
                 &format!(
                     "selector profile fields must use supported scalar stored types; {} in selector profile `{}` does not qualify",
                     quoted_list(&unsupported),
@@ -5826,7 +5826,7 @@ fn validate_selector_profiles(entity: &EntitySource, errors: &mut Vec<Diagnostic
         if !without_lookup.is_empty() {
             errors.push(Diagnostic::error(
                 "breg.selector-profile.encrypted-lookup-required",
-                "recordTypes[].selectorProfiles[].fields",
+                "recordTypes[].lookups[].fields",
                 &format!(
                     "an encrypted selector field requires a declared lookup; {} in selector profile `{}` declares none",
                     quoted_list(&without_lookup),

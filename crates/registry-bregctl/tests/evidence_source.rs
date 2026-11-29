@@ -96,6 +96,26 @@ fn explicit_pack_authentication_is_emitted() {
 }
 
 #[test]
+fn prepare_source_uses_the_lookup_flag() {
+    let run = |flag: &str| {
+        Command::new(env!("CARGO_BIN_EXE_bregctl"))
+            .args(["prepare-source", flag, "by-code", "--help"])
+            .output()
+            .unwrap()
+    };
+    let current = run("--lookup");
+    assert!(current.status.success(), "{:?}", current);
+    let help = String::from_utf8(current.stdout).unwrap();
+    assert!(help.contains("--lookup <LOOKUP>"), "{help}");
+    assert!(!help.contains("--selector-profile"), "{help}");
+    let old = run("--selector-profile");
+    assert!(!old.status.success(), "{old:?}");
+    assert!(String::from_utf8(old.stderr)
+        .unwrap()
+        .contains("unexpected argument --selector-profile"));
+}
+
+#[test]
 fn native_export_is_create_only_and_reports_selected_contract() {
     let temp = tempfile::tempdir().unwrap();
     let destination = temp.path().canonicalize().unwrap().join("export");
@@ -108,12 +128,10 @@ fn native_export_is_create_only_and_reports_selected_contract() {
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["explanation"]["connection"], "registry");
     assert_eq!(
-        report["explanation"]["selectorProfiles"]
-            .as_object()
-            .unwrap()
-            .len(),
+        report["explanation"]["lookups"].as_object().unwrap().len(),
         2
     );
+    assert!(report["explanation"].get("selectorProfiles").is_none());
     let manifest = fs::read(destination.join("source-export.json")).unwrap();
     let source: Value = serde_norway::from_slice(
         &fs::read(destination.join("sources/registry-status.yaml")).unwrap(),
@@ -202,10 +220,7 @@ fn an_explicit_lookup_project_exports_an_evidence_source_without_edits() {
     );
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(
-        report["explanation"]["selectorProfiles"]
-            .as_object()
-            .unwrap()
-            .len(),
+        report["explanation"]["lookups"].as_object().unwrap().len(),
         1
     );
     assert!(destination.join("sources/registry-status.yaml").exists());

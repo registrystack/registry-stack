@@ -89,7 +89,7 @@ fn lookups_and_gets_are_not_governed() {
         json!([{"fields":["national-id"]}]),
         json!(["get", "list", "lookup"]),
     );
-    value["recordTypes"]["person"]["selectorProfiles"] =
+    value["recordTypes"]["person"]["lookups"] =
         json!([{"id":"by-national-id","fields":["national-id"]}]);
     value["accessProfiles"]["registrar"]["permissions"]["records"][0]["lookups"] =
         json!([{"selector":"by-national-id","valueOrigin":"request"}]);

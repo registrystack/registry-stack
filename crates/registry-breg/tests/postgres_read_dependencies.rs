@@ -406,7 +406,7 @@ fn compiled_registry(
                 {"id":"tenant","type":"string","required":true,"maximumLength":32,"classification":"internal"},
                 {"id":"amount","type":"int64","required":true,"classification":"internal"}
             ],
-            "selectorProfiles":[{"id":"by-code","fields":["code"]}],
+            "lookups":[{"id":"by-code","fields":["code"]}],
             "derived":[
                 {"id":"status","sql":"status.sql","key":"id","execution":"live","fields":[{"id":"active","type":"boolean","classification":"internal"}]},
                 {"id":"population","sql":"population.sql","key":"id","execution":"live","fields":[{"id":"population","type":"int64","classification":"internal"}]}

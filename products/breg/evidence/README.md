@@ -36,7 +36,7 @@ bregctl generate evidence-source ./registry \
 evidencectl source import ./registry-status-export --project ./evidence
 ```
 
-Import adds the normalized Source, selector profiles and pinned adapter-pack
+Import adds the normalized Source, lookups and pinned adapter-pack
 closure to the project. It supplies no assertion, derive Function or caller
 grant. The existing offline definition remains independently runnable.
 
