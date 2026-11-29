@@ -312,7 +312,7 @@ fn display_text_is_refused_at_each_breg_authoring_boundary() {
             "publisher":{"id":"facility-authority","name":"Facility authority"}
         },
         "authorities":[{"id":"facility-authority","name":"Facility authority"}],
-        "publicService":{"id":"facility-service","title":"Facility registry","competentAuthority":"facility-authority"},
+        "publicServices":[{"id":"facility-service","title":"Facility registry","competentAuthority":"facility-authority"}],
         "datasets":[{"id":"facility-registry","title":"Facility registry"}],
         "dataServices":[{
             "id":"facility-api",
@@ -840,7 +840,10 @@ fn duplicate_presentation_text_warns_in_each_breg_namespace() {
             "publisher":{"id":"facility-authority","name":"Facility authority"}
         },
         "authorities":[{"id":"facility-authority","name":"Facility authority"}],
-        "publicService":{"id":"facility-service","title":"Facility registry","competentAuthority":"facility-authority"},
+        "publicServices":[
+            {"id":"facility-service","title":"Facility registry","competentAuthority":"facility-authority"},
+            {"id":"secondary-service","title":"facility registry","competentAuthority":"facility-authority"}
+        ],
         "datasets":[
             {"id":"first","title":"Café"},
             {"id":"second","title":{"en":"CAFE\u{301}","fr":"Deuxième"}},
@@ -881,6 +884,10 @@ fn duplicate_presentation_text_warns_in_each_breg_namespace() {
         ),
         ("breg.recipient.duplicate-name", "/recipients/groups/1/name"),
         ("breg.recipient.duplicate-name", "/recipients/groups/2/name"),
+        (
+            "breg.manifest-public-service.duplicate-title",
+            "/manifestProjection/publicServices/1/title",
+        ),
         (
             "breg.manifest-dataset.duplicate-title",
             "/manifestProjection/datasets/1/title/en",

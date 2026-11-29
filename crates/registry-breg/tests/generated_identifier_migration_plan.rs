@@ -213,11 +213,13 @@ fn source(prefix: Option<&str>) -> Source {
                 "id": "registry-authority",
                 "name": "Registry Authority"
             }],
-            "publicService": {
-                "id": "generated-identifier-service",
-                "title": "Generated Identifier Registry",
-                "competentAuthority": "registry-authority"
-            },
+            "publicServices": [
+              {
+                  "id": "generated-identifier-service",
+                  "title": "Generated Identifier Registry",
+                  "competentAuthority": "registry-authority"
+              }
+            ],
             "datasets": [{
                 "id": "records",
                 "title": "Records",

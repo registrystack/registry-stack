@@ -30,11 +30,13 @@
         "iri": "https://asset-registration-actions.example.gov/authority"
       }
     ],
-    "publicService": {
-      "id": "asset-registration-actions-service",
-      "title": "Asset Registration Actions Catalog",
-      "competentAuthority": "asset-registration-actions-authority"
-    },
+    "publicServices": [
+      {
+        "id": "asset-registration-actions-service",
+        "title": "Asset Registration Actions Catalog",
+        "competentAuthority": "asset-registration-actions-authority"
+      }
+    ],
     "datasets": [
       {
         "id": "asset-registration-actions",

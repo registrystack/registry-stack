@@ -1321,7 +1321,7 @@ fn package_capacity_request(source_revision: &str) -> PackageBuildRequest {
             "publisher": {"id": "action-authority", "name": "Action Authority"}
         },
         "authorities": [{"id": "action-authority", "name": "Action Authority"}],
-        "publicService": {"id": "action-service", "title": "Action Service", "competentAuthority": "action-authority"},
+        "publicServices": [{"id": "action-service", "title": "Action Service", "competentAuthority": "action-authority"}],
         "datasets": [{
             "id": "test-dataset", "title": "Test Dataset",
             "owner": "Action Authority", "status": "active"

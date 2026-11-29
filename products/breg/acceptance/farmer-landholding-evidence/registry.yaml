@@ -30,11 +30,13 @@
         "iri": "https://farmer-landholding-evidence.example.gov/authority"
       }
     ],
-    "publicService": {
-      "id": "landholding-service",
-      "title": "Synthetic Landholding Service",
-      "competentAuthority": "landholding-authority"
-    },
+    "publicServices": [
+      {
+        "id": "landholding-service",
+        "title": "Synthetic Landholding Service",
+        "competentAuthority": "landholding-authority"
+      }
+    ],
     "datasets": [
       {
         "id": "farmer-landholding-evidence",

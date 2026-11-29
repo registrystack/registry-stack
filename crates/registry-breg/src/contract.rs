@@ -1559,10 +1559,10 @@ pub struct ManifestProjectionSource {
     pub access_profile: String,
     pub classification_ceiling: Classification,
     pub catalog: ManifestProjectionCatalogSource,
-    /// The identified public authorities the Manifest names. The public
+    /// The identified public authorities the Manifest names. Each public
     /// service names its competent authority from this list by id.
     pub authorities: Vec<ManifestProjectionAuthoritySource>,
-    pub public_service: ManifestProjectionPublicServiceSource,
+    pub public_services: Vec<ManifestProjectionPublicServiceSource>,
     pub datasets: Vec<ManifestProjectionDatasetSource>,
     pub data_services: Vec<ManifestProjectionDataServiceSource>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -84,7 +84,7 @@ const MULTI_DATASET_PROJECT: &[u8] = br#"{"datasets":{"people": {}, "residences"
               {"id":"multi-authority","name":"Registry Authority","iri":"https://registry.example.test/authority"},
               {"id":"service-agency","name":"Service Agency","authorityType":"http://purl.org/adms/publishertype/NationalAuthority"}
             ],
-            "publicService":{"id":"multi-service","title":"Registry service","competentAuthority":"service-agency"},
+            "publicServices":[{"id":"multi-service","title":"Registry service","competentAuthority":"service-agency"}],
             "datasets":[
               {"id":"people","iri":"https://identity.example.test/datasets/people","title":"People","version":"2026.1"},
               {"id":"residences","title":"Residences","accessProfile":"reader","classificationCeiling":"internal"}
@@ -517,19 +517,19 @@ fn plural_projection_compiles_resolved_membership_and_manifest_resources() {
         "https://registry.example.test/multi/authorities/service-agency"
     );
     assert_eq!(
-        projection.public_service.competent_authority,
+        projection.public_services["multi-service"].competent_authority,
         "service-agency"
     );
     assert_eq!(
-        projection.public_service.produces,
+        projection.public_services["multi-service"].produces,
         ["people".to_owned(), "residences".to_owned()].into()
     );
     assert_eq!(
-        projection.public_service.data_services,
+        projection.public_services["multi-service"].data_services,
         ["registry-api".to_owned()].into()
     );
     assert_eq!(
-        projection.public_service.iri,
+        projection.public_services["multi-service"].iri,
         "https://registry.example.test/multi/public-services/multi-service"
     );
     assert_eq!(
@@ -609,6 +609,173 @@ fn projected_manifest(compiled: &registry_breg::CompiledRegistry) -> MetadataMan
 }
 
 #[test]
+fn projection_public_services_keep_single_entry_manifest_and_sql_bytes() {
+    let compiled =
+        compile_multi_dataset_value(&multi_dataset_value()).expect("one service compiles");
+    for (path, before) in [
+        (
+            "generated/manifest/registry-manifest.json",
+            "sha256:4720824c95f0bb744d34a7a5b340b4d44fa061c2d14965150d651741fc771803",
+        ),
+        (
+            "generated/manifest/dcat.jsonld",
+            "sha256:654174273bbeaf1bcd9ca84627fd4176d3fab3a3b6af180f45c6ee97eacd0486",
+        ),
+        (
+            "generated/postgres/schema.sql",
+            "sha256:324d49bcdddbd69022884a494d2593bdb007e91434eb7799133575b96da0f8d6",
+        ),
+    ] {
+        let artifact = compiled.artifacts().get(path).expect("artifact exists");
+        assert_eq!(artifact.sha256, before, "{path}");
+    }
+}
+
+#[test]
+fn projection_public_services_publish_every_entry_in_identifier_order() {
+    let mut source = multi_dataset_value();
+    let services = source["manifestProjection"]["publicServices"]
+        .as_array_mut()
+        .unwrap();
+    services.push(json!({
+        "id": "alpha-service",
+        "title": "Alpha Registry Service",
+        "competentAuthority": "multi-authority"
+    }));
+    let compiled = compile_multi_dataset_value(&source).expect("two public services compile");
+    let manifest = projected_manifest(&compiled);
+    let ids = manifest
+        .public_services
+        .iter()
+        .map(|service| service.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["alpha-service", "multi-service"]);
+    for (service, authority) in manifest
+        .public_services
+        .iter()
+        .zip(["multi-authority", "service-agency"])
+    {
+        let id = &service.id;
+        assert_eq!(
+            service.iri.as_deref(),
+            Some(format!("https://registry.example.test/multi/public-services/{id}").as_str()),
+        );
+        assert_eq!(service.competent_authority.as_deref(), Some(authority));
+        assert_eq!(service.produces, ["people", "residences"]);
+        assert_eq!(service.data_services, ["registry-api"]);
+    }
+
+    source["manifestProjection"]["publicServices"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let reversed = compile_multi_dataset_value(&source).expect("reverse order compiles");
+    for path in [
+        "generated/manifest/registry-manifest.json",
+        "generated/manifest/dcat.jsonld",
+    ] {
+        assert_eq!(
+            &compiled.artifacts().get(path).unwrap().bytes,
+            &reversed.artifacts().get(path).unwrap().bytes,
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn projection_public_services_refuse_old_singular_spelling() {
+    let mut source = multi_dataset_value();
+    let projection = source["manifestProjection"].as_object_mut().unwrap();
+    let services = projection.remove("publicServices").unwrap();
+    projection.insert("publicService".into(), services[0].clone());
+    let failure = parse_project_yaml(&serde_json::to_vec(&source).unwrap())
+        .expect_err("the old key is unknown in authored YAML");
+    assert!(
+        failure.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "config.unknown-key"
+                && diagnostic.path == "project.manifestProjection.publicService"
+        }),
+        "{:?}",
+        failure.diagnostics()
+    );
+}
+
+#[test]
+fn projection_public_services_refuse_empty_and_duplicate_entries() {
+    let mut empty = multi_dataset_value();
+    empty["manifestProjection"]["publicServices"] = json!([]);
+    let failure = compile_multi_dataset_value(&empty).expect_err("an empty list is refused");
+    assert!(
+        failure.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "breg.manifest-projection.public-services-empty"
+                && diagnostic.path == "project.manifestProjection.publicServices"
+        }),
+        "{failure:?}"
+    );
+
+    let mut duplicate = multi_dataset_value();
+    let services = duplicate["manifestProjection"]["publicServices"]
+        .as_array_mut()
+        .unwrap();
+    services.push(services[0].clone());
+    let failure = compile_multi_dataset_value(&duplicate).expect_err("a repeated id is refused");
+    assert!(
+        failure.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "breg.manifest-projection.public-service-duplicate"
+                && diagnostic.path == "project.manifestProjection.publicServices[1].id"
+        }),
+        "{failure:?}"
+    );
+
+    let mut lookalike = duplicate;
+    lookalike["manifestProjection"]["publicServices"][1]["id"] = json!("multi_service");
+    let failure = parse_project_yaml(&serde_json::to_vec(&lookalike).unwrap())
+        .expect_err("a separator collision is refused while parsing");
+    assert!(
+        failure.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "breg.manifest.public-service-id-collision"
+                && diagnostic.path == "project.manifestProjection.publicServices[1].id"
+        }),
+        "{failure:?}"
+    );
+}
+
+#[test]
+fn projection_public_services_keep_the_manifest_collection_limit() {
+    let mut source = multi_dataset_value();
+    source["manifestProjection"]["publicServices"] = Value::Array(
+        (1..=256)
+            .map(|index| {
+                json!({
+                    "id": format!("service-{index}"),
+                    "title": format!("Service {index}"),
+                    "competentAuthority": "service-agency",
+                })
+            })
+            .collect(),
+    );
+    let compiled = compile_multi_dataset_value(&source).expect("the limit is accepted");
+    assert_eq!(projected_manifest(&compiled).public_services.len(), 256);
+
+    source["manifestProjection"]["publicServices"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "service-257",
+            "title": "Service 257",
+            "competentAuthority": "service-agency",
+        }));
+    let failure = compile_multi_dataset_value(&source).expect_err("the limit is enforced");
+    assert!(
+        failure.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "breg.manifest-projection.invalid"
+                && diagnostic.path == "project.manifestProjection.publicServices"
+        }),
+        "{failure:?}"
+    );
+}
+
+#[test]
 fn projection_names_the_competent_authority_among_declared_authorities() {
     let compiled = compile_multi_dataset_value(&multi_dataset_value())
         .expect("a projection with a declared competent authority compiles");
@@ -667,7 +834,8 @@ fn projection_names_the_competent_authority_among_declared_authorities() {
 #[test]
 fn projection_refuses_an_unknown_competent_authority() {
     let mut value = multi_dataset_value();
-    value["manifestProjection"]["publicService"]["competentAuthority"] = json!("missing-agency");
+    value["manifestProjection"]["publicServices"][0]["competentAuthority"] =
+        json!("missing-agency");
     let failure =
         compile_multi_dataset_value(&value).expect_err("an unknown competent authority is refused");
     let diagnostic = failure
@@ -679,11 +847,11 @@ fn projection_refuses_an_unknown_competent_authority() {
         .unwrap_or_else(|| panic!("dangling diagnostic expected: {:?}", failure.diagnostics()));
     assert_eq!(
         diagnostic.path,
-        "project.manifestProjection.publicService.competentAuthority"
+        "project.manifestProjection.publicServices[0].competentAuthority"
     );
     assert_eq!(
         diagnostic.message,
-        "publicService.competentAuthority names `missing-agency`, which is not in manifestProjection.authorities[]"
+        "publicServices[0].competentAuthority names `missing-agency`, which is not in manifestProjection.authorities[]"
     );
 }
 
@@ -739,7 +907,7 @@ fn projection_refuses_duplicate_or_absent_authorities() {
 
     for (pointer, key) in [
         ("/manifestProjection", "authorities"),
-        ("/manifestProjection/publicService", "competentAuthority"),
+        ("/manifestProjection/publicServices/0", "competentAuthority"),
     ] {
         let mut missing = multi_dataset_value();
         missing
@@ -813,7 +981,8 @@ fn projection_locates_authority_identity_refusals_at_the_source_position() {
 #[test]
 fn projection_names_the_unresolved_competent_authority_in_the_message() {
     let mut value = multi_dataset_value();
-    value["manifestProjection"]["publicService"]["competentAuthority"] = json!("missing-agency");
+    value["manifestProjection"]["publicServices"][0]["competentAuthority"] =
+        json!("missing-agency");
     let failure =
         compile_multi_dataset_value(&value).expect_err("an unknown competent authority is refused");
     let diagnostic = failure
@@ -873,7 +1042,7 @@ fn cross_dataset_reference_project() -> Value {
           "publisher":{"id":"publisher","name":"Publisher"}
         },
         "authorities":[{"id":"publisher","name":"Publisher"}],
-        "publicService":{"id":"registry-service","title":"Registry service","competentAuthority":"publisher"},
+        "publicServices":[{"id":"registry-service","title":"Registry service","competentAuthority":"publisher"}],
         "datasets":[
           {"id":"sources","title":"Sources"},
           {"id":"targets","title":"Targets"}
@@ -1124,7 +1293,10 @@ fn manifest_projection_excludes_every_protected_resource_from_public_bytes() {
             "classificationCeiling":"public",
             "catalog":{"baseUrl":"https://catalog.example.test","title":"Classified Catalog","publisher":{"id":"catalog-authority","name":"Catalog Authority"}},
             "authorities":[{"id":"catalog-authority","name":"Catalog Authority"}],
-            "publicService":{"id":"catalog-service","title":"Catalog service","competentAuthority":"catalog-authority"},
+            "publicServices":[
+              {"id":"catalog-service","title":"Catalog service","competentAuthority":"catalog-authority"},
+              {"id":"catalog-support","title":"Catalog support","competentAuthority":"catalog-authority"}
+            ],
             "datasets":[
               {"id":"public-records","title":"Public records","accessProfile":"public-reader","classificationCeiling":"public"},
               {"id":"protected-records","title":"Protected records title","accessProfile":"protected-reader","classificationCeiling":"restricted"}
@@ -1208,8 +1380,11 @@ fn manifest_projection_excludes_every_protected_resource_from_public_bytes() {
         manifest.data_services[0].serves_datasets,
         ["public-records"]
     );
-    assert_eq!(manifest.public_services[0].produces, ["public-records"]);
-    assert_eq!(manifest.public_services[0].data_services, ["public-api"]);
+    assert_eq!(manifest.public_services.len(), 2);
+    for service in manifest.public_services {
+        assert_eq!(service.produces, ["public-records"]);
+        assert_eq!(service.data_services, ["public-api"]);
+    }
     assert!(manifest.datasets[0].entities[0].relationships.is_empty());
 
     let projection = project
@@ -2419,7 +2594,7 @@ fn singular_manifest_projection_keys_are_refused_as_unknown_fields() {
             "classificationCeiling":"public",
             "catalog":{"baseUrl":"https://registry.example.test","title":"Registry","publisher":{"id":"authority","name":"Authority"}},
             "authorities":[{"id":"authority","name":"Authority"}],
-            "publicService":{"id":"service","title":"Service","competentAuthority":"authority"},
+            "publicServices":[{"id":"service","title":"Service","competentAuthority":"authority"}],
             "datasets":[{"id":"neutral","title":"Dataset"}],
             "dataServices":[{"id":"api","title":"API","endpointUrl":"https://registry.example.test","servesDatasets":["neutral"]}]
           },
@@ -3007,7 +3182,7 @@ fn manifest_projection_unknown_nested_keys_are_rejected_without_values() {
               "publisher":{"id":"publisher","name":"Publisher","privateKey":"do-not-echo"}
             },
             "authorities":[{"id":"publisher","name":"Publisher"}],
-            "publicService":{"id":"registry-service","title":"Registry service","competentAuthority":"publisher"},
+            "publicServices":[{"id":"registry-service","title":"Registry service","competentAuthority":"publisher"}],
             "datasets":[{"id":"neutral","title":"Registry Dataset"}],
             "dataServices":[{"id":"registry-api","title":"Registry API","endpointUrl":"https://registry.example.test","servesDatasets":["neutral"]}]
           }
@@ -3250,7 +3425,7 @@ fn manifest_projection_filters_by_selected_profile_and_classification_ceiling() 
             "classificationCeiling":"public",
             "catalog":{"baseUrl":"https://public-slice.example.test","title":"Public Slice","publisher":{"id":"publisher","name":"Publisher"}},
             "authorities":[{"id":"publisher","name":"Publisher"}],
-            "publicService":{"id":"public-slice-service","title":"Public Slice","competentAuthority":"publisher"},
+            "publicServices":[{"id":"public-slice-service","title":"Public Slice","competentAuthority":"publisher"}],
             "datasets":[{"id":"public-slice","title":"Public Slice Dataset","status":"active"}],
             "dataServices":[{"id":"public-slice-api","title":"Public Slice API","endpointUrl":"https://public-slice.example.test/v1","servesDatasets":["public-slice"]}]
           },
@@ -3326,7 +3501,7 @@ fn manifest_projection_metadata_cannot_describe_hidden_entities_or_fields() {
             "classificationCeiling":"restricted",
             "catalog":{"baseUrl":"https://public-slice.example.test","title":"Public Slice","publisher":{"id":"publisher","name":"Publisher"}},
             "authorities":[{"id":"publisher","name":"Publisher"}],
-            "publicService":{"id":"public-slice-service","title":"Public Slice","competentAuthority":"publisher"},
+            "publicServices":[{"id":"public-slice-service","title":"Public Slice","competentAuthority":"publisher"}],
             "datasets":[{"id":"public-slice","title":"Public Slice Dataset"}],
             "dataServices":[{"id":"public-slice-api","title":"Public Slice API","endpointUrl":"https://public-slice.example.test/v1","servesDatasets":["public-slice"]}],
             "entities":[
@@ -3438,7 +3613,7 @@ fn an_early_compile_error_says_which_later_checks_did_not_run() {
             "classificationCeiling":"restricted",
             "catalog":{"baseUrl":"https://staged-check.example.test","title":"Staged check","publisher":{"id":"publisher","name":"Publisher"}},
             "authorities":[{"id":"publisher","name":"Publisher"}],
-            "publicService":{"id":"staged-check-service","title":"Staged check","competentAuthority":"publisher"},
+            "publicServices":[{"id":"staged-check-service","title":"Staged check","competentAuthority":"publisher"}],
             "datasets":[{"id":"records","title":"Records"}],
             "dataServices":[{"id":"registry-api","title":"Registry API","endpointUrl":"https://staged-check.example.test/v1","servesDatasets":["records"]}],
             "entities":[{"id":"record","fields":[{"id":"secret-note","concepts":["https://example.test/secret-note"]}]}]
@@ -3493,7 +3668,7 @@ fn narrowed_vocabulary_project(concepts: Value) -> registry_breg::contract::Regi
         "classificationCeiling":"public",
         "catalog":{"baseUrl":"https://narrowed-codes.example.test","title":"Narrowed Codes","publisher":{"id":"publisher","name":"Publisher"}},
         "authorities":[{"id":"publisher","name":"Publisher"}],
-        "publicService":{"id":"narrowed-codes-service","title":"Narrowed Codes","competentAuthority":"publisher"},
+        "publicServices":[{"id":"narrowed-codes-service","title":"Narrowed Codes","competentAuthority":"publisher"}],
         "datasets":[{"id":"narrowed-codes","title":"Narrowed Codes Dataset"}],
         "dataServices":[{"id":"narrowed-codes-api","title":"Narrowed Codes API","endpointUrl":"https://narrowed-codes.example.test/v1","servesDatasets":["narrowed-codes"]}],
         "vocabularies":[{"id":"authorization-status","schemeIri":"https://narrowed-codes.example.test/vocab/authorization-status","concepts":concepts}]
@@ -3606,7 +3781,7 @@ fn manifest_projection_codelists_carry_only_codes_the_publication_admits() {
         "classificationCeiling":"public",
         "catalog":{"baseUrl":"https://shared-codes.example.test","title":"Shared Codes","publisher":{"id":"publisher","name":"Publisher"}},
         "authorities":[{"id":"publisher","name":"Publisher"}],
-        "publicService":{"id":"shared-codes-service","title":"Shared Codes","competentAuthority":"publisher"},
+        "publicServices":[{"id":"shared-codes-service","title":"Shared Codes","competentAuthority":"publisher"}],
         "datasets":[
           {"id":"public-cases","title":"Public cases","accessProfile":"public-reader","classificationCeiling":"public"},
           {"id":"protected-cases","title":"Protected cases","accessProfile":"protected-reader","classificationCeiling":"restricted"}
@@ -8137,7 +8312,7 @@ fn verified_module_digest_changes_compiled_closure_artifact_and_revision() {
       "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
       "project":{"id":"neutral","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://neutral.example.test"},
       "package":{"sourceRevision":"revision-1"},
-      "manifestProjection":{"accessProfile":"reader","classificationCeiling":"internal","catalog":{"baseUrl":"https://neutral.example.test","title":"Neutral Catalog","publisher":{"id":"neutral-authority","name":"Neutral Publisher"}},"authorities":[{"id":"neutral-authority","name":"Neutral Publisher"}],"publicService":{"id":"neutral-service","title":"Neutral service","competentAuthority":"neutral-authority"},"datasets":[{"id":"neutral","title":"Neutral Dataset"}],"dataServices":[{"id":"neutral-api","title":"Neutral API","endpointUrl":"https://neutral.example.test","servesDatasets":["neutral"]}]},
+      "manifestProjection":{"accessProfile":"reader","classificationCeiling":"internal","catalog":{"baseUrl":"https://neutral.example.test","title":"Neutral Catalog","publisher":{"id":"neutral-authority","name":"Neutral Publisher"}},"authorities":[{"id":"neutral-authority","name":"Neutral Publisher"}],"publicServices":[{"id":"neutral-service","title":"Neutral service","competentAuthority":"neutral-authority"}],"datasets":[{"id":"neutral","title":"Neutral Dataset"}],"dataServices":[{"id":"neutral-api","title":"Neutral API","endpointUrl":"https://neutral.example.test","servesDatasets":["neutral"]}]},
       "modules":{"core": {"version":"1","digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}
     }"#;
     let module_source = br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"core","version":"1","recordTypes":{

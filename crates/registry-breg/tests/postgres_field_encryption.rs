@@ -93,7 +93,7 @@ manifestProjection:
     title: Field Encryption Fixture Registry
     publisher: {id: field-encryption-authority, name: Fixture Publisher}
   authorities: [{id: field-encryption-authority, name: Fixture Publisher}]
-  publicService: {id: field-encryption-service, title: Field Encryption Fixture Registry, competentAuthority: field-encryption-authority}
+  publicServices: [{id: field-encryption-service, title: Field Encryption Fixture Registry, competentAuthority: field-encryption-authority}]
   datasets:
     - id: fixture-registry
       title: Fixture Dataset

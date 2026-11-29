@@ -371,7 +371,7 @@ manifestProjection:
       endpointUrl: https://metadata-labels.example.test
       servesDatasets: [test-dataset]
   authorities: [{id: metadata-labels-authority, name: Publisher}]
-  publicService: {id: metadata-labels-service, title: Metadata Labels, competentAuthority: metadata-labels-authority}
+  publicServices: [{id: metadata-labels-service, title: Metadata Labels, competentAuthority: metadata-labels-authority}]
   distributions: []
   entities:
     - id: permit

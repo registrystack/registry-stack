@@ -2395,21 +2395,23 @@ fn validate_project_header(
                 );
                 validate_display_text(&authority.name, &format!("{path}.name"), errors);
             }
-            validate_id(
-                &projection.public_service.id,
-                "project.manifestProjection.publicService.id",
-                errors,
-            );
-            validate_projection_text(
-                &projection.public_service.title,
-                "project.manifestProjection.publicService.title",
-                errors,
-            );
-            validate_id(
-                &projection.public_service.competent_authority,
-                "project.manifestProjection.publicService.competentAuthority",
-                errors,
-            );
+            if projection.public_services.is_empty() {
+                errors.push(Diagnostic::error(
+                    "breg.manifest-projection.public-services-empty",
+                    "project.manifestProjection.publicServices",
+                    "manifestProjection.publicServices must contain at least one public service",
+                ));
+            }
+            for (index, service) in projection.public_services.iter().enumerate() {
+                let path = format!("project.manifestProjection.publicServices[{index}]");
+                validate_id(&service.id, &format!("{path}.id"), errors);
+                validate_projection_text(&service.title, &format!("{path}.title"), errors);
+                validate_id(
+                    &service.competent_authority,
+                    &format!("{path}.competentAuthority"),
+                    errors,
+                );
+            }
             if projection.datasets.is_empty() {
                 errors.push(Diagnostic::error(
                     "breg.manifest-projection.datasets-empty",
@@ -2600,15 +2602,26 @@ fn validate_manifest_projection(
             ));
         }
     }
-    if !authority_ids.contains(projection.public_service.competent_authority.as_str()) {
-        errors.push(Diagnostic::error(
-            "breg.manifest-projection.competent-authority-dangling",
-            "project.manifestProjection.publicService.competentAuthority",
-            &format!(
-                "publicService.competentAuthority names `{}`, which is not in manifestProjection.authorities[]",
-                projection.public_service.competent_authority
-            ),
-        ));
+    let mut public_service_ids = BTreeSet::new();
+    for (index, service) in projection.public_services.iter().enumerate() {
+        let path = format!("project.manifestProjection.publicServices[{index}]");
+        if !public_service_ids.insert(service.id.as_str()) {
+            errors.push(Diagnostic::error(
+                "breg.manifest-projection.public-service-duplicate",
+                format!("{path}.id"),
+                "a public service identifier is duplicated",
+            ));
+        }
+        if !authority_ids.contains(service.competent_authority.as_str()) {
+            errors.push(Diagnostic::error(
+                "breg.manifest-projection.competent-authority-dangling",
+                format!("{path}.competentAuthority"),
+                &format!(
+                    "publicServices[{index}].competentAuthority names `{}`, which is not in manifestProjection.authorities[]",
+                    service.competent_authority
+                ),
+            ));
+        }
     }
     let mut dataset_ids = BTreeSet::new();
     for (index, dataset) in projection.datasets.iter().enumerate() {
@@ -3121,26 +3134,35 @@ fn compile_manifest_projection(
                 )
             })
             .collect(),
-        public_service: CompiledManifestPublicService {
-            source: projection.public_service.clone(),
-            iri: compiled_resource_iri(
-                &canonical_base_iri,
-                "public-services",
-                &projection.public_service.id,
-                None,
-            ),
-            competent_authority: projection.public_service.competent_authority.clone(),
-            produces: projection
-                .datasets
-                .iter()
-                .map(|dataset| dataset.id.clone())
-                .collect(),
-            data_services: projection
-                .data_services
-                .iter()
-                .map(|service| service.id.clone())
-                .collect(),
-        },
+        public_services: projection
+            .public_services
+            .iter()
+            .map(|source| {
+                (
+                    source.id.clone(),
+                    CompiledManifestPublicService {
+                        source: source.clone(),
+                        iri: compiled_resource_iri(
+                            &canonical_base_iri,
+                            "public-services",
+                            &source.id,
+                            None,
+                        ),
+                        competent_authority: source.competent_authority.clone(),
+                        produces: projection
+                            .datasets
+                            .iter()
+                            .map(|dataset| dataset.id.clone())
+                            .collect(),
+                        data_services: projection
+                            .data_services
+                            .iter()
+                            .map(|service| service.id.clone())
+                            .collect(),
+                    },
+                )
+            })
+            .collect(),
         datasets,
         data_services,
         distributions,

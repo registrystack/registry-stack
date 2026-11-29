@@ -49,11 +49,13 @@
         "iri": "https://inspection-registry.example.gov/authority"
       }
     ],
-    "publicService": {
-      "id": "inspection-service",
-      "title": "Facility Inspection and Permit Registry Catalog",
-      "competentAuthority": "inspection-authority"
-    },
+    "publicServices": [
+      {
+        "id": "inspection-service",
+        "title": "Facility Inspection and Permit Registry Catalog",
+        "competentAuthority": "inspection-authority"
+      }
+    ],
     "distributions": []
   },
   "modules": {"inspection-core":{"digest":"sha256:a50c01b3cd9195c0ce8230418ce32387dc73e4e2ed97e9853b3e3a6edc098619","version":"0.1.0"}},

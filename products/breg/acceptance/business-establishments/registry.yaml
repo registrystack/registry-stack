@@ -244,14 +244,16 @@
         "iri": "https://business-establishments.example.gov/authority"
       }
     ],
-    "publicService": {
-      "id": "business-establishments-service",
-      "title": {
-        "en": "Business Establishments Registry Catalog",
-        "fr": "Catalogue du registre des entreprises et établissements"
-      },
-      "competentAuthority": "business-establishments-authority"
-    },
+    "publicServices": [
+      {
+        "id": "business-establishments-service",
+        "title": {
+          "en": "Business Establishments Registry Catalog",
+          "fr": "Catalogue du registre des entreprises et établissements"
+        },
+        "competentAuthority": "business-establishments-authority"
+      }
+    ],
     "distributions": [
       {
         "id": "registered-businesses-api",

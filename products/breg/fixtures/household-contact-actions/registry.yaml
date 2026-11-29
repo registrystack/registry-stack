@@ -30,11 +30,13 @@
         "iri": "https://household-contact-actions.example.gov/authority"
       }
     ],
-    "publicService": {
-      "id": "household-contact-actions-service",
-      "title": "Household Contact Actions Catalog",
-      "competentAuthority": "household-contact-actions-authority"
-    },
+    "publicServices": [
+      {
+        "id": "household-contact-actions-service",
+        "title": "Household Contact Actions Catalog",
+        "competentAuthority": "household-contact-actions-authority"
+      }
+    ],
     "datasets": [
       {
         "id": "household-contact-actions",

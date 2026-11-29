@@ -822,7 +822,7 @@ def validate_fixture(errors: list[str]) -> None:
             "classificationCeiling",
             "catalog",
             "authorities",
-            "publicService",
+            "publicServices",
             "datasets",
             "dataServices",
             "distributions",
