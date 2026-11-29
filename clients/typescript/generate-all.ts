@@ -13,6 +13,7 @@ const { generateServiceFile } = await import('./generate-service.ts')
 if (check) checkOutput(versionSource, readFileSync(versionPath, 'utf8'), versionPath)
 
 const inputs = {
+  discovery: '../../crates/registry-discovery/openapi.json',
   render: '../../products/render/generated/registry-render.openapi.json',
   casework: '../../products/casework/generated/registry-casework.openapi.json',
   coordinator: '../../products/coordinator/generated/openapi/coordinator.openapi.json',

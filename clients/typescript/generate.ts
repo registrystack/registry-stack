@@ -611,6 +611,7 @@ export function generate(source: string, settings: Settings = {}): string {
       const safePost = /^(target-conditions|availability)$/u.test(operation['x-registry-routeKind'] ?? '')
         || breg && operation['x-registry-operation'] === 'lookup'
         || /^(checkDocument|createEvidence|createEvidenceRequestBatch|getTaskAssertion|preview\w+)$/u.test(id)
+        || title === 'Registry Discovery' && path === '/v1/evidence-types/resolve'
         || receiptLookup
       definition.mutating = method !== 'get' && !(method === 'post' && safePost)
       if (title === 'Registry Messaging API') definition.messaging = true
@@ -708,6 +709,13 @@ export function generate(source: string, settings: Settings = {}): string {
         if ((Number(status) >= 400 || status === 'default') && content.some(([media, spec]) => media === 'application/problem+json' && spec.schema !== undefined)) {
           definition.problems ??= {}
           definition.problems[status] = child(child(child(at, 'content'), 'application/problem+json'), 'schema')
+          for (const [name, header] of members(response.headers)) {
+            if (name.toLowerCase() === 'traceparent' && deref(header, child(child(at, 'headers'), name)).required === true) {
+              definition.tracedProblems ??= []
+              definition.tracedProblems.push(status)
+              break
+            }
+          }
         }
       }
       if (answerTypes.has('304')) {
