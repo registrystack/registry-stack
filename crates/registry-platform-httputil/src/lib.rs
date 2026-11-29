@@ -344,7 +344,8 @@ impl OutboundClientBuilder {
             builder = builder.resolve_to_addrs(&host, &addrs);
         }
         if let Some((selected, lookup)) = self.destination {
-            select::admit_literal_host(&selected)
+            selected
+                .validate_literal_host()
                 .map_err(|_| OutboundClientBuildError::DestinationAddressDenied)?;
             // An https selection never sends in clear: a plain-http URL the
             // caller hands the client fails before anything is resolved or

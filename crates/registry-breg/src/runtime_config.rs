@@ -432,6 +432,13 @@ pub enum RuntimeConfigError {
     /// deciding diagnostic on one line and never repeats a value.
     #[error("{0}")]
     Reader(ReaderRefusal),
+    /// Startup diagnostics carrying the original refusal and explicit settings.
+    #[error("{refusal}")]
+    WithPrivateHookNotices {
+        #[source]
+        refusal: Box<RuntimeConfigError>,
+        notices: Vec<Diagnostic>,
+    },
     #[error("runtime configuration contains an invalid deployment binding")]
     InvalidBinding,
     /// One `externalSources` entry breaks a rule of its own; `path` is the
@@ -557,6 +564,7 @@ impl RuntimeConfigError {
     fn code(&self) -> &str {
         match self {
             Self::Reader(refusal) => &refusal.deciding_diagnostic().code,
+            Self::WithPrivateHookNotices { refusal, .. } => refusal.code(),
             Self::InvalidBinding => "breg.runtime.invalid-binding",
             Self::InvalidExternalSource { .. } => "breg.runtime.invalid-external-sources",
             Self::InvalidTaskGrantStatus => "breg.runtime.invalid-task-grant-status",
@@ -606,6 +614,7 @@ impl RuntimeConfigError {
     fn path(&self) -> &str {
         match self {
             Self::Reader(refusal) => &refusal.deciding_diagnostic().path,
+            Self::WithPrivateHookNotices { refusal, .. } => refusal.path(),
             Self::InvalidBinding | Self::Secret | Self::SecretFile(_) => "",
             Self::InvalidExternalSource { path, .. }
             | Self::InvalidDeliveryKey { path, .. }
@@ -655,6 +664,7 @@ impl RuntimeConfigError {
     fn suggested_action(&self) -> &str {
         match self {
             Self::Reader(_) => "",
+            Self::WithPrivateHookNotices { refusal, .. } => refusal.suggested_action(),
             Self::InvalidTaskGrantStatus => {
                 "Configure at most 32 distinct taskGrantStatus source issuers, safe service/token URLs, a client and assertion audience, absolute resource identifiers, one statusScope token, and a statusPath that starts with / and holds exactly one {grantId} segment."
             }
@@ -711,7 +721,7 @@ impl RuntimeConfigError {
             Self::InvalidDeliveryKey { action, .. } => action,
             Self::DuplicateCompletionRecipient { .. } => "Give each review authority its own completion.recipientBinding.",
             Self::InvalidEventDestination => {
-                "Correct the event destination bindings: an https origin, a path that starts with `/`, and secret references for keys and TLS material."
+                "Match the origin scheme to networkProfile, use a fixed path starting with `/`, and name signing keys by secret reference. Omit tls on HTTP profiles and declare canonical allowedPrivateCidrs for private-network-plaintext."
             }
             Self::EventDestinationIdCollision
             | Self::EvidenceProviderIdCollision
@@ -754,6 +764,11 @@ impl RuntimeConfigError {
     /// decides itself, naming `file` as its source when one is given.
     #[must_use]
     pub fn diagnostics(&self, file: Option<&Path>) -> Vec<Diagnostic> {
+        if let Self::WithPrivateHookNotices { refusal, notices } = self {
+            let mut diagnostics = refusal.diagnostics(file);
+            diagnostics.extend(notices.iter().cloned());
+            return diagnostics;
+        }
         if let Self::Reader(refusal) = self {
             return refusal.diagnostics().to_vec();
         }
@@ -916,13 +931,8 @@ pub(crate) fn load_verified_startup_config(
     // a pending posture refusal takes precedence over that typed error.
     let config = match RuntimeConfig::from_raw(loaded) {
         Err(error) if !pending_refusal => {
-            let mut notices = private_hook_posture_notices(&report, path).collect::<Vec<_>>();
-            if notices.is_empty() {
-                return Err(StartupError::RuntimeConfig(error));
-            }
-            notices.extend(error.diagnostics(Some(path)));
-            return Err(StartupError::RuntimeConfig(RuntimeConfigError::Reader(
-                ReaderRefusal(ReaderRefusalKind::Diagnostics(notices)),
+            return Err(StartupError::RuntimeConfig(with_private_hook_notices(
+                error, &report, path,
             )));
         }
         config => config,
@@ -1004,8 +1014,11 @@ pub(crate) fn load_verified_startup_config(
             .authentication
             .access_profile_diagnostics(verified.registry(), Some(path), None);
     if !profile_problems.is_empty() {
-        return Err(StartupError::RuntimeConfig(RuntimeConfigError::Reader(
-            ReaderRefusal(ReaderRefusalKind::Diagnostics(profile_problems)),
+        let error = RuntimeConfigError::Reader(ReaderRefusal(ReaderRefusalKind::Diagnostics(
+            profile_problems,
+        )));
+        return Err(StartupError::RuntimeConfig(with_private_hook_notices(
+            error, &report, path,
         )));
     }
     for setting in config
@@ -1016,9 +1029,9 @@ pub(crate) fn load_verified_startup_config(
     }
     config.posture = report;
     config.source_path = Some(path.to_path_buf());
-    config
-        .validate_loaded_paths()
-        .map_err(StartupError::RuntimeConfig)?;
+    config.validate_loaded_paths().map_err(|error| {
+        StartupError::RuntimeConfig(with_private_hook_notices(error, &config.posture, path))
+    })?;
     Ok((config, verified))
 }
 
@@ -1040,6 +1053,22 @@ fn authored_private_hook_settings(
             origin: SettingOrigin::RuntimeFile,
         })
     })
+}
+
+fn with_private_hook_notices(
+    refusal: RuntimeConfigError,
+    report: &PostureReport,
+    file: &Path,
+) -> RuntimeConfigError {
+    let notices = private_hook_posture_notices(report, file).collect::<Vec<_>>();
+    if notices.is_empty() {
+        refusal
+    } else {
+        RuntimeConfigError::WithPrivateHookNotices {
+            refusal: Box::new(refusal),
+            notices,
+        }
+    }
 }
 
 fn private_hook_posture_notices<'a>(
@@ -2338,20 +2367,6 @@ impl RuntimeConfig {
 
     pub(crate) fn log_startup_posture(&self) {
         self.posture.log_startup();
-        if let Some(path) = &self.source_path {
-            for notice in private_hook_posture_notices(&self.posture, path) {
-                if let Some(source) = notice.source {
-                    tracing::info!(
-                        setting_code = notice.code,
-                        pointer = notice.path,
-                        file = source.file,
-                        line = source.line,
-                        column = source.column,
-                        "runtime file declares an explicit hook transport"
-                    );
-                }
-            }
-        }
     }
 
     pub fn posture_report(&self) -> &PostureReport {

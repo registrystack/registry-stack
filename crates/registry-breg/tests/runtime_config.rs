@@ -5765,19 +5765,23 @@ fn event_destination_profiles_are_written_in_kebab_case_and_keep_their_binding_d
             "networkProfile: production-https",
             "networkProfile: productionHttps",
             "networkProfile",
-            ["production-https", "loopback-http"],
+            &[
+                "production-https",
+                "loopback-http",
+                "private-network-plaintext",
+            ][..],
         ),
         (
             "dnsFamily: dual-stack-strict",
             "dnsFamily: dualStackStrict",
             "dnsFamily",
-            ["dual-stack-strict", "ipv4-only"],
+            &["dual-stack-strict", "ipv4-only"][..],
         ),
         (
             "dnsFamily: dual-stack-strict",
             "dnsFamily: ipv4Only",
             "dnsFamily",
-            ["dual-stack-strict", "ipv4-only"],
+            &["dual-stack-strict", "ipv4-only"][..],
         ),
     ] {
         assert!(production.contains(current), "{current}");
@@ -5791,10 +5795,48 @@ fn event_destination_profiles_are_written_in_kebab_case_and_keep_their_binding_d
             "{retired}"
         );
         let rendered = error.render_human(None);
-        for spelling in spellings {
+        for &spelling in spellings {
             assert!(rendered.contains(spelling), "{retired}: {rendered}");
         }
     }
+}
+
+#[test]
+fn private_hook_notice_preserves_the_startup_metrics_refusal_class() {
+    let fixture = RuntimeFixture::new();
+    let binding = event_destination_binding(
+        "case-operations",
+        "http://10.42.0.2:8100/",
+        "/hooks/registry",
+        "secret:file/unavailable-hook-key",
+        2_500,
+        3,
+    )
+    .replace("production-https", "private-network-plaintext")
+    .replace(
+        "allowedPrivateCidrs: []",
+        "allowedPrivateCidrs: [10.42.0.0/24]",
+    );
+    let raw = runtime_with_event_destinations(&fixture, &binding);
+    let path = fixture.path("runtime-private-hook-invalid-metrics.yaml");
+    let invalid_listener = raw.replace(
+        "destinations:\n",
+        "metricsListener:\n  bind: 127.0.0.1:8080\ndestinations:\n",
+    );
+    fs::write(&path, invalid_listener).unwrap();
+    let Err(registry_breg::startup::StartupError::RuntimeConfig(refusal)) =
+        registry_breg::startup::StartupInputs::load(&path, PRODUCTION_POSTURE)
+    else {
+        panic!("startup refuses the invalid metrics address");
+    };
+    assert!(refusal
+        .diagnostics(Some(&path))
+        .iter()
+        .any(|diagnostic| diagnostic.code == "platform.posture.destination-private-plaintext"));
+    assert!(matches!(
+        registry_breg::startup::map_runtime_config_error(refusal),
+        registry_breg::startup::StartupError::Listener
+    ));
 }
 
 #[test]
@@ -5875,6 +5917,21 @@ fn private_plaintext_event_destination_is_explicit_and_range_bound() {
             RuntimeConfigError::InvalidEventDestination
         );
     }
+
+    // A literal can be within a declared range yet remain ineligible.
+    // Checking the file needs neither a key nor a connection.
+    let denied_literal = raw
+        .replace("10.42.0.2", "[fd00:ec2::254]")
+        .replace("10.42.0.0/24", "fd00::/8")
+        .replace(
+            "secret:file/event-hmac-key",
+            "secret:file/unavailable-hook-key",
+        );
+    assert_eq!(
+        parse_runtime_config_with_env(&denied_literal, env_lookup, PRODUCTION_POSTURE)
+            .expect_err("a denied literal is refused during configuration"),
+        RuntimeConfigError::InvalidEventDestination
+    );
 
     let path = fixture.path("runtime-private-hook.yaml");
     let check = |raw: &str| {

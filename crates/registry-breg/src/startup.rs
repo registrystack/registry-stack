@@ -2471,7 +2471,10 @@ pub fn map_runtime_config_error(error: RuntimeConfigError) -> StartupError {
         RuntimeConfigError::InvalidCursor => StartupError::Cursor,
         RuntimeConfigError::InvalidOidc => StartupError::Oidc,
         RuntimeConfigError::InvalidStaticJwks(cause) => StartupError::StaticKeySet(cause),
-        RuntimeConfigError::IssuerEntry { refusal, .. } => map_runtime_config_error(*refusal),
+        RuntimeConfigError::IssuerEntry { refusal, .. }
+        | RuntimeConfigError::WithPrivateHookNotices { refusal, .. } => {
+            map_runtime_config_error(*refusal)
+        }
         other => StartupError::RuntimeConfig(other),
     }
 }

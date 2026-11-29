@@ -264,7 +264,12 @@ pub(super) fn run(
         } else {
             format!("bregctl check refused the {subject}: --deny-warnings refuses a warning.")
         };
-        write!(stderr, "{lead}\n{}", outcome.report.render_human())
+        write!(
+            stderr,
+            "{lead}\n{}{}",
+            explicit_setting_notes(outcome.explicit_settings.as_deref()),
+            outcome.report.render_human()
+        )
     };
     if written.is_err() {
         let _ = writeln!(stderr, "bregctl: output could not be written");
@@ -1284,8 +1289,19 @@ fn explicit_setting_notes(settings: Option<&[registry_cli_report::ExplicitSettin
         .unwrap_or_default()
         .iter()
         .map(|setting| {
+            let mut location = String::new();
+            if let Some(file) = &setting.file {
+                location.push_str(file);
+                if let Some(line) = setting.line {
+                    location.push_str(&format!(":{line}"));
+                    if let Some(column) = setting.column {
+                        location.push_str(&format!(":{column}"));
+                    }
+                }
+                location.push(' ');
+            }
             format!(
-                "Explicit production setting {} at {}. {}.\n",
+                "Explicit production setting {} at {location}{}. {}.\n",
                 setting.code,
                 setting.pointer.as_deref().unwrap_or(""),
                 setting.summary.trim_end_matches('.')
