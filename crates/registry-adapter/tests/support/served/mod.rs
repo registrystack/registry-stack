@@ -671,7 +671,13 @@ impl Served {
         let partner_entry = partner.map_or_else(String::new, |_| format!(
             "    partner:\n      issuer: https://partner.example.test\n      audience: {AUDIENCE}\n      jwksSource: {{type: static, documentRef: 'secret:env/TEST_PARTNER_JWKS'}}\n      allowedClients: [partner-client]\n      scopeClaim: scp\n"
         ));
-        let directory = tempfile::tempdir().expect("a scratch directory");
+        let directory = tempfile::Builder::new()
+            .permissions({
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::Permissions::from_mode(0o700)
+            })
+            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+            .unwrap();
         let runtime = directory.path().join("runtime.yaml");
         std::fs::write(
             &runtime,
@@ -710,6 +716,10 @@ idempotency:
             ),
         )
         .expect("write the runtime config");
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         let mut command = Command::new(env!("CARGO_BIN_EXE_adapter"));
         command
             .args(["serve", "--runtime-config"])

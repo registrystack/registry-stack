@@ -287,7 +287,13 @@ mod tests {
         fn new() -> Self {
             use std::os::unix::fs::PermissionsExt as _;
 
-            let root = tempfile::tempdir().expect("deployment root");
+            let root = tempfile::Builder::new()
+                .permissions({
+                    use std::os::unix::fs::PermissionsExt as _;
+                    std::fs::Permissions::from_mode(0o700)
+                })
+                .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+                .expect("deployment root");
             copy_tree(
                 &repository_path("products/adapter/examples/breg-govstack"),
                 &root.path().join("project"),
@@ -362,7 +368,12 @@ mod tests {
         fn closure(&self, base_url: &str, allowed_clients: &str, issuer: &str) -> String {
             let secrets = std::fs::canonicalize(self.root.path().join("secrets"))
                 .expect("absolute secret root");
-            let runtime = self.root.path().join("runtime.yaml");
+            let runtime = self
+                .root
+                .path()
+                .canonicalize()
+                .unwrap()
+                .join("runtime.yaml");
             std::fs::write(
                 &runtime,
                 format!(
@@ -400,6 +411,10 @@ cursorKeyRef: secret:env/CLOSURE_TEST_CURSOR_KEY
                 ),
             )
             .expect("write the runtime");
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
             let loaded = crate::engine::load::load_with_target(
                 &self.project(),
                 None,

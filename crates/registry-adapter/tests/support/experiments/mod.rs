@@ -8,6 +8,7 @@ pub mod upstream;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::str::FromStr;
@@ -279,7 +280,10 @@ impl NativeExperiment {
         let database = schema_url().await;
         let key = access_token_test_key(jsonwebtoken::Algorithm::ES256);
         let jwks = jwks_from_private_jwk(&key).to_string();
-        let directory = tempfile::tempdir().expect("experiment runtime scratch directory");
+        let directory = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+            .expect("experiment runtime scratch directory");
         let runtime = directory.path().join("runtime.yaml");
         let endpoint_yaml = endpoint_yaml(scenario, upstream);
         let tls_yaml = upstream
@@ -325,6 +329,7 @@ cursorKeyRef: secret:env/EXPERIMENT_CURSOR_KEY
             ),
         )
         .expect("write the experiment runtime");
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o600)).unwrap();
 
         let mut environment = BTreeMap::from([
             ("EXPERIMENT_DB_URL".to_owned(), database),

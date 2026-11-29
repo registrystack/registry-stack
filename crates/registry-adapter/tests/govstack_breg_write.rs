@@ -115,8 +115,14 @@ fn maintained_breg_pack_and_project_declare_the_exact_single_record_guarantees()
 
 #[test]
 fn fixed_write_stays_out_of_the_read_only_external_effective_contract() {
-    let scratch = tempfile::tempdir().expect("effective-contract scratch directory");
-    let runtime = scratch.path().join("runtime.yaml");
+    let scratch = tempfile::Builder::new()
+        .permissions({
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::Permissions::from_mode(0o700)
+        })
+        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+        .expect("effective-contract scratch directory");
+    let runtime = scratch.path().canonicalize().unwrap().join("runtime.yaml");
     std::fs::write(
         &runtime,
         r#"apiVersion: id.registrystack.org/formats/adapter/runtime/v1alpha1
@@ -152,6 +158,10 @@ cursorKeyRef: secret:env/CONTRACT_TEST_CURSOR_KEY
 "#,
     )
     .expect("write effective-contract runtime");
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let output = Command::new(env!("CARGO_BIN_EXE_adapter"))
         .args(["effective-contract", "--runtime-config"])
         .arg(runtime)

@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::str::FromStr;
@@ -83,7 +84,7 @@ impl BregDev {
             .parent()
             .expect("bregctl sits in a directory")
             .to_path_buf();
-        let root = tempfile::tempdir().expect("create BReg scratch directory");
+        let root = private_scratch().expect("create BReg scratch directory");
         let project = root.path().join("breg-project");
         let rstack = Rstack {
             bin: required_executable("BREG_TEST_RSTACK_BINARY"),
@@ -124,7 +125,7 @@ impl BregDev {
         let guard = run_id.map(|run_id| Self {
             rstack: rstack.clone(),
             run_id,
-            _root: tempfile::tempdir().expect("create BReg guard directory"),
+            _root: private_scratch().expect("create BReg guard directory"),
             source_token: String::new(),
             origin: String::new(),
         });
@@ -425,7 +426,7 @@ impl AdapterProcess {
         let database = isolated_adapter_database().await;
         let key = access_token_test_key(jsonwebtoken::Algorithm::ES256);
         let jwks = jwks_from_private_jwk(&key).to_string();
-        let root = tempfile::tempdir().expect("create Adapter scratch directory");
+        let root = private_scratch().expect("create Adapter scratch directory");
         let runtime = root.path().join("runtime.yaml");
         std::fs::write(
             &runtime,
@@ -464,6 +465,7 @@ cursorKeyRef: secret:env/TEST_ADAPTER_CURSOR_KEY
             ),
         )
         .expect("write Adapter runtime");
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o600)).unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_adapter"))
             .args(["serve", "--runtime-config"])
             .arg(&runtime)
@@ -670,4 +672,12 @@ pub fn batch_requests(requests: &[SourceRequest]) -> Vec<&SourceRequest> {
         .iter()
         .filter(|request| request.method == "POST" && request.target.contains(":batch"))
         .collect()
+}
+
+fn private_scratch() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir().canonicalize()?)
 }

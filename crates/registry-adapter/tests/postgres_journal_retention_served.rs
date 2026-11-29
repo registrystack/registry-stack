@@ -16,6 +16,7 @@ mod served_harness;
 
 use std::io::Read;
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -239,7 +240,7 @@ impl SplitRoles {
             .local_addr()
             .expect("local address")
             .port();
-        let directory = tempfile::tempdir().expect("a scratch directory");
+        let directory = private_scratch().expect("a scratch directory");
         let runtime = directory.path().join("runtime.yaml");
         std::fs::write(
             &runtime,
@@ -274,6 +275,7 @@ cursorKeyRef: secret:env/TEST_CURSOR_KEY
             ),
         )
         .expect("write the runtime config");
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o600)).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_adapter"));
         command.args(["serve", "--runtime-config"]).arg(&runtime);
         command.env_remove("REGISTRY_STACK_POSTURE");
@@ -1219,6 +1221,7 @@ connections:
     }
     let payments_path = directory.join("payments.yaml");
     std::fs::write(&payments_path, yaml).expect("write the payments configuration");
+    std::fs::set_permissions(&payments_path, std::fs::Permissions::from_mode(0o600)).unwrap();
     (
         payments_path,
         if disbursements {
@@ -1275,7 +1278,7 @@ async fn assert_payments_grants_exactly(host: PaymentHost, disbursements: bool, 
     let schema = current_schema(&database).await;
     let role = format!("{schema}_runtime");
     create_login_role(&database, &role).await;
-    let directory = tempfile::tempdir().expect("a scratch directory");
+    let directory = private_scratch().expect("a scratch directory");
     let (payments, packs) = payments_fixture(directory.path(), disbursements);
     let packs: Vec<&Path> = packs.iter().map(std::path::PathBuf::as_path).collect();
     let runtime_url = as_role(&database, &role);
@@ -1369,7 +1372,7 @@ async fn the_payments_only_host_names_the_development_refusal_check() {
         "payments-refusal-check",
     )
     .await;
-    let directory = tempfile::tempdir().unwrap();
+    let directory = private_scratch().unwrap();
     let (payments, packs) = payments_fixture(directory.path(), false);
     let packs: Vec<&Path> = packs.iter().map(std::path::PathBuf::as_path).collect();
     let mut serving = SplitRoles::spawn_payments(&database, &database, None, &payments, &packs);
@@ -1391,7 +1394,7 @@ async fn a_single_role_payments_host_issues_no_grant() {
     let database =
         migrated_schema(&upstream, &Served::govstack_project(), "grants-pay-single").await;
     let schema = current_schema(&database).await;
-    let directory = tempfile::tempdir().expect("a scratch directory");
+    let directory = private_scratch().expect("a scratch directory");
     let (payments, packs) = payments_fixture(directory.path(), true);
     let packs: Vec<&Path> = packs.iter().map(std::path::PathBuf::as_path).collect();
     let mut serving = SplitRoles::spawn_payments(&database, &database, None, &payments, &packs);
@@ -1418,7 +1421,7 @@ async fn a_payments_runtime_role_with_members_is_granted_nothing_and_refused() {
     create_login_role(&database, &role).await;
     create_login_role(&database, &member).await;
     execute(&database, &format!("GRANT {role} TO {member};")).await;
-    let directory = tempfile::tempdir().expect("a scratch directory");
+    let directory = private_scratch().expect("a scratch directory");
     let (payments, packs) = payments_fixture(directory.path(), true);
     let packs: Vec<&Path> = packs.iter().map(std::path::PathBuf::as_path).collect();
     let runtime_url = as_role(&database, &role);
@@ -1455,7 +1458,7 @@ async fn a_migration_role_that_does_not_own_a_payment_table_fails_startup_and_gr
     let migrator = format!("{schema}_migrator");
     create_login_role(&database, &role).await;
     create_login_role(&database, &migrator).await;
-    let directory = tempfile::tempdir().expect("a scratch directory");
+    let directory = private_scratch().expect("a scratch directory");
     let (payments, packs) = payments_fixture(directory.path(), false);
     let packs: Vec<&Path> = packs.iter().map(std::path::PathBuf::as_path).collect();
     let migration_url = as_role(&database, &migrator);
@@ -1504,7 +1507,7 @@ async fn assert_refused_payments_grant_nothing(host: PaymentHost, deployment: &s
     let schema = current_schema(&database).await;
     let role = format!("{schema}_runtime");
     create_login_role(&database, &role).await;
-    let directory = tempfile::tempdir().expect("a scratch directory");
+    let directory = private_scratch().expect("a scratch directory");
     let (payments, packs) = payments_fixture(directory.path(), true);
     let refused = std::fs::read_to_string(&payments)
         .expect("read the payments configuration")
@@ -1559,7 +1562,7 @@ async fn payment_grants_commit_with_the_facade_grants_or_not_at_all() {
     let migrator = format!("{schema}_migrator");
     create_login_role(&database, &role).await;
     create_login_role(&database, &migrator).await;
-    let directory = tempfile::tempdir().expect("a scratch directory");
+    let directory = private_scratch().expect("a scratch directory");
     let (payments, packs) = payments_fixture(directory.path(), false);
     let packs: Vec<&Path> = packs.iter().map(std::path::PathBuf::as_path).collect();
     // Create the payment tables as the test database's own role, then hand
@@ -1683,7 +1686,7 @@ async fn served_disbursement_status(
         "marked-payment-peer",
     )
     .await;
-    let directory = tempfile::tempdir().unwrap();
+    let directory = private_scratch().unwrap();
     let (payments, packs) = payments_fixture(directory.path(), true);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/", listener.local_addr().unwrap());
@@ -1907,4 +1910,12 @@ async fn served_development_accepts_a_development_payment_peer() {
 #[tokio::test]
 async fn served_production_records_disbursement_observation_posture() {
     served_disbursement_status(registry_platform_config::Posture::Production, false).await;
+}
+
+fn private_scratch() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir().canonicalize()?)
 }

@@ -23,13 +23,14 @@ if [[ ! -x "$adapter_bin" ]]; then
 	exit 2
 fi
 
-example_scratch=$(mktemp -d "${TMPDIR:-/tmp}/effective-contract-example.XXXXXX")
+temporary_root=$(CDPATH='' cd -- "${TMPDIR:-/tmp}" && pwd -P)
+example_scratch=$(mktemp -d "$temporary_root/effective-contract-example.XXXXXX")
 cleanup() {
 	rm -f -- "$example_scratch/runtime.yaml" "$example_scratch/effective-contract.json"
 	rmdir -- "$example_scratch"
 }
 trap cleanup EXIT
-cat >"$example_scratch/runtime.yaml" <<'YAML'
+(umask 077 && cat >"$example_scratch/runtime.yaml") <<'YAML'
 apiVersion: id.registrystack.org/formats/adapter/runtime/v1alpha1
 kind: AdapterRuntimeConfig
 id: effective-contract-example
