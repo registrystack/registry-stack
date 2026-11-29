@@ -43,7 +43,13 @@ struct Fixture {
 
 impl Fixture {
     fn new(server: &SftpSourceServer) -> Self {
-        let root = tempfile::tempdir().expect("SFTP CLI fixture directory");
+        let root = tempfile::Builder::new()
+            .permissions({
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::Permissions::from_mode(0o700)
+            })
+            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+            .expect("SFTP CLI fixture directory");
         let pack_text = BASE_PACK
             .replace("component: file", "component: sftp")
             .replace("uri: file:submissions", "uri: sftp:submissions");
@@ -51,7 +57,7 @@ impl Fixture {
         let profile_digest = registry_platform_config::sha256_uri(BASE_PROFILE.as_bytes());
         let pack = root.path().join("pack.yaml");
         let job = root.path().join("job.yaml");
-        let runtime = root.path().join("job-runtime.yaml");
+        let runtime = root.path().canonicalize().unwrap().join("job-runtime.yaml");
         std::fs::write(&pack, pack_text).expect("SFTP pack");
         std::fs::write(root.path().join("profile.yaml"), BASE_PROFILE).expect("SFTP profile");
         std::fs::write(
@@ -61,6 +67,10 @@ impl Fixture {
         .expect("SFTP project");
         std::fs::write(&job, job_yaml(&pack_digest)).expect("SFTP job");
         std::fs::write(&runtime, runtime_json(server)).expect("SFTP runtime");
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         Self {
             _root: root,
             pack,

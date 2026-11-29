@@ -17,6 +17,19 @@ use axum::extract::State;
 use axum::http::{Request, Response};
 use serde_json::{json, Value};
 
+fn private_fixture_directory() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt as _;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir().canonicalize()?)
+}
+
+fn private_runtime_mode(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .expect("owner-only runtime config");
+}
+
 /// One request the double received: the target with its query, and the
 /// header names, never the values the tests do not assert on.
 #[derive(Clone, Debug)]
@@ -543,7 +556,7 @@ impl JobFixture {
         direct_breg: Option<(String, String)>,
     ) -> Self {
         let double = UpstreamDouble::start(replies).await;
-        let directory = tempfile::tempdir().expect("a scratch workspace");
+        let directory = private_fixture_directory().expect("a scratch workspace");
         let root = directory.path().to_path_buf();
         std::fs::create_dir_all(root.join("scripts")).expect("the scripts directory");
         let pack_text = pack_yaml(script, edits, scan, extra_endpoints);
@@ -578,6 +591,7 @@ impl JobFixture {
             None => runtime_yaml(&source_base_url),
         };
         std::fs::write(&runtime, runtime_text).expect("the runtime config");
+        private_runtime_mode(&runtime);
         Self {
             _directory: directory,
             pack: root.join("pack.yaml"),
@@ -711,7 +725,7 @@ impl RabbitJobFixture {
         dead_letter_routing_key: &str,
         route_script: Option<&str>,
     ) -> Self {
-        let directory = tempfile::tempdir().expect("a RabbitMQ job workspace");
+        let directory = private_fixture_directory().expect("a RabbitMQ job workspace");
         let root = directory.path().to_path_buf();
         let normalizer_step = if route_script.is_some() {
             r#"      - setBody:
@@ -839,6 +853,7 @@ triggers:
             serde_json::to_vec_pretty(&runtime_text).expect("the RabbitMQ runtime renders"),
         )
         .expect("the RabbitMQ runtime");
+        private_runtime_mode(&runtime);
         Self {
             _directory: directory,
             pack: root.join("pack.yaml"),

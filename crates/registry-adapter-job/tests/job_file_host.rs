@@ -42,7 +42,13 @@ struct FileFixture {
 }
 impl FileFixture {
     fn new(decoder: &str, component: &str, maximum_file_bytes: u64) -> Self {
-        let root = tempfile::tempdir().expect("a file-host fixture directory");
+        let root = tempfile::Builder::new()
+            .permissions({
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::Permissions::from_mode(0o700)
+            })
+            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+            .expect("a file-host fixture directory");
         let source = root.path().join("source");
         std::fs::create_dir(&source).expect("the source directory");
 
@@ -63,7 +69,7 @@ impl FileFixture {
 
         let pack = root.path().join("pack.yaml");
         let job = root.path().join("job.yaml");
-        let runtime = root.path().join("runtime.yaml");
+        let runtime = root.path().canonicalize().unwrap().join("runtime.yaml");
         std::fs::write(&pack, pack_text).expect("the pack");
         std::fs::write(root.path().join("profile.yaml"), BASE_PROFILE).expect("the profile");
         std::fs::write(
@@ -73,6 +79,10 @@ impl FileFixture {
         .expect("the project");
         std::fs::write(&job, job_yaml(&pack_digest, maximum_file_bytes)).expect("the job");
         std::fs::write(&runtime, runtime_json(&source, component)).expect("the runtime config");
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
 
         Self {
             _root: root,

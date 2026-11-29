@@ -2,10 +2,21 @@
 
 use std::process::Command;
 
+fn private_fixture_directory() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt as _;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir().canonicalize()?)
+}
+
 #[test]
 fn job_host_logs_posture_before_refusing_a_missing_store() {
-    let directory = tempfile::tempdir().unwrap();
-    let runtime = directory.path().join("runtime.yaml");
+    let directory = private_fixture_directory().unwrap();
+    let runtime = directory
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("runtime.yaml");
     std::fs::write(
         &runtime,
         format!(
@@ -54,7 +65,7 @@ fn job_store_reuses_the_shared_transport_rule() {
             "apiVersion: {api_version}\nkind: {kind}\nid: lane-test\nendpoints: []\nstore:\n  runtimeUrlRef: secret:file/job-db\n  transport: {transport}\n{extra}"
         )
     };
-    let directory = tempfile::tempdir().unwrap();
+    let directory = private_fixture_directory().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let file = root.join("job-db");
     std::fs::write(&file, "postgresql://test@10.0.0.5/job").unwrap();
@@ -112,8 +123,12 @@ fn job_check_enforces_and_lists_the_posture() {
 
     let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/adapter/fixtures/corpus/base-job");
-    let directory = tempfile::tempdir().unwrap();
-    let runtime = directory.path().join("runtime.yaml");
+    let directory = private_fixture_directory().unwrap();
+    let runtime = directory
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("runtime.yaml");
     let yaml = std::fs::read_to_string(base.join("job-runtime.yaml")).unwrap();
     let destination = "\ndestinations:\n  coordinator-test:\n    type: signed-coordinator-event\n    baseUrl: http://127.0.0.1:9/events\n    hmacSha256KeyRef: secret:env/JOB_EVENT_KEY\n    attemptTimeoutMilliseconds: 1000\n";
     let run = |flag: Option<&str>, environment: Option<&str>| {

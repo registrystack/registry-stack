@@ -333,7 +333,13 @@ impl Fixture {
             .acquire()
             .await
             .expect("the actual PostgreSQL case semaphore remains open");
-        let root = tempfile::tempdir().expect("a postgres-source host fixture directory");
+        let root = tempfile::Builder::new()
+            .permissions({
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::Permissions::from_mode(0o700)
+            })
+            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+            .expect("a postgres-source host fixture directory");
         let unique = unique_suffix();
         let source_schema = format!("adapter_job_source_{unique}");
         let store_schema = format!("adapter_job_store_{unique}");
@@ -455,7 +461,7 @@ impl Fixture {
         let job = root.path().join("job.yaml");
         let profile = root.path().join("profile.yaml");
         let project = root.path().join("project.yaml");
-        let runtime = root.path().join("runtime.yaml");
+        let runtime = root.path().canonicalize().unwrap().join("runtime.yaml");
         std::fs::create_dir(root.path().join("queries")).expect("the queries directory");
         std::fs::create_dir(root.path().join("mappings")).expect("the mappings directory");
         std::fs::write(root.path().join("queries/source.sql"), &query).expect("the pinned query");
@@ -466,6 +472,10 @@ impl Fixture {
         std::fs::write(&project, project_yaml(&profile_digest, &pack_digest)).expect("the project");
         std::fs::write(&job, job_yaml(&pack_digest, destination, bounds)).expect("the job");
         std::fs::write(&runtime, runtime_yaml(binding, query_kind)).expect("the runtime config");
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
 
         let separator = if binding.base_url.contains('?') {
             '&'

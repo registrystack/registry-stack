@@ -157,7 +157,13 @@ impl MaintainedKoboSource {
             .expect("serve the maintained Kobo source fixture");
         });
 
-        let root = tempfile::tempdir().expect("a maintained Kobo runtime directory");
+        let root = tempfile::Builder::new()
+            .permissions({
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::Permissions::from_mode(0o700)
+            })
+            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+            .expect("a maintained Kobo runtime directory");
         private_file(&root.path().join("kobo-token"), b"fixture-token");
         private_file(
             &root.path().join("database"),

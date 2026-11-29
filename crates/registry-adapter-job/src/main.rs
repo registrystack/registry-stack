@@ -204,7 +204,16 @@ fn check(
     workspace: &WorkspaceArgs,
     declared: DeclaredPosture,
 ) -> Result<ExitCode, String> {
-    let runtime_config = load_runtime(runtime, declared)?;
+    let absolute;
+    let path = if runtime.is_absolute() || runtime.as_os_str().is_empty() {
+        runtime
+    } else {
+        absolute = std::env::current_dir()
+            .map_err(|error| format!("the runtime path could not be made absolute: {error}"))?
+            .join(runtime);
+        &absolute
+    };
+    let runtime_config = load_runtime_as(path, runtime, declared)?;
     let resolver = runtime_secret_resolver(&runtime_config)?;
     let program = compile(
         pack,
@@ -1356,7 +1365,15 @@ fn read_job(path: &Path) -> Result<AdapterJob, String> {
 /// one reader the compile path shares (`engine::job_sources`), which
 /// refuses an undeclared member of the block like any other.
 fn load_runtime(path: &Path, declared: DeclaredPosture) -> Result<JobRuntimeConfig, String> {
-    JobRuntimeConfig::load_in_posture(path, declared)
+    load_runtime_as(path, path, declared)
+}
+
+fn load_runtime_as(
+    path: &Path,
+    given: &Path,
+    declared: DeclaredPosture,
+) -> Result<JobRuntimeConfig, String> {
+    JobRuntimeConfig::load_trusted(path, declared)
         .inspect(|runtime| runtime.posture.log_startup())
         .map_err(|error| {
             let details: String = error
@@ -1364,7 +1381,25 @@ fn load_runtime(path: &Path, declared: DeclaredPosture) -> Result<JobRuntimeConf
                 .iter()
                 .cloned()
                 .map(registry_adapter_engine::job_sources::job_runtime_diagnostic)
-                .map(|diagnostic| diagnostic.render_human())
+                .map(|mut diagnostic| {
+                    let absolute = path.display().to_string();
+                    for file in diagnostic
+                        .source
+                        .iter_mut()
+                        .map(|source| &mut source.file)
+                        .chain(
+                            diagnostic
+                                .related
+                                .iter_mut()
+                                .map(|related| &mut related.file),
+                        )
+                    {
+                        if *file == absolute {
+                            *file = given.display().to_string();
+                        }
+                    }
+                    diagnostic.render_human()
+                })
                 .collect();
             let mut message = format!("the runtime config was refused: {}", details.trim_end());
             if let Some(hint) = JobRuntimeConfig::facade_kind_hint(path, &error) {
@@ -1397,6 +1432,68 @@ fn optional_time(at: Option<std::time::SystemTime>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(unix)]
+    fn runtime_file_ownership_follows_declared_posture() {
+        use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+        use std::os::unix::fs::{symlink, PermissionsExt as _};
+
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().canonicalize().unwrap();
+        let path = root.join("runtime's config.yaml");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(
+            &path,
+            include_bytes!(
+                "../../../products/adapter/examples/sftp-source/job-runtime.example.yaml"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660)).unwrap();
+        let production = DeclaredPosture {
+            posture: Posture::Production,
+            source: PostureSource::Flag,
+        };
+        let development = DeclaredPosture {
+            posture: Posture::Development,
+            source: PostureSource::Flag,
+        };
+        for declared in [
+            DeclaredPosture {
+                source: PostureSource::Default,
+                ..production
+            },
+            production,
+        ] {
+            let error = super::load_runtime(&path, declared)
+                .map(drop)
+                .expect_err("production refuses group write");
+            let quoted = path.display().to_string().replace('\'', "'\\''");
+            assert!(
+                error.contains("platform.runtime-config.unsafe-file"),
+                "{error}"
+            );
+            assert!(error.contains(&path.display().to_string()), "{error}");
+            assert!(
+                error.contains(&format!("chmod g-w -- '{quoted}'")),
+                "{error}"
+            );
+        }
+        assert!(super::load_runtime(&path, development).is_ok());
+        assert!(registry_adapter_engine::job_sources::JobRuntimeConfig::load(&path).is_ok());
+
+        let alias = root.join("alias.yaml");
+        symlink(&path, &alias).unwrap();
+        let error = super::load_runtime(&alias, production)
+            .map(drop)
+            .expect_err("production refuses symlinks");
+        assert!(
+            error.contains("platform.runtime-config.unsafe-file"),
+            "{error}"
+        );
+        assert!(error.contains(&alias.display().to_string()), "{error}");
+    }
+
     use super::*;
     use registry_adapter_job::store::ItemStatus;
     use std::time::UNIX_EPOCH;
