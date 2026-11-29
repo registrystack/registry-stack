@@ -2753,7 +2753,7 @@ mod tests {
         let applications = Arc::new(Mutex::new(Vec::new()));
         let recoveries = Arc::new(Mutex::new(Vec::new()));
         let conflict = ProposalOutcome::DeadLettered {
-            code: crate::BoundedText::try_from("hook.proposal.answer_conflict")
+            code: crate::BoundedText::try_from("hook.proposal.answer-conflict")
                 .expect("within the code bound"),
             summary: crate::BoundedText::try_from(
                 "This delivery already applied a different answer; the first application stands.",
@@ -2786,13 +2786,13 @@ mod tests {
             resulting_revision: 3,
         };
         let refused = ProposalOutcome::Refused {
-            code: crate::BoundedText::try_from("hook.proposal.outcome_refused")
+            code: crate::BoundedText::try_from("hook.proposal.outcome-refused")
                 .expect("within the code bound"),
             summary: crate::BoundedText::try_from("the proposal failed validation")
                 .expect("within the summary bound"),
         };
         let dead_lettered = ProposalOutcome::DeadLettered {
-            code: crate::BoundedText::try_from("hook.proposal.no_principal")
+            code: crate::BoundedText::try_from("hook.proposal.no-principal")
                 .expect("within the code bound"),
             summary: crate::BoundedText::try_from("the hook declares no principal")
                 .expect("within the summary bound"),
@@ -2815,7 +2815,7 @@ mod tests {
             proposal_columns("delivered", Some(&refused)).expect("a refusal is recorded");
         assert_eq!(refused_columns.disposition, Some("refused"));
         assert_eq!(refused_columns.resulting_revision, None);
-        assert_eq!(refused_columns.code, Some("hook.proposal.outcome_refused"));
+        assert_eq!(refused_columns.code, Some("hook.proposal.outcome-refused"));
         assert_eq!(
             refused_columns.summary,
             Some("the proposal failed validation")
@@ -2825,7 +2825,7 @@ mod tests {
             .expect("a dead-lettered proposal is recorded");
         assert_eq!(dead_columns.disposition, Some("dead-lettered"));
         assert_eq!(dead_columns.resulting_revision, None);
-        assert_eq!(dead_columns.code, Some("hook.proposal.no_principal"));
+        assert_eq!(dead_columns.code, Some("hook.proposal.no-principal"));
         assert_eq!(dead_columns.summary, Some("the hook declares no principal"));
 
         // A row that dead-letters without accepting an answer keeps the

@@ -512,13 +512,13 @@ impl HookCausationError {
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
-            Self::InvalidEventId { .. } => "hook.causation.invalid_id",
-            Self::RootEventCarriesParent { .. } => "hook.causation.root_carries_parent",
-            Self::RootEventNotOwnRoot { .. } => "hook.causation.root_not_own_root",
-            Self::ChildEventMissingParent { .. } => "hook.causation.child_missing_parent",
-            Self::ChildEventOwnParent { .. } => "hook.causation.child_own_parent",
-            Self::ChildEventNotChainedFromRoot { .. } => "hook.causation.child_not_chained",
-            Self::HopBeyondCeiling { .. } => "hook.causation.hop_beyond_ceiling",
+            Self::InvalidEventId { .. } => "hook.causation.invalid-id",
+            Self::RootEventCarriesParent { .. } => "hook.causation.root-carries-parent",
+            Self::RootEventNotOwnRoot { .. } => "hook.causation.root-not-own-root",
+            Self::ChildEventMissingParent { .. } => "hook.causation.child-missing-parent",
+            Self::ChildEventOwnParent { .. } => "hook.causation.child-own-parent",
+            Self::ChildEventNotChainedFromRoot { .. } => "hook.causation.child-not-chained",
+            Self::HopBeyondCeiling { .. } => "hook.causation.hop-beyond-ceiling",
         }
     }
 }
@@ -563,13 +563,13 @@ impl HookEnvelopeError {
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
-            Self::PayloadTooLarge { .. } => "hook.envelope.payload_too_large",
-            Self::Json(_) => "hook.envelope.not_strict_json",
-            Self::NotCanonical => "hook.envelope.not_canonical",
-            Self::Shape(_) => "hook.envelope.bad_shape",
-            Self::Canonical(_) => "hook.envelope.not_canonicalizable",
-            Self::InvalidRevision { .. } => "hook.envelope.invalid_revision",
-            Self::TimeNotNormalized { .. } => "hook.envelope.time_not_normalized",
+            Self::PayloadTooLarge { .. } => "hook.envelope.payload-too-large",
+            Self::Json(_) => "hook.envelope.not-strict-json",
+            Self::NotCanonical => "hook.envelope.not-canonical",
+            Self::Shape(_) => "hook.envelope.bad-shape",
+            Self::Canonical(_) => "hook.envelope.not-canonicalizable",
+            Self::InvalidRevision { .. } => "hook.envelope.invalid-revision",
+            Self::TimeNotNormalized { .. } => "hook.envelope.time-not-normalized",
             Self::Causation(error) => error.code(),
         }
     }
@@ -738,7 +738,7 @@ mod tests {
             let raw = canonicalize_json(&value).expect("canonical subject fixture");
             let error = HookEnvelope::from_canonical_bytes(&raw, &EnvelopeLimits::default())
                 .expect_err("subject families are exact and closed");
-            assert_eq!(error.code(), "hook.envelope.bad_shape");
+            assert_eq!(error.code(), "hook.envelope.bad-shape");
         }
     }
 
@@ -785,7 +785,7 @@ mod tests {
                 ceiling: HOP_CEILING,
             }
         );
-        assert_eq!(error.code(), "hook.causation.hop_beyond_ceiling");
+        assert_eq!(error.code(), "hook.causation.hop-beyond-ceiling");
         assert_eq!(
             error.to_string(),
             format!(
@@ -833,7 +833,7 @@ mod tests {
         let error = HookEnvelope::from_canonical_bytes(raw.as_bytes(), &EnvelopeLimits::default())
             .expect_err("a null parent is not a spelling any producer emits");
         assert!(matches!(error, HookEnvelopeError::NotCanonical));
-        assert_eq!(error.code(), "hook.envelope.not_canonical");
+        assert_eq!(error.code(), "hook.envelope.not-canonical");
     }
 
     #[test]
@@ -865,7 +865,7 @@ mod tests {
         let bytes = canonical_bytes_unchecked(&source);
         let error =
             HookEnvelope::from_canonical_bytes(&bytes, &limits).expect_err("root with parent");
-        assert_eq!(error.code(), "hook.causation.root_carries_parent");
+        assert_eq!(error.code(), "hook.causation.root-carries-parent");
         assert_eq!(error.category(), ErrorCategory::Source);
     }
 
@@ -877,7 +877,7 @@ mod tests {
         let bytes = canonical_bytes_unchecked(&source);
         let error =
             HookEnvelope::from_canonical_bytes(&bytes, &limits).expect_err("root must be own root");
-        assert_eq!(error.code(), "hook.causation.root_not_own_root");
+        assert_eq!(error.code(), "hook.causation.root-not-own-root");
     }
 
     #[test]
@@ -893,7 +893,7 @@ mod tests {
         let bytes = canonical_bytes_unchecked(&source);
         let error =
             HookEnvelope::from_canonical_bytes(&bytes, &limits).expect_err("child needs parent");
-        assert_eq!(error.code(), "hook.causation.child_missing_parent");
+        assert_eq!(error.code(), "hook.causation.child-missing-parent");
     }
 
     #[test]
@@ -909,7 +909,7 @@ mod tests {
         let bytes = canonical_bytes_unchecked(&source);
         let error = HookEnvelope::from_canonical_bytes(&bytes, &limits)
             .expect_err("a write inside its own write is refused");
-        assert_eq!(error.code(), "hook.causation.child_own_parent");
+        assert_eq!(error.code(), "hook.causation.child-own-parent");
     }
 
     #[test]
@@ -925,7 +925,7 @@ mod tests {
         let bytes = canonical_bytes_unchecked(&source);
         let error = HookEnvelope::from_canonical_bytes(&bytes, &limits)
             .expect_err("a caused event cannot be the chain root");
-        assert_eq!(error.code(), "hook.causation.child_not_chained");
+        assert_eq!(error.code(), "hook.causation.child-not-chained");
     }
 
     #[test]
@@ -941,7 +941,7 @@ mod tests {
         let bytes = canonical_bytes_unchecked(&source);
         let error = HookEnvelope::from_canonical_bytes(&bytes, &limits)
             .expect_err("nothing enqueues beyond the ceiling");
-        assert_eq!(error.code(), "hook.causation.hop_beyond_ceiling");
+        assert_eq!(error.code(), "hook.causation.hop-beyond-ceiling");
     }
 
     #[test]
@@ -955,7 +955,7 @@ mod tests {
             hop: HOP_CEILING + 1,
         };
         let error = source.to_canonical_bytes(&limits).expect_err("refused");
-        assert_eq!(error.code(), "hook.causation.hop_beyond_ceiling");
+        assert_eq!(error.code(), "hook.causation.hop-beyond-ceiling");
     }
 
     #[test]
@@ -969,7 +969,7 @@ mod tests {
             HookEnvelopeError::PayloadTooLarge { size, max }
                 if size == MAX_ENVELOPE_BYTES + 1 && max == MAX_ENVELOPE_BYTES
         ));
-        assert_eq!(error.code(), "hook.envelope.payload_too_large");
+        assert_eq!(error.code(), "hook.envelope.payload-too-large");
         assert_eq!(error.category(), ErrorCategory::Resource);
     }
 
@@ -1017,7 +1017,7 @@ mod tests {
 
         let under = HookEnvelope::from_canonical_bytes(b"not json", &limits)
             .expect_err("bytes under the ceiling are parsed");
-        assert_eq!(under.code(), "hook.envelope.not_strict_json");
+        assert_eq!(under.code(), "hook.envelope.not-strict-json");
     }
 
     #[test]
@@ -1026,7 +1026,7 @@ mod tests {
         let raw = br#"{"id":"a","id":"b"}"#;
         let error =
             HookEnvelope::from_canonical_bytes(raw, &limits).expect_err("duplicate refused");
-        assert_eq!(error.code(), "hook.envelope.not_strict_json");
+        assert_eq!(error.code(), "hook.envelope.not-strict-json");
     }
 
     #[test]
@@ -1037,12 +1037,12 @@ mod tests {
         let error = source
             .to_canonical_bytes(&limits)
             .expect_err("encode refuses");
-        assert_eq!(error.code(), "hook.envelope.not_canonicalizable");
+        assert_eq!(error.code(), "hook.envelope.not-canonicalizable");
         assert_eq!(error.category(), ErrorCategory::Source);
         let raw = br#"{"id":"a","type":"t","source":"s","time":"2026-09-18T12:00:00Z","subject":{"recordReference":"r","recordRevision":1},"dataschema":"d","data":{"count":9007199254740993},"causation":{"hop":0,"root":"a"}}"#;
         let error =
             HookEnvelope::from_canonical_bytes(raw, &limits).expect_err("lossy integer refused");
-        assert_eq!(error.code(), "hook.envelope.not_strict_json");
+        assert_eq!(error.code(), "hook.envelope.not-strict-json");
     }
 
     #[test]
@@ -1053,7 +1053,7 @@ mod tests {
         let raw = br#"{"attempt":3,"causation":{"hop":0,"root":"a"},"data":{},"dataschema":"d","id":"a","source":"s","subject":{"recordReference":"r","recordRevision":1},"time":"2026-09-18T12:00:00Z","type":"t"}"#;
         let error = HookEnvelope::from_canonical_bytes(raw, &limits)
             .expect_err("delivery attributes stay on the transport");
-        assert_eq!(error.code(), "hook.envelope.bad_shape");
+        assert_eq!(error.code(), "hook.envelope.bad-shape");
     }
 
     #[test]
@@ -1100,7 +1100,7 @@ mod tests {
         let oversized = vec![b' '; MAX_ENVELOPE_BYTES + 1];
         let error = HookEnvelope::from_canonical_bytes(&oversized, &widened)
             .expect_err("the clamp holds on the decode path");
-        assert_eq!(error.code(), "hook.envelope.payload_too_large");
+        assert_eq!(error.code(), "hook.envelope.payload-too-large");
     }
 
     #[test]
@@ -1141,7 +1141,7 @@ mod tests {
         );
         let error = HookEnvelope::from_canonical_bytes(&raw, &limits)
             .expect_err("canonical bytes are the producer's contract");
-        assert_eq!(error.code(), "hook.envelope.not_canonical");
+        assert_eq!(error.code(), "hook.envelope.not-canonical");
         assert_eq!(error.category(), ErrorCategory::Source);
     }
 
@@ -1153,7 +1153,7 @@ mod tests {
         spaced.extend_from_slice(&canonical);
         let error = HookEnvelope::from_canonical_bytes(&spaced, &limits)
             .expect_err("canonical bytes carry no insignificant whitespace");
-        assert_eq!(error.code(), "hook.envelope.not_canonical");
+        assert_eq!(error.code(), "hook.envelope.not-canonical");
     }
 
     #[test]
@@ -1175,14 +1175,14 @@ mod tests {
             let error = source
                 .to_canonical_bytes(&limits)
                 .expect_err("encode refuses an id the store could not key");
-            assert_eq!(error.code(), "hook.causation.invalid_id");
+            assert_eq!(error.code(), "hook.causation.invalid-id");
             assert_eq!(error.category(), ErrorCategory::Source);
             assert!(error.to_string().contains(field), "{error}");
 
             let bytes = canonical_bytes_unchecked(&source);
             let error = HookEnvelope::from_canonical_bytes(&bytes, &limits)
                 .expect_err("decode refuses it too");
-            assert_eq!(error.code(), "hook.causation.invalid_id");
+            assert_eq!(error.code(), "hook.causation.invalid-id");
         }
     }
 
@@ -1197,7 +1197,7 @@ mod tests {
             hop: 1,
         };
         let error = source.to_canonical_bytes(&limits).expect_err("refused");
-        assert_eq!(error.code(), "hook.causation.invalid_id");
+        assert_eq!(error.code(), "hook.causation.invalid-id");
         assert!(error.to_string().contains("causation.parent"), "{error}");
     }
 
@@ -1225,7 +1225,7 @@ mod tests {
             let error = source
                 .to_canonical_bytes(&limits)
                 .expect_err("encode refuses a revision the store could not hold");
-            assert_eq!(error.code(), "hook.envelope.invalid_revision");
+            assert_eq!(error.code(), "hook.envelope.invalid-revision");
             assert_eq!(error.category(), ErrorCategory::Source);
             assert!(
                 error.to_string().contains("greater than zero"),
@@ -1235,7 +1235,7 @@ mod tests {
             let bytes = canonical_bytes_unchecked(&source);
             let error = HookEnvelope::from_canonical_bytes(&bytes, &limits)
                 .expect_err("decode refuses it too");
-            assert_eq!(error.code(), "hook.envelope.invalid_revision");
+            assert_eq!(error.code(), "hook.envelope.invalid-revision");
         }
 
         // A revision whose magnitude no longer survives binary64 is refused by
@@ -1243,7 +1243,7 @@ mod tests {
         let mut source = envelope();
         source.subject = EventSubject::proposal("/v1/proposals/42", i64::MIN);
         let error = source.to_canonical_bytes(&limits).expect_err("refused");
-        assert_eq!(error.code(), "hook.envelope.invalid_revision");
+        assert_eq!(error.code(), "hook.envelope.invalid-revision");
     }
 
     #[test]
@@ -1291,7 +1291,7 @@ mod tests {
         let bytes = canonical_bytes_with_time(spelling);
         let error = HookEnvelope::from_canonical_bytes(&bytes, &limits)
             .expect_err("an offset spelling would re-encode to different bytes");
-        assert_eq!(error.code(), "hook.envelope.time_not_normalized");
+        assert_eq!(error.code(), "hook.envelope.time-not-normalized");
         assert_eq!(error.category(), ErrorCategory::Source);
         assert!(error.to_string().contains(spelling), "{error}");
     }
@@ -1302,7 +1302,7 @@ mod tests {
         let bytes = canonical_bytes_with_time("2026-09-18T12:00:00.123456Z");
         let error = HookEnvelope::from_canonical_bytes(&bytes, &limits)
             .expect_err("a finer precision would re-encode to different bytes");
-        assert_eq!(error.code(), "hook.envelope.time_not_normalized");
+        assert_eq!(error.code(), "hook.envelope.time-not-normalized");
     }
 
     #[test]

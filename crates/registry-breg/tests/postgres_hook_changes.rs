@@ -1278,7 +1278,7 @@ async fn real_postgres_hook_loop_terminates_at_the_causation_ceiling_and_dead_le
     );
     assert_eq!(
         dead_letter.get::<_, Option<String>>(1).as_deref(),
-        Some("hook.causation.hop_beyond_ceiling"),
+        Some("hook.causation.hop-beyond-ceiling"),
         "the reason code names the causation ceiling"
     );
     assert!(
@@ -1527,7 +1527,7 @@ async fn real_postgres_a_changed_answer_cannot_reapply_one_delivery() {
     assert_eq!(drifted.resulting_revision, None);
     assert_eq!(
         drifted.code.as_deref(),
-        Some("hook.proposal.answer_conflict"),
+        Some("hook.proposal.answer-conflict"),
         "the row names the answer conflict without logs"
     );
     assert!(
@@ -1605,7 +1605,7 @@ async fn real_postgres_a_changed_answer_cannot_reapply_one_delivery() {
     let none = delivery_row(&setup, none_event.event_id, &none_delivery_id).await;
     assert_eq!(none.state, "dead-lettered");
     assert_eq!(none.disposition.as_deref(), Some("dead-lettered"));
-    assert_eq!(none.code.as_deref(), Some("hook.proposal.answer_conflict"));
+    assert_eq!(none.code.as_deref(), Some("hook.proposal.answer-conflict"));
     assert_eq!(
         record_count(&setup, "followup").await,
         2,
@@ -1823,7 +1823,7 @@ async fn real_postgres_receipt_recovery_waits_for_an_in_flight_application() {
     assert_eq!(row.state, "dead-lettered");
     assert_eq!(row.attempt, 2);
     assert_eq!(row.disposition.as_deref(), Some("dead-lettered"));
-    assert_eq!(row.code.as_deref(), Some("hook.proposal.answer_conflict"));
+    assert_eq!(row.code.as_deref(), Some("hook.proposal.answer-conflict"));
     assert_eq!(record_count(&setup, "followup").await, 1);
 
     setup.teardown().await;
@@ -1962,7 +1962,7 @@ async fn real_postgres_exhausted_failed_retry_recovers_a_committed_proposal() {
     assert_eq!(row.state, "dead-lettered");
     assert_eq!(row.attempt, 2);
     assert_eq!(row.disposition.as_deref(), Some("dead-lettered"));
-    assert_eq!(row.code.as_deref(), Some("hook.proposal.answer_conflict"));
+    assert_eq!(row.code.as_deref(), Some("hook.proposal.answer-conflict"));
     assert_eq!(
         record_count(&setup, "followup").await,
         1,
@@ -2031,7 +2031,7 @@ async fn real_postgres_final_expired_lease_recovers_a_committed_proposal() {
     assert_eq!(row.state, "dead-lettered");
     assert_eq!(row.attempt, 2);
     assert_eq!(row.disposition.as_deref(), Some("dead-lettered"));
-    assert_eq!(row.code.as_deref(), Some("hook.proposal.answer_conflict"));
+    assert_eq!(row.code.as_deref(), Some("hook.proposal.answer-conflict"));
     assert_eq!(
         record_count(&setup, "followup").await,
         1,
@@ -2238,7 +2238,7 @@ async fn real_postgres_hook_delivery_rows_record_every_proposal_disposition() {
     assert_eq!(refused_row.resulting_revision, None);
     assert_eq!(
         refused_row.code.as_deref(),
-        Some("hook.proposal.outcome_refused")
+        Some("hook.proposal.outcome-refused")
     );
     assert!(
         refused_row
@@ -2259,7 +2259,7 @@ async fn real_postgres_hook_delivery_rows_record_every_proposal_disposition() {
     assert_eq!(dead_row.resulting_revision, None);
     assert_eq!(
         dead_row.code.as_deref(),
-        Some("hook.proposal.no_principal"),
+        Some("hook.proposal.no-principal"),
         "the row names the deployment defect a principal-less proposal is"
     );
     assert!(dead_row
@@ -2489,7 +2489,7 @@ async fn real_postgres_a_proposal_without_a_declared_principal_is_dead_lettered_
     assert_eq!(row.attempt, 1);
     assert_eq!(row.disposition.as_deref(), Some("dead-lettered"));
     assert_eq!(row.resulting_revision, None);
-    assert_eq!(row.code.as_deref(), Some("hook.proposal.no_principal"));
+    assert_eq!(row.code.as_deref(), Some("hook.proposal.no-principal"));
     assert!(
         row.summary
             .as_deref()
@@ -2537,7 +2537,7 @@ async fn real_postgres_a_proposal_failing_outcome_validation_is_refused_not_appl
     assert_eq!(row.resulting_revision, None);
     assert_eq!(
         row.code.as_deref(),
-        Some("hook.proposal.outcome_refused"),
+        Some("hook.proposal.outcome-refused"),
         "the refusal names the validation that refused it"
     );
     assert!(row
