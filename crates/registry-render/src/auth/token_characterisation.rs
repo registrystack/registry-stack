@@ -8,9 +8,11 @@
 //! sits under `auth` so it can also ask the issuer set for the check that
 //! refused a token, which `AuthenticationError` carries only in part.
 use super::*;
-use registry_platform_oidc::ActorKind;
+use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+use registry_platform_oidc::{ActorKind, PeerPolicy};
 use registry_platform_testing::{
-    ClaimValue, Configuration, FixtureCase, Outcome, TokenCorpus, TokenFixture, TokenSigner,
+    assert_token_refusal, golden_with_request_trace, request_token_route, ClaimValue,
+    Configuration, FixtureCase, Observation, Outcome, TokenCorpus, TokenFixture, TokenSigner,
 };
 use serde_json::Value;
 use std::path::Path;
@@ -163,26 +165,107 @@ async fn caller_authentication_matches_the_token_corpus() {
             .expect("owner-only key file");
     }
     let home = &home;
-    let report = corpus
-        .run_product_async("render", &signer, ISSUER, AUDIENCE, |case| async move {
-            let path = write_runtime(home, &case);
-            let (runtime, _) =
-                crate::runtime::load(&path).expect("the runtime file loads and validates");
-            let callers = callers(
-                &runtime,
-                None,
-                registry_platform_oidc::PeerPolicy::RefuseDevelopmentPeer,
+    let mut reports = Vec::new();
+    for posture in [Posture::Production, Posture::Development] {
+        let report = corpus
+            .run_product_in_posture(
+                "render",
+                &signer,
+                ISSUER,
+                AUDIENCE,
+                posture,
+                |case| async move {
+                    let path = write_runtime(home, &case);
+                    let (loaded, _) = crate::runtime::load_with_positions(
+                        &path,
+                        DeclaredPosture {
+                            posture,
+                            source: PostureSource::Flag,
+                        },
+                    )
+                    .expect("the runtime file loads and validates");
+                    let callers = callers(
+                        &loaded.config,
+                        loaded.development.as_ref(),
+                        PeerPolicy::from_posture(loaded.posture.posture()),
+                    )
+                    .await
+                    .expect("the callers build over the static key set")
+                    .expect("the runtime declares oidc authentication");
+                    let outcome = observe(&callers, case.token.expose()).await;
+                    let kind = callers
+                        .issuers
+                        .verify(case.token.expose())
+                        .await
+                        .ok()
+                        .and_then(|caller| caller.kind.kind());
+                    let check = callers
+                        .authenticate(case.token.expose(), Route::Render)
+                        .await
+                        .err()
+                        .map(|error| error.failed_check());
+                    let response = request_token_route(
+                        crate::server::tests::corpus_router(callers, loaded.posture),
+                        &case.token,
+                    )
+                    .await;
+                    if let Some(check) = check {
+                        let golden: Value = serde_json::from_str(include_str!(
+                            "../../tests/golden/authentication_refusals.json"
+                        ))
+                        .expect("golden");
+                        let key = match check {
+                            FailedCheck::TaskGrantClaims if posture == Posture::Production => {
+                                "development-assertion"
+                            }
+                            FailedCheck::Scope => "scope-on-render-route",
+                            _ => match check.class() {
+                                registry_platform_authcommon::RefusalClass::Credential => {
+                                    "compact-token-shape"
+                                }
+                                registry_platform_authcommon::RefusalClass::Admission => {
+                                    "actor-kind-conflict"
+                                }
+                                registry_platform_authcommon::RefusalClass::Unavailable => {
+                                    "key-source-unavailable"
+                                }
+                            },
+                        };
+                        assert_token_refusal(
+                            response,
+                            &golden_with_request_trace(&golden[key]),
+                            posture,
+                            check.as_str(),
+                            &case.fixture.id,
+                        )
+                        .await;
+                    } else {
+                        assert_eq!(
+                            response.status(),
+                            axum::http::StatusCode::OK,
+                            "{}",
+                            case.fixture.id
+                        );
+                    }
+                    if matches!(outcome, Outcome::Admitted(_)) {
+                        return Observation::admitted(
+                            Some("render"),
+                            kind.map(ActorKind::as_str),
+                            false,
+                        );
+                    }
+                    outcome.into()
+                },
             )
             .await
-            .expect("the callers build over the static key set")
-            .expect("the runtime declares oidc authentication");
-            observe(&callers, case.token.expose()).await
-        })
-        .await
-        .expect("the corpus runs");
-    assert!(
-        report.rows.iter().any(|row| row.observed.is_some()),
-        "no row ran"
-    );
-    report.assert_matches();
+            .expect("the corpus runs");
+        report.print_counts(posture);
+        reports.push(report);
+    }
+    let [production, development] = reports.as_slice() else {
+        unreachable!("both postures run");
+    };
+    production.assert_matches();
+    development.assert_matches();
+    production.assert_same_admissions(development);
 }

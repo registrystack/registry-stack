@@ -252,6 +252,16 @@ impl CaseworkAuthenticator {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) async fn corpus_actor_kind(&self, token: &str) -> Option<ActorKind> {
+        self.verify_caller(token)
+            .await
+            .expect("admitted caller")
+            .0
+            .kind
+            .kind()
+    }
+
     /// Verify `token` with the entry whose issuer it names, settle the
     /// caller's kind, and refuse an identity-only token. A refusal keeps the
     /// setting it names for the operator's log line.

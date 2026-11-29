@@ -21,7 +21,7 @@ migration-pins = ["test-utils", "dep:sha2"]
 postgres-catalog = ["test-utils", "dep:tokio-postgres"]
 # The token fixture corpus under `products/platform/conformance/tokens`, a test-time signer and a
 # closure-driven driver; see `TokenCorpus`.
-token-fixtures = ["test-utils", "dep:rand", "dep:serde", "dep:registry-platform-yaml"]
+token-fixtures = ["test-utils", "dep:rand", "dep:serde", "dep:registry-platform-posture", "dep:registry-platform-yaml"]
 
 [[test]]
 name = "test_authorization_server"
@@ -41,6 +41,7 @@ registry-platform-crypto = { workspace = true }
 registry-platform-httpsec = { workspace = true, features = ["server"] }
 registry-platform-httputil = { workspace = true }
 registry-platform-oidc = { workspace = true }
+registry-platform-posture = { workspace = true, optional = true }
 registry-platform-yaml = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
 reqwest.workspace = true
@@ -50,7 +51,7 @@ sha2 = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio.workspace = true
 tokio-postgres = { workspace = true, optional = true }
-tower.workspace = true
+tower = { workspace = true, features = ["util"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url = { workspace = true, optional = true }

@@ -126,6 +126,22 @@ pub struct OfferConfigurationError {
 }
 
 impl MintResourceServer {
+    #[cfg(test)]
+    pub(crate) async fn corpus_actor_kind(
+        &self,
+        credential: &str,
+    ) -> Option<registry_platform_oidc::ActorKind> {
+        let Verification::Configured { issuers, .. } = &self.verification else {
+            panic!("corpus uses configured issuers");
+        };
+        issuers
+            .verify(credential)
+            .await
+            .expect("admitted offer")
+            .kind
+            .kind()
+    }
+
     /// Build the resource server from its own configuration document.
     ///
     /// Nothing about the outbound token-client identity is read here, on

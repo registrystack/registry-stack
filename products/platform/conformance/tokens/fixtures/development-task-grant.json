@@ -1,0 +1,66 @@
+{
+  "schema": "registry.token-fixture/v1",
+  "id": "development-task-grant",
+  "class": "positive",
+  "provider": "synthetic",
+  "kind": "user-access",
+  "tokenUse": "access",
+  "subjectKind": "user",
+  "source": {
+    "basis": "constructed",
+    "reason": "Exercise production refusal of the development mark on a complete task grant."
+  },
+  "header": {
+    "alg": "ES256",
+    "typ": "at+jwt",
+    "kid": {
+      "generated": true
+    }
+  },
+  "claims": {
+    "iss": {
+      "bind": "issuer"
+    },
+    "aud": {
+      "bind": "audience"
+    },
+    "sub": "00000000-0000-4000-8000-000000000001",
+    "client_id": "journey-app",
+    "scope": "records:get",
+    "iat": {
+      "offsetSeconds": 0
+    },
+    "exp": {
+      "offsetSeconds": 300
+    },
+    "registry_actor_kind": "agent",
+    "registry_posture": "development",
+    "registry_grant_id": "00000000-0000-4000-8000-000000000002",
+    "registry_grant_source_issuer": "https://authority.example.test",
+    "registry_grant_client": "journey-app",
+    "registry_grant_resource": {
+      "bind": "audience"
+    },
+    "registry_grant_exp": {
+      "offsetSeconds": 290
+    },
+    "registry_grant_bounds": {
+      "type": "scheduling",
+      "permissions": [
+        {
+          "service": "registry-update",
+          "location": "north-counter",
+          "actions": [
+            "appointment.read"
+          ]
+        }
+      ]
+    },
+    "registry_purpose": "registry-update",
+    "registry_approver": "synthetic-approver",
+    "identity": {
+      "subject_reference": "synthetic-subject"
+    }
+  },
+  "notes": "Complete synthetic grant with a development posture mark."
+}

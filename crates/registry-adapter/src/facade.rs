@@ -3690,6 +3690,21 @@ fn refusal_response(profile: Problems<'_>, refusal: CallerRefusal, request_id: &
     response
 }
 
+#[cfg(test)]
+pub(crate) fn corpus_refusal(refusal: CallerRefusal) -> Response {
+    let profile = crate::govstack::consultation::built_in_profile();
+    let envelope = CompiledEnvelope::compile(profile.problem_envelope.text(), &BTreeMap::new())
+        .expect("compile the maintained problem envelope");
+    refusal_response(
+        Problems {
+            profile: &profile,
+            envelope: &envelope,
+        },
+        refusal,
+        "00000000000000000000000000000001",
+    )
+}
+
 /// The members of a record a route may wrap its domain fields in, beside the
 /// source's identifiers.
 const RECORD_WRAPPER_MEMBERS: [&str; 3] = ["recordIdentifier", "revisionIdentifier", "domainData"];

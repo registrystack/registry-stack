@@ -534,11 +534,6 @@ path = "tests/issuer_portability.rs"
 required-features = ["runtime"]
 
 [[test]]
-name = "token_characterisation"
-path = "tests/token_characterisation.rs"
-required-features = ["runtime"]
-
-[[test]]
 name = "migration_plan"
 path = "tests/migration_plan.rs"
 required-features = ["runtime", "tooling"]

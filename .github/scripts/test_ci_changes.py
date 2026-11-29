@@ -4352,6 +4352,7 @@ on:
             for package in entry["packages"]
         }
         self.assertLessEqual(TOKEN_FIXTURE_PACKAGES, sharded)
+        self.assertIn("registry-evidence-oid4vp", sharded)
         # Elsewhere under products/platform/ seeds only the platform crates.
         other = classify(edgeless, ("products/platform/scripts/run-fuzz-smoke.sh",))
         self.assertFalse(
@@ -4387,7 +4388,7 @@ on:
         )
         self.assertEqual(
             "cargo test --locked -p registry-platform-testing "
-            "--features token-fixtures --test token_fixtures",
+            "--features token-fixtures --lib --test token_fixtures",
             steps[0]["run"],
         )
 

@@ -18,13 +18,15 @@ use axum::{
     Router,
 };
 use registry_platform_audit::AuditProfile;
+use registry_platform_authcommon::{FailedCheck, RefusalClass, RefusalNote};
 use registry_platform_config::{
-    DeclaredPosture, Posture, PostureSource, RuntimeConfigLoader, RuntimeEnvelope,
-    SecretProvidersConfig,
+    DeclaredPosture, LoadedRuntimeConfig, Posture, PostureSource, RuntimeConfigLoader,
+    RuntimeEnvelope, SecretProvidersConfig,
 };
-use registry_platform_oidc::ActorKind;
+use registry_platform_oidc::{ActorKind, CallerRefusal, OidcError};
 use registry_platform_testing::{
-    ClaimValue, Configuration, FixtureCase, Outcome, TokenCorpus, TokenFixture, TokenSigner,
+    assert_token_refusal, ClaimValue, Configuration, FixtureCase, Observation, Outcome, Stage,
+    TokenCorpus, TokenFixture, TokenSigner,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -95,7 +97,11 @@ fn algorithm_name(alg: AccessTokenAlgorithm) -> &'static str {
     }
 }
 
-fn load_config(home: &std::path::Path, case: &FixtureCase) -> CorpusDoc {
+fn load_config(
+    home: &std::path::Path,
+    case: &FixtureCase,
+    posture: Posture,
+) -> LoadedRuntimeConfig<CorpusDoc> {
     let fixture = &case.fixture;
     let client = client_of(fixture);
     let recipe = case.configuration == Configuration::Recipe;
@@ -109,12 +115,10 @@ fn load_config(home: &std::path::Path, case: &FixtureCase) -> CorpusDoc {
     if case.configuration == Configuration::JwtAccepted || (recipe && jwt_typed) {
         entry.push_str("      accessTokenType: JWT\n");
     }
-    let scope_claim = if recipe && fixture.claims.contains_key("scp") {
+    let scope_claim = scope_claim(case);
+    if scope_claim == "scp" {
         entry.push_str("      scopeClaim: scp\n");
-        "scp"
-    } else {
-        "scope"
-    };
+    }
     if let Some(kind) = case.declared_kind {
         let kind = kind_name(kind);
         match &client {
@@ -141,13 +145,65 @@ fn load_config(home: &std::path::Path, case: &FixtureCase) -> CorpusDoc {
     RuntimeConfigLoader::new(
         ENVELOPE,
         DeclaredPosture {
-            posture: Posture::Production,
+            posture,
             source: PostureSource::Flag,
         },
     )
     .parse_str::<CorpusDoc>(&yaml, |_| None)
     .unwrap_or_else(|error| panic!("corpus config loads: {:?}", error.diagnostics()))
-    .config
+}
+
+fn scope_claim(case: &FixtureCase) -> &'static str {
+    if case.configuration == Configuration::Recipe && case.fixture.claims.contains_key("scp") {
+        "scp"
+    } else {
+        "scope"
+    }
+}
+
+/// Select the public answer from the verified refusal or the fixture's
+/// edge-specific checks. No response status or extension chooses the golden.
+fn expected_refusal(
+    case: &FixtureCase,
+    posture: Posture,
+    issuer_refusal: Option<&CallerRefusal>,
+) -> Option<(FailedCheck, &'static str, Outcome)> {
+    if let Some(refusal) = issuer_refusal {
+        let check = refusal.failed_check();
+        let key = if matches!(refusal.error, OidcError::DevelopmentAssertion) {
+            "development-marked-token"
+        } else {
+            match check.class() {
+                RefusalClass::Credential => "not-a-jwt",
+                RefusalClass::Admission => "actor-kind-malformed",
+                RefusalClass::Unavailable => "key-set-unreachable",
+            }
+        };
+        return Some((check, key, Outcome::refused_by(&refusal.error)));
+    }
+    let claims = &case.fixture.claims;
+    if posture == Posture::Production && claims.contains_key("registry_posture") {
+        return Some((
+            FailedCheck::TaskGrantClaims,
+            "development-marked-token",
+            Outcome::Refused(Stage::Claims),
+        ));
+    }
+    if claims.contains_key("act") || claims.contains_key("may_act") {
+        return Some((
+            FailedCheck::Delegation,
+            "not-a-jwt",
+            Outcome::Refused(Stage::Claims),
+        ));
+    }
+    if case.fixture.read_scope(scope_claim(case)).is_none() {
+        return Some((
+            FailedCheck::Scope,
+            "scope-missing",
+            Outcome::Refused(Stage::Scope),
+        ));
+    }
+    None
 }
 
 /// A static key document admits RSA and EC keys only, so the corpus's EdDSA
@@ -161,25 +217,33 @@ fn static_key_document(signer: &TokenSigner) -> String {
     keys.to_string()
 }
 
-async fn observe(home: &std::path::Path, case: &FixtureCase) -> Outcome {
-    let doc = load_config(home, case);
+async fn observe(home: &std::path::Path, case: &FixtureCase, posture: Posture) -> Observation {
+    let loaded = load_config(home, case, posture);
+    let doc = loaded.config;
+    let witness = loaded.development.as_ref();
+    let posture = loaded.posture.posture();
     let secrets = doc
         .secret_providers
-        .resolver(None)
+        .resolver(witness)
         .expect("secret resolver");
     let entries = doc
         .resource_server
-        .build_issuer_entries(&secrets, None)
+        .build_issuer_entries(&secrets, witness)
         .await
         .expect("issuer entries build");
     let options = doc
         .resource_server
-        .options(None, "Token characterisation", "principal-v1", "client-v1")
+        .options(
+            witness,
+            "Token characterisation",
+            "principal-v1",
+            "client-v1",
+        )
         .expect("options");
     let hasher = AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![5; 32]))
         .expect("audit profile")
         .key_hasher();
-    let server = match ResourceServer::new(
+    let server = match ResourceServer::new_with_posture(
         &options,
         entries,
         hasher,
@@ -193,14 +257,20 @@ async fn observe(home: &std::path::Path, case: &FixtureCase) -> Outcome {
                 burst: 1000,
             },
         },
+        posture,
     ) {
         Ok(server) => Arc::new(server),
-        Err(ResourceServerError::Resource) => return Outcome::None,
+        Err(ResourceServerError::Resource) => return Outcome::None.into(),
         Err(error) => panic!("the resource server builds: {error:?}"),
     };
-    let router = Router::new().route("/mcp", post(|| async { "ok" })).layer(
-        axum::middleware::from_fn_with_state(Arc::clone(&server), require_caller),
-    );
+    let router = Router::new()
+        .route("/mcp", post(|| async { "ok" }))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&server),
+            require_caller,
+        ))
+        .layer(registry_platform_httpsec::refusal_detail::name_failed_check(posture))
+        .layer(registry_platform_httpsec::posture_mark(posture));
     let token = case.token.expose();
     let response = router
         .oneshot(
@@ -211,33 +281,50 @@ async fn observe(home: &std::path::Path, case: &FixtureCase) -> Outcome {
         )
         .await
         .expect("response");
-    let failed_check = response
-        .extensions()
-        .get::<registry_platform_authcommon::RefusalNote>()
-        .map(|note| note.check);
     let verdict = server.issuer_set().verify(token).await;
-    match (response.status(), verdict) {
-        (StatusCode::OK, Ok(_)) => Outcome::Admitted(None),
-        (StatusCode::OK, Err(_)) => panic!("the edge admitted a token its verifier refused"),
-        (_, Err(refusal)) => Outcome::refused_by(&refusal.error),
-        (StatusCode::FORBIDDEN, Ok(_)) => match failed_check {
-            Some(registry_platform_authcommon::FailedCheck::TokenClient) => {
-                "refused/client".parse().expect("result value")
-            }
-            Some(registry_platform_authcommon::FailedCheck::ActorKind) => {
-                "refused/actor-kind".parse().expect("result value")
-            }
-            Some(registry_platform_authcommon::FailedCheck::Scope) => {
-                "refused/scope".parse().expect("result value")
-            }
-            _ => "refused/claims".parse().expect("result value"),
-        },
-        (StatusCode::UNAUTHORIZED, Ok(_)) => "refused/claims".parse().expect("result value"),
-        (StatusCode::SERVICE_UNAVAILABLE, Ok(_)) => {
-            "refused/unavailable".parse().expect("result value")
+    if let Some((check, key, outcome)) = expected_refusal(case, posture, verdict.as_ref().err()) {
+        assert_eq!(
+            response
+                .extensions()
+                .get::<RefusalNote>()
+                .map(|note| note.check),
+            Some(check),
+            "{} / {posture:?}",
+            case.fixture.id,
+        );
+        let mut golden: Value =
+            serde_json::from_str(include_str!("../tests/golden/refusals.json")).expect("golden");
+        if key == "scope-missing" {
+            // The corpus requires its authored fallback scope. The golden's
+            // dedicated router requires test:read.
+            let challenge = &mut golden[key]["headers"]["www-authenticate"];
+            *challenge = Value::from(challenge.as_str().expect("golden scope challenge").replace(
+                "scope=\"test:read\"",
+                &format!("scope=\"{PLACEHOLDER_SCOPE}\""),
+            ));
         }
-        (status, Ok(_)) => panic!("the edge answered the unexpected status {status}"),
+        assert_token_refusal(
+            response,
+            &golden[key],
+            posture,
+            check.as_str(),
+            &case.fixture.id,
+        )
+        .await;
+        return outcome.into();
     }
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "{} / {posture:?}",
+        case.fixture.id
+    );
+    let caller = verdict.expect("the edge admitted a verified caller");
+    Observation::admitted(
+        Some("resourceServer"),
+        caller.kind.kind().map(ActorKind::as_str),
+        false,
+    )
 }
 
 struct ScratchDir(std::path::PathBuf);
@@ -271,15 +358,26 @@ async fn caller_authentication_matches_the_token_corpus() {
     std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))
         .expect("owner-only key file");
     let home = &scratch.0;
-    let report = corpus
-        .run_product_async("mcp-edge", &signer, ISSUER, RESOURCE, |case| async move {
-            observe(home, &case).await
-        })
-        .await
-        .expect("the corpus runs");
-    assert!(
-        report.rows.iter().any(|row| row.observed.is_some()),
-        "no row ran"
-    );
-    report.assert_matches();
+    let mut reports = Vec::new();
+    for posture in [Posture::Production, Posture::Development] {
+        let report = corpus
+            .run_product_in_posture(
+                "mcp-edge",
+                &signer,
+                ISSUER,
+                RESOURCE,
+                posture,
+                |case| async move { observe(home, &case, posture).await },
+            )
+            .await
+            .expect("the corpus runs");
+        report.print_counts(posture);
+        reports.push(report);
+    }
+    let [production, development] = reports.as_slice() else {
+        unreachable!("both postures run");
+    };
+    production.assert_matches();
+    development.assert_matches();
+    production.assert_same_admissions(development);
 }

@@ -4870,3 +4870,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod token_characterisation;

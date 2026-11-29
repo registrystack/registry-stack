@@ -874,7 +874,7 @@ async fn create_offer_for(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let authorized = match authorize_offer(&service, &headers).await {
+    let authorized = match authorize_offer(service.authorizer.as_ref(), &headers).await {
         Ok(authorized) => authorized,
         Err(response) => {
             service
@@ -1576,38 +1576,34 @@ fn offer_refusal_response(check: FailedCheck, missing_credential: bool) -> Respo
 
 /// Authorize one offer request, or answer why not.
 async fn authorize_offer(
-    service: &DeliveryService,
+    authorizer: &dyn OfferAuthorizer,
     headers: &HeaderMap,
 ) -> Result<crate::authorizer::AuthorizedOffer, Response> {
     let credential =
         bearer_credential(headers).map_err(|check| offer_refusal_response(check, true))?;
-    service
-        .authorizer
-        .authorize(credential)
-        .await
-        .map_err(|error| {
-            let check = error.failed_check();
-            match error {
-                AuthorizationError::DevelopmentAssertion => unauthorized(
-                    FailedCheck::TaskGrantClaims,
-                    "the presented credential was refused",
-                ),
-                AuthorizationError::Missing => offer_refusal_response(check, true),
-                AuthorizationError::Refused(_) | AuthorizationError::KeySource => {
-                    offer_refusal_response(check, false)
-                }
-                AuthorizationError::Caller(note) => {
-                    let mut response = offer_refusal_response(check, false);
-                    response.extensions_mut().insert(note);
-                    response
-                }
-                AuthorizationError::Scope(scope) => {
-                    let mut response = offer_refusal_response(check, false);
-                    response.extensions_mut().insert(scope);
-                    response
-                }
+    authorizer.authorize(credential).await.map_err(|error| {
+        let check = error.failed_check();
+        match error {
+            AuthorizationError::DevelopmentAssertion => unauthorized(
+                FailedCheck::TaskGrantClaims,
+                "the presented credential was refused",
+            ),
+            AuthorizationError::Missing => offer_refusal_response(check, true),
+            AuthorizationError::Refused(_) | AuthorizationError::KeySource => {
+                offer_refusal_response(check, false)
             }
-        })
+            AuthorizationError::Caller(note) => {
+                let mut response = offer_refusal_response(check, false);
+                response.extensions_mut().insert(note);
+                response
+            }
+            AuthorizationError::Scope(scope) => {
+                let mut response = offer_refusal_response(check, false);
+                response.extensions_mut().insert(scope);
+                response
+            }
+        }
+    })
 }
 
 /// The bearer credential a request presented, or the check its header failed:
@@ -6498,3 +6494,6 @@ mod tests {
         assert_eq!(res.json::<Value>()["error"], "invalid_token");
     }
 }
+
+#[cfg(test)]
+mod token_characterisation;

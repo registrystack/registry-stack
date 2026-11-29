@@ -1252,6 +1252,7 @@ resourceServer:
         documentRef: secret:file/jwks
       algorithms: [ES256]
       allowedClients: [chat-host]
+      clientActorKinds: {{chat-host: human}}
 registry:
   baseUrl: http://127.0.0.1:1/
   accessProfile: citizen-agent
@@ -1354,6 +1355,42 @@ rateLimits:
         } else {
             assert_eq!(dev_resp.status(), StatusCode::OK);
         }
+
+        let conflict = sign_compact_jwt_with_key(
+            &key,
+            "at+jwt",
+            key.kid.as_deref().unwrap(),
+            json!({
+                "iss": ISSUER,
+                "sub": "citizen-a",
+                "aud": resource,
+                "client_id": "chat-host",
+                "scope": gateway::SCOPE,
+                "iat": now(),
+                "exp": now() + 300,
+                "registry_actor_kind": "service",
+            }),
+        );
+        let response = client
+            .post(&url)
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .bearer_auth(conflict)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let golden: Value = serde_json::from_str(include_str!(
+            "../../registry-mcp-edge/tests/golden/refusals.json"
+        ))
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(!response.headers().contains_key(header::WWW_AUTHENTICATE));
+        let mut refusal: Value = response.json().await.unwrap();
+        assert_eq!(
+            refusal.as_object_mut().unwrap().remove("failedCheck"),
+            (posture == Posture::Development).then(|| json!("actor-kind"))
+        );
+        assert_eq!(refusal, golden["actor-kind-malformed"]["body"]);
 
         let host_resp = client
             .post(&url)

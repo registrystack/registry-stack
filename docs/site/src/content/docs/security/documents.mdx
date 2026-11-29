@@ -34,7 +34,7 @@ and the restore drill is in
   entry to declare the kind. A caller without the required kind receives 403.
   See [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
   {/* Evidence: crates/registry-documents/src/config.rs, IssuerConfig;
-      crates/registry-documents/tests/token_characterisation.rs;
+      crates/registry-documents/src/http/token_characterisation.rs;
       crates/registry-documents/tests/refusal_golden.rs. */}
   Each issuer entry requires `allowedClients`, and each client can belong to only one entry.
   If you use explicit lists, they must together cover every client named by an access profile.

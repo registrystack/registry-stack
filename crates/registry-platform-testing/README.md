@@ -154,6 +154,11 @@ with it. The path comes from this crate's manifest directory.
   applicable row, and returns a `ProductReport` compared with the product's
   column of `expected.yaml`. A row asserts `target` where `landed` is true and
   `main` otherwise.
+- `TokenCorpus::run_product_in_posture` also checks an explicit
+  `developmentTarget` in development. A pair of reports can compare the
+  admitted profile and actor kind through `assert_same_admissions`. The
+  counts distinguish a pinned startup refusal from a token refusal or an
+  inapplicable recipe.
 
 ```bash
 cargo test -p registry-platform-testing --features token-fixtures

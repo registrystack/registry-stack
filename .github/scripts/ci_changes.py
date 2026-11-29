@@ -227,6 +227,7 @@ TOKEN_FIXTURE_PACKAGES = frozenset(
         "registry-documents",
         "registry-evidence",
         "registry-evidence-oid4vci",
+        "registry-evidence-oid4vp",
         "registry-mcp-edge",
         "registry-messaging",
         "registry-render",
