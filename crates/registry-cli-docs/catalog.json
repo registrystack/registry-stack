@@ -28271,7 +28271,7 @@
                   "name": "thunderid",
                   "invocation": "rstack identity generate thunderid",
                   "about": "Generate ThunderID configuration into a new directory",
-                  "long_about": "Generate ThunderID configuration into a new directory. Runs each selected product's own `generate identity-facts` command and merges the facts with the deployment file. Select every product that admits tokens from the issuer with its flags. Supported services are BReg, Casework, Evidence, Messaging, Scheduling, Document Store, Render, Adapter, Coordinator, Evidence OID4VCI, both Evidence OID4VP roles, BReg MCP and Registry MCP.",
+                  "long_about": "Generate ThunderID configuration into a new directory. Runs each selected product's own `generate identity-facts` command and merges the facts with the deployment file. Select every product that admits tokens from the issuer with its flags. Supported services are Base Registry Engine (BReg), Casework, Evidence, Messaging, Scheduling, Document Store, Render, Adapter, Coordinator, Evidence OID4VCI, both Evidence OID4VP roles, Base Registry Engine MCP and Registry MCP.",
                   "usage": "rstack identity generate thunderid [OPTIONS] --deployment <FILE> --output <DIR>",
                   "arguments": [],
                   "options": [
@@ -28592,7 +28592,7 @@
                     },
                     {
                       "display": "--breg-mcp-runtime-config <FILE>",
-                      "description": "BReg MCP runtime configuration file",
+                      "description": "Base Registry Engine MCP runtime configuration file",
                       "always_required": false,
                       "repeatable": false,
                       "default_values": [],
@@ -28601,7 +28601,7 @@
                     },
                     {
                       "display": "--breg-mcp-issuer <ID>",
-                      "description": "BReg MCP issuer entry id, overriding --issuer",
+                      "description": "Base Registry Engine MCP issuer entry id, overriding --issuer",
                       "always_required": false,
                       "repeatable": false,
                       "default_values": [],
