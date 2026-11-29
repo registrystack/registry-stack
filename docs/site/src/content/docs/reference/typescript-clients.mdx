@@ -59,6 +59,49 @@ Your project has its own Records, Actions and access profiles, so generate a cli
 {/* Evidence: clients/typescript/generate-all.ts; clients/typescript/browser.ts;
     clients/typescript/tests/service.test.ts. */}
 
+## Live client behaviour across products
+
+The Node 24 and Deno live suites check the following operations against running services in development posture.
+For protected calls in this comparison, a missing bearer token normally returns a `401`
+as a `RegistryError` with `kind: 'refused'` and a validated problem.
+The MCP refusal check supplies an invalid token.
+The OID4VCI offer and public Discovery cases have their own error behaviour.
+
+- **BReg** lists contacts, creates a contact and reads it back. A same-key retry returns the same record and revision identifiers.
+- **Casework** lists review policies and submits a review request. A same-key retry returns the same request ID.
+- **Coordinator** reads a workflow contract, starts a run and reads its status. A same-key retry returns the same run ID.
+- **Document Store** lists policies, reserves a document and reads the reservation. A same-key retry returns the same document ID and upload path.
+- **Evidence** lists definitions and receives a successful response to an assertion request.
+- **Evidence OID4VCI delivery** creates a credential offer. An unauthenticated offer request returns `401` with `kind: 'unexpected'` and neither a decoded `problem` nor an `oauthError`.
+- **Evidence OpenID4VP verifier** reads the public DID document, creates a presentation session with a bearer token and reads its pending status.
+- **Messaging** submits a message, reads it and looks up its receipt with the original key. A same-key retry returns the same message ID.
+- **Scheduling** reads offerings and available slots. A keyed hold request without the required task grant returns a validated `403` refusal carrying the idempotency key.
+- **Render** lists document types and requests a render with a JSON response. A same-key retry returns the same PDF digest.
+- **Discovery** lists services and resolves an evidence type without calling the token function. An invalid requirement URI returns a validated `400` problem with code `request.invalid`.
+- **Adapter** reads the effective contract and uses its digest to read and paginate records from the DHIS2 Tracker example. A keyed create and its retry produce one upstream create in the fixture.
+- **Registry MCP** uses `McpClient` to initialise the connection, list tools and call an Adapter-backed tool. An invalid token returns a validated `401` refusal.
+
+{/* Evidence: clients/typescript/tests/live/products.live.ts registerServerLiveMatrix, expectUnauthorized;
+    clients/typescript/tests/live/products.live.test.ts;
+    clients/typescript/tests/live/deno/products.live.deno.test.ts. */}
+
+The Chromium live suite reads BReg records, Casework policies, Document Store policies,
+Scheduling offerings and Evidence definitions through a same-origin managed session.
+It also lists public Discovery services.
+Before sign-in, the protected BReg read reports `sign-in-expired`.
+After sign-in, the protected requests carry `Registry-Client: page` and the browser sends no
+`Authorization` header to the gateway.
+
+The same suite checks that the page factory omits Coordinator, Messaging and OID4VCI.
+The server factory and `McpClient` refuse construction in a browser document.
+A protected BReg call to another origin refuses before dispatch.
+The fixture gateway returns `404` for the tested routes for Coordinator, Messaging, Adapter, OID4VCI, OID4VP, Render and MCP.
+These checks establish the page client and fixture gateway boundaries.
+The successful browser coverage consists of the six reads above.
+
+{/* Evidence: clients/typescript/tests/live/browser.live.test.ts runBrowserSuite;
+    clients/typescript/tests/live/browser-live.html checkUnauthenticatedSession, checkAuthenticatedMatrix, checkEvidenceSession. */}
+
 ## Generate a service for your BReg projects
 
 Install the package in your application with Node 24.
