@@ -3178,6 +3178,9 @@ class CiChangesTest(unittest.TestCase):
         self,
     ) -> None:
         for path in (
+            "crates/registry-discovery/openapi.json",
+            "products/evidence/generated/registry-evidence-oid4vp.openapi.json",
+            "products/render/generated/registry-render.openapi.json",
             "clients/typescript/core.ts",
             "clients/typescript/package-lock.json",
             "clients/typescript/tests/webhook.test.ts",
