@@ -55,3 +55,26 @@ test('Discovery decodes a rejected query to RegistryError', async () => {
   await assert.rejects(client.call('getV1Services'),
     (error: unknown) => error instanceof RegistryError && error.status === 400 && error.problem === undefined)
 })
+
+test('Discovery accepts the fallback and compatible new problem types', async () => {
+  const prefix = 'https://id.registrystack.org/problems/registry-discovery/'
+  const traceId = 'a'.repeat(32)
+  const problem = { type: prefix + 'not-found', title: 'Not found', status: 404,
+    code: 'request.not-found', detail: 'The requested Discovery resource was not found.', traceId, additional: true }
+  const client = new Client(new Transport({
+    baseUrl: 'https://directory.example',
+    fetch: async () => Response.json(problem, { status: problem.status, headers: {
+      'content-type': 'application/problem+json', traceparent: '00-' + traceId + '-' + 'b'.repeat(16) + '-01',
+    } }),
+  }))
+  const refused = (error: unknown) => error instanceof RegistryError && error.kind === 'refused'
+    && error.code === problem.code && error.traceId === traceId && error.problem?.additional === true
+  await assert.rejects(client.call('getV1Services'), refused)
+  problem.type = prefix + 'future-problem'
+  problem.status = 409
+  problem.code = 'request.future'
+  await assert.rejects(client.call('getV1Services'), refused)
+  problem.type = prefix + 'invalid-request'
+  await assert.rejects(client.call('getV1Services'), (error: unknown) =>
+    error instanceof RegistryError && error.kind === 'unexpected' && error.problem === undefined)
+})

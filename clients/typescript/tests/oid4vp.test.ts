@@ -76,3 +76,33 @@ test('OID4VP returns request-object problem details on RegistryError', async () 
   await assert.rejects(client.call('fetchRequestObject', { path: { request_id: 'missing' } }),
     (error: unknown) => error instanceof RegistryError && error.status === 404 && error.problem?.title === problem.title)
 })
+
+test('OID4VP exposes wallet OAuth errors and the consumed wallet error category', async () => {
+  let status = 400
+  let payload: Record<string, unknown> = { error: 'invalid_request' }
+  let media = 'application/json'
+  const client = new Client(new Transport({
+    baseUrl: 'https://verifier.example',
+    fetch: async () => Response.json(payload, { status, headers: { 'content-type': media } }),
+  }))
+  for (status of [400, 429, 503]) {
+    payload = { error: status === 400 ? 'invalid_request' : 'temporarily_unavailable' }
+    await assert.rejects(client.call('receiveWalletResponse', {
+      path: { request_id: 'req' }, body: 'state=fixture',
+    }), (error: unknown) => error instanceof RegistryError && error.status === status
+      && error.kind === (status === 503 ? 'unreachable' : 'refused') && error.oauthError === payload.error)
+  }
+  status = 429
+  payload = { error: 'unknown_error' }
+  await assert.rejects(client.call('receiveWalletResponse', {
+    path: { request_id: 'req' }, body: 'state=fixture',
+  }), (error: unknown) => error instanceof RegistryError && error.kind === 'unexpected' && error.oauthError === undefined)
+
+  status = 422
+  media = 'application/problem+json'
+  payload = { type: 'about:blank', title: 'Wallet error', status, category: 'access_denied' }
+  await assert.rejects(client.call('readPresentation', {
+    body: { reference: 'session-fixture', principal: { issuer: 'https://issuer.example', subject: 'fixture' } },
+  }), (error: unknown) => error instanceof RegistryError && error.kind === 'refused'
+    && error.problem?.category === 'access_denied')
+})

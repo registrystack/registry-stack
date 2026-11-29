@@ -893,8 +893,8 @@ fn json_variant_serves_openfn_clients() {
         .is_some_and(|hex| hex.len() == 64));
 }
 
-/// The OpenAPI document declares exactly the headers and JSON members the
-/// render route answers with, and marks the bare hex ones deprecated.
+/// The OpenAPI document declares the routes, media, and inventory the server
+/// exposes, and exactly the headers and JSON members the render route answers with.
 #[test]
 fn the_openapi_document_declares_what_the_render_route_answers() {
     let (_home, runtime, _) = deployment(
@@ -920,8 +920,9 @@ fn the_openapi_document_declares_what_the_render_route_answers() {
     assert_eq!(pdf.status, 200);
     let json = render("application/json");
     assert_eq!(json.status, 200);
-    let openapi = request(server.port, "GET", "/openapi.json", &[], None);
-    let openapi: serde_json::Value = serde_json::from_slice(&openapi.body).expect("openapi json");
+    let document = request(server.port, "GET", "/openapi.json", &[], None);
+    assert_eq!(document.status, 200);
+    let openapi: serde_json::Value = serde_json::from_slice(&document.body).expect("openapi json");
     fn media(reply: &Reply) -> &str {
         reply
             .headers
@@ -933,6 +934,37 @@ fn the_openapi_document_declares_what_the_render_route_answers() {
     let health = request(server.port, "GET", "/health", &[], None);
     let health_content = &openapi["paths"]["/health"]["get"]["responses"]["200"]["content"];
     assert!(health_content.get(media(&health)).is_some());
+    let document_content = &openapi["paths"]["/openapi.json"]["get"]["responses"]["200"]["content"];
+    assert!(document_content.get(media(&document)).is_some());
+    let inventory = &openapi["paths"]["/v1/document-types"]["get"]["responses"];
+    let refused_inventory = request(server.port, "GET", "/v1/document-types", &[], None);
+    assert_eq!(refused_inventory.status, 401);
+    assert!(inventory["401"]["content"]
+        .get(media(&refused_inventory))
+        .is_some());
+    let accepted_inventory = request(
+        server.port,
+        "GET",
+        "/v1/document-types",
+        &[("Authorization", &format!("Bearer {API_KEY}"))],
+        None,
+    );
+    assert_eq!(accepted_inventory.status, 200);
+    let inventory_content = &inventory["200"]["content"][media(&accepted_inventory)];
+    let properties = inventory_content["schema"]["properties"]["documentTypes"]["items"]
+        ["properties"]
+        .as_object()
+        .expect("declared inventory fields");
+    let observed: serde_json::Value =
+        serde_json::from_slice(&accepted_inventory.body).expect("document types JSON");
+    for item in observed["documentTypes"]
+        .as_array()
+        .expect("document types")
+    {
+        for member in item.as_object().expect("document type").keys() {
+            assert!(properties.contains_key(member), "missing field {member}");
+        }
+    }
     let operation = &openapi["paths"]["/v1/render/{type}"]["post"];
     assert!(operation["parameters"]
         .as_array()
@@ -1260,6 +1292,16 @@ fn a_refused_response_entry_withholds_the_pdf() {
     );
     let ready = request(port, "GET", "/ready", &[], None);
     assert_eq!(ready.status, 503, "a stopped audit stream is not ready");
+    let openapi = request(port, "GET", "/openapi.json", &[], None);
+    let openapi: serde_json::Value = serde_json::from_slice(&openapi.body).expect("openapi json");
+    let content = &openapi["paths"]["/ready"]["get"]["responses"]["503"]["content"];
+    let media = ready
+        .headers
+        .iter()
+        .find(|(name, _)| name == "content-type");
+    assert!(content
+        .get(media.expect("readiness media type").1.as_str())
+        .is_some());
 }
 
 #[test]

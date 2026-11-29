@@ -235,14 +235,14 @@ pub fn generated_bytes() -> Result<Vec<u8>, serde_json::Error> {
 
 fn document() -> Value {
     let mut paths = Map::new();
-    let mut health = probe_operation("Process is live");
+    let mut health = probe_operation("Check liveness", "Process is live");
     health["responses"]["200"]["content"] = json!({(JSON): {"schema": {
         "type": "object",
         "required": ["status"],
         "properties": {"status": {"const": "ok"}}
     }}});
     paths.insert(HEALTH_ROUTE.into(), json!({"get": health}));
-    let mut openapi = probe_operation("Exact OpenAPI document");
+    let mut openapi = probe_operation("Read the OpenAPI document", "Exact OpenAPI document");
     openapi["responses"]["200"]["content"] = json!({(OPENAPI_JSON): {"schema": {
         "type": "object",
         "required": ["openapi", "info", "paths"],
@@ -253,7 +253,7 @@ fn document() -> Value {
         }
     }}});
     paths.insert(OPENAPI_ROUTE.into(), json!({"get": openapi}));
-    let mut ready = probe_operation("Immutable index is loaded");
+    let mut ready = probe_operation("Check readiness", "Immutable index is loaded");
     ready["responses"]["200"]["content"] = json!({(JSON): {"schema": {
         "type": "object",
         "required": ["status", "posture", "developmentSettings"],
@@ -270,6 +270,7 @@ fn document() -> Value {
     paths.insert(
         EVIDENCE_TYPES_ROUTE.into(),
         json!({"post": {
+            "summary": "Resolve evidence types for a requirement",
             "requestBody": {
                 "required": true,
                 "content": {
@@ -285,6 +286,7 @@ fn document() -> Value {
     paths.insert(
         SERVICES_ROUTE.into(),
         json!({"get": {
+            "summary": "Search service descriptions",
             "description": format!(
                 "Exact unranked search. The encoded query is limited to {MAXIMUM_QUERY_BYTES} bytes and all decoded values share one aggregate limit of {MAXIMUM_QUERY_VALUE_CHARACTERS} Unicode scalar values. Individual field maxima do not imply that their aggregate is accepted."
             ),
@@ -325,8 +327,9 @@ fn insert_schema<T: WireSchema>(schemas: &mut Map<String, Value>) {
     schemas.insert(T::NAME.into(), T::schema());
 }
 
-fn probe_operation(description: &str) -> Value {
+fn probe_operation(summary: &str, description: &str) -> Value {
     json!({
+        "summary": summary,
         "responses": {
             "200": {"description": description},
             "400": response_ref("InvalidRequest"),
