@@ -353,11 +353,22 @@ impl JobRuntimeConfig {
         })
     }
 
-    /// Every secret reference the document carries (the hook ingress
-    /// bindings and each source credential), as the document pointer to
-    /// the member and its raw reference.
+    /// The store, hook ingress, and source references, as document pointers
+    /// paired with their raw references.
     fn secret_references(&self) -> Vec<(String, &str)> {
         let mut references = Vec::new();
+        if let Some(store) = &self.store {
+            references.push((
+                "/store/runtimeUrlRef".to_owned(),
+                store.runtime_url_ref.as_str(),
+            ));
+            if let Some(reference) = &store.migration_url_ref {
+                references.push(("/store/migrationUrlRef".to_owned(), reference.as_str()));
+            }
+            if let Some(reference) = &store.ca_bundle_ref {
+                references.push(("/store/caBundleRef".to_owned(), reference.as_str()));
+            }
+        }
         if let Some(ingress) = &self.hook_ingress {
             for (id, source) in &ingress.sources {
                 references.push((
@@ -777,9 +788,7 @@ impl<'de> Deserialize<'de> for JobRuntimeConfig {
 }
 
 /// The job store block of the job runtime config (`store:`): the item
-/// table's single connection reference. The store runs migrations on the
-/// same connection it serves from, so the block carries no separate
-/// migration member. Secret references only, resolved by the job host,
+/// table's connection references. Secret references only, resolved by the job host,
 /// never a URL in the document. The engine reads the block and never
 /// connects.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -787,6 +796,9 @@ impl<'de> Deserialize<'de> for JobRuntimeConfig {
 pub struct JobStoreConfig {
     /// The runtime connection reference of the item table's database.
     pub runtime_url_ref: SecretReference,
+    /// The migration connection reference. Omission uses the runtime connection.
+    #[serde(default)]
+    pub migration_url_ref: Option<SecretReference>,
     /// The root certificate the connection trusts beside the platform
     /// roots; absent, the platform roots alone.
     #[serde(default)]
@@ -803,11 +815,16 @@ pub struct JobStoreConfig {
 }
 
 impl JobStoreConfig {
-    /// Adapt the job store's single connection to the shared database rules.
+    /// Adapt the job store to the shared database rules.
     pub fn database_config(&self) -> registry_platform_config::DatabaseConfig {
         registry_platform_config::DatabaseConfig {
             runtime_url_ref: self.runtime_url_ref.as_str().to_owned(),
-            migration_url_ref: self.runtime_url_ref.as_str().to_owned(),
+            migration_url_ref: self
+                .migration_url_ref
+                .as_ref()
+                .unwrap_or(&self.runtime_url_ref)
+                .as_str()
+                .to_owned(),
             ca_bundle_ref: self
                 .ca_bundle_ref
                 .as_ref()
@@ -2506,6 +2523,37 @@ endpoints: []
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn every_store_secret_provider_is_checked_offline() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("runtime.yaml");
+        for member in ["runtimeUrlRef", "migrationUrlRef", "caBundleRef"] {
+            let document = serde_json::json!({
+                "apiVersion": registry_adapter_core::ADAPTER_JOB_RUNTIME_API_VERSION,
+                "kind": registry_adapter_core::ADAPTER_JOB_RUNTIME_KIND,
+                "id": "test",
+                "endpoints": [],
+                "store": {
+                    "runtimeUrlRef": if member == "runtimeUrlRef" { "secret:file/private-canary" } else { "secret:env/DB" },
+                    "migrationUrlRef": if member == "migrationUrlRef" { "secret:file/private-canary" } else { "secret:env/MIGRATION" },
+                    "caBundleRef": if member == "caBundleRef" { "secret:file/private-canary" } else { "secret:env/CA" },
+                },
+            });
+            std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+            let Err(refusal) = JobRuntimeConfig::load(&path) else {
+                panic!("disabled provider accepted");
+            };
+            let diagnostic = refusal.deciding_diagnostic();
+            assert_eq!(diagnostic.path, format!("/store/{member}"));
+            assert_eq!(
+                diagnostic.source.as_ref().unwrap().file,
+                path.canonicalize().unwrap().display().to_string()
+            );
+            assert_eq!(diagnostic.code, "config.secret-provider-disabled");
+            assert!(!refusal.to_string().contains("private-canary"));
+        }
     }
 
     /// With several hook sources the refusal names the one whose reference

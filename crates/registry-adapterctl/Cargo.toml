@@ -54,6 +54,8 @@ tokio.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
+registry-platform-loopback.workspace = true
 jsonschema.workspace = true
 rcgen.workspace = true
 registry-platform-provision = { workspace = true, features = ["test-support"] }
@@ -65,4 +67,8 @@ uuid.workspace = true
 
 [[test]]
 name = "provision_postgres"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "job_provision_postgres"
 required-features = ["postgres-test"]

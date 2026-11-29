@@ -409,7 +409,7 @@ enum PostgresSourceTls {
     LoopbackPlaintext,
 }
 
-/// The job store block: the item table's single connection reference.
+/// The job store block: the item table's connection references.
 /// Secret references only, resolved by the job host.
 #[allow(dead_code)]
 #[derive(JsonSchema)]
@@ -417,6 +417,9 @@ enum PostgresSourceTls {
 struct JobStore {
     /// The runtime connection reference of the item table's database.
     runtime_url_ref: SecretReference,
+    /// The migration connection reference. Omission uses the runtime connection.
+    #[serde(default)]
+    migration_url_ref: Option<SecretReference>,
     /// The root certificate the connection trusts beside the platform
     /// roots; absent, the platform roots alone.
     #[serde(default)]

@@ -86,6 +86,9 @@ The `provision_postgres` target of `registry-adapterctl` (feature `postgres-test
 needs `PROVISION_TEST_DATABASE_URL`, a disposable superuser URL
 (`sslmode=verify-full` on a server that offers verified TLS), and
 `PROVISION_TEST_DATABASE_CA`, the path of the CA PEM. It fails without them.
+The `job_provision_postgres` target uses the same fixture and also requires
+`ADAPTER_JOB_BIN`, the path to `adapter-job` built from the same checkout.
+Run that target explicitly with `--features postgres-test`.
 
 ## Verify commands
 

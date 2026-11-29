@@ -474,8 +474,9 @@ Attachments, automated Revise and Rebase, write-back to the source, automatic de
 {/* Evidence: crates/registry-adapter-job/tests/postgres_job.rs a_rescan_refuses_while_a_pass_holds_the_lease */}
 {/* Evidence: crates/registry-adapter-job/tests/postgres_job.rs an_explicit_rescan_dry_run_restarts_without_moving_the_active_state */}
 
-The companion executable `adapter-job` has these commands:
+`adapterctl job provision` creates the job database and its login roles from the runtime file.
 
+The companion executable `adapter-job` has these commands:
 - `init-store` applies the embedded job-store schema without compiling or running a job.
 - `check` compiles a job the way a pass would.
 - `pass` runs one bounded pass, the shape a CronJob drives, or loops on the job's interval trigger.
@@ -490,10 +491,10 @@ Codes the Adapter itself owns carry no destination segment.
 A preview pass reads the actual source, delivers nothing, writes nothing, and records what a destination would have received.
 Every output is value-free by default, and only an explicit preview `--show-values` prints projected values.
 
-`init-store` parses the runtime document but resolves only the store connection and the optional store trust reference.
+`init-store` parses the runtime document and resolves the store credentials and the optional store trust reference.
 It applies compatible migrations under the store's advisory lock, is idempotent, and creates no job-state or item row.
 `status`, `inspect` and preview passes check the schema without migrating it.
-The store's one runtime connection also applies migrations, so this mode makes no split migration-role claim.
+See [Initialise the store](../../operate/adapter/#initialise-the-store) for the split-role setup and grants.
 A schema newer than the binary refuses.
 
 Aggregate `status` names only a count and a code, so it points you to `inspect` rather than claiming a destination reference.

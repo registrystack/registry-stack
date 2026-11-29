@@ -183,7 +183,12 @@ fn main() -> ExitCode {
 async fn init_store(runtime_path: &Path, declared: DeclaredPosture) -> Result<ExitCode, String> {
     let runtime = load_runtime(runtime_path, declared)?;
     let resolver = runtime_secret_resolver(&runtime)?;
-    let _pool = open_pool(&runtime, &resolver).await?;
+    let config = runtime_store(&runtime)?;
+    if config.migration_url_ref.is_some() {
+        initialize_split_store(&runtime, &resolver).await?;
+    } else {
+        let _pool = open_pool(&runtime, &resolver).await?;
+    }
     let report = serde_json::json!({
         "ok": true,
         "schemaVersion": store::SUPPORTED_SCHEMA_VERSION,
@@ -656,7 +661,7 @@ async fn rebind_identity(
     let runtime = load_runtime(runtime_path, declared)?;
     let resolver = runtime_secret_resolver(&runtime)?;
     let program = compile(pack, job_yaml, &runtime, Arc::clone(&resolver), workspace)?;
-    let pool = open_pool(&runtime, &resolver).await?;
+    let pool = pass_pool(&runtime, &resolver, false).await?;
     let mut client = pool
         .get()
         .await
@@ -1289,30 +1294,59 @@ async fn open_pool(runtime: &JobRuntimeConfig, resolver: &SecretResolver) -> Res
     Ok(pool)
 }
 
-/// The pool a pass or rescan runs on: migrated before it serves, or,
-/// for a dry run, read-only and refused unless the store already holds
-/// this release's schema, so a preview never changes the database.
+/// Apply the schema as its owner and give the connected runtime identity
+/// only the privileges exercised by schema checks and job operations.
+async fn initialize_split_store(
+    runtime: &JobRuntimeConfig,
+    resolver: &SecretResolver,
+) -> Result<(), String> {
+    let migration = store::build_migration_pool(
+        runtime_store(runtime)?,
+        resolver,
+        runtime.development.as_ref(),
+    )
+    .map_err(|error| error.to_string())?;
+    let mut migration = migration.get().await.map_err(|error| {
+        format!(
+            "the job store migration could not connect: {}",
+            store::pool_cause(&error)
+        )
+    })?;
+    let pool = read_pool(runtime, resolver)?;
+    let mut serving = pool.get().await.map_err(|error| {
+        format!(
+            "the job store runtime could not connect: {}",
+            store::pool_cause(&error)
+        )
+    })?;
+    store::initialize_split(&mut migration, &mut serving)
+        .await
+        .map_err(|error| match error {
+            store::StoreError::Query(ref cause) => format!(
+                "the job store split-role initialization query failed: {}",
+                store::query_cause(cause)
+            ),
+            _ => format!("the job store split-role initialization failed: {error}"),
+        })
+}
+
+/// Single-role passes retain automatic migration. Split-role commands
+/// and previews require a current schema before the job runs.
 async fn pass_pool(
     runtime: &JobRuntimeConfig,
     resolver: &SecretResolver,
     dry_run: bool,
 ) -> Result<Pool, String> {
-    if !dry_run {
+    if !dry_run && runtime_store(runtime)?.migration_url_ref.is_none() {
         return open_pool(runtime, resolver).await;
     }
-    let recovery = "run adapter-job init-store --runtime <runtime-config>";
     let pool = read_pool(runtime, resolver)?;
     let client = pool
         .get()
         .await
         .map_err(|error| format!("the job store could not be reached: {error}"))?;
-    match store::schema_current(&client).await {
-        Ok(()) => {}
-        Err(error @ store::StoreError::SchemaBehind { .. }) => {
-            return Err(format!("the dry run refused: {error}; {recovery}"))
-        }
-        Err(error) => return Err(format!("the dry run refused: {error}")),
-    }
+    let operation = if dry_run { "dry run" } else { "job store" };
+    require_current_schema(&client, operation).await?;
     drop(client);
     Ok(pool)
 }

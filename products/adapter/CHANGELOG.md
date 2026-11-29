@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use `adapterctl job provision` to create the job store database and login roles. With a separate migration credential, `init-store` applies the schema and grants the runtime role access to the job tables.
+
 - BREAKING: Adapter refuses a runtime configuration file that another account can change. Migration: make the file and its directories owned by root or the runtime account and not writable by others.
 - BREAKING: Adapter job refuses a runtime configuration file that another account can change. Migration: make the file and its directories owned by root or the runtime account and not writable by others.
 

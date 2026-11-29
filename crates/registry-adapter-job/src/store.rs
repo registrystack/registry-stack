@@ -109,6 +109,8 @@ pub enum StoreError {
         /// The posture recorded by the last pass.
         recorded: registry_platform_config::Posture,
     },
+    /// The split-role database layout or privileges need operator correction.
+    SplitRole(&'static str),
     /// A pool or connection could not be built or reached.
     Pool(String),
     /// The driver's own account of what went wrong.
@@ -185,6 +187,7 @@ impl fmt::Display for StoreError {
                 "{POSTURE_MISMATCH}: the job store records {}. {POSTURE_RECOVERY}",
                 recorded.as_str()
             ),
+            StoreError::SplitRole(reason) => write!(formatter, "store: {reason}"),
             StoreError::Pool(reason) => write!(
                 formatter,
                 "the adapter job database pool failed: {reason}"
@@ -218,6 +221,7 @@ impl StoreError {
             StoreError::PositionBound { .. } => "position-bound",
             StoreError::InvalidRecordedPosture => "invalid-recorded-posture",
             StoreError::PostureMismatch { .. } => "posture-mismatch",
+            StoreError::SplitRole(_) => "split-role",
             StoreError::Pool(_) => "pool",
             StoreError::Query(error) => return query_cause(error),
         };
@@ -266,6 +270,7 @@ impl std::error::Error for StoreError {
             | StoreError::PositionBound { .. }
             | StoreError::InvalidRecordedPosture
             | StoreError::PostureMismatch { .. }
+            | StoreError::SplitRole(_)
             | StoreError::Pool(_) => None,
             StoreError::Query(error) => Some(error),
         }
@@ -301,6 +306,137 @@ pub async fn migrate(client: &impl GenericClient) -> Result<(), StoreError> {
     } else {
         Err(StoreError::MigrationLock)
     }
+}
+
+/// Apply the schema and its runtime grants in one transaction. Use the same
+/// lock as single-role migrations so neither path sees a partial store.
+///
+/// # Errors
+///
+/// A database, role, ownership, or privilege mismatch refuses the transaction,
+/// as does any failure to apply a migration or verify the resulting grants.
+pub async fn initialize_split(
+    migration: &mut Object,
+    runtime: &mut Object,
+) -> Result<(), StoreError> {
+    let transaction = migration.transaction().await?;
+    transaction
+        .query_one(
+            "SELECT pg_catalog.pg_advisory_xact_lock($1)",
+            &[&MIGRATION_LOCK_KEY],
+        )
+        .await?;
+
+    // A second, per-initialization lock proves that the two sessions
+    // reach the same database, even if another server has the same name
+    // and is initializing a job store at the same time.
+    let witness: i64 = transaction
+        .query_one(
+            "SELECT pg_catalog.hashtextextended(pg_catalog.gen_random_uuid()::text, 0)",
+            &[],
+        )
+        .await?
+        .get(0);
+    transaction
+        .query_one("SELECT pg_catalog.pg_advisory_xact_lock($1)", &[&witness])
+        .await?;
+    let serving = runtime.transaction().await?;
+    let identity = serving
+        .query_one(
+            "SELECT current_user::text, current_database()::text, current_schema()::text,
+                    pg_catalog.pg_try_advisory_xact_lock_shared($1), current_user = session_user",
+            &[&witness],
+        )
+        .await?;
+    serving.rollback().await?;
+    let role: &str = identity.get(0);
+    let database: &str = identity.get(1);
+    let schema: Option<&str> = identity.get(2);
+    if identity.get::<_, bool>(3) || !identity.get::<_, bool>(4) || schema != Some("public") {
+        return Err(StoreError::SplitRole(
+            "connect both roles to the same job database with public as their current schema",
+        ));
+    }
+
+    // The provisioning administrator may have ADMIN OPTION on the runtime
+    // role. Like the facade, allow that member only if it has no members.
+    let separation = transaction
+        .query_one(
+            "SELECT current_user <> r.rolname AND current_user = session_user
+                AND current_database() = $2 AND current_schema() = 'public' AND r.rolcanlogin
+                AND NOT (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls)
+                AND NOT pg_catalog.has_schema_privilege(r.oid, 'public', 'CREATE')
+                AND pg_catalog.has_schema_privilege(r.oid, 'public', 'USAGE')
+                AND NOT pg_catalog.has_schema_privilege(r.oid, 'public', 'USAGE WITH GRANT OPTION')
+                AND NOT pg_catalog.has_database_privilege(r.oid, current_database(), 'CREATE,TEMP')
+                AND NOT pg_catalog.has_database_privilege(r.oid, current_database(), 'CONNECT WITH GRANT OPTION')
+                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid)
+                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m
+                    WHERE m.roleid = r.oid AND NOT EXISTS (
+                        SELECT 1 FROM pg_catalog.pg_auth_members admin
+                        WHERE admin.roleid = r.oid AND admin.member = m.member AND admin.admin_option
+                          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members child
+                                          WHERE child.roleid = m.member))),
+                pg_catalog.quote_ident(r.rolname)
+             FROM pg_catalog.pg_roles r WHERE r.rolname = $1",
+            &[&role, &database],
+        )
+        .await?;
+    if separation.get::<_, Option<bool>>(0) != Some(true) {
+        return Err(StoreError::SplitRole("use distinct migration and least-privileged runtime login roles from adapterctl job provision and remove unexpected runtime privileges or role memberships"));
+    }
+
+    apply_migrations(&transaction).await?;
+    let quoted_role: &str = separation.get(1);
+    // Check ownership before issuing GRANT. A non-owner GRANT may only
+    // produce a warning, so also check each effective privilege afterward.
+    let job_tables = "
+        WITH required(name, privileges) AS (VALUES
+            ('adapter_job_schema_migrations', ARRAY['SELECT']),
+            ('adapter_job_items', ARRAY['SELECT', 'INSERT', 'UPDATE']),
+            ('adapter_job_state', ARRAY['SELECT', 'INSERT', 'UPDATE'])
+        ), job_tables AS (
+            SELECT c.oid, c.relowner, required.privileges
+            FROM required
+            JOIN pg_catalog.pg_class c ON c.relname = required.name
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public' AND c.relkind = 'r'
+        )";
+    let ownership = format!(
+        "{job_tables} SELECT count(*) = 3 AND bool_and(pg_catalog.pg_get_userbyid(relowner) = current_user) FROM job_tables"
+    );
+    if !transaction
+        .query_one(&ownership, &[])
+        .await?
+        .get::<_, bool>(0)
+    {
+        return Err(StoreError::SplitRole(
+            "make the migration role the owner of all three public job store tables",
+        ));
+    }
+    transaction.batch_execute(&format!(
+        "GRANT SELECT ON public.adapter_job_schema_migrations TO {quoted_role};
+         GRANT SELECT, INSERT, UPDATE ON public.adapter_job_items, public.adapter_job_state TO {quoted_role}"
+    )).await?;
+    let exact = "
+        SELECT bool_and(
+            pg_catalog.has_table_privilege($1::text, t.oid, a.privilege_type) = (a.privilege_type = ANY(t.privileges))
+            AND NOT pg_catalog.has_table_privilege($1::text, t.oid, a.privilege_type || ' WITH GRANT OPTION')
+            AND CASE WHEN a.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES') THEN
+                pg_catalog.has_any_column_privilege($1::text, t.oid, a.privilege_type) = (a.privilege_type = ANY(t.privileges))
+                AND NOT pg_catalog.has_any_column_privilege($1::text, t.oid, a.privilege_type || ' WITH GRANT OPTION')
+            ELSE true END
+        )
+        FROM job_tables t
+        CROSS JOIN LATERAL pg_catalog.aclexplode(pg_catalog.acldefault('r', t.relowner)) a";
+    let exact = transaction
+        .query_one(&format!("{job_tables}{exact}"), &[&role])
+        .await?;
+    if exact.get::<_, Option<bool>>(0) != Some(true) {
+        return Err(StoreError::SplitRole("correct the runtime role's job store table grants, including privileges from other roles and PUBLIC"));
+    }
+    transaction.commit().await?;
+    Ok(())
 }
 
 /// Refuse a database whose job schema is not the one this release
@@ -413,17 +549,52 @@ pub fn build_pool_in_posture(
     resolver: &SecretResolver,
     development: Option<&registry_platform_config::DevelopmentWitness>,
 ) -> Result<Pool, StoreError> {
+    build_pool_for(
+        config,
+        resolver,
+        development,
+        "runtimeUrlRef",
+        config.runtime_url_ref.as_str(),
+    )
+}
+
+pub fn build_migration_pool(
+    config: &JobStoreConfig,
+    resolver: &SecretResolver,
+    development: Option<&registry_platform_config::DevelopmentWitness>,
+) -> Result<Pool, StoreError> {
+    match &config.migration_url_ref {
+        Some(reference) => build_pool_for(
+            config,
+            resolver,
+            development,
+            "migrationUrlRef",
+            reference.as_str(),
+        ),
+        None => build_pool_in_posture(config, resolver, development),
+    }
+}
+
+fn build_pool_for(
+    config: &JobStoreConfig,
+    resolver: &SecretResolver,
+    development: Option<&registry_platform_config::DevelopmentWitness>,
+    member: &str,
+    reference: &str,
+) -> Result<Pool, StoreError> {
     let invalid = |what: &str| StoreError::Pool(format!("store: {what}"));
-    let reference = &config.runtime_url_ref;
     config
         .database_config()
         .check(cfg!(feature = "postgres-test"))
         .map_err(job_store_transport_error)?;
     let protected = resolver
-        .resolve(reference.as_str())
-        .map_err(|_| invalid("a connection reference could not be resolved"))?;
-    let url = std::str::from_utf8(protected.expose_secret())
-        .map_err(|_| invalid("the connection url is not text"))?;
+        .resolve(reference)
+        .map_err(|error| store_secret_error(member, reference, &error))?;
+    let url = std::str::from_utf8(protected.expose_secret()).map_err(|_| {
+        StoreError::Pool(format!(
+            "store.{member}: put a PostgreSQL URL in the secret"
+        ))
+    })?;
     let (postgres, verified_tls) = driver_config(
         config,
         url,
@@ -436,6 +607,18 @@ pub fn build_pool_in_posture(
         build_verified_pool(postgres, tokio_postgres::NoTls, 4)
     };
     pool.map_err(|error| invalid(&error))
+}
+
+fn store_secret_error(
+    member: &str,
+    reference: &str,
+    error: &registry_platform_config::SecretError,
+) -> StoreError {
+    StoreError::Pool(registry_platform_config::describe_secret_failure(
+        &format!("store.{member}"),
+        reference,
+        error,
+    ))
 }
 
 fn job_store_transport_error(
@@ -534,9 +717,10 @@ fn tls_connector(
     };
     let protected = resolver
         .resolve(reference.as_str())
-        .map_err(|_| invalid("a certificate reference could not be resolved"))?;
-    postgres_tls_from_pem(protected.expose_secret())
-        .map_err(|_| invalid("a trusted certificate is unreadable or unusable"))
+        .map_err(|error| store_secret_error("caBundleRef", reference.as_str(), &error))?;
+    postgres_tls_from_pem(protected.expose_secret()).map_err(|_| {
+        StoreError::Pool("store.caBundleRef: put a usable PEM CA bundle in the secret".to_owned())
+    })
 }
 
 /// TLS using the platform's native roots, including the existing value-free
