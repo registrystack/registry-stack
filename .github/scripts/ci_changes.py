@@ -934,9 +934,34 @@ SECURITY_WORKFLOW_GATES: dict[str, frozenset[str]] = {
     ".github/workflows/scorecard.yml": frozenset({"release_tool"}),
 }
 REPO_ROOT = Path(__file__).resolve().parents[2]
+BREGCTL_MANIFEST = REPO_ROOT / "crates/registry-bregctl/Cargo.toml"
 IDENTIFIER_CATALOG_CONTRACT = (
     REPO_ROOT / "products/identifiers/contracts/catalog-source.json"
 )
+
+
+def bregctl_default_features_include_wasm(manifest_path: Path) -> bool:
+    """Whether an ordinary bregctl Cargo test enables its WASM suite.
+
+    The Rust shard runner preserves package default features. Returning false
+    for an unreadable or malformed manifest keeps the standalone WASM job's
+    explicit bregctl invocation instead of assuming equivalent coverage.
+    """
+
+    try:
+        manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        return False
+
+    features = manifest.get("features")
+    if not isinstance(features, dict):
+        return False
+    default_features = features.get("default")
+    return (
+        isinstance(default_features, list)
+        and all(isinstance(feature, str) for feature in default_features)
+        and "wasm" in default_features
+    )
 
 
 def identifier_catalog_inputs(
@@ -1323,6 +1348,7 @@ def classify(
     ci_full: bool = False,
     main_push: bool = False,
     lock_change: LockChange | None = None,
+    bregctl_manifest_path: Path = BREGCTL_MANIFEST,
 ) -> dict[str, Any]:
     """Select CI gates for changed paths.
 
@@ -1723,7 +1749,13 @@ def classify(
     # an input change for tutorial and product contract jobs.
     rust_packages = affected | ({"registry-rstack"} if affected & RSTACK_DEV_HOST_PACKAGES else set())
     matrix = []
-    for shard_name, shard_packages in SHARDS.items():
+    # Put the usually short developer-tools shard first as a best-effort hint.
+    # GitHub Actions does not guarantee matrix-job scheduling order.
+    shard_order = ("developer-tools",) + tuple(
+        name for name in SHARDS if name != "developer-tools"
+    )
+    for shard_name in shard_order:
+        shard_packages = SHARDS[shard_name]
         selected = sorted(rust_packages.intersection(shard_packages))
         if selected:
             matrix.append(
@@ -1763,6 +1795,15 @@ def classify(
     provision_postgres = "registry-platform-provision" in affected or any(
         matches(path, *PROVISION_JOURNEY_INPUTS) for path in paths
     )
+    breg_integration = integration and breg_contracts
+    bregctl_wasm_in_rust = (
+        breg_integration
+        and any(
+            "registry-bregctl" in row["packages"]
+            for row in matrix
+        )
+        and bregctl_default_features_include_wasm(bregctl_manifest_path)
+    )
 
     outputs = {
         "full_sweep": full_sweep,
@@ -1793,7 +1834,8 @@ def classify(
         # The Casework task approval journey drives the stock issuer through
         # Evidence, BReg, and the Scheduling authorization probe, so it runs on
         # every input of the BReg product gate and of the Scheduling runtime.
-        "breg_integration": integration and breg_contracts,
+        "breg_integration": breg_integration,
+        "bregctl_wasm_in_rust": bregctl_wasm_in_rust,
         "breg_contracts_lanes": list(
             BREG_CONTRACTS_LANES if integration else BREG_CONTRACTS_LANES[:2]
         ),
