@@ -653,15 +653,20 @@ lowercase letters, digits, `-`, or `_`.
 Each entry requires `url` and `hmacSha256KeyRef`.
 `attemptTimeoutMilliseconds` defaults to 5000 and is bounded from 100 through 10000, while
 `maximumAttempts` defaults to 8 and is bounded from 1 through 20.
-URLs use the same HTTPS and explicit-loopback rules as the reminder destination, with one
-addition: an `https` URL to a loopback address or the exact name `localhost`, such as
-`https://localhost:9443/hooks`, is accepted.
-`localhost` is delivered to only when every address it resolves to is loopback.
-A name under `localhost` or the absolute name `localhost.` is refused by `schedulingctl check`
-and at startup with `config.invalid-value` at the destination's `url`, for example
+Use a fixed URL path without a query or fragment.
+Scheduling infers `verified-tls` from HTTPS and `loopback-plaintext` from HTTP to an explicit loopback host.
+HTTPS to a loopback address or the exact name `localhost` is also supported.
+Scheduling reaches `localhost` only when every resolved address is loopback.
+A name under `localhost`, the absolute name `localhost.` or port zero is refused with
+`config.invalid-value` at the destination's `url`, for example
 `/destinations/hooks/appointment-events/url`.
-Port zero, such as `https://localhost:0/hooks`, is refused by both with
-`scheduling.runtime.invalid-destination-url` at the same pointer.
+
+To reach a private HTTP observer in either posture, explicitly set `transport` to
+`private-network-plaintext` and list the receiver's permitted networks in `allowedPrivateCidrs`.
+Each range must be a canonical CIDR inside RFC 1918, RFC 6598 or `fc00::/7`.
+Every resolved address must be eligible and within the configured ranges.
+The production check and startup report the explicit transport choice without logging the addresses.
+
 Startup names the same code and pointer as `schedulingctl check` for a refused hook destination
 `url`, `transport` or private range.
 The key size, rotation field, and distinct-key requirement are the same as for the
@@ -675,7 +680,9 @@ Startup refuses if a retained event's binding is no longer available.
 {/* Evidence: crates/registry-scheduling/src/config.rs DestinationsConfig,
     more_hook_destinations_than_the_bound_are_refused_with_the_bound_named,
     a_hook_policy_requires_and_accepts_its_deployment_binding,
-    hook_destination_ids_refuse_separator_lookalikes_at_both_keys;
+    hook_destination_ids_refuse_separator_lookalikes_at_both_keys,
+    signed_observer_private_transport_is_admitted_with_an_explicit_range,
+    signed_observer_admission_reports_shared_refusals_before_key_lookup;
     crates/registry-scheduling/src/hooks.rs. */}
 
 ## Retention

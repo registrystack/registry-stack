@@ -1,6 +1,7 @@
 # Registry Scheduling changelog
 
 ## Unreleased
+- Admit signed observer hooks over HTTP in both postures when the binding explicitly selects `private-network-plaintext` and declares the receiver's private CIDR ranges. Startup and offline checks use the same destination and fixed-path rules as activation. For observer URL refusals, use the shared diagnostic code and pointer printed by the check.
 - BREAKING: Remove the duplicate `/healthz` and `/readyz` probe routes and the corresponding `getLiveness` and `getReadiness` operations in the generated Scheduling TypeScript client. Migration: use `/health` and `getHealth` for liveness, and `/ready` and `getReady` for readiness.
 - `schedulingctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
 - Add `schedulingctl generate identity-facts --runtime-config FILE --output FILE [--issuer ISSUER_ID]` to write `PlatformIdentityFacts` for a selected issuer entry, requiring `--issuer` with `identity.facts.issuer-required` when multiple entries are declared and refusing unknown issuer ids or existing output files.
