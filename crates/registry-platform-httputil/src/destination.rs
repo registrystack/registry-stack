@@ -2078,7 +2078,8 @@ impl BoundedDestinationRequestTemplate<EventDestination> {
     }
 
     /// Compile a fixed JSON POST with the Standard Webhooks headers and a
-    /// `registry-recipient-binding` header.
+    /// `registry-recipient-binding` header. These six headers form a
+    /// `ReviewedMetadata` declaration with no request authorization.
     pub fn signed_recipient_event_delivery(
         fixed_path: &str,
         max_body_bytes: usize,
@@ -8708,6 +8709,18 @@ mod tests {
             MAX_TEST_EVENT_REQUEST_BYTES,
         )
         .unwrap();
+        let selected = selection(
+            "http://receiver:9000/hooks/review-completions",
+            Some(crate::select::TransportClass::PrivateNetworkPlaintext),
+            &["10.0.0.0/24"],
+        );
+        let policy = EventDestinationPolicy::from_selected("receiver", &selected).unwrap();
+        assert_eq!(
+            template.transport_requirement(),
+            RequestTransportRequirement::ReviewedMetadata
+        );
+        assert_eq!(selected.validate_request_template(&template), Ok(()));
+        assert_eq!(policy.validate_request_template(&template), Ok(()));
         let request = template
             .render_signed_recipient_event(
                 SignedEventHeaders {
@@ -8720,6 +8733,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!(request.method, DestinationMethod::EventPost);
+        assert_eq!(
+            request.declared_transport,
+            RequestTransportRequirement::ReviewedMetadata
+        );
+        assert!(request.authorization.is_none());
         let headers: Vec<_> = request
             .headers
             .iter()

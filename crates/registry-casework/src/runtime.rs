@@ -121,6 +121,19 @@ pub(crate) fn review_completion_targets(
     let mut targets = BTreeMap::new();
     let mut errors = Vec::new();
     for (id, target) in configured {
+        let pointer = format!("/destinations/hooks/{}", escape_pointer_segment(id));
+        let (policy, request_template) = match build_hook_destination(id, target, &pointer) {
+            Ok(built) => built,
+            Err(refusal) => {
+                errors.push(CompletionKeyError::Destination {
+                    path: refusal.dotted_path,
+                    pointer: refusal.member,
+                    reason: refusal.message,
+                    suggested_action: refusal.suggested_action,
+                });
+                continue;
+            }
+        };
         let current_path = completion_key_path(id, CURRENT_COMPLETION_KEY);
         let previous_path = completion_key_path(id, PREVIOUS_COMPLETION_KEY);
         let current = resolve_completion_key(secrets, &current_path, &target.hmac_sha256_key_ref);
@@ -140,19 +153,6 @@ pub(crate) fn review_completion_targets(
                 previous: previous_path,
             });
             continue;
-        };
-        let pointer = format!("/destinations/hooks/{}", escape_pointer_segment(id));
-        let (policy, request_template) = match build_hook_destination(id, target, &pointer) {
-            Ok(built) => built,
-            Err(refusal) => {
-                errors.push(CompletionKeyError::Destination {
-                    path: refusal.dotted_path,
-                    pointer: refusal.member,
-                    reason: refusal.message,
-                    suggested_action: refusal.suggested_action,
-                });
-                continue;
-            }
         };
         targets.insert(
             id.clone(),
@@ -1395,6 +1395,30 @@ mod tests {
             DELIVERY_TOLERANCE,
         )
         .is_err());
+    }
+
+    #[test]
+    fn refused_completion_destination_precedes_signing_key_lookup() {
+        let root = tempfile::tempdir().unwrap();
+        let secrets = SecretResolver::new([SecretProvider::File], root.path()).unwrap();
+        let config: UrlHookDestinationConfig = serde_json::from_value(serde_json::json!({
+            "url": "http://10.0.0.5:8080/hooks//completion",
+            "transport": "private-network-plaintext",
+            "allowedPrivateCidrs": ["10.0.0.0/24"],
+            "hmacSha256KeyRef": "secret:file/missing-current",
+            "previousHmacSha256KeyRef": "secret:file/missing-previous",
+        }))
+        .unwrap();
+        let errors =
+            review_completion_targets(&BTreeMap::from([("receiver".to_owned(), config)]), &secrets)
+                .err()
+                .expect("non-canonical fixed path is refused");
+        assert!(matches!(
+            errors.as_slice(),
+            [CompletionKeyError::Destination { path, pointer, .. }]
+                if path == "destinations.hooks.receiver.url"
+                    && pointer == "/destinations/hooks/receiver/url"
+        ));
     }
 
     #[test]
