@@ -1,0 +1,68 @@
+---
+title: Registry Adapter security model
+description: Review the Registry Adapter facade's authority, source access and audit boundaries before admitting a client.
+status: current
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: unreviewed
+doc_type: explanation
+locale: en
+standards_referenced: []
+---
+
+Before admitting a machine client to your Registry Adapter facade, check which records and
+operations it can reach through the source connection you configure.
+
+## Caller authority
+
+The facade verifies an OIDC bearer token for the configured audience and admits only the OAuth
+clients in `allowedClients`. A project access profile checks the token's scopes for the requested
+operation and record type. An admitted client can reach every record the configured source access
+exposes through that operation. The facade has no per-record authorisation or personal delegation.
+Review each client's access against the full source reach before adding it to the allowlist.
+Use a narrower source credential or a restricted source view when the client needs fewer records.
+
+{/* Evidence: crates/registry-adapter/src/facade.rs, admitted;
+    crates/registry-adapter/tests/facade_refusals.rs, every_refusal_keeps_its_answer_and_is_counted_and_logged_under_its_check;
+    crates/registry-adapter/tests/effective_contract_live.rs, authentication_and_admission_precede_the_pin_which_precedes_body_and_source;
+    crates/registry-adapter-engine/src/effective_contract.rs, AuthorityBoundary. */}
+
+## Source access
+
+The caller's token stays at the facade. Each upstream call uses the endpoint's configured
+authentication. An endpoint with no application credential requires numeric loopback, HTTPS with
+an mTLS client identity, or a fixed HTTPS source you explicitly acknowledge with
+`anonymousHttps: operator-approved`. Use that acknowledgement only after reviewing what the
+source exposes without a credential. The facade still checks the caller and verifies the upstream
+TLS certificate.
+
+{/* Evidence: crates/registry-adapter-core/src/runtime.rs, record_endpoint_posture, AnonymousHttpsAcknowledgement;
+    crates/registry-adapter-core/src/checks.rs, runtime_refuses_none_outside_loopback_without_mtls;
+    crates/registry-adapter/tests/camel_http_authentication.rs, none_sends_nothing_and_stays_loopbound;
+    crates/registry-adapter/tests/egress_tls_wiring.rs, acknowledged_anonymous_https_sends_no_authentication_header. */}
+
+## Audit and refusal monitoring
+
+The facade's PostgreSQL journal records exchanges with caller and operation metadata and excludes
+request and response bodies. A required journal write that fails blocks normal response release.
+Monitor journal failures and keep journal access restricted to the identities that operate it.
+
+If you enable the private metrics listeners, use `adapter_request_refusals_total` for recorded
+facade and payment refusals. Use `adapter_job_request_refusals_total` for credential and rate-limit
+refusals on the optional job hook. The job hook's separate
+`adapter_job_hook_refusals_total` also covers refusals such as an oversized body.
+
+{/* Evidence: crates/registry-adapter/src/facade.rs, journal_failure, append_all;
+    crates/registry-adapter/tests/postgres_security_boundaries.rs, assert_no_markers;
+    crates/registry-mcp/tests/native_adapter.rs, journal_failure_precedes_native_source_disclosure;
+    crates/registry-adapter/src/metrics.rs, adapter_request_refusals_total;
+    crates/registry-adapter-job/src/metrics.rs, adapter_job_request_refusals_total;
+    crates/registry-adapter-job/src/hook_ingress.rs, refused_hook_requests_are_counted_by_reason,
+    each_refused_credential_is_counted_under_its_check_with_an_unchanged_answer. */}
+
+## Next
+
+- [Configure caller and source access](../../configure/adapter/#authorisation-and-secrets)
+- [Scrape private metrics](../../operate/adapter/#scrape-metrics)
+- [Review the effective operation contract](../../reference/adapter-effective-contract/#authority)

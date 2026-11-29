@@ -701,7 +701,7 @@ grant.
 {/* TODO[evidence]: the automatic-or-manual application default and the claim that a later read
     does not reconcile an uncertain command or follow a successor submission have no cited test. */}
 
-Before you operate `registry-mcp`, plan for what it does not provide:
+### Configurable MCP gateway
 
 - It is built from source only. No numbered release asset, installer, `rstack` component, or
   container image ships it, so build it from the exact source revision you operate. `breg-mcp`
@@ -717,6 +717,9 @@ Before you operate `registry-mcp`, plan for what it does not provide:
 - `dataClass: non-personal` is your own unchecked attestation. It is not a data classifier, a grant
   to read personal data, or a substitute for source authorization. Person-level access and external
   effects are outside what the binding supports.
+- Every admitted caller of a configured Adapter tool uses that binding's machine authority.
+  Review the full reachable projection for each exposed operation, including free text, before you
+  admit clients. The schema and contract pin check the response shape and contract identity.
 - The Adapter binding reads one machine token from the secret reference you supply, once at
   startup. Nothing renews it: before it expires, replace the referenced token and restart the
   service. Do not lengthen the token's lifetime as a workaround.
@@ -732,6 +735,8 @@ Before you operate `registry-mcp`, plan for what it does not provide:
     crates/registry-mcp/tests/adapter_contract.rs,
     adapter_contract_is_pinned_and_only_effective_reads_can_be_bound,
     checked_loader_distinguishes_unreadable_malformed_and_digest_mismatch;
+    crates/registry-mcp/tests/adapter_provider_contract.rs,
+    provider_rejects_an_undeclared_output_member_after_accepting_request_identity;
     crates/registry-mcp/src/runtime.rs, build, machine_token_ref, StaticToken. */}
 {/* TODO[evidence]: no test holds `registry-mcp` out of the release artifacts, asserts that the
     outbound provider credential is never the inbound bearer, refuses a `dataClass` value other than
