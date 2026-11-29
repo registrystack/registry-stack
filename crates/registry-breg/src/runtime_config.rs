@@ -20,8 +20,8 @@ use registry_platform_config::{
     DatabaseTransportError, DeclaredPosture, DevelopmentWitness, ExplicitProductionSetting,
     FoundExplicitSetting, JwksSource, LoadedRuntimeConfig, MetricsBindError,
     PackageConfig as SharedPackageConfig, Posture, PostureReport, RemovedKey, RuntimeConfigLoader,
-    RuntimeEnvelope, SecretError, SecretFileCheck, SecretReference, SecretResolver, SettingOrigin,
-    TaskGrantStatusConfig, REMOVED_OIDC_JWKS_SOURCE_KIND,
+    RuntimeEnvelope, RuntimeFileCheck, SecretError, SecretFileCheck, SecretReference,
+    SecretResolver, SettingOrigin, TaskGrantStatusConfig, REMOVED_OIDC_JWKS_SOURCE_KIND,
 };
 use registry_platform_crypto::{delivery_signature::DeliveryKeys, PublicJwk, SigningAlgorithm};
 #[cfg(feature = "schema")]
@@ -54,7 +54,7 @@ use crate::{
         labeled_delivery_keys, present_hook_key_reference, resolve_delivery_keys,
         signing_key_action, ActivatedEventDestinationRegistry, EventDestinationActivationError,
         EventDestinationConfigs, RawEventDestinationConfigs, CURRENT_KEY_MEMBER,
-        PREVIOUS_KEY_MEMBER,
+        PREVIOUS_KEY_MEMBER, PRIVATE_PLAINTEXT_NETWORK_PROFILE,
     },
     model::CompiledRegistry,
     package::{
@@ -893,16 +893,20 @@ pub(crate) fn load_verified_startup_config(
 ) -> std::result::Result<(RuntimeConfig, VerifiedPackage), crate::startup::StartupError> {
     use crate::startup::StartupError;
 
-    let check = runtime_config_loader(declared).check_offline::<RawRuntimeConfig>(
+    let mut check = runtime_config_loader(declared).check_offline::<RawRuntimeConfig>(
         path,
         true,
         runtime_stand_in,
     );
-    let loaded = check.loaded.ok_or({
-        StartupError::RuntimeConfig(RuntimeConfigError::Reader(ReaderRefusal(
-            ReaderRefusalKind::Diagnostics(check.diagnostics),
-        )))
-    })?;
+    let Some(loaded) = check.loaded.take() else {
+        let notices = authored_private_hook_settings(&check)
+            .map(|found| private_hook_posture_notice(&found, path))
+            .collect::<Vec<_>>();
+        check.diagnostics.extend(notices);
+        return Err(StartupError::RuntimeConfig(RuntimeConfigError::Reader(
+            ReaderRefusal(ReaderRefusalKind::Diagnostics(check.diagnostics)),
+        )));
+    };
     let package = loaded.config.package.shared.clone();
     let package_root = selected_package.unwrap_or(&package.root);
     let mut report = loaded.posture.clone();
@@ -911,7 +915,16 @@ pub(crate) fn load_verified_startup_config(
     // A development-only binding can fail construction without a witness, so
     // a pending posture refusal takes precedence over that typed error.
     let config = match RuntimeConfig::from_raw(loaded) {
-        Err(error) if !pending_refusal => return Err(StartupError::RuntimeConfig(error)),
+        Err(error) if !pending_refusal => {
+            let mut notices = private_hook_posture_notices(&report, path).collect::<Vec<_>>();
+            if notices.is_empty() {
+                return Err(StartupError::RuntimeConfig(error));
+            }
+            notices.extend(error.diagnostics(Some(path)));
+            return Err(StartupError::RuntimeConfig(RuntimeConfigError::Reader(
+                ReaderRefusal(ReaderRefusalKind::Diagnostics(notices)),
+            )));
+        }
         config => config,
     };
     let verify_package = || {
@@ -948,6 +961,7 @@ pub(crate) fn load_verified_startup_config(
         Ok(verified) => verified,
         Err(error) if pending_refusal => {
             let mut diagnostics = report.diagnostics(path);
+            diagnostics.extend(private_hook_posture_notices(&report, path));
             match error {
                 StartupError::RuntimeConfig(cause) => {
                     diagnostics.extend(cause.diagnostics(Some(path)))
@@ -1008,6 +1022,52 @@ pub(crate) fn load_verified_startup_config(
     Ok((config, verified))
 }
 
+// When typed decoding fails, keep an independently authored opt-in from
+// the same checked YAML tree alongside the positioned shape errors.
+fn authored_private_hook_settings(
+    check: &RuntimeFileCheck<RawRuntimeConfig>,
+) -> impl Iterator<Item = FoundExplicitSetting> + '_ {
+    const HOOKS: &str = "/destinations/hooks";
+    check.authored_keys(HOOKS).into_iter().filter_map(|id| {
+        let id = registry_platform_yaml::escape_pointer_segment(id);
+        let key = PRIVATE_PLAINTEXT_NETWORK_PROFILE.key;
+        let pointer = format!("{HOOKS}/{id}/{key}");
+        let (value, position) = check.authored_scalar(&pointer)?;
+        (value == "private-network-plaintext").then_some(FoundExplicitSetting {
+            setting: &PRIVATE_PLAINTEXT_NETWORK_PROFILE,
+            pointer: Some(pointer),
+            position: Some(position),
+            origin: SettingOrigin::RuntimeFile,
+        })
+    })
+}
+
+fn private_hook_posture_notices<'a>(
+    report: &'a PostureReport,
+    file: &'a Path,
+) -> impl Iterator<Item = Diagnostic> + 'a {
+    report
+        .explicit_settings()
+        .iter()
+        .filter(|found| found.setting.code == PRIVATE_PLAINTEXT_NETWORK_PROFILE.code)
+        .map(|found| private_hook_posture_notice(found, file))
+}
+
+fn private_hook_posture_notice(found: &FoundExplicitSetting, file: &Path) -> Diagnostic {
+    let mut notice = Diagnostic::warning(
+        found.setting.code,
+        found.pointer.as_deref().unwrap_or(""),
+        found.setting.summary,
+        "Use verified HTTPS where supported by the receiver.",
+    );
+    notice.source = Some(Source {
+        file: file.display().to_string(),
+        line: found.position.map(|position| position.line),
+        column: found.position.map(|position| position.column),
+    });
+    notice
+}
+
 pub(crate) fn decide_startup_posture(
     report: &mut PostureReport,
     package: &VerifiedPackage,
@@ -1030,6 +1090,7 @@ pub(crate) fn decide_startup_posture(
         .iter()
         .any(|diagnostic| diagnostic.severity == Severity::Error)
     {
+        diagnostics.extend(private_hook_posture_notices(report, runtime_path));
         return Err(RuntimeConfigError::Reader(ReaderRefusal(
             ReaderRefusalKind::Diagnostics(diagnostics),
         )));
@@ -1136,14 +1197,20 @@ pub fn check_runtime_config(
             diagnostics: check
                 .report_with(RUNTIME_CONFIG_KIND, id_collisions)
                 .into_diagnostics(),
-            explicit_settings: Vec::new(),
+            explicit_settings: check
+                .loaded
+                .as_ref()
+                .map(|loaded| loaded.posture.explicit_settings().to_vec())
+                .unwrap_or_default(),
             unavailable: check.unavailable,
         };
     }
     let mut diagnostics = std::mem::take(&mut check.diagnostics);
-    let mut explicit_settings = Vec::new();
+    let mut explicit_settings = check.loaded.as_ref().map_or_else(
+        || authored_private_hook_settings(&check).collect(),
+        |loaded| loaded.posture.explicit_settings().to_vec(),
+    );
     if let Some(loaded) = check.loaded.take() {
-        explicit_settings = loaded.posture.explicit_settings().to_vec();
         // The issuer set's own rules, positioned in the file. Startup runs
         // the same rules, so its refusal of them is not reported twice.
         let issuers = &loaded.config.authentication.oidc.issuers;
@@ -2267,6 +2334,24 @@ impl RuntimeConfig {
 
     pub(crate) fn peer_policy(&self) -> registry_platform_httputil::PeerPolicy {
         self.peer_policy
+    }
+
+    pub(crate) fn log_startup_posture(&self) {
+        self.posture.log_startup();
+        if let Some(path) = &self.source_path {
+            for notice in private_hook_posture_notices(&self.posture, path) {
+                if let Some(source) = notice.source {
+                    tracing::info!(
+                        setting_code = notice.code,
+                        pointer = notice.path,
+                        file = source.file,
+                        line = source.line,
+                        column = source.column,
+                        "runtime file declares an explicit hook transport"
+                    );
+                }
+            }
+        }
     }
 
     pub fn posture_report(&self) -> &PostureReport {
@@ -4982,6 +5067,19 @@ fn tagged_variant(variant: &Value, tag: &str) -> Value {
 
 #[cfg(feature = "schema")]
 fn install_schema_constraints(schema: &mut Value) {
+    let hook = schema
+        .pointer_mut("/$defs/RawEventDestinationConfig")
+        .expect("the runtime schema defines hook destinations");
+    hook["allOf"] = serde_json::json!([
+        {
+            "if": {"properties": {"networkProfile": {"const": "private-network-plaintext"}}},
+            "then": {"properties": {"allowedPrivateCidrs": {"minItems": 1}}}
+        },
+        {
+            "if": {"properties": {"networkProfile": {"enum": ["private-network-plaintext", "loopback-http"]}}},
+            "then": {"not": {"required": ["tls"]}}
+        }
+    ]);
     // `AuditDestination::from_settings`: the `stdout` destination refuses
     // every file setting, and the `file` destination needs an absolute path.
     if let Some(audit) = schema

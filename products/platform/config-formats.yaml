@@ -417,6 +417,10 @@ formats:
         whenOmitted: open
       - pointer: /package/expectedDigest
         whenOmitted: open
+      - pointer: /destinations/hooks/*/networkProfile
+        whenOmitted: refused
+      - pointer: /destinations/hooks/*/allowedPrivateCidrs
+        whenOmitted: refused
     restrictingMembers: [/authentication/oidc/issuers/*/allowedClients, /authentication/oidc/issuers/*/assertionIssuers]
   - id: breg/mcp-runtime
     product: breg

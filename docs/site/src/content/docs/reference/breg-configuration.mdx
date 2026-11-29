@@ -61,8 +61,10 @@ Use `loopback-plaintext` for a Unix socket, a numeric loopback address, or `loca
 `private-network-plaintext` requires development.
 Under a plaintext transport, a host name such as `localhost` is looked up once when the runtime starts, and each connection goes to the addresses that lookup returned.
 With `load_balance_hosts=random`, the random choice is over each checked TCP address and each Unix socket entry, not over the hosts as written.
-For event destinations,
-`networkProfile: loopback-http` permits a loopback HTTP receiver in either posture.
+For event destinations, `networkProfile: loopback-http` permits a loopback HTTP receiver in either posture.
+Use `networkProfile: private-network-plaintext` for a non-loopback HTTP receiver reachable only inside the canonical networks in `allowedPrivateCidrs`.
+The runtime check and startup report this choice as `platform.posture.destination-private-plaintext`.
+Both HTTP profiles require the `tls` block to be omitted.
 
 A successful `GET /ready` includes `status`, `posture` and `developmentSettings`.
 Each listed setting includes a diagnostic `code` and its authored `pointer`.

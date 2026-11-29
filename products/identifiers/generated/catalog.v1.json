@@ -5825,7 +5825,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/runtime/runtime.schema.json",
-        "sha256": "f6fc28e25bd07340fb3da9f765b383ab2ea5e008fdfee1819c43e5baf7287a06",
+        "sha256": "83617a604ca323f3b0147c98ac15b9587e50f164bba6a25df34bd3eecafeb8dc",
         "mediaType": "application/schema+json"
       }
     },

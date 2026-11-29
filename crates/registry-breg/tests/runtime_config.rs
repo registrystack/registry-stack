@@ -5798,6 +5798,238 @@ fn event_destination_profiles_are_written_in_kebab_case_and_keep_their_binding_d
 }
 
 #[test]
+fn private_plaintext_event_destination_is_explicit_and_range_bound() {
+    let fixture = RuntimeFixture::new();
+    fixture.write_secret("event-hmac-key", &[0x41; 32]);
+    let binding = event_destination_binding(
+        "case-operations",
+        "http://10.42.0.2:8100/",
+        "/hooks/registry",
+        "secret:file/event-hmac-key",
+        2_500,
+        3,
+    )
+    .replace("production-https", "private-network-plaintext")
+    .replace(
+        "allowedPrivateCidrs: []",
+        "allowedPrivateCidrs: [10.42.0.0/24]",
+    );
+    let raw = runtime_with_event_destinations(&fixture, &binding);
+    let compiled = compiled_webhooks(&[("case-operations", 5_000, 5)]);
+    let activate = |raw: &str, posture| {
+        parse_runtime_config_with_env(raw, env_lookup, posture)
+            .expect("explicit private hook parses")
+    };
+    for posture in [PRODUCTION_POSTURE, DEVELOPMENT_POSTURE] {
+        let config = activate(&raw, posture);
+        let notice = config
+            .posture_report()
+            .explicit_settings()
+            .iter()
+            .find(|found| found.setting.code == "platform.posture.destination-private-plaintext")
+            .expect("private hook records an explicit setting");
+        assert_eq!(
+            notice.pointer.as_deref(),
+            Some("/destinations/hooks/case-operations/networkProfile")
+        );
+        assert!(notice.position.is_some());
+        let ready = serde_json::Value::Object(config.posture_report().ready_member());
+        assert!(!ready.to_string().contains(notice.setting.code));
+        config
+            .activate_event_destinations(&compiled)
+            .expect("private hook activates");
+    }
+    let digest = |raw: &str| {
+        activate(raw, PRODUCTION_POSTURE)
+            .activate_event_destinations(&compiled)
+            .unwrap()
+            .lookup("case-operations")
+            .unwrap()
+            .binding_digest()
+            .to_owned()
+    };
+    assert_ne!(
+        digest(&raw),
+        digest(&raw.replace("10.42.0.0/24", "10.42.0.0/25"))
+    );
+    assert_ne!(
+        digest(&raw),
+        digest(&raw.replace("/hooks/registry", "/events"))
+    );
+
+    for invalid in [
+        raw.replace("10.42.0.0/24", ""),
+        raw.replace("10.42.0.0/24", "invalid"),
+        raw.replace("10.42.0.0/24", "10.42.0.1/24"),
+        raw.replace("10.42.0.0/24", "10.42.0.0/24, 10.42.0.0/24"),
+        raw.replace("10.42.0.0/24", "10.43.0.0/24, 10.42.0.0/24"),
+        raw.replace("10.42.0.0/24", "203.0.113.0/24"),
+        raw.replace("10.42.0.0/24", "10.43.0.0/24"),
+        raw.replace("http://10.42.0.2", "https://10.42.0.2"),
+        raw.replace("http://10.42.0.2", "http://127.0.0.1"),
+        raw.replace("private-network-plaintext", "production-https"),
+    ] {
+        assert_eq!(
+            parse_runtime_config_with_env(&invalid, env_lookup, PRODUCTION_POSTURE)
+                .expect_err("invalid binding refused"),
+            RuntimeConfigError::InvalidEventDestination
+        );
+    }
+
+    let path = fixture.path("runtime-private-hook.yaml");
+    let check = |raw: &str| {
+        fs::write(&path, raw).expect("runtime fixture writes");
+        check_runtime_config(&path, false, None, PRODUCTION_POSTURE)
+    };
+    let assert_positioned_notice = |report: &registry_breg::runtime_config::RuntimeConfigCheck| {
+        let notice = report
+            .explicit_settings
+            .iter()
+            .find(|found| found.setting.code == "platform.posture.destination-private-plaintext")
+            .expect("the check reports the opt-in");
+        assert_eq!(
+            notice.pointer.as_deref(),
+            Some("/destinations/hooks/case-operations/networkProfile")
+        );
+        let position = notice.position.expect("the opt-in has a source position");
+        assert_eq!(
+            raw.lines().nth(position.line - 1).unwrap().trim(),
+            "networkProfile: private-network-plaintext"
+        );
+        assert!(position.column > 0);
+    };
+    assert_positioned_notice(&check(&raw));
+    let refused = check(&raw.replace("10.42.0.0/24", "10.43.0.0/24"));
+    assert_positioned_notice(&refused);
+    assert!(refused
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.code == "breg.runtime.invalid-hook-destination"));
+
+    let Err(registry_breg::startup::StartupError::RuntimeConfig(refusal)) =
+        registry_breg::startup::StartupInputs::load(&path, PRODUCTION_POSTURE)
+    else {
+        panic!("startup refuses the out-of-range receiver");
+    };
+    let diagnostics = refusal.diagnostics(Some(&path));
+    assert!(diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.code == "breg.runtime.invalid-hook-destination"));
+    let notice = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == "platform.posture.destination-private-plaintext")
+        .unwrap();
+    assert_eq!(
+        notice.path,
+        "/destinations/hooks/case-operations/networkProfile"
+    );
+    let source = notice.source.as_ref().unwrap();
+    assert_eq!(source.file, path.display().to_string());
+    assert_eq!(
+        raw.lines().nth(source.line.unwrap() - 1).unwrap().trim(),
+        "networkProfile: private-network-plaintext"
+    );
+    assert!(source.column.unwrap() > 0);
+
+    for member in ["credential", "headers"] {
+        let invalid = raw.replace(
+            "      deliveryCeilings:",
+            &format!("      {member}: {{}}\n      deliveryCeilings:"),
+        );
+        let error = parse_runtime_config_with_env(&invalid, env_lookup, PRODUCTION_POSTURE)
+            .expect_err("the fixed binding has no application credential or custom header field");
+        let diagnostic = &error.diagnostics(None)[0];
+        assert_eq!(
+            diagnostic.path,
+            format!("/destinations/hooks/case-operations/{member}")
+        );
+        assert!(diagnostic.source.as_ref().unwrap().line.is_some());
+        let report = check(&invalid);
+        assert_positioned_notice(&report);
+        assert!(report
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "config.unknown-key"));
+    }
+
+    for plaintext in [
+        raw.clone(),
+        raw.replace("private-network-plaintext", "loopback-http")
+            .replace("10.42.0.2", "127.0.0.1")
+            .replace("10.42.0.0/24", ""),
+    ] {
+        let invalid = plaintext.replace(
+            "      deliveryCeilings:",
+            "      tls: {caBundleRef: secret:file/absent-ca, clientIdentityRef: secret:file/absent-identity}\n      deliveryCeilings:",
+        );
+        assert_eq!(
+            parse_runtime_config_with_env(&invalid, env_lookup, PRODUCTION_POSTURE)
+                .expect_err("plaintext TLS configuration refused before resolving files"),
+            RuntimeConfigError::InvalidEventDestination
+        );
+    }
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn private_plaintext_event_destination_runtime_schema_matches_the_authored_shape() {
+    let committed = include_str!("../../../products/breg/generated/runtime/runtime.schema.json");
+    let generated = registry_breg::schema::runtime_documents().unwrap();
+    assert!(
+        generated
+            .iter()
+            .any(|(name, contents)| *name == "runtime.schema.json" && contents == committed),
+        "the committed BReg runtime schema must match the owning generator"
+    );
+    let schema: serde_json::Value = serde_json::from_str(committed).unwrap();
+    let validator = jsonschema::JSONSchema::compile(&schema).unwrap();
+    let fixture = RuntimeFixture::new();
+    let binding = event_destination_binding(
+        "case-operations",
+        "http://10.42.0.2:8100/",
+        "/events",
+        "secret:file/event-hmac-key",
+        2_500,
+        3,
+    )
+    .replace("production-https", "private-network-plaintext")
+    .replace(
+        "allowedPrivateCidrs: []",
+        "allowedPrivateCidrs: [10.42.0.0/24]",
+    );
+    let raw = runtime_with_event_destinations(&fixture, &binding);
+    for (raw, accepted) in [
+        (raw.clone(), true),
+        (raw.replace("10.42.0.0/24", ""), false),
+        (
+            raw.replace("private-network-plaintext", "pinned-loopback-https-test"),
+            false,
+        ),
+        (
+            raw.replace(
+                "      deliveryCeilings:",
+                "      tls: {caBundleRef: secret:file/absent-ca}\n      deliveryCeilings:",
+            ),
+            false,
+        ),
+    ] {
+        let config = registry_platform_yaml::Reader::new("runtime.yaml")
+            .scan(raw.as_bytes())
+            .unwrap()
+            .unwrap()
+            .to_json_value();
+        if accepted {
+            assert!(
+                validator.validate(&config).is_ok(),
+                "the schema admits the synthetic private hook"
+            );
+        } else {
+            assert!(!validator.is_valid(&config));
+        }
+    }
+}
+
+#[test]
 fn event_destination_digest_is_deterministic_across_yaml_map_order() {
     let fixture = RuntimeFixture::new();
     fixture.write_secret("alpha-key", &[0x41; 32]);

@@ -233,7 +233,8 @@
     "EventDestinationNetworkProfile": {
       "enum": [
         "production-https",
-        "loopback-http"
+        "loopback-http",
+        "private-network-plaintext"
       ],
       "type": "string"
     },
@@ -1309,6 +1310,43 @@
     },
     "RawEventDestinationConfig": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "networkProfile": {
+                "const": "private-network-plaintext"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "allowedPrivateCidrs": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "networkProfile": {
+                "enum": [
+                  "private-network-plaintext",
+                  "loopback-http"
+                ]
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "tls"
+              ]
+            }
+          }
+        }
+      ],
       "properties": {
         "allowedPrivateCidrs": {
           "description": "Explicitly allowed private network ranges in canonical CIDR notation.",
@@ -1337,7 +1375,10 @@
         },
         "networkProfile": {
           "$ref": "#/$defs/EventDestinationNetworkProfile",
-          "description": "HTTPS for production, or explicit loopback-only HTTP for local development."
+          "description": "Verified HTTPS, loopback HTTP, or explicit private-network HTTP confined to declared ranges.",
+          "x-registry-explicit-production": [
+            "platform.posture.destination-private-plaintext"
+          ]
         },
         "origin": {
           "description": "Receiver origin without a path or query, such as `https://receiver.example.com`.",

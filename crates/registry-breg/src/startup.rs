@@ -1616,7 +1616,7 @@ async fn prepare_verified_package_with_connection(
     opening: AuditOpening,
     recorded_posture: Option<&mut Option<registry_platform_config::Posture>>,
 ) -> Result<PreparedServer> {
-    config.posture_report().log_startup();
+    config.log_startup_posture();
     let connection = match connection {
         Some(connection) => connection,
         None => config
@@ -1665,7 +1665,7 @@ async fn prepare_verified_package_with_key_source(
     connection: crate::postgres::ConnectionConfig,
     issuers: Vec<AuthenticatorIssuer>,
 ) -> Result<PreparedServer> {
-    config.posture_report().log_startup();
+    config.log_startup_posture();
     let (pool, startup, postgres_advisories) = prepare_database_startup(
         package,
         &connection,
