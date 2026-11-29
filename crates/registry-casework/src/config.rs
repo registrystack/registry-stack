@@ -2117,6 +2117,16 @@ pub(crate) fn build_hook_destination(
         suggested_action:
             "Use a canonical ASCII URL path without empty segments ('//'), dot segments, semicolons, or percent-encoding.",
     })?;
+    policy
+        .validate_request_template(&request_template)
+        .map_err(|error| HookDestinationRefusal {
+            code: "config.invalid-value",
+            member: format!("{pointer}/url"),
+            dotted_path: format!("destinations.hooks.{id}.url"),
+            at_key: false,
+            message: error.to_string(),
+            suggested_action: "Use a transport that admits the signed review completion request.",
+        })?;
     Ok((policy, request_template))
 }
 
