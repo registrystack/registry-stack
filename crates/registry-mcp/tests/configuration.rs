@@ -2,6 +2,19 @@
 use registry_mcp::config::RuntimeConfig;
 use registry_platform_config::Posture;
 use serde_json::{json, Value};
+use std::os::unix::fs::PermissionsExt as _;
+
+fn private_fixture_directory() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt as _;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir().canonicalize()?)
+}
+
+fn write_runtime(path: &std::path::Path, value: &Value) {
+    std::fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
 
 fn citizen() -> Value {
     json!({
@@ -31,13 +44,13 @@ fn check(value: &Value) -> registry_platform_yaml::Report {
 }
 
 fn check_with_posture(value: &Value, posture: Posture) -> registry_platform_yaml::Report {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = private_fixture_directory().unwrap();
     let path = directory
         .path()
         .canonicalize()
         .unwrap()
         .join("runtime.json");
-    std::fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
+    write_runtime(&path, value);
     RuntimeConfig::check_status_with_posture(
         &path,
         false,
@@ -310,9 +323,9 @@ fn submitted_staff_reads_can_omit_source_profile_and_use_the_default_page_size()
     provider.remove("pageSize");
     let report = check(&config);
     assert!(!report.has_errors(), "{}", report.render_human());
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_fixture_directory().unwrap();
     let path = dir.path().canonicalize().unwrap().join("runtime.json");
-    std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+    write_runtime(&path, &config);
     let parsed = RuntimeConfig::load(&path).unwrap();
     assert!(matches!(
         &parsed.bindings[0].provider,
@@ -380,9 +393,9 @@ fn development_lists_http_published_endpoints() {
     config["bindings"][0]["provider"]["service"]["reviewBaseUrl"] =
         json!("http://review.example.test/");
     config["resourceServer"]["issuers"]["main"]["issuer"] = json!("http://127.0.0.1:8111/");
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_fixture_directory().unwrap();
     let path = dir.path().canonicalize().unwrap().join("runtime.json");
-    std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+    write_runtime(&path, &config);
     let loaded = RuntimeConfig::load_with_posture(
         &path,
         registry_platform_config::DeclaredPosture {
@@ -412,9 +425,9 @@ fn development_lists_http_published_endpoints() {
 #[tokio::test]
 async fn production_report_cannot_be_paired_with_a_development_witness() {
     use registry_platform_config::{DeclaredPosture, Posture, PostureReport, PostureSource};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_fixture_directory().unwrap();
     let path = dir.path().canonicalize().unwrap().join("runtime.json");
-    std::fs::write(&path, serde_json::to_vec(&citizen()).unwrap()).unwrap();
+    write_runtime(&path, &citizen());
     let mut loaded = RuntimeConfig::load_with_posture(
         &path,
         DeclaredPosture {
@@ -616,12 +629,12 @@ fn development_settings_list_what_the_decoder_records() {
 
 #[tokio::test]
 async fn production_refuses_a_development_loaded_audit_key_custody() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_fixture_directory().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let mut config = citizen_with_file_secrets(&root);
     config["audit"]["hashKeyCustody"] = json!("development-generated");
     let path = root.join("runtime.json");
-    std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+    write_runtime(&path, &config);
     let mut loaded =
         RuntimeConfig::load_with_posture(&path, declared(Posture::Development)).unwrap();
     loaded.posture = registry_platform_config::PostureReport::new(declared(Posture::Production));
@@ -687,7 +700,7 @@ async fn gateway_loads_a_two_entry_issuer_set_and_verifies_a_token_from_each_ent
     const ISSUER_A: &str = "https://issuer-a.example.invalid";
     const ISSUER_B: &str = "https://issuer-b.example.invalid";
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_fixture_directory().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let secrets = root.join("secrets");
     std::fs::create_dir(&secrets).unwrap();
@@ -757,7 +770,7 @@ async fn gateway_loads_a_two_entry_issuer_set_and_verifies_a_token_from_each_ent
         }]
     });
     let path = root.join("runtime.json");
-    std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+    write_runtime(&path, &config);
     let loaded = RuntimeConfig::load_with_posture(&path, declared(Posture::Production))
         .expect("two-entry registry-mcp runtime loads");
     let app = registry_mcp::runtime::build_with_posture(&loaded)

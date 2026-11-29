@@ -55,6 +55,13 @@ async fn main() -> ExitCode {
         }
         ExitCode::from(2)
     };
+    if registry_platform_config::has_repeated_posture_flag() {
+        return usage_error(
+            "platform.posture.conflict",
+            "--posture was declared more than once",
+            "Declare --posture only once.",
+        );
+    }
     if production && flag == Some("development") {
         return usage_error(
             "platform.posture.conflict",
@@ -76,7 +83,7 @@ async fn main() -> ExitCode {
         command: GenerateCommand::IdentityFacts { output, issuer },
     } = &cli.command
     {
-        let Some(absolute) = registry_breg_mcp::check::absolute_lexical(&runtime_config) else {
+        let Some(absolute) = registry_breg_mcp::check::absolute_runtime_path(&runtime_config) else {
             eprintln!("the configuration path cannot be resolved");
             return ExitCode::from(3);
         };
@@ -102,10 +109,37 @@ async fn main() -> ExitCode {
     }
 
     if let Command::Check(arguments) = cli.command {
-        let check_path =
-            std::path::absolute(&runtime_config).unwrap_or_else(|_| runtime_config.clone());
-        let (report, unavailable) =
-            RuntimeConfig::check_status_with_posture(&check_path, arguments.environment, declared);
+        let given = &runtime_config;
+        let (report, unavailable) = match registry_breg_mcp::check::absolute_runtime_path(given) {
+            Some(path) => {
+                let (mut report, unavailable) = RuntimeConfig::check_status_with_posture(
+                    &path,
+                    arguments.environment,
+                    declared,
+                );
+                registry_breg_mcp::check::restore_diagnostic_path(
+                    report.diagnostics_mut(),
+                    &path,
+                    given,
+                );
+                (report, unavailable)
+            }
+            None => {
+                use registry_platform_yaml::{Diagnostic, Report, Source};
+                let mut diagnostic = Diagnostic::error(
+                    "platform.runtime-config.unavailable",
+                    "",
+                    "the runtime file path could not be made absolute",
+                    "Name the runtime file by an absolute path, then run the check again.",
+                );
+                diagnostic.source = Some(Source {
+                    file: given.display().to_string(),
+                    line: None,
+                    column: None,
+                });
+                (Report::new(vec![diagnostic]), true)
+            }
+        };
         let failed = unavailable
             || report.has_errors()
             || (arguments.deny_warnings

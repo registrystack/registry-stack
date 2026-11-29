@@ -360,7 +360,10 @@ fn empty_path_and_query_containers_are_optional_until_their_schema_requires_chil
 
 #[test]
 fn checked_loader_distinguishes_unreadable_malformed_and_digest_mismatch() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = tempfile::Builder::new()
+        .permissions(<std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+        .unwrap();
     let selected_set = selected(&["records.list"]);
     let missing = directory.path().join("missing.json");
     assert_eq!(

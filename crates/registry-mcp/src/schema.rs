@@ -153,6 +153,14 @@ fn visit_objects(
 
 #[cfg(test)]
 mod tests {
+    fn private_fixture_directory() -> std::io::Result<tempfile::TempDir> {
+        use std::os::unix::fs::PermissionsExt as _;
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(std::env::temp_dir().canonicalize()?)
+    }
+
+    use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
 
     use jsonschema::{Draft, JSONSchema};
@@ -187,13 +195,14 @@ mod tests {
     }
 
     fn reader_accepts(text: &str) -> bool {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_fixture_directory().unwrap();
         let path = directory
             .path()
             .canonicalize()
             .unwrap()
             .join("runtime.yaml");
         std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         let declared = registry_platform_config::DeclaredPosture {
             posture: registry_platform_config::Posture::Development,
             source: registry_platform_config::PostureSource::Flag,
@@ -249,7 +258,7 @@ mod tests {
 
     #[test]
     fn offline_check_preserves_unavailable_file_status() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_fixture_directory().unwrap();
         let path = directory
             .path()
             .canonicalize()
@@ -352,7 +361,7 @@ mod tests {
             "apiVersion":"id.registrystack.org/formats/adapter/effective-contract/v1alpha1",
             "kind":"AdapterEffectiveContract","digest":digest,"contract":contract
         });
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_fixture_directory().unwrap();
         let contract_file = directory
             .path()
             .canonicalize()
@@ -379,6 +388,7 @@ mod tests {
             .unwrap()
             .join("runtime.json");
         std::fs::write(&runtime_file, serde_json::to_vec(&runtime).unwrap()).unwrap();
+        std::fs::set_permissions(&runtime_file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let report = crate::config::RuntimeConfig::check(&runtime_file, false);
         assert!(!report.has_errors(), "{}", report.render_human());
         assert!(validator().is_valid(&runtime));
@@ -467,13 +477,14 @@ mod tests {
             validator().is_valid(&runtime),
             "the explicit delegated-read shape is documentable"
         );
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_fixture_directory().unwrap();
         let path = directory
             .path()
             .canonicalize()
             .unwrap()
             .join("runtime.json");
         std::fs::write(&path, serde_json::to_vec(&runtime).unwrap()).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         let report = crate::config::RuntimeConfig::check(&path, false);
         assert!(!report.has_errors(), "{}", report.render_human());
         runtime["bindings"][0]["provider"]

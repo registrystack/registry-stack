@@ -23,6 +23,7 @@ use rmcp::{
     RoleClient, ServiceExt as _,
 };
 use serde_json::{json, Value};
+use std::os::unix::fs::PermissionsExt as _;
 use std::{
     io::Write as _,
     os::unix::fs::OpenOptionsExt as _,
@@ -250,7 +251,8 @@ impl NativeStack {
         );
         let directory = tempfile::Builder::new()
             .prefix("registry-mcp-native-adapter-")
-            .tempdir()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
             .expect("native adapter scratch directory");
         let gateway_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -715,7 +717,6 @@ oidc:
     primary:
       issuer: {issuer}
       audience: {ADAPTER_AUDIENCE}
-      allowInsecureHttp: true
       jwksSource:
         type: uri
         uri: {jwks}
@@ -732,6 +733,7 @@ cursorKeyRef: secret:env/TEST_CURSOR_KEY
         ),
     )
     .expect("write adapter runtime config");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -820,6 +822,7 @@ bindings:
         ),
     )
     .expect("write gateway runtime config");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 async fn isolated_database_url() -> String {

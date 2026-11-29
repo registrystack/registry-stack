@@ -845,8 +845,9 @@ fn read_runtime(
     registry_platform_config::RuntimeFileCheck<RuntimeConfig>,
     Report,
 ) {
-    let mut check =
-        RuntimeConfig::loader(declared).check_offline::<RuntimeConfig>(path, environment, stand_in);
+    let mut check = RuntimeConfig::loader(declared)
+        .require_trusted_ownership()
+        .check_offline::<RuntimeConfig>(path, environment, stand_in);
     if let Some(loaded) = check.loaded.as_mut() {
         record_development_settings(&mut loaded.posture, loaded.config.development_settings());
         check.diagnostics = loaded.posture.diagnostics(path);
