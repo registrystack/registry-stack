@@ -218,7 +218,7 @@ pub struct Harness {
     pub audit_path: PathBuf,
 }
 
-fn write_secret(dir: &std::path::Path, name: &str, contents: &[u8]) {
+pub fn write_secret(dir: &std::path::Path, name: &str, contents: &[u8]) {
     let path = dir.join(name);
     std::fs::write(&path, contents).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();

@@ -901,7 +901,7 @@ jobs:
       # so the shard's own run skips it.
       - name: Test the token fixture corpus
         if: matrix.name == 'platform' && contains(matrix.packages, 'registry-platform-testing')
-        run: cargo test --locked -p registry-platform-testing --features token-fixtures --test token_fixtures
+        run: cargo test --locked -p registry-platform-testing --features token-fixtures --lib --test token_fixtures
 
       # The refusal trace id impl and the failedCheck layer sit behind refusal-trace-id, which no
       # platform crate enables, so the shard's own run skips its test.

@@ -112,13 +112,13 @@ fn read_scope_skips_openid_connect_scopes() {
 #[test]
 fn every_fixture_loads_and_validates() {
     let corpus = corpus();
-    assert_eq!(corpus.fixtures().len(), 29, "16 positive and 13 negative");
+    assert_eq!(corpus.fixtures().len(), 32, "18 positive and 14 negative");
     let positive = corpus
         .fixtures()
         .iter()
         .filter(|fixture| fixture.class == FixtureClass::Positive)
         .count();
-    assert_eq!(positive, 16);
+    assert_eq!(positive, 18);
     let ids: BTreeSet<&str> = corpus.fixtures().iter().map(|f| f.id.as_str()).collect();
     assert_eq!(ids.len(), corpus.fixtures().len(), "ids are unique");
 }
@@ -263,7 +263,7 @@ fn every_expectation_row_names_an_existing_fixture_and_a_known_product() {
     let corpus = corpus();
     let expectations = corpus.expectations();
     let products: BTreeSet<&str> = expectations.products.iter().map(String::as_str).collect();
-    assert_eq!(products.len(), 11);
+    assert_eq!(products.len(), 12);
     let ids: BTreeSet<&str> = corpus.fixtures().iter().map(|f| f.id.as_str()).collect();
     assert!(!expectations.rows.is_empty());
     for row in &expectations.rows {
@@ -312,7 +312,11 @@ fn no_negative_fixture_is_expected_to_be_admitted() {
             continue;
         }
         for (product, cell) in &row.products {
-            for outcome in [&cell.main, &cell.target] {
+            for outcome in [
+                &cell.main,
+                &cell.target,
+                cell.expected_in(registry_platform_posture::Posture::Development),
+            ] {
                 assert!(
                     !matches!(outcome, Outcome::Admitted(_)),
                     "negative `{}` is admitted by `{product}`",
@@ -407,7 +411,31 @@ fn no_fixture_file_holds_a_private_jwk_member_or_a_live_looking_token() {
         });
         checked += 1;
     }
-    assert_eq!(checked, 29);
+    assert_eq!(checked, 32);
+}
+
+#[test]
+fn development_defaults_to_the_landed_outcome_and_can_override_it() {
+    use registry_platform_posture::Posture;
+    let mut cell = cell_with_changed_by("caller-contract").expect("expected cell");
+    assert_eq!(
+        cell.expected_in(Posture::Development),
+        &Outcome::Refused(Stage::Scope)
+    );
+    cell.landed = Some(true);
+    assert_eq!(
+        cell.expected_in(Posture::Development),
+        &Outcome::Admitted(None)
+    );
+    cell.development_target = Some(Outcome::Refused(Stage::Claims));
+    assert_eq!(
+        cell.expected_in(Posture::Production),
+        &Outcome::Admitted(None)
+    );
+    assert_eq!(
+        cell.expected_in(Posture::Development),
+        &Outcome::Refused(Stage::Claims)
+    );
 }
 
 fn walk(value: &Value, visit: &mut impl FnMut(&Value)) {
@@ -549,7 +577,7 @@ fn the_driver_compares_against_main_unless_the_cell_has_landed() {
     // Answer each case with exactly what the expectation says, then compare.
     let expected = corpus.expectations().clone();
     let report = corpus
-        .run_product("casework", &signer, ISSUER, AUDIENCE, |case| {
+        .run_product("evidence", &signer, ISSUER, AUDIENCE, |case| {
             let row = expected
                 .rows
                 .iter()
@@ -560,7 +588,7 @@ fn the_driver_compares_against_main_unless_the_cell_has_landed() {
                         && row.configuration.declared_kind(&case.fixture) == case.declared_kind
                 })
                 .expect("row exists");
-            row.products["casework"].expected().clone()
+            row.products["evidence"].expected().clone()
         })
         .expect("the run completes");
     assert!(report.mismatches().is_empty(), "{:?}", report.mismatches());

@@ -72,7 +72,8 @@ Add the recipe settings to the issuer entry for the API you call. Keep the other
 product requires. Replace the sample issuer, audience and client IDs with your deployment values.
 Keep a resource audience and an explicit client list. Use a separate client and a matching kind declaration for each type of caller.
 
-The tables report read admission for synthetic test fixtures. The `default` configuration uses
+The tables report production results for synthetic test fixtures. OID4VP entries describe
+the applicant role. The `default` configuration uses
 the standard token type and scope claim. The `recipe` configuration tests the fixture's token
 type and claim settings without an operator kind declaration. Where the fixture fixes an audience,
 the test uses that audience. The `recipe-declared-kind` configuration adds a kind declaration.
@@ -99,12 +100,12 @@ on the catalogue route.
 
 | Fixture | Test configuration | Observed verifier results |
 | --- | --- | --- |
-| `user-access` | `recipe` | Refuses at `actor-kind` in BReg, Messaging, Document Store, Coordinator, Adapter, Evidence, Render, MCP edge, OID4VCI. |
-| `client-credentials` | `recipe` | Refuses at `actor-kind` in BReg, Messaging, Document Store, Coordinator, Adapter, Evidence, Render, MCP edge, OID4VCI. |
+| `user-access` | `recipe` | Refuses at `actor-kind` across all fixture verifiers. |
+| `client-credentials` | `recipe` | Refuses at `actor-kind` across all fixture verifiers. |
 | `client-credentials-stock` | `default` | Refuses at `token-type` across all fixture verifiers. |
-| `id-token` | `jwt-accepted` | Refuses at `audience` in BReg, Messaging, Document Store, Coordinator, Adapter, Evidence, Render, MCP edge, OID4VCI. |
+| `id-token` | `jwt-accepted` | Refuses at `audience` across all fixture verifiers. |
 | `refresh-token` | `default` | Refuses at `algorithm` across all fixture verifiers. |
-| `client-credentials` on a human-only profile | `recipe` | Refuses at `actor-kind` in BReg, Messaging, Document Store, Evidence. |
+| `client-credentials` on a human-only profile | `recipe` | Refuses at `actor-kind` in BReg, Casework, Messaging, Document Store, Evidence. |
 
 ### ThunderID
 
@@ -124,10 +125,10 @@ A national eSignet sign-in reaches Registry Stack products as a ThunderID token.
 
 | Fixture | Test configuration | Observed verifier results |
 | --- | --- | --- |
-| `user-access` | `recipe` | Admits as human in BReg, Messaging, Scheduling, Document Store, admits in Casework, Coordinator, Adapter, Render, MCP edge, OID4VCI and refuses at `claims` in Evidence. |
-| `client-credentials` | `recipe` | Admits as service in BReg, Messaging, Scheduling, Document Store, admits in Casework, Coordinator, Adapter, Render, MCP edge, OID4VCI and refuses at `claims` in Evidence. |
-| `id-token` | `jwt-accepted` | Refuses at `audience` in BReg, Messaging, Document Store, Coordinator, Adapter, Evidence, Render, MCP edge, OID4VCI. |
-| `exchanged-holder` | `recipe` | Admits as unspecified in BReg, Messaging, Scheduling, admits in Casework, Coordinator, Adapter, Render, MCP edge, OID4VCI, refuses at `profile` in Document Store, and refuses at `claims` in Evidence. |
+| `user-access` | `recipe` | Admits as human in BReg, Messaging, Scheduling, Document Store. Admits in Casework, Coordinator, Adapter, Render, MCP edge, OID4VCI, OID4VP. Refuses at `claims` in Evidence. |
+| `client-credentials` | `recipe` | Admits as service in BReg, Messaging, Scheduling, Document Store. Admits in Casework, Coordinator, Adapter, Render, MCP edge, OID4VCI, OID4VP. Refuses at `claims` in Evidence. |
+| `id-token` | `jwt-accepted` | Refuses at `audience` across all fixture verifiers. |
+| `exchanged-holder` | `recipe` | Admits as unspecified in BReg, Messaging, Scheduling. Admits in Casework, Coordinator, Adapter, Render, MCP edge, OID4VCI, OID4VP. Refuses at `profile` in Document Store. Refuses at `claims` in Evidence. |
 | `exchanged-holder-no-scope` | `recipe` | Refuses at `actor-kind` across all fixture verifiers. |
 | `refresh-token` | `default` | Refuses at `token-type` across all fixture verifiers. |
 | `user-access-attribute-claims` | `recipe` | Refuses at `actor-kind` across all fixture verifiers. |
@@ -138,7 +139,7 @@ A national eSignet sign-in reaches Registry Stack products as a ThunderID token.
 
 | Fixture | Test configuration | Observed verifier results |
 | --- | --- | --- |
-| `client-credentials` on a human-only profile | `recipe` | Refuses at `profile` in BReg, Casework, Messaging, Document Store and refuses at `claims` in Evidence. |
+| `client-credentials` on a human-only profile | `recipe` | Refuses at `profile` in BReg, Casework, Messaging, Document Store. Refuses at `claims` in Evidence. |
 | `user-access-identity-only` on a human-only profile | `recipe` | Refuses at `actor-kind` in BReg, Casework, Messaging, Document Store, Evidence. |
 
 ### Microsoft Entra ID
@@ -157,10 +158,10 @@ Use `scopeClaim: scp` for a delegated access token with API scopes in `scp`.
 
 | Fixture | Test configuration | Observed verifier results |
 | --- | --- | --- |
-| `v2-user-access` | `recipe` | Admits as unspecified in BReg, Messaging, refuses at `profile` in Document Store, admits in Coordinator, Adapter, Render, MCP edge, OID4VCI, and refuses at `claims` in Evidence. |
-| `v2-app-access` | `recipe` | Refuses at `actor-kind` in BReg, Messaging, Document Store, Coordinator, Adapter, Evidence, Render, MCP edge, OID4VCI. |
-| `id-token` | `jwt-accepted` | Refuses at `token-type` in BReg, Messaging, Document Store, Coordinator, Adapter, Evidence, Render, MCP edge, OID4VCI. |
-| `v2-app-access` | `recipe-declared-kind` | Refuses at `scope` in Messaging, Document Store, Coordinator, Evidence, Render, MCP edge, OID4VCI and admits in Adapter. |
+| `v2-user-access` | `recipe` | Admits as unspecified in BReg, Messaging, Scheduling. Admits in Casework, Coordinator, Adapter, Render, MCP edge, OID4VCI, OID4VP. Refuses at `profile` in Document Store. Refuses at `claims` in Evidence. |
+| `v2-app-access` | `recipe` | Refuses at `actor-kind` across all fixture verifiers. |
+| `id-token` | `jwt-accepted` | Refuses at `token-type` across all fixture verifiers. |
+| `v2-app-access` | `recipe-declared-kind` | Admits as service in BReg. Admits in Adapter. Refuses at `scope` in Casework, Messaging, Scheduling, Document Store, Coordinator, Evidence, Render, MCP edge, OID4VCI, OID4VP. |
 
 ### Supabase Auth
 
@@ -176,28 +177,34 @@ clientActorKinds:
 
 | Fixture | Test configuration | Observed verifier results |
 | --- | --- | --- |
-| `user-access` | `recipe` | Refuses at `actor-kind` in BReg, Evidence, Render, OID4VCI and refuses at `client` in Coordinator, Adapter, MCP edge. |
-| `oauth-server-user-access` | `recipe` | Refuses at `actor-kind` in BReg, Messaging, Document Store, Coordinator, Adapter, Evidence, Render, MCP edge, OID4VCI. |
-| `id-token` | `jwt-accepted` | Refuses at `audience` in BReg, Messaging, Document Store, Coordinator, Adapter, Evidence, Render, MCP edge, OID4VCI. |
+| `user-access` | `recipe` | Refuses at `actor-kind` in BReg, Evidence, Render, OID4VP. Refuses at `client` in Coordinator, Adapter, MCP edge. Production refuses the unrestricted client list at startup in Casework, OID4VCI. |
+| `oauth-server-user-access` | `recipe` | Refuses at `actor-kind` across all fixture verifiers. |
+| `id-token` | `jwt-accepted` | Refuses at `audience` across all fixture verifiers. |
 | `api-key-anon` | `default` | Refuses at `issuer` across all fixture verifiers. |
 | `api-key-service-role` | `default` | Refuses at `issuer` across all fixture verifiers. |
 | `api-key-opaque` | `default` | Refuses at `header` across all fixture verifiers. |
-| `user-access` | `recipe-declared-kind` | Refuses at `client` in Coordinator, Adapter, MCP edge and refuses at `scope` in Evidence, Render, OID4VCI. |
-| `oauth-server-user-access` | `recipe-declared-kind` | Refuses at `scope` in Messaging, Document Store, Coordinator, Evidence, Render, MCP edge, OID4VCI and admits in Adapter. |
+| `user-access` | `recipe-declared-kind` | Admits as human in BReg. Refuses at `client` in Coordinator, Adapter, MCP edge. Refuses at `scope` in Evidence, Render, OID4VP. Production refuses the unrestricted client list at startup in Casework, OID4VCI. |
+| `oauth-server-user-access` | `recipe-declared-kind` | Admits as human in BReg. Admits in Adapter. Refuses at `scope` in Casework, Messaging, Scheduling, Document Store, Coordinator, Evidence, Render, MCP edge, OID4VCI, OID4VP. |
+
+For the Supabase `user-access` fixture, the OID4VP presentation reader refuses at `client`
+under both recipe configurations because the service role requires a listed client. In
+development, Casework and OID4VCI load those two recipes and refuse the token at
+`actor-kind` in `recipe` and `scope` in `recipe-declared-kind`.
 
 {/* Evidence: products/platform/conformance/tokens/expected.yaml;
     products/platform/generated/runtime-config-blocks.schema.json;
-    crates/registry-breg/tests/token_characterisation.rs;
-    crates/registry-casework/tests/token_characterisation.rs;
-    crates/registry-messaging/tests/token_characterisation.rs;
-    crates/registry-scheduling/tests/token_characterisation.rs;
-    crates/registry-documents/tests/token_characterisation.rs;
-    crates/registry-evidence/tests/token_characterisation.rs;
+    crates/registry-breg/src/token_characterisation.rs;
+    crates/registry-casework/src/http/token_characterisation.rs;
+    crates/registry-messaging/src/http/token_characterisation.rs;
+    crates/registry-scheduling/src/http/token_characterisation.rs;
+    crates/registry-documents/src/http/token_characterisation.rs;
+    crates/registry-evidence/src/runtime/token_characterisation.rs;
     crates/registry-adapter/src/serve/token_characterisation.rs;
     crates/registry-coordinator/src/access/token_characterisation.rs;
     crates/registry-render/src/auth/token_characterisation.rs;
     crates/registry-mcp-edge/src/token_characterisation.rs;
-    crates/registry-evidence-oid4vci/tests/token_characterisation.rs. */}
+    crates/registry-evidence-oid4vci/src/service/token_characterisation.rs;
+    crates/registry-evidence-oid4vp/src/auth/token_characterisation.rs. */}
 
 ## Select an access profile
 

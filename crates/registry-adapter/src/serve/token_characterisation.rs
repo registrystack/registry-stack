@@ -11,11 +11,14 @@
 //! `serve` so it can also ask the authenticator's own verifier for the check
 //! that refused a token and compare it with the check `CallerRefusal` carries.
 use super::*;
-use registry_platform_config::SecretProvider;
+use axum::{response::IntoResponse as _, Router};
+use registry_platform_config::{Posture, PostureSource};
 use registry_platform_testing::{
-    ClaimValue, Configuration, FixtureCase, Outcome, TokenCorpus, TokenFixture, TokenSigner,
+    assert_token_refusal, request_token_route, ClaimValue, Configuration, FixtureCase, Observation,
+    Outcome, TokenCorpus, TokenFixture, TokenSigner,
 };
 use serde_json::{json, Value};
+use std::path::Path;
 
 const ISSUER: &str = "https://issuer.example.test";
 const AUDIENCE: &str = "registry-adapter-test";
@@ -34,7 +37,11 @@ fn client_of(fixture: &TokenFixture) -> Option<String> {
     literal(fixture, "azp").or_else(|| literal(fixture, "client_id"))
 }
 
-fn runtime_for(case: &FixtureCase) -> AdapterRuntimeConfig {
+fn runtime_for(
+    case: &FixtureCase,
+    home: &Path,
+    posture: Posture,
+) -> registry_platform_config::LoadedRuntimeConfig<AdapterRuntimeConfig> {
     let client = client_of(&case.fixture);
     let mut issuer = json!({
         "issuer": case.issuer,
@@ -69,7 +76,10 @@ fn runtime_for(case: &FixtureCase) -> AdapterRuntimeConfig {
             issuer["actorKind"] = json!(kind);
         }
     }
-    test_runtime(json!({
+    let runtime = json!({
+        "apiVersion": registry_adapter_core::ADAPTER_RUNTIME_API_VERSION,
+        "kind": registry_adapter_core::ADAPTER_RUNTIME_KIND,
+        "secretProviders": {"file": {"root": home}},
         "id": "token-characterisation",
         "endpoints": [{"endpoint": "tracker", "baseUrl": "https://tracker.example.invalid"}],
         "listener": {"bind": "127.0.0.1:8080"},
@@ -80,14 +90,99 @@ fn runtime_for(case: &FixtureCase) -> AdapterRuntimeConfig {
         "oidc": {"issuers": {"primary": issuer}},
         "allowedPrivateCidrs": ["10.0.0.0/8"],
         "audit": {"retentionDays": 90}
-    }))
+    });
+    let path = home.join("runtime.json");
+    std::fs::write(&path, runtime.to_string()).expect("adapter runtime file");
+    load_serve_configuration(
+        &path,
+        None,
+        registry_platform_config::DeclaredPosture {
+            posture,
+            source: PostureSource::Flag,
+        },
+    )
+    .expect("adapter runtime")
+    .0
 }
 
-async fn observe(authenticator: &Authenticator, token: &str) -> Outcome {
+async fn observe(
+    authenticator: Arc<Authenticator>,
+    case: FixtureCase,
+    posture: Posture,
+) -> Observation {
+    let token = case.token.expose();
     let verdict = authenticator.issuers.verify(token).await;
     let admission = authenticator.authenticate(token).await;
+    if let Err(refusal) = &admission {
+        let check = refusal.failed_check();
+        for (name, render, raw_golden) in [
+            (
+                "facade",
+                crate::facade::corpus_refusal as fn(_) -> _,
+                include_str!("../../tests/golden/facade_refusals.json"),
+            ),
+            (
+                "payment",
+                crate::payments::http::corpus_refusal as fn(_) -> _,
+                include_str!("../../tests/golden/payment_refusals.json"),
+            ),
+        ] {
+            let authenticator = Arc::clone(&authenticator);
+            let router = Router::new()
+                .route(
+                    "/",
+                    axum::routing::get(move |headers: axum::http::HeaderMap| {
+                        let authenticator = Arc::clone(&authenticator);
+                        async move {
+                            let bearer = headers[axum::http::header::AUTHORIZATION]
+                                .to_str()
+                                .expect("authorization");
+                            let token = registry_platform_authcommon::parse_bearer_token(bearer)
+                                .expect("corpus bearer scheme");
+                            match authenticator.authenticate(token).await {
+                                Ok(_) => axum::http::StatusCode::OK.into_response(),
+                                Err(refusal) => render(refusal),
+                            }
+                        }
+                    }),
+                )
+                .layer(registry_platform_httpsec::refusal_detail::name_failed_check(posture))
+                .layer(registry_platform_httpsec::posture_mark(posture));
+            let response = request_token_route(router, &case.token).await;
+            let golden: Value = serde_json::from_str(raw_golden).expect("golden refusal answers");
+            let key = match (name, *refusal, check.class()) {
+                (_, CallerRefusal::DevelopmentAssertion, _) => "development-marked-token",
+                (_, _, registry_platform_authcommon::RefusalClass::Credential) => {
+                    "not-a-compact-token"
+                }
+                (_, _, registry_platform_authcommon::RefusalClass::Admission) => {
+                    "actor-kind-malformed"
+                }
+                (_, _, registry_platform_authcommon::RefusalClass::Unavailable) => {
+                    panic!("a static key source cannot be unavailable")
+                }
+            };
+            assert_token_refusal(
+                response,
+                &golden[key],
+                posture,
+                check.as_str(),
+                &case.fixture.id,
+            )
+            .await;
+        }
+    }
     match (admission, verdict) {
-        (Ok(_), Ok(_)) => Outcome::Admitted(None),
+        (Ok(_), Ok(caller)) => {
+            return Observation::admitted(
+                None,
+                caller
+                    .kind
+                    .kind()
+                    .map(registry_platform_oidc::ActorKind::as_str),
+                false,
+            )
+        }
         (Ok(_), Err(_)) => panic!("authenticate admitted a token its own verifier refused"),
         (Err(refusal), Err(error)) => {
             assert_eq!(
@@ -104,6 +199,7 @@ async fn observe(authenticator: &Authenticator, token: &str) -> Outcome {
             "refused/unavailable".parse().expect("result value")
         }
     }
+    .into()
 }
 
 /// The corpus public keys a static key document may hold: it admits RSA and
@@ -130,21 +226,36 @@ async fn caller_authentication_matches_the_token_corpus() {
         std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))
             .expect("owner-only key file");
     }
-    let resolver = SecretResolver::new([SecretProvider::File], root_path).expect("resolver");
-    let resolver = &resolver;
-    let report = corpus
-        .run_product_async("adapter", &signer, ISSUER, AUDIENCE, |case| async move {
-            let runtime = runtime_for(&case);
-            let authenticator = authenticator(&runtime, resolver)
-                .await
-                .expect("the authenticator builds over the static key set");
-            observe(&authenticator, case.token.expose()).await
-        })
-        .await
-        .expect("the corpus runs");
-    assert!(
-        report.rows.iter().any(|row| row.observed.is_some()),
-        "no row ran"
-    );
-    report.assert_matches();
+    let mut reports = Vec::new();
+    for posture in [Posture::Production, Posture::Development] {
+        let report = corpus
+            .run_product_in_posture("adapter", &signer, ISSUER, AUDIENCE, posture, |case| {
+                let root_path = &root_path;
+                async move {
+                    let loaded = runtime_for(&case, root_path, posture);
+                    let resolver = loaded
+                        .config
+                        .secret_providers
+                        .as_ref()
+                        .expect("file secret provider")
+                        .resolver(loaded.development.as_ref())
+                        .expect("resolve Adapter secrets");
+                    let authenticator = authenticator(&loaded.config, &resolver)
+                        .await
+                        .expect("the authenticator builds over the static key set")
+                        .with_peer_policy(PeerPolicy::from_posture(loaded.posture.posture()));
+                    observe(Arc::new(authenticator), case, loaded.posture.posture()).await
+                }
+            })
+            .await
+            .expect("the corpus runs");
+        report.print_counts(posture);
+        reports.push(report);
+    }
+    let [production, development] = reports.as_slice() else {
+        unreachable!("both postures run");
+    };
+    production.assert_matches();
+    development.assert_matches();
+    production.assert_same_admissions(development);
 }

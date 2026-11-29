@@ -169,12 +169,7 @@ fn build_app_with_tracker_at(
         evaluation_time,
     });
     let public_origin = &state.runtime.bundle().config.service.public_origin;
-    let authentication_challenge = AuthenticationChallenge(
-        HeaderValue::from_str(&format!(
-            "Bearer realm=\"registry-evidence\", resource_metadata=\"{public_origin}{PROTECTED_RESOURCE_METADATA_ROUTE}\""
-        ))
-        .expect("validated public origin makes a valid challenge header"),
-    );
+    let authentication_challenge = authentication_challenge(public_origin.as_str());
 
     // The public check exists only when the active target authority opens
     // it. Unregistered, its path falls to the unknown-route fallback and is
@@ -290,6 +285,15 @@ fn response_layers(
         // correlation identifier and produces exactly one operational record.
         .layer(from_fn_with_state(metrics, observability::observe))
         .layer(registry_platform_httpsec::refusal_detail::name_failed_check(posture))
+}
+
+fn authentication_challenge(public_origin: &str) -> AuthenticationChallenge {
+    AuthenticationChallenge(
+        HeaderValue::from_str(&format!(
+            "Bearer realm=\"registry-evidence\", resource_metadata=\"{public_origin}{PROTECTED_RESOURCE_METADATA_ROUTE}\""
+        ))
+        .expect("validated public origin makes a valid challenge header"),
+    )
 }
 
 async fn attach_authentication_challenge(
@@ -466,7 +470,10 @@ async fn create_evidence(
     State(state): State<Arc<ServerState>>,
     request: Request<Body>,
 ) -> Response {
-    let mut response = create_evidence_negotiated(state, request).await;
+    vary_accept(create_evidence_negotiated(state, request).await)
+}
+
+fn vary_accept(mut response: Response) -> Response {
     response
         .headers_mut()
         .insert(VARY, HeaderValue::from_static("Accept"));
@@ -607,11 +614,7 @@ async fn create_evidence_batch(
     State(state): State<Arc<ServerState>>,
     request: Request<Body>,
 ) -> Response {
-    let mut response = create_evidence_batch_negotiated(state, request).await;
-    response
-        .headers_mut()
-        .insert(VARY, HeaderValue::from_static("Accept"));
-    response
+    vary_accept(create_evidence_batch_negotiated(state, request).await)
 }
 
 async fn create_evidence_batch_negotiated(
@@ -1249,6 +1252,33 @@ fn runtime_failure_response(failure: RuntimeFailure, operation: &OperationId) ->
         response.extensions_mut().insert(scope);
     }
     response
+}
+
+#[cfg(test)]
+pub(crate) fn corpus_refusal(
+    failure: RuntimeFailure,
+    extensions: &axum::http::Extensions,
+) -> Response {
+    vary_accept(runtime_failure_response(
+        failure,
+        &observability::operation_id(extensions),
+    ))
+}
+
+#[cfg(test)]
+pub(crate) fn corpus_response_layers(
+    router: Router,
+    public_origin: &str,
+    posture: registry_platform_config::Posture,
+) -> Router {
+    response_layers(
+        router.layer(from_fn_with_state(
+            authentication_challenge(public_origin),
+            attach_authentication_challenge,
+        )),
+        Arc::new(Metrics::default()),
+        posture,
+    )
 }
 
 /// Build one problem response, recording the internal category that caused it.

@@ -3,25 +3,28 @@
 //! and asserts each result against the `casework` column of `expected.yaml`.
 //!
 //! The issuer entry and its key source come from a runtime file parsed by
-//! `RuntimeConfig::loader` and built by `RuntimeConfig::issuer_verifiers`, as
+//! `RuntimeConfig::load_file` and built by `RuntimeConfig::issuer_verifiers`, as
 //! at startup, with the signer's public keys served as a static key set.
 //! Casework verifies RS256 and ES256 only, so the key set the file points at
 //! holds those two keys.
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
-use registry_casework::{
-    secret_resolver, AuthenticationError, CaseworkAuthenticator, RuntimeConfig,
-};
+use axum::{response::IntoResponse as _, Router};
+
+use crate::{secret_resolver, AuthenticationError, CaseworkAuthenticator, RuntimeConfig};
 use registry_casework_core::{
     AccessProfile, CaseworkActsAs, CaseworkProject, InboxPolicy, ProjectIdentity, QueuePolicy,
     CASEWORK_API_VERSION, CASEWORK_KIND,
 };
 use registry_platform_authcommon::FailedCheck;
+use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+use registry_platform_httputil::PeerPolicy;
 use registry_platform_oidc::ActorKind;
 use registry_platform_testing::{
-    Against, Binding, ClaimValue, Configuration, FixtureCase, Outcome, Stage, TokenCorpus,
-    TokenFixture, TokenSigner,
+    assert_token_refusal, golden_with_request_trace, request_token_route, Against, Binding,
+    ClaimValue, Configuration, FixtureCase, Observation, Outcome, Stage, TokenCorpus, TokenFixture,
+    TokenSigner,
 };
 use serde_json::{json, Value};
 
@@ -40,17 +43,35 @@ async fn casework_token_characterisation() {
     let signer = TokenSigner::new();
     let root = tempfile::tempdir().expect("temporary directory");
     let secrets = Secrets::write(root.path(), &signer.public_key_set());
-    let report = corpus
-        .run_product_async("casework", &signer, ISSUER, AUDIENCE, |case| {
-            observe(case, &secrets)
-        })
-        .await
-        .expect("the corpus runs");
-    assert!(
-        report.rows.iter().any(|row| row.observed.is_some()),
-        "no row ran, so the test proves nothing"
+    let mut reports = Vec::new();
+    for posture in [Posture::Production, Posture::Development] {
+        let report = corpus
+            .run_product_in_posture("casework", &signer, ISSUER, AUDIENCE, posture, |case| {
+                observe(case, &secrets, posture)
+            })
+            .await
+            .expect("every casework row is planned and signed");
+        report.print_counts(posture);
+        assert!(
+            report.rows.iter().any(|row| row.observed.is_some()),
+            "no row ran"
+        );
+        reports.push(report);
+    }
+    let [production, development] = reports.as_slice() else {
+        unreachable!("both postures run");
+    };
+    assert_eq!(
+        production
+            .rows
+            .iter()
+            .filter(|row| row.startup_refusal.is_some())
+            .count(),
+        5
     );
-    report.assert_matches();
+    production.assert_matches();
+    development.assert_matches();
+    production.assert_same_admissions(development);
 }
 
 /// The directory the runtime file's `file` secret provider reads, holding the
@@ -179,7 +200,7 @@ impl Shape {
 kind: CaseworkRuntimeConfig
 identity: {{databaseId: casework-token-test}}
 package: {{root: {root}/package}}
-listener: {{bind: \"127.0.0.1:8100\", tlsTermination: development-loopback}}
+listener: {{bind: \"127.0.0.1:8100\", tlsTermination: loopback-plaintext}}
 secretProviders: {{file: {{root: {root}/secrets}}, environment: {{}}}}
 database: {{runtimeUrlRef: secret:env/RUNTIME, migrationUrlRef: secret:env/MIGRATION}}
 authentication:
@@ -205,7 +226,7 @@ contextProviders: {{}}
     /// fixture's first scope.
     fn project(&self) -> CaseworkProject {
         let starter = CaseworkProject::from_slice(include_bytes!(
-            "../../../products/casework/examples/standalone-decision/casework.yaml"
+            "../../../../products/casework/examples/standalone-decision/casework.yaml"
         ))
         .expect("canonical review fixture");
         let profile = |id: &str, acts_as| AccessProfile {
@@ -276,7 +297,12 @@ async fn an_unset_scope_claim_reads_scope_and_ignores_registry_scopes() {
     };
 
     let with_scope = case_for(source.clone());
-    assert_eq!(observe(with_scope, &secrets).await, Outcome::Admitted(None));
+    assert_eq!(
+        observe(with_scope, &secrets, Posture::Production)
+            .await
+            .outcome(),
+        &Outcome::Admitted(None)
+    );
 
     let mut legacy = source.clone();
     let scopes = legacy
@@ -285,19 +311,35 @@ async fn an_unset_scope_claim_reads_scope_and_ignores_registry_scopes() {
         .expect("the fixture has scope");
     legacy.claims.insert("registry_scopes".to_owned(), scopes);
     assert_eq!(
-        observe(case_for(legacy), &secrets).await,
-        Outcome::Refused(Stage::Scope)
+        observe(case_for(legacy), &secrets, Posture::Production)
+            .await
+            .outcome(),
+        &Outcome::Refused(Stage::Scope)
     );
 }
 
-async fn observe(case: FixtureCase, secrets: &Secrets) -> Outcome {
+async fn observe(case: FixtureCase, secrets: &Secrets, posture: Posture) -> Observation {
     let shape = Shape::of(&case);
-    let loaded = RuntimeConfig::loader(registry_platform_config::DeclaredPosture {
-        posture: registry_platform_config::Posture::Development,
-        source: registry_platform_config::PostureSource::Flag,
-    })
-    .parse_str::<RuntimeConfig>(&shape.runtime_yaml(&case, &secrets.root), |_| None)
-    .expect("the runtime file for this row parses");
+    let runtime_path = secrets.root.join("runtime.yaml");
+    std::fs::write(&runtime_path, shape.runtime_yaml(&case, &secrets.root))
+        .expect("write Casework runtime file");
+    let loaded = RuntimeConfig::load_file(
+        &runtime_path,
+        DeclaredPosture {
+            posture,
+            source: PostureSource::Flag,
+        },
+    );
+    if posture == Posture::Production && shape.clients.is_empty() {
+        let error = loaded.expect_err("unrestricted client admission requires development");
+        assert_eq!(error.code(), "casework.posture.unrestricted-clients");
+        assert_eq!(
+            error.pointer(),
+            "/authentication/oidc/issuers/main/allowedClients"
+        );
+        return Observation::StartupRefused("casework.posture.unrestricted-clients");
+    }
+    let loaded = loaded.expect("the runtime file for this row loads");
     let config = loaded.config;
     let resolver = secret_resolver(&config, loaded.development.as_ref())
         .expect("the secret providers resolve");
@@ -305,23 +347,42 @@ async fn observe(case: FixtureCase, secrets: &Secrets) -> Outcome {
         .issuer_verifiers(&resolver, loaded.development.as_ref())
         .await
         .expect("the issuer verifiers build");
-    let authenticator =
-        CaseworkAuthenticator::new(&shape.project(), verifiers).expect("the issuer set builds");
+    let authenticator = Arc::new(
+        CaseworkAuthenticator::new(&shape.project(), verifiers)
+            .expect("the issuer set builds")
+            .with_peer_policy(PeerPolicy::from_posture(loaded.posture.posture())),
+    );
 
     let profile = match case.against {
         Against::PlainRead => "requester",
         Against::HumanOnlyProfile => "staff",
     };
-    match authenticator
+    let admission = authenticator
         .authenticate(case.token.expose(), profile)
-        .await
-    {
-        Ok(_) => Outcome::Admitted(None),
+        .await;
+    if let Err(error) = &admission {
+        check_http_refusal(Arc::clone(&authenticator), &case, posture, profile, error).await;
+    }
+    match admission {
+        Ok(actor) => {
+            let actor_kind = authenticator.corpus_actor_kind(case.token.expose()).await;
+            return Observation::admitted(
+                Some(&actor.profile_id),
+                actor_kind.map(ActorKind::as_str),
+                false,
+            );
+        }
         // The person-only rule of the selected profile is a profile refusal.
         // The verifier's own actor-kind refusals are the actor-kind stage.
         Err(AuthenticationError::NotHuman(_)) => Outcome::Refused(Stage::Profile),
         Err(error) => Outcome::Refused(stage_of(error.failed_check())),
     }
+    .into()
+}
+
+#[test]
+fn task_grant_claims_is_a_corpus_claims_refusal() {
+    assert_eq!(stage_of(FailedCheck::TaskGrantClaims), Stage::Claims);
 }
 
 /// The refusal stage the corpus names for the check a refusal failed.
@@ -340,7 +401,69 @@ fn stage_of(check: FailedCheck) -> Stage {
         FailedCheck::AccessProfile => Stage::Profile,
         FailedCheck::ActorKind => Stage::ActorKind,
         FailedCheck::KeySourceUnavailable => Stage::Unavailable,
-        FailedCheck::TokenClaims => Stage::Claims,
+        FailedCheck::TokenClaims | FailedCheck::TaskGrantClaims => Stage::Claims,
         other => panic!("the corpus has no stage for the check {}", other.as_str()),
     }
+}
+
+async fn check_http_refusal(
+    authenticator: Arc<CaseworkAuthenticator>,
+    case: &FixtureCase,
+    posture: Posture,
+    profile: &'static str,
+    error: &AuthenticationError,
+) {
+    let router = Router::new()
+        .route(
+            "/",
+            axum::routing::get(move |headers: axum::http::HeaderMap| {
+                let authenticator = Arc::clone(&authenticator);
+                async move {
+                    let token =
+                        super::bearer_credential(&headers).expect("syntactic corpus bearer");
+                    match authenticator.authenticate(token, profile).await {
+                        Ok(_) => axum::http::StatusCode::OK.into_response(),
+                        Err(error) => super::HttpError::from(error).into_response(),
+                    }
+                }
+            }),
+        )
+        .layer(registry_platform_httpsec::refusal_detail::name_failed_check(posture))
+        .layer(axum::middleware::from_fn(|request, next| {
+            super::http_boundary(super::HttpContract::Casework, request, next)
+        }))
+        .layer(
+            registry_platform_httpsec::security_headers(
+                registry_platform_httpsec::CspBuilder::restrictive(),
+                posture,
+            )
+            .without_hsts(),
+        );
+    let response = request_token_route(router, &case.token).await;
+    let check = error.failed_check();
+    let golden: Value =
+        serde_json::from_str(include_str!("../../tests/golden/refusal_responses.json"))
+            .expect("golden answers");
+    let key = match error {
+        AuthenticationError::DevelopmentAssertion => "development-marked-token",
+        AuthenticationError::NotHuman(_) => "service-on-human-profile",
+        _ if check.class() == registry_platform_authcommon::RefusalClass::Admission => {
+            "scope-missing"
+        }
+        _ => "bearer-not-a-compact-token",
+    };
+    let expected = golden
+        .as_array()
+        .expect("golden list")
+        .iter()
+        .find(|entry| entry["name"] == key)
+        .expect("golden entry");
+    assert_token_refusal(
+        response,
+        &golden_with_request_trace(expected),
+        posture,
+        check.as_str(),
+        &case.fixture.id,
+    )
+    .await;
 }

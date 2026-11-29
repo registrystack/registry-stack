@@ -15,21 +15,25 @@
 //! from the same configuration and keys, so the stage is the shared verifier's
 //! own label.
 
+use axum::{response::IntoResponse as _, Router};
+use std::sync::Arc;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
+use crate::auth::{AuthenticationError, AuthenticationFailure, SchedulingAuthenticator};
+use crate::config::{package_limits, RuntimeConfig, PACKAGE_COMMAND};
+use crate::runtime::secret_resolver;
 use registry_platform_authcommon::FailedCheck;
 use registry_platform_config::write_package;
+use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+use registry_platform_httputil::PeerPolicy;
 use registry_platform_testing::{
-    ClaimValue, Configuration, FixtureCase, Outcome, TokenCorpus, TokenSigner,
+    assert_token_refusal, golden_with_request_trace, request_token_route, ClaimValue,
+    Configuration, FixtureCase, Observation, Outcome, TokenCorpus, TokenSigner,
 };
-use registry_scheduling::auth::{
-    AuthenticationError, AuthenticationFailure, SchedulingAuthenticator,
-};
-use registry_scheduling::config::{package_limits, RuntimeConfig, PACKAGE_COMMAND};
-use registry_scheduling::runtime::secret_resolver;
 use registry_scheduling_core::{
     AUTHORED_POLICY_FILE, SCHEDULING_RUNTIME_API_VERSION, SCHEDULING_RUNTIME_KIND,
 };
@@ -95,7 +99,7 @@ fn refusal(stage_label: &str) -> Outcome {
         .expect("a stage the corpus knows")
 }
 
-async fn observe(package_root: PathBuf, case: FixtureCase) -> Outcome {
+async fn observe(package_root: PathBuf, case: FixtureCase, posture: Posture) -> Observation {
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().expect("a temp dir"))
         .expect("a runtime directory");
     let secrets = root.path().join("secrets");
@@ -155,7 +159,7 @@ async fn observe(package_root: PathBuf, case: FixtureCase) -> Outcome {
             "kind": SCHEDULING_RUNTIME_KIND,
             "identity": {"databaseId": "token-characterisation"},
             "package": {"root": package_root},
-            "listener": {"bind": "127.0.0.1:0", "tlsTermination": "development-loopback", "networkExposure": "private-address"},
+            "listener": {"bind": "127.0.0.1:0", "tlsTermination": "loopback-plaintext", "networkExposure": "private-address"},
             "secretProviders": {"file": {"root": secrets}, "environment": {}},
             "database": {
                 "runtimeUrlRef": "secret:env/SCHEDULING_RUNTIME_URL",
@@ -174,23 +178,36 @@ async fn observe(package_root: PathBuf, case: FixtureCase) -> Outcome {
         .expect("a runtime document"),
     )
     .expect("write the runtime file");
-    let config = RuntimeConfig::load(&runtime_path, registry_scheduling::config::DEFAULT_POSTURE)
-        .expect("the runtime configuration loads");
+    let config = RuntimeConfig::load(
+        &runtime_path,
+        DeclaredPosture {
+            posture,
+            source: PostureSource::Flag,
+        },
+    )
+    .expect("the runtime configuration loads");
     let resolver = secret_resolver(&config).expect("the secret resolver");
     let sources = config
         .issuer_sources(&resolver)
         .await
         .expect("the issuer entries build over the static key source");
-    let authenticator = SchedulingAuthenticator::new(&config.authentication.oidc, sources)
-        .expect("the issuer entries name distinct issuers");
+    let authenticator = Arc::new(
+        SchedulingAuthenticator::new(&config.authentication.oidc, sources)
+            .expect("the issuer entries name distinct issuers")
+            .with_peer_policy(PeerPolicy::from_posture(config.posture_report().posture())),
+    );
     let token = case.token.expose();
     // The verifier's own verdict names the stage of a refusal, which the
     // authenticator reports only as the check that failed.
     let verdict = authenticator.verify(token).await;
-    match authenticator.authenticate_read(token).await {
+    let admission = authenticator.authenticate_read(token).await;
+    if let Err(error) = &admission {
+        check_http_refusal(Arc::clone(&authenticator), &case, posture, error).await;
+    }
+    match admission {
         Ok(caller) => {
             assert!(verdict.is_ok(), "an admitted token the issuer set refused");
-            Outcome::Admitted(Some(caller.actor_kind))
+            return Observation::admitted(Some(&scope), Some(&caller.actor_kind), true);
         }
         Err(AuthenticationFailure {
             error: AuthenticationError::Claims(_) | AuthenticationError::DevelopmentAssertion,
@@ -242,6 +259,7 @@ async fn observe(package_root: PathBuf, case: FixtureCase) -> Outcome {
             }
         },
     }
+    .into()
 }
 
 /// The standalone example policy, installed as a package the runtime file can name.
@@ -253,7 +271,7 @@ fn installed_example_package() -> tempfile::TempDir {
         &BTreeMap::from([(
             AUTHORED_POLICY_FILE.to_owned(),
             include_bytes!(
-                "../../../products/scheduling/examples/standalone-exact-time/scheduling.yaml"
+                "../../../../products/scheduling/examples/standalone-exact-time/scheduling.yaml"
             )
             .to_vec(),
         )]),
@@ -270,21 +288,74 @@ async fn scheduling_authentication_matches_the_token_corpus() {
     let corpus = TokenCorpus::load().expect("the token corpus loads");
     let installed = installed_example_package();
     let signer = TokenSigner::new();
-    let report = corpus
-        .run_product_async("scheduling", &signer, ISSUER, AUDIENCE, |case| {
-            observe(installed.path().join("package"), case)
-        })
-        .await
-        .expect("every scheduling row is planned and signed");
-    let run = report
-        .rows
-        .iter()
-        .filter(|row| row.observed.is_some())
-        .count();
-    assert!(run > 0, "no scheduling row ran");
-    eprintln!(
-        "scheduling: {run} rows ran, {} differ",
-        report.mismatches().len()
-    );
-    report.assert_matches();
+    let mut reports = Vec::new();
+    for posture in [Posture::Production, Posture::Development] {
+        let report = corpus
+            .run_product_in_posture("scheduling", &signer, ISSUER, AUDIENCE, posture, |case| {
+                observe(installed.path().join("package"), case, posture)
+            })
+            .await
+            .expect("every scheduling row is planned and signed");
+        report.print_counts(posture);
+        assert!(
+            report.rows.iter().any(|row| row.observed.is_some()),
+            "no row ran"
+        );
+        reports.push(report);
+    }
+    let [production, development] = reports.as_slice() else {
+        unreachable!("both postures run");
+    };
+    production.assert_matches();
+    development.assert_matches();
+    production.assert_same_admissions(development);
+}
+
+async fn check_http_refusal(
+    authenticator: Arc<SchedulingAuthenticator>,
+    case: &FixtureCase,
+    posture: Posture,
+    error: &AuthenticationFailure,
+) {
+    let router = Router::new()
+        .route(
+            "/",
+            axum::routing::get(move |headers: axum::http::HeaderMap| {
+                let authenticator = Arc::clone(&authenticator);
+                async move {
+                    let token = super::bearer_token(&headers).expect("syntactic corpus bearer");
+                    match authenticator.authenticate_read(token).await {
+                        Ok(_) => axum::http::StatusCode::OK.into_response(),
+                        Err(error) => super::authentication_problem(error).into_response(),
+                    }
+                }
+            }),
+        )
+        .layer(registry_platform_httpsec::refusal_detail::name_failed_check(posture));
+    let response = request_token_route(super::http_edge(router, posture), &case.token).await;
+    let check = super::authentication_error_problem(error.error.clone())
+        .note
+        .expect("authentication check")
+        .check;
+    let golden: Value =
+        serde_json::from_str(include_str!("../../tests/golden/refusal-answers.json"))
+            .expect("golden answers");
+    let key = if matches!(error.error, AuthenticationError::DevelopmentAssertion) {
+        "development-assertion"
+    } else {
+        match check.class() {
+            registry_platform_authcommon::RefusalClass::Credential => "credential-malformed",
+            registry_platform_authcommon::RefusalClass::Admission => "actor-kind",
+            registry_platform_authcommon::RefusalClass::Unavailable => "key-source-unavailable",
+        }
+    };
+    let expected = &golden[key];
+    assert_token_refusal(
+        response,
+        &golden_with_request_trace(expected),
+        posture,
+        check.as_str(),
+        &case.fixture.id,
+    )
+    .await;
 }

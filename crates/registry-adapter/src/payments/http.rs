@@ -619,6 +619,11 @@ fn caller_refusal_error(error: CallerRefusal) -> HttpError {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn corpus_refusal(refusal: CallerRefusal) -> Response {
+    caller_refusal_error(refusal).into_response()
+}
+
 fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, HttpError> {
     let mut values = headers.get_all(name).iter();
     match (values.next(), values.next()) {

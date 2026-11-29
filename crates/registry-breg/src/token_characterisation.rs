@@ -4,33 +4,32 @@
 //!
 //! The access-token verifier profile and the authority claim mapping come from
 //! a runtime file parsed by `parse_runtime_config`, as at startup. The key set
-//! is the signer's static public key set. A token that authenticates is sent
-//! through the authenticated router to a compiled access profile, so a profile
-//! refusal is observed where a request meets it. A token the verifier refuses
-//! is sent through the router too, and the check it failed is read from
-//! `breg_request_refusals_total`, the counter an operator reads.
+//! is the signer's static public key set. Each token goes through the
+//! authenticated router and the compiled access profile. The response carries
+//! the refusal check that the middleware uses for the development detail.
 
 #![cfg(feature = "runtime")]
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use axum::body::Body;
-use axum::http::header::AUTHORIZATION;
-use axum::http::{Request, StatusCode};
-use registry_breg::api::{
+use crate::api::{
     authenticated_router, HeldReadResponse, HttpService, ReadRuntimeIdentity, ReadServiceError,
     ReadinessProbe, RecordReadRequest, RecordReadService, ServiceFuture,
 };
-use registry_breg::auth::{AuthenticationError, RegistryAuthenticator};
-use registry_breg::cursor::CursorCodec;
-use registry_breg::metrics::{metrics_app, Metrics};
-use registry_breg::runtime_config::parse_runtime_config;
-use registry_breg::{compile_project, parse_project_yaml, CompileProfile};
+use crate::auth::RegistryAuthenticator;
+use crate::cursor::CursorCodec;
+use crate::runtime_config::parse_runtime_config;
+use crate::{compile_project, parse_project_yaml, CompileProfile};
+use axum::body::Body;
+use axum::http::header::AUTHORIZATION;
+use axum::http::{Request, Response, StatusCode};
+use registry_platform_authcommon::{FailedCheck, RefusalClass, RefusalNote};
+use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
 use registry_platform_oidc::{ActorKind, JwksFetcher, JwksFetcherConfig};
 use registry_platform_testing::{
-    Against, ClaimValue, Configuration, FixtureCase, Outcome, Stage, TokenCorpus, TokenFixture,
-    TokenSigner,
+    assert_token_refusal, golden_with_request_trace, Against, ClaimValue, Configuration,
+    FixtureCase, Observation, Outcome, Stage, TokenCorpus, TokenFixture, TokenSigner,
 };
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
@@ -39,6 +38,7 @@ use zeroize::Zeroizing;
 const ISSUER: &str = "https://issuer.example.test";
 const AUDIENCE: &str = "urn:breg:test";
 const RECORD_ID: &str = "00000000-0000-4000-8000-000000000001";
+const BREG_GRANT_FIXTURE: &str = "development-breg-task-grant";
 /// The client a default configuration lists when the fixture names none, so a
 /// token without a client claim meets a list that does not include it.
 const LISTED_CLIENT: &str = "journey-app";
@@ -50,15 +50,23 @@ const FALLBACK_SCOPE: &str = "records:get";
 async fn breg_token_characterisation() {
     let corpus = TokenCorpus::load().expect("the corpus loads");
     let signer = TokenSigner::new();
-    let report = corpus
-        .run_product_async("breg", &signer, ISSUER, AUDIENCE, observe)
-        .await
-        .expect("the corpus runs");
-    assert!(
-        report.rows.iter().any(|row| row.observed.is_some()),
-        "no row ran, so the test proves nothing"
-    );
-    report.assert_matches();
+    let mut reports = Vec::new();
+    for posture in [Posture::Production, Posture::Development] {
+        let report = corpus
+            .run_product_in_posture("breg", &signer, ISSUER, AUDIENCE, posture, |case| {
+                observe(case, posture)
+            })
+            .await
+            .expect("the corpus runs");
+        report.print_counts(posture);
+        reports.push(report);
+    }
+    let [production, development] = reports.as_slice() else {
+        unreachable!("both postures run");
+    };
+    production.assert_matches();
+    development.assert_matches();
+    production.assert_same_admissions(development);
 }
 
 /// What a configuration changes in the runtime file's `authentication.oidc`
@@ -202,7 +210,7 @@ authentication:
         leewayMilliseconds: 60000
   authorityClaims:
     principal: sub
-audit:
+{purpose_claim}audit:
   hashKeyRef: secret:file/audit-key
   path: /var/lib/breg/audit/audit.jsonl
 cursor:
@@ -223,6 +231,11 @@ operationalTimeouts:
             access_token_type = self.access_token_type,
             scope_claim = self.scope_claim,
             declared = self.declared_kind_yaml(),
+            purpose_claim = if case.fixture.id == BREG_GRANT_FIXTURE {
+                "    purpose: registry_purpose\n"
+            } else {
+                ""
+            },
         )
     }
 
@@ -230,8 +243,8 @@ operationalTimeouts:
     /// default profile for any actor, or a profile for people only. Each
     /// requires the scopes [`Shape::of`] chose and serves every client the
     /// issuer entry admits.
-    fn project_yaml(&self, against: Against) -> String {
-        let profile = match against {
+    fn project_yaml(&self, case: &FixtureCase) -> String {
+        let mut profile = match case.against {
             Against::PlainRead => format!(
                 "  reader:\n    default: true\n    principalClaim: sub\n    requiredScopes: {}\n",
                 self.required_scopes
@@ -241,6 +254,14 @@ operationalTimeouts:
                 self.required_scopes
             ),
         };
+        if case.fixture.id == BREG_GRANT_FIXTURE {
+            profile.push_str(concat!(
+                "    actorKind: agent\n",
+                "    requesterClients: [journey-app]\n",
+                "    requiredPurposes: [registry-update]\n",
+                "    taskGrant: {sourceIssuer: https://authority.example.test}\n",
+            ));
+        }
         format!(
             r#"
 apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
@@ -273,20 +294,19 @@ fn literal_text(fixture: &TokenFixture, claim: &str) -> Option<String> {
     }
 }
 
-async fn observe(case: FixtureCase) -> Outcome {
+async fn observe(case: FixtureCase, posture: Posture) -> Observation {
     let shape = Shape::of(&case);
     let config = parse_runtime_config(
         &shape.runtime_yaml(&case),
-        registry_platform_config::DeclaredPosture {
-            posture: registry_platform_config::Posture::Production,
-            source: registry_platform_config::PostureSource::Default,
+        DeclaredPosture {
+            posture,
+            source: PostureSource::Flag,
         },
     )
     .expect("the runtime file for this row parses");
     let registry = Arc::new(
         compile_project(
-            &parse_project_yaml(shape.project_yaml(case.against).as_bytes())
-                .expect("project parses"),
+            &parse_project_yaml(shape.project_yaml(&case).as_bytes()).expect("project parses"),
             &[],
             CompileProfile::Authoring,
         )
@@ -310,140 +330,124 @@ async fn observe(case: FixtureCase) -> Outcome {
             issuers,
             config.authentication().authority_claim_config(),
         )
-        .unwrap_or_else(|error| {
-            panic!("the authentication block is invalid for the project: {error}")
-        }),
+        .expect("authentication configuration")
+        .with_peer_policy(config.peer_policy()),
     );
-
     let token = case.token.expose();
-    let claims = authenticator.authenticate(token).await;
-    let claims = match claims {
-        Ok(claims) => claims,
-        Err(
-            AuthenticationError::VerificationRefused | AuthenticationError::MalformedCredential,
-        ) => {
-            return refused_stage(&registry, &authenticator, token)
-                .await
-                .map_or(Outcome::Unknown, Outcome::Refused);
-        }
-        Err(AuthenticationError::InvalidClaims) => {
-            return Outcome::Refused(Stage::Claims);
-        }
-    };
-    let kind = actor_kind_of(&format!("{claims:?}"));
-
     let profile = match case.against {
         Against::PlainRead => "reader",
         Against::HumanOnlyProfile => "people",
     };
-    let status = request_record(&registry, &authenticator, token, profile).await;
-    if status == StatusCode::OK {
-        Outcome::Admitted(Some(kind))
+    let response = request_record(
+        &registry,
+        &authenticator,
+        token,
+        profile,
+        config.posture_report().clone(),
+    )
+    .await;
+    if response.status() == StatusCode::OK {
+        let claims = authenticator
+            .authenticate(token)
+            .await
+            .expect("admitted claims");
+        return Observation::admitted(
+            Some(profile),
+            claims.actor_kind().map(ActorKind::as_str),
+            true,
+        );
+    }
+    let check = response
+        .extensions()
+        .get::<RefusalNote>()
+        .expect("HTTP refusal names its check")
+        .check;
+    let authentication: Value =
+        serde_json::from_str(include_str!("../tests/golden/authentication_refusals.json"))
+            .expect("golden");
+    let profiles: Value =
+        serde_json::from_str(include_str!("../tests/golden/concealment_refusals.json"))
+            .expect("golden");
+    let marked =
+        posture == Posture::Production && case.fixture.claims.contains_key("registry_posture");
+    let expected = if marked {
+        assert_eq!(check, FailedCheck::TaskGrantClaims);
+        &authentication["development-marked-token"]
+    } else if case.fixture.id == "development-task-grant" {
+        assert_eq!(check, FailedCheck::TaskGrantScope);
+        &profiles["task-grant-bounds-do-not-cover-the-profile"]
     } else {
-        Outcome::Refused(Stage::Profile)
-    }
-}
-
-/// The stage a refused token failed at: the check the request boundary counted
-/// when the token was sent through the router, mapped onto the corpus's
-/// stages. `None` when the boundary counted nothing or something else.
-async fn refused_stage(
-    registry: &Arc<registry_breg::CompiledRegistry>,
-    authenticator: &Arc<RegistryAuthenticator>,
-    token: &str,
-) -> Option<Stage> {
-    let before = refusal_counts().await;
-    request_record(registry, authenticator, token, "reader").await;
-    let after = refusal_counts().await;
-    let counted: Vec<&str> = after
-        .iter()
-        .filter(|(check, count)| **count > before.get(*check).copied().unwrap_or(0))
-        .map(|(check, _)| check.as_str())
-        .collect();
-    match counted.as_slice() {
-        ["credential-malformed"] => Some(Stage::Header),
-        ["token-algorithm"] => Some(Stage::Algorithm),
-        ["token-type"] => Some(Stage::TokenType),
-        ["token-key"] => Some(Stage::Key),
-        ["token-signature"] => Some(Stage::Signature),
-        ["token-issuer"] => Some(Stage::Issuer),
-        ["token-audience"] => Some(Stage::Audience),
-        ["token-time"] => Some(Stage::Time),
-        ["token-client" | "token-assertion-issuer"] => Some(Stage::Client),
-        ["actor-kind"] => Some(Stage::ActorKind),
-        ["key-source-unavailable"] => Some(Stage::Unavailable),
-        _ => None,
-    }
-}
-
-/// The refusal counter as the metrics listener serves it.
-async fn refusal_counts() -> std::collections::BTreeMap<String, u64> {
-    let response = metrics_app(
-        Arc::new(Metrics::without_pool_for_test()),
-        registry_platform_config::Posture::Production,
+        match check.class() {
+            RefusalClass::Credential => &authentication["token-not-compact"],
+            RefusalClass::Admission => &profiles["actor-kind-mismatch"],
+            RefusalClass::Unavailable => &authentication["key-source-unreachable"],
+        }
+    };
+    assert_token_refusal(
+        response,
+        &golden_with_request_trace(expected),
+        posture,
+        check.as_str(),
+        &case.fixture.id,
     )
-    .oneshot(
-        Request::builder()
-            .uri("/metrics")
-            .body(Body::empty())
-            .expect("scrape request"),
-    )
-    .await
-    .expect("the metrics listener responds");
-    let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
-        .await
-        .expect("metrics body");
-    String::from_utf8(bytes.to_vec())
-        .expect("metrics are UTF-8")
-        .lines()
-        .filter_map(|line| line.strip_prefix("breg_request_refusals_total{check=\""))
-        .map(|rest| {
-            let (check, count) = rest.split_once("\"} ").expect("sample line");
-            (check.to_owned(), count.parse().expect("counter value"))
-        })
-        .collect()
-}
-
-/// The actor kind in a `VerifiedRequestClaims` debug rendering, which prints
-/// the kind and redacts every value: `unspecified` for a caller whose token
-/// states no kind and has none declared.
-fn actor_kind_of(rendered: &str) -> String {
-    if rendered.contains("actor_kind: None") {
-        return "unspecified".to_owned();
-    }
-    let after = rendered
-        .split("actor_kind: Some(")
-        .nth(1)
-        .expect("an authenticated request renders its actor kind");
-    after
-        .split(')')
-        .next()
-        .expect("the actor kind is closed")
-        .to_ascii_lowercase()
+    .await;
+    Outcome::Refused(match check {
+        FailedCheck::CredentialMalformed => Stage::Header,
+        FailedCheck::TokenAlgorithm => Stage::Algorithm,
+        FailedCheck::TokenType => Stage::TokenType,
+        FailedCheck::TokenKey => Stage::Key,
+        FailedCheck::TokenSignature => Stage::Signature,
+        FailedCheck::TokenIssuer => Stage::Issuer,
+        FailedCheck::TokenAudience => Stage::Audience,
+        FailedCheck::TokenTime => Stage::Time,
+        FailedCheck::TokenClient | FailedCheck::TokenAssertionIssuer => Stage::Client,
+        FailedCheck::ActorKind => {
+            // The HTTP note names the same check for an issuer refusal and a
+            // verified caller whom the selected profile excludes.
+            if authenticator.authenticate(token).await.is_ok() {
+                Stage::Profile
+            } else {
+                Stage::ActorKind
+            }
+        }
+        FailedCheck::KeySourceUnavailable => Stage::Unavailable,
+        FailedCheck::TokenClaims | FailedCheck::TaskGrantClaims => Stage::Claims,
+        FailedCheck::Scope | FailedCheck::AccessProfile | FailedCheck::TaskGrantScope => {
+            Stage::Profile
+        }
+        other => panic!("no corpus stage for {}", other.as_str()),
+    })
+    .into()
 }
 
 async fn request_record(
-    registry: &Arc<registry_breg::CompiledRegistry>,
+    registry: &Arc<crate::CompiledRegistry>,
     authenticator: &Arc<RegistryAuthenticator>,
     token: &str,
     profile: &str,
-) -> StatusCode {
-    let service = Arc::new(HttpService::new(
-        Arc::clone(registry),
-        ReadRuntimeIdentity {
-            package_revision: "package-token-test".to_owned(),
-            schema_fingerprint: "schema-token-test".to_owned(),
-        },
-        Arc::new(OneRecord),
-        Arc::new(Ready),
-        Arc::new(
-            CursorCodec::new(
-                Zeroizing::new(vec![0x43; 32]),
-                std::time::Duration::from_secs(300),
-            )
-            .expect("the cursor key is valid"),
-        ),
-    ));
+    posture: registry_platform_config::PostureReport,
+) -> Response<Body> {
+    let service = Arc::new(
+        HttpService::new(
+            Arc::clone(registry),
+            ReadRuntimeIdentity {
+                package_revision: "package-token-test".to_owned(),
+                schema_fingerprint: "schema-token-test".to_owned(),
+            },
+            Arc::new(OneRecord {
+                expected_profile: profile.to_owned(),
+            }),
+            Arc::new(Ready),
+            Arc::new(
+                CursorCodec::new(
+                    Zeroizing::new(vec![0x43; 32]),
+                    std::time::Duration::from_secs(300),
+                )
+                .expect("the cursor key is valid"),
+            ),
+        )
+        .with_posture(posture),
+    );
     let app = authenticated_router(service, Arc::clone(authenticator));
     let request = Request::builder()
         .uri(format!(
@@ -452,19 +456,19 @@ async fn request_record(
         .header(AUTHORIZATION, format!("Bearer {token}"))
         .body(Body::empty())
         .expect("request");
-    app.oneshot(request)
-        .await
-        .expect("the router responds")
-        .status()
+    app.oneshot(request).await.expect("the router responds")
 }
 
-struct OneRecord;
+struct OneRecord {
+    expected_profile: String,
+}
 
 impl RecordReadService for OneRecord {
     fn get(
         &self,
         request: RecordReadRequest,
     ) -> ServiceFuture<'_, Result<Option<HeldReadResponse>, ReadServiceError>> {
+        assert_eq!(request.context.selected_profile(), self.expected_profile);
         let fields: BTreeSet<String> = request.selected_fields;
         Box::pin(async move {
             let data: serde_json::Map<String, Value> = fields

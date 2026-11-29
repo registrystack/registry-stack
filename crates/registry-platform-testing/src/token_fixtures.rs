@@ -22,6 +22,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use axum::{
+    body::{to_bytes, Body},
+    http::{header, HeaderMap, Request, Response},
+    Router,
+};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use futures::FutureExt as _;
 use jsonwebtoken::{crypto, Algorithm, DecodingKey, EncodingKey};
@@ -32,10 +37,12 @@ use registry_platform_crypto::{
     PrivateJwk, PublicJwk,
 };
 use registry_platform_oidc::{ActorKind, OidcError, OPENID_CONNECT_SCOPES};
+use registry_platform_posture::Posture;
 use registry_platform_yaml::{EnvelopeRule, Expect, FormatSpec, Reader};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use thiserror::Error;
+use tower::ServiceExt as _;
 
 const FIXTURE_SCHEMA: &str = "registry.token-fixture/v1";
 const EXPECTATIONS_SCHEMA: &str = "registry.token-fixture-expectations/v1";
@@ -49,6 +56,144 @@ const EXPECTATIONS_FORMAT: FormatSpec<'static> = FormatSpec {
 };
 const PRIVATE_JWK_MEMBERS: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "k", "oth"];
 const SIGNING_ALGORITHMS: [&str; 5] = ["RS256", "ES256", "EdDSA", "HS256", "HS512"];
+
+/// Present a synthetic bearer to an in-process corpus router.
+pub async fn request_token_route(router: Router, token: &SignedToken) -> Response<Body> {
+    router
+        .oneshot(
+            Request::get("/")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token.expose()))
+                .body(Body::empty())
+                .expect("corpus request"),
+        )
+        .await
+        .expect("corpus router responds")
+}
+
+/// Verify the protected refusal body and the development-only check in a
+/// response from the product's HTTP boundary. Only request trace IDs vary
+/// from the published golden body.
+pub async fn assert_token_refusal(
+    response: Response<Body>,
+    golden: &Value,
+    posture: Posture,
+    check: &str,
+    fixture: &str,
+) {
+    let (parts, body) = response.into_parts();
+    let bytes = to_bytes(body, 16 * 1024).await.expect("bounded refusal");
+    let body = serde_json::from_slice(&bytes).expect("JSON refusal");
+    assert_token_refusal_parts(
+        parts.status.as_u16(),
+        &parts.headers,
+        body,
+        golden,
+        posture,
+        check,
+        fixture,
+    );
+}
+
+/// Mark an owning golden that omits its request trace from the body snapshot.
+pub fn golden_with_request_trace(golden: &Value) -> Value {
+    let mut golden = golden.clone();
+    let body = golden["body"]
+        .as_object_mut()
+        .expect("golden refusal object");
+    assert!(body
+        .insert("traceId".to_owned(), Value::from("<trace>"))
+        .is_none());
+    golden
+}
+
+/// Verify status, stable response headers and the protected JSON body.
+pub fn assert_token_refusal_parts(
+    status: u16,
+    headers: &HeaderMap,
+    mut body: Value,
+    golden: &Value,
+    posture: Posture,
+    check: &str,
+    fixture: &str,
+) {
+    assert_eq!(
+        u64::from(status),
+        golden["status"].as_u64().expect("golden status"),
+        "{fixture} / {posture:?} / {check}",
+    );
+    for (name, field) in [
+        ("www-authenticate", "wwwAuthenticate"),
+        ("content-type", "contentType"),
+        ("cache-control", "cacheControl"),
+        ("retry-after", "retryAfter"),
+        ("pragma", "pragma"),
+        ("vary", "vary"),
+        ("x-content-type-options", "x-content-type-options"),
+        ("content-security-policy", "content-security-policy"),
+        ("cross-origin-opener-policy", "cross-origin-opener-policy"),
+        ("permissions-policy", "permissions-policy"),
+        ("referrer-policy", "referrer-policy"),
+        ("strict-transport-security", "strict-transport-security"),
+        ("x-frame-options", "x-frame-options"),
+    ] {
+        let expected = golden["headers"]
+            .get(name)
+            .or_else(|| golden.get(name))
+            .or_else(|| golden.get(field));
+        if expected.is_none() && name != "www-authenticate" {
+            continue;
+        }
+        let actual: Vec<_> = headers
+            .get_all(name)
+            .iter()
+            .map(|value| value.to_str().expect("stable ASCII header"))
+            .collect();
+        assert_eq!(
+            actual.as_slice(),
+            expected.and_then(Value::as_str).as_slice(),
+            "{fixture} / {posture:?} / {check}: {name}",
+        );
+    }
+    let marks: Vec<_> = headers
+        .get_all(registry_platform_posture::POSTURE_HEADER)
+        .iter()
+        .map(|value| value.to_str().expect("ASCII posture header"))
+        .collect();
+    assert_eq!(
+        marks.as_slice(),
+        (posture == Posture::Development)
+            .then_some("development")
+            .as_slice(),
+        "{fixture} / {posture:?} / {check}: registry-posture",
+    );
+    if golden["traceparent-present"] == Value::Bool(true) {
+        registry_platform_httpsec::response_trace_id(headers)
+            .expect("a canonical response traceparent");
+    }
+    let actual = body.as_object_mut().expect("refusal object");
+    assert_eq!(
+        actual.remove("failedCheck"),
+        (posture == Posture::Development).then(|| Value::from(check)),
+        "{fixture} / {posture:?} / {check}",
+    );
+    let expected = golden["body"].as_object().expect("golden refusal object");
+    if let Some(placeholder) = expected.get("traceId") {
+        let trace = actual
+            .get_mut("traceId")
+            .expect("a problem carries the request trace");
+        let parsed = registry_platform_httpsec::TraceId::parse(
+            trace.as_str().expect("the request trace is a string"),
+        )
+        .expect("canonical request trace");
+        if headers.contains_key("traceparent") {
+            let header_trace = registry_platform_httpsec::response_trace_id(headers)
+                .expect("canonical response traceparent");
+            assert_eq!(parsed, header_trace, "{fixture} / {posture:?} / {check}");
+        }
+        *trace = placeholder.clone();
+    }
+    assert_eq!(actual, expected, "{fixture} / {posture:?} / {check}");
+}
 
 /// Why a corpus file did not load, validate, sign or run.
 #[derive(Debug, Error)]
@@ -602,6 +747,8 @@ pub enum Basis {
 pub struct ExpectedCell {
     pub main: Outcome,
     pub target: Outcome,
+    pub development_target: Option<Outcome>,
+    pub production_startup_refusal: Option<String>,
     #[serde(deserialize_with = "change_or_none")]
     pub changed_by: Option<String>,
     pub landed: Option<bool>,
@@ -619,6 +766,17 @@ impl ExpectedCell {
             &self.target
         } else {
             &self.main
+        }
+    }
+
+    #[must_use]
+    pub fn expected_in(&self, posture: Posture) -> &Outcome {
+        match posture {
+            Posture::Production => self.expected(),
+            Posture::Development => self
+                .development_target
+                .as_ref()
+                .unwrap_or_else(|| self.expected()),
         }
     }
 }
@@ -983,6 +1141,8 @@ pub enum Comparison {
     Mismatch,
     /// The expected value is `none` or `n-a`: nothing was run.
     NotApplicable,
+    /// The product's runtime loader refused the authored recipe.
+    StartupRefused,
     /// The expected value is `unknown`: the result was observed and not judged.
     Unresolved,
 }
@@ -996,6 +1156,58 @@ pub struct RowReport {
     pub expected: Outcome,
     pub observed: Option<Outcome>,
     pub comparison: Comparison,
+    pub admission: Option<Admission>,
+    pub startup_refusal: Option<&'static str>,
+    expected_startup_refusal: Option<String>,
+}
+
+/// The profile and actor kind produced by the consumer on an admitted row.
+/// A consumer that does not select a profile or retain an actor kind records
+/// those dimensions as absent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Admission {
+    profile: Option<String>,
+    actor_kind: Option<String>,
+}
+
+pub enum Observation {
+    Token {
+        outcome: Outcome,
+        admission: Option<Admission>,
+    },
+    /// A pinned runtime configuration refusal.
+    StartupRefused(&'static str),
+}
+
+impl Observation {
+    #[must_use]
+    pub fn outcome(&self) -> &Outcome {
+        match self {
+            Self::Token { outcome, .. } => outcome,
+            Self::StartupRefused(_) => panic!("token was never exercised"),
+        }
+    }
+
+    #[must_use]
+    pub fn admitted(profile: Option<&str>, actor_kind: Option<&str>, report_kind: bool) -> Self {
+        let reported = report_kind.then(|| actor_kind.unwrap_or("unspecified").to_owned());
+        Self::Token {
+            outcome: Outcome::Admitted(reported),
+            admission: Some(Admission {
+                profile: profile.map(str::to_owned),
+                actor_kind: actor_kind.map(str::to_owned),
+            }),
+        }
+    }
+}
+
+impl From<Outcome> for Observation {
+    fn from(outcome: Outcome) -> Self {
+        Self::Token {
+            outcome,
+            admission: None,
+        }
+    }
 }
 
 /// Every row of `expected.yaml` for one product column.
@@ -1006,6 +1218,76 @@ pub struct ProductReport {
 }
 
 impl ProductReport {
+    /// Assert that every row admitted in both postures selected the same
+    /// caller authority.
+    pub fn assert_same_admissions(&self, development: &Self) {
+        assert_eq!(self.product, development.product);
+        assert_eq!(self.rows.len(), development.rows.len());
+        for (production, development) in self.rows.iter().zip(&development.rows) {
+            assert_eq!(production.fixture, development.fixture);
+            assert_eq!(production.against, development.against);
+            assert_eq!(production.configuration, development.configuration);
+            assert!(
+                development.startup_refusal.is_none(),
+                "{} did not reach the development authenticator",
+                development.fixture
+            );
+            if production.startup_refusal.is_some() {
+                assert_eq!(
+                    development.comparison,
+                    Comparison::Match,
+                    "{} has no observed development outcome for its production startup refusal",
+                    development.fixture
+                );
+            }
+            if matches!(production.observed, Some(Outcome::Admitted(_)))
+                && matches!(development.observed, Some(Outcome::Admitted(_)))
+            {
+                assert!(
+                    production.admission.is_some(),
+                    "{} did not capture admission",
+                    production.fixture
+                );
+                assert_eq!(
+                    production.admission, development.admission,
+                    "{} / {} / {:?} / {:?}",
+                    self.product, production.fixture, production.against, production.configuration,
+                );
+            }
+        }
+    }
+    /// Print counts from the executed rows, without any credential data.
+    pub fn print_counts(&self, posture: Posture) {
+        let executed = self
+            .rows
+            .iter()
+            .filter(|row| row.observed.is_some())
+            .count();
+        let admitted = self
+            .rows
+            .iter()
+            .filter(|row| matches!(row.observed, Some(Outcome::Admitted(_))))
+            .count();
+        let refused = self
+            .rows
+            .iter()
+            .filter(|row| matches!(row.observed, Some(Outcome::Refused(_))))
+            .count();
+        let nonapplicable = self
+            .rows
+            .iter()
+            .filter(|row| row.comparison == Comparison::NotApplicable)
+            .count();
+        let startup_refused = self
+            .rows
+            .iter()
+            .filter(|row| row.comparison == Comparison::StartupRefused)
+            .count();
+        println!(
+            "{} {}: executed={executed} admitted={admitted} refused={refused} nonapplicable={nonapplicable} startup_refused={startup_refused}",
+            self.product, posture.as_str()
+        );
+    }
     #[must_use]
     pub fn mismatches(&self) -> Vec<&RowReport> {
         self.rows
@@ -1064,6 +1346,7 @@ pub struct TokenCorpus {
 struct PlannedRow {
     report: RowReport,
     case: Option<FixtureCase>,
+    class: FixtureClass,
 }
 
 impl TokenCorpus {
@@ -1158,12 +1441,50 @@ impl TokenCorpus {
                 }
                 let admitted = |outcome: &Outcome| matches!(outcome, Outcome::Admitted(_));
                 if fixture.class == FixtureClass::Negative
-                    && (admitted(&cell.main) || admitted(&cell.target))
+                    && (admitted(&cell.main)
+                        || admitted(&cell.target)
+                        || cell.development_target.as_ref().is_some_and(admitted))
                 {
                     return fail(format!(
                         "negative fixture `{}` is admitted by `{product}`",
                         row.fixture
                     ));
+                }
+                if [
+                    &cell.main,
+                    &cell.target,
+                    cell.expected_in(Posture::Development),
+                ]
+                .into_iter()
+                .any(|outcome| {
+                    matches!(
+                        outcome,
+                        Outcome::None | Outcome::NotApplicable | Outcome::Unknown
+                    )
+                }) && ![&cell.reason, &cell.target_reason]
+                    .into_iter()
+                    .flatten()
+                    .any(|reason| !reason.trim().is_empty())
+                {
+                    return fail(format!(
+                        "`{}` / `{product}`: none, n-a or unknown requires a reason or targetReason",
+                        row.fixture
+                    ));
+                }
+                if let Some(code) = &cell.production_startup_refusal {
+                    if code.is_empty()
+                        || code.trim() != code
+                        || !matches!(cell.expected(), Outcome::Refused(_))
+                        || !matches!(
+                            cell.expected_in(Posture::Development),
+                            Outcome::Refused(_) | Outcome::Admitted(_)
+                        )
+                    {
+                        return fail(format!(
+                            "`{}` / `{product}`: productionStartupRefusal requires a diagnostic code, a production refusal and a runnable development assertion",
+                            row.fixture
+                        ));
+                    }
                 }
             }
         }
@@ -1200,6 +1521,7 @@ impl TokenCorpus {
         signer: &TokenSigner,
         issuer: &str,
         audience: &str,
+        posture: Posture,
     ) -> Result<Vec<PlannedRow>, TokenFixtureError> {
         if !self
             .expectations
@@ -1212,11 +1534,14 @@ impl TokenCorpus {
         let jwks = signer.public_key_set();
         let mut planned = Vec::new();
         for row in &self.expectations.rows {
+            let fixture = self
+                .fixture(&row.fixture)
+                .ok_or_else(|| invalid(&row.fixture, "no such fixture"))?;
             let cell = row
                 .products
                 .get(product)
                 .ok_or_else(|| TokenFixtureError::UnknownProduct(product.to_owned()))?;
-            let expected = cell.expected().clone();
+            let expected = cell.expected_in(posture).clone();
             let mut report = RowReport {
                 fixture: row.fixture.clone(),
                 against: row.against,
@@ -1224,14 +1549,21 @@ impl TokenCorpus {
                 expected: expected.clone(),
                 observed: None,
                 comparison: Comparison::NotApplicable,
+                admission: None,
+                startup_refusal: None,
+                expected_startup_refusal: match posture {
+                    Posture::Production => cell.production_startup_refusal.clone(),
+                    Posture::Development => None,
+                },
             };
             if matches!(expected, Outcome::None | Outcome::NotApplicable) {
-                planned.push(PlannedRow { report, case: None });
+                planned.push(PlannedRow {
+                    report,
+                    case: None,
+                    class: fixture.class,
+                });
                 continue;
             }
-            let fixture = self
-                .fixture(&row.fixture)
-                .ok_or_else(|| invalid(&row.fixture, "no such fixture"))?;
             let declared_kind = row.configuration.declared_kind(fixture);
             if row.configuration == RowConfiguration::RecipeDeclaredKind && declared_kind.is_none()
             {
@@ -1251,6 +1583,7 @@ impl TokenCorpus {
             report.comparison = Comparison::Unresolved;
             planned.push(PlannedRow {
                 report,
+                class: fixture.class,
                 case: Some(FixtureCase {
                     fixture: fixture.clone(),
                     against: row.against,
@@ -1281,9 +1614,13 @@ impl TokenCorpus {
         F: FnMut(&FixtureCase) -> Outcome,
     {
         let mut rows = Vec::new();
-        for planned in self.plan(product, signer, issuer, audience)? {
+        for planned in self.plan(product, signer, issuer, audience, Posture::Production)? {
             let observed = planned.case.as_ref().map(&mut authenticate);
-            rows.push(finish(planned.report, observed));
+            rows.push(finish(
+                planned.report,
+                planned.class,
+                observed.map(Observation::from),
+            ));
         }
         Ok(ProductReport {
             product: product.to_owned(),
@@ -1298,19 +1635,45 @@ impl TokenCorpus {
         signer: &TokenSigner,
         issuer: &str,
         audience: &str,
-        mut authenticate: F,
+        authenticate: F,
     ) -> Result<ProductReport, TokenFixtureError>
     where
         F: FnMut(FixtureCase) -> Fut,
         Fut: Future<Output = Outcome>,
     {
+        self.run_product_in_posture(
+            product,
+            signer,
+            issuer,
+            audience,
+            Posture::Production,
+            authenticate,
+        )
+        .await
+    }
+
+    /// Run every applicable row in the declared posture of the product under test.
+    pub async fn run_product_in_posture<F, Fut, R>(
+        &self,
+        product: &str,
+        signer: &TokenSigner,
+        issuer: &str,
+        audience: &str,
+        posture: Posture,
+        mut authenticate: F,
+    ) -> Result<ProductReport, TokenFixtureError>
+    where
+        F: FnMut(FixtureCase) -> Fut,
+        Fut: Future<Output = R>,
+        R: Into<Observation>,
+    {
         let mut rows = Vec::new();
-        for planned in self.plan(product, signer, issuer, audience)? {
+        for planned in self.plan(product, signer, issuer, audience, posture)? {
             let observed = match planned.case {
-                Some(case) => Some(authenticate(case).await),
+                Some(case) => Some(authenticate(case).await.into()),
                 None => None,
             };
-            rows.push(finish(planned.report, observed));
+            rows.push(finish(planned.report, planned.class, observed));
         }
         Ok(ProductReport {
             product: product.to_owned(),
@@ -1332,14 +1695,30 @@ fn configured_audience(
     product_audience.to_owned()
 }
 
-fn finish(mut report: RowReport, observed: Option<Outcome>) -> RowReport {
-    if let Some(observed) = observed {
-        report.comparison = match report.expected {
-            Outcome::Unknown => Comparison::Unresolved,
-            ref expected if *expected == observed => Comparison::Match,
-            _ => Comparison::Mismatch,
-        };
-        report.observed = Some(observed);
+fn finish(mut report: RowReport, class: FixtureClass, observed: Option<Observation>) -> RowReport {
+    match observed {
+        Some(Observation::Token { outcome, admission }) => {
+            report.comparison = match (&report.expected, &outcome) {
+                _ if report.expected_startup_refusal.is_some() => Comparison::Mismatch,
+                (_, Outcome::Admitted(_)) if class == FixtureClass::Negative => {
+                    Comparison::Mismatch
+                }
+                (Outcome::Unknown, _) => Comparison::Unresolved,
+                (expected, actual) if expected == actual => Comparison::Match,
+                _ => Comparison::Mismatch,
+            };
+            report.admission = admission;
+            report.observed = Some(outcome);
+        }
+        Some(Observation::StartupRefused(code)) => {
+            report.comparison = if report.expected_startup_refusal.as_deref() == Some(code) {
+                Comparison::StartupRefused
+            } else {
+                Comparison::Mismatch
+            };
+            report.startup_refusal = Some(code);
+        }
+        None => {}
     }
     report
 }
@@ -1347,6 +1726,217 @@ fn finish(mut report: RowReport, observed: Option<Outcome>) -> RowReport {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+
+    use super::{FixtureClass, Outcome, TokenCorpus};
+
+    #[test]
+    fn check_expectations_rejects_a_negative_admission_override() {
+        let mut corpus = TokenCorpus::load().expect("valid corpus");
+        let id = corpus
+            .fixtures()
+            .iter()
+            .find(|fixture| fixture.class == FixtureClass::Negative)
+            .expect("negative fixture")
+            .id
+            .clone();
+        let row = corpus
+            .expectations
+            .rows
+            .iter_mut()
+            .find(|row| row.fixture == id)
+            .expect("negative fixture has an expectation");
+        row.products
+            .get_mut("breg")
+            .expect("BReg cell")
+            .development_target = Some(Outcome::Admitted(None));
+        let error = corpus
+            .check_expectations()
+            .expect_err("a negative override is refused");
+        assert!(error.to_string().contains("negative fixture"));
+    }
+
+    #[test]
+    fn check_expectations_requires_a_nonempty_reason_for_each_nonasserting_result() {
+        for outcome in [Outcome::None, Outcome::NotApplicable, Outcome::Unknown] {
+            let mut corpus = TokenCorpus::load().expect("valid corpus");
+            let cell = corpus.expectations.rows[0]
+                .products
+                .get_mut("breg")
+                .expect("BReg cell");
+            cell.development_target = Some(outcome);
+            cell.reason = Some(" \t ".to_owned());
+            cell.target_reason = None;
+            let error = corpus
+                .check_expectations()
+                .expect_err("missing reason is refused");
+            assert!(error.to_string().contains("requires a reason"));
+        }
+    }
+
+    #[test]
+    fn check_expectations_requires_reasons_for_historical_nonasserting_results() {
+        for outcome in [Outcome::None, Outcome::NotApplicable, Outcome::Unknown] {
+            let mut corpus = TokenCorpus::load().expect("valid corpus");
+            let row_index = corpus
+                .expectations
+                .rows
+                .iter()
+                .position(|row| {
+                    row.fixture == "entra-v2-user-access"
+                        && row.configuration == super::RowConfiguration::Recipe
+                })
+                .expect("Entra delegated access recipe");
+            let cell = corpus.expectations.rows[row_index]
+                .products
+                .get_mut("casework")
+                .expect("Casework cell");
+            cell.main = outcome;
+            assert_eq!(cell.expected(), &Outcome::Admitted(None));
+            cell.reason = Some(" \t ".to_owned());
+            cell.target_reason = None;
+            let error = corpus
+                .check_expectations()
+                .expect_err("a historical cell needs a reason");
+            assert!(error.to_string().contains("requires a reason"));
+
+            corpus.expectations.rows[row_index]
+                .products
+                .get_mut("casework")
+                .expect("Casework cell")
+                .reason = Some("the baseline had no compatible delegated-access recipe".to_owned());
+            corpus
+                .check_expectations()
+                .expect("a reason preserves the runnable target");
+        }
+    }
+
+    #[tokio::test]
+    async fn unexpected_startup_refusal_mismatches_an_expected_admission() {
+        use super::{Observation, TokenSigner};
+        use registry_platform_posture::Posture;
+
+        let corpus = TokenCorpus::load().expect("valid corpus");
+        let signer = TokenSigner::new();
+        let report = corpus
+            .run_product_in_posture(
+                "casework",
+                &signer,
+                "https://issuer.example.test",
+                "corpus",
+                Posture::Production,
+                |_| async { Observation::StartupRefused("unexpected") },
+            )
+            .await
+            .expect("run corpus");
+        let admitted = report
+            .rows
+            .iter()
+            .find(|row| {
+                row.fixture == "entra-v2-user-access"
+                    && row.configuration == super::RowConfiguration::Recipe
+            })
+            .expect("delegated recipe");
+        assert_eq!(admitted.expected, Outcome::Admitted(None));
+        assert_eq!(admitted.comparison, super::Comparison::Mismatch);
+    }
+
+    #[test]
+    fn startup_refusal_requires_the_authored_code_and_posture() {
+        use super::{finish, Comparison, Observation, RowConfiguration, Stage, TokenSigner};
+        use registry_platform_posture::Posture;
+
+        const CODE: &str = "casework.posture.unrestricted-clients";
+        let corpus = TokenCorpus::load().expect("valid corpus");
+        let signer = TokenSigner::new();
+        for (posture, observation, expected) in [
+            (
+                Posture::Production,
+                Observation::StartupRefused(CODE),
+                Comparison::StartupRefused,
+            ),
+            (
+                Posture::Production,
+                Observation::StartupRefused("different-code"),
+                Comparison::Mismatch,
+            ),
+            (
+                Posture::Production,
+                Outcome::Refused(Stage::ActorKind).into(),
+                Comparison::Mismatch,
+            ),
+            (
+                Posture::Development,
+                Observation::StartupRefused(CODE),
+                Comparison::Mismatch,
+            ),
+            (
+                Posture::Development,
+                Outcome::Refused(Stage::Scope).into(),
+                Comparison::Mismatch,
+            ),
+            (
+                Posture::Development,
+                Outcome::Refused(Stage::ActorKind).into(),
+                Comparison::Match,
+            ),
+        ] {
+            let planned = corpus
+                .plan(
+                    "casework",
+                    &signer,
+                    "https://issuer.example.test",
+                    "corpus",
+                    posture,
+                )
+                .expect("plan corpus")
+                .into_iter()
+                .find(|row| {
+                    row.report.fixture == "supabase-user-access"
+                        && row.report.configuration == RowConfiguration::Recipe
+                })
+                .expect("unrestricted recipe");
+            assert_eq!(
+                finish(planned.report, planned.class, Some(observation)).comparison,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn startup_refusal_cannot_replace_an_admission_or_skip_development() {
+        use super::RowConfiguration;
+
+        let mut corpus = TokenCorpus::load().expect("valid corpus");
+        let row_index = corpus
+            .expectations
+            .rows
+            .iter()
+            .position(|row| {
+                row.fixture == "supabase-user-access"
+                    && row.configuration == RowConfiguration::Recipe
+            })
+            .expect("unrestricted recipe");
+        for (target, development_target) in [
+            (Outcome::Admitted(None), None),
+            (
+                Outcome::Refused(super::Stage::ActorKind),
+                Some(Outcome::Unknown),
+            ),
+        ] {
+            let cell = corpus.expectations.rows[row_index]
+                .products
+                .get_mut("casework")
+                .unwrap();
+            cell.target = target;
+            cell.development_target = development_target;
+            let error = corpus
+                .check_expectations()
+                .expect_err("the startup expectation is invalid");
+            assert!(error
+                .to_string()
+                .contains("productionStartupRefusal requires"));
+        }
+    }
 
     #[test]
     fn the_private_member_list_is_the_platform_list() {

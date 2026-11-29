@@ -2,7 +2,7 @@
 
 This folder holds the tokens that real identity providers issue, reduced to their shape. Every product that verifies a caller's token is tested against them. The aim is to know, for each product and each kind of token, whether the token is admitted or refused, and at which check.
 
-A fixture is data. It has no signature and no key. The test loader signs it when a test runs.
+A fixture is data. The test loader signs it in memory when a test runs. Each consumer loads the runtime configuration under explicit production and development postures, and sends authentication refusals through an in-process HTTP router. The suite compares the bodies with the consumer's maintained goldens and checks the development `failedCheck` value.
 
 ## What is here
 
@@ -94,14 +94,16 @@ A cell holds:
 
 - `main`: the result today.
 - `target`: the result the caller contract work aims for.
+- `developmentTarget`: an optional development result. It defaults to the same landed result production uses.
+- `productionStartupRefusal`: the exact diagnostic required when a production loader refuses the recipe before token execution. Development still asserts its token result.
 - `changedBy`: the change that alters the result, a name such as `caller-contract`, or `none`.
 - `landed`: present when `changedBy` is a change name. It is `false` until that change makes `target` true.
-- `basis`: `inferred` while `main` is a reading of the code, `observed` once a test has run the fixture through the product.
+- `basis`: `inferred` for a reading of the code, `observed` once a test has run the fixture and compared it with the effective expectation for that posture.
 - `reason` and `targetReason`: why a `main` or a `target` is `unknown`, `n-a` or `none`, or why a product cannot follow one of the driver's choices listed at the head of `expected.yaml`.
 
 A result is `admitted`, `admitted/<actor kind>`, `admitted/unspecified`, `refused/<stage>`, `none`, `n-a` or `unknown`. A stage is one of the verifier's labels (`header`, `algorithm`, `token-type`, `key`, `signature`, `issuer`, `audience`, `time`, `client`, `scope`, `profile`, `unavailable`), `claims`, which a product uses for its own claim checks, or `actor-kind`. A token is refused at `actor-kind` when its kind claim cannot be read, when the claim contradicts the kind the operator declares, or when it grants no scope and no kind is declared for it.
 
-The test asserts `target` where `landed` is `true` and `main` everywhere else. Work on a change goes row by row. Set `landed: true`, watch the test fail, make the change, watch it pass.
+Production asserts `target` where `landed` is `true` and `main` everywhere else. Development uses that result where `developmentTarget` is absent. A `none`, `n-a` or `unknown` outcome requires a non-empty `reason` or `targetReason`, including historical values superseded by a landed target. The loader refuses any admission expectation for a negative fixture, including a development override.
 
 The head of `expected.yaml` lists the choices the driver makes for every row, such as which client list and which read scope a product is given.
 
@@ -112,4 +114,41 @@ The head of `expected.yaml` lists the choices the driver makes for every row, su
 3. Fill in `source`. Add `omits` for any claim whose absence matters.
 4. Check the file against `token-fixture.schema.json`.
 5. Add a row to `expected.yaml` for each configuration you want to cover, with a cell for every product. If you could not read a product's code to the end, write `unknown` and give the reason. Do not guess.
-6. Run the corpus test. It checks that every fixture has a row, that every row has every product, and that no negative fixture has a `target` of `admitted`.
+6. Run the corpus test. It checks that every fixture has a row and every row has every product, and that negative fixtures have no admission expectations.
+
+## Surfaces with dedicated credential tests
+
+| Surface | Credential and test that verifies it |
+| --- | --- |
+| Adapter Job hook ingress | HTTP Basic with the configured hook credential. [Hook ingress refusals](../../../../crates/registry-adapter-job/src/hook_ingress.rs). |
+| Evidence OID4VCI wallet `/token` | Pre-authorized code and optional transaction code. [State machine recovery](../../../../crates/registry-evidence-oid4vci/tests/state_machine_recovery.rs). |
+| Evidence OID4VCI wallet `/credential` | Wallet access token issued by the delivery service and holder proof. [State machine recovery](../../../../crates/registry-evidence-oid4vci/tests/state_machine_recovery.rs). |
+| Evidence OID4VCI wallet `/deferred_credential` | Wallet access token and transaction identifier. [State machine recovery](../../../../crates/registry-evidence-oid4vci/tests/state_machine_recovery.rs). |
+| Evidence OID4VCI wallet `/nonce` | Public proof-nonce minting with a rate limit. [State machine recovery](../../../../crates/registry-evidence-oid4vci/tests/state_machine_recovery.rs). |
+| Evidence OID4VP wallet `request.jwt` | Request identifier and verifier-signed request object. [Wallet endpoint tests](../../../../crates/registry-evidence-oid4vp/tests/endpoints.rs). |
+| Evidence OID4VP wallet `response` | Encrypted response bound to the request and state. [Wallet response tests](../../../../crates/registry-evidence-oid4vp/tests/responses.rs). |
+| Render static API-key mode | Operator-configured shared key. [Render serving tests](../../../../crates/registry-render/tests/serve.rs). |
+| Coordinator signed webhook ingress | Signed event and correlated delivery envelope. [Event trigger tests](../../../../crates/registry-coordinator/src/event_trigger_tests.rs). |
+| BReg signed webhook ingress | Signed review completion bound to its recipient. [Authentication refusal goldens](../../../../crates/registry-breg/tests/authentication_refusals.rs). |
+| Messaging provider callbacks | Provider-configured HMAC or path token. [PostgreSQL callback tests](../../../../crates/registry-messaging/tests/postgres_callbacks.rs). |
+| BReg Review browser routes | Authorization-code sign-in, callback state and browser session cookies. [Review page tests](../../../../crates/registry-breg-review/tests/review_pages.rs). |
+| Registry Session browser routes | Authorization-code sign-in and host-only session cookies. [Public session tests](../../../../crates/registry-session/tests/public.rs). |
+| Discovery public routes | Public unauthenticated search and resolution. [HTTP journey](../../../../crates/registry-discovery/tests/http_journey.rs). |
+
+## Run the corpus
+
+Each product prints the executed, admitted, refused and nonapplicable row counts for each posture with `--nocapture`. The seven suites previously invoked with `--test token_characterisation` now use `--lib token_characterisation` in the packages named below. Their tests call the owning refusal mappers directly inside the crate.
+
+Production Casework and OID4VCI refuse recipes that require an unrestricted client list during startup. The reports count those refusals separately and development exercises the same recipes through token authentication.
+
+The OID4VCI corpus uses listed required scopes for the default rows and listed clients on JWT-accepted rows that lack a client claim. These are supported production offer settings. The [owning configuration tests](../../../../crates/registry-evidence-oid4vci/src/config.rs) cover the unrestricted scope and client settings separately.
+
+```sh
+cargo test --locked -p registry-platform-testing --features token-fixtures --lib --test token_fixtures
+cargo test --locked -p registry-breg --features runtime --lib token_characterisation -- --nocapture
+cargo test --locked -p registry-casework -p registry-documents -p registry-evidence -p registry-evidence-oid4vci -p registry-messaging -p registry-scheduling --lib token_characterisation -- --nocapture
+cargo test --locked -p registry-adapter -p registry-coordinator -p registry-mcp-edge -p registry-render --lib token_characterisation -- --nocapture
+cargo test --locked -p registry-evidence-oid4vp --lib token_characterisation -- --nocapture
+cargo test --locked -p registry-mcp --test serve production_and_development_refusals_preserve_status_and_posture_detail
+cargo test --locked -p registry-breg-mcp --test mcp_gateway production_and_development_refusals_preserve_status_and_posture_detail
+```

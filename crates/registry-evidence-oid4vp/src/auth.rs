@@ -350,3 +350,6 @@ mod verifier_key_source_status_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod token_characterisation;

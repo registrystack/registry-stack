@@ -18,6 +18,9 @@ pub mod response;
 pub mod audit;
 pub mod metrics;
 
+#[cfg(test)]
+extern crate self as registry_evidence_oid4vp;
+
 pub mod auth;
 
 pub mod service;

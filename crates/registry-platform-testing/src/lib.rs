@@ -29,10 +29,11 @@ mod token_fixtures;
 
 #[cfg(feature = "token-fixtures")]
 pub use token_fixtures::{
-    Against, Basis, BindTarget, Binding, ClaimValue, Comparison, Configuration, Expectations,
-    ExpectedCell, ExpectedRow, FixtureCase, FixtureClass, FixtureHeader, Outcome, ProductReport,
-    RowConfiguration, RowReport, SignedToken, Stage, TokenCorpus, TokenFixture, TokenFixtureError,
-    TokenSigner,
+    assert_token_refusal, assert_token_refusal_parts, golden_with_request_trace,
+    request_token_route, Admission, Against, Basis, BindTarget, Binding, ClaimValue, Comparison,
+    Configuration, Expectations, ExpectedCell, ExpectedRow, FixtureCase, FixtureClass,
+    FixtureHeader, Observation, Outcome, ProductReport, RowConfiguration, RowReport, SignedToken,
+    Stage, TokenCorpus, TokenFixture, TokenFixtureError, TokenSigner,
 };
 
 #[cfg(feature = "postgres-catalog")]

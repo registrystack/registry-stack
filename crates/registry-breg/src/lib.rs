@@ -204,3 +204,6 @@ pub use contract::{
 };
 pub use diagnostics::{CompileFailure, Diagnostic, DiagnosticSeverity, RelatedDiagnostic};
 pub use model::CompiledRegistry;
+
+#[cfg(all(test, feature = "runtime"))]
+mod token_characterisation;

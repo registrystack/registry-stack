@@ -10,8 +10,12 @@
 //! verifier for the check that refused a token and compare it with the check
 //! the refusal carries.
 use super::*;
+use axum::{response::IntoResponse as _, Router};
+use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+use registry_platform_oidc::ActorKind;
 use registry_platform_testing::{
-    Binding, ClaimValue, Configuration, FixtureCase, FixtureClass, Outcome, Stage, TokenCorpus,
+    assert_token_refusal, golden_with_request_trace, request_token_route, Binding, ClaimValue,
+    Configuration, FixtureCase, FixtureClass, Observation, Outcome, Stage, TokenCorpus,
     TokenFixture, TokenSigner,
 };
 use serde_json::json;
@@ -37,6 +41,14 @@ fn client_of(fixture: &TokenFixture) -> Option<String> {
 }
 
 async fn authenticator_for(case: &FixtureCase, secrets: &SecretProvidersConfig) -> Authenticator {
+    authenticator_in_posture(case, secrets, Posture::Production).await
+}
+
+async fn authenticator_in_posture(
+    case: &FixtureCase,
+    secrets: &SecretProvidersConfig,
+    posture: Posture,
+) -> Authenticator {
     let recipe = case.configuration == Configuration::Recipe;
     let jwt_typed = case
         .fixture
@@ -90,22 +102,46 @@ async fn authenticator_for(case: &FixtureCase, secrets: &SecretProvidersConfig) 
             entry["actorKind"] = json!(kind);
         }
     }
-    let envelope = registry_platform_config::RuntimeEnvelope {
-        api_version: crate::runtime::API_VERSION,
-        kind: crate::runtime::KIND,
-    };
-    let document = json!({
-        "apiVersion": envelope.api_version, "kind": envelope.kind,
-        "issuers": {"main": entry}, "policies": {(client): policy},
-    });
-    let access = registry_platform_config::RuntimeConfigLoader::new_without_posture(envelope)
-        .parse_str::<AccessConfig>(&document.to_string(), |_| None)
-        .expect("the issuer entry decodes")
-        .config;
-    access
-        .authenticator(secrets, None)
+    let access = json!({"issuers": {"main": entry}, "policies": {(client): policy}});
+    let runtime =
+        include_str!("../../../../products/coordinator/examples/single-flow-runtime.yaml");
+    let start = runtime
+        .find("  authentication:\n")
+        .expect("runtime authentication");
+    let end = runtime.find("  auditFile:").expect("runtime audit");
+    let home = &secrets.file.as_ref().expect("file key provider").root;
+    let path = home.join("runtime.yaml");
+    std::fs::write(
+        &path,
+        format!(
+            "{}  authentication: {access}\n{}",
+            &runtime[..start],
+            &runtime[end..]
+        )
+        .replace(
+            "/run/registry-coordinator/secrets",
+            &home.display().to_string(),
+        )
+        .replace("operator-controlled-upstream", "loopback-plaintext"),
+    )
+    .expect("write Coordinator runtime");
+    let runtime = crate::runtime::RuntimeConfig::load_with_posture(
+        &path,
+        DeclaredPosture {
+            posture,
+            source: PostureSource::Flag,
+        },
+    )
+    .expect("Coordinator runtime");
+    runtime
+        .deployment
+        .as_ref()
+        .expect("deployment")
+        .authentication
+        .authenticator(&runtime.secret_providers, runtime.development.as_ref())
         .await
         .expect("the authenticator builds over the static key set")
+        .with_peer_policy(PeerPolicy::from_posture(runtime.posture()))
 }
 
 async fn observe(authenticator: &Authenticator, token: &str) -> Outcome {
@@ -269,23 +305,97 @@ async fn caller_authentication_matches_the_token_corpus() {
     let root = tempfile::tempdir().expect("key directory");
     let secrets = static_secrets(root.path(), &signer);
     let secrets = &secrets;
-    let report = corpus
-        .run_product_async(
-            "coordinator",
-            &signer,
-            ISSUER,
-            AUDIENCE,
-            |case| async move {
-                let authenticator = authenticator_for(&case, secrets).await;
-                observe(&authenticator, case.token.expose()).await
-            },
-        )
-        .await
-        .expect("the corpus runs");
-    assert!(
-        report.rows.iter().any(|row| row.observed.is_some()),
-        "no row ran"
-    );
+    let mut reports = Vec::new();
+    for posture in [Posture::Production, Posture::Development] {
+        let report = corpus
+            .run_product_in_posture(
+                "coordinator",
+                &signer,
+                ISSUER,
+                AUDIENCE,
+                posture,
+                |case| async move {
+                    let authenticator =
+                        Arc::new(authenticator_in_posture(&case, secrets, posture).await);
+                    let outcome = observe(&authenticator, case.token.expose()).await;
+                    match authenticator.authenticate(case.token.expose()).await {
+                        Ok(caller) => {
+                            return Observation::admitted(
+                                Some(&caller.actor.client_id),
+                                caller.kind.kind().map(ActorKind::as_str),
+                                false,
+                            )
+                        }
+                        Err(error) => {
+                            let check = error.check.expect("named refusal");
+                            let router = Router::new()
+                                .route(
+                                    "/",
+                                    axum::routing::get(move |headers: axum::http::HeaderMap| {
+                                        let authenticator = Arc::clone(&authenticator);
+                                        async move {
+                                            let token = crate::http::bearer_token(&headers)
+                                                .expect("syntactic corpus bearer");
+                                            match authenticator.authenticate(token).await {
+                                                Ok(_) => axum::http::StatusCode::OK.into_response(),
+                                                Err(error) => crate::http::problem(error),
+                                            }
+                                        }
+                                    }),
+                                )
+                                .layer(
+                                    registry_platform_httpsec::refusal_detail::name_failed_check(
+                                        posture,
+                                    ),
+                                );
+                            let headers = registry_platform_httpsec::security_headers(
+                                registry_platform_httpsec::CspBuilder::deny_by_default(),
+                                posture,
+                            );
+                            let router = router.layer(if posture == Posture::Development {
+                                headers.without_hsts()
+                            } else {
+                                headers
+                            });
+                            let response = request_token_route(router, &case.token).await;
+                            let golden: Value = serde_json::from_str(include_str!(
+                                "../../tests/golden/refusal_answers.json"
+                            ))
+                            .expect("golden");
+                            let key = match (error.development_assertion, check.class()) {
+                                (true, _) => "development-marked-token",
+                                (_, registry_platform_authcommon::RefusalClass::Credential) => {
+                                    "malformed-compact-token"
+                                }
+                                (_, registry_platform_authcommon::RefusalClass::Admission) => {
+                                    "missing-scope"
+                                }
+                                (_, registry_platform_authcommon::RefusalClass::Unavailable) => {
+                                    panic!("static key source is available")
+                                }
+                            };
+                            let mut expected = golden_with_request_trace(&golden[key]);
+                            if posture == Posture::Development {
+                                expected["headers"]["strict-transport-security"] = Value::Null;
+                            }
+                            assert_token_refusal(
+                                response,
+                                &expected,
+                                posture,
+                                check.as_str(),
+                                &case.fixture.id,
+                            )
+                            .await;
+                        }
+                    }
+                    outcome.into()
+                },
+            )
+            .await
+            .expect("the corpus runs");
+        report.print_counts(posture);
+        reports.push(report);
+    }
     // Exercise proposed rows whose current cell has no runnable expectation.
     for row in &corpus.expectations().rows {
         let cell = &row.products["coordinator"];
@@ -323,7 +433,12 @@ async fn caller_authentication_matches_the_token_corpus() {
             row.fixture, row.against, row.configuration, cell.target
         );
     }
-    report.assert_matches();
+    let [production, development] = reports.as_slice() else {
+        unreachable!("both postures run");
+    };
+    production.assert_matches();
+    development.assert_matches();
+    production.assert_same_admissions(development);
 }
 
 #[tokio::test]

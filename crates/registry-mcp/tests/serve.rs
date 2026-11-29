@@ -417,6 +417,21 @@ async fn production_and_development_refusals_preserve_status_and_posture_detail(
             registry_platform_oidc::POSTURE_CLAIM: "development",
         }),
     );
+    let conflict = sign_compact_jwt_with_key(
+        &key,
+        "at+jwt",
+        key.kid.as_deref().unwrap(),
+        json!({
+            "iss": ISSUER,
+            "sub": "fixture-subject",
+            "aud": RESOURCE,
+            "client_id": "chat-host",
+            "scope": "citizen:self",
+            "iat": now,
+            "exp": now + 300,
+            "registry_actor_kind": "service"
+        }),
+    );
     let mcp_call = |host: &str, token: Option<&str>| {
         let mut req = Request::builder()
             .method("POST")
@@ -460,10 +475,12 @@ async fn production_and_development_refusals_preserve_status_and_posture_detail(
         std::fs::set_permissions(&jwks, std::fs::Permissions::from_mode(0o600)).unwrap();
         let mut runtime: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         runtime["resourceServer"]["resource"] = json!(RESOURCE);
+        runtime["listener"]["tlsTermination"] = json!("loopback-plaintext");
         let main = runtime["resourceServer"]["issuers"]["main"]
             .as_object_mut()
             .unwrap();
         main.insert("audience".to_owned(), json!(RESOURCE));
+        main.insert("clientActorKinds".to_owned(), json!({"chat-host":"human"}));
         main.remove("allowInsecureHttp");
         main.insert(
             "jwksSource".to_owned(),
@@ -508,6 +525,25 @@ async fn production_and_development_refusals_preserve_status_and_posture_detail(
         } else {
             assert_eq!(dev_resp.status(), StatusCode::OK);
         }
+
+        let response = app
+            .clone()
+            .oneshot(mcp_call("gateway.example.test", Some(&conflict)))
+            .await
+            .unwrap();
+        let golden: Value = serde_json::from_str(include_str!(
+            "../../registry-mcp-edge/tests/golden/refusals.json"
+        ))
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(!response.headers().contains_key("www-authenticate"));
+        let mut body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 65_536).await.unwrap()).unwrap();
+        assert_eq!(
+            body.as_object_mut().unwrap().remove("failedCheck"),
+            (posture == Posture::Development).then(|| json!("actor-kind"))
+        );
+        assert_eq!(body, golden["actor-kind-malformed"]["body"]);
 
         // 2. Wrong Host header: 403 forbidden without WWW-Authenticate, naming failedCheck only in Development.
         let host_resp = app

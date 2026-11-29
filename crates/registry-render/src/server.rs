@@ -1970,7 +1970,7 @@ fn healthcheck_url(address: std::net::SocketAddr) -> Result<String, RenderProble
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -2137,6 +2137,14 @@ mod tests {
     /// Zero slots means a render can never start: any request that reaches
     /// the render step waits there forever.
     fn service(lines: &AuditLines, permits: usize) -> Arc<Service> {
+        service_with_posture(lines, permits, PostureReport::new(runtime::DEFAULT_POSTURE))
+    }
+
+    fn service_with_posture(
+        lines: &AuditLines,
+        permits: usize,
+        posture: PostureReport,
+    ) -> Arc<Service> {
         let bundle_path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/render/bundles/receipt");
         let verified = registry_platform_config::package::verify_package(
@@ -2149,11 +2157,11 @@ mod tests {
             Bundle::load_package(&bundle_path, &verified).expect("packaged receipt bundle");
         Arc::new(Service {
             bundle,
-            posture: PostureReport::new(runtime::DEFAULT_POSTURE),
             audit: RenderAudit::new(AuditWriter::from_line_sink(
                 Box::new(lines.clone()),
-                registry_platform_config::Posture::Production,
+                posture.posture(),
             )),
+            posture,
             api_key: TEST_API_KEY.as_bytes().to_vec(),
             oidc: None,
             caller_fingerprint: "caller-fingerprint".to_owned(),
@@ -2942,6 +2950,21 @@ mod tests {
         OidcSealed,
         /// An OIDC verifier whose key source answers 503.
         Outage,
+    }
+
+    pub(crate) fn corpus_router(callers: Callers, posture: PostureReport) -> Router {
+        let declared = posture.posture();
+        let lines = AuditLines::new(None);
+        let mut service = service_with_posture(&lines, 1, posture);
+        Arc::get_mut(&mut service).expect("test owns service").oidc = Some(callers);
+        Router::new()
+            .route("/", get(|| async { StatusCode::OK }))
+            .layer(axum::middleware::from_fn_with_state(
+                service,
+                require_render_bearer,
+            ))
+            .layer(registry_platform_httpsec::refusal_detail::name_failed_check(declared))
+            .layer(registry_platform_httpsec::posture_mark(declared))
     }
 
     async fn refusal_service(mode: Mode) -> Arc<Service> {

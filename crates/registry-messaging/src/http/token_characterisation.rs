@@ -13,19 +13,25 @@
 //! refusal is read from the authenticator's own `verify`, so the stage is the
 //! shared verifier's own label.
 
+use axum::{response::IntoResponse as _, Router};
+use std::sync::Arc;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use registry_messaging::auth::{AuthenticationError, MessagingAuthenticator};
-use registry_messaging::config::RuntimeConfig;
-use registry_messaging::package::{package_inputs, write_package_inputs};
+use crate::auth::{AuthenticationError, MessagingAuthenticator};
+use crate::config::RuntimeConfig;
+use crate::package::{package_inputs, write_package_inputs};
 use registry_messaging_core::{
     AccessProfile, AccessProfiles, ActorKind, ActsAs, MESSAGING_RUNTIME_API_VERSION,
     MESSAGING_RUNTIME_KIND,
 };
+use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+use registry_platform_httputil::PeerPolicy;
 use registry_platform_testing::{
-    Against, ClaimValue, Configuration, FixtureCase, Outcome, TokenCorpus, TokenSigner,
+    assert_token_refusal, golden_with_request_trace, request_token_route, Against, ClaimValue,
+    Configuration, FixtureCase, Observation, Outcome, TokenCorpus, TokenSigner,
 };
 use serde_json::{json, Value};
 
@@ -111,7 +117,7 @@ fn refusal(stage_label: &str) -> Outcome {
         .expect("a stage the corpus knows")
 }
 
-async fn observe(package_root: PathBuf, case: FixtureCase) -> Outcome {
+async fn observe(package_root: PathBuf, case: FixtureCase, posture: Posture) -> Observation {
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().expect("a temp dir"))
         .expect("a runtime directory");
     let secrets = root.path().join("secrets");
@@ -171,7 +177,7 @@ async fn observe(package_root: PathBuf, case: FixtureCase) -> Outcome {
             "kind": MESSAGING_RUNTIME_KIND,
             "identity": {"databaseId": "token-characterisation"},
             "package": {"root": package_root},
-            "listener": {"bind": "127.0.0.1:0", "tlsTermination": "development-loopback"},
+            "listener": {"bind": "127.0.0.1:0", "tlsTermination": "loopback-plaintext"},
             "secretProviders": {"file": {"root": secrets}, "environment": {}},
             "database": {
                 "runtimeUrlRef": "secret:env/MESSAGING_RUNTIME_URL",
@@ -183,8 +189,14 @@ async fn observe(package_root: PathBuf, case: FixtureCase) -> Outcome {
         .expect("a runtime document"),
     )
     .expect("write the runtime file");
-    let config = RuntimeConfig::load(&runtime_path, registry_messaging::config::DEFAULT_POSTURE)
-        .expect("the runtime configuration loads");
+    let config = RuntimeConfig::load(
+        &runtime_path,
+        DeclaredPosture {
+            posture,
+            source: PostureSource::Flag,
+        },
+    )
+    .expect("the runtime configuration loads");
     let resolver = config.secret_resolver().expect("the secret resolver");
 
     let profiles = profiles(&case, &scope);
@@ -192,21 +204,27 @@ async fn observe(package_root: PathBuf, case: FixtureCase) -> Outcome {
         .issuer_sources(&resolver, &profiles)
         .await
         .expect("the issuer entries build over the static key source");
-    let authenticator = MessagingAuthenticator::new(sources, profiles)
-        .expect("the issuer entries name distinct issuers");
+    let authenticator = Arc::new(
+        MessagingAuthenticator::new(sources, profiles)
+            .expect("the issuer entries name distinct issuers")
+            .with_peer_policy(PeerPolicy::from_posture(config.posture_report().posture())),
+    );
     let token = case.token.expose();
     // The verifier's own verdict names the stage of a refusal, which the
     // authenticator reports only as the check that failed.
     let verdict = authenticator.verify(token).await;
-    match authenticator.authenticate(token).await {
+    let admission = authenticator.authenticate(token).await;
+    if let Err(error) = &admission {
+        check_http_refusal(Arc::clone(&authenticator), &case, posture, error).await;
+    }
+    match admission {
         Ok(caller) => {
             assert!(verdict.is_ok(), "an admitted token the issuer set refused");
-            Outcome::Admitted(Some(
-                caller
-                    .actor_kind
-                    .map_or("unspecified", ActorKind::as_str)
-                    .to_owned(),
-            ))
+            return Observation::admitted(
+                Some(&caller.profile.id),
+                caller.actor_kind.map(ActorKind::as_str),
+                true,
+            );
         }
         Err(AuthenticationError::Claims(_)) => refusal("claims"),
         Err(AuthenticationError::Unavailable) => refusal("unavailable"),
@@ -230,6 +248,7 @@ async fn observe(package_root: PathBuf, case: FixtureCase) -> Outcome {
             }
         }
     }
+    .into()
 }
 
 /// The published starter, installed as a package the runtime file can name.
@@ -271,21 +290,75 @@ async fn messaging_authentication_matches_the_token_corpus() {
     let corpus = TokenCorpus::load().expect("the token corpus loads");
     let installed = installed_starter_package();
     let signer = TokenSigner::new();
-    let report = corpus
-        .run_product_async("messaging", &signer, ISSUER, AUDIENCE, |case| {
-            observe(installed.path().join("package"), case)
-        })
-        .await
-        .expect("every messaging row is planned and signed");
-    let run = report
-        .rows
+    let mut reports = Vec::new();
+    for posture in [Posture::Production, Posture::Development] {
+        let report = corpus
+            .run_product_in_posture("messaging", &signer, ISSUER, AUDIENCE, posture, |case| {
+                observe(installed.path().join("package"), case, posture)
+            })
+            .await
+            .expect("every messaging row is planned and signed");
+        report.print_counts(posture);
+        assert!(
+            report.rows.iter().any(|row| row.observed.is_some()),
+            "no row ran"
+        );
+        reports.push(report);
+    }
+    let [production, development] = reports.as_slice() else {
+        unreachable!("both postures run");
+    };
+    production.assert_matches();
+    development.assert_matches();
+    production.assert_same_admissions(development);
+}
+
+async fn check_http_refusal(
+    authenticator: Arc<MessagingAuthenticator>,
+    case: &FixtureCase,
+    posture: Posture,
+    error: &AuthenticationError,
+) {
+    let router = Router::new()
+        .route(
+            "/",
+            axum::routing::get(move |headers: axum::http::HeaderMap| {
+                let authenticator = Arc::clone(&authenticator);
+                async move {
+                    let token = super::bearer_token(&headers).expect("syntactic corpus bearer");
+                    match authenticator.authenticate(token).await {
+                        Ok(_) => axum::http::StatusCode::OK.into_response(),
+                        Err(error) => super::authentication_problem(error).into_response(),
+                    }
+                }
+            }),
+        )
+        .layer(registry_platform_httpsec::refusal_detail::name_failed_check(posture));
+    let response = request_token_route(super::http_edge(router, posture), &case.token).await;
+    let check = error.failed_check();
+    let golden: Value = serde_json::from_str(include_str!("../../tests/golden/refusals.json"))
+        .expect("golden answers");
+    let key = if matches!(error, AuthenticationError::DevelopmentAssertion) {
+        "development-marked token"
+    } else {
+        match check.class() {
+            registry_platform_authcommon::RefusalClass::Credential => "not a compact token",
+            registry_platform_authcommon::RefusalClass::Admission => "malformed actor kind",
+            registry_platform_authcommon::RefusalClass::Unavailable => "key endpoint outage",
+        }
+    };
+    let expected = golden
+        .as_array()
+        .expect("golden list")
         .iter()
-        .filter(|row| row.observed.is_some())
-        .count();
-    assert!(run > 0, "no messaging row ran");
-    eprintln!(
-        "messaging: {run} rows ran, {} differ",
-        report.mismatches().len()
-    );
-    report.assert_matches();
+        .find(|entry| entry["name"] == key)
+        .expect("golden entry");
+    assert_token_refusal(
+        response,
+        &golden_with_request_trace(expected),
+        posture,
+        check.as_str(),
+        &case.fixture.id,
+    )
+    .await;
 }

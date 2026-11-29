@@ -4467,7 +4467,7 @@ fn sha256_label(hasher: Sha256) -> Result<String, BundleError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(
         clippy::disallowed_methods,
         reason = "tests read back the YAML the code under test wrote, or a published contract or fixture, to assert on it; they read no operator configuration"
@@ -4941,15 +4941,13 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    fn copy_acceptance_bundle(case: &str, destination: &Path) {
+    pub(crate) fn copy_acceptance_bundle(case: &str, destination: &Path) {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../products/evidence/fixtures/acceptance")
             .join(case);
         copy_tree(&source, destination);
     }
 
-    #[cfg(unix)]
     fn copy_tree(source: &Path, destination: &Path) {
         fs::create_dir_all(destination).expect("create destination");
         for entry in fs::read_dir(source).expect("read source tree") {
@@ -5085,8 +5083,7 @@ mod tests {
         assert_ne!(digest(&first), digest(&renamed));
     }
 
-    #[cfg(unix)]
-    fn refresh_package_envelope(root: &Path) {
+    pub(crate) fn refresh_package_envelope(root: &Path) {
         for reserved in [SUM_FILE, registry_platform_config::REVISION_FILE] {
             let path = root.join(reserved);
             if path.exists() {
