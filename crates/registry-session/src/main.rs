@@ -8,7 +8,7 @@ use registry_platform_posture::{declared, POSTURE_FLAG};
 use registry_platform_yaml::Report;
 use registry_session::command;
 use registry_session::config::{LogLevel, RuntimeConfig};
-use registry_session::gateway::{self, Mode};
+use registry_session::gateway::{self, CheckedCommandFailure, Mode};
 use registry_session::offline::{self, CheckRequest, OutputFormat};
 use registry_session::runtime::{serve, Service};
 use tracing::Level;
@@ -43,9 +43,79 @@ fn operational_log_level(
     }
 }
 
+fn checked_arguments(arguments: &[std::ffi::OsString]) -> bool {
+    arguments.iter().skip(1).any(|argument| {
+        let flag = argument.to_string_lossy();
+        matches!(
+            flag.split('=').next(),
+            Some("--emit-checked-routes" | "--checked-route")
+        )
+    })
+}
+
+fn run_checked(arguments: Vec<std::ffi::OsString>) -> u8 {
+    let mut stderr = std::io::stderr().lock();
+    let matches = match command().try_get_matches_from(arguments) {
+        Ok(matches) => matches,
+        Err(error)
+            if matches!(
+                error.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) =>
+        {
+            return if error.print().is_ok() { 0 } else { 3 };
+        }
+        Err(_) => return CheckedCommandFailure::Usage.report(&mut stderr),
+    };
+    let Some(path) = matches.get_one::<PathBuf>("runtime-config") else {
+        return CheckedCommandFailure::Usage.report(&mut stderr);
+    };
+    let Some(envoy) = matches
+        .subcommand_matches("gateway")
+        .and_then(|command| command.subcommand_matches("envoy"))
+    else {
+        return CheckedCommandFailure::Usage.report(&mut stderr);
+    };
+    if !envoy.get_flag("emit-checked-routes") {
+        return CheckedCommandFailure::Usage.report(&mut stderr);
+    }
+    let Some(assembled) = envoy.get_one::<PathBuf>("verify-assembled") else {
+        return CheckedCommandFailure::Usage.report(&mut stderr);
+    };
+    if has_repeated_posture_flag() {
+        return CheckedCommandFailure::Posture.report(&mut stderr);
+    }
+    let Ok(posture) = declared(matches.get_one::<String>(POSTURE_FLAG).map(String::as_str)) else {
+        return CheckedCommandFailure::Posture.report(&mut stderr);
+    };
+    let selections = envoy
+        .get_many::<String>("checked-route")
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect::<Vec<_>>();
+    gateway::emit_checked_routes(
+        path,
+        assembled,
+        posture,
+        &selections,
+        &mut std::io::stdout().lock(),
+        &mut stderr,
+    )
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
-    let matches = command().get_matches();
+    let arguments = std::env::args_os().collect::<Vec<_>>();
+    if checked_arguments(&arguments) {
+        // A panic in this one-shot offline dispatch must not print authored values.
+        std::panic::set_hook(Box::new(|_| {}));
+        let exit = std::panic::catch_unwind(|| run_checked(arguments)).unwrap_or_else(|_| {
+            CheckedCommandFailure::Internal.report(&mut std::io::stderr().lock())
+        });
+        return ExitCode::from(exit);
+    }
+    let matches = command().get_matches_from(arguments);
     let given = matches.get_one::<PathBuf>("runtime-config");
     let Some(path) = given else {
         eprintln!("registry-session: --runtime-config is required");

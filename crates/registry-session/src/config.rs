@@ -27,8 +27,8 @@ pub use registry_platform_config::describe_secret_failure;
 use registry_platform_config::{
     AuditKeyConfig, ConfigBlockError, ConfigBlockErrorKind, DevelopmentSetting, FoundSetting,
     ListenerBind, ListenerNetworkExposure, LoadedRuntimeConfig, PrivateListenerConfig,
-    RuntimeConfigLoader, RuntimeEnvelope, SecretProvidersConfig, SecretReference, SettingOrigin,
-    TlsTermination,
+    RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, SecretProvidersConfig, SecretReference,
+    SettingOrigin, TlsTermination,
 };
 use registry_platform_httputil::{loopback::loopback_host, valid_resource_uri, valid_scope_token};
 use registry_platform_posture::DeclaredPosture;
@@ -36,7 +36,7 @@ use registry_platform_yaml::{
     escape_pointer_segment, BoundedU32, BoundedU64, Diagnostic, ExternalId, Identified, Invalid,
     LocalId, Report, Severity, UniqueIdList, UniqueList, Url,
 };
-use serde::{de, Deserialize, Deserializer};
+use serde::{de, Deserialize, Deserializer, Serialize};
 
 /// apiVersion of the session service runtime configuration document.
 pub const RUNTIME_API_VERSION: &str =
@@ -270,7 +270,7 @@ impl<'de> Deserialize<'de> for ModuleAudience {
 }
 
 /// Maintained products a module can declare, independent of the module's id.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ModuleProduct {
@@ -1181,6 +1181,16 @@ fn read_runtime(
     substitute: bool,
     posture: DeclaredPosture,
 ) -> (Option<LoadedRuntimeConfig<RuntimeConfig>>, RuntimeCheck) {
+    let (mut file, check) = read_runtime_file(path, substitute, posture);
+    (file.loaded.take(), check)
+}
+
+/// Keep the normalized file positions beside the same validated configuration.
+pub(crate) fn read_runtime_file(
+    path: &Path,
+    substitute: bool,
+    posture: DeclaredPosture,
+) -> (RuntimeFileCheck<RuntimeConfig>, RuntimeCheck) {
     let mut check = RuntimeConfig::loader(posture).check_offline::<RuntimeConfig>(
         path,
         substitute,
@@ -1251,9 +1261,11 @@ fn read_runtime(
     let deferred_audiences = check.loaded.as_ref().is_some_and(|loaded| {
         deferred_audience_inputs(&loaded.config, &|pointer| check.defers(pointer))
     });
-    let loaded = check.loaded.filter(|_| !refused);
+    if refused {
+        check.loaded = None;
+    }
     (
-        loaded,
+        check,
         RuntimeCheck {
             diagnostics,
             unavailable,

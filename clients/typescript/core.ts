@@ -641,6 +641,13 @@ function isSessionProblem(raw: Uint8Array, media: string, headers: Headers, answ
   }
 }
 
+/** Check the prefix accepted by the register transport and generator. */
+export function validRegisterRoutePrefix(routePrefix: string): boolean {
+  return routePrefix === '' || (typeof routePrefix === 'string'
+    && /^\/(?!\/)[a-zA-Z0-9_./:-]+$/u.test(routePrefix)
+    && !routePrefix.includes('//') && !routePrefix.split('/').some(part => part === '.' || part === '..'))
+}
+
 export class Transport {
   readonly #base: string
   readonly #options: ClientOptions
@@ -661,10 +668,7 @@ export class Transport {
   get profile(): string | undefined { return this.#options.profile }
 
   register(routePrefix: string, profile = this.profile): Transport {
-    if (routePrefix !== '' && (!/^\/(?!\/)[a-zA-Z0-9_./:-]+$/u.test(routePrefix)
-      || routePrefix.includes('//') || routePrefix.split('/').some(part => part === '.' || part === '..'))) {
-      throw new TypeError('Invalid register route prefix')
-    }
+    if (!validRegisterRoutePrefix(routePrefix)) throw new TypeError('Invalid register route prefix')
     const base = this.#base + routePrefix.replace(/\/$/u, '')
     return new Transport({ ...this.#options, baseUrl: base, profile })
   }
