@@ -1,6 +1,7 @@
 // Generated for Stack version 0.49.0, client version 0.49.0.
 // Source SHA-256 d15dca6625b5dfe8317b263d9d32e9a24ba5cd4124a51ffa93f9c07b8b1e309c
 import { assertClientVersion, type Transport, type Answer, type CallOptions, type JsonValue, type Operation, type Page, type RequestValues, type ResponseVariant, type WireBytes, type WireText } from "../core.ts"
+import { matchesTrace } from "../core.ts"
 import { validator } from "../schema.ts"
 
 export type Schema_EvidenceTypeResolveRequest = ({ "jurisdiction"?: (string); "requirementId": (string) })
@@ -33,11 +34,12 @@ const rules: Record<string, unknown> = Object.fromEntries([
 ])
 const routes: Record<string, Operation> = Object.create(null)
 const knownProblems: Record<string, { title: string; status: number; code: string }> = Object.fromEntries([["https://id.registrystack.org/problems/registry-discovery/invalid-request",{"title":"Invalid request","status":400,"code":"request.invalid"}],["https://id.registrystack.org/problems/registry-discovery/not-found",{"title":"Not found","status":404,"code":"request.not-found"}],["https://id.registrystack.org/problems/registry-discovery/result-bound-exceeded",{"title":"Result bound exceeded","status":422,"code":"request.result-bound-exceeded"}],["https://id.registrystack.org/problems/registry-discovery/unavailable",{"title":"Unavailable","status":503,"code":"service.unavailable"}]])
-function discoveryProblem(value: unknown): boolean {
+function discoveryProblem(value: unknown, headers: Headers): boolean {
   if (!value || typeof value !== "object") return false
-  const { type, title, status, code } = value as Record<string, unknown>
+  const { type, title, status, code, traceId } = value as Record<string, unknown>
   if (typeof type !== "string" || typeof title !== "string" || typeof status !== "number" || status < 400 || status >= 600) return false
   const known = Object.hasOwn(knownProblems, type) ? knownProblems[type] : undefined
+  if ((known || traceId !== undefined || headers.has("traceparent")) && !matchesTrace(headers, traceId)) return false
   if (known) return known.title === title && known.status === status && (code === undefined || known.code === code)
   const prefix = "https://id.registrystack.org/problems/registry-discovery/"
   const suffix = type.slice(prefix.length)
@@ -57,7 +59,7 @@ for (const [id, definition] of Object.entries(definitions)) {
   for (const [status, variants] of Object.entries(definition.responses)) {
     responses[Number(status)] = variants.map(variant => ({ ...variant, validate: variant.rule === undefined ? undefined : validator(rules, rules[variant.rule]) }))
   }
-  routes[id] = { ...definition, product: "discovery", responses, problemValidators: { default: discoveryProblem }, tracedProblems: ["default"] }
+  routes[id] = { ...definition, product: "discovery", responses, problemValidators: { default: discoveryProblem } }
 }
 
 export class Client {
