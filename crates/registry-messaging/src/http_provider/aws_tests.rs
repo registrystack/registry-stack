@@ -541,6 +541,12 @@ fn aws_secret_access_keys_with_inner_whitespace_or_non_ascii_are_refused() {
         };
         let error = error.to_string();
 
+        let input = std::str::from_utf8(value).expect("synthetic fixture is UTF-8");
+        assert!(
+            !error.contains(input),
+            "AWS credential rejection exposed the synthetic input"
+        );
+
         assert!(
             error.contains("authentication.secretAccessKeyRef"),
             "{error}"
@@ -549,7 +555,6 @@ fn aws_secret_access_keys_with_inner_whitespace_or_non_ascii_are_refused() {
             error.contains("secret:file/aws-secret-access-key"),
             "{error}"
         );
-        assert!(!error.contains("secret\t") && !error.contains("test secret"));
     }
 }
 
