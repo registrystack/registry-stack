@@ -1153,6 +1153,7 @@ fn openapi_document_has_no_drift() {
     let expected_paths = [
         "/health",
         "/ready",
+        "/openapi.json",
         "/v1/document-types",
         "/v1/render/{type}",
     ];
