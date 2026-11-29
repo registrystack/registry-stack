@@ -475,7 +475,7 @@ Leave off `Registry-Source-Profile` for an ordinary request with just the Casewo
 ## Build a browser client from checked routes
 
 Use a dedicated shared IPv4 loopback deployment for checked export. Start from
-the runtime above and use the following listener and gateway settings. Keep
+the runtime above and replace these four top-level settings. Keep
 the issuer's five endpoint URLs literal and HTTPS. Omit `keepHostFilters` from
 each upstream. The two Session binds and every module and page destination
 must use separate sockets.
@@ -494,8 +494,18 @@ gateway:
     checkPort: 8121
 ```
 
-Use the paired module definitions above. Add this entry to `modules` and
-keep the `pages` declaration from your runtime.
+Replace `modules` with the paired module definitions above. Add `staff` alongside `citizen`
+under the existing `signIns` mapping. Register a separate staff client with
+your issuer and configure its own secret and scopes.
+
+```yaml
+  staff:
+    clientId: staff-app
+    clientSecretRef: secret:file/staff-client-secret
+    scopes: [registry:read, casework:work]
+```
+
+Add this entry to `modules` and keep the `pages` declaration from your runtime.
 
 ```yaml
 - id: documents

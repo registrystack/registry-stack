@@ -1883,6 +1883,29 @@ mod tests {
                 assert_checked(text, &changed, &["registry"], Some(("transport-profile", refused, PROFILE)));
             }
 
+            let filter_path = format!("{MANAGER}/http_filters");
+            let mut changed = assembly.clone();
+            chain(&mut changed).remove(0);
+            assert_checked(
+                text,
+                &changed,
+                &["registry"],
+                Some((
+                    "assembly-mismatch",
+                    &filter_path,
+                    "Assemble the fragments from this runtime and verify the full Envoy configuration.",
+                )),
+            );
+
+            let mut changed = assembly.clone();
+            chain(&mut changed).insert(0, json!({"name": "fixture-host-filter"}));
+            assert_checked(
+                text,
+                &changed,
+                &["registry"],
+                Some(("transport-profile", &filter_path, PROFILE)),
+            );
+
             let mut changed = assembly.clone();
             let router = chain(&mut changed).last_mut().unwrap();
             router["typed_config"]["upstream_http_filters"] = json!([]);
@@ -1890,11 +1913,7 @@ mod tests {
                 text,
                 &changed,
                 &["registry"],
-                Some((
-                    "transport-profile",
-                    &format!("{MANAGER}/http_filters"),
-                    PROFILE,
-                )),
+                Some(("transport-profile", &filter_path, PROFILE)),
             );
 
             let mut changed = assembly.clone();
