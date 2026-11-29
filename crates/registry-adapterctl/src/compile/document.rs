@@ -120,6 +120,9 @@ pub(crate) fn assemble(
             json!(format!("{}.{}", operation.id.as_str(), record_type)),
         );
         let mut parameters = operation_parameters(operation, binding, fields, substituted);
+        if !operation.is_read() {
+            parameters.push(idempotency_key_parameter());
+        }
         parameters.push(contract_pin_parameter());
         members.insert("parameters".to_owned(), Value::Array(parameters));
         if operation.request_envelope.is_some() {
@@ -395,6 +398,20 @@ fn contract_pin_parameter() -> Value {
     })
 }
 
+fn idempotency_key_parameter() -> Value {
+    json!({
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": true,
+        "description": "Caller-supplied idempotency key identifying one exact write request.",
+        "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": registry_adapter::engine::exchange::MAX_IDEMPOTENCY_KEY_BYTES,
+        },
+    })
+}
+
 fn rebase_effective_contract_refs(schema: &mut Value) {
     match schema {
         Value::Object(object) => {
@@ -435,15 +452,25 @@ fn insert_protocol_response(
     description: &str,
     schema: &str,
 ) {
+    let protocol_ref = json!({"$ref": format!("#/components/schemas/{schema}")});
     let response = responses
         .entry(status.to_owned())
         .or_insert_with(|| json!({"description": description, "content": {}}));
     let Some(content) = response.get_mut("content").and_then(Value::as_object_mut) else {
         return;
     };
+    let merged = match content
+        .get("application/problem+json")
+        .and_then(|media| media.get("schema"))
+        .cloned()
+    {
+        Some(existing) if existing == protocol_ref => protocol_ref,
+        Some(existing) => json!({"anyOf": [existing, protocol_ref]}),
+        None => protocol_ref,
+    };
     content.insert(
         "application/problem+json".to_owned(),
-        json!({"schema": {"$ref": format!("#/components/schemas/{schema}")}}),
+        json!({"schema": merged}),
     );
 }
 
@@ -629,7 +656,7 @@ fn problem_responses(problems: &[Problem]) -> Map<String, Value> {
                 json!({
                     "description": problem.title,
                     "content": {
-                        "application/json": {"schema": {"$ref": "#/components/schemas/Problem"}}
+                        "application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}
                     },
                 })
             });
@@ -966,6 +993,7 @@ mod tests {
                     "required": false,
                     "schema": {"type": "string"},
                 },
+                idempotency_key_parameter(),
                 contract_pin_parameter(),
             ]),
             "the query parameters sort by name"
@@ -1188,6 +1216,7 @@ mod tests {
                     "required": false,
                     "schema": {"type": "string"},
                 },
+                idempotency_key_parameter(),
                 contract_pin_parameter(),
             ]),
             "the binding's filters join the pagination parameters in name order"
@@ -1488,14 +1517,15 @@ mod tests {
             "No case answers the request."
         );
         assert_eq!(
-            responses["409"]["content"]["application/json"]["schema"],
+            responses["409"]["content"]["application/problem+json"]["schema"],
             json!({"$ref": "#/components/schemas/Problem"})
         );
     }
 
     /// Every compiled operation answers the profile's problems beside its
     /// success response and the contract protocol's fixed 412 and 503. The
-    /// optional whole-contract pin is declared on every authored operation.
+    /// optional whole-contract pin is declared on every authored operation,
+    /// and writes declare the required Idempotency-Key header.
     #[test]
     fn error_responses_follow_the_problems_list() {
         let document = assemble(&profile(), &project(both_bindings())).expect("the assembly runs");
@@ -1516,7 +1546,7 @@ mod tests {
                 json!({
                     "description": "No case answers the request.",
                     "content": {
-                        "application/json": {
+                        "application/problem+json": {
                             "schema": {"$ref": "#/components/schemas/Problem"}
                         }
                     },
@@ -1530,16 +1560,55 @@ mod tests {
                 responses["503"]["content"]["application/problem+json"]["schema"]["$ref"],
                 "#/components/schemas/ContractUnavailableProblem"
             );
-            let pin = document["paths"][path][method]["parameters"]
+            let parameters = document["paths"][path][method]["parameters"]
                 .as_array()
-                .expect("parameters")
+                .expect("parameters");
+            let pin = parameters
                 .iter()
                 .find(|parameter| {
                     parameter["name"] == registry_adapter::engine::effective_contract::PIN_HEADER
                 })
                 .expect("whole-contract pin header");
             assert_eq!(pin, &contract_pin_parameter());
+            let key = parameters
+                .iter()
+                .find(|parameter| parameter["name"] == "Idempotency-Key");
+            if method == "get" {
+                assert!(key.is_none(), "read operations declare no Idempotency-Key");
+            } else {
+                assert_eq!(key, Some(&idempotency_key_parameter()));
+            }
         }
+    }
+
+    /// A profile problem at the same status as a protocol problem (such as
+    /// 503) stays in the contract alongside the protocol schema under anyOf.
+    #[test]
+    fn protocol_problem_merges_with_a_profile_problem_at_the_same_status() {
+        let mut declared = profile_value();
+        declared["problems"]
+            .as_array_mut()
+            .expect("problems list")
+            .push(json!({
+                "code": "cases.breaker",
+                "status": 503,
+                "title": "The circuit protecting the source is open.",
+                "classes": ["breaker.open"],
+            }));
+        let profile: AdapterProfile =
+            serde_json::from_value(declared).expect("the profile decodes");
+        let document = assemble(&profile, &project(both_bindings())).expect("the assembly runs");
+        let response = &document["paths"]["/v2/cases/case/{case_id}"]["get"]["responses"]["503"];
+        assert_eq!(
+            response["content"]["application/problem+json"]["schema"],
+            json!({
+                "anyOf": [
+                    {"$ref": "#/components/schemas/Problem"},
+                    {"$ref": "#/components/schemas/ContractUnavailableProblem"},
+                ]
+            })
+        );
+        assert!(response["content"].get("application/json").is_none());
     }
 
     #[test]
