@@ -287,6 +287,21 @@ impl JobRuntimeConfig {
         // platforms). A path that cannot be canonicalized is left to
         // the loader's own unreadable refusal.
         let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        Self::decode_runtime(Self::runtime_loader(declared), &absolute)
+    }
+
+    /// Read the operator file for the job host under the runtime path policy.
+    pub fn load_trusted(
+        path: &std::path::Path,
+        declared: registry_platform_config::DeclaredPosture,
+    ) -> Result<Self, registry_platform_config::RuntimeConfigError> {
+        Self::decode_runtime(
+            Self::runtime_loader(declared).require_trusted_ownership(),
+            path,
+        )
+    }
+
+    fn runtime_loader(declared: registry_platform_config::DeclaredPosture) -> RuntimeConfigLoader {
         RuntimeConfigLoader::new(
             RuntimeEnvelope {
                 api_version: registry_adapter_core::ADAPTER_JOB_RUNTIME_API_VERSION,
@@ -295,8 +310,13 @@ impl JobRuntimeConfig {
             declared,
         )
         .removed_keys(registry_adapter_core::ADAPTER_REMOVED_KEYS)
-        .load::<Self>(&absolute)
-        .and_then(|loaded| {
+    }
+
+    fn decode_runtime(
+        loader: RuntimeConfigLoader,
+        path: &std::path::Path,
+    ) -> Result<Self, registry_platform_config::RuntimeConfigError> {
+        loader.load::<Self>(path).and_then(|loaded| {
             let mut config = loaded.config;
             config.posture = loaded.posture;
             config.development = loaded.development;
@@ -304,7 +324,7 @@ impl JobRuntimeConfig {
                 &config.core.endpoints,
                 &mut config.posture,
             );
-            config.posture.decide(&absolute)?;
+            config.posture.decide(path)?;
             if let Some(store) = &config.store {
                 store
                     .database_config()
@@ -320,7 +340,7 @@ impl JobRuntimeConfig {
                         };
                         let (message, action) = job_store_transport_diagnostic(&error);
                         registry_platform_config::RuntimeConfigError::at_pointer(
-                            &absolute,
+                            path,
                             error.code(),
                             pointer,
                             message,
@@ -328,7 +348,7 @@ impl JobRuntimeConfig {
                         )
                     })?;
             }
-            config.check_secret_references(&absolute)?;
+            config.check_secret_references(path)?;
             Ok(config)
         })
     }

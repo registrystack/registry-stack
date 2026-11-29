@@ -379,10 +379,12 @@ export ODK_EMAIL=check-contracts ODK_PASSWORD=check-contracts
 # credentials the way a loop start does, without opening the listener. The
 # gate stands in synthetic owner-only secret files under a throwaway
 # file-provider root, beside a copy of the example runtime that names it.
-hook_check_root=$(mktemp -d "${CARGO_TARGET_DIR}/check-contracts-hook.XXXXXX")
+hook_scratch=$(realpath -- "${TMPDIR:-/tmp}")
+hook_check_root=$(mktemp -d "$hook_scratch/check-contracts-hook.XXXXXX")
 cleanup_hook_check() {
   rm -f -- "$hook_check_root/secrets/kobo-hook-username" \
-    "$hook_check_root/secrets/kobo-hook-password" "$hook_check_root/runtime.yaml"
+    "$hook_check_root/secrets/kobo-hook-password" "$hook_check_root/runtime.yaml" \
+    "$hook_check_root/coordinator-runtime.yaml"
   rmdir -- "$hook_check_root/secrets" "$hook_check_root"
 }
 trap cleanup_hook_check EXIT
@@ -390,9 +392,9 @@ mkdir -m 0700 "$hook_check_root/secrets"
 for hook_secret in kobo-hook-username kobo-hook-password; do
   (umask 077 && printf 'check-contracts' >"$hook_check_root/secrets/$hook_secret")
 done
-sed "s|root: /run/secrets/adapter-job|root: $hook_check_root/secrets|" \
+(umask 077 && sed "s|root: /run/secrets/adapter-job|root: $hook_check_root/secrets|" \
   products/adapter/examples/kobotoolbox-job/job-runtime.hook.example.yaml \
-  >"$hook_check_root/runtime.yaml"
+  >"$hook_check_root/runtime.yaml")
 if ! grep -q "root: $hook_check_root/secrets" "$hook_check_root/runtime.yaml"; then
   printf 'The hook example runtime no longer names /run/secrets/adapter-job; update this gate.\n' >&2
   exit 1
@@ -406,11 +408,13 @@ PATH="$HOME/.cargo/bin:$PATH" cargo run --locked -p registry-adapter-job \
   --project products/adapter/examples/kobotoolbox-job/project.yaml >/dev/null
 # The signed Coordinator event example needs the destination feature in the host
 # that reads it.
+install -m 0600 products/adapter/examples/kobotoolbox-job/job-runtime.coordinator.example.yaml \
+  "$hook_check_root/coordinator-runtime.yaml"
 PATH="$HOME/.cargo/bin:$PATH" cargo run --locked -p registry-adapter-job \
   --features signed-coordinator-event --bin adapter-job -- check \
   products/adapter/examples/kobotoolbox-job/job.coordinator.yaml \
   --pack products/adapter/packs/kobotoolbox/pack.yaml \
-  --runtime products/adapter/examples/kobotoolbox-job/job-runtime.coordinator.example.yaml \
+  --runtime "$hook_check_root/coordinator-runtime.yaml" \
   --profile products/adapter/examples/kobotoolbox-job/profile.yaml \
   --project products/adapter/examples/kobotoolbox-job/project.yaml >/dev/null
 "$adapterctl_bin" job check products/adapter/packs/odk-central/pack.yaml \
