@@ -14,7 +14,8 @@ import {
   startSessionGateway,
   type LocalIssuer,
 } from './fixtures.ts'
-import { fetchFixture, fixtureOrigin, readFixtureContract } from './fixture-http.ts'
+import { fixtureOrigin } from './fixture-http.ts'
+import { fetchFixtureContract } from './fixture-contract.ts'
 import type { LiveManifest } from './manifest.ts'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
@@ -1335,11 +1336,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
     // 7. Export the live Adapter's effective contract and start registry-mcp
     //    against the running Adapter binary.
     throwIfAborted(signal)
-    const contractResponse = await fetchFixture(adapterUrl, 'adapterContract', {
-      headers: { authorization: `Bearer ${adapterReaderTokens.adapter!}` },
-      signal,
-    })
-    const contractDocument = await readFixtureContract(contractResponse)
+    const contractDocument = await fetchFixtureContract(adapterUrl, adapterReaderTokens.adapter!, signal)
     const mcpPort = await freePort()
     const mcpOrigin = `http://127.0.0.1:${mcpPort}`
     const mcpResource = `${mcpOrigin}/mcp`
