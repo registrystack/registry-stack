@@ -284,8 +284,12 @@ A kept filter runs after the session check and sees the person's bearer token on
 Keep only filters that preserve the path, route cache and authorization header.
 All host filters are switched off on every `/session/` route, including its reserved catch-all.
 
+Use an explicit file log format limited to literals and stream statistics on all public listeners, including gateways without a paired route.
+Apply the [access-log example](#pair-casework-with-its-breg-source) at every scope where you enable logging.
+This keeps callback query values and credential headers out of the logs.
+
 {/* Evidence: crates/registry-session/src/gateway.rs routes;
-    crates/registry-session/src/gateway/verify.rs verify_chain;
+    crates/registry-session/src/gateway/verify.rs verify_chain, verify_access_log;
     crates/registry-session/README.md. */}
 
 Verify the result before deploying:
