@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process'
-import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -50,6 +50,20 @@ function entryPresent(path: string): boolean {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
     throw error
   }
+}
+
+function precompiledOpenApiPresent(path: string): boolean {
+  let stat
+  try {
+    stat = statSync(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+  if (!stat.isFile()) {
+    throw new Error('Precompiled OpenAPI contract ' + path + ' must be a regular file.')
+  }
+  return true
 }
 
 function readBoundedRegularFileUtf8(path: string, maxBytes: number): string {
@@ -118,7 +132,7 @@ function selectProjectSource(member: string, project: string): ProjectSource {
     throw new Error('Unsupported project.yaml for ' + member + ': expected AdapterProject (' + projectManifest + ').')
   }
   const compiled = join(project, 'generated', 'openapi.json')
-  if (entryPresent(compiled)) return { kind: 'adapter', compiledOpenApi: compiled }
+  if (precompiledOpenApiPresent(compiled)) return { kind: 'adapter', compiledOpenApi: compiled }
   if (entryPresent(join(project, 'pack.yaml'))) return { kind: 'adapter' }
   throw new Error('Adapter project ' + member + ' has no generated/openapi.json and no pack.yaml beside project.yaml. Run adapterctl compile first.')
 }

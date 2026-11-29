@@ -25,7 +25,6 @@ function isAmbiguousPlainNumber(text: string): boolean {
 }
 
 function classifyDocumentError(code: string): string {
-  if (code === 'DUPLICATE_KEY') return 'duplicate YAML mapping key'
   if (code === 'BAD_ALIAS') return 'YAML anchors and aliases are not allowed'
   if (code === 'MULTIPLE_ANCHORS') return 'YAML anchors are not allowed'
   if (code === 'TAG_RESOLVE_FAILED' || code === 'BAD_COLLECTION_TYPE' || code === 'MULTIPLE_TAGS') {
@@ -49,7 +48,8 @@ export function parseYamlManifestHeader(source: string): YamlManifestHeader {
     version: '1.2',
     schema: 'core',
     strict: true,
-    uniqueKeys: true,
+    // Disable the parser's O(n^2) per-entry key scan; the single linear AST walk below is the duplicate authority.
+    uniqueKeys: false,
     merge: false,
     resolveKnownTags: false,
     logLevel: 'silent',
