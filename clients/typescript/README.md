@@ -232,6 +232,74 @@ every module of a service shares one base URL, so those calls would reach whiche
 module the gateway maps `/health` to.
 Wallet exchanges and discovery metadata use the OID4VCI protocol directly.
 
+## Call the Adapter
+
+Each Adapter project compiles its own `generated/openapi.json` facade contract.
+The package includes a generated client for the default `dhis2-tracker` example
+under `@registrystack/client/products/adapter-dhis2-tracker`, and
+`registry-generate` generates typed clients for any Adapter project.
+
+Build the client from a `Transport` with a bearer token function that returns a
+trusted-machine token for each call:
+
+```ts
+import { Transport, allPages } from '@registrystack/client/core'
+import { Client } from '@registrystack/client/products/adapter-dhis2-tracker'
+
+const adapter = new Client(new Transport({
+  baseUrl: 'https://adapter.example.org',
+  token: () => service.currentAccessToken(),
+}))
+
+const { data: contract } = await adapter.call('adapter-effective-contract')
+const { data: person } = await adapter.call('records-get.person', {
+  path: { record_id: 'person-1' },
+  headers: { 'x-registry-adapter-contract': contract.digest },
+})
+const people = await allPages(cursor =>
+  adapter.records_search_personPage({ query: { limit: 25 } }, cursor))
+const created = await adapter.call('records-create.person', {
+  body: {
+    data: {
+      recordIdentifier: 'person-2',
+      domainData: { org_unit: 'OU-1', tracked_entity_type: 'person' },
+    },
+  },
+  headers: { 'x-registry-adapter-contract': contract.digest },
+})
+```
+
+Write operations send your `idempotencyKey` or a generated UUID in the
+`Idempotency-Key` header (formatted as a quoted Structured Field String when the
+contract declares the GovStack Write pattern). Pass the effective contract
+digest in `headers['x-registry-adapter-contract']` to fail closed with HTTP 412
+if the served contract has changed.
+
+To generate a client for your own Adapter project, pass the project directory
+through the same `--register <member>=<path>` option as a BReg project:
+
+```sh
+npx --no-install registry-generate \
+  --register tracker=./projects/dhis2-tracker \
+  --route-prefix tracker=/tracker \
+  --output ./src/service.ts
+```
+
+Selection rule: `registry-generate` treats a project directory as an Adapter
+project when it contains `project.yaml` declaring
+`apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1` and
+`kind: AdapterProject` (and no `registry.yaml`). If `generated/openapi.json` is
+already present in that directory, the generator reads it directly. Otherwise,
+if the directory contains `pack.yaml`, the generator compiles it with
+`adapterctl compile` (`RSTACK_ADAPTERCTL_BIN` or `adapterctl` on `PATH`,
+requiring a compatible minor version before 1.0). A directory that carries both
+`registry.yaml` and `project.yaml`, an Adapter project with `--author-profile`,
+or an uncompiled Adapter project without a local `pack.yaml` is refused.
+
+Adapter members are exposed only on `createRegistryServerClient`, never on
+`createRegistryClient`, because the Adapter serves trusted-machine bearer tokens
+and does not support browser session delegation.
+
 ## Generate a service
 
 Install the package in your application with Node 24.
@@ -798,8 +866,9 @@ your own project, review the pointed schema and pass
 source SHA-256 and the sites mapped to `JsonValue`.
 
 The included clients cover Casework, Coordinator, Discovery, Document Store,
-Evidence, Evidence OpenID4VP, Messaging, Render, Scheduling, and the two BReg
-examples. The Evidence OID4VCI module supports back-office credential offers.
+Evidence, Evidence OpenID4VP, Messaging, Render, Scheduling, the two BReg
+examples, and the default Adapter example (`dhis2-tracker`). The Evidence OID4VCI
+module supports back-office credential offers.
 
 For a browser smoke test, serve the built package directory on loopback over HTTP and open
 `browser-test.html`. The page uses a fake transport and reports its result in
