@@ -321,9 +321,9 @@ enum IdentityTarget {
     /// Runs each selected product's own `generate identity-facts` command and
     /// merges the facts with the deployment file. Select every product that
     /// admits tokens from the issuer with its flags. Supported services are
-    /// BReg, Casework, Evidence, Messaging, Scheduling, Document Store,
-    /// Render, Adapter, Coordinator, Evidence OID4VCI, both Evidence OID4VP
-    /// roles, BReg MCP and Registry MCP.
+    /// Base Registry Engine (BReg), Casework, Evidence, Messaging, Scheduling,
+    /// Document Store, Render, Adapter, Coordinator, Evidence OID4VCI, both
+    /// Evidence OID4VP roles, Base Registry Engine MCP and Registry MCP.
     Thunderid(Box<ThunderidArguments>),
 }
 
@@ -435,10 +435,10 @@ struct ThunderidArguments {
     /// Evidence OID4VP Evidence issuer entry id, overriding --issuer.
     #[arg(long, value_name = "ID", requires = "oid4vp_evidence_runtime_config")]
     oid4vp_evidence_issuer: Option<String>,
-    /// BReg MCP runtime configuration file.
+    /// Base Registry Engine MCP runtime configuration file.
     #[arg(long, value_name = "FILE")]
     breg_mcp_runtime_config: Option<PathBuf>,
-    /// BReg MCP issuer entry id, overriding --issuer.
+    /// Base Registry Engine MCP issuer entry id, overriding --issuer.
     #[arg(long, value_name = "ID", requires = "breg_mcp_runtime_config")]
     breg_mcp_issuer: Option<String>,
     /// Registry MCP runtime configuration file.
