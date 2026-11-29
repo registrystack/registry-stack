@@ -26,9 +26,9 @@ fn receipt(directory: &std::path::Path, casework: &str) -> PathBuf {
         json!({
             "personAudience": {"audience": PERSON_AUDIENCE, "products": ["breg", "documents"]},
             "sessionApps": {
-                "citizen-app": {"products": ["breg"], "audiences": [PERSON_AUDIENCE]},
+                "citizen-app": {"products": ["breg", "documents"], "audiences": [PERSON_AUDIENCE]},
                 "staff-app": {
-                    "products": ["breg", "casework"],
+                    "products": ["breg", "casework", "documents"],
                     "audiences": [PERSON_AUDIENCE, casework]
                 }
             }
@@ -141,10 +141,9 @@ async fn a_receipt_that_matches_passes_and_a_typo_fails_naming_the_kind() {
 
 #[tokio::test]
 async fn a_person_module_that_is_not_a_member_product_fails_the_receipt_check() {
-    // `scheduling` and `documents` both ride the person audience, and the
-    // receipt lists only `breg` as a member of it.
+    // The module id does not decide which product the receipt must list.
     let harness = Harness::start_with(Options {
-        edit: Box::new(|document| document.replace("- id: breg\n", "- id: scheduling\n")),
+        edit: Box::new(|document| document.replace("- id: breg\n", "- id: registry-api\n")),
         ..Options::default()
     })
     .await;
@@ -155,9 +154,9 @@ async fn a_person_module_that_is_not_a_member_product_fails_the_receipt_check() 
         json!({
             "personAudience": {"audience": PERSON_AUDIENCE, "products": ["breg"]},
             "sessionApps": {
-                "citizen-app": {"products": ["breg"], "audiences": [PERSON_AUDIENCE]},
+                "citizen-app": {"products": ["breg", "documents"], "audiences": [PERSON_AUDIENCE]},
                 "staff-app": {
-                    "products": ["breg", "casework"],
+                    "products": ["breg", "casework", "documents"],
                     "audiences": [PERSON_AUDIENCE, CASEWORK_AUDIENCE]
                 }
             }
@@ -171,7 +170,7 @@ async fn a_person_module_that_is_not_a_member_product_fails_the_receipt_check() 
     );
     assert_eq!(code, 1, "{stderr}");
     assert!(stderr.contains("person-module-not-a-member"), "{stderr}");
-    assert!(stderr.contains("scheduling"), "{stderr}");
+    assert!(stderr.contains("/modules/1/product"), "{stderr}");
     assert!(stderr.contains("documents"), "{stderr}");
 }
 
@@ -185,9 +184,9 @@ async fn a_receipt_entry_that_is_not_a_string_fails_the_receipt_check() {
         json!({
             "personAudience": {"audience": PERSON_AUDIENCE, "products": ["breg", "documents"]},
             "sessionApps": {
-                "citizen-app": {"products": ["breg"], "audiences": [PERSON_AUDIENCE, 7]},
+                "citizen-app": {"products": ["breg", "documents"], "audiences": [PERSON_AUDIENCE, 7]},
                 "staff-app": {
-                    "products": ["breg", "casework"],
+                    "products": ["breg", "casework", "documents"],
                     "audiences": [PERSON_AUDIENCE, CASEWORK_AUDIENCE]
                 }
             }

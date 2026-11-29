@@ -92,7 +92,7 @@ impl ScalarHook for EnvoyReading {
 /// configuration.
 struct Expected {
     authority: String,
-    /// The service's three filters, in chain order.
+    /// The service's filters, in chain order.
     filters: Vec<Value>,
     /// Every generated route in order. The first [`PUBLIC_PATHS`] entries are
     /// the service's public routes.
@@ -108,6 +108,8 @@ struct Expected {
     /// The clusters only generated routes may reach: every module and page
     /// upstream and the service's own two.
     protected: Vec<String>,
+    /// Upstream clusters that receive paired credentials directly.
+    paired_clusters: Vec<String>,
 }
 
 impl Expected {
@@ -173,6 +175,13 @@ impl Expected {
             kept,
             prefixes,
             protected,
+            paired_clusters: config
+                .modules
+                .iter()
+                .filter(|module| module.source_module.is_some())
+                .filter_map(|module| module.upstream.as_ref())
+                .map(|upstream| upstream.cluster.as_str().to_owned())
+                .collect(),
         })
     }
 
@@ -186,7 +195,7 @@ impl Expected {
 ///
 /// The file is read as Envoy reads it or refused. Listeners, routes and
 /// filters must be written inline. Every connection manager that could serve
-/// the public authority holds the service's three filters, as generated, at
+/// the public authority holds the service's filters, as generated, at
 /// the head of its chain, lists every host filter in `gateway.hostFilters`,
 /// takes the generated mapper first, and serves the generated routes, as
 /// generated and in order, first in a virtual host whose only domain is the
@@ -229,11 +238,16 @@ pub fn verify_assembled(
         }
     }
     runtime_layers(&document, &mut findings);
+    credential_logs(&document, &mut findings);
+    verify_paired_clusters(&expected, &document, &mut findings);
     let managers = listener_managers(&document, &mut findings);
     stray_managers(&document, &managers, &mut findings);
     let mut served = false;
     for (place, manager) in &managers {
         if !can_serve(manager, &expected.authority) {
+            if !expected.paired_clusters.is_empty() {
+                verify_internal_clusters(&expected, manager, place, &mut findings);
+            }
             continue;
         }
         served = true;
@@ -256,6 +270,80 @@ pub fn verify_assembled(
         Ok(loaded.posture)
     } else {
         Err(GatewayError::Assembled(findings))
+    }
+}
+
+fn verify_paired_clusters(expected: &Expected, document: &Value, findings: &mut Vec<String>) {
+    let clusters = document
+        .pointer("/static_resources/clusters")
+        .and_then(Value::as_array);
+    for name in &expected.paired_clusters {
+        let mut definitions = clusters
+            .into_iter()
+            .flatten()
+            .filter(|cluster| name_of(cluster) == name);
+        match (definitions.next(), definitions.next()) {
+            (Some(cluster), None) if !mentions(cluster, "http_filters") => {}
+            (Some(_), None) => findings.push(format!(
+                "cluster {name} configures upstream HTTP filters after the paired credential check"
+            )),
+            _ => findings.push(format!(
+                "paired upstream cluster {name} requires exactly one static definition"
+            )),
+        }
+    }
+}
+
+/// The public listener check verifies its own generated routes. Other
+/// listeners must prove that their static routes cannot use a paired cluster.
+fn verify_internal_clusters(
+    expected: &Expected,
+    manager: &Value,
+    place: &str,
+    findings: &mut Vec<String>,
+) {
+    let config = manager.get("route_config").unwrap_or(&Value::Null);
+    let paired = |name: &str| {
+        expected
+            .paired_clusters
+            .iter()
+            .any(|cluster| cluster == name)
+    };
+    let names_paired = |value: &Value, member: &str| text(value, member).is_some_and(&paired);
+    let unsafe_mirror = |value: &Value| {
+        array(value, "request_mirror_policies")
+            .iter()
+            .any(|policy| names_paired(policy, "cluster") || policy.get("cluster_header").is_some())
+    };
+    let unsafe_route = |route: &Value| {
+        let Some(action) = route.get("route") else {
+            return false;
+        };
+        let selects_cluster = [
+            "cluster_header",
+            "cluster_specifier_plugin",
+            "inline_cluster_specifier_plugin",
+        ]
+        .iter()
+        .any(|member| action.get(*member).is_some());
+        let weighted = action.get("weighted_clusters").unwrap_or(&Value::Null);
+        selects_cluster
+            || names_paired(action, "cluster")
+            || unsafe_mirror(action)
+            || array(weighted, "clusters").iter().any(|cluster| {
+                names_paired(cluster, "name") || cluster.get("cluster_header").is_some()
+            })
+    };
+    if unsafe_mirror(config)
+        || array(config, "virtual_hosts").iter().any(|host| {
+            unsafe_mirror(host)
+                || host.get("matcher").is_some()
+                || array(host, "routes").iter().any(unsafe_route)
+        })
+    {
+        findings.push(format!(
+            "{place} can reach a paired upstream cluster outside its generated route"
+        ));
     }
 }
 
@@ -474,10 +562,14 @@ fn name_of(value: &Value) -> &str {
 }
 
 fn names_marker(value: Option<&Value>) -> bool {
+    names_header(value, ANSWER_MARKER_HEADER)
+}
+
+fn names_header(value: Option<&Value>, header: &str) -> bool {
     value.and_then(Value::as_array).is_some_and(|names| {
         names.iter().any(|name| {
             name.as_str()
-                .is_some_and(|name| name.eq_ignore_ascii_case(ANSWER_MARKER_HEADER))
+                .is_some_and(|name| name.eq_ignore_ascii_case(header))
         })
     })
 }
@@ -511,6 +603,57 @@ fn mentions(value: &Value, needle: &str) -> bool {
         Value::Object(map) => map
             .iter()
             .any(|(key, child)| holds(key) || mentions(child, needle)),
+        _ => false,
+    }
+}
+
+fn credential_logs(value: &Value, findings: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                if matches!(key.as_str(), "access_log" | "upstream_log") {
+                    if log_can_read_credentials(child) {
+                        findings.push(format!(
+                            "{key} references a credential header or an external format the check cannot read"
+                        ));
+                    }
+                } else {
+                    credential_logs(child, findings);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                credential_logs(item, findings);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn log_can_read_credentials(value: &Value) -> bool {
+    match value {
+        Value::String(format) => {
+            let format = format.to_ascii_lowercase();
+            let credentials = [
+                AUTHORIZATION_HEADER,
+                SOURCE_AUTHORIZATION_HEADER,
+                COOKIE_HEADER,
+                "set-cookie",
+            ];
+            credentials.contains(&format.as_str())
+                || format.split('%').skip(1).step_by(2).any(|command| {
+                    command.split_once('(').is_some_and(|(_, args)| {
+                        args.split(['?', ')', ','])
+                            .any(|name| credentials.contains(&name.trim()))
+                    })
+                })
+        }
+        Value::Array(items) => items.iter().any(log_can_read_credentials),
+        Value::Object(map) => map.iter().any(|(key, value)| {
+            (key == "text_format_source" && text(value, "inline_string").is_none())
+                || log_can_read_credentials(value)
+        }),
         _ => false,
     }
 }
@@ -574,6 +717,11 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
         }
     }
     for (index, mapper) in mappers.iter().enumerate().skip(expected.mappers.len()) {
+        if mentions(mapper, SOURCE_AUTHORIZATION_HEADER) {
+            findings.push(format!(
+                "local reply mapper {index} references {SOURCE_AUTHORIZATION_HEADER}"
+            ));
+        }
         if mapper
             .get("status_code")
             .and_then(status_value)
@@ -673,10 +821,16 @@ fn verify_chain(expected: &Expected, manager: &Value, findings: &mut Vec<String>
                 "the host filter {name} names the answer marker, which only the service may set"
             ));
         }
-        if expected.kept.iter().any(|kept| kept == name) && mentions(typed, AUTHORIZATION_HEADER) {
+        if mentions(filter, SOURCE_AUTHORIZATION_HEADER) {
             findings.push(format!(
-                "the host filter {name}, which a generated route keeps, names authorization: a \
-                 kept filter sees the person's bearer token and must not read or change it"
+                "the host filter {name} references {SOURCE_AUTHORIZATION_HEADER}, which only the session filters may handle"
+            ));
+        }
+        if expected.kept.iter().any(|kept| kept == name)
+            && (mentions(typed, AUTHORIZATION_HEADER) || mentions(typed, SOURCE_PROFILE_HEADER))
+        {
+            findings.push(format!(
+                "the host filter {name}, which a generated route keeps, names authorization or the source profile"
             ));
         }
     }
@@ -720,6 +874,23 @@ fn level_rules(value: &Value, place: &str, above_generated: bool, findings: &mut
                      which would replace or add a credential on them"
                 ));
             }
+        }
+        for header in [AUTHORIZATION_HEADER, SOURCE_AUTHORIZATION_HEADER] {
+            if names_header(value.get("request_headers_to_remove"), header) {
+                findings.push(format!(
+                    "{place} removes the {header} request header above the generated routes"
+                ));
+            }
+        }
+    }
+    for member in ["request_headers_to_add", "response_headers_to_add"] {
+        if value
+            .get(member)
+            .is_some_and(|entries| mentions(entries, SOURCE_AUTHORIZATION_HEADER))
+        {
+            findings.push(format!(
+                "{place} references {SOURCE_AUTHORIZATION_HEADER} in {member}"
+            ));
         }
     }
 }
@@ -1036,7 +1207,16 @@ mod tests {
             "response_headers_to_remove": ["registry-session-answer"],
         }));
         let reply = fragment_of(&generated, "local-reply.yaml");
-        json!({"static_resources": {"listeners": [{"name": "main", "filter_chains": [{"filters": [{
+        let clusters: Vec<_> = config
+            .modules
+            .iter()
+            .filter_map(|module| module.upstream.as_ref())
+            .map(|upstream| upstream.cluster.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(|name| json!({"name": name, "type": "STATIC"}))
+            .collect();
+        json!({"static_resources": {"clusters": clusters, "listeners": [{"name": "main", "filter_chains": [{"filters": [{
             "name": "envoy.filters.network.http_connection_manager",
             "typed_config": {
                 "@type": MANAGER_TYPE,
@@ -1051,6 +1231,126 @@ mod tests {
 
     fn assembled() -> Value {
         assembled_from(FIXTURE)
+    }
+
+    #[test]
+    fn isolation_rejects_a_paired_cluster_used_by_another_listener() {
+        let mut document = assembled();
+        listeners(&mut document).push(listener("internal", json!(["internal.example"]), json!([
+            {"name": "internal-task", "match": {"prefix": "/"}, "route": {"cluster": "casework"}}
+        ])));
+        refuses(&document, "paired upstream cluster");
+    }
+
+    #[test]
+    fn isolation_requires_one_static_paired_cluster_without_http_filters() {
+        let mut document = assembled();
+        let clusters = document["static_resources"]["clusters"]
+            .as_array_mut()
+            .unwrap();
+        let paired = clusters
+            .iter()
+            .find(|cluster| cluster["name"] == "casework")
+            .unwrap()
+            .clone();
+        clusters.push(paired);
+        refuses(&document, "exactly one static definition");
+
+        let mut document = assembled();
+        let clusters = document["static_resources"]["clusters"]
+            .as_array_mut()
+            .unwrap();
+        clusters.retain(|cluster| cluster["name"] != "casework");
+        refuses(&document, "exactly one static definition");
+
+        let mut document = assembled();
+        let clusters = document["static_resources"]["clusters"]
+            .as_array_mut()
+            .unwrap();
+        let paired = clusters
+            .iter_mut()
+            .find(|cluster| cluster["name"] == "casework")
+            .unwrap();
+        paired["typed_extension_protocol_options"] = json!({
+            "envoy.extensions.upstreams.http.v3.HttpProtocolOptions": {"http_filters": [{"name": "fixture"}]}
+        });
+        refuses(&document, "upstream HTTP filters");
+    }
+
+    #[test]
+    fn isolation_validates_the_head_filter_and_native_log_scopes() {
+        let mut document = assembled();
+        let filters = chain(&mut document);
+        assert_eq!(filters[0]["name"], SOURCE_STRIP_FILTER);
+        filters.swap(0, 1);
+        refuses(&document, SOURCE_STRIP_FILTER);
+        for (at, log) in [
+            (
+                "manager",
+                json!({"typed_config": {"log_format": {"json_format": {"sample": "%REQ(Cookie)%"}}}}),
+            ),
+            (
+                "router",
+                json!({"typed_config": {"additional_request_headers_to_log": ["Authorization"]}}),
+            ),
+            (
+                "router",
+                json!({"typed_config": {"log_format": {"text_format_source": {"filename": "/fixture/log-format"}}}}),
+            ),
+        ] {
+            let mut document = assembled();
+            if at == "manager" {
+                manager(&mut document)["access_log"] = json!([log]);
+            } else {
+                chain(&mut document).last_mut().unwrap()["typed_config"]["upstream_log"] =
+                    json!([log]);
+            }
+            refuses(&document, "credential");
+        }
+    }
+
+    #[test]
+    fn source_credentials_can_only_be_added_by_the_check_and_survive_the_paired_route() {
+        let fixture = FIXTURE;
+        let source = "registry-source-authorization";
+        let mut document = assembled_from(fixture);
+        assert!(verified_against(fixture, &document).is_ok());
+        let filters = manager(&mut document)["http_filters"].as_array().unwrap();
+        let sanitizes = filters
+            .iter()
+            .position(|filter| {
+                filter["typed_config"]["default_source_code"]["inline_string"]
+                    .as_str()
+                    .is_some_and(|script| script.contains(source))
+            })
+            .expect("the gateway sanitizes incoming source credentials");
+        let checks = filters
+            .iter()
+            .position(|filter| filter["name"] == "registry-session.check")
+            .unwrap();
+        assert!(sanitizes < checks);
+
+        let mut removed = document.clone();
+        route(&mut removed, "module-casework")["request_headers_to_remove"] =
+            json!(["cookie", source]);
+        assert!(verified_against(fixture, &removed).is_err());
+
+        for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
+            for (operation, value) in [
+                (
+                    "request_headers_to_add",
+                    json!([{"header":{"key": source, "value":"synthetic"}}]),
+                ),
+                ("request_headers_to_remove", json!([source])),
+            ] {
+                let mut changed = document.clone();
+                manager(&mut changed).pointer_mut(pointer).unwrap()[operation] = value;
+                assert!(
+                    verified_against(fixture, &changed).is_err(),
+                    "{pointer}/{operation}"
+                );
+            }
+        }
     }
 
     const MANAGER_TYPE: &str = "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager";
@@ -1310,7 +1610,7 @@ mod tests {
     #[test]
     fn the_check_filter_with_failure_mode_allow_fails() {
         let mut document = assembled();
-        chain(&mut document)[1]["typed_config"]["failure_mode_allow"] = json!(true);
+        chain(&mut document)[2]["typed_config"]["failure_mode_allow"] = json!(true);
         refuses(&document, "registry-session.check filter differs");
     }
 
@@ -1331,7 +1631,7 @@ mod tests {
             ),
         ] {
             let mut document = assembled();
-            *chain(&mut document)[1]
+            *chain(&mut document)[2]
                 .pointer_mut(pointer)
                 .expect("the member") = value;
             refuses(&document, "registry-session.check filter differs");
@@ -1341,12 +1641,12 @@ mod tests {
     #[test]
     fn the_check_filter_after_the_router_or_the_host_filters_fails() {
         let mut document = assembled();
-        let check = chain(&mut document).remove(1);
+        let check = chain(&mut document).remove(2);
         chain(&mut document).push(check);
         refuses(&document, "registry-session.check filter is at position");
         let mut document = assembled();
-        let strip = chain(&mut document).remove(2);
-        chain(&mut document).insert(3, strip);
+        let strip = chain(&mut document).remove(3);
+        chain(&mut document).insert(4, strip);
         refuses(
             &document,
             "registry-session.strip-cookies filter is at position",
@@ -1356,7 +1656,7 @@ mod tests {
     #[test]
     fn the_check_filter_in_another_connection_manager_fails() {
         let mut document = assembled();
-        let check = chain(&mut document).remove(1);
+        let check = chain(&mut document).remove(2);
         document["static_resources"]["listeners"]
             .as_array_mut()
             .expect("listeners")
@@ -1370,13 +1670,13 @@ mod tests {
     #[test]
     fn a_missing_csrf_or_cookie_strip_filter_fails() {
         let mut document = assembled();
-        chain(&mut document).remove(2);
+        chain(&mut document).remove(3);
         refuses(
             &document,
             "registry-session.strip-cookies filter is missing",
         );
         let mut document = assembled();
-        chain(&mut document).remove(0);
+        chain(&mut document).remove(1);
         refuses(&document, "registry-session.csrf filter");
     }
 
@@ -1627,7 +1927,9 @@ mod tests {
 
     #[test]
     fn a_file_with_no_session_connection_manager_fails() {
-        let found = findings(&json!({"static_resources": {"listeners": []}}));
+        let mut document = assembled();
+        listeners(&mut document).clear();
+        let found = findings(&document);
         assert!(
             found[0].contains("no HTTP connection manager serves the authority"),
             "{found:?}"
@@ -1755,7 +2057,7 @@ mod tests {
         refuses(&document, "VHDS");
         let mut document = assembled();
         chain(&mut document).insert(
-            3,
+            4,
             json!({"name": "host-ecds", "config_discovery": {"config_source": {"ads": {}}}}),
         );
         refuses(&document, "config_discovery");
@@ -1893,9 +2195,9 @@ mod tests {
     #[test]
     fn a_second_instance_of_a_session_filter_is_refused() {
         let mut document = assembled();
-        let mut second = chain(&mut document)[1].clone();
+        let mut second = chain(&mut document)[2].clone();
         second["typed_config"]["failure_mode_allow"] = json!(true);
-        chain(&mut document).insert(4, second);
+        chain(&mut document).insert(5, second);
         refuses(&document, "second");
     }
 
@@ -1937,7 +2239,7 @@ mod tests {
     #[test]
     fn a_host_filter_naming_the_answer_marker_is_refused() {
         let mut document = assembled();
-        chain(&mut document)[3]["typed_config"] = json!({
+        chain(&mut document)[4]["typed_config"] = json!({
             "@type": "type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation",
             "mutations": {"response_mutations": [{"append": {"header": {
                 "key": "Registry-Session-Answer", "value": "1",
@@ -1953,10 +2255,10 @@ mod tests {
             "default_source_code": {"inline_string": "function envoy_on_request(h) h:headers():remove('Authorization') end"},
         });
         let mut document = assembled();
-        chain(&mut document)[5]["typed_config"] = names_authorization.clone();
+        chain(&mut document)[6]["typed_config"] = names_authorization.clone();
         refuses(&document, "envoy.filters.http.rbac");
         let mut document = assembled();
-        chain(&mut document)[3]["typed_config"] = names_authorization;
+        chain(&mut document)[4]["typed_config"] = names_authorization;
         verified_against(FIXTURE, &document).expect("a filter no route keeps passes");
     }
 
@@ -2090,7 +2392,7 @@ mod tests {
     fn a_host_filter_not_listed_is_refused() {
         let mut document = assembled();
         chain(&mut document).insert(
-            4,
+            5,
             json!({"name": "host.rewrite", "typed_config": {
                 "@type": "type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua",
                 "default_source_code": {"inline_string": "function envoy_on_request(h) h:headers():replace(':path', '/legacy/') h:clearRouteCache() end"},
@@ -2120,7 +2422,7 @@ mod tests {
         refuses(&document, "router");
         let mut document = assembled();
         let router = chain(&mut document).pop().expect("router");
-        chain(&mut document).insert(3, router);
+        chain(&mut document).insert(4, router);
         refuses(&document, "router");
     }
 }

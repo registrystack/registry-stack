@@ -320,7 +320,56 @@
     },
     "ModuleConfig": {
       "additionalProperties": false,
-      "description": "One product a page calls, reached under one path prefix.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "audience": {
+                "const": "person"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "product": {
+                "enum": [
+                  "breg",
+                  "documents"
+                ]
+              }
+            },
+            "required": [
+              "product"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "sourceModule"
+            ]
+          },
+          "then": {
+            "properties": {
+              "product": {
+                "const": "casework"
+              },
+              "upstream": {
+                "properties": {
+                  "keepHostFilters": {
+                    "maxItems": 0
+                  }
+                }
+              }
+            },
+            "required": [
+              "product",
+              "signIns"
+            ]
+          }
+        }
+      ],
+      "description": "A product or host-specific module reached under one path prefix.",
       "else": {
         "properties": {
           "upstream": {
@@ -355,13 +404,22 @@
           "pattern": "^/(?!session(?:/|$))(?!.*[%\\\\?#])(?:(?!\\.\\.?(?:/|$))[!-\\.0-~]+(?:/|$))+$",
           "type": "string"
         },
+        "product": {
+          "$ref": "#/$defs/ModuleProduct",
+          "description": "The maintained product this route reaches. Required for person-audience\nmembers and for both routes in a Casework source binding."
+        },
         "signIns": {
-          "description": "The kinds that may call the module. Omitted, every kind may.",
+          "description": "The kinds that may call the module. Omitted, every kind may.\nA Casework module with a source explicitly names one or more kinds,\neach of which must also reach the source module.",
           "items": {
             "$ref": "#/$defs/LocalId"
           },
+          "minItems": 1,
           "type": "array",
           "uniqueItems": true
+        },
+        "sourceModule": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The BReg module supplying a Casework route's separate human source\ncredential. The reference is a module id in this file."
         },
         "upstream": {
           "$ref": "#/$defs/UpstreamConfig",
@@ -385,6 +443,21 @@
         }
       },
       "type": "object"
+    },
+    "ModuleProduct": {
+      "description": "Maintained products a module can declare, independent of the module's id.",
+      "enum": [
+        "adapter",
+        "breg",
+        "casework",
+        "coordinator",
+        "documents",
+        "evidence",
+        "messaging",
+        "render",
+        "scheduling"
+      ],
+      "type": "string"
     },
     "PageConfig": {
       "additionalProperties": false,
@@ -729,7 +802,7 @@
       "$ref": "#/$defs/WhoAmIConfig"
     },
     "modules": {
-      "description": "The products a page calls, each under one path prefix.",
+      "description": "The products and host modules a page calls, each under one path prefix.",
       "items": {
         "$ref": "#/$defs/ModuleConfig"
       },

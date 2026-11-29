@@ -258,12 +258,37 @@ gateway configuration asserts that prefix. Do not drop it from a hand-written on
 
 ### Modules on the person audience
 
-A module routed on `audience: person` must carry the name of a product that is a
-member of the person audience as its `id`. `registry-session check
---identity-receipt` refuses a person-audience module whose id is not one of the
-receipt's person-audience member products, and refuses a receipt that lists an entry
-that is not a string. A product with its own audience, such as a scheduling product,
-is written with that audience instead of `person`.
+Declare `product: breg` or `product: documents` on a module routed on
+`audience: person`. Add that declaration when migrating an existing module.
+The module `id` identifies the route. Give a host-specific module its own
+absolute audience URI and omit `product` and `sourceModule`.
+A dedicated audience can be shared by routes for the same declared product
+or by routes with no product declaration.
+`registry-session check --identity-receipt` checks each declared product's
+person-audience membership and the products and resolved audiences available
+to each sign-in application.
+
+### A Casework route with a BReg source
+
+Set `product: casework` and give the module its own audience. Set
+`sourceModule` to the `id` of a module declaring `product: breg` with a
+distinct audience. List at least one `signIns` kind. Each listed kind must
+also reach the source module. Write `product` and `sourceModule` literally.
+Use an upstream cluster exclusive to that paired route.
+
+A single, bounded `Registry-Source-Profile` selects the paired check on that
+route. Casework reads its own profile from `?accessProfile=` and authorizes
+source use. An ordinary call carries the Casework bearer alone. A paired
+call carries both bearers from the same live session. For those audiences
+the issuer must supply a single exact `aud` string at sign-in and renewal.
+
+The check gives expired credentials priority. It starts early renewal only
+while an issuer attempt fits in the check's remaining time. A check can
+return while a detached renewal settles a rotated grant. It releases the
+pair only after reading session liveness and both current expiries together.
+An expired grant without a refresh token ends the session and queues
+revocation of the other grant. A temporary renewal failure keeps the session
+and returns 503 if the check cannot obtain a valid pair.
 
 ### The public origin
 
@@ -302,8 +327,9 @@ it does not try to model the rest of Envoy.
   with any port or a trailing dot). Every public manager gets the full check, HTTP/3
   listeners included. An internal manager must name exact internal domains, none of
   them the authority's host; it is not checked further.
-- **Filter order.** The three filters (`registry-session.csrf`,
-  `registry-session.check`, `registry-session.strip-cookies`) go at the head of the
+- **Filter order.** The four filters (`registry-session.strip-source-authorization`,
+  `registry-session.csrf`, `registry-session.check`,
+  `registry-session.strip-cookies`) go at the head of the
   host's HTTP filter chain, ahead of the host's own filters, in that order, and
   appear once. The router ends the chain. An upgrade (`upgrade_configs`) may not
   bring its own filter list: upgrades use the main chain.
@@ -326,6 +352,11 @@ it does not try to model the rest of Envoy.
   cluster, virtual host or route configuration level. Every other route removes the
   answer marker and nothing adds it. Neither the generated virtual host nor the
   route configuration adds an `authorization` or `cookie` request header.
+- **Source credential.** The source-authorization filter removes the incoming
+  `registry-source-authorization` before the check. The paired route preserves
+  the check's injected value after authorization. A paired route switches every
+  host HTTP filter off and uses one exclusive static cluster with no upstream
+  HTTP filters. Keep credentials out of response formatting and access logs.
 - **Authority and ports.** `gateway.authority` is lower case, as a browser sends it.
   When it carries a port, the connection manager must not strip ports before routing
   (`strip_any_host_port`, `strip_matching_host_port` and

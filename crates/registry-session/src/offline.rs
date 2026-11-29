@@ -346,21 +346,26 @@ pub(crate) fn receipt_findings(
         .modules
         .iter()
         .enumerate()
-        .filter(|(_, module)| module.audience == crate::config::ModuleAudience::Person)
+        .filter(|(_, module)| {
+            runtime_person.is_some() && config.module_audience(module) == runtime_person
+        })
         .filter(|_| members.is_some());
     for (index, module) in person_modules {
         let members = members.as_deref().unwrap_or_default();
-        if !members.contains(&module.id.as_str()) {
+        if let Some(product) = module
+            .product
+            .filter(|product| !members.contains(&product.as_str()))
+        {
             findings.push(receipt_diagnostic(
                 "platform.session-check.person-module-not-a-member",
-                &format!("/modules/{index}"),
+                &format!("/modules/{index}/product"),
                 &format!(
-                    "the module {} is routed on the person audience, but the identity receipt \
-                     does not list a product of that name as a member of it",
-                    module.id.as_str()
+                    "the module declares {}, which the identity receipt does not list as a \
+                     member of the person audience",
+                    product.as_str()
                 ),
-                "Give the module the name of a person-audience member product as its id, or \
-                 route it on its own audience.",
+                "Declare membership for this product in the identity deployment, or route it \
+                 on its own audience.",
             ));
         }
     }
@@ -403,6 +408,44 @@ pub(crate) fn receipt_findings(
                  deployment grants its client.",
             ));
         }
+        let products = &receipt["sessionApps"][client_id]["products"];
+        let Some(products) = products
+            .as_array()
+            .and_then(|values| strings_of(values))
+            .filter(|products| {
+                products
+                    .iter()
+                    .enumerate()
+                    .all(|(index, value)| !products[..index].contains(value))
+            })
+        else {
+            findings.push(malformed_entry(&format!(
+                "/sessionApps/{client_id}/products"
+            )));
+            continue;
+        };
+        for (index, module) in config.modules.iter().enumerate() {
+            let Some(product) = module
+                .product
+                .filter(|_| module.admits(sign_in.id.as_str()))
+            else {
+                continue;
+            };
+            if !products.contains(&product.as_str()) {
+                findings.push(receipt_diagnostic(
+                    "platform.session-check.application-product-missing",
+                    &format!("/modules/{index}/product"),
+                    &format!(
+                        "the sign-in kind {} reaches {}, but the identity receipt does not grant \
+                         that product to its session application",
+                        sign_in.id.as_str(),
+                        product.as_str()
+                    ),
+                    "Add the product to the session application in the identity deployment, or \
+                     keep the sign-in kind off the module.",
+                ));
+            }
+        }
     }
     findings
 }
@@ -425,11 +468,11 @@ mod tests {
             },
             "sessionApps": {
                 "citizen-app": {
-                    "products": ["breg"],
+                    "products": ["breg", "documents"],
                     "audiences": ["https://api.example/person"]
                 },
                 "staff-app": {
-                    "products": ["breg", "casework"],
+                    "products": ["breg", "casework", "documents"],
                     "audiences": ["https://api.example/person", "https://casework.example/api"]
                 }
             }
@@ -446,6 +489,21 @@ mod tests {
     #[test]
     fn a_matching_receipt_passes() {
         assert_eq!(codes(&receipt()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_receipt_compares_declared_products_instead_of_route_ids() {
+        let config = crate::config::tests::load(&crate::config::tests::paired_document())
+            .expect("paired config");
+        let mut stated = receipt();
+        stated["sessionApps"]["citizen-app"]["products"] = json!(["breg", "documents"]);
+        stated["sessionApps"]["staff-app"]["products"] = json!(["breg", "casework", "documents"]);
+        assert!(receipt_findings(&config, &stated).is_empty());
+        stated["sessionApps"]["staff-app"]["products"] =
+            json!(["registry-api", "casework", "documents"]);
+        let findings = receipt_findings(&config, &stated);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].path, "/modules/0/product");
     }
 
     #[test]
@@ -499,7 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn a_module_on_the_person_audience_must_carry_a_member_product_as_its_id() {
+    fn a_module_on_the_person_audience_must_declare_a_member_product() {
         let mut other = receipt();
         other["personAudience"]["products"] = json!(["breg"]);
         let findings = receipt_findings(&config(), &other);
@@ -508,7 +566,7 @@ mod tests {
             findings[0].code,
             "platform.session-check.person-module-not-a-member"
         );
-        assert_eq!(findings[0].path, "/modules/1");
+        assert_eq!(findings[0].path, "/modules/1/product");
         assert!(findings[0].message.contains("documents"));
         let mut none = receipt();
         none["personAudience"]
