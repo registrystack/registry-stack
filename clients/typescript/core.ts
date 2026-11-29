@@ -71,6 +71,8 @@ export interface Operation {
   problemValidators?: Record<string, (value: unknown, headers: Headers) => boolean>
   tracedProblems?: string[]
   oauthErrorValidators?: Record<string, (value: unknown) => boolean>
+  /** Filter JSON within the exchange, using its resolved credential only for matching. */
+  filterJson?: (value: unknown, reflectsCredential: (value: unknown) => boolean) => unknown
   responses: Record<number, readonly ResponseVariant[]>
 }
 
@@ -813,6 +815,9 @@ export class Transport {
           if (!isJsonMedia(media)) throw failure('unexpected', 'media')
           data = decodeJson(raw)
           if (variant.validate && !variant.validate(data)) throw failure('unexpected', 'schema')
+          if (operation.filterJson) {
+            data = operation.filterJson(data, value => !!token && containsCredential(value, token))
+          }
           break
         case 'text':
           data = { text: decoder.decode(raw), mediaType: media }

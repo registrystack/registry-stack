@@ -144,6 +144,41 @@ test('discards gateway problem metadata that reflects the outgoing credential', 
     && !JSON.stringify(error).includes(credential))
 })
 
+test('filters rejected provider metadata against each request credential', async () => {
+  const toolCredential = 'synthetic-tool-placeholder'
+  const catalogCredential = 'synthetic-catalog-placeholder'
+  const credentials = [toolCredential, catalogCredential]
+  let requests = 0
+  const mcp = new McpClient({
+    baseUrl,
+    token: () => credentials[requests++]!,
+    fetch: async (_url, init) => {
+      const { id, method } = JSON.parse(String(init?.body))
+      if (method === 'tools/call') {
+        return Response.json({ jsonrpc: '2.0', id, result: { isError: true, content: [],
+          structuredContent: { error: { code: 'invalid-arguments', traceId: `trace-${toolCredential}` } },
+        } })
+      }
+      return Response.json({ jsonrpc: '2.0', id, error: { code: -32603, message: 'private fixture',
+        data: { error: { code: catalogCredential, traceId: 'catalog-trace' } },
+      } })
+    },
+  })
+  await Promise.all([
+    assert.rejects(mcp.callTool('list_my_review_tasks', {}), error => {
+      assert.ok(error instanceof RegistryError)
+      assert.deepEqual(error.problem, { code: 'invalid-arguments' })
+      return error.raw === undefined && error.outcomeUnknown && !JSON.stringify(error).includes(toolCredential)
+    }),
+    assert.rejects(mcp.listTools(), error => {
+      assert.ok(error instanceof RegistryError)
+      assert.deepEqual(error.problem, { code: 'mcp.json-rpc-error', rpcCode: -32603 })
+      return error.raw === undefined && !error.outcomeUnknown && !JSON.stringify(error).includes(catalogCredential)
+    }),
+  ])
+  assert.equal(requests, 2)
+})
+
 test('preserves a validated catalog failure code and trace without the message', async () => {
   const catalog = { ...exchanges.list, response: { ...exchanges.list.response, body: {
     jsonrpc: '2.0', id: 1, error: { code: -32603, message: 'private fixture',
