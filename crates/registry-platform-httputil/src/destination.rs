@@ -4706,6 +4706,45 @@ fn validate_destination_target(target: &str) -> Result<(), DestinationRequestErr
     Ok(())
 }
 
+/// Extract the written fixed path from an absolute HTTP(S) URL.
+///
+/// Pass the parsed form of the same URL. Callers enforce their own origin,
+/// credential, query and fragment policy on that parsed URL. An omitted path
+/// is the root. The written path must satisfy the fixed-path grammar and
+/// match the parsed request target exactly.
+pub fn authored_http_fixed_path<'a>(
+    written: &'a str,
+    parsed: &url::Url,
+) -> Result<&'a str, DestinationRequestError> {
+    let (scheme, remainder) = written
+        .split_once("://")
+        .ok_or(DestinationRequestError::InvalidTarget)?;
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
+        return Err(DestinationRequestError::InvalidTarget);
+    }
+    let (authority_and_path, _) =
+        remainder.split_at(remainder.find(['?', '#']).unwrap_or(remainder.len()));
+    let (authority, path) = authority_and_path.split_at(
+        authority_and_path
+            .find('/')
+            .unwrap_or(authority_and_path.len()),
+    );
+    if authority.is_empty()
+        || authority.contains('\\')
+        || authority
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err(DestinationRequestError::InvalidTarget);
+    }
+    let path = if path.is_empty() { "/" } else { path };
+    validate_fixed_destination_path(path)?;
+    if path != parsed.path() {
+        return Err(DestinationRequestError::NonCanonicalTarget);
+    }
+    Ok(path)
+}
+
 /// Validate one exact compiler-owned path as literal structural ASCII.
 ///
 /// Percent escapes belong only to the typed dynamic-segment renderer. Keeping
@@ -7892,6 +7931,32 @@ mod tests {
             assert!(
                 validate_fixed_destination_path(invalid).is_err(),
                 "expected fixed path alias to fail: {invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn authored_http_fixed_paths_follow_the_literal_grammar() {
+        for (written, expected) in [
+            ("https://receiver.example", "/"),
+            ("https://receiver.example/", "/"),
+            ("HTTPS://receiver.example:9443/a/b/", "/a/b/"),
+            ("http://[::1]:9000/v1/.well-known", "/v1/.well-known"),
+        ] {
+            let parsed = url::Url::parse(written).unwrap();
+            assert_eq!(authored_http_fixed_path(written, &parsed), Ok(expected));
+        }
+        for written in [
+            "https://receiver.example/a/./b",
+            "https://receiver.example/a/%2e/b",
+            "https://receiver.example/a//b",
+            "https://receiver.example/a;b",
+            "https://receiver.example/a/%41",
+        ] {
+            let parsed = url::Url::parse(written).unwrap();
+            assert!(
+                authored_http_fixed_path(written, &parsed).is_err(),
+                "{written}"
             );
         }
     }

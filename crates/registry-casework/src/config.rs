@@ -25,8 +25,9 @@ pub use registry_platform_config::{
     TlsTermination,
 };
 use registry_platform_httputil::destination::{
-    DestinationPolicyError, EventDestinationPolicy, EventDestinationRequestTemplate,
-    MAX_DESTINATION_REQUEST_HEADER_BYTES, MAX_DESTINATION_TARGET_BYTES,
+    authored_http_fixed_path, DestinationPolicyError, EventDestinationPolicy,
+    EventDestinationRequestTemplate, MAX_DESTINATION_REQUEST_HEADER_BYTES,
+    MAX_DESTINATION_TARGET_BYTES,
 };
 use registry_platform_httputil::select::{
     select_destination, DestinationSelectionError, TransportClass,
@@ -2098,11 +2099,16 @@ pub(crate) fn build_hook_destination(
             }
         }
     })?;
-    let path = if url.path().is_empty() {
-        "/"
-    } else {
-        url.path()
+    let path_refusal = |error| HookDestinationRefusal {
+        code: "config.invalid-value",
+        member: format!("{pointer}/url"),
+        dotted_path: format!("destinations.hooks.{id}.url"),
+        at_key: false,
+        message: format!("hook destination URL path is not an admissible fixed path: {error}"),
+        suggested_action: "Use a canonical ASCII URL path without empty segments ('//'), \
+                           dot segments, semicolons, or percent-encoding.",
     };
+    let path = authored_http_fixed_path(config.url.as_str(), &url).map_err(path_refusal)?;
     let request_template = EventDestinationRequestTemplate::signed_recipient_event_delivery(
         path,
         MAX_COMPLETION_BODY_BYTES,
@@ -2110,15 +2116,7 @@ pub(crate) fn build_hook_destination(
             + MAX_DESTINATION_REQUEST_HEADER_BYTES
             + MAX_COMPLETION_BODY_BYTES,
     )
-    .map_err(|error| HookDestinationRefusal {
-        code: "config.invalid-value",
-        member: format!("{pointer}/url"),
-        dotted_path: format!("destinations.hooks.{id}.url"),
-        at_key: false,
-        message: format!("hook destination URL path is not an admissible fixed path: {error}"),
-        suggested_action:
-            "Use a canonical ASCII URL path without empty segments ('//'), dot segments, semicolons, or percent-encoding.",
-    })?;
+    .map_err(path_refusal)?;
     policy
         .validate_request_template(&request_template)
         .map_err(|error| HookDestinationRefusal {
@@ -3699,6 +3697,16 @@ mod tests {
             (
                 "coordinator",
                 "https://coordinator.example.org/v1//review-completions",
+                "/destinations/hooks/coordinator/url",
+            ),
+            (
+                "coordinator",
+                "https://coordinator.example.org/v1/./review-completions",
+                "/destinations/hooks/coordinator/url",
+            ),
+            (
+                "coordinator",
+                "https://coordinator.example.org/v1/%2e/review-completions",
                 "/destinations/hooks/coordinator/url",
             ),
             (

@@ -223,13 +223,7 @@ fn destination_refusal(
                 1,
             )
             .err()
-            .map(|_| DestinationRefusal {
-                code: "config.invalid-value",
-                member: format!("{pointer}/url"),
-                message: "the hook URL path cannot form a fixed request target".to_owned(),
-                suggested_action:
-                    "Use a fixed URL path with ordinary, slash-separated path segments.",
-            })
+            .map(|_| fixed_path_refusal(pointer))
         }
         Err(UrlDestinationError::Refused(error)) => {
             let member = match error {
@@ -245,12 +239,22 @@ fn destination_refusal(
                 suggested_action: error.fix(),
             })
         }
+        Err(UrlDestinationError::InvalidPath) => Some(fixed_path_refusal(pointer)),
         Err(UrlDestinationError::InvalidBinding) => Some(DestinationRefusal {
             code: "config.invalid-value",
             member: format!("{pointer}/url"),
             message: "the hook URL carries a query or a fragment".to_owned(),
             suggested_action: "Remove the query and the fragment from the hook URL.",
         }),
+    }
+}
+
+fn fixed_path_refusal(pointer: &str) -> DestinationRefusal {
+    DestinationRefusal {
+        code: "config.invalid-value",
+        member: format!("{pointer}/url"),
+        message: "the hook URL path cannot form a fixed request target".to_owned(),
+        suggested_action: "Use a fixed URL path with ordinary, slash-separated path segments.",
     }
 }
 

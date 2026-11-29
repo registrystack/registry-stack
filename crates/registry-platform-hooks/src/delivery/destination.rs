@@ -15,9 +15,10 @@ use std::time::Duration;
 
 use registry_platform_crypto::delivery_signature::{sign, DeliveryKeys};
 use registry_platform_httputil::destination::{
-    DestinationProfile, DestinationRequestError, DestinationResponseError, DestinationSendError,
-    EventDestinationPolicy, EventDestinationRequest, EventDestinationRequestTemplate,
-    SignedEventHeaders, MAX_DESTINATION_REQUEST_HEADER_BYTES, MAX_DESTINATION_TARGET_BYTES,
+    authored_http_fixed_path, DestinationProfile, DestinationRequestError,
+    DestinationResponseError, DestinationSendError, EventDestinationPolicy,
+    EventDestinationRequest, EventDestinationRequestTemplate, SignedEventHeaders,
+    MAX_DESTINATION_REQUEST_HEADER_BYTES, MAX_DESTINATION_TARGET_BYTES,
 };
 use registry_platform_httputil::loopback::PrivateRange;
 use registry_platform_httputil::select::{
@@ -41,6 +42,9 @@ pub enum UrlDestinationError {
     /// request template.
     #[error("the hook destination binding is invalid")]
     InvalidBinding,
+    /// The written URL path cannot form a fixed request target.
+    #[error("the hook URL path cannot form a fixed request target")]
+    InvalidPath,
     /// The shared destination selector refused the URL, its transport, or
     /// its private ranges.
     #[error("the hook destination is refused: {0}")]
@@ -53,7 +57,7 @@ impl UrlDestinationError {
     #[must_use]
     pub fn code(&self) -> Option<&'static str> {
         match self {
-            Self::InvalidBinding => None,
+            Self::InvalidBinding | Self::InvalidPath => None,
             Self::Refused(error) => Some(error.code()),
         }
     }
@@ -320,7 +324,8 @@ pub fn url_destination_address(
 /// [`UrlDestinationError::Refused`] with the selector's refusal of the URL,
 /// transport, or range list, or [`UrlDestinationError::InvalidBinding`] for
 /// a URL that does not parse or carries user information, a query, or a
-/// fragment.
+/// fragment. Returns [`UrlDestinationError::InvalidPath`] if the written path
+/// cannot form a fixed request target.
 pub fn url_destination_address_selected(
     configured: &str,
     declared: Option<TransportClass>,
@@ -338,11 +343,9 @@ pub fn url_destination_address_selected(
     let selected = select_destination(&parsed, declared, allowed_private_cidrs)
         .map_err(UrlDestinationError::Refused)?;
     let profile = selected.profile();
-    let request_target = if parsed.path().is_empty() {
-        "/".to_owned()
-    } else {
-        parsed.path().to_owned()
-    };
+    let request_target = authored_http_fixed_path(configured, &parsed)
+        .map_err(|_| UrlDestinationError::InvalidPath)?
+        .to_owned();
     let mut origin = parsed;
     origin.set_path("");
     origin.set_query(None);
