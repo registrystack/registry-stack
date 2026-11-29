@@ -763,7 +763,13 @@ export class Transport {
         throw failure('unreachable', 'status', true)
       }
       const variants = operation.responses[response.status]
-      if (!variants) {
+      const variant = variants?.find(entry => entry.mediaType !== undefined &&
+        (mediaType(entry.mediaType) === media || (entry.mediaType === '*/*' && media !== '')))
+        ?? variants?.find(entry => entry.mode === 'empty')
+      // A status can carry both an ordinary response and a declared HTTP problem.
+      const declaredProblem = !variant && media === 'application/problem+json'
+        && operation.problemValidators?.[response.status] !== undefined
+      if (!variants || declaredProblem) {
         stage = 'schema'
         const problemStatus = operation.problemValidators?.[response.status] ? String(response.status) : 'default'
         const validate = operation.problemValidators?.[problemStatus]
@@ -796,9 +802,6 @@ export class Transport {
           : response.status >= 400 && (problem || oauthError) ? 'refused' : 'unexpected'
         throw failure(kind, response.status === 412 ? 'stale' : 'status')
       }
-      const variant = variants.find(entry => entry.mediaType !== undefined &&
-        (mediaType(entry.mediaType) === media || (entry.mediaType === '*/*' && media !== '')))
-        ?? variants.find(entry => entry.mode === 'empty')
       if (!variant) throw failure('unexpected', 'media')
       let data: unknown
       stage = 'schema'
