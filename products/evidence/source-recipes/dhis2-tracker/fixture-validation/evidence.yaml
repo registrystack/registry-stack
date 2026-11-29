@@ -3,7 +3,7 @@ kind: EvidenceProject
 project:
   id: dhis2-tracker-recipe-validation
   version: "1"
-selectorProfiles:
+lookups:
   validation-seed:
     maximumAggregateBytes: 8
     fields:

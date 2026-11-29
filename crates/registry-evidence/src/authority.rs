@@ -702,6 +702,28 @@ mod tests {
     }
 
     #[test]
+    fn committed_authority_state_fixture_passes_history_integrity_checks() {
+        let root = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(root.path().join(STATE_FILE))
+            .unwrap()
+            .write_all(include_bytes!(
+                "../../../products/evidence/testdata/normalized-authority/authority-state.json"
+            ))
+            .unwrap();
+        let entries = history(root.path()).expect("the compiled activation history is valid");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].sequence, 1);
+        assert_eq!(entries[0].document.target, "local");
+    }
+
+    #[test]
     fn check_only_authority_activates_with_no_profiles_and_installs_the_activation() {
         let (config, document, package) = check_only();
         document

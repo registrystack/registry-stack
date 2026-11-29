@@ -58,7 +58,7 @@ responseFormats:
   - sd-jwt-vc
   - sd-jwt-vc-batch
 maximumHolderBoundBatchSize: 4
-selectorProfiles:
+lookups:
   person-demographics-v1:
     maximumAggregateBytes: 420
     fields:
@@ -205,7 +205,7 @@ authorityProfiles:
           - holder-bound
         subjects:
           - role: subject
-            selectorProfile: person-demographics-v1
+            lookup: person-demographics-v1
             valueOrigin: request
       - requirement: urn:example:fixture:requirement:residence-region:v1
         purpose: fixture-routing
@@ -218,7 +218,7 @@ authorityProfiles:
           - holder-bound
         subjects:
           - role: subject
-            selectorProfile: residence-record-v1
+            lookup: residence-record-v1
             valueOrigin: request
       - requirement: urn:example:fixture:requirement:professional-licence-status:v1
         purpose: fixture-registration
@@ -231,7 +231,7 @@ authorityProfiles:
           - holder-bound
         subjects:
           - role: subject
-            selectorProfile: licence-register-v1
+            lookup: licence-register-v1
             valueOrigin: request
       - requirement: urn:example:fixture:requirement:legal-parent-relationship:v1
         purpose: fixture-enrolment
@@ -244,10 +244,10 @@ authorityProfiles:
           - holder-bound
         subjects:
           - role: child
-            selectorProfile: civil-record-reference-v1
+            lookup: civil-record-reference-v1
             valueOrigin: request
           - role: candidate-parent
-            selectorProfile: person-reference-v1
+            lookup: person-reference-v1
             valueOrigin: authenticated-grant
             valueClaims:
               person_reference: grant.candidate_parent.person_reference
@@ -263,7 +263,7 @@ requirements:
     subjectRoles:
       - role: subject
         cardinality: one
-        selectorProfiles:
+        lookups:
           - person-demographics-v1
     referenceFrameworks:
       - urn:example:fixture:framework:adult-status:v1
@@ -296,7 +296,7 @@ requirements:
     subjectRoles:
       - role: subject
         cardinality: one
-        selectorProfiles:
+        lookups:
           - residence-record-v1
     referenceFrameworks:
       - urn:example:fixture:framework:residence-region:v1
@@ -330,7 +330,7 @@ requirements:
     subjectRoles:
       - role: subject
         cardinality: one
-        selectorProfiles:
+        lookups:
           - licence-register-v1
     referenceFrameworks:
       - urn:example:fixture:framework:professional-licence:v1
@@ -401,11 +401,11 @@ requirements:
     subjectRoles:
       - role: child
         cardinality: one
-        selectorProfiles:
+        lookups:
           - civil-record-reference-v1
       - role: candidate-parent
         cardinality: one
-        selectorProfiles:
+        lookups:
           - person-reference-v1
     referenceFrameworks:
       - urn:example:fixture:framework:legal-parent-relationship:v1

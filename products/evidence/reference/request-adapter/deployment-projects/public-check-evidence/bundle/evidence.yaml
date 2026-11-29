@@ -27,6 +27,14 @@ authorityProfiles: {}
 issuer:
   uri: urn:example:issuer:certificate-check
 kind: EvidenceBundle
+lookups:
+  certificate-number:
+    fields:
+      number:
+        maximumBytes: 32
+        minimumBytes: 4
+        type: string
+    maximumAggregateBytes: 32
 project: certificate-check
 rateLimits:
   burstPerPrincipal: 16
@@ -87,21 +95,13 @@ requirements:
     subjectBinding: audience-scoped
     subjectRoles:
       - cardinality: one
-        role: certificate
-        selectorProfiles:
+        lookups:
           - certificate-number
+        role: certificate
     uri: urn:example:requirement:certificate-status:v1
     validitySeconds: 300
 responseFormats:
   - signed-jws
-selectorProfiles:
-  certificate-number:
-    fields:
-      number:
-        maximumBytes: 32
-        minimumBytes: 4
-        type: string
-    maximumAggregateBytes: 32
 service:
   providerId: urn:example:provider:certificate-check
   publicOrigin: http://127.0.0.1:8090

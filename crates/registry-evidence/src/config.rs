@@ -651,7 +651,7 @@ fn bundle_rule_code(pointer: &str) -> &'static str {
         "subjectBinding" => "evidence.bundle.invalid-subject-binding",
         "signing" => "evidence.bundle.invalid-signing",
         "responseFormats" => "evidence.bundle.invalid-response-formats",
-        "selectorProfiles" => "evidence.bundle.invalid-selector-profile",
+        "lookups" => "evidence.bundle.invalid-selector-profile",
         "sources" => "evidence.bundle.invalid-source",
         "sourceConnections" => "evidence.bundle.invalid-source-connection",
         "authorityProfiles" => "evidence.bundle.invalid-authority-profile",
@@ -902,6 +902,7 @@ pub struct EvidenceConfig {
     /// enabled here and permitted by the complete matched grant.
     #[serde(default = "default_response_formats")]
     pub response_formats: Vec<ResponseFormat>,
+    #[serde(rename = "lookups")]
     pub selector_profiles: OrderedMap<SelectorProfile>,
     pub sources: OrderedMap<SourceConfig>,
     /// Optional explicit resource owners, resolved into concrete source plans
@@ -1483,7 +1484,7 @@ impl EvidenceConfig {
             &self.selector_profiles,
             1,
             128,
-            "/selectorProfiles",
+            "/lookups",
             check_named_map_collisions,
             |profile| profile.validate(),
         )?;
@@ -1985,7 +1986,7 @@ impl EvidenceConfig {
                         .ok_or(ConfigError::Invalid(
                             "requirement references an unknown selector profile",
                         ))
-                        .at(format!("{at}/subjectRoles/{role_index}/selectorProfiles"))?;
+                        .at(format!("{at}/subjectRoles/{role_index}/lookups"))?;
                 }
             }
             validate_derivation_selector_inputs(requirement, &self.selector_profiles).at(&at)?;
@@ -2104,7 +2105,7 @@ impl EvidenceConfig {
                         .any(|profile| profile == &subject.selector_profile)
                     {
                         return invalid("authority grant selector profile is not allowed for role")
-                            .at(format!("{subject_at}/selectorProfile"));
+                            .at(format!("{subject_at}/lookup"));
                     }
                     let profile = self
                         .selector_profiles
@@ -2112,7 +2113,7 @@ impl EvidenceConfig {
                         .ok_or(ConfigError::Invalid(
                             "authority grant references an unknown selector profile",
                         ))
-                        .at(format!("{subject_at}/selectorProfile"))?;
+                        .at(format!("{subject_at}/lookup"))?;
                     subject.validate_value_claims(profile).at(&subject_at)?;
                     authorized_combinations.insert((
                         grant.requirement.as_str(),
@@ -4774,6 +4775,7 @@ pub enum AudienceFrom {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GrantedSubject {
     pub role: String,
+    #[serde(rename = "lookup")]
     pub selector_profile: String,
     pub value_origin: ValueOrigin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4839,6 +4841,7 @@ pub(crate) const WALLET_PRESENTATION_PROTOCOL_ID: &str = "wallet-presentation-v1
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HolderPresentedAcquisition {
     pub source: String,
+    #[serde(rename = "lookups")]
     pub selector_profiles: Vec<String>,
 }
 
@@ -4997,7 +5000,7 @@ impl AcquisitionConfig {
         let Some(holder_presented) = &self.holder_presented else {
             return Ok(());
         };
-        let profiles_at = format!("{at}/acquisition/holderPresented/selectorProfiles");
+        let profiles_at = format!("{at}/acquisition/holderPresented/lookups");
         validate_len(
             holder_presented.selector_profiles.len(),
             1,
@@ -5316,6 +5319,7 @@ pub enum RequirementKind {
 pub struct SubjectRole {
     pub role: String,
     pub cardinality: SubjectCardinality,
+    #[serde(rename = "lookups")]
     pub selector_profiles: UniqueList<String>,
 }
 
@@ -5688,7 +5692,7 @@ fn bundle_integrity_diagnostics(
     let mut diagnostics = collisions(
         &decoded.document,
         "evidence.bundle.selector-profile-id-collision",
-        "/selectorProfiles",
+        "/lookups",
         &decoded.value.selector_profiles,
     );
     diagnostics.extend(collisions(
@@ -7079,8 +7083,8 @@ mod tests {
             "evidence.bundle.selector-profile-id-collision",
             "person-demographics-v1",
             "person_demographics-v1",
-            "/selectorProfiles/person-demographics-v1",
-            "/selectorProfiles/person_demographics-v1",
+            "/lookups/person-demographics-v1",
+            "/lookups/person_demographics-v1",
         );
 
         let mut sources = baseline();
@@ -7212,7 +7216,7 @@ mod tests {
         assert_eq!(overflow.severity, Severity::Error);
         assert!(report.diagnostics().iter().any(|diagnostic| {
             diagnostic.code == "evidence.bundle.invalid-selector-profile"
-                && diagnostic.path == "/selectorProfiles"
+                && diagnostic.path == "/lookups"
         }));
     }
 
@@ -9017,8 +9021,8 @@ mod tests {
             ),
             // A complete grant may narrow the enabled formats, but cannot duplicate one.
             (
-                "        responseFormats:\n          - signed-jws\n          - unsigned-json\n        subjects:\n          - role: subject\n            selectorProfile: person-demographics-v1\n            valueOrigin: request",
-                "        responseFormats:\n          - unsigned-json\n          - unsigned-json\n        subjects:\n          - role: subject\n            selectorProfile: person-demographics-v1\n            valueOrigin: request",
+                "        responseFormats:\n          - signed-jws\n          - unsigned-json\n        subjects:\n          - role: subject\n            lookup: person-demographics-v1\n            valueOrigin: request",
+                "        responseFormats:\n          - unsigned-json\n          - unsigned-json\n        subjects:\n          - role: subject\n            lookup: person-demographics-v1\n            valueOrigin: request",
             ),
             // The vocabulary is closed.
             (
@@ -9394,15 +9398,15 @@ mod tests {
         )
         .expect("selector profile parses");
         let exact: GrantedSubject = serde_norway::from_str(
-            "role: subject\nselectorProfile: opaque-v1\nvalueOrigin: authenticated-context\nvalueClaims: {alpha: claims.alpha, beta: claims.beta}\n",
+            "role: subject\nlookup: opaque-v1\nvalueOrigin: authenticated-context\nvalueClaims: {alpha: claims.alpha, beta: claims.beta}\n",
         )
         .expect("subject parses");
         assert!(exact.validate_value_claims(&profile).is_ok());
 
         for invalid_subject in [
-            "role: subject\nselectorProfile: opaque-v1\nvalueOrigin: authenticated-context\nvalueClaims: {alpha: claims.alpha}\n",
-            "role: subject\nselectorProfile: opaque-v1\nvalueOrigin: authenticated-grant\nvalueClaims: {alpha: claims.same, beta: claims.same}\n",
-            "role: subject\nselectorProfile: opaque-v1\nvalueOrigin: request\nvalueClaims: {alpha: claims.alpha, beta: claims.beta}\n",
+            "role: subject\nlookup: opaque-v1\nvalueOrigin: authenticated-context\nvalueClaims: {alpha: claims.alpha}\n",
+            "role: subject\nlookup: opaque-v1\nvalueOrigin: authenticated-grant\nvalueClaims: {alpha: claims.same, beta: claims.same}\n",
+            "role: subject\nlookup: opaque-v1\nvalueOrigin: request\nvalueClaims: {alpha: claims.alpha, beta: claims.beta}\n",
         ] {
             let subject: GrantedSubject =
                 serde_norway::from_str(invalid_subject).expect("subject shape parses");
@@ -10186,7 +10190,7 @@ outboundTls:
             "subjectBinding",
             "rateLimits",
             "signing",
-            "selectorProfiles",
+            "lookups",
             "sources",
             "authorityProfiles",
             "requirements",
@@ -12705,7 +12709,7 @@ outboundTls:
                     1,
                 ),
                 "person.demographics-v1",
-                Some("/selectorProfiles/person.demographics-v1"),
+                Some("/lookups/person.demographics-v1"),
                 "evidence.bundle.invalid-selector-profile",
                 "map key",
             ),
@@ -12903,6 +12907,38 @@ outboundTls:
             .expect("the expression in the key is refused");
         let source = refusal.source.as_ref().expect("a position");
         assert_eq!(source.line, Some(line_of(&candidate, "${EVIDENCE_KEY}:")));
+    }
+
+    #[test]
+    fn bundle_refuses_obsolete_lookup_members_at_their_positions() {
+        let valid = acceptance_bundle();
+        EvidenceConfig::parse_yaml(valid.as_bytes()).expect("the bundle reads lookups and lookup");
+
+        for (key, replacement, path, column) in [
+            (
+                "lookups:\n",
+                "selectorProfiles: {}\nlookups:\n",
+                "/selectorProfiles",
+                1,
+            ),
+            (
+                "            lookup:",
+                "            selectorProfile: synthetic\n            lookup:",
+                "/authorityProfiles/statutory-caseworker-v1/grants/0/subjects/0/selectorProfile",
+                13,
+            ),
+        ] {
+            let candidate = valid.replacen(key, replacement, 1);
+            assert_ne!(candidate, valid);
+            let diagnostics = bundle_refusal(&candidate);
+            assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+            let refusal = &diagnostics[0];
+            assert_eq!(refusal.code, "config.unknown-key");
+            assert_eq!(refusal.path, path);
+            let source = refusal.source.as_ref().expect("a position");
+            assert_eq!(source.line, Some(line_of(&candidate, replacement)));
+            assert_eq!(source.column, Some(column));
+        }
     }
 
     #[test]

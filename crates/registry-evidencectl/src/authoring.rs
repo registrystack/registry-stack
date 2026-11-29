@@ -965,13 +965,7 @@ pub(crate) fn local_target_governance(active_public_jwk_file: &str) -> Result<Va
         .expect("local bundle is a mapping");
     // The bundle's envelope is not a governance member: governance declares
     // its own.
-    for name in [
-        "apiVersion",
-        "kind",
-        "selectorProfiles",
-        "sources",
-        "requirements",
-    ] {
+    for name in ["apiVersion", "kind", "lookups", "sources", "requirements"] {
         object.remove(name);
     }
     Ok(governance)
@@ -1051,7 +1045,7 @@ fn render_local_bundle(
             "verifierClockSkewSeconds": 30,
         },
         "responseFormats": response_formats,
-        "selectorProfiles": selector_profiles,
+        "lookups": selector_profiles,
         "sources": sources,
         "authorityProfiles": authority_profiles,
         "requirements": requirements,
@@ -1327,7 +1321,7 @@ fn ensure_generated_parent(bundle: &Path, relative: &str) -> Result<()> {
 
 fn auxiliary_artifacts(bundle: &Value) -> Result<Vec<String>> {
     let mut paths = BTreeSet::new();
-    if let Some(profiles) = bundle.get("selectorProfiles").and_then(Value::as_object) {
+    if let Some(profiles) = bundle.get("lookups").and_then(Value::as_object) {
         for profile in profiles.values() {
             if let Some(fields) = profile.get("fields").and_then(Value::as_object) {
                 for field in fields.values() {

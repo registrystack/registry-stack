@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 fn project_value() -> Value {
     json!({
         "project": {"id": "acquisition-validation", "version": "1"},
-        "selectorProfiles": {
+        "lookups": {
             "person-by-id": {
                 "maximumAggregateBytes": 64,
                 "fields": {"person-id": {"type": "string", "minimumBytes": 1, "maximumBytes": 64}}

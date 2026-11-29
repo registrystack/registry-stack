@@ -422,8 +422,13 @@ pub fn progressive_subjects_from_json(
 
 fn subject_request_from_json(value: &Value) -> Result<SubjectRequest, ConversionError> {
     let object = as_object(value, "a subject request")?;
+    require_only_fields(
+        object,
+        &["role", "lookup", "selector_values"],
+        "a subject request must contain only `role`, `lookup`, and `selector_values`",
+    )?;
     let role = required_string(object, "role")?;
-    let selector_profile = required_string(object, "selector_profile")?;
+    let selector_profile = required_string(object, "lookup")?;
     let selector_values = match object.get("selector_values") {
         None | Some(Value::Null) => None,
         Some(Value::Object(values)) => {
@@ -1272,7 +1277,7 @@ mod tests {
             "configuration_revision": "sha256:0000000000000000000000000000000000000000000000000000000000000",
             "expected_assurance_profile": "local",
             "subjects": [
-                { "role": "subject", "selector_profile": "national-id" }
+                { "role": "subject", "lookup": "national-id" }
             ],
             "expected_outputs": [
                 { "concept": "urn:example:concept:status-holds", "form": {"type": "boolean"} }
@@ -2741,5 +2746,20 @@ mod tests {
         let object = value.as_object().expect("evidence serializes to an object");
         assert!(!object.contains_key("audience"));
         assert!(!object.contains_key("requestNonce"));
+    }
+
+    #[test]
+    fn subject_request_accepts_lookup_and_refuses_the_obsolete_key() {
+        let mut subject = serde_json::json!({"role": "subject", "lookup": "record-by-id"});
+        assert_eq!(
+            subject_request_from_json(&subject)
+                .unwrap()
+                .selector_profile,
+            "record-by-id"
+        );
+        subject["selector_profile"] = serde_json::json!("record-by-id");
+        assert!(subject_request_from_json(&subject).is_err());
+        subject.as_object_mut().unwrap().remove("lookup");
+        assert!(subject_request_from_json(&subject).is_err());
     }
 }

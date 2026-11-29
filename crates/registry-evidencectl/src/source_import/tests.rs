@@ -20,7 +20,7 @@ kind: EvidenceProject
 project:
   id: import-test
   version: "1"
-selectorProfiles:
+lookups:
   other-reference:
     maximumAggregateBytes: 64
     fields: {value: {type: string, minimumBytes: 1, maximumBytes: 64}}

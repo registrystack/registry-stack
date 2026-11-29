@@ -50,10 +50,10 @@ properties:
     items:
       type: object
       additionalProperties: false
-      required: [role, selectorProfile, selectorBundlePseudonym]
+      required: [role, lookup, selectorBundlePseudonym]
       properties:
         role: {type: string, pattern: '^[a-z][a-z0-9._-]{0,63}$'}
-        selectorProfile: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}
+        lookup: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}
         selectorBundlePseudonym: {type: string, pattern: '^hmac-sha256:v[1-9][0-9]*:[a-f0-9]{64}$'}
   sourceId: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}
   adapterId: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}

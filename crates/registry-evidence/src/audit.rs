@@ -289,6 +289,7 @@ pub struct AuditAuthority {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AuditSubject {
     pub role: String,
+    #[serde(rename = "lookup")]
     pub selector_profile: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selector_bundle_pseudonym: Option<String>,
@@ -3186,7 +3187,7 @@ mod tests {
         );
         polluted.insert(
             "subjects".to_owned(),
-            serde_json::json!([{"role": "subject", "selectorProfile": "person-v1"}]),
+            serde_json::json!([{"role": "subject", "lookup": "person-v1"}]),
         );
         polluted.insert("responseProtection".to_owned(), serde_json::json!("signed"));
         polluted.insert(
@@ -5017,7 +5018,7 @@ mod tests {
             "actorPseudonym",
             "grantPseudonym",
             "subjects",
-            "selectorProfile",
+            "lookup",
             "selectorBundlePseudonym",
             "sourceId",
             "adapterId",

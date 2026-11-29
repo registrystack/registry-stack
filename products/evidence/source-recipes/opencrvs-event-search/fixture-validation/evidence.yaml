@@ -3,7 +3,7 @@ kind: EvidenceProject
 project:
   id: opencrvs-event-search-recipe-validation
   version: "1"
-selectorProfiles:
+lookups:
   validation-seed:
     maximumAggregateBytes: 8
     fields:

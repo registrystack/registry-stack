@@ -500,8 +500,13 @@ pub fn channel_policy_from_json(
 
 fn subject_request_from_json(value: &Value) -> Result<SubjectRequest, ConversionError> {
     let object = as_object(value, "a subject request")?;
+    require_exact_fields(
+        object,
+        &["role", "lookup", "selectorValues"],
+        "a subject request",
+    )?;
     let role = required_string(object, "role")?;
-    let selector_profile = required_string(object, "selectorProfile")?;
+    let selector_profile = required_string(object, "lookup")?;
     let selector_values = match object.get("selectorValues") {
         None | Some(Value::Null) => None,
         Some(Value::Object(values)) => {
@@ -1335,7 +1340,7 @@ mod tests {
                 "evidenceType": "urn:example:evidence-type:adult-status",
                 "purpose": "age-check",
                 "configurationRevision": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
-                "selectorProfiles": { "subject": "person-id" },
+                "lookups": { "subject": "person-id" },
                 "subjects": [{ "role": "subject", "binding": "urn:evidence:subject:v1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }],
             },
         });
@@ -1463,7 +1468,7 @@ mod tests {
             "expectedAssuranceProfile": "local",
             "subjects": [{
                 "role": "subject",
-                "selectorProfile": "record-lookup-v1",
+                "lookup": "record-lookup-v1",
                 "selectorValues": {
                     "record_reference": "synthetic-record-001",
                 },
@@ -2569,5 +2574,20 @@ mod tests {
         let mapped = map_conversion_error(&error);
         let rendered = serde_json::to_string(&mapped).expect("the envelope serializes");
         assert!(!rendered.contains(CANARY), "leaked in: {rendered}");
+    }
+
+    #[test]
+    fn subject_request_accepts_lookup_and_refuses_the_obsolete_key() {
+        let mut subject = serde_json::json!({"role": "subject", "lookup": "record-by-id"});
+        assert_eq!(
+            subject_request_from_json(&subject)
+                .unwrap()
+                .selector_profile,
+            "record-by-id"
+        );
+        subject["selectorProfile"] = serde_json::json!("record-by-id");
+        assert!(subject_request_from_json(&subject).is_err());
+        subject.as_object_mut().unwrap().remove("lookup");
+        assert!(subject_request_from_json(&subject).is_err());
     }
 }

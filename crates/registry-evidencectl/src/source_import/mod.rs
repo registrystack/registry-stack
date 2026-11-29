@@ -654,9 +654,9 @@ fn merge_normalized_fragments(
     let mut value = serde_json::to_value(decoded.value)?;
     let object = value.as_object_mut().expect("EvidenceProject is an object");
     let mut selectors = object
-        .remove("selectorProfiles")
+        .remove("lookups")
         .and_then(|value| value.as_object().cloned())
-        .context("EvidenceProject selectorProfiles")?;
+        .context("EvidenceProject lookups")?;
     let mut functions = object
         .remove("functions")
         .and_then(|value| value.as_object().cloned())
@@ -741,7 +741,7 @@ fn merge_normalized_fragments(
             sources.insert(source_id.to_owned(), fragment["source"].clone());
         }
     }
-    object.insert("selectorProfiles".to_owned(), Value::Object(selectors));
+    object.insert("lookups".to_owned(), Value::Object(selectors));
     object.insert("functions".to_owned(), Value::Object(functions));
     object.insert("sources".to_owned(), Value::Object(sources));
     object.insert(
@@ -756,7 +756,7 @@ fn merge_normalized_fragments(
         &current.text,
         &document,
         [
-            ("/selectorProfiles", &value["selectorProfiles"]),
+            ("/lookups", &value["lookups"]),
             ("/functions", &value["functions"]),
             ("/sources", &value["sources"]),
         ],

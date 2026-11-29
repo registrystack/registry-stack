@@ -1981,7 +1981,7 @@ async fn discovery_omits_an_authority_shape_that_the_runtime_would_deny_as_ambig
         purpose: fixture-eligibility
         audienceFrom: authenticated-requester
         subjects:
-          - {role: subject, selectorProfile: person-demographics-v1, valueOrigin: request}
+          - {role: subject, lookup: person-demographics-v1, valueOrigin: request}
   statutory-caseworker-v1:"#,
         1,
     );
@@ -8787,7 +8787,7 @@ async fn failed_selector_budget_is_enforced_by_the_runtime_and_scoped_to_authori
                 "audienceFrom": "authenticated-requester",
                 "subjects": [{
                     "role": "subject",
-                    "selectorProfile": "person-demographics-v1",
+                    "lookup": "person-demographics-v1",
                     "valueOrigin": "request"
                 }]
             }]

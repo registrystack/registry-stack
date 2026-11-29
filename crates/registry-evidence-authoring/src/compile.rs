@@ -352,7 +352,7 @@ pub fn compile_with_pack_routes(
         for (name, field) in &profile.fields {
             if let Some((path, version)) = field.codelist() {
                 let at = FieldPath::root()
-                    .key("selectorProfiles")
+                    .key("lookups")
                     .map_key(id.to_string())
                     .key("fields")
                     .map_key(name.to_string())
@@ -590,7 +590,7 @@ pub fn compile_with_pack_routes(
                 .key("derive")
                 .key("function"),
         )?;
-        let mut requirement = json!({"handle":id,"uri":definition.semantics.requirement,"question":definition.question,"kind":definition.semantics.kind,"grantCeiling":definition.grant_ceiling,"representations":definition.representations,"acquisition":definition.acquisition,"purposes":[definition.purpose],"subjectRoles":definition.subjects.iter().map(|subject| json!({"role":subject.role,"cardinality":"one","selectorProfiles":subject.selectors})).collect::<Vec<_>>(),"referenceFrameworks":definition.semantics.reference_frameworks,"evidenceType":definition.semantics.evidence_type,"observationTimezone":definition.observation_timezone,"validitySeconds":definition.validity_seconds,"subjectBinding":definition.subject_binding,"derivation":{"script":derive_path,"parameters":definition.derive.parameters},"concepts":concepts,"disclosureGuard":definition.disclosure_guard.clone().unwrap_or_else(|| json!({"families":[definition.semantics.requirement]})),"existenceDisclosure":definition.existence_disclosure});
+        let mut requirement = json!({"handle":id,"uri":definition.semantics.requirement,"question":definition.question,"kind":definition.semantics.kind,"grantCeiling":definition.grant_ceiling,"representations":definition.representations,"acquisition":definition.acquisition,"purposes":[definition.purpose],"subjectRoles":definition.subjects.iter().map(|subject| json!({"role":subject.role,"cardinality":"one","lookups":subject.selectors})).collect::<Vec<_>>(),"referenceFrameworks":definition.semantics.reference_frameworks,"evidenceType":definition.semantics.evidence_type,"observationTimezone":definition.observation_timezone,"validitySeconds":definition.validity_seconds,"subjectBinding":definition.subject_binding,"derivation":{"script":derive_path,"parameters":definition.derive.parameters},"concepts":concepts,"disclosureGuard":definition.disclosure_guard.clone().unwrap_or_else(|| json!({"families":[definition.semantics.requirement]})),"existenceDisclosure":definition.existence_disclosure});
         if !definition.derive.selector_inputs.is_empty() {
             requirement["derivation"]["selectorInputs"] = json!(definition.derive.selector_inputs);
         }
@@ -655,7 +655,7 @@ pub fn compile_with_pack_routes(
         }
         requirements.push(requirement);
     }
-    let mut model = json!({"project":project.project.id,"maximumHolderBoundBatchSize":project.maximum_holder_bound_batch_size,"selectorProfiles":project.selector_profiles.iter().map(|(id,profile)|(id.to_string(),json!({"fields":profile.fields.iter().map(|(name,value)|(name.to_string(),crate::selector::compiled(value))).collect::<Map<_,_>>(),"maximumAggregateBytes":profile.maximum_aggregate_bytes}))).collect::<Map<_,_>>(),"sources":sources,"requirements":requirements});
+    let mut model = json!({"project":project.project.id,"maximumHolderBoundBatchSize":project.maximum_holder_bound_batch_size,"lookups":project.selector_profiles.iter().map(|(id,profile)|(id.to_string(),json!({"fields":profile.fields.iter().map(|(name,value)|(name.to_string(),crate::selector::compiled(value))).collect::<Map<_,_>>(),"maximumAggregateBytes":profile.maximum_aggregate_bytes}))).collect::<Map<_,_>>(),"sources":sources,"requirements":requirements});
     if project.maximum_holder_bound_batch_size.is_none() {
         model
             .as_object_mut()

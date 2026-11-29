@@ -18,10 +18,10 @@ accessProfiles:
       subjectBinding: audience-scoped
       subjects:
       - role: patient
-        selectorProfile: patient-by-id
+        lookup: patient-by-id
         valueOrigin: request
       - role: coverage-record
-        selectorProfile: coverage-by-id
+        lookup: coverage-by-id
         valueOrigin: request
     - definition: fhir-healthcare-establishment
       purpose: healthcare-establishment-verification
@@ -32,5 +32,5 @@ accessProfiles:
       subjectBinding: audience-scoped
       subjects:
       - role: organization
-        selectorProfile: organization-by-id
+        lookup: organization-by-id
         valueOrigin: request

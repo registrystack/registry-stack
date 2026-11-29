@@ -2782,7 +2782,7 @@ fn stage_route_incomplete_activation() -> (Deployment, PathBuf) {
         &fs::read_to_string(deployment.path("bundle/evidence.yaml")).unwrap(),
     )
     .unwrap();
-    bundle["selectorProfiles"]["given-only-v1"] = json!({
+    bundle["lookups"]["given-only-v1"] = json!({
         "maximumAggregateBytes": 200,
         "fields": {
             "given_name": {"type": "string", "minimumBytes": 1, "maximumBytes": 200}
@@ -2790,7 +2790,7 @@ fn stage_route_incomplete_activation() -> (Deployment, PathBuf) {
     });
     bundle["sources"]["source-a"]["inputs"]["given_name"]["selector"]["profile"] =
         json!("given-only-v1");
-    bundle["requirements"][0]["subjectRoles"][0]["selectorProfiles"] =
+    bundle["requirements"][0]["subjectRoles"][0]["lookups"] =
         json!(["person-demographics-v1", "given-only-v1"]);
     deployment.write(
         "bundle/evidence.yaml",
@@ -2804,7 +2804,7 @@ fn stage_route_incomplete_activation() -> (Deployment, PathBuf) {
         .next()
         .unwrap();
     let mut alternate = profile["grants"][0].clone();
-    alternate["subjects"][0]["selectorProfile"] = json!("given-only-v1");
+    alternate["subjects"][0]["lookup"] = json!("given-only-v1");
     profile["grants"].as_array_mut().unwrap().push(alternate);
     write_private_json(&document, &authority);
     deployment.seal();

@@ -374,8 +374,8 @@ fn prepared_pack(plan: &Plan) -> PreparedPack {
         &fs::read(&config_path).expect("the maintained Evidence config is readable"),
     )
     .expect("the maintained Evidence config parses");
-    config["selectorProfiles"][SUBJECT_PROFILE]["maximumAggregateBytes"] = json!(512);
-    let selector_fields = config["selectorProfiles"][SUBJECT_PROFILE]["fields"]
+    config["lookups"][SUBJECT_PROFILE]["maximumAggregateBytes"] = json!(512);
+    let selector_fields = config["lookups"][SUBJECT_PROFILE]["fields"]
         .as_object_mut()
         .expect("the selector profile has fields");
     for input in &plan.inputs {

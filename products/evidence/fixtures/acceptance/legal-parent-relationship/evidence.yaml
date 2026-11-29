@@ -55,7 +55,7 @@ signing:
   verifierClockSkewSeconds: 30
 responseFormats:
 - signed-jws
-selectorProfiles:
+lookups:
   civil-record-reference-v1:
     maximumAggregateBytes: 96
     fields:
@@ -103,10 +103,10 @@ authorityProfiles:
       - signed-jws
       subjects:
       - role: child
-        selectorProfile: civil-record-reference-v1
+        lookup: civil-record-reference-v1
         valueOrigin: request
       - role: candidate-parent
-        selectorProfile: person-reference-v1
+        lookup: person-reference-v1
         valueOrigin: authenticated-grant
         valueClaims:
           person_reference: grant.candidate_parent.person_reference
@@ -121,11 +121,11 @@ requirements:
   subjectRoles:
   - role: child
     cardinality: one
-    selectorProfiles:
+    lookups:
     - civil-record-reference-v1
   - role: candidate-parent
     cardinality: one
-    selectorProfiles:
+    lookups:
     - person-reference-v1
   referenceFrameworks:
   - urn:example:fixture:framework:legal-parent-relationship:v1

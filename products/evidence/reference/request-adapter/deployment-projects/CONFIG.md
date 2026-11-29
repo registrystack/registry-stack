@@ -145,7 +145,7 @@ The governed file is `bundle/evidence.yaml`.
 | `signing` | yes | Evidence/JWS format, algorithm, key references, validity, JWKS path, and rollover policy. |
 | `responseFormats` | no | Response formats the whole deployment permits. Omission means `[signed-jws]`. Declare it explicitly in production bundles. |
 | `maximumHolderBoundBatchSize` | no | Ceiling of 1 through 16 on how many assertions one holder-bound release may carry. Omission means 1, so a bundle written before batch release cannot serve a batch. |
-| `selectorProfiles` | yes | Closed caller/grant/context selector shapes. |
+| `lookups` | yes | Closed caller/grant/context selector shapes. |
 | `sourceConnections` | no | Reviewed non-secret endpoint, authentication-authority, client-identity, and trust policy for each named source connection. Runtime material must match it exactly. |
 | `sources` | yes | Digest-pinned Adapter pack and Evidence route bindings, authorized selector-to-input projections, acquisition posture, and facts schema. |
 | `authorityProfiles` | yes | Empty for normalized project packages. Otherwise the compiled bundle authority profiles. Normalized runtime authority comes only from the activated target snapshot. |
@@ -157,8 +157,8 @@ spelling is read as an alias.
 
 The key of every id-keyed map in the bundle is a local identifier: a lowercase
 letter, then up to 63 lowercase letters, digits, `_`, or `-`. That holds for
-`selectorProfiles`, `sourceConnections`, `sources`, and `authorityProfiles`,
-for a selector profile's `fields`, for a source's `pathBindings` and the
+`lookups`, `sourceConnections`, `sources`, and `authorityProfiles`,
+for a lookup's `fields`, for a source's `pathBindings` and the
 placeholders its `path` names, for a grant subject's `valueClaims`, and
 for a requirement's `derivation.parameters`. A key with a dot, or one longer
 than 64 characters, is refused at the key. Two kinds of key are another
@@ -242,9 +242,9 @@ key or string value is refused at startup, naming the field and never the
 expression. Substitution applies to `runtime.yaml` only, so the reviewed bundle
 is the one that runs.
 
-### Selector profiles
+### Lookups
 
-Each `selectorProfiles.<id>` declares `maximumAggregateBytes` and one exact
+Each `lookups.<id>` declares `maximumAggregateBytes` and one exact
 `fields` map of 1 through 16 deployment-defined fields. Field names are opaque
 to Rust. A profile is not an identity type and possession of its values is not
 authority.
@@ -338,7 +338,7 @@ are read from the same one matched grant, because permissions are never unioned
 across grants, and a request that fails either half receives the same single
 denial without learning which half failed.
 
-Every grant subject fixes `role`, `selectorProfile`, and one `valueOrigin`:
+Every grant subject fixes `role`, `lookup`, and one `valueOrigin`:
 
 - `request` requires values in the closed public request and prohibits
   `valueClaims`;
@@ -399,17 +399,17 @@ Each requirement declares these fields:
 | `existenceDisclosure` | yes | Exactly `collapse-unresolved` in Version 1. |
 
 `acquisition` is a closed object with `source: <id>`, an optional
-`holderPresented: {source: <id>, selectorProfiles: [<profile id>, ...]}`, or
+`holderPresented: {source: <id>, lookups: [<profile id>, ...]}`, or
 both. Each source id names one pack-route binding from `sources`. The route
 contains the complete reviewed sequence of provider operations, so the
 requirement cannot choose a route from caller data or extend the operation
 budget. With both channels, the request's selector profile selects exactly one
-of them with no fallback: a profile listed in `holderPresented.selectorProfiles`
+of them with no fallback: a profile listed in `holderPresented.lookups`
 acquires only through `holderPresented.source`, any other only through `source`.
-`source` may be omitted only when `selectorProfiles` lists every selector
+`source` may be omitted only when `lookups` lists every selector
 profile the subject roles allow. `holderPresented.source` must name a Source
 whose pack route reaches the `wallet-presentation-v1` host protocol, and
-`source` must not. `selectorProfiles` is non-empty (at most 16), unique, and
+`source` must not. `lookups` is non-empty (at most 16), unique, and
 limited to profiles the subject roles allow. A requirement with `holderPresented`
 must offer only the signed JWS representation (`signed-jws`; unsigned JSON and SD-JWT VC are refused), and a grant has no `channels`
 member. Each refusal names its member, for example
@@ -1263,8 +1263,8 @@ authorityProfiles.*.grants[].subjectBindingModes
 authorityProfiles.*.grants[].subjectBindingModes[]
 authorityProfiles.*.grants[].subjects
 authorityProfiles.*.grants[].subjects[]
+authorityProfiles.*.grants[].subjects[].lookup
 authorityProfiles.*.grants[].subjects[].role
-authorityProfiles.*.grants[].subjects[].selectorProfile
 authorityProfiles.*.grants[].subjects[].valueClaims
 authorityProfiles.*.grants[].subjects[].valueClaims.*
 authorityProfiles.*.grants[].subjects[].valueOrigin
@@ -1276,6 +1276,18 @@ authorityProfiles.*.requesterTags[]
 issuer
 issuer.uri
 kind
+lookups
+lookups.*
+lookups.*.fields
+lookups.*.fields.*
+lookups.*.fields.*.codelist
+lookups.*.fields.*.codelistVersion
+lookups.*.fields.*.maximum
+lookups.*.fields.*.maximumBytes
+lookups.*.fields.*.minimum
+lookups.*.fields.*.minimumBytes
+lookups.*.fields.*.type
+lookups.*.maximumAggregateBytes
 maximumHolderBoundBatchSize
 project
 publication
@@ -1295,8 +1307,8 @@ requirements
 requirements[]
 requirements[].acquisition
 requirements[].acquisition.holderPresented
-requirements[].acquisition.holderPresented.selectorProfiles
-requirements[].acquisition.holderPresented.selectorProfiles[]
+requirements[].acquisition.holderPresented.lookups
+requirements[].acquisition.holderPresented.lookups[]
 requirements[].acquisition.holderPresented.source
 requirements[].acquisition.source
 requirements[].concepts
@@ -1380,25 +1392,13 @@ requirements[].subjectBinding
 requirements[].subjectRoles
 requirements[].subjectRoles[]
 requirements[].subjectRoles[].cardinality
+requirements[].subjectRoles[].lookups
+requirements[].subjectRoles[].lookups[]
 requirements[].subjectRoles[].role
-requirements[].subjectRoles[].selectorProfiles
-requirements[].subjectRoles[].selectorProfiles[]
 requirements[].uri
 requirements[].validitySeconds
 responseFormats
 responseFormats[]
-selectorProfiles
-selectorProfiles.*
-selectorProfiles.*.fields
-selectorProfiles.*.fields.*
-selectorProfiles.*.fields.*.codelist
-selectorProfiles.*.fields.*.codelistVersion
-selectorProfiles.*.fields.*.maximum
-selectorProfiles.*.fields.*.maximumBytes
-selectorProfiles.*.fields.*.minimum
-selectorProfiles.*.fields.*.minimumBytes
-selectorProfiles.*.fields.*.type
-selectorProfiles.*.maximumAggregateBytes
 service
 service.providerId
 service.publicOrigin

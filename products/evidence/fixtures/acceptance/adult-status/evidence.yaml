@@ -54,7 +54,7 @@ signing:
   verifierClockSkewSeconds: 30
 responseFormats:
   - signed-jws
-selectorProfiles:
+lookups:
   person-demographics-v1:
     maximumAggregateBytes: 420
     fields:
@@ -108,7 +108,7 @@ authorityProfiles:
           - signed-jws
         subjects:
           - role: subject
-            selectorProfile: person-demographics-v1
+            lookup: person-demographics-v1
             valueOrigin: request
 requirements:
   - handle: adult-status
@@ -121,7 +121,7 @@ requirements:
     subjectRoles:
       - role: subject
         cardinality: one
-        selectorProfiles:
+        lookups:
           - person-demographics-v1
     referenceFrameworks:
       - urn:example:fixture:framework:adult-status:v1

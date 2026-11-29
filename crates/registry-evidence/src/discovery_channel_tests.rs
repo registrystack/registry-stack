@@ -57,7 +57,7 @@ fn grant_adult_status_to_the_caller_on(configuration: &mut Value, keep: fn(&str)
         .expect("the authority profile declares grants");
     let is_kept = |grant: &Value| {
         grant["requirement"] != ADULT_REQUIREMENT
-            || keep(grant["subjects"][0]["selectorProfile"].as_str().unwrap())
+            || keep(grant["subjects"][0]["lookup"].as_str().unwrap())
     };
     let others = grants
         .iter()

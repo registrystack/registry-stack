@@ -4359,7 +4359,7 @@ fn canonical_projection(
     retain_members(members, "sourceConnections", |name| {
         source_connections.contains(name)
     })?;
-    retain_members(members, "selectorProfiles", |name| profiles.contains(name))?;
+    retain_members(members, "lookups", |name| profiles.contains(name))?;
     preserve_selector_field_order(members, config, &profiles)?;
     // RFC 8785 canonicalization, shared with the rest of the stack, makes
     // order-insensitive mappings and number formatting deterministic. The one
@@ -4396,7 +4396,7 @@ fn preserve_selector_field_order(
     retained_profiles: &BTreeSet<String>,
 ) -> Result<(), BundleError> {
     let projected_profiles = members
-        .get_mut("selectorProfiles")
+        .get_mut("lookups")
         .and_then(JsonValue::as_object_mut)
         .ok_or_else(|| invalid_artifact("the selector profiles do not project as a mapping"))?;
     for name in retained_profiles {
@@ -5800,7 +5800,7 @@ pub(crate) mod tests {
             "requirements",
             "sources",
             "sourceConnections",
-            "selectorProfiles",
+            "lookups",
             "responseFormats",
         ]);
         assert_eq!(

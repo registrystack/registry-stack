@@ -57,7 +57,7 @@ const WALLET_GRANT: &str = r#"      - requirement: urn:example:fixture:requireme
           - signed-jws
         subjects:
           - role: subject
-            selectorProfile: session-reference-v1
+            lookup: session-reference-v1
             valueOrigin: request
 "#;
 
@@ -86,13 +86,13 @@ fn both_channels() -> String {
     );
     let document = edited(
         &document,
-        "        selectorProfiles:\n          - person-demographics-v1\n",
-        "        selectorProfiles:\n          - person-demographics-v1\n          - session-reference-v1\n",
+        "        lookups:\n          - person-demographics-v1\n",
+        "        lookups:\n          - person-demographics-v1\n          - session-reference-v1\n",
     );
     edited(
         &document,
         "      source: source-a\n",
-        "      source: source-a\n      holderPresented:\n        source: wallet-source\n        selectorProfiles: [session-reference-v1]\n",
+        "      source: source-a\n      holderPresented:\n        source: wallet-source\n        lookups: [session-reference-v1]\n",
     )
 }
 
@@ -102,7 +102,7 @@ fn wallet_only() -> String {
     edited(
         ACCEPTANCE,
         "      source: source-a\n",
-        "      holderPresented:\n        source: source-a\n        selectorProfiles: [person-demographics-v1]\n",
+        "      holderPresented:\n        source: source-a\n        lookups: [person-demographics-v1]\n",
     )
 }
 
@@ -232,7 +232,7 @@ fn the_projection_of_a_holder_presented_definition_round_trips() {
         projected["requirements"][0]["acquisition"],
         serde_json::json!({"holderPresented": {
             "source": "source-a",
-            "selectorProfiles": ["person-demographics-v1"]
+            "lookups": ["person-demographics-v1"]
         }}),
         "a wallet-only definition projects no source member"
     );
@@ -240,19 +240,19 @@ fn the_projection_of_a_holder_presented_definition_round_trips() {
 
 #[test]
 fn holder_presented_selector_profiles_must_be_non_empty_unique_and_allowed() {
-    let listed = "selectorProfiles: [session-reference-v1]";
+    let listed = "lookups: [session-reference-v1]";
     for (replacement, pointer) in [
         (
-            "selectorProfiles: []",
-            "/requirements/0/acquisition/holderPresented/selectorProfiles",
+            "lookups: []",
+            "/requirements/0/acquisition/holderPresented/lookups",
         ),
         (
-            "selectorProfiles: [session-reference-v1, session-reference-v1]",
-            "/requirements/0/acquisition/holderPresented/selectorProfiles/1",
+            "lookups: [session-reference-v1, session-reference-v1]",
+            "/requirements/0/acquisition/holderPresented/lookups/1",
         ),
         (
-            "selectorProfiles: [not-allowed-by-any-role-v1]",
-            "/requirements/0/acquisition/holderPresented/selectorProfiles/0",
+            "lookups: [not-allowed-by-any-role-v1]",
+            "/requirements/0/acquisition/holderPresented/lookups/0",
         ),
     ] {
         let document = edited(&both_channels(), listed, replacement);
@@ -279,8 +279,8 @@ fn a_profile_cannot_select_both_channels() {
     // profile under holderPresented would select both channels.
     let document = edited(
         &both_channels(),
-        "selectorProfiles: [session-reference-v1]",
-        "selectorProfiles: [session-reference-v1, person-demographics-v1]",
+        "lookups: [session-reference-v1]",
+        "lookups: [session-reference-v1, person-demographics-v1]",
     );
     let (path, _) = refusal(&document);
     assert_eq!(path, "/requirements/0/acquisition");
@@ -317,8 +317,8 @@ fn a_holder_presented_definition_offers_no_sd_jwt_vc_representation() {
         );
         edited(
             &document,
-            "responseFormats:\n  - signed-jws\nselectorProfiles:",
-            "responseFormats:\n  - signed-jws\n  - sd-jwt-vc\nselectorProfiles:",
+            "responseFormats:\n  - signed-jws\nlookups:",
+            "responseFormats:\n  - signed-jws\n  - sd-jwt-vc\nlookups:",
         )
     };
 
@@ -380,8 +380,8 @@ fn a_grant_has_no_channels_member() {
     // restriction on a grant is not part of the grammar.
     let document = edited(
         &both_channels(),
-        "        purpose: fixture-eligibility\n        audienceFrom: authenticated-requester\n        responseFormats:\n          - signed-jws\n        subjects:\n          - role: subject\n            selectorProfile: session-reference-v1\n",
-        "        purpose: fixture-eligibility\n        channels: [holder-presented]\n        audienceFrom: authenticated-requester\n        responseFormats:\n          - signed-jws\n        subjects:\n          - role: subject\n            selectorProfile: session-reference-v1\n",
+        "        purpose: fixture-eligibility\n        audienceFrom: authenticated-requester\n        responseFormats:\n          - signed-jws\n        subjects:\n          - role: subject\n            lookup: session-reference-v1\n",
+        "        purpose: fixture-eligibility\n        channels: [holder-presented]\n        audienceFrom: authenticated-requester\n        responseFormats:\n          - signed-jws\n        subjects:\n          - role: subject\n            lookup: session-reference-v1\n",
     );
     assert!(EvidenceConfig::parse_yaml(document.as_bytes()).is_err());
 }
@@ -406,18 +406,18 @@ fn the_published_bundle_contract_agrees_with_the_reader() {
         edited(ACCEPTANCE, "      source: source-a\n", "      {}\n"),
         edited(
             &both_channels(),
-            "selectorProfiles: [session-reference-v1]",
-            "selectorProfiles: []",
+            "lookups: [session-reference-v1]",
+            "lookups: []",
         ),
         edited(
             &both_channels(),
-            "selectorProfiles: [session-reference-v1]",
-            "selectorProfiles: [session-reference-v1, session-reference-v1]",
+            "lookups: [session-reference-v1]",
+            "lookups: [session-reference-v1, session-reference-v1]",
         ),
         edited(
             &both_channels(),
-            "        selectorProfiles: [session-reference-v1]\n",
-            "        selectorProfiles: [session-reference-v1]\n        status: required\n",
+            "        lookups: [session-reference-v1]\n",
+            "        lookups: [session-reference-v1]\n        status: required\n",
         ),
     ] {
         assert!(EvidenceConfig::parse_yaml(rejected.as_bytes()).is_err());

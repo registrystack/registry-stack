@@ -31,7 +31,7 @@ fn project_document() -> Value {
         "apiVersion": project::PROJECT_API_VERSION,
         "kind": project::PROJECT_KIND,
         "project": {"id": "all-output-forms", "version": "1"},
-        "selectorProfiles": {
+        "lookups": {
             "record-by-code": {
                 "maximumAggregateBytes": 16,
                 "fields": {
@@ -384,7 +384,7 @@ fn invalid_output_tags_bounds_and_selector_codelist_identity_are_refused_at_thei
     assert!(findings.iter().any(|finding| {
         finding.code == "codelist-identity"
             && finding.field.to_json_pointer()
-                == "/selectorProfiles/record-by-code/fields/record-code/codelist"
+                == "/lookups/record-by-code/fields/record-code/codelist"
     }));
 }
 
@@ -580,7 +580,7 @@ fn write_runtime_bundle(package: &Path, model: Value, artifacts: BTreeMap<String
         "project",
         "acquisitionCapabilities",
         "maximumHolderBoundBatchSize",
-        "selectorProfiles",
+        "lookups",
         "sources",
         "requirements",
         "authorityProfiles",

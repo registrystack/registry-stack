@@ -46,7 +46,7 @@ signing:
   verifierClockSkewSeconds: 30
 responseFormats: [signed-jws]
 
-selectorProfiles:
+lookups:
   tracked-entity-reference-v1:
     maximumAggregateBytes: 64
     fields:
@@ -107,7 +107,7 @@ authorityProfiles:
         responseFormats: [signed-jws]
         subjects:
           - role: subject
-            selectorProfile: tracked-entity-reference-v1
+            lookup: tracked-entity-reference-v1
             valueOrigin: request
   licence-verifier-v1:
     kind: statutory
@@ -119,7 +119,7 @@ authorityProfiles:
         responseFormats: [signed-jws]
         subjects:
           - role: subject
-            selectorProfile: tracked-entity-reference-v1
+            lookup: tracked-entity-reference-v1
             valueOrigin: request
 requirements:
   - handle: adult-status
@@ -131,7 +131,7 @@ requirements:
     subjectRoles:
       - role: subject
         cardinality: one
-        selectorProfiles: [tracked-entity-reference-v1]
+        lookups: [tracked-entity-reference-v1]
     referenceFrameworks: [urn:gov:example:framework:age-of-majority:v1]
     evidenceType: urn:gov:example:evidence-type:adult-status:v1
     observationTimezone: Asia/Bangkok
@@ -163,7 +163,7 @@ requirements:
     subjectRoles:
       - role: subject
         cardinality: one
-        selectorProfiles: [tracked-entity-reference-v1]
+        lookups: [tracked-entity-reference-v1]
     referenceFrameworks: [urn:gov:example:framework:professional-practice-licence:v1]
     evidenceType: urn:gov:example:evidence-type:professional-licence-status:v1
     observationTimezone: Asia/Bangkok

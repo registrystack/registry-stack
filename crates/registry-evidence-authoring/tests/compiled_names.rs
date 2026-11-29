@@ -10,7 +10,7 @@ fn normalized_document() -> Value {
         "apiVersion": project::PROJECT_API_VERSION,
         "kind": project::PROJECT_KIND,
         "project": {"id": "standalone-evidence", "version": "1"},
-        "selectorProfiles": {
+        "lookups": {
             "record-by-id": {
                 "maximumAggregateBytes": 64,
                 "fields": {
@@ -114,17 +114,17 @@ fn function_id_and_presentation_label_are_separate() {
 #[test]
 fn selector_profile_keys_use_the_same_local_id_grammar() {
     let mut document = normalized_document();
-    let profile = document["selectorProfiles"]
+    let profile = document["lookups"]
         .as_object_mut()
         .unwrap()
         .remove("record-by-id")
         .unwrap();
-    document["selectorProfiles"]
+    document["lookups"]
         .as_object_mut()
         .unwrap()
         .insert("record.by.id".to_owned(), profile);
     let diagnostic = normalized_refusal(&document);
-    assert_eq!(diagnostic.path, "/selectorProfiles/record.by.id");
+    assert_eq!(diagnostic.path, "/lookups/record.by.id");
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn presentation_labels_do_not_rename_stable_ids_or_references() {
     let mut document = normalized_document();
     document["project"]["label"] = json!("Standalone Evidence project");
     document["project"]["description"] = json!("Explains the project.");
-    document["selectorProfiles"]["record-by-id"]["label"] = json!("Record identifier");
+    document["lookups"]["record-by-id"]["label"] = json!("Record identifier");
     document["sources"]["person-record"]["label"] = json!("Person source");
     document["assertionDefinitions"]["adult-status"]["label"] = json!("Adult status");
     let project = read_normalized(&document).unwrap();

@@ -295,7 +295,7 @@ fn write_certificate_package(
     for model_member in [
         "project",
         "maximumHolderBoundBatchSize",
-        "selectorProfiles",
+        "lookups",
         "sources",
         "requirements",
         "authorityProfiles",
@@ -356,7 +356,7 @@ fn write_certificate_package(
 fn certificate_project() -> EvidenceProject {
     serde_json::from_value(json!({
         "project": {"id": "certificate-check", "version": "1"},
-        "selectorProfiles": {
+        "lookups": {
             "certificate-number": {
                 "maximumAggregateBytes": 32,
                 "fields": {"number": {"type": "string", "minimumBytes": 4, "maximumBytes": 32}}
@@ -429,7 +429,7 @@ fn certificate_authority(kind: Authority) -> EvidenceTargetAuthority {
                 "subjectBinding": "audience-scoped",
                 "subjects": [{
                     "role": "certificate",
-                    "selectorProfile": "certificate-number",
+                    "lookup": "certificate-number",
                     "valueOrigin": "request"
                 }]
             }]
@@ -791,10 +791,7 @@ async fn a_hit_answers_the_status_and_printed_fields_and_nothing_else() {
         assert_eq!(record["requirement"], REQUIREMENT);
         assert_eq!(record["purpose"], PURPOSE);
         assert_eq!(record["subjects"][0]["role"], "certificate");
-        assert_eq!(
-            record["subjects"][0]["selectorProfile"],
-            "certificate-number"
-        );
+        assert_eq!(record["subjects"][0]["lookup"], "certificate-number");
     }
 }
 

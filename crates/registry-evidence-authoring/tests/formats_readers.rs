@@ -72,6 +72,55 @@ fn top_level_id_and_version_are_unknown_keys() {
 }
 
 #[test]
+fn project_lookup_spelling_is_closed() {
+    let current = PROJECT_TEXT.replace("selectorProfiles:", "lookups:");
+    project::read_project("evidence.yaml", current.as_bytes()).expect("lookups reads");
+
+    let mixed = current.replace("lookups:", "selectorProfiles: {}\nlookups:");
+    let report = project::read_project("evidence.yaml", mixed.as_bytes())
+        .expect_err("the obsolete key is refused even beside lookups");
+    let diagnostic = &report.diagnostics()[0];
+    assert_eq!(diagnostic.code, "config.unknown-key");
+    assert_eq!(diagnostic.path, "/selectorProfiles");
+    let source = diagnostic.source.as_ref().expect("a source position");
+    assert_eq!((source.line, source.column), (Some(6), Some(1)));
+}
+
+#[test]
+fn authority_lookup_spelling_is_closed() {
+    let project = project::read_project("evidence.yaml", PROJECT_TEXT.as_bytes())
+        .expect("the canonical project reads");
+    let current = AUTHORITY_TEXT.replace("selectorProfile:", "lookup:");
+    registry_evidence_authoring::target::read_authority(
+        "authority.yaml",
+        current.as_bytes(),
+        &project.value,
+    )
+    .expect("lookup reads");
+
+    let mixed = current.replacen(
+        "        lookup: record-by-id",
+        "        lookup: record-by-id\n        selectorProfile: record-by-id",
+        1,
+    );
+    assert_ne!(mixed, current);
+    let report = registry_evidence_authoring::target::read_authority(
+        "authority.yaml",
+        mixed.as_bytes(),
+        &project.value,
+    )
+    .expect_err("the obsolete key is refused even beside lookup");
+    let diagnostic = &report.diagnostics()[0];
+    assert_eq!(diagnostic.code, "config.unknown-key");
+    assert_eq!(
+        diagnostic.path,
+        "/accessProfiles/standalone-service/grants/0/subjects/0/selectorProfile"
+    );
+    let source = diagnostic.source.as_ref().expect("a source position");
+    assert_eq!((source.line, source.column), (Some(21), Some(9)));
+}
+
+#[test]
 fn the_project_block_requires_a_version() {
     let text = PROJECT_TEXT.replacen("  version: \"1\"\n", "", 1);
     assert_ne!(text, PROJECT_TEXT);
@@ -366,8 +415,7 @@ fn selector_structural_errors_use_shared_leaf_diagnostics() {
             .diagnostics()
             .iter()
             .find(|diagnostic| {
-                diagnostic.path
-                    == format!("/selectorProfiles/record-by-id/fields/record-id/{suffix}")
+                diagnostic.path == format!("/lookups/record-by-id/fields/record-id/{suffix}")
             })
             .expect("the selector leaf is addressed");
         assert_eq!(diagnostic.code, code);
@@ -393,7 +441,7 @@ fn selector_bounds_stop_at_the_first_typed_error() {
             .iter()
             .map(|diagnostic| diagnostic.path.as_str())
             .collect::<Vec<_>>(),
-        ["/selectorProfiles/record-by-id/fields/record-id/minimumBytes"]
+        ["/lookups/record-by-id/fields/record-id/minimumBytes"]
     );
 }
 

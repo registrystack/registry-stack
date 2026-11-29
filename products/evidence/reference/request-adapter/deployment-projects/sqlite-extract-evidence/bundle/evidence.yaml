@@ -49,7 +49,7 @@ signing:
   verifierClockSkewSeconds: 30
 responseFormats: [signed-jws]
 
-selectorProfiles:
+lookups:
   record-reference-v1:
     maximumAggregateBytes: 96
     fields:
@@ -88,7 +88,7 @@ authorityProfiles:
         responseFormats: [signed-jws]
         subjects:
           - role: subject
-            selectorProfile: record-reference-v1
+            lookup: record-reference-v1
             valueOrigin: request
 requirements:
   - handle: licence-register-status
@@ -100,7 +100,7 @@ requirements:
     subjectRoles:
       - role: subject
         cardinality: one
-        selectorProfiles: [record-reference-v1]
+        lookups: [record-reference-v1]
     referenceFrameworks: [urn:gov:example:framework:professional-practice-licence:v1]
     evidenceType: urn:gov:example:evidence-type:professional-licence-status:v1
     validitySeconds: 300

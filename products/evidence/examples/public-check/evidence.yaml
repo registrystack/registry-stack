@@ -3,7 +3,7 @@ kind: EvidenceProject
 project:
   id: certificate-check
   version: "1"
-selectorProfiles:
+lookups:
   certificate-number:
     maximumAggregateBytes: 32
     fields:

@@ -1,6 +1,7 @@
 # Registry Evidence changelog
 
 ## Unreleased
+- BREAKING: Evidence project, bundle, authority, audit, and client lookup declarations use `lookups` and single references use `lookup`. Migration: rename `selectorProfiles` to `lookups` and `selectorProfile` (Python `selector_profile`) to `lookup`, then rebuild the bundle, activate the regenerated authority in a fresh state store, and start a fresh audit stream, keeping the previous store and audit files for inspection with the previous version.
 - BREAKING: Evidence and `evidencectl doctor` require the file secret root to be a real directory owned by root or the runtime account with group and other write bits clear. Migration: Set the root owner and permissions accordingly, and give the runtime read and search access.
 - BREAKING: OID4VCI serve and inspect and OID4VP serve require a real file secret root owned by root or the runtime account with group and other write bits clear. Migration: Set the root owner and permissions accordingly, and give the adapter read and search access.
 - BREAKING: A valid token whose caller is not admitted (its actor kind, its client, or a missing required scope) answers HTTP 403 `evidence.denied` instead of HTTP 401 `auth.invalid-credential`, and both live key-source outages and configuration-refused issuer key sources (`KeySourceUnavailable`) answer HTTP 503 `service.unavailable`. Migration: Treat HTTP 403 on valid tokens as caller admission failure, and inspect issuer key-source configuration alongside network availability when diagnosing HTTP 503 key-source refusals.

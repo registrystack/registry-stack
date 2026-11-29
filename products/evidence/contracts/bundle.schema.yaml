@@ -14,7 +14,7 @@ required:
   - subjectBinding
   - rateLimits
   - signing
-  - selectorProfiles
+  - lookups
   - sourceConnections
   - sources
   - authorityProfiles
@@ -255,7 +255,7 @@ properties:
       additionally requires the one matched grant's `authorityProfiles.*.grants[].responseFormats`
       to permit that format.
     $ref: '#/$defs/response-formats'
-  selectorProfiles:
+  lookups:
     description: >-
       Named registry of selector profiles that requirement subject roles and authority-grant
       subjects reference by id; an id absent from the map fails validation before startup.
@@ -1146,7 +1146,7 @@ $defs:
             profile:
               description: >-
                 Selector profile this alternative admits for the role; a profile absent from
-                `selectorProfiles` is rejected at startup.
+                `lookups` is rejected at startup.
               $ref: '#/$defs/local-id'
             fields:
               description: >-
@@ -1295,7 +1295,7 @@ $defs:
                 additionalProperties: false
                 required:
                   - role
-                  - selectorProfile
+                  - lookup
                   - valueOrigin
                 properties:
                   role:
@@ -1304,7 +1304,7 @@ $defs:
                       the requirement's `subjectRoles` does not declare fails startup, and
                       no role may appear twice in one grant.
                     $ref: '#/$defs/local-id'
-                  selectorProfile:
+                  lookup:
                     description: >-
                       The selector profile whose field set identifies this role's subject;
                       a profile the requirement's `subjectRoles` entry does not permit for
@@ -1370,7 +1370,7 @@ $defs:
       requests acquire through it. A request's selector profile selects exactly one
       channel, so a profile listed under `holderPresented` never reaches `source`, and a
       `source` Source never uses the wallet presentation protocol. `source` may be omitted
-      only beside `holderPresented`, and then `holderPresented.selectorProfiles` lists
+      only beside `holderPresented`, and then `holderPresented.lookups` lists
       every selector profile the definition's subject roles allow.
     type: object
     additionalProperties: false
@@ -1385,10 +1385,10 @@ $defs:
           because a holder-presented assertion answers as a signed flattened JWS.
         type: object
         additionalProperties: false
-        required: [source, selectorProfiles]
+        required: [source, lookups]
         properties:
           source: {$ref: '#/$defs/local-id'}
-          selectorProfiles:
+          lookups:
             description: >-
               Selector profiles that select this channel. Each is a profile one of the
               definition's subject roles allows.
@@ -1533,7 +1533,7 @@ $defs:
           required:
             - role
             - cardinality
-            - selectorProfiles
+            - lookups
           properties:
             role:
               description: >-
@@ -1547,7 +1547,7 @@ $defs:
                 Fixes this subject position to a single resolved value; Evidence Version 1
                 defines no plural or list-valued role.
               const: one
-            selectorProfiles:
+            lookups:
               description: >-
                 Selector profiles permitted for this subject position; every one of them must
                 be reachable by some authority-profile grant for every code in `purposes`,
@@ -1559,7 +1559,7 @@ $defs:
               items:
                 description: >-
                   One selector profile id permitted for this position; it must name an entry
-                  in the bundle's `selectorProfiles` map, or the bundle fails to load.
+                  in the bundle's `lookups` map, or the bundle fails to load.
                 $ref: '#/$defs/local-id'
       referenceFrameworks:
         description: >-

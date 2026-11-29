@@ -162,6 +162,7 @@ impl AudienceFrom {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GrantedSubject {
     pub role: LocalId,
+    #[serde(rename = "lookup")]
     pub selector_profile: LocalId,
     pub value_origin: ValueOrigin,
     #[serde(default, skip_serializing_if = "Option::is_none")]

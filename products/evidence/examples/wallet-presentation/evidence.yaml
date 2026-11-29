@@ -3,7 +3,7 @@ kind: EvidenceProject
 project:
   id: wallet-presentation-evidence
   version: "1"
-selectorProfiles:
+lookups:
   wallet-session:
     maximumAggregateBytes: 1152
     fields:
@@ -96,7 +96,7 @@ assertionDefinitions:
     acquisition:
       holderPresented:
         source: presented-possession
-        selectorProfiles:
+        lookups:
         - wallet-session
     derive:
       function: derive-credential-possession
@@ -133,7 +133,7 @@ assertionDefinitions:
     acquisition:
       holderPresented:
         source: presented-identity
-        selectorProfiles:
+        lookups:
         - wallet-session-with-name
     derive:
       function: derive-name-match

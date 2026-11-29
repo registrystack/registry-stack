@@ -79,7 +79,7 @@ fn request_spec_json() -> serde_json::Value {
         "configuration_revision": format!("sha256:{}", "0".repeat(64)),
         "expected_assurance_profile": "local",
         "subjects": [
-            { "role": "subject", "selector_profile": "national-id" }
+            { "role": "subject", "lookup": "national-id" }
         ],
         "expected_outputs": [
             { "handle": "status-holds", "concept": "urn:example:concept:status-holds", "required": true, "form": {"type": "boolean"} }
@@ -669,7 +669,7 @@ fn a_stale_fixture_response_fails_verification_against_a_live_prepared_request()
         "configuration_revision": format!("sha256:{}", "0".repeat(64)),
         "expected_assurance_profile": "local",
         "subjects": [
-            { "role": "subject", "selector_profile": "national-id" }
+            { "role": "subject", "lookup": "national-id" }
         ],
         "expected_outputs": [
             { "handle": "status-holds", "concept": "urn:example:concept:status-holds", "required": true, "form": {"type": "boolean"} }

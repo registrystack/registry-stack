@@ -48,7 +48,7 @@ signing:
   verifierClockSkewSeconds: 30
 responseFormats:
   - signed-jws
-selectorProfiles:
+lookups:
   opencrvs-tracking-id-v1:
     maximumAggregateBytes: 64
     fields:
@@ -112,7 +112,7 @@ authorityProfiles:
           - signed-jws
         subjects:
           - role: subject
-            selectorProfile: opencrvs-tracking-id-v1
+            lookup: opencrvs-tracking-id-v1
             valueOrigin: request
       - requirement: urn:gov:example:requirement:registered-parent-relationship:v1
         purpose: family-relationship-verification
@@ -121,10 +121,10 @@ authorityProfiles:
           - signed-jws
         subjects:
           - role: child
-            selectorProfile: opencrvs-tracking-id-v1
+            lookup: opencrvs-tracking-id-v1
             valueOrigin: request
           - role: candidate-parent
-            selectorProfile: civil-person-reference-v1
+            lookup: civil-person-reference-v1
             valueOrigin: authenticated-grant
             valueClaims:
               person_reference: grant.candidate_parent.person_reference
@@ -135,7 +135,7 @@ authorityProfiles:
           - signed-jws
         subjects:
           - role: child
-            selectorProfile: opencrvs-tracking-id-v1
+            lookup: opencrvs-tracking-id-v1
             valueOrigin: request
 requirements:
   - handle: adult-status-from-birth
@@ -148,7 +148,7 @@ requirements:
     subjectRoles:
       - role: subject
         cardinality: one
-        selectorProfiles:
+        lookups:
           - opencrvs-tracking-id-v1
     referenceFrameworks:
       - urn:gov:example:framework:age-of-majority:v1
@@ -186,11 +186,11 @@ requirements:
     subjectRoles:
       - role: child
         cardinality: one
-        selectorProfiles:
+        lookups:
           - opencrvs-tracking-id-v1
       - role: candidate-parent
         cardinality: one
-        selectorProfiles:
+        lookups:
           - civil-person-reference-v1
     referenceFrameworks:
       - urn:gov:example:framework:civil-registration-parent-record:v1
@@ -234,7 +234,7 @@ requirements:
     subjectRoles:
       - role: child
         cardinality: one
-        selectorProfiles:
+        lookups:
           - opencrvs-tracking-id-v1
     referenceFrameworks:
       - urn:gov:example:framework:civil-registration-parent-record:v1

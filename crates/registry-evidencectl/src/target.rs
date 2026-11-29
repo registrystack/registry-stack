@@ -348,7 +348,7 @@ fn local_authority(project: &EvidenceProject, target_id: &str) -> Result<Value> 
                 .map(|subject| {
                     Ok(json!({
                         "role": subject.role,
-                        "selectorProfile": subject.selectors.first().context("a local grant subject needs a selector profile")?,
+                        "lookup": subject.selectors.first().context("a local grant subject needs a selector profile")?,
                         "valueOrigin": origin
                     }))
                 })
@@ -636,7 +636,7 @@ mod tests {
                 for grant in profile["grants"].as_array_mut().unwrap() {
                     for subject in grant["subjects"].as_array_mut().unwrap() {
                         subject["valueOrigin"] = json!(origin);
-                        let selector_id = subject["selectorProfile"]
+                        let selector_id = subject["lookup"]
                             .as_str()
                             .unwrap()
                             .parse::<registry_platform_yaml::LocalId>()
