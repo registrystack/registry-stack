@@ -25,6 +25,10 @@ use std::collections::BTreeMap;
 /// The OpenAPI version every compiled contract declares.
 const OPENAPI_VERSION: &str = "3.1.0";
 
+/// Explicit boolean extension on a compiled read-only `POST` operation so
+/// downstream clients classify it as a read rather than a mutation.
+const READ_ONLY_OPERATION_EXTENSION: &str = "x-registry-adapter-readOnly";
+
 pub(crate) type ConsultationSchema = registry_adapter::govstack::consultation::OpenApiSchema;
 
 pub(crate) fn assemble_consultation(
@@ -119,6 +123,9 @@ pub(crate) fn assemble(
             "operationId".to_owned(),
             json!(format!("{}.{}", operation.id.as_str(), record_type)),
         );
+        if operation.method == HttpMethod::Post && operation.read_only {
+            members.insert(READ_ONLY_OPERATION_EXTENSION.to_owned(), json!(true));
+        }
         let mut parameters = operation_parameters(operation, binding, fields, substituted);
         if !operation.is_read() {
             parameters.push(idempotency_key_parameter());
@@ -888,9 +895,11 @@ mod tests {
         );
         assert_eq!(get["security"], json!([{"bearerAuth": []}]));
         assert!(get.get("requestBody").is_none());
+        assert!(get.get(READ_ONLY_OPERATION_EXTENSION).is_none());
 
         let find = &document["paths"]["/v2/cases/case"]["post"];
         assert_eq!(find["operationId"], "cases-find.case");
+        assert!(find.get(READ_ONLY_OPERATION_EXTENSION).is_none());
         assert_eq!(
             find["requestBody"]["content"]["application/json"]["schema"]["properties"]["query"]
                 ["properties"]["case_type"],
@@ -1001,18 +1010,21 @@ mod tests {
     }
 
     /// A read over POST carries its pagination and filters in the request
-    /// body, so the document declares no query parameter for it.
+    /// body, declares no query or write-key parameters, and marks the
+    /// operation read-only explicitly.
     #[test]
     fn a_read_over_post_declares_no_query_parameters() {
         let mut profile = profile_value();
         profile["operations"][1]["readOnly"] = json!(true);
         let profile: AdapterProfile = serde_json::from_value(profile).expect("the profile decodes");
         let document = assemble(&profile, &project(both_bindings())).expect("the assembly runs");
+        let post = &document["paths"]["/v2/cases/case"]["post"];
         assert_eq!(
-            document["paths"]["/v2/cases/case"]["post"]["parameters"],
+            post["parameters"],
             json!([contract_pin_parameter()]),
             "the cursor and page size travel in the body"
         );
+        assert_eq!(post[READ_ONLY_OPERATION_EXTENSION], json!(true));
     }
 
     /// A write operation answers with its declared `successStatus`, not a

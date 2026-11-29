@@ -442,6 +442,7 @@ fn the_maintained_example_compiles_under_breg_records() {
     assert!(paths.contains_key(registry_adapter::engine::effective_contract::WELL_KNOWN_PATH));
     let search = &document["paths"]["/v1/records/person"]["get"];
     assert_eq!(search["operationId"], "records-search.person");
+    assert!(search.get("x-registry-adapter-readOnly").is_none());
     assert_eq!(
         query_parameter_names(&search["parameters"]),
         ["cursor", "limit"],
@@ -474,6 +475,7 @@ fn the_maintained_example_compiles_under_breg_records() {
 
     let create = &document["paths"]["/v1/records/person"]["post"];
     assert_eq!(create["operationId"], "records-create.person");
+    assert!(create.get("x-registry-adapter-readOnly").is_none());
     assert_write_headers(&create["parameters"]);
     assert_eq!(
         create["responses"]["404"]["content"]["application/problem+json"]["schema"]["$ref"],
@@ -748,6 +750,7 @@ fn the_graphql_experiment_exposes_its_closed_post_request_body() {
         .is_none());
     let search = &document["paths"]["/v2/cases/benefit_case"]["post"];
     assert_eq!(search["operationId"], "cases-find.benefit_case");
+    assert_eq!(search["x-registry-adapter-readOnly"], json!(true));
     assert!(query_parameter_names(&search["parameters"]).is_empty());
     assert_contract_pin(&search["parameters"]);
     assert_eq!(search["requestBody"]["required"], true);

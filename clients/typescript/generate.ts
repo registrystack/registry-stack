@@ -637,13 +637,22 @@ export function generate(source: string, settings: Settings = {}): string {
       const commaQuery = [...parameterMap.values()].filter(({ value }) =>
         value.in === 'query' && value.explode === false && value.schema?.type === 'array').map(({ value }) => value.name)
       if (commaQuery.length) definition.commaQuery = commaQuery
+      const adapterReadOnly = operation['x-registry-adapter-readOnly']
+      if (adapterReadOnly !== undefined) {
+        if (typeof adapterReadOnly !== 'boolean') {
+          fail(child(pointer, 'x-registry-adapter-readOnly'), 'expected a boolean')
+        }
+        if (adapterReadOnly && method !== 'post') {
+          fail(child(pointer, 'x-registry-adapter-readOnly'), 'only POST operations may declare x-registry-adapter-readOnly: true')
+        }
+      }
       const headerKey = [...parameterMap.values()].find(({ value }) =>
         value.in === 'header' && value.name.toLowerCase() === 'idempotency-key')
       const receiptLookup = listedReceipts.has(method + ' ' + path)
       if (receiptLookup) {
         if (headerKey?.value.required !== true) fail(pointer, 'listed receipt lookup does not require Idempotency-Key')
         seenReceipts.add(method + ' ' + path)
-      } else if (headerKey && looksLikeRead(id, path, operation)) {
+      } else if (headerKey && (adapterReadOnly === true || looksLikeRead(id, path, operation))) {
         fail(pointer, 'keyed read is not a listed receipt lookup')
       }
       definition.keyed = Boolean(headerKey)
@@ -666,6 +675,7 @@ export function generate(source: string, settings: Settings = {}): string {
       const safePost = /^(target-conditions|availability)$/u.test(operation['x-registry-routeKind'] ?? '')
         || breg && operation['x-registry-operation'] === 'lookup'
         || govstackCapability === 'lookup' || govstackCapability === 'search'
+        || adapterReadOnly === true
         || /^(checkDocument|createEvidence|createEvidenceRequestBatch|getTaskAssertion|preview\w+)$/u.test(id)
         || title === 'Registry Discovery' && path === '/v1/evidence-types/resolve'
         || receiptLookup
