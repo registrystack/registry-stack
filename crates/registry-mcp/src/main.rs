@@ -76,11 +76,19 @@ async fn main() -> ExitCode {
         command: GenerateCommand::IdentityFacts { output, issuer },
     } = &cli.command
     {
-        let loaded = match RuntimeConfig::load_with_posture(&runtime_config, declared) {
+        let Some(absolute) = registry_breg_mcp::check::absolute_lexical(&runtime_config) else {
+            eprintln!("the configuration path cannot be resolved");
+            return ExitCode::from(3);
+        };
+        let loaded = match RuntimeConfig::load_reporting(&absolute, &runtime_config, declared) {
             Ok(loaded) => loaded,
             Err(error) => {
-                eprintln!("{error}");
-                return ExitCode::FAILURE;
+                eprintln!("{}", error.message);
+                return if error.unavailable {
+                    ExitCode::from(3)
+                } else {
+                    ExitCode::FAILURE
+                };
             }
         };
         let result = loaded

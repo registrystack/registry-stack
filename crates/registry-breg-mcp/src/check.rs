@@ -151,31 +151,32 @@ fn check_runtime_file(
         });
         return (vec![diagnostic], true);
     };
-    let checked = crate::config::check_runtime_with_posture(&absolute, environment, posture);
+    let mut checked = crate::config::check_runtime_with_posture(&absolute, environment, posture);
+    restore_diagnostic_path(&mut checked.diagnostics, &absolute, path);
+    (checked.diagnostics, checked.unavailable)
+}
+
+/// Restore the operator's path when a diagnostic refers to the resolved runtime file.
+pub fn restore_diagnostic_path(diagnostics: &mut [Diagnostic], absolute: &Path, given: &Path) {
     let absolute = absolute.display().to_string();
-    let diagnostics = checked
-        .diagnostics
-        .into_iter()
-        .map(|mut diagnostic| {
-            if let Some(source) = &mut diagnostic.source {
-                if source.file == absolute {
-                    source.file.clone_from(&given);
-                }
+    let given = given.display().to_string();
+    for diagnostic in diagnostics {
+        if let Some(source) = &mut diagnostic.source {
+            if source.file == absolute {
+                source.file.clone_from(&given);
             }
-            for related in &mut diagnostic.related {
-                if related.file == absolute {
-                    related.file.clone_from(&given);
-                }
+        }
+        for related in &mut diagnostic.related {
+            if related.file == absolute {
+                related.file.clone_from(&given);
             }
-            diagnostic
-        })
-        .collect();
-    (diagnostics, checked.unavailable)
+        }
+    }
 }
 
 /// `path` made absolute against the working directory, with `.` and `..`
 /// resolved by name, as the runtime loader requires (CFG-ENV-5).
-fn absolute_lexical(path: &Path) -> Option<PathBuf> {
+pub fn absolute_lexical(path: &Path) -> Option<PathBuf> {
     let absolute = std::path::absolute(path).ok()?;
     let mut normal = PathBuf::new();
     for component in absolute.components() {

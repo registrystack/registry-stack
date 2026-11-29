@@ -84,9 +84,9 @@ fn main() -> ExitCode {
         } => {
             let config = match load_config(&config, declared) {
                 Ok(config) => config,
-                Err(error) => {
+                Err((error, exit)) => {
                     eprintln!("{error}");
-                    return ExitCode::FAILURE;
+                    return exit;
                 }
             };
             let issuer = issuer.as_deref();
@@ -141,7 +141,7 @@ fn finish(result: Result<(), String>) -> ExitCode {
 }
 
 fn run(config: &Path, declared: DeclaredPosture) -> Result<(), String> {
-    let config = load_config(config, declared)?;
+    let config = load_config(config, declared).map_err(|(error, _)| error)?;
     config.posture.log_startup();
     let runtime = runtime()?;
     // Install the stop handlers before binding, so a service that
@@ -193,9 +193,13 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
 /// A refusal prints the same position-first lines `check` prints to standard
 /// error before the startup failure is logged, and a warning the file carries
 /// is printed the same way without stopping startup.
-fn load_config(path: &Path, declared: DeclaredPosture) -> Result<Oid4vpConfig, String> {
-    let absolute = absolute_lexical(path)
-        .map_err(|_| "the configuration path cannot be resolved".to_owned())?;
+fn load_config(path: &Path, declared: DeclaredPosture) -> Result<Oid4vpConfig, (String, ExitCode)> {
+    let absolute = absolute_lexical(path).map_err(|_| {
+        (
+            "the configuration path cannot be resolved".to_owned(),
+            ExitCode::from(3),
+        )
+    })?;
     match Oid4vpConfig::load_reporting(&absolute, declared) {
         Ok((config, warnings)) => {
             if !warnings.is_empty() {
@@ -211,7 +215,15 @@ fn load_config(path: &Path, declared: DeclaredPosture) -> Result<Oid4vpConfig, S
                 "{}",
                 Report::new(as_given(error.diagnostics().to_vec(), &absolute, path)).render_human()
             );
-            Err(format!("the configuration could not be loaded: {error}"))
+            let exit = if error.is_unavailable() {
+                ExitCode::from(3)
+            } else {
+                ExitCode::FAILURE
+            };
+            Err((
+                format!("the configuration could not be loaded: {error}"),
+                exit,
+            ))
         }
     }
 }

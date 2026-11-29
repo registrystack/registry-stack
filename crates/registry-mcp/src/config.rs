@@ -194,6 +194,12 @@ const REMOVED_KEYS: &[RemovedKey] = &[
     },
 ];
 
+#[derive(Debug)]
+pub struct RuntimeLoadError {
+    pub message: String,
+    pub unavailable: bool,
+}
+
 impl RuntimeConfig {
     pub const fn loader(declared: DeclaredPosture) -> RuntimeConfigLoader {
         RuntimeConfigLoader::new(
@@ -212,15 +218,35 @@ impl RuntimeConfig {
         path: &Path,
         declared: DeclaredPosture,
     ) -> Result<LoadedRuntimeConfig<Self>, String> {
-        let (checked, report) = read_runtime(path, true, declared);
-        if report.has_errors() {
-            return Err(report.render_human());
+        Self::load_reporting(path, path, declared).map_err(|error| error.message)
+    }
+
+    /// Load the resolved runtime file and report failures using the supplied path.
+    pub fn load_reporting(
+        path: &Path,
+        given: &Path,
+        declared: DeclaredPosture,
+    ) -> Result<LoadedRuntimeConfig<Self>, RuntimeLoadError> {
+        let (checked, mut report) = read_runtime(path, true, declared);
+        if report.has_errors() || checked.loaded.is_none() {
+            registry_breg_mcp::check::restore_diagnostic_path(
+                report.diagnostics_mut(),
+                path,
+                given,
+            );
+            return Err(RuntimeLoadError {
+                message: report.render_human(),
+                unavailable: checked.unavailable,
+            });
         }
-        let loaded = checked.loaded.ok_or_else(|| report.render_human())?;
+        let loaded = checked.loaded.expect("the runtime file loaded");
         loaded
             .posture
-            .decide(path)
-            .map_err(|error| error.to_string())?;
+            .decide(given)
+            .map_err(|error| RuntimeLoadError {
+                message: error.to_string(),
+                unavailable: false,
+            })?;
         Ok(loaded)
     }
     pub fn check(path: &Path, environment: bool) -> Report {

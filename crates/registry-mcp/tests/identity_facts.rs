@@ -108,3 +108,84 @@ fn an_unstatable_scope_claim_or_actor_kind_map_creates_no_facts() {
         assert!(!output.exists());
     }
 }
+
+#[test]
+fn config_read_failures_and_invalid_input_have_distinct_exits() {
+    let work = tempfile::tempdir().unwrap();
+    let config = work.path().join("runtime.yaml");
+    let output = work.path().join("facts.yaml");
+    fs::create_dir(work.path().join("unreadable-as-file")).unwrap();
+    fs::write(&config, "apiVersion: invalid-schema-canary\n").unwrap();
+    for (path, exit) in [
+        ("missing.yaml", 3),
+        ("unreadable-as-file", 1),
+        ("runtime.yaml", 1),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_registry-mcp"))
+            .current_dir(work.path())
+            .args(["generate", "identity-facts", "--runtime-config", path])
+            .arg("--output")
+            .arg(&output)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(exit), "{stderr}");
+        assert!(
+            !stderr.contains(&*work.path().to_string_lossy()),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("invalid-schema-canary"), "{stderr}");
+        assert!(result.stdout.is_empty());
+        assert!(!output.exists());
+    }
+}
+
+#[test]
+fn authoring_accepts_lexical_parent_components_without_following_final_symlinks() {
+    let work = tempfile::tempdir().unwrap();
+    let nested = work.path().join("nested");
+    fs::create_dir(&nested).unwrap();
+    fs::write(work.path().join("runtime.yaml"), EXAMPLE).unwrap();
+    std::os::unix::fs::symlink("runtime.yaml", work.path().join("link.yaml")).unwrap();
+    let output = work.path().join("facts.yaml");
+    for (path, exit) in [("../link.yaml", 1), ("../runtime.yaml", 0)] {
+        let result = Command::new(env!("CARGO_BIN_EXE_registry-mcp"))
+            .current_dir(&nested)
+            .args(["generate", "identity-facts", "--runtime-config", path])
+            .arg("--output")
+            .arg(&output)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(exit), "{stderr}");
+        assert!(
+            !stderr.contains(&*work.path().to_string_lossy()),
+            "{stderr}"
+        );
+        assert_eq!(output.exists(), exit == 0);
+    }
+}
+
+#[test]
+fn every_gateway_help_synopsis_requires_the_runtime_config() {
+    for command in [
+        &[][..],
+        &["check"],
+        &["generate"],
+        &["generate", "identity-facts"],
+        &["serve"],
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_registry-mcp"))
+            .args(command)
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        let help = String::from_utf8(result.stdout).unwrap();
+        let usage = help
+            .lines()
+            .find(|line| line.starts_with("Usage: "))
+            .unwrap();
+        assert!(usage.contains("--runtime-config <FILE>"), "{help}");
+    }
+}
