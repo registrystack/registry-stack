@@ -376,6 +376,12 @@ pub fn activate_url_hook_destination(
             .map_err(|_| UrlHookActivationError::InvalidDestination)?;
     let policy = EventDestinationPolicy::from_selected(logical_id, &address.selected)
         .map_err(|_| UrlHookActivationError::InvalidDestination)?;
+    let request_template = UrlDestination::prepare_request_template(
+        &policy,
+        &address.request_target,
+        maximum_payload_bytes,
+    )
+    .map_err(|_| UrlHookActivationError::InvalidDestination)?;
     let (current, _, _) = resolve_delivery_key(
         secrets,
         logical_id,
@@ -417,16 +423,18 @@ pub fn activate_url_hook_destination(
         "schemaVersion": binding_schema,
         "destination": digest_value,
     }))?;
-    let destination = UrlDestination::new(UrlDestinationParts {
-        binding_digest,
-        request_target: address.request_target,
-        policy,
-        maximum_payload_bytes,
-        keys,
-        attempt_timeout: Duration::from_millis(u64::from(config.attempt_timeout_milliseconds)),
-        maximum_attempts: config.maximum_attempts,
-    })
-    .map_err(|_| UrlHookActivationError::InvalidDestination)?;
+    let destination = UrlDestination::from_prepared_request(
+        UrlDestinationParts {
+            binding_digest,
+            request_target: address.request_target,
+            policy,
+            maximum_payload_bytes,
+            keys,
+            attempt_timeout: Duration::from_millis(u64::from(config.attempt_timeout_milliseconds)),
+            maximum_attempts: config.maximum_attempts,
+        },
+        request_template,
+    );
     Ok((destination, digest_value))
 }
 

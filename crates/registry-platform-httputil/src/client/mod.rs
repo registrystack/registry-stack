@@ -104,7 +104,7 @@ impl ServiceBaseUrl {
         selected: &crate::select::SelectedDestination,
     ) -> Result<Self, ServiceBaseUrlError> {
         Self::check_authority(&url)?;
-        if url.origin() != selected.url().origin() || !selected.admits_credentials() {
+        if !selected.admits_url(&url) || !selected.admits_credentials() {
             return Err(ServiceBaseUrlError::UnprotectedTransport);
         }
         if let Some(mut segments) = url.path_segments().map(Iterator::peekable) {
@@ -118,10 +118,7 @@ impl ServiceBaseUrl {
     }
 
     fn check_authority(url: &Url) -> Result<(), ServiceBaseUrlError> {
-        if !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
+        if crate::select::has_url_userinfo(url) || url.query().is_some() || url.fragment().is_some()
         {
             return Err(ServiceBaseUrlError::AuthorityOrSuffix);
         }
@@ -297,6 +294,7 @@ mod tests {
                 .expect("the selection covers the origin, whatever the path");
         assert_eq!(same_origin.as_url().path(), "/v2/");
 
+        let registry = selection("https://registry.example/", None, &[]);
         for (raw, error) in [
             (
                 "https://secret@registry.example/",
@@ -312,7 +310,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                ServiceBaseUrl::selected(Url::parse(raw).unwrap(), &selection(raw, None, &[])),
+                ServiceBaseUrl::selected(Url::parse(raw).unwrap(), &registry),
                 Err(error),
                 "{raw}"
             );

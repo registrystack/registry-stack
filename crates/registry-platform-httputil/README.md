@@ -150,14 +150,19 @@ async fn fetch_document() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
 destination's transport in one place. https selects verified TLS, http to a
 loopback host selects loopback plain text, and http to any other host is
 refused until the configuration declares `private-network-plaintext` with its
-`allowedPrivateCidrs`. Each refusal has a `platform.destination.*` code and a
-fix that repeat no configured value. Three outbound families consume a
-selection:
+`allowedPrivateCidrs`. Every transport refuses URL user information. Each
+refusal has a `platform.destination.*` code and a fix that repeat no configured
+value. Three outbound families consume a selection:
 
 - `FixedDestinationPolicy::from_selected` freezes a fixed-destination policy
   from it. The credential slot is refused over private plain text, and so is a
   send in any slot that carries an authorization value, an AWS signature or a
-  script API key, before anything is resolved. For an event delivery
+  script API key, before anything is resolved. Private plain text admits only
+  the reviewed credential-free request header names. Each template still
+  enforces its own header grammar. Use
+  `FixedDestinationPolicy::validate_request_template` before acquiring
+  credentials or per-message signing keys to apply the same transport rule to
+  the configured shape. For an event delivery
   destination only, an https selection whose host is a loopback literal or the
   exact name `localhost` freezes as `DestinationProfile::LoopbackHttps`, which
   admits loopback answers only, as `LoopbackHttp` does, so `localhost` is sent
@@ -180,8 +185,9 @@ selection:
   builder returns a `DestinationClientBuilder`, which builds a
   `DestinationClient` and never a raw client. `DestinationClient::execute`
   sends a request only when its URL has the selection's own scheme, host and
-  port, checked with `SelectedDestination::admits_url` before anything is
-  resolved or dialled. That covers an address literal or `localhost`, which
+  port and carries no user information, checked with
+  `SelectedDestination::admits_url` before anything is resolved or dialled.
+  That covers an address literal or `localhost`, which
   no resolver sees, so a credential the caller adds reaches no other origin.
   A `Host` header the caller sets must name that same authority, and a
   request with more than one is refused. The value is read with a bounded
