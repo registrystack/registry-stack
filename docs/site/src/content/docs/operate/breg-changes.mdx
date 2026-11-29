@@ -343,6 +343,27 @@ hard link. [Backup binding](../../reference/breg-configuration/#backup-binding) 
 a binding that fails a check refuses the apply with `apply.backup-evidence.refused` before anything
 changes.
 
+`plan` checks the binding and the backup file's size and digest. Restore the exact file you will
+bind before a destructive `apply`.
+
+1. Set up [an isolated disaster-recovery drill](../advanced/back-up-and-restore/#run-a-disaster-recovery-drill)
+   with a fresh PostgreSQL database. Keep every drill process unable to reach production or its
+   clients.
+2. Restore the exact backup file by following
+   [restore Base Registry Engine](../advanced/back-up-and-restore/#restore-base-registry-engine).
+   Use `pg_restore --exit-on-error` for a logical dump.
+3. Start Base Registry Engine in the drill with the package active at the backup point and its
+   required keys. Wait for `GET /ready` to return `200`.
+4. Compare one known Record and its revision history with the backup point. Stop the activation if
+   the restore or any check fails.
+5. Record the tested file's digest and size in the backup binding. Keep that file unchanged for
+   `plan` and `apply`.
+
+{/* Evidence: crates/registry-breg/src/migration.rs, verify_destructive_backup_evidence(),
+    open_bound_backup(), and verify_backup_digest() (the checks do not interpret backup contents);
+    products/breg/scripts/test-backup-restore.sh, checkpoints "restoring the backup into a fresh
+    database" and "serving the backup-point state from the adopted copy". */}
+
 If `plan` or `apply` reports `apply.hooks.local-retained`, the active package stays ready and no
 target is pinned. [Settle local hooks before go-live](../breg-webhooks/#settle-local-hooks-before-go-live),
 then run `plan` again. This refusal needs no migration reconciliation.
