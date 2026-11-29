@@ -18,12 +18,15 @@ use std::time::Duration;
 
 use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_config::{
-    RuntimeFileCheck, SecretError, SecretReference, SecretResolver, UrlHookDestinationConfig,
+    ProtectedSecret, RuntimeFileCheck, SecretError, SecretReference, SecretResolver,
+    UrlHookDestinationConfig,
 };
 use registry_platform_crypto::delivery_signature::{
     distinct_delivery_keys, DeliveryKey, DeliveryKeyError, DeliveryKeys,
 };
-use registry_platform_httputil::destination::{DestinationPolicyError, EventDestinationPolicy};
+use registry_platform_httputil::destination::{
+    DestinationPolicyError, EventDestinationPolicy, EventDestinationRequestTemplate,
+};
 use registry_platform_httputil::select::{DestinationSelectionError, TransportClass};
 use registry_platform_yaml::{escape_pointer_segment, Diagnostic, LocalId};
 use serde_json::{json, Value};
@@ -316,9 +319,10 @@ impl fmt::Debug for ActivatedUrlHookDestinations {
     }
 }
 
-/// Activate every configured destination. `binding_schema` is the product's
-/// schema version for its binding digests; `maximum_payload_bytes` is the
-/// largest envelope the product sends.
+/// Activate every configured destination. Prepare all fixed request templates
+/// before resolving any signing key. `binding_schema` is the product's schema
+/// version for its binding digests. `maximum_payload_bytes` is the largest
+/// envelope the product sends.
 pub fn activate_url_hook_destinations(
     binding_schema: &str,
     configured: &BTreeMap<String, UrlHookDestinationConfig>,
@@ -326,19 +330,41 @@ pub fn activate_url_hook_destinations(
     maximum_payload_bytes: usize,
     peer_policy: registry_platform_httputil::PeerPolicy,
 ) -> Result<ActivatedUrlHookDestinations, UrlHookActivationError> {
+    activate_url_hook_destinations_with(
+        binding_schema,
+        configured,
+        &mut |reference| secrets.resolve_binary_reference(reference),
+        maximum_payload_bytes,
+        peer_policy,
+    )
+}
+
+fn activate_url_hook_destinations_with(
+    binding_schema: &str,
+    configured: &BTreeMap<String, UrlHookDestinationConfig>,
+    resolve: &mut impl FnMut(&SecretReference) -> Result<ProtectedSecret, SecretError>,
+    maximum_payload_bytes: usize,
+    peer_policy: registry_platform_httputil::PeerPolicy,
+) -> Result<ActivatedUrlHookDestinations, UrlHookActivationError> {
+    let prepared = configured
+        .iter()
+        .map(|(logical_id, config)| {
+            prepare_url_hook_destination(
+                binding_schema,
+                logical_id,
+                config,
+                maximum_payload_bytes,
+                peer_policy,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut bindings = BTreeMap::new();
-    let mut digest_values = Vec::with_capacity(configured.len());
-    for (logical_id, config) in configured {
-        let (destination, digest_value) = activate_url_hook_destination(
-            binding_schema,
-            logical_id,
-            config,
-            secrets,
-            maximum_payload_bytes,
-            peer_policy,
-        )?;
+    let mut digest_values = Vec::with_capacity(prepared.len());
+    for prepared in prepared {
+        let logical_id = prepared.logical_id;
+        let (destination, digest_value) = prepared.activate(resolve)?;
         digest_values.push(digest_value);
-        bindings.insert(logical_id.clone(), Arc::new(destination));
+        bindings.insert(logical_id.to_owned(), Arc::new(destination));
     }
     let labeled_keys = bindings
         .iter()
@@ -376,33 +402,46 @@ pub fn activate_url_hook_destination(
     maximum_payload_bytes: usize,
     peer_policy: registry_platform_httputil::PeerPolicy,
 ) -> Result<(UrlDestination, Value), UrlHookActivationError> {
+    prepare_url_hook_destination(
+        binding_schema,
+        logical_id,
+        config,
+        maximum_payload_bytes,
+        peer_policy,
+    )?
+    .activate(&mut |reference| secrets.resolve_binary_reference(reference))
+}
+
+struct PreparedUrlHookDestination<'a> {
+    logical_id: &'a str,
+    config: &'a UrlHookDestinationConfig,
+    binding_digest: String,
+    digest_value: Value,
+    request_target: String,
+    policy: EventDestinationPolicy,
+    maximum_payload_bytes: usize,
+    request_template: EventDestinationRequestTemplate,
+}
+
+fn prepare_url_hook_destination<'a>(
+    binding_schema: &str,
+    logical_id: &'a str,
+    config: &'a UrlHookDestinationConfig,
+    maximum_payload_bytes: usize,
+    peer_policy: registry_platform_httputil::PeerPolicy,
+) -> Result<PreparedUrlHookDestination<'a>, UrlHookActivationError> {
     if LocalId::new(logical_id).is_err() || !config.within_delivery_budget() {
         return Err(UrlHookActivationError::DeliveryBudgetWidening);
-    }
-    // Refuse with the check's own first diagnostic, so activation names the
-    // code and member `check_url_hook_destination` reports for this input.
-    if let Some(refused) = check_url_hook_destination(config, "").into_iter().next() {
-        return Err(UrlHookActivationError::DestinationRefused {
-            destination: logical_id.to_owned(),
-            code: refused.code,
-            member: refused
-                .path
-                .strip_prefix('/')
-                .unwrap_or(&refused.path)
-                .to_owned(),
-            message: refused.message,
-            suggested_action: refused.suggested_action,
-        });
     }
     let ranges = config
         .allowed_private_cidrs
         .ranges()
-        .map_err(|_| UrlHookActivationError::InvalidDestination)?;
+        .map_err(|_| destination_activation_refusal(logical_id, config))?;
     let address =
         url_destination_address_selected(config.url.as_str(), declared_transport(config), &ranges)
-            .map_err(|_| UrlHookActivationError::InvalidDestination)?;
+            .map_err(|_| destination_activation_refusal(logical_id, config))?;
     let policy = EventDestinationPolicy::from_selected(logical_id, &address.selected)
-        .map_err(|_| UrlHookActivationError::InvalidDestination)?
+        .map_err(|_| destination_activation_refusal(logical_id, config))?
         .with_peer_policy(peer_policy);
     let request_template = UrlDestination::prepare_request_template(
         &policy,
@@ -410,28 +449,7 @@ pub fn activate_url_hook_destination(
         &address.request_target,
         maximum_payload_bytes,
     )
-    .map_err(|_| UrlHookActivationError::InvalidDestination)?;
-    let (current, _, _) = resolve_delivery_key(
-        secrets,
-        logical_id,
-        CURRENT_KEY_MEMBER,
-        &config.hmac_sha256_key_ref,
-    )?;
-    let keys = if let Some(reference) = &config.previous_hmac_sha256_key_ref {
-        let (previous, length, trailing_newline) =
-            resolve_delivery_key(secrets, logical_id, PREVIOUS_KEY_MEMBER, reference)?;
-        DeliveryKeys::new(current, Some(previous)).map_err(|reason| {
-            UrlHookActivationError::InvalidSigningKey {
-                destination: logical_id.to_owned(),
-                member: PREVIOUS_KEY_MEMBER,
-                length,
-                trailing_newline,
-                reason,
-            }
-        })?
-    } else {
-        DeliveryKeys::new(current, None).expect("one validated key")
-    };
+    .map_err(|_| destination_activation_refusal(logical_id, config))?;
     let mut digest_value = json!({
         "logicalId": logical_id,
         "url": config.url.as_str(),
@@ -452,30 +470,102 @@ pub fn activate_url_hook_destination(
         "schemaVersion": binding_schema,
         "destination": digest_value,
     }))?;
-    let destination = UrlDestination::from_prepared_request(
-        UrlDestinationParts {
+    Ok(PreparedUrlHookDestination {
+        logical_id,
+        config,
+        binding_digest,
+        digest_value,
+        request_target: address.request_target,
+        policy,
+        maximum_payload_bytes,
+        request_template,
+    })
+}
+
+fn destination_activation_refusal(
+    logical_id: &str,
+    config: &UrlHookDestinationConfig,
+) -> UrlHookActivationError {
+    // Use the offline check's first diagnostic on failure. Its stand-in ID
+    // and budget distinguish a refused URL from a caller's unusable inputs.
+    match check_url_hook_destination(config, "").into_iter().next() {
+        Some(refused) => UrlHookActivationError::DestinationRefused {
+            destination: logical_id.to_owned(),
+            code: refused.code,
+            member: refused
+                .path
+                .strip_prefix('/')
+                .unwrap_or(&refused.path)
+                .to_owned(),
+            message: refused.message,
+            suggested_action: refused.suggested_action,
+        },
+        None => UrlHookActivationError::InvalidDestination,
+    }
+}
+
+impl PreparedUrlHookDestination<'_> {
+    fn activate(
+        self,
+        resolve: &mut impl FnMut(&SecretReference) -> Result<ProtectedSecret, SecretError>,
+    ) -> Result<(UrlDestination, Value), UrlHookActivationError> {
+        let Self {
+            logical_id,
+            config,
             binding_digest,
-            request_target: address.request_target,
+            digest_value,
+            request_target,
             policy,
             maximum_payload_bytes,
-            keys,
-            attempt_timeout: Duration::from_millis(u64::from(config.attempt_timeout_milliseconds)),
-            maximum_attempts: config.maximum_attempts,
-        },
-        request_template,
-    );
-    Ok((destination, digest_value))
+            request_template,
+        } = self;
+        let (current, _, _) = resolve_delivery_key(
+            resolve,
+            logical_id,
+            CURRENT_KEY_MEMBER,
+            &config.hmac_sha256_key_ref,
+        )?;
+        let keys = if let Some(reference) = &config.previous_hmac_sha256_key_ref {
+            let (previous, length, trailing_newline) =
+                resolve_delivery_key(resolve, logical_id, PREVIOUS_KEY_MEMBER, reference)?;
+            DeliveryKeys::new(current, Some(previous)).map_err(|reason| {
+                UrlHookActivationError::InvalidSigningKey {
+                    destination: logical_id.to_owned(),
+                    member: PREVIOUS_KEY_MEMBER,
+                    length,
+                    trailing_newline,
+                    reason,
+                }
+            })?
+        } else {
+            DeliveryKeys::new(current, None).expect("one validated key")
+        };
+        let destination = UrlDestination::from_prepared_request(
+            UrlDestinationParts {
+                binding_digest,
+                request_target,
+                policy,
+                maximum_payload_bytes,
+                keys,
+                attempt_timeout: Duration::from_millis(u64::from(
+                    config.attempt_timeout_milliseconds,
+                )),
+                maximum_attempts: config.maximum_attempts,
+            },
+            request_template,
+        );
+        Ok((destination, digest_value))
+    }
 }
 
 fn resolve_delivery_key(
-    secrets: &SecretResolver,
+    resolve: &mut impl FnMut(&SecretReference) -> Result<ProtectedSecret, SecretError>,
     logical_id: &str,
     member: &'static str,
     reference: &SecretReference,
 ) -> Result<(DeliveryKey, usize, bool), UrlHookActivationError> {
-    let secret = secrets
-        .resolve_binary_reference(reference)
-        .map_err(|reason| UrlHookActivationError::SigningKeyUnavailable {
+    let secret =
+        resolve(reference).map_err(|reason| UrlHookActivationError::SigningKeyUnavailable {
             destination: logical_id.to_owned(),
             member,
             reason,

@@ -42,6 +42,39 @@ fn write_test_key(directory: &tempfile::TempDir, name: &str, bytes: &[u8]) {
 }
 
 #[test]
+fn inventory_prepares_every_destination_before_resolving_any_signing_key() {
+    let first = destination("https://events.example.test/hooks", 5000, 3);
+    let last = declared_destination(
+        "http://receiver.example.test:9000/hooks//events",
+        PRIVATE,
+        &["172.16.0.0/12"],
+    );
+    let configured = BTreeMap::from([("events".into(), first), ("mirror".into(), last)]);
+    let mut calls = Vec::new();
+    let error = activate_url_hook_destinations_with(
+        SCHEDULING_BINDING_SCHEMA,
+        &configured,
+        &mut |reference| {
+            calls.push(reference.clone());
+            Err(SecretError::Unavailable)
+        },
+        MAXIMUM_PAYLOAD_BYTES,
+        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+    )
+    .unwrap_err();
+    assert_eq!(
+        calls.len(),
+        0,
+        "destination refusal must precede key lookup"
+    );
+    assert_eq!(error.code(), Some("config.invalid-value"));
+    assert_eq!(
+        error.pointer_under("/destinations/hooks").as_deref(),
+        Some("/destinations/hooks/mirror/url")
+    );
+}
+
+#[test]
 fn a_destination_key_over_64_bytes_names_its_length() {
     let (directory, secrets) = keyed_secrets();
     let mut key = [0; 65];
