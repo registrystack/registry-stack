@@ -2840,6 +2840,59 @@ fn activate_authority_with_reference(
 }
 
 #[test]
+fn unsafe_secret_root_is_refused_by_runtime_checks_serve_and_activation() {
+    let deployment = Deployment::stage("adult-status");
+    let runtime = deployment.path("runtime.yaml");
+    deployment.seal();
+    fs::set_permissions(
+        deployment.path("secrets"),
+        fs::Permissions::from_mode(0o770),
+    )
+    .expect("set writable secret root mode");
+    let offline = invoke(&runtime, &["check"]);
+    assert!(offline.status.success(), "{offline:?}");
+
+    let (activation, document, _) = stage_activation(false);
+    fs::set_permissions(
+        activation.path("secrets"),
+        fs::Permissions::from_mode(0o770),
+    )
+    .expect("set writable activation secret root mode");
+
+    for output in [
+        invoke(&runtime, &["check", "--require-runtime-dependencies"]),
+        invoke(&runtime, &["serve"]),
+        activate_authority(&activation, &document),
+    ] {
+        assert_eq!(output.status.code(), Some(1));
+        let diagnostics = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            diagnostics.contains("/secretProviders/file/root"),
+            "{diagnostics}"
+        );
+        assert!(
+            diagnostics.contains("group and other write"),
+            "{diagnostics}"
+        );
+        for fixture in [&deployment, &activation] {
+            assert!(!diagnostics.contains(&fixture.path("secrets").display().to_string()));
+        }
+    }
+
+    fs::rename(
+        deployment.path("secrets"),
+        deployment.path("missing-provider"),
+    )
+    .expect("move the root away from the configured path");
+    let unavailable = invoke(&runtime, &["check", "--require-runtime-dependencies"]);
+    assert_eq!(unavailable.status.code(), Some(3));
+}
+
+#[test]
 fn authority_activation_requires_development_for_a_local_bundle() {
     let (deployment, document, _) = stage_activation(false);
     let run = |posture| {

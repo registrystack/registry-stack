@@ -271,3 +271,51 @@ fn only_the_runtime_config_environment_variable_selects_the_file() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
 }
+
+#[cfg(unix)]
+#[test]
+fn writable_secret_root_passes_offline_check_and_is_refused_by_serve_and_inspect() {
+    use std::{fs, os::unix::fs::PermissionsExt as _};
+
+    let root = canonical_tempdir();
+    let secrets = root.path().join("synthetic-private-root");
+    fs::create_dir(&secrets).expect("create the secret root");
+    fs::set_permissions(&secrets, fs::Permissions::from_mode(0o770)).expect("set root mode");
+    let example = example();
+    let text = example.replace(
+        "root: /run/secrets/evidence-oid4vci",
+        &format!("root: {}", secrets.display()),
+    );
+    assert_ne!(text, example);
+    let path = root.path().join("runtime.yaml");
+    fs::write(&path, text).expect("write runtime configuration");
+    assert!(check(&path, &[]).status.success());
+
+    for entry in ["serve", "inspect"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_evidence-oid4vci"))
+            .arg(entry)
+            .arg("--runtime-config")
+            .arg(&path)
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .output()
+            .expect("run the adapter");
+        assert_eq!(output.status.code(), Some(1), "{entry}");
+        let diagnostics = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            diagnostics.contains("/secretProviders/file/root"),
+            "{entry}: {diagnostics}"
+        );
+        assert!(
+            diagnostics.contains("group and other write"),
+            "{entry}: {diagnostics}"
+        );
+        assert!(
+            !diagnostics.contains("synthetic-private-root"),
+            "{entry}: {diagnostics}"
+        );
+    }
+}

@@ -1260,11 +1260,17 @@ paths are normalized, bundle-relative `fixtures/*.yaml` paths referenced by
 exactly one requirement. A fixture path may be absent only under the explicit
 local assurance profile.
 
-The reference file-secret provider reads only regular, non-symlink files below
-the configured `secretProviders.file.root`. The secret root is operator-only and
-each secret file must be owned by the service identity with exact mode `0400` or
-`0600`. Read-only container secret mounts commonly present `0400`; `0600` remains
-valid when the operator stages owner-writable material before the service starts.
+The file provider requires a real directory at `secretProviders.file.root`
+owned by root or the runtime account, with group and other write bits clear.
+The runtime must be able to open and search it. This applies in both postures
+to Evidence and both wallet adapters. Each reference resolves to a regular
+file with at most eight relative symlink hops confined below the root.
+Production accepts a runtime-owned file at mode `0400` or `0600`, or a
+root-owned file with no bits outside `0640` when a non-root runtime can read it.
+A directly mounted Secret is suitable when the directory and the referenced
+files meet these rules and the runtime can open them. A root-owned `0400`
+file is unreadable by a non-root runtime. Staging at mode `0400` in a
+runtime-owned `0700` directory also meets the rules.
 Audit and subject-binding secret files contain independently generated raw key
 bytes, must each be at least 32 bytes, must use distinct references, and must
 resolve to distinct bytes. They are not decoded as base64 by the file provider.

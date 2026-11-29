@@ -249,15 +249,32 @@ pub(crate) fn run(
         return Ok(ExitCode::SUCCESS);
     }
 
+    let (code, status, exit) = if dependency.status.code() == Some(1)
+        && dependency.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "platform.secret-root.unsafe-directory"
+                && diagnostic.path == registry_platform_config::SecretRootError::POINTER
+        }) {
+        (
+            "evidence.runtime.configuration-refused",
+            "domain-refusal",
+            1,
+        )
+    } else {
+        (
+            "evidence.runtime.dependencies-unavailable",
+            "operational-failure",
+            3,
+        )
+    };
     render_refusal(
         &runtime_config,
         format,
-        "evidence.runtime.dependencies-unavailable",
-        "operational-failure",
+        code,
+        status,
         &dependency.render_diagnostics(),
         dependency.diagnostics(),
         proof_boundary(args.without_audit_lock),
-        3,
+        exit,
         declared,
     )
 }

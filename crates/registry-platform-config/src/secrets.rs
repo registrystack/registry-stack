@@ -79,6 +79,107 @@ impl fmt::Debug for SecretReference {
     }
 }
 
+/// A value-free refusal of a runtime file-provider root.
+#[derive(Debug, Error, Eq, PartialEq)]
+pub enum SecretRootError {
+    #[error("the secret root is unavailable or cannot be opened and searched")]
+    Unavailable,
+    #[error("the secret root must be a real directory")]
+    NotDirectory,
+    #[error("the secret root must be owned by root or the runtime account")]
+    Ownership,
+    #[error("the secret root is writable by group or other")]
+    Writable,
+}
+
+impl SecretRootError {
+    /// The configuration member to which this check applies.
+    pub const POINTER: &str = "/secretProviders/file/root";
+
+    /// Report the failed runtime check without exposing the root path.
+    #[must_use]
+    pub fn diagnostic(&self) -> registry_platform_yaml::Diagnostic {
+        let code = match self {
+            Self::Unavailable => "platform.secret-root.unavailable",
+            _ => "platform.secret-root.unsafe-directory",
+        };
+        registry_platform_yaml::Diagnostic::error(
+            code,
+            Self::POINTER,
+            self.to_string(),
+            self.suggested_action(),
+        )
+    }
+
+    #[must_use]
+    pub const fn suggested_action(&self) -> &'static str {
+        match self {
+            Self::Unavailable => {
+                "Provision the directory and let the runtime account open and search it."
+            }
+            Self::NotDirectory => "Point secretProviders.file.root at a real directory.",
+            Self::Ownership => "Use a directory owned by root or the runtime account.",
+            Self::Writable => "Clear group and other write permissions on the secret root.",
+        }
+    }
+}
+
+/// Check that a configured secret root is accessible and has trusted metadata.
+/// Consumers opt in before resolving secrets. The file resolver keeps its own
+/// independent rules for entries below the root.
+#[cfg(unix)]
+pub fn validate_secret_root(path: &Path) -> Result<(), SecretRootError> {
+    use rustix::fs::{open, openat, Mode, OFlags};
+    use std::os::unix::fs::MetadataExt as _;
+
+    // A trailing slash or dot must not cause symlink_metadata to follow a link.
+    let path: PathBuf = path.components().collect();
+    let metadata = std::fs::symlink_metadata(&path).map_err(|_| SecretRootError::Unavailable)?;
+    let runtime_uid = rustix::process::geteuid().as_raw();
+    judge_secret_root(
+        metadata.is_dir(),
+        metadata.uid(),
+        metadata.mode(),
+        runtime_uid,
+    )?;
+
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::DIRECTORY;
+    let directory = open(&path, flags, Mode::empty()).map_err(|_| SecretRootError::Unavailable)?;
+    let directory = File::from(directory);
+    let opened = directory
+        .metadata()
+        .map_err(|_| SecretRootError::Unavailable)?;
+    judge_secret_root(opened.is_dir(), opened.uid(), opened.mode(), runtime_uid)?;
+    // Opening the directory checks read access. Traversing "." from its
+    // descriptor also requires search access.
+    openat(&directory, ".", flags, Mode::empty()).map_err(|_| SecretRootError::Unavailable)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn judge_secret_root(
+    directory: bool,
+    owner: u32,
+    mode: u32,
+    runtime_uid: u32,
+) -> Result<(), SecretRootError> {
+    if !directory {
+        Err(SecretRootError::NotDirectory)
+    } else if owner != 0 && owner != runtime_uid {
+        Err(SecretRootError::Ownership)
+    } else if mode & 0o022 != 0 {
+        Err(SecretRootError::Writable)
+    } else {
+        Ok(())
+    }
+}
+
+/// The root ownership and mode check requires Unix filesystem metadata.
+#[cfg(not(unix))]
+pub fn validate_secret_root(_path: &Path) -> Result<(), SecretRootError> {
+    Err(SecretRootError::Unavailable)
+}
+
 /// Value-free secret resolution failure.
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum SecretError {

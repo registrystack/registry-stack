@@ -67,3 +67,30 @@ fn serve_installs_its_stop_handlers_and_reports_a_startup_failure_by_stage() {
         "the failure names the startup stage it reached: {stdout}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn writable_secret_root_is_refused_before_startup_resolves_keys() {
+    use std::{fs, os::unix::fs::PermissionsExt as _};
+
+    let base = std::env::temp_dir()
+        .canonicalize()
+        .expect("resolve temp directory");
+    let root = tempfile::tempdir_in(base).expect("create a temporary directory");
+    let path = deployment_without_secrets(root.path());
+    fs::set_permissions(
+        root.path().join("secrets"),
+        fs::Permissions::from_mode(0o770),
+    )
+    .expect("set root mode");
+
+    let output = serve(&path);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("/secretProviders/file/root"), "{stderr}");
+    assert!(stderr.contains("group and other write"), "{stderr}");
+    assert!(
+        !stderr.contains(&root.path().display().to_string()),
+        "{stderr}"
+    );
+}

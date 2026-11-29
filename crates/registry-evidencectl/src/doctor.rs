@@ -301,16 +301,16 @@ fn check_secrets(
     let root = resolve_against(runtime_path, project, Path::new(root));
 
     let mut root_run = CheckRun::new("secret root", project);
-    if let Some(metadata) = root_run.stat(&root) {
-        if metadata.file_type().is_symlink() {
-            root_run.refuse(&root, "is a symbolic link; the runtime requires a directory reached without traversing one".to_owned());
-        } else if !metadata.is_dir() {
-            root_run.refuse(&root, "is not a directory".to_owned());
-        } else if metadata.permissions().mode() & 0o077 != 0 {
-            // Evidence's own startup refuses a root group or other can reach,
-            // whatever the secret-file rule accepts below it.
-            root_run.refuse(&root, group_or_other(&metadata, 0o700));
-        }
+    root_run.read_declaration();
+    if let Err(error) = registry_platform_config::validate_secret_root(&root) {
+        let diagnostic = error.diagnostic();
+        root_run.refuse(
+            runtime_path,
+            format!(
+                "{} ({}): {}. {}",
+                diagnostic.path, diagnostic.code, diagnostic.message, diagnostic.suggested_action,
+            ),
+        );
     }
 
     // The runtime's own resolver judges each file, so this check gives the

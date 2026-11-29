@@ -380,6 +380,10 @@ cross_cutting:
     threat: A stored unsigned response is mistaken for verified signed evidence.
     enforcement: The unsigned envelope is self-identifying with a fixed schema, type, integrity marker, warning, and exact vendor media type, contains no JWS member, and is rejected by the strict JWS verifier.
     negative_test: sec-unsigned-envelope-not-jws
+  secret_root:
+    threat: An account with write access to the configured secret root substitutes a secret.
+    enforcement: Evidence serve and authority activation, OID4VCI serve and inspect, and OID4VP serve check the root before resolving secrets. In both postures the root must be a real directory owned by root or the runtime account, with group and other write bits clear. The runtime must be able to open and search it.
+    negative_test: sec-secret-root
   secret_file_identity:
     threat: A group- or world-accessible, symlinked, multi-link, or oversized secret file exposes or substitutes key material.
     enforcement: File secrets must be regular files with one hard link, reached from the file root by relative downward links only, owned by the service identity with mode 0400 or 0600 or by root with no bit outside 0640 read through the service's group, never accessible to others, and size-checked before use.

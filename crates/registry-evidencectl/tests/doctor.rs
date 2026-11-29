@@ -63,6 +63,7 @@ fn doctor_passes_a_frozen_project_and_leaves_the_public_key_beside_it_alone() {
         "the scaffolded public key is no longer world-readable, so this test proves nothing"
     );
 
+    set_mode(&project.join("secrets"), 0o750);
     freeze(&project);
     let output = doctor(&project, &[]);
     unfreeze(&project);
@@ -102,7 +103,10 @@ fn doctor_names_every_artifact_whose_mode_the_runtime_refuses() {
     ];
     fs::write(project.join("audit/evidence.jsonl"), "").expect("stage an audit file");
     for path in refused {
-        set_mode(&project.join(path), 0o755);
+        set_mode(
+            &project.join(path),
+            if path == "secrets" { 0o775 } else { 0o755 },
+        );
     }
 
     let output = doctor(&project, &[]);
@@ -113,6 +117,8 @@ fn doctor_names_every_artifact_whose_mode_the_runtime_refuses() {
         !output.status.success(),
         "doctor passed a project the runtime would refuse:\n{stdout}"
     );
+    assert!(stdout.contains("/secretProviders/file/root"), "{stdout}");
+    assert!(stdout.contains("group and other write"), "{stdout}");
     for path in refused {
         assert!(
             stdout.contains(path),
@@ -1030,6 +1036,44 @@ fn doctor_project_shape_refusal_is_one_value_safe_json_diagnostic() {
         .as_str()
         .expect("suggested action")
         .contains("evidencectl package"));
+}
+
+#[test]
+fn runtime_doctor_reports_unsafe_secret_root_as_a_configuration_refusal() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let runtime = workspace.path().join("runtime.yaml");
+    fs::write(&runtime, "version: 1\n").expect("runtime");
+    let binary = workspace.path().join("evidence");
+    fs::write(
+        &binary,
+        format!(
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then printf 'evidence {}\n'; exit 0; fi
+case " $* " in
+  *" --require-runtime-dependencies "*)
+    printf '%s\n' '{{"diagnostics":[{{"severity":"error","code":"platform.secret-root.unsafe-directory","path":"/secretProviders/file/root","message":"the secret root is writable by group or other","suggestedAction":"Clear group and other write permissions on the secret root."}}]}}'
+    exit 1 ;;
+  *) printf '%s\n' '{{"diagnostics":[]}}' ;;
+esac
+"#,
+            registry_platform_buildinfo::DISPLAY_VERSION,
+        ),
+    )
+    .expect("Evidence stub");
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).expect("Evidence stub mode");
+    executable::wait_until_executable(&binary);
+    let output = Command::new(env!("CARGO_BIN_EXE_evidencectl"))
+        .args(["--format", "json", "doctor", "--runtime-config"])
+        .arg(&runtime)
+        .arg("--evidence-bin")
+        .arg(&binary)
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .output()
+        .expect("runtime doctor");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON report");
+    assert_eq!(report["status"], "domain-refusal");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("/secretProviders/file/root"));
 }
 
 #[test]

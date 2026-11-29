@@ -338,6 +338,11 @@ async fn run(cli: Cli, declared: DeclaredPosture) -> Result<ExitCode, CommandErr
                     })?;
                 match authority::AuthorityDocument::parse(&document.display().to_string(), &bytes) {
                     Ok(document) => {
+                        registry_evidence::bundle::validate_runtime_secret_root(
+                            &runtime_path,
+                            &runtime.secret_providers,
+                        )
+                        .map_err(deployment_load_error)?;
                         let secrets = runtime
                             .secret_providers
                             .resolver(loaded.development.as_ref())

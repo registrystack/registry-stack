@@ -469,12 +469,15 @@ request context or checks the grant deadline.
 
 ## What the operator must uphold
 
+{/* Evidence: crates/registry-evidence/src/bundle.rs, validate_runtime_secret_root. */}
+
 The matrix describes what the `evidence` binary enforces.
 The [operator contract](https://github.com/registrystack/registry-stack/blob/main/products/evidence/OPERATOR-CONTRACT.md)
 holds the duties no service-side control can hold for you:
 
-- Keep every secret file below `secretProviders.file.root` within the
-  [secret file rule](../hardening-checklist/#secret-files). The file provider refuses anything else.
+- Follow the [secret root and file rules](../hardening-checklist/#secret-files) for
+  `secretProviders.file.root` and each referenced file. Registry Evidence checks the root before
+  resolving the files.
 - Generate the audit and subject-binding masters independently, at least 32
   bytes each, under distinct references. The runtime refuses equal references
   or equal bytes.
