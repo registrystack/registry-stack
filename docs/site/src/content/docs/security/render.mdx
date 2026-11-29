@@ -219,6 +219,16 @@ rules only.
 
 ## How refusals are recorded
 
+For OIDC bearer requests, Render matches the exact entry in `authentication.oidc.issuers`.
+List the admitted OAuth clients in the entry with `allowedClients`. The verifier applies any
+`actorKind` or `clientActorKinds` declaration and refuses conflicts with the token.
+Missing or invalid credentials return 401. A denied caller returns 403. An unavailable key source
+returns 503. See [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
+
+{/* Evidence: products/render/schemas/runtime.schema.json;
+    crates/registry-render/src/auth.rs, verifier_failure;
+    crates/registry-render/src/auth/token_characterisation.rs. */}
+
 Render counts every refused request by the check that refused it, in
 `render_request_refusals_total{check}`. The series is served on the private metrics listener when
 `metricsListener` is set. Without it the counter still counts and the log line is the only signal.
@@ -230,13 +240,15 @@ route, and a client that the seal's `allowedClients` does not list.
 Each refusal also writes one `request refused` log line with `failed_check` and the request's trace
 id when it has one, at most five lines per check per minute, with `suppressed` counting what a
 window held back.
-Neither the counter nor the line holds a token, claim, client, subject, scope or identifier, and
-recording a refusal changes nothing the caller receives.
+Neither the counter nor the line holds a token, claim, client, subject, scope or identifier.
+In production, refusal recording leaves the response unchanged. In development a JSON refusal
+body also carries `failedCheck`.
 A refusal whose audit entry cannot be written is answered as an audit failure and is not counted.
 
 {/* Evidence: crates/registry-render/src/server.rs
     each_refusal_is_counted_and_logged_under_its_check,
-    refusal_answers_match_the_golden;
+    refusal_answers_match_the_golden, name_failed_check and
+    the_development_body_names_the_failed_check_and_production_does_not;
     crates/registry-render/tests/golden/authentication_refusals.json. */}
 
 ## Report a vulnerability

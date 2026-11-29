@@ -69,6 +69,9 @@ accessProfiles:
           rowBoundaries: {rowBoundarySet: same-jurisdiction}
 ```
 
+See [Select an access profile](../../operate/advanced/connect-an-oidc-issuer/#select-an-access-profile)
+for the shared selection rules.
+
 BReg answers `403 profile.not-authorized` if the selected profile fails these checks.
 BReg records the refusal in its audit journal. After admission, BReg returns the same
 `404 resource.not_found` on Get for a missing Record and one outside the caller's read boundary.

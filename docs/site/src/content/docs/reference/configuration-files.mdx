@@ -118,14 +118,27 @@ or No kind does not carry that member.
 
 A runtime reads its configuration file only from an absolute path with no `.` or `..` segment and
 no symbolic link anywhere along it, and only when that path names a regular file.
-The `check` commands in `adapter-job`, `breg-mcp`, `breg-review`, and `registry-mcp` also
-accept paths relative to the working directory. The same segment and symlink rules apply, and
-diagnostic locations show the path you passed.
+
+<DocsetProduct product="registry-adapter">
+
+`adapter-job check` accepts paths relative to the working directory. The same segment and
+symlink rules apply, and diagnostic locations show the path you passed.
 
 {/* Evidence: crates/registry-adapter-job/tests/cli.rs, check_preserves_relative_paths_and_refuses_ambiguous_components. */}
-{/* Evidence: crates/registry-breg-mcp/tests/cli.rs, check_preserves_relative_paths_and_refuses_ambiguous_components. */}
-{/* Evidence: crates/registry-breg-review/tests/cli_posture.rs, check_preserves_relative_paths_and_refuses_ambiguous_components. */}
-{/* Evidence: crates/registry-mcp/tests/cli.rs, check_preserves_relative_paths_and_refuses_ambiguous_components. */}
+
+</DocsetProduct>
+
+<DocsetProduct product="registry-breg-services">
+
+The `check` commands in `breg-mcp`, `breg-review` and `registry-mcp` accept paths relative to
+the working directory. The same segment and symlink rules apply, and diagnostic locations
+show the path you passed.
+
+{/* Evidence: crates/registry-breg-mcp/tests/cli.rs, check_preserves_relative_paths_and_refuses_ambiguous_components.
+    crates/registry-breg-review/tests/cli_posture.rs, check_preserves_relative_paths_and_refuses_ambiguous_components.
+    crates/registry-mcp/tests/cli.rs, check_preserves_relative_paths_and_refuses_ambiguous_components. */}
+
+</DocsetProduct>
 
 The runtime user or root must own each runtime file and its ancestors. Deny other write access
 in every posture and group write access in production. A root-owned sticky ancestor such as

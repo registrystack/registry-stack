@@ -31,7 +31,7 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
 - The check listener trusts the gateway's request headers and has no authentication of its own.
   Anyone reaching it with a valid session cookie can obtain a bearer token.
   Only the gateway may reach it.
-- The issuer identifies the person and issues their tokens.
+- The runtime declares one session issuer under `issuer`. It identifies the person and issues their tokens.
   The service verifies the ID token and requires the same subject across sign-in hops.
   It checks the access token's audience from the declared token endpoint's response.
   Products retain their own token verification and authorisation.
@@ -41,7 +41,8 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
 - A same-origin page script can make calls using the person's session.
   `HttpOnly` prevents reading the cookie from script, not using the signed-in browser.
 
-{/* Evidence: crates/registry-session/src/store.rs Store, PendingSignIn, Session;
+{/* Evidence: products/platform/generated/session-runtime/session-runtime.schema.json;
+    crates/registry-session/src/store.rs Store, PendingSignIn, Session;
     crates/registry-session/src/public.rs cookie;
     crates/registry-session/src/check.rs Checker, Decision, same_origin_page_call;
     crates/registry-session/src/gateway.rs routes;

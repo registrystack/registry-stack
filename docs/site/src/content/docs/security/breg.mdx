@@ -152,6 +152,22 @@ It grants no approval or application authority.
     applicant_progress_rechecks_withdrawal_and_audit_before_release;
     crates/registry-breg/src/contract.rs, readable_review_progress. */}
 
+### Caller authentication
+
+BReg matches the bearer token to an entry under `authentication.oidc.issuers`.
+The entry supplies the audience and `allowedClients`. Use a client list in production.
+A profile can require the actor kind verified from the token and the entry's `actorKind` or
+`clientActorKinds`. An eligible profile is selected by the caller or by the route's selection rules.
+
+Production refuses a task assertion issued in development with
+`401 platform.task-grant.development-assertion` and a Bearer challenge.
+For other credential and admission failures, see [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
+
+{/* Evidence: products/breg/generated/runtime/runtime.schema.json;
+    crates/registry-breg/src/auth.rs, a_development_assertion_preserves_the_task_grant_claims_metric_label;
+    crates/registry-breg/tests/http_auth.rs, a_human_only_profile_refuses_an_unspecified_kind,
+    an_ambiguous_route_answers_400_with_the_admitted_profile_ids. */}
+
 ### Read boundary
 
 Row-level security on the Record tables is the single read boundary, and

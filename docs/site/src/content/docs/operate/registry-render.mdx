@@ -392,7 +392,7 @@ signing:
 Render reads the issuer's signing keys from its OpenID Connect discovery document, or from
 the issuer entry's `jwksSource`: a key set URL (`type: uri`) or a key set held as a secret
 (`type: static` with `documentRef`, such as `secret:file/jwks.json`).
-[Connect an OIDC issuer](../advanced/connect-an-oidc-issuer/) covers each choice.
+[Bring your own issuer](../advanced/connect-an-oidc-issuer/) covers each choice.
 
 - `assuranceProfile` is required at the top of the runtime file once it declares a seal, with the
   same member and values Evidence uses. `production` means every seal signs through `transit`:
