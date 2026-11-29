@@ -15,6 +15,7 @@ use registry_breg::compiler::{
 use registry_breg::contract::{
     parse_module_yaml, parse_project_json, parse_project_yaml, ModuleAssetSource,
 };
+use registry_breg::generated_ddl::DdlStatementKind;
 #[cfg(feature = "tooling")]
 use registry_breg::migration_plan::{
     ArtifactDigestBinding, ChunkCursorProtocol, MigrationRehearsalReceipt, RehearsalFixture,
@@ -883,7 +884,7 @@ fn complete_extension_surface_modules_are_order_independent() {
 }
 
 #[test]
-fn equivalent_reordered_inputs_produce_stable_change_and_statement_inventory() {
+fn reordered_fields_preserve_storage_statements_and_rebuild_read_views() {
     let previous = compile_variant(Variant::Base);
     let candidate = compile_variant(Variant::ReferenceConstraintIndex);
     let reordered = compile_variant(Variant::ReferenceConstraintIndexReordered);
@@ -897,23 +898,40 @@ fn equivalent_reordered_inputs_produce_stable_change_and_statement_inventory() {
     )
     .expect("second changes canonicalize");
     assert_eq!(first_bytes, second_bytes);
-    let first_statement_ids = first
+    let first_plan = first.migration_plan.as_ref().expect("append plan exists");
+    let second_plan = second
         .migration_plan
         .as_ref()
-        .expect("first additive migration plan exists")
+        .expect("reordered plan exists");
+    assert!(first_plan
         .statements
         .iter()
-        .map(|statement| statement.id.as_str())
-        .collect::<Vec<_>>();
-    let second_statement_ids = second
-        .migration_plan
-        .as_ref()
-        .expect("second additive migration plan exists")
+        .filter(|statement| statement.kind != DdlStatementKind::View)
+        .eq(second_plan
+            .statements
+            .iter()
+            .filter(|statement| statement.kind != DdlStatementKind::View)));
+    let views = second_plan
         .statements
         .iter()
-        .map(|statement| statement.id.as_str())
+        .filter(|statement| statement.kind == DdlStatementKind::View)
         .collect::<Vec<_>>();
-    assert_eq!(first_statement_ids, second_statement_ids);
+    assert_eq!(
+        views
+            .iter()
+            .map(|statement| statement.id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "registry.read-views.drop",
+            "entity.asset.source-view",
+            "entity.site.source-view",
+        ]
+    );
+    assert!(views[0].sql.starts_with("DROP VIEW "));
+    assert!(views[0].sql.ends_with(" RESTRICT"));
+    assert!(views[1..]
+        .iter()
+        .all(|statement| statement.sql.starts_with("CREATE VIEW ")));
 }
 
 #[test]
