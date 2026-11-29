@@ -44,8 +44,14 @@ EDITOR_HEADERS="$(rstack dev token "$RUN" --as editor | awk '$2 == "headers" {pr
 export REGISTRY_TOKEN="$(sed 's/^Authorization: Bearer //' "$EDITOR_HEADERS")"
 ```
 
-`dev-run.txt` is the report that `rstack dev start` printed in the last tutorial. The token lasts five
-minutes: when a program fails with status 401, run these commands again in the project directory.
+`dev-run.txt` is the report that `rstack dev start` printed in the last tutorial.
+The token expires after one hour or when the run expires, whichever comes first.
+If a program returns status 401 because your token expired, request a fresh token while the run
+is still active.
+
+{/* Evidence: crates/registry-rstack-dev/src/issuer.rs token_expiry,
+    a_token_expires_one_hour_after_issue_or_with_the_run;
+    crates/registry-rstack-dev/src/lib.rs token_expiry. */}
 
 ## Install the client
 

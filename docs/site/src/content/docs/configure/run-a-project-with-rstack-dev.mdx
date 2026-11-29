@@ -882,12 +882,14 @@ If Evidence signs assertions with a local key file, run the stack in development
 
 The runner configures authentication for each product that verifies tokens. It supplies run-owned
 audit keys where the product's runtime configuration requires them.
-For BReg it also uses the development package posture, which accepts placeholder identity, and supplies a local field encryption key when the project encrypts fields.
+For BReg it builds the package with `--posture development`, which allows a placeholder identity at build time.
+It supplies a local field encryption key when the project encrypts fields.
 The Casework and Messaging listeners and Mailpit SMTP connection use `loopback-plaintext`, which is valid in either posture on loopback.
 
 {/* Evidence: crates/registry-rstack-dev/src/lib.rs require_development;
     crates/registry-rstack-dev/src/guard.rs breg_guard_launch_declares_development_for_the_workload;
     crates/registry-rstack-dev/src/products.rs shared_config, casework_config, breg_package_arguments, local-file;
+    crates/registry-bregctl/tests/cli.rs package_bytes_do_not_depend_on_the_declared_posture;
     crates/registry-rstack-dev/src/messaging.rs smtp_connection, messaging_config;
     crates/registry-platform-config/src/posture.rs ready_member;
     crates/registry-platform-config/src/blocks.rs LoopbackPlaintext;
