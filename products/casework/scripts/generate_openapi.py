@@ -16,6 +16,14 @@ OUTPUT = ROOT / "products/casework/generated/registry-casework.openapi.json"
 ACCESS_PROFILE_QUERY = "accessProfile"
 SOURCE_PROFILE = "registry-source-profile"
 DELEGATED_READER = "registry-casework-delegated-reader"
+RELEASE_TASK = "/v1/review-tasks/{task_id}/release"
+SOURCE_READ_PROBLEMS = {
+    "source-authorization.required",
+    "source-profile.required",
+    "source.bad-gateway",
+    "source.version-mismatch",
+    "source.version-unavailable",
+}
 
 @dataclass(frozen=True)
 class Endpoint:
@@ -64,7 +72,7 @@ ENDPOINTS = [
     Endpoint("POST","/v1/review-tasks/{task_id}/claim","claimReviewTask","ReviewTask",source=True,revision="positive",idempotency=True),
     Endpoint("POST","/v1/review-tasks/{task_id}/assign","assignReviewTask","ReviewTask","AssignmentRequest",source=True,revision="positive",idempotency=True),
     Endpoint("POST","/v1/review-tasks/{task_id}/delegate","delegateReviewTask","ReviewTask","DelegateRequest",source=True,revision="positive",idempotency=True),
-    Endpoint("POST","/v1/review-tasks/{task_id}/release","releaseReviewTask","ReviewTask",source=True,revision="positive",idempotency=True),
+    Endpoint("POST",RELEASE_TASK,"releaseReviewTask","ReviewTask",revision="positive",idempotency=True),
     Endpoint("GET","/v1/review-tasks/{task_id}/draft","getReviewDecisionDraft","ReviewTaskDraft",source=True),
     Endpoint("PUT","/v1/review-tasks/{task_id}/draft","saveReviewDecisionDraft","ReviewTaskDraft","ReviewTaskDraftInput",source=True,revision="positive",idempotency=True),
     Endpoint("DELETE","/v1/review-tasks/{task_id}/draft","deleteReviewDecisionDraft",source=True,revision="positive",idempotency=True),
@@ -210,6 +218,15 @@ def problem_properties(component: dict) -> dict:
 def schema_problem_codes(openapi: dict, schema: dict) -> set[str]:
     return {problem_properties(openapi["components"]["schemas"][variant["$ref"].rsplit("/",1)[1]])["code"]["const"] for variant in schema.get("oneOf",[schema])}
 
+def operation_problem_codes(operation: dict, framework_problems: list[str]) -> set[str]:
+    codes = set(operation["problems"]) | set(framework_problems)
+    if (operation["method"], operation["path"]) == ("POST", RELEASE_TASK):
+        # The runtime catalog uses the shared mutation problem set for release.
+        # Release refuses source headers and performs no source read.
+        codes -= SOURCE_READ_PROBLEMS
+    return codes
+
+
 def verify_operation_responses(openapi: dict, contract: dict) -> None:
     catalog={entry["code"]:entry for entry in contract["entries"]}
     actual={(method.upper(),path) for path,item in openapi["paths"].items() for method in item}
@@ -219,7 +236,7 @@ def verify_operation_responses(openapi: dict, contract: dict) -> None:
         responses=openapi["paths"][op["path"]][op["method"].lower()]["responses"]
         for status in op["successStatuses"]:
             if str(status) not in responses:raise ValueError("Rust/OpenAPI success status drifted")
-        codes=set(op["problems"])|set(contract["frameworkProblems"])
+        codes=operation_problem_codes(op, contract["frameworkProblems"])
         expected_by_status={}
         for code in codes:
             status=catalog[code]["httpStatuses"][0]
@@ -251,7 +268,7 @@ def document(contract: dict, wire: dict) -> dict:
                 else "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider."
             )
             parameters.append(parameter(SOURCE_PROFILE,"header",bounded_identifier(),False,source_description))
-            if not endpoint.delegated and not endpoint.path.endswith("/release"):
+            if not endpoint.delegated:
                 parameters.append(parameter("registry-source-authorization","header",{"type":"string","minLength":1,"maxLength":131079,"writeOnly":True},False,"Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source."))
         for name in re.findall(r"\{([^}]+)\}",endpoint.path):
             schema={"type":"string","format":"uuid"}
@@ -270,7 +287,7 @@ def document(contract: dict, wire: dict) -> dict:
             for status in ("200", "201"):
                 if status in responses:
                     responses[status]["headers"]["Registry-Review-Producer"] = {"description":"Authenticated trusted producer identity for this acceptance or exact recovery. Optional for compatibility with older providers; never a substitute for the submission digest.","schema":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_.:-]+$"}}
-        codes=set(op["problems"])|set(contract["frameworkProblems"])
+        codes=operation_problem_codes(op, contract["frameworkProblems"])
         for status,value in problem_responses(codes,catalog).items():
             if status not in responses:responses[status]=value
         operation={"operationId":endpoint.operation_id,"summary":re.sub(r"([a-z])([A-Z])",r"\1 \2",endpoint.operation_id).capitalize(),"security":[] if endpoint.public else [{"bearerAuth":[]}],"parameters":parameters,"responses":responses}

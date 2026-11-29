@@ -3,6 +3,7 @@
 from __future__ import annotations
 import copy
 import importlib.util
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -18,6 +19,29 @@ def contract():
     entries=[{"code":"request.invalid","uri":"https://id.registrystack.org/problems/registry-casework/request/invalid","title":"Invalid request","description":"The request is invalid.","httpStatuses":[400]}]
     operations=[{"method":endpoint.method,"path":endpoint.path,"successStatuses":[200],"acceptsJson":endpoint.body is not None,"extractsPath":"{" in endpoint.path,"extractsQuery":endpoint.query is not None,"problems":["request.invalid"]} for endpoint in GEN.ENDPOINTS]
     return {"entries":entries,"operations":operations,"frameworkProblems":[],"reviewWireExamples":{}}
+
+class PublishedReleaseContractTests(unittest.TestCase):
+    def test_release_refuses_source_headers_without_advertising_source_reads(self):
+        document = json.loads(GEN.OUTPUT.read_text())
+        release = document["paths"]["/v1/review-tasks/{task_id}/release"]["post"]
+        headers = {parameter["name"] for parameter in release["parameters"] if parameter["in"] == "header"}
+        self.assertEqual(headers, {"If-Match", "Idempotency-Key", "traceparent"})
+        queries = {parameter["name"]: parameter for parameter in release["parameters"] if parameter["in"] == "query"}
+        self.assertEqual(set(queries), {GEN.ACCESS_PROFILE_QUERY})
+        self.assertFalse(queries[GEN.ACCESS_PROFILE_QUERY].get("required", False))
+        self.assertEqual(release["security"], [{"bearerAuth": []}])
+        self.assertEqual(release["responses"]["200"]["content"]["application/json"]["schema"], GEN.ref("ReviewTask"))
+        codes = {
+            code
+            for response in release["responses"].values()
+            if (problem := response["content"].get("application/problem+json"))
+            for code in GEN.schema_problem_codes(document, problem["schema"])
+        }
+        self.assertEqual(
+            {code for code in codes if code.startswith(("source.", "source-"))},
+            {"source-profile.not-applicable"},
+        )
+
 
 class GeneratedContractTests(unittest.TestCase):
     @classmethod

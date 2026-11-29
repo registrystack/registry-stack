@@ -85,7 +85,7 @@ package ([Deploy Registry Casework](../../../operate/casework/)).
 | --- | --- | --- |
 | `Authorization: Bearer <token>` | Every route except `/health`, `/ready`, and the key set | A missing, invalid, or expired token is `authentication.refused` (401) |
 | [`Registry-Source-Authorization`](../../casework-configuration/#separate-source-credential) | Human reads of current-source work: tasks, context, drafts, task templates and grants, decisions, asks, history, clocks, notes, and collections | Separate source-audience bearer token for the same human; required for current-source reads (`source-authorization.required`, 401) and the only bearer forwarded to the source |
-| [`Registry-Source-Profile`](../../glossary/#registry-source-profile) | Task, history, clock, note, task grant, caseload, and clock recompute routes, by a reviewer | Selects the reviewer's source profile; work whose context comes from a context provider requires it (`source-profile.required`) |
+| [`Registry-Source-Profile`](../../glossary/#registry-source-profile) | Current-source task operations other than release, reviewer history, clocks and notes, task grant previews, listings and approvals, caseload and clock recompute, and delegated task listings and context reads | Selects a source profile. Human current-source calls that read a provider require it (`source-profile.required`). Delegated reads use the configured reader policy. |
 | `If-Match: "<revision>"` | Task mutations and directory mutations | The revision you read, quoted; `"0"` creates a directory entry. Missing is `precondition.required` (428), stale is `precondition.failed` (412) |
 | `Idempotency-Key` | Every mutation except previews, the two `/apply` routes, and grant revocation | 1 to 128 printable ASCII bytes, kept with the request body for recovery |
 | `traceparent` | Any route, optional | W3C trace context; every response carries one |
@@ -97,9 +97,13 @@ Casework answers `access-profile.ambiguous` (400) with their sorted ids. A profi
 the token already holds and adds no scope; one that does not cover the route is
 `profile.not-authorized` (403). The `/v1/task-grants/*` routes take a bare service or agent token
 and accept no `accessProfile` selector.
-`Registry-Source-Profile` is `source-profile.not-applicable` on the requester routes, the policy
-routes, `/v1/directory/targets`, task release, and accountability, and from a requester on
-history, clocks, and notes. Every response carries `Cache-Control: no-store`.
+A lone `Registry-Source-Profile` returns `source-profile.not-applicable` (400) on the eight
+dedicated requester routes, the policy routes, `/v1/directory/targets`, task release, and
+accountability. Requesters receive the same refusal on history, clocks, and notes. A requester
+who sends a well-formed source pair on those shared routes receives `profile.not-authorized` (403).
+Routes outside human source-credential admission, including task release and delegated-reader
+routes, refuse `Registry-Source-Authorization` with `request.invalid` (400). Every response
+carries `Cache-Control: no-store`.
 
 {/* Evidence: crates/registry-casework-core/src/http.rs,
     SOURCE_PROFILE_HEADER, IF_MATCH_HEADER, IDEMPOTENCY_KEY_HEADER,
@@ -108,6 +112,8 @@ history, clocks, and notes. Every response carries `Cache-Control: no-store`.
     crates/registry-casework/src/http.rs, reject_retired_profile_headers, profile_header,
     reject_source_profile, source_profile_optional, if_match_with_minimum, idempotency_key,
     task_client, http_boundary;
+    crates/registry-casework/src/http/source_credentials.rs, target, admit;
+    crates/registry-casework/src/review.rs, review_history, review_clocks, add_review_note;
     products/casework/scripts/generate_openapi.py, ENDPOINTS. */}
 
 ## Policy pins and retries

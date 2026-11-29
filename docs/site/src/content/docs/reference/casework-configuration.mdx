@@ -422,7 +422,7 @@ Both verified tokens must meet all of these conditions:
 
 - Each names one scalar audience.
 - They carry the same nonempty issuer and `sub`.
-- They resolve to the human actor kind under the issuer entry's declared kinds.
+- They resolve to the human actor kind. For each token, Casework uses the issuer entry's `clientActorKinds` declaration for its client when present. For an undeclared client, the issuer can supply `registry_actor_kind: human` in a token that grants an API scope.
 - They carry no delegation (`act`) or task-grant claims.
 
 A custom Casework principal does not replace the verified subject comparison.
@@ -431,6 +431,8 @@ Casework authority never supplies source authority.
 Duplicate or conflicting headers are refused.
 
 {/* Evidence: crates/registry-casework/src/config.rs human_source_authentication;
+    crates/registry-casework/src/auth.rs verify_human_source_pair;
+    crates/registry-platform-oidc/src/caller_kind.rs caller_kind, refuse_identity_only;
     crates/registry-casework/src/http/source_credentials.rs;
     crates/registry-casework-core/src/http.rs registry-source-authorization */}
 
@@ -446,10 +448,13 @@ Casework-retained reads that make no source call (a decided task on `GET /v1/rev
 `GET /v1/review-tasks/{id}/context` (even when decided), `own-decisions`, `clocks`, and `notes` require `Registry-Source-Authorization`.
 
 A submitted-context task or request needs no source token and ignores a well-formed source pair from a staff caller.
-Casework neither verifies nor forwards it, and the call behaves as without it; header shape checks and the Requester refusal still apply.
-`Registry-Source-Profile` sent alone is still refused on the single task read and on request history and clocks (400 `source-profile.not-applicable`), because a submitted-context target has no current source.
-Source-free operations reject the header.
-Those operations are release, task-grant revocation, accountability, producer, directory and delegated-reader routes.
+Casework checks the headers' shape without verifying the source token or forwarding it.
+For submitted context, Casework refuses a lone `Registry-Source-Profile` with 400 `source-profile.not-applicable` on the single task read, on task mutations that preflight source context (claim, assign, delegate, decisions, asks, and saving or deleting a draft), and on request history, clocks, and notes.
+On the shared history, clocks, and notes routes, a requester who sends a well-formed source pair receives 403 `profile.not-authorized`. A lone source profile receives 400 `source-profile.not-applicable`.
+
+Routes outside source-credential admission refuse `Registry-Source-Authorization` with 400 `request.invalid`. These include release, task-grant revocation, accountability, policy routes, the eight dedicated requester routes, directory routes other than caseload and clock recompute, and delegated-reader routes.
+Release, accountability, policy routes, the eight dedicated requester routes, and directory targets also explicitly refuse a lone `Registry-Source-Profile` with 400 `source-profile.not-applicable`.
+Delegated readers can select an allowed source profile when listing tasks or reading task context.
 No fallback to the Casework token or the provider's service credential is permitted.
 
 Credentials live only in the current request's redacted, zeroising provider handle and its bounded source calls.
@@ -458,7 +463,9 @@ Clients borrow an explicit `HumanSourceCredential` per call.
 Language clients expose `humanSourceCredentialContract()` (Python: `human_source_credential_contract`) from the actually loaded native addon; its supported value is `registry.casework.human-source-credential.v1`.
 A facade version or a silently ignored extra argument is not capability evidence.
 
-{/* Evidence: crates/registry-casework/src/http/source_credentials.rs;
+{/* Evidence: crates/registry-casework/src/http/source_credentials.rs target, admit;
+    crates/registry-casework/src/http.rs reject_source_profile, delegated_review_tasks, delegated_review_task_context;
+    crates/registry-casework/src/review.rs preflight_review_disclosure, preflight_review_request_read_source, review_history, review_clocks, add_review_note;
     crates/registry-casework-client-node/src/lib.rs human_source_credential_contract;
     crates/registry-casework-client-py/src/lib.rs human_source_credential_contract;
     crates/registry-casework-client-node/__test__/source-credential-capability.test.js humanSourceCredentialContract */}
