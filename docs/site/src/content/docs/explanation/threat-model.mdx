@@ -51,7 +51,7 @@ production boundary and do not establish a production freshness or replay-protec
 
 Registry Evidence authenticates callers with one reviewed OIDC bearer profile. It then makes one
 authorisation decision before credential resolution or source access. That decision binds the
-requester, requirement, purpose, subject roles, selector profiles, authority, origin tuple, and
+requester, requirement, purpose, subject roles, lookups, authority, origin tuple, and
 audience. Operational and discovery routes are unauthenticated, and none reveals enabled definitions or
 requester permissions. The [Registry Evidence security model](../../security/evidence/) states
 these rules in full, along with the unauthenticated public check route and the proxy it depends on.
@@ -100,7 +100,7 @@ responses are neither persisted nor logged.
   confusion, and leakage through errors, logs, or telemetry. A response-timing difference can still
   reveal membership.
 - Cross-purpose tracking: subject bindings use a keyed, domain-separated derivation over audience
-  (or the holder's key for a holder-bound answer), purpose, role, selector profile, key version, and
+  (or the holder's key for a holder-bound answer), purpose, role, lookup, key version, and
   the complete canonical selector bundle.
 - Over-collection: callers cannot supply thresholds, expressions, scripts, source fields, paths,
   headers, relationship types, or response projections. Undeclared concepts and values outside

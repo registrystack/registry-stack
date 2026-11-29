@@ -27,7 +27,7 @@ file and the scripts it names, kept in version control. It declares four things.
 - **Sources.** Each entry under `sources` binds a reviewed Adapter pack route to a named
   connection and only the authorised selector fields it needs. The route acquires and normalises
   facts, using HTTP reads or a reviewed statement over a read-only SQLite extract.
-- **Selector profiles.** A [selector profile](../../reference/glossary/#selector-profile) bounds what a caller may send to identify a subject.
+- **Lookups.** A [lookup](../../reference/glossary/#lookup) bounds what a caller may send to identify a subject.
   `record-by-id` admits one string field of 1 to 64 bytes, and a route input takes its value
   only from that field.
 - **Functions.** A [Function](../../reference/glossary/#function) is a small
@@ -85,7 +85,7 @@ credential from a wallet and Evidence verified it; that assertion also carries a
 `presentedCredential` member naming the trusted-issuer entry that matched, the credential's issuer
 and type, its own issue time, and how the subject was linked, and no claim value. A definition
 chooses its channel in `acquisition`: the `source` block reads a source, and an optional
-`holderPresented` block reads a wallet presentation, with the request's selector profile choosing
+`holderPresented` block reads a wallet presentation, with the request's lookup choosing
 exactly one and no fallback between them. A relying party's verification policy decides which
 channels it accepts. The default accepts `source` only, so a holder-presented assertion is refused
 unless the relying party opts in with `acceptedChannels`, and `maximumCredentialAgeSeconds` can
@@ -176,7 +176,7 @@ a retained response afterwards; the
 [`evidencectl` reference](../../reference/cli/evidencectl/) lists each command.
 
 Relying services pin the `configurationRevision`. It moves when you edit what a definition does,
-such as its source, selector profiles, Functions, codelists, or outputs, and stays put for
+such as its source, lookups, Functions, codelists, or outputs, and stays put for
 `question` text, fixtures, credentials, grants, and signing keys. Changing the address of a source
 connection the definition uses also moves it. A change in meaning gets a new
 Requirement URI, published beside the old one for an announced period; a clarification keeps the

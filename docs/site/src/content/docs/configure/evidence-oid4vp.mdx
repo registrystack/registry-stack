@@ -200,8 +200,8 @@ acquisition:
       - wallet-session
 ```
 
-A request's selector profile selects exactly one acquisition channel, with no fallback to the
-other. The selector profile carries the session reference and the presenting principal, and the
+A request's lookup selects exactly one acquisition channel, with no fallback to the
+other. The lookup carries the session reference and the presenting principal, and the
 principal must be the one that created the session in `evidence-oid4vp`. The caller states both the
 presenting principal and the session reference. Evidence refuses a principal that did not create the
 session, but it cannot tell which relying party a session was meant for, so run one relying party

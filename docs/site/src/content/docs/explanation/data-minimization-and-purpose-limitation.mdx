@@ -87,7 +87,7 @@ presentation with the portable verifier or the `evidence verify-presentation` op
 Registry Evidence itself verifies a credential a holder presents from a wallet before it answers
 with a `holder-presented` assertion.
 For minimisation the mode is a trade rather than a gain: the same holder key, trust domain,
-purpose, subject role, selector profile, and selector values yield the same binding for every
+purpose, subject role, lookup, and selector values yield the same binding for every
 verifier, so a holder who reuses one key is correlatable across the verifiers it presents to.
 Holder-bound issuance also refuses the two entity-reference value forms, and a holder-bound
 assertion carries neither an audience nor the request nonce, because it names no relying party to
