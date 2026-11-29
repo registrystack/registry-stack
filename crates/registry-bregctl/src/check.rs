@@ -1792,7 +1792,7 @@ fn action_for(code: &str, severity: Severity) -> &'static str {
         "breg.manifest-projection.authorities-empty" => "List at least one identified authority under manifestProjection.authorities.",
         "breg.manifest-projection.authority-duplicate" => "Keep one entry for this authority id and remove the repeated entries.",
         "breg.manifest-projection.authority-name-empty" => "Set a non-empty name for the authority.",
-        "breg.manifest-projection.competent-authority-dangling" => "Set publicService.competentAuthority to the id of an entry in manifestProjection.authorities, or add the authority it names.",
+        "breg.manifest-projection.competent-authority-dangling" => "Set publicServices[].competentAuthority to the id of an entry in manifestProjection.authorities, or add the authority it names.",
         "breg.manifest.authority-id-collision" => "Rename one authority so its id differs from the others by more than case or separators.",
         "breg.manifest-projection.vocabulary-not-visible" => "Project a visible field that uses this vocabulary, or remove the vocabulary from manifestProjection.",
         _ if severity == Severity::Warning => REVIEW_FINDING,

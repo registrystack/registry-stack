@@ -247,33 +247,35 @@ fn project_manifest(
                 spatial: None,
             })
             .collect(),
-        public_services: vec![ServiceManifest {
-            id: projection.public_service.source.id.clone(),
-            iri: Some(projection.public_service.iri.clone()),
-            title: localized_text(&projection.public_service.source.title),
-            // Registry Manifest v1 currently requires this field. Reusing the
-            // governed title avoids inventing a second descriptive value.
-            description: Some(localized_text(&projection.public_service.source.title)),
-            competent_authority: Some(projection.public_service.competent_authority.clone()),
-            jurisdiction: None,
-            channels: Vec::new(),
-            holds_requirements: Vec::new(),
-            produces: projection
-                .public_service
-                .produces
-                .iter()
-                .filter(|dataset| included_datasets.contains(dataset.as_str()))
-                .cloned()
-                .collect(),
-            data_services: projection
-                .public_service
-                .data_services
-                .iter()
-                .filter(|service| included_data_services.contains(service.as_str()))
-                .cloned()
-                .collect(),
-            forms: Vec::new(),
-        }],
+        public_services: projection
+            .public_services
+            .values()
+            .map(|service| ServiceManifest {
+                id: service.source.id.clone(),
+                iri: Some(service.iri.clone()),
+                title: localized_text(&service.source.title),
+                // Registry Manifest v1 currently requires this field. Reusing the
+                // governed title avoids inventing a second descriptive value.
+                description: Some(localized_text(&service.source.title)),
+                competent_authority: Some(service.competent_authority.clone()),
+                jurisdiction: None,
+                channels: Vec::new(),
+                holds_requirements: Vec::new(),
+                produces: service
+                    .produces
+                    .iter()
+                    .filter(|dataset| included_datasets.contains(dataset.as_str()))
+                    .cloned()
+                    .collect(),
+                data_services: service
+                    .data_services
+                    .iter()
+                    .filter(|service| included_data_services.contains(service.as_str()))
+                    .cloned()
+                    .collect(),
+                forms: Vec::new(),
+            })
+            .collect(),
         data_services: projection
             .data_services
             .values()
@@ -750,7 +752,7 @@ mod tests {
             "classificationCeiling":"public",
             "catalog":{"baseUrl":"https://shared-codes.example.test","title":"Shared Codes","publisher":{"id":"publisher","name":"Publisher"}},
             "authorities":[{"id":"publisher","name":"Publisher"}],
-            "publicService":{"id":"shared-codes-service","title":"Shared Codes","competentAuthority":"publisher"},
+            "publicServices":[{"id":"shared-codes-service","title":"Shared Codes","competentAuthority":"publisher"}],
             "datasets":[
               {"id":"public-cases","title":"Public cases","accessProfile":"public-reader","classificationCeiling":"public"},
               {"id":"protected-cases","title":"Protected cases","accessProfile":"protected-reader","classificationCeiling":"restricted"}

@@ -30,11 +30,13 @@
         "iri": "https://consent-land-registry.example.gov/authority"
       }
     ],
-    "publicService": {
-      "id": "consent-land-registry-service",
-      "title": "Consent Land Registry Catalog",
-      "competentAuthority": "consent-land-registry-authority"
-    },
+    "publicServices": [
+      {
+        "id": "consent-land-registry-service",
+        "title": "Consent Land Registry Catalog",
+        "competentAuthority": "consent-land-registry-authority"
+      }
+    ],
     "datasets": [
       {
         "id": "consent-land-registry",

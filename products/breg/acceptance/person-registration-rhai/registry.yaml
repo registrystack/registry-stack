@@ -30,11 +30,13 @@
         "iri": "https://person-registration-rhai.example.gov/authority"
       }
     ],
-    "publicService": {
-      "id": "person-registration-service",
-      "title": "Synthetic Person Registration Service",
-      "competentAuthority": "person-registration-authority"
-    },
+    "publicServices": [
+      {
+        "id": "person-registration-service",
+        "title": "Synthetic Person Registration Service",
+        "competentAuthority": "person-registration-authority"
+      }
+    ],
     "datasets": [
       {
         "id": "person-registration-rhai",

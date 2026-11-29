@@ -727,6 +727,14 @@ pub(crate) fn project_diagnostics(
                 ),
             ),
             (
+                "breg.manifest.public-service-id-collision",
+                indexed_ids(
+                    &format!("{base}/publicServices"),
+                    &projection.public_services,
+                    |item| &item.id,
+                ),
+            ),
+            (
                 "breg.manifest.dataset-id-collision",
                 indexed_ids(&format!("{base}/datasets"), &projection.datasets, |item| {
                     &item.id
@@ -967,6 +975,22 @@ fn add_project_display_warnings(
     };
     let default_language = &project.project.default_language;
     for (code, kind, values) in [
+        (
+            "breg.manifest-public-service.duplicate-title",
+            "manifest public services",
+            projection
+                .public_services
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    (
+                        item.id.as_str(),
+                        format!("/manifestProjection/publicServices/{index}/title"),
+                        Some(&item.title),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        ),
         (
             "breg.manifest-dataset.duplicate-title",
             "manifest datasets",

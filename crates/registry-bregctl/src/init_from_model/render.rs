@@ -426,10 +426,10 @@ fn registry(plan: &Plan) -> String {
             }
         }
     }
-    yaml.line(1, "publicService:");
-    yaml.entry(2, "id", &format!("{id}-service"));
-    yaml.entry(2, "title", &format!("{title} Service"));
-    yaml.entry(2, "competentAuthority", &format!("{id}-authority"));
+    yaml.line(1, "publicServices:");
+    yaml.entry(2, "- id", &format!("{id}-service"));
+    yaml.entry(3, "title", &format!("{title} Service"));
+    yaml.entry(3, "competentAuthority", &format!("{id}-authority"));
     yaml.blank();
 
     if !plan.vocabularies.is_empty() {

@@ -1,6 +1,10 @@
 # Base Registry Engine changelog
 
 ## Unreleased
+
+- BREAKING: BReg Manifest projections accept a list of public services.
+  Migration: rename `manifestProjection.publicService` to
+  `manifestProjection.publicServices` and wrap the existing object in a list.
 - BREAKING: Remove the duplicate `/healthz` liveness probe route. Migration: rename `/healthz` probes to `/health`.
 
 - BREAKING: BReg MCP gateway refuses a runtime configuration file that another account can change. Migration: make the file and its directories owned by root or the runtime account and not writable by others.

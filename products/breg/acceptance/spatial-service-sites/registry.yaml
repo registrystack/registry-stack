@@ -95,11 +95,13 @@
         "iri": "https://spatial-service-sites.example.gov/authority"
       }
     ],
-    "publicService": {
-      "id": "spatial-service-sites-service",
-      "title": "Service Site Map Catalog",
-      "competentAuthority": "spatial-service-sites-authority"
-    },
+    "publicServices": [
+      {
+        "id": "spatial-service-sites-service",
+        "title": "Service Site Map Catalog",
+        "competentAuthority": "spatial-service-sites-authority"
+      }
+    ],
     "distributions": []
   },
   "modules": {"spatial-service-sites-core":{"digest":"sha256:2cc7df3bd22e512e21fb2b59b24156f6a0e1d322e72a9fbee3ef6931e8a111f3","version":"0.1.0"}},

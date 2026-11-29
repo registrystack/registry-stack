@@ -50,11 +50,13 @@
         "iri": "https://facility-registry.example.gov/authority"
       }
     ],
-    "publicService": {
-      "id": "facility-service",
-      "title": "Environmental Facility Registry Catalog",
-      "competentAuthority": "facility-authority"
-    },
+    "publicServices": [
+      {
+        "id": "facility-service",
+        "title": "Environmental Facility Registry Catalog",
+        "competentAuthority": "facility-authority"
+      }
+    ],
     "distributions": []
   },
   "modules": {"facility-core":{"digest":"sha256:4d7f1ec9995635a394a32980828a978940636a49f77ede879a09b006b3562e6a","version":"0.1.0"}},

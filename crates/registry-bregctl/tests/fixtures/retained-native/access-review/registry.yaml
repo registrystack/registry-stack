@@ -15,7 +15,7 @@ manifestProjection:
     title: Access review example
     publisher: {id: access-review-authority, name: Example institution}
   authorities: [{id: access-review-authority, name: Example institution}]
-  publicService: {id: access-review-service, title: Access review example, competentAuthority: access-review-authority}
+  publicServices: [{id: access-review-service, title: Access review example, competentAuthority: access-review-authority}]
   datasets:
     - {id: access-review, title: Access review records, owner: Example institution, status: active}
   dataServices:

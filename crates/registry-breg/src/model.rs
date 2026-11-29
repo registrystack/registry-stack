@@ -1502,7 +1502,7 @@ pub struct CompiledManifestProjection {
     pub classification_ceiling: Classification,
     pub catalog: ManifestProjectionCatalogSource,
     pub authorities: BTreeMap<String, CompiledManifestAuthority>,
-    pub public_service: CompiledManifestPublicService,
+    pub public_services: BTreeMap<String, CompiledManifestPublicService>,
     pub datasets: BTreeMap<String, CompiledManifestDataset>,
     pub data_services: BTreeMap<String, CompiledManifestDataService>,
     pub distributions: BTreeMap<String, CompiledManifestDistribution>,

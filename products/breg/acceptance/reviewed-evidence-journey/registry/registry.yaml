@@ -19,10 +19,10 @@ manifestProjection:
   authorities:
   - id: example-authority
     name: Example institution
-  publicService:
-    id: registry-service
-    title: Synthetic record registry
-    competentAuthority: example-authority
+  publicServices:
+    - id: registry-service
+      title: Synthetic record registry
+      competentAuthority: example-authority
   datasets:
   - id: registry
     title: Synthetic records

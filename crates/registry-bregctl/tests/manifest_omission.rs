@@ -38,7 +38,7 @@ const PROJECT: &[u8] = br#"{
       "publisher":{"id":"publisher","name":"Publisher"}
     },
     "authorities":[{"id":"publisher","name":"Publisher"}],
-    "publicService":{"id":"registry-service","title":"Registry service","competentAuthority":"publisher"},
+    "publicServices":[{"id":"registry-service","title":"Registry service","competentAuthority":"publisher"}],
     "datasets":[
       {"id":"sources","title":"Sources"},
       {"id":"targets","title":"Targets"}

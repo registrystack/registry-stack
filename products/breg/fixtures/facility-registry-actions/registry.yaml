@@ -30,11 +30,13 @@
         "iri": "https://facility-registry-actions.example.gov/authority"
       }
     ],
-    "publicService": {
-      "id": "facility-registry-service",
-      "title": "Facility Registry Actions Catalog",
-      "competentAuthority": "facility-registry-authority"
-    },
+    "publicServices": [
+      {
+        "id": "facility-registry-service",
+        "title": "Facility Registry Actions Catalog",
+        "competentAuthority": "facility-registry-authority"
+      }
+    ],
     "datasets": [
       {
         "id": "facility-registry-actions",
