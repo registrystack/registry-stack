@@ -46,12 +46,19 @@ const PROJECT_FORMAT: FormatSpec<'static> = FormatSpec {
     removed_keys: &[],
 };
 
+fn private_fixture_directory() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt as _;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir().canonicalize()?)
+}
+
 fn repo_root() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 fn runtime_file(directory: &std::path::Path) -> std::path::PathBuf {
-    let path = directory.join("runtime.yaml");
+    let path = directory.canonicalize().unwrap().join("runtime.yaml");
     fs::write(
         &path,
         r#"apiVersion: id.registrystack.org/formats/adapter/runtime/v1alpha1
@@ -88,6 +95,10 @@ cursorKeyRef: secret:env/TEST_CURSOR_KEY
 "#,
     )
     .expect("write runtime config");
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     path
 }
 
@@ -96,7 +107,7 @@ fn run_export(
     profile: Option<&std::path::Path>,
     pack: &std::path::Path,
 ) -> std::process::Output {
-    let scratch = tempfile::tempdir().expect("scratch directory");
+    let scratch = private_fixture_directory().expect("scratch directory");
     let runtime = runtime_file(scratch.path());
     run_export_with_runtime(project, profile, pack, &runtime)
 }
@@ -118,6 +129,7 @@ fn run_export_with_runtime(
         command.arg("--profile").arg(profile);
     }
     command
+        .env_remove("REGISTRY_STACK_POSTURE")
         .arg("--pack")
         .arg(pack)
         .env("TEST_UPSTREAM_USERNAME", USERNAME)
@@ -330,7 +342,7 @@ fn export_contains_only_effectively_served_reads_and_names_unserved_writes() {
 
 #[test]
 fn native_put_is_schema_valid_unserved_gateway_metadata() {
-    let scratch = tempfile::tempdir().expect("scratch directory");
+    let scratch = private_fixture_directory().expect("scratch directory");
     let root = repo_root();
     let project = project_with_native_update(scratch.path());
     let export = export_paths(
@@ -387,7 +399,7 @@ fn assert_202_refused_at_load(output: &std::process::Output) {
 
 #[test]
 fn native_write_202_without_async_completion_is_refused_at_load() {
-    let scratch = tempfile::tempdir().expect("scratch directory");
+    let scratch = private_fixture_directory().expect("scratch directory");
     let root = repo_root();
     let source_profile = root.join("products/adapter/profiles/breg-records/profile.yaml");
     let mut profile = read_yaml_value(&source_profile, &PROFILE_FORMAT);
@@ -492,7 +504,7 @@ fn export_and_runtime_readback_match_the_registered_closed_schema() {
 
 #[test]
 fn schema_accepts_every_plain_string_version_the_cli_accepts() {
-    let scratch = tempfile::tempdir().expect("scratch directory");
+    let scratch = private_fixture_directory().expect("scratch directory");
     let (project, profile, pack) = empty_version_artifacts(scratch.path());
     let export = export_paths(&project, Some(&profile), &pack);
 
@@ -528,7 +540,7 @@ fn one_or_two_issuers_publish_the_same_effective_contract_audience() {
     let root = repo_root();
     let project = root.join("products/adapter/examples/dhis2-consultation");
     let pack = root.join("products/adapter/packs/dhis2-tracker/pack.yaml");
-    let scratch = tempfile::tempdir().expect("scratch directory");
+    let scratch = private_fixture_directory().expect("scratch directory");
     let file = runtime_file(scratch.path());
     let published = |file: &std::path::Path| {
         let result = run_export_with_runtime(&project, None, &pack, file);
@@ -543,4 +555,38 @@ fn one_or_two_issuers_publish_the_same_effective_contract_audience() {
     );
     fs::write(&file, runtime).unwrap();
     assert_eq!(published(&file), "registry-adapter-test");
+}
+
+#[test]
+#[cfg(unix)]
+fn effective_contract_refuses_an_unsafe_runtime_path() {
+    use std::os::unix::fs::{symlink, PermissionsExt as _};
+
+    let root = repo_root();
+    let project = root.join("products/adapter/examples/dhis2-consultation");
+    let pack = root.join("products/adapter/packs/dhis2-tracker/pack.yaml");
+    let scratch = private_fixture_directory().unwrap();
+    let directory = scratch.path().canonicalize().unwrap();
+    let file = runtime_file(&directory);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o660)).unwrap();
+    let output = run_export_with_runtime(&project, None, &pack, &file);
+    let report = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        report.contains("platform.runtime-config.unsafe-file"),
+        "{report}"
+    );
+    assert!(
+        report.contains(&format!("chmod g-w -- '{}'", file.display())),
+        "{report}"
+    );
+
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let alias = directory.join("alias.yaml");
+    symlink(&file, &alias).unwrap();
+    let output = run_export_with_runtime(&project, None, &pack, &alias);
+    let report = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(report.contains("symbolic link"), "{report}");
+    assert!(report.contains(&alias.display().to_string()), "{report}");
 }

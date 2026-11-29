@@ -26,6 +26,13 @@ use served_harness::{
 const CONTRACT_HEADER: &str = "x-registry-adapter-contract";
 const REQUEST_ID_HEADER: &str = "x-registry-request-id";
 
+fn private_fixture_directory() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt as _;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir().canonicalize()?)
+}
+
 fn header<'a>(head: &'a str, name: &str) -> &'a str {
     head.lines()
         .skip(1)
@@ -71,8 +78,12 @@ fn assert_profile_problem_request_id(head: &str, body: &Value) {
 }
 
 fn offline_contract(upstream_url: &str) -> Value {
-    let directory = tempfile::tempdir().expect("an offline contract scratch directory");
-    let runtime = directory.path().join("runtime.yaml");
+    let directory = private_fixture_directory().expect("an offline contract scratch directory");
+    let runtime = directory
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("runtime.yaml");
     std::fs::write(
         &runtime,
         format!(
@@ -113,6 +124,10 @@ cursorKeyRef: secret:env/CONTRACT_TEST_CURSOR_KEY
         ),
     )
     .expect("write the offline runtime config");
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let key = access_token_test_key(jsonwebtoken::Algorithm::ES256);
     let output = Command::new(env!("CARGO_BIN_EXE_adapter"))
         .args(["effective-contract", "--runtime-config"])
@@ -369,7 +384,7 @@ async fn authentication_and_admission_precede_the_pin_which_precedes_body_and_so
 #[tokio::test]
 async fn a_concrete_collision_with_a_reserved_route_refuses_to_start() {
     let upstream = UpstreamDouble::start();
-    let directory = tempfile::tempdir().expect("a copied Adapter project");
+    let directory = private_fixture_directory().expect("a copied Adapter project");
     copy_example_project(directory.path());
     replace_profile_text(
         directory.path(),

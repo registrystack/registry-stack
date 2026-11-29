@@ -5,8 +5,15 @@ use std::process::Command;
 
 #[test]
 fn mixed_serve_lists_development_settings_from_both_files() {
-    let root = tempfile::tempdir().unwrap();
-    let runtime = root.path().join("runtime.yaml");
+    let root = tempfile::Builder::new()
+        .permissions({
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::Permissions::from_mode(0o700)
+        })
+        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+        .unwrap();
+    let directory = root.path().canonicalize().unwrap();
+    let runtime = directory.join("runtime.yaml");
     std::fs::write(
         &runtime,
         r#"apiVersion: id.registrystack.org/formats/adapter/runtime/v1alpha1
@@ -32,7 +39,16 @@ audit:
     )
     .unwrap();
     let adapter = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/adapter");
-    let payments = adapter.join("examples/payment-collections/payments.example.yaml");
+    let payments = directory.join("payments.example.yaml");
+    std::fs::copy(
+        adapter.join("examples/payment-collections/payments.example.yaml"),
+        &payments,
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    for path in [&runtime, &payments] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let project =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../registry-adapterctl/tests/fixtures/minimal");
     for flags in [&[][..], &["--posture", "development"][..]] {

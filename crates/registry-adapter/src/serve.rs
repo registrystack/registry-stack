@@ -1104,19 +1104,10 @@ pub(crate) fn load_serve_configuration(
     payments_path: Option<&std::path::Path>,
     declared: registry_platform_config::DeclaredPosture,
 ) -> Result<LoadedServeConfig, ServeError> {
-    use registry_platform_config::{RuntimeConfigLoader, RuntimeEnvelope};
     use registry_platform_yaml::Severity;
 
-    let path = std::fs::canonicalize(runtime_path).unwrap_or_else(|_| runtime_path.to_path_buf());
-    let runtime = RuntimeConfigLoader::new(
-        RuntimeEnvelope {
-            api_version: registry_adapter_core::ADAPTER_RUNTIME_API_VERSION,
-            kind: registry_adapter_core::ADAPTER_RUNTIME_KIND,
-        },
-        declared,
-    )
-    .removed_keys(registry_adapter_core::ADAPTER_FACADE_REMOVED_KEYS)
-    .check_offline::<AdapterRuntimeConfig>(&path, true, |_| "");
+    let runtime = crate::engine::load::runtime_loader(declared)
+        .check_offline::<AdapterRuntimeConfig>(runtime_path, true, |_| "");
     let payments = payments_path.map(|path| crate::payments::http::load_config(path, declared));
     let oidc_diagnostics = runtime
         .loaded
@@ -1185,12 +1176,11 @@ pub(crate) fn load_serve_configuration(
         }
     }
     if let Some((payments, file)) = payments.as_ref().zip(payments_path) {
-        let file = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
         runtime
             .posture
-            .log_startup_with_files(&path, &[(&payments.posture, &file)]);
+            .log_startup_with_files(runtime_path, &[(&payments.posture, file)]);
     } else {
-        runtime.posture.log_startup_with_files(&path, &[]);
+        runtime.posture.log_startup_with_files(runtime_path, &[]);
     }
     Ok((runtime, payments, readiness_posture))
 }
@@ -1584,6 +1574,87 @@ mod token_characterisation;
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    #[cfg(unix)]
+    fn runtime_file_ownership_follows_declared_posture() {
+        use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+        use std::os::unix::fs::{symlink, PermissionsExt as _};
+
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().canonicalize().unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let runtime = root.join("runtime's config.yaml");
+        let payments = root.join("payments' config.yaml");
+        std::fs::write(
+            &runtime,
+            include_bytes!(
+                "../../../products/adapter/examples/payment-collections/runtime.example.yaml"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &payments,
+            include_bytes!(
+                "../../../products/adapter/examples/payment-collections/payments.example.yaml"
+            ),
+        )
+        .unwrap();
+        let development = DeclaredPosture {
+            posture: Posture::Development,
+            source: PostureSource::Flag,
+        };
+        for path in [&runtime, &payments] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660)).unwrap();
+            for source in [PostureSource::Default, PostureSource::Flag] {
+                let production = DeclaredPosture {
+                    posture: Posture::Production,
+                    source,
+                };
+                let error = load_serve_configuration(&runtime, Some(&payments), production)
+                    .map(drop)
+                    .expect_err("production refuses group write")
+                    .to_string();
+                let quoted = path.display().to_string().replace('\'', "'\\''");
+                assert!(
+                    error.contains("platform.runtime-config.unsafe-file"),
+                    "{error}"
+                );
+                assert!(error.contains(&path.display().to_string()), "{error}");
+                assert!(
+                    error.contains(&format!("chmod g-w -- '{quoted}'")),
+                    "{error}"
+                );
+            }
+            assert!(load_serve_configuration(&runtime, Some(&payments), development).is_ok());
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let production = DeclaredPosture {
+            posture: Posture::Production,
+            source: PostureSource::Flag,
+        };
+        for (target, alias) in [
+            (&runtime, root.join("runtime-alias.yaml")),
+            (&payments, root.join("payments-alias.yaml")),
+        ] {
+            symlink(target, &alias).unwrap();
+            let result = if target == &runtime {
+                load_serve_configuration(&alias, None, production)
+            } else {
+                load_serve_configuration(&runtime, Some(&alias), production)
+            };
+            let error = result
+                .map(drop)
+                .expect_err("production refuses symlinks")
+                .to_string();
+            assert!(
+                error.contains("platform.runtime-config.unsafe-file"),
+                "{error}"
+            );
+            assert!(error.contains(&alias.display().to_string()), "{error}");
+        }
+    }
+
     use super::*;
 
     pub(crate) const STAFF_ISSUER: &str = "https://staff.example.test";
@@ -1938,10 +2009,26 @@ allowedPrivateCidrs: ['10.0.0.0/8']
 audit: {retentionDays: 90}
 ";
 
-    fn startup_refusal(oidc: &str) -> String {
-        let directory = tempfile::tempdir().expect("runtime directory");
+    fn startup_runtime(oidc: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(
+                std::env::temp_dir()
+                    .canonicalize()
+                    .expect("physical temp root"),
+            )
+            .expect("runtime directory");
         let file = directory.path().join("runtime.yaml");
         std::fs::write(&file, format!("{STARTUP_PREFIX}{oidc}")).expect("runtime file");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
+            .expect("owner-only runtime file");
+        (directory, file)
+    }
+
+    fn startup_refusal(oidc: &str) -> String {
+        let (_directory, file) = startup_runtime(oidc);
         let declared = registry_platform_config::DeclaredPosture {
             posture: registry_platform_config::Posture::Production,
             source: registry_platform_config::PostureSource::Flag,
@@ -1980,9 +2067,7 @@ audit: {retentionDays: 90}
             "{message}"
         );
 
-        let directory = tempfile::tempdir().unwrap();
-        let file = directory.path().join("runtime.yaml");
-        std::fs::write(&file, format!("{STARTUP_PREFIX}{oidc}")).unwrap();
+        let (_directory, file) = startup_runtime(oidc);
         let declared = registry_platform_config::DeclaredPosture {
             posture: registry_platform_config::Posture::Development,
             source: registry_platform_config::PostureSource::Flag,

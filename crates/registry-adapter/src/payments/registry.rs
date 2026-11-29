@@ -377,7 +377,10 @@ mod peer_policy_tests {
             "credentialRef": "secret:file/token", "credentialIdentity": "billing"
         }))
         .unwrap();
-        let config_file = root.path().join("payments.yaml");
+        let runtime_root = root.path().canonicalize().unwrap();
+        let config_file = runtime_root.join("payments.yaml");
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&runtime_root, std::fs::Permissions::from_mode(0o700)).unwrap();
         let api_version = crate::payments::config::API_VERSION;
         let kind = crate::payments::config::KIND;
         std::fs::write(
@@ -385,6 +388,7 @@ mod peer_policy_tests {
             format!("apiVersion: {api_version}\nkind: {kind}\nconnections: []\n"),
         )
         .unwrap();
+        std::fs::set_permissions(&config_file, std::fs::Permissions::from_mode(0o600)).unwrap();
         for posture in [Posture::Production, Posture::Development] {
             let declared = DeclaredPosture {
                 posture,

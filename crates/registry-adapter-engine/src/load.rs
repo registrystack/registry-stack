@@ -682,14 +682,9 @@ pub fn load_with_target_from_runtime(
     )
 }
 
-fn read_runtime(
-    runtime_path: &Path,
-    declared: DeclaredPosture,
-) -> Result<registry_platform_config::LoadedRuntimeConfig<AdapterRuntimeConfig>, LoadError> {
-    let absolute = std::fs::canonicalize(runtime_path).map_err(|_| LoadError::Unreadable {
-        path: runtime_path.display().to_string(),
-    })?;
-    let mut loaded = RuntimeConfigLoader::new(
+/// The shared reader for the facade's operator runtime configuration.
+pub fn runtime_loader(declared: DeclaredPosture) -> RuntimeConfigLoader {
+    RuntimeConfigLoader::new(
         RuntimeEnvelope {
             api_version: ADAPTER_RUNTIME_API_VERSION,
             kind: ADAPTER_RUNTIME_KIND,
@@ -697,8 +692,16 @@ fn read_runtime(
         declared,
     )
     .removed_keys(ADAPTER_FACADE_REMOVED_KEYS)
-    .load::<AdapterRuntimeConfig>(&absolute)
-    .map_err(|error| LoadError::Runtime(format!("the runtime config was refused: {error}")))?;
+    .require_trusted_ownership()
+}
+
+fn read_runtime(
+    runtime_path: &Path,
+    declared: DeclaredPosture,
+) -> Result<registry_platform_config::LoadedRuntimeConfig<AdapterRuntimeConfig>, LoadError> {
+    let mut loaded = runtime_loader(declared)
+        .load::<AdapterRuntimeConfig>(runtime_path)
+        .map_err(|error| LoadError::Runtime(format!("the runtime config was refused: {error}")))?;
     let issuers = &loaded.config.oidc.set;
     let diagnostics = issuers
         .check("/oidc/issuers")
@@ -712,7 +715,7 @@ fn read_runtime(
     registry_adapter_core::record_endpoint_posture(&loaded.config.endpoints, &mut loaded.posture);
     loaded
         .posture
-        .decide(&absolute)
+        .decide(runtime_path)
         .map_err(|error| LoadError::Runtime(error.to_string()))?;
     Ok(loaded)
 }
@@ -1976,8 +1979,21 @@ pub(crate) fn two_record_types_inputs() -> (AdapterProfile, AdapterPack, Adapter
 
 #[cfg(test)]
 mod tests {
+    fn private_fixture_directory() -> std::io::Result<tempfile::TempDir> {
+        use std::os::unix::fs::PermissionsExt as _;
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(std::env::temp_dir().canonicalize()?)
+    }
+
     use super::*;
     use serde_json::json;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn write_test_runtime(path: &Path, text: String) {
+        std::fs::write(path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
 
     const RUNTIME_PREFIX: &str = "\
 apiVersion: id.registrystack.org/formats/adapter/runtime/v1alpha1
@@ -1992,9 +2008,13 @@ audit: {retentionDays: 90}
 
     #[test]
     fn engine_load_refuses_issuers_with_different_audiences() {
-        let directory = tempfile::tempdir().unwrap();
-        let runtime = directory.path().join("runtime.yaml");
-        std::fs::write(&runtime, format!("{RUNTIME_PREFIX}oidc:\n  issuers:\n    first: {{issuer: 'https://first.example.test', audience: first-api, allowedClients: [first-client]}}\n    second: {{issuer: 'https://second.example.test', audience: second-api, allowedClients: [second-client]}}\n")).unwrap();
+        let directory = private_fixture_directory().unwrap();
+        let runtime = directory
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("runtime.yaml");
+        write_test_runtime(&runtime, format!("{RUNTIME_PREFIX}oidc:\n  issuers:\n    first: {{issuer: 'https://first.example.test', audience: first-api, allowedClients: [first-client]}}\n    second: {{issuer: 'https://second.example.test', audience: second-api, allowedClients: [second-client]}}\n"));
         let Err(LoadError::Runtime(message)) = read_runtime(&runtime, default_posture()) else {
             panic!("expected runtime refusal");
         };
@@ -2010,8 +2030,12 @@ audit: {retentionDays: 90}
 
     #[test]
     fn engine_load_names_the_destination_of_every_moved_facade_key() {
-        let directory = tempfile::tempdir().unwrap();
-        let runtime = directory.path().join("runtime.yaml");
+        let directory = private_fixture_directory().unwrap();
+        let runtime = directory
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("runtime.yaml");
         for removed in ADAPTER_FACADE_REMOVED_KEYS {
             let (text, pointer) = if removed.path == "endpoints.*.caBundleRef" {
                 (RUNTIME_PREFIX.replace("endpoints: []\n", "endpoints:\n  - endpoint: tracker\n    baseUrl: https://tracker.example.test\n    caBundleRef: secret:file/legacy-ca.pem\n"),
@@ -2028,7 +2052,7 @@ audit: {retentionDays: 90}
                     format!("/{}", removed.path.replace('.', "/")),
                 )
             };
-            std::fs::write(&runtime, text).unwrap();
+            write_test_runtime(&runtime, text);
             let Err(LoadError::Runtime(message)) = read_runtime(&runtime, default_posture()) else {
                 panic!("expected runtime refusal");
             };
@@ -2051,11 +2075,15 @@ audit: {retentionDays: 90}
         let pack = repository.join("products/adapter/packs/dhis2-tracker/pack.yaml");
         let example = std::fs::read_to_string(project.join("runtime.example.yaml"))
             .expect("the example runtime");
-        let directory = tempfile::tempdir().expect("runtime directory");
+        let directory = private_fixture_directory().expect("runtime directory");
         let load_with = |from: &str, to: &str| {
             assert!(example.contains(from), "the example runtime holds {from}");
-            let runtime = directory.path().join("runtime.yaml");
-            std::fs::write(&runtime, example.replacen(from, to, 1)).expect("write the runtime");
+            let runtime = directory
+                .path()
+                .canonicalize()
+                .unwrap()
+                .join("runtime.yaml");
+            write_test_runtime(&runtime, example.replacen(from, to, 1));
             load(&project, Some(&profile), Some(&pack), &runtime).map(drop)
         };
 

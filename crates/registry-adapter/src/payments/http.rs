@@ -112,7 +112,6 @@ pub(crate) fn load_config(
     path: &Path,
     declared: registry_platform_config::DeclaredPosture,
 ) -> registry_platform_config::RuntimeFileCheck<PaymentsConfig> {
-    let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     RuntimeConfigLoader::new(
         RuntimeEnvelope {
             api_version: API_VERSION,
@@ -120,7 +119,8 @@ pub(crate) fn load_config(
         },
         declared,
     )
-    .check_offline(&absolute, true, |_| "")
+    .require_trusted_ownership()
+    .check_offline(path, true, |_| "")
 }
 
 fn validate_payments(
