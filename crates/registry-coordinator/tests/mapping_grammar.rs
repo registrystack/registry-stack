@@ -516,7 +516,7 @@ fn an_absent_path_fails_at_run_time_without_values() {
     let error = definition
         .evaluate("done", &input(), &BTreeMap::new())
         .unwrap_err();
-    assert_eq!(error.code, "mapping.missing_output");
+    assert_eq!(error.code, "mapping.missing-output");
     assert_eq!(
         error.field.as_deref(),
         Some("steps.done.output.fields.record")

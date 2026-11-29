@@ -379,7 +379,7 @@ fn a_snapshot_using_a_removed_operation_names_it_and_asks_for_a_reseal() {
     let error = Definition::from_snapshot(&removed)
         .err()
         .expect("a removed operation must refuse");
-    assert_eq!(error.code, "definition.operation_removed");
+    assert_eq!(error.code, "definition.operation-removed");
     assert!(
         error.message.contains("`breg.approve-proposal/v1`"),
         "{}",

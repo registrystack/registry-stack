@@ -463,7 +463,7 @@ pub fn verify_delivery(
     let event_source = envelope.source.as_str();
     let value = serde_json::to_value(&envelope).map_err(|_| invalid_event())?;
     crate::functions::check_value(&value).map_err(|error| {
-        if error.code == "function.value_limit" {
+        if error.code == "function.value-limit" {
             event_too_large()
         } else {
             invalid_event()

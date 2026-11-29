@@ -2388,7 +2388,7 @@ pub(crate) fn positioned(document: &Document, error: CoordinatorError) -> Coordi
     if error.code.starts_with("function.")
         && !matches!(
             error.code.as_str(),
-            "function.value_limit" | "function.json"
+            "function.value-limit" | "function.json"
         )
         && error.file.as_deref().map(std::path::PathBuf::as_path)
             != Some(Path::new("workflow.yaml"))
