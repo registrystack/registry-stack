@@ -546,7 +546,13 @@ async fn runtime_admits_development_adapter_responses_only_in_development() {
         (Posture::Production, "static", unmarked, None),
         (Posture::Development, "test-issuer", marked, None),
     ] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::Builder::new()
+            .permissions({
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::Permissions::from_mode(0o700)
+            })
+            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+            .unwrap();
         let root = dir.path().canonicalize().unwrap();
         let secrets = root.join("secrets");
         std::fs::create_dir(&secrets).unwrap();
@@ -596,6 +602,10 @@ async fn runtime_admits_development_adapter_responses_only_in_development() {
             }}]
         });
         std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         let loaded = RuntimeConfig::load_with_posture(
             &path,
             DeclaredPosture {

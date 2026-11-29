@@ -15,7 +15,7 @@ use tokio::{io::AsyncReadExt as _, sync::oneshot};
 
 #[tokio::test]
 async fn serve_reaches_readiness_and_stops_gracefully_on_sigterm() {
-    let scratch = tempfile::tempdir().expect("serve scratch directory");
+    let scratch = private_scratch().expect("serve scratch directory");
     let address = support::free_address();
     let resource = format!("http://localhost:{}/mcp", address.port());
     let gateway_key =
@@ -259,7 +259,7 @@ async fn assembled_bindings_accept_development_responses_only_in_development() {
     );
 
     for posture in [Posture::Production, Posture::Development] {
-        let root = tempfile::tempdir().unwrap();
+        let root = private_scratch().unwrap();
         let root_path = root.path().canonicalize().unwrap();
         let path = support::write_runtime(
             &root_path,
@@ -381,4 +381,12 @@ async fn assembled_bindings_accept_development_responses_only_in_development() {
         }
     }
     peer.abort();
+}
+
+fn private_scratch() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir().canonicalize()?)
 }
