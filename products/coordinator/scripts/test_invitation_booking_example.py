@@ -24,15 +24,15 @@ class InvitationBookingExample(unittest.TestCase):
             {"issue-invitation", "accept-invitation"},
         )
 
-        policies = runtime["deployment"]["authentication"]["policies"]
-        self.assertEqual(policies["institution-issuer"]["workflows"], ["issue-invitation"])
+        profiles = runtime["deployment"]["authentication"]["accessProfiles"]
+        self.assertEqual(profiles["institution-issuer"]["workflows"], ["issue-invitation"])
         self.assertEqual(
-            policies["authorized-acceptance-producer"]["workflows"],
+            profiles["authorized-acceptance-producer"]["workflows"],
             ["accept-invitation"],
         )
         self.assertNotEqual(
-            policies["institution-issuer"]["requiredScopes"],
-            policies["authorized-acceptance-producer"]["requiredScopes"],
+            profiles["institution-issuer"]["requiredScopes"],
+            profiles["authorized-acceptance-producer"]["requiredScopes"],
         )
 
     def test_acceptance_claims_source_before_capacity_and_records_result_after(self):

@@ -9,7 +9,7 @@ use crate::blocks::{
     TaskGrantStatusConfig, UrlHookDestinationConfig,
 };
 use crate::caller_issuers::{
-    AllowedClients, CallerIssuerCore, CallerIssuers, ClientList, PolicyClients,
+    AccessProfileClients, AllowedClients, CallerIssuerCore, CallerIssuers, ClientList,
 };
 use crate::PackageClients;
 
@@ -38,7 +38,7 @@ struct SharedBlocks {
     url_hook_destination: UrlHookDestinationConfig,
     caller_issuer_core: CallerIssuerCore<AllowedClients>,
     caller_issuer_core_from_package: CallerIssuerCore<PackageClients>,
-    caller_issuer_core_from_policies: CallerIssuerCore<PolicyClients>,
+    caller_issuer_core_from_access_profiles: CallerIssuerCore<AccessProfileClients>,
     caller_issuer_core_listed: CallerIssuerCore<ClientList>,
     caller_issuers: CallerIssuers<CallerIssuerCore<AllowedClients>>,
 }

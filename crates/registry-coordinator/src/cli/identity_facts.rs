@@ -40,13 +40,13 @@ pub(super) fn write(
             .suggest("Pass --issuer with the id of the entry to describe."));
         }
     };
-    let clients = access.clients_for(entry);
+    let admission = access.identity_admission(entry)?;
     let core = &entry.core;
     let mut facts = IdentityFacts::new(
         "coordinator",
         core.provider.issuer.as_str(),
         &core.provider.audience,
-        Admission::Clients(clients.clone()),
+        Admission::Clients(admission.clients),
     );
     let scope_claim = core.scope_claim.get().as_str();
     if scope_claim != "scope" {
@@ -54,20 +54,17 @@ pub(super) fn write(
             .claims
             .insert(scope_claim.to_owned(), ClaimType::StringArray);
     }
-    for (client, policy) in access
-        .policies
-        .iter()
-        .filter(|(client, _)| clients.contains(client))
-    {
+    for (id, requester_clients) in admission.profiles {
+        let profile = &access.access_profiles[id];
         let selected_by = if scope_claim == "scope" {
             BTreeMap::new()
         } else {
-            BTreeMap::from([(scope_claim.to_owned(), policy.required_scopes.clone())])
+            BTreeMap::from([(scope_claim.to_owned(), profile.required_scopes.clone())])
         };
         facts.access_profiles.push(AccessProfile {
-            id: client.clone(),
-            requester_clients: Some(vec![client.clone()]),
-            scopes: policy.required_scopes.clone(),
+            id: id.as_str().to_owned(),
+            requester_clients: Some(requester_clients),
+            scopes: profile.required_scopes.clone(),
             purposes: Vec::new(),
             exchange: None,
             selected_by,
@@ -82,13 +79,14 @@ pub(super) fn write(
             "access.configuration",
             "the issuer entry does not yield valid identity facts",
         )
-        .suggest("Check the issuer entry and its policy client identifiers and scopes.")
+        .suggest("Check the issuer entry and its access profile client identifiers and scopes.")
     };
     let yaml = facts.to_yaml().map_err(|_| invalid())?;
     identity_facts::read("identity-facts", yaml.as_bytes()).map_err(|error| {
         let Some(report) = error.report() else {
-            return CoordinatorError::new("access.configuration", error.to_string())
-                .suggest("Check the issuer entry and its policy client identifiers and scopes.");
+            return CoordinatorError::new("access.configuration", error.to_string()).suggest(
+                "Check the issuer entry and its access profile client identifiers and scopes.",
+            );
         };
         let mut diagnostics = report.diagnostics().to_vec();
         for diagnostic in &mut diagnostics {
@@ -104,10 +102,10 @@ pub(super) fn write(
                     line: None,
                     column: None,
                     path: format!(
-                        "/deployment/authentication/policies/{}",
+                        "/deployment/authentication/accessProfiles/{}",
                         registry_platform_yaml::escape_pointer_segment(&profile.id)
                     ),
-                    message: "the policy used to generate this access profile".into(),
+                    message: "the configured access profile".into(),
                 });
             }
         }

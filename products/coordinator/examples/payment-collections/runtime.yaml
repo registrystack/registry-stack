@@ -38,14 +38,16 @@ deployment:
         audience: urn:example:coordinator
         jwksSource: {type: discovery}
         scopeClaim: scope
-        allowedClients: from-policies
-    policies:
+        allowedClients: from-access-profiles
+    accessProfiles:
       licence-service:
+        requesterClients: [licence-service]
         subjects: [licence-service]
         requiredScopes: [coordinator:start]
         workflows: [payment-collections]
         actions: [start, status]
       payment-operator:
+        requesterClients: [payment-operator]
         subjects: [payment-operator]
         requiredScopes: [coordinator:operate]
         workflows: [payment-collections]

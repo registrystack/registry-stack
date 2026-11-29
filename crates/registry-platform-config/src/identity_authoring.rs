@@ -55,7 +55,7 @@ pub fn inbound_facts<E: CallerIssuerEntry>(
     let clients = match core.allowed_clients.admitted() {
         Admitted::Listed(clients) => Admission::Clients(clients.to_vec()),
         Admitted::Unrestricted => Admission::Unrestricted,
-        Admitted::FromPackage | Admitted::FromPolicies => {
+        Admitted::FromPackage | Admitted::FromAccessProfiles => {
             return Err(FactsError::Unstatable(
                 "allowedClients needs a concrete client list",
             ));

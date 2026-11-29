@@ -36,7 +36,7 @@ Choose the policy from the owning Casework project's `caseworkctl check` report 
 `policyBindings`. Use its ID for default selection, or its complete ID, version and digest for
 strict selection. The offline fixtures exercise exact synthetic bindings; those digests are not
 deployment values. Configure the matching trusted producer, service credentials, completion
-destination, and Coordinator caller policies. A producer policy lists in `subjects` the
+destination, and Coordinator access profiles. A producer profile lists in `subjects` the
 service-account subject of one trusted backend client, and an operator policy lists the
 named operators it serves; Coordinator refuses a token for any other subject and any token
 carrying `act`. The calling backend must already have authorized the review subject and

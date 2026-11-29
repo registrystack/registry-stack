@@ -33,23 +33,24 @@ Deployment steps are in [Deploy Registry Coordinator](../../operate/coordinator/
   Coordinator holds workload identity, not decision authority, and each receiving product still
   authorises the call.
 - Coordinator verifies the access token against the matching entry in
-  `deployment.authentication.issuers`. In every posture, set `allowedClients` on each entry to
-  a non-empty list of clients covered by `deployment.authentication.policies`, or use
-  `from-policies` on a single entry to admit the policy clients. An entry using `from-policies`
-  cannot coexist with an entry that lists clients.
+  `deployment.authentication.issuers`. Set `allowedClients` on each entry to a nonempty
+  explicit list, or use a single entry with `from-access-profiles` to admit the union of
+  `deployment.authentication.accessProfiles.*.requesterClients`. Every profile belongs to a single
+  issuer entry and a client can occur in only one profile and one issuer entry.
   The verifier applies any `actorKind` or `clientActorKinds` declaration on the issuer entry
-  and refuses a conflicting `registry_actor_kind` claim. The per-client policy checks the exact
-  `sub` against `subjects` and uses `requiredScopes`, `workflows`, `actions` and `operator`
-  to control access. Kind checks happen at the verifier. See [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
-  {/* Evidence: crates/registry-coordinator/src/access.rs, AccessConfig, IssuerConfig, ClientPolicy, Authenticator::authenticate and Caller::authorize;
-      crates/registry-coordinator/tests/caller_contract.rs, a_listed_entry_cannot_be_used_beside_from_policies,
-      startup_checks_policy_client_coverage and identity_facts_state_each_policy_client_its_scopes_and_sub;
+  and refuses a conflicting `registry_actor_kind` claim. Each admitted client resolves one profile.
+  The profile checks the exact `sub` against `subjects` and uses `requiredScopes`, `workflows`,
+  `actions` and `operator` to control access. See [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
+  {/* Evidence: crates/registry-coordinator/src/access.rs, AccessConfig, IssuerConfig, AccessProfile, Authenticator::authenticate and Caller::authorize;
+      crates/registry-coordinator/tests/caller_contract.rs, a_listed_entry_cannot_be_used_beside_from_access_profiles,
+      startup_checks_requester_client_coverage and identity_facts_state_each_profile_client_its_scopes_and_sub;
+      crates/registry-coordinator/tests/access_profiles.rs, each_profile_is_bound_to_one_issuer_and_the_total_client_bound_is_enforced;
       crates/registry-platform-oidc/src/issuer_set.rs, IssuerSet::verify;
       crates/registry-coordinator/src/access/token_characterisation.rs;
       crates/registry-coordinator/tests/refusal_golden.rs. */}
   Coordinator authenticates and authorises every protected route and reapplies the caller's owner
   and workflow scope on every list page.
-  Admission accepts a token only when its caller policy lists the token's exact `sub`, and refuses
+  Admission accepts a token only when its access profile lists the token's exact `sub`, and refuses
   a delegated token (COORDINATOR-INV-10).
   Start input is the caller's assertion: Coordinator does not compare it with the caller's `sub`.
 - Standard Webhooks authenticates an event or a review completion over the webhook ID, Unix
@@ -583,13 +584,13 @@ If a token issued to a person, or to a client acting for a person, could start a
 could name another person's record and the workflow would act on it with Coordinator's authority:
 a confused deputy.
 
-Enforcement: every caller policy lists `subjects`: one to sixty-four distinct exact token `sub`
+Enforcement: every access profile lists `subjects`: one to sixty-four distinct exact token `sub`
 values, each at most 512 bytes without control characters.
-A producer policy lists its client's own service-account subject; an operator policy lists the
+A producer profile lists its client's own service-account subject; an operator profile lists the
 named people who operate the deployment.
 The list has no unrestricted form.
 Coordinator verifies the token, refuses any token carrying an `act` claim, and admits it only when
-its matched client's policy lists its `sub` and its required scopes are present.
+its matched client's access profile lists its `sub` and its required scopes are present.
 When the runtime file is loaded, Coordinator refuses an empty, oversized or out-of-bound `subjects`
 list; the shared reader refuses a missing list, a repeated subject and control characters.
 A token exchanged without an actor keeps the exchanging client's own service subject and carries no
@@ -597,9 +598,9 @@ A token exchanged without an actor keeps the exchanging client's own service sub
 A delegated exchange puts the person in `sub` and the client in `act`, and is refused.
 The verified `iss`, `sub` and client remain the run owner and the admission idempotency identity.
 
-Refused: a token whose `sub` the matched policy does not list, and any token carrying `act`, both
-with 403 `operation.not-authorized` before any run, key or audit row is written; a policy without
-`subjects`.
+A token whose `sub` the matching profile omits receives 403 `operation.not-authorized`.
+A token carrying `act` receives 401 `authentication.refused`. Both are refused before run
+admission. Startup refuses a profile without `subjects`.
 
 {/* Evidence: crates/registry-coordinator/src/access.rs admitted_subject;
     crates/registry-coordinator/tests/deployment_surface.rs
@@ -892,7 +893,7 @@ The residuals refer to them by number.
    that accepts its definition can end it (COORDINATOR-INV-12).
 9. Treat a project's Function as reviewed code: a Function that maps an ambiguous provider answer
    to `accepted` is an authoring defect that scenarios and review must catch.
-10. List in each caller policy's `subjects` only the identities it is meant to admit: a producer
+10. List in each access profile's `subjects` only the identities it is meant to admit: a producer
     client's own service-account subject, or the named operators.
     Update the list after the identity provider changes a client's subject, for example when the
     client or its service account is recreated.

@@ -40,7 +40,7 @@ impl Runtime {
         let auth = &mut document["deployment"]["authentication"];
         auth.as_object_mut()
             .unwrap()
-            .retain(|key, _| key == "policies");
+            .retain(|key, _| key == "accessProfiles");
         auth["issuers"] = json!({"main": issuer(MAIN, "urn:main", "main", main_clients)});
         Self { root, document }
     }
@@ -177,6 +177,49 @@ async fn a_token_from_each_configured_issuer_is_verified_under_its_own_rules() {
 }
 
 #[tokio::test]
+async fn each_requester_in_a_profile_keeps_its_verified_client_identity() {
+    let mut r = Runtime::new(json!("from-access-profiles"));
+    let second = "Client.v1/contributor";
+    let subject = "institution-producer-service-account";
+    r.document["deployment"]["authentication"]["accessProfiles"][PRIMARY_CLIENT]
+        ["requesterClients"] = json!([PRIMARY_CLIENT, second]);
+    let signer = r.key("main");
+    let auth = r.auth().await;
+    for client in [PRIMARY_CLIENT, second] {
+        let fixture = token(client, subject, "coordinator:start");
+        let caller = auth
+            .authenticate(&signed(&signer, &fixture, MAIN, "urn:main"))
+            .await
+            .unwrap();
+        assert_eq!(caller.actor.issuer, MAIN);
+        assert_eq!(caller.actor.subject, subject);
+        assert_eq!(caller.actor.client_id, client);
+        assert!(!caller.actor.operator);
+        caller
+            .authorize(Action::Start, Some("delayed-follow-up"))
+            .unwrap();
+        assert!(caller
+            .authorize(Action::Start, Some("other-workflow"))
+            .is_err());
+        assert!(caller.authorize_deployment(Action::Doctor).is_err());
+    }
+    let unlisted = token(
+        second,
+        "operations-lead",
+        "coordinator:start coordinator:operate",
+    );
+    assert_eq!(
+        refused(
+            &auth,
+            &signed(&signer, &unlisted, MAIN, "urn:main"),
+            "access.denied"
+        )
+        .await,
+        FailedCheck::AccessProfile
+    );
+}
+
+#[tokio::test]
 async fn a_token_naming_one_issuer_signed_by_the_other_is_refused() {
     let mut r = Runtime::new(json!([PRIMARY_CLIENT]));
     r.partner(json!([PARTNER_CLIENT]));
@@ -195,7 +238,7 @@ async fn a_token_naming_one_issuer_signed_by_the_other_is_refused() {
 
 #[tokio::test]
 async fn a_token_from_an_unconfigured_issuer_is_refused() {
-    let r = Runtime::new(json!("from-policies"));
+    let r = Runtime::new(json!("from-access-profiles"));
     let main = r.key("main");
     assert_eq!(
         refused(
@@ -226,7 +269,7 @@ fn two_issuers_with_the_same_iss_refuse_at_startup() {
 
 #[test]
 fn a_policy_client_as_a_jwt_audience_is_refused() {
-    let mut r = Runtime::new(json!("from-policies"));
+    let mut r = Runtime::new(json!("from-access-profiles"));
     r.main()["accessTokenType"] = json!("JWT");
     r.main()["audience"] = json!(PRIMARY_CLIENT);
     assert!(r
@@ -238,7 +281,7 @@ fn a_policy_client_as_a_jwt_audience_is_refused() {
 
 #[test]
 fn a_kind_for_a_client_with_no_policy_is_refused() {
-    let mut r = Runtime::new(json!("from-policies"));
+    let mut r = Runtime::new(json!("from-access-profiles"));
     r.main()["clientActorKinds"] = json!({"unlisted": "service"});
     assert!(r
         .codes()
@@ -249,7 +292,7 @@ fn a_kind_for_a_client_with_no_policy_is_refused() {
 
 #[tokio::test]
 async fn an_absent_scope_claim_reads_scope() {
-    let r = Runtime::new(json!("from-policies"));
+    let r = Runtime::new(json!("from-access-profiles"));
     let main = r.key("main");
     assert!(r
         .auth()
@@ -261,8 +304,8 @@ async fn an_absent_scope_claim_reads_scope() {
 
 #[test]
 fn each_client_rule_conflict_is_reported() {
-    let mut r = Runtime::new(json!("from-policies"));
-    r.partner(json!("from-policies"));
+    let mut r = Runtime::new(json!("from-access-profiles"));
+    r.partner(json!("from-access-profiles"));
     r.document.pointer_mut(ISSUERS).unwrap()["third"] = issuer(
         "https://third.example.test",
         "urn:third",
@@ -284,7 +327,7 @@ fn each_client_rule_conflict_is_reported() {
 
 #[test]
 fn an_unfilled_issuer_does_not_hide_conflicts_and_an_unfilled_client_defers_them() {
-    let mut r = Runtime::new(json!("from-policies"));
+    let mut r = Runtime::new(json!("from-access-profiles"));
     r.partner(json!([PRIMARY_CLIENT]));
     let partner = format!("{ISSUERS}/partner");
     r.document.pointer_mut(&partner).unwrap()["issuer"] = json!("${UNSET_ISSUER}");
@@ -300,15 +343,15 @@ fn an_unfilled_issuer_does_not_hide_conflicts_and_an_unfilled_client_defers_them
 }
 
 #[test]
-fn an_uncovered_policy_client_is_refused_and_defers_only_on_allowed_clients() {
+fn an_uncovered_requester_client_is_refused_and_defers_only_on_allowed_clients() {
     let mut r = Runtime::new(json!([PRIMARY_CLIENT]));
     r.main()["issuer"] = json!("${UNSET_ISSUER}");
-    let code = "coordinator.access.policy-client-not-allowed".to_owned();
+    let code = "coordinator.access.requester-client-not-allowed".to_owned();
     let check = RuntimeConfig::check_file(&r.write(), false);
     let missing = check.diagnostics.iter().find(|d| d.code == code).unwrap();
     assert_eq!(
         missing.path,
-        format!("/deployment/authentication/policies/{PARTNER_CLIENT}")
+        format!("/deployment/authentication/accessProfiles/{PARTNER_CLIENT}/requesterClients/0")
     );
     assert_eq!(
         missing.related[0].path,
@@ -330,7 +373,7 @@ fn each_removed_member_names_its_place_in_the_issuer_entry() {
         ("assertionIssuers", json!({(PRIMARY_CLIENT): [MAIN]})),
         ("scopeClaim", json!("scope")),
     ] {
-        let mut r = Runtime::new(json!("from-policies"));
+        let mut r = Runtime::new(json!("from-access-profiles"));
         r.document["deployment"]["authentication"][name] = value;
         let check = RuntimeConfig::check_file(&r.write(), false);
         assert!(
@@ -347,7 +390,7 @@ fn each_removed_member_names_its_place_in_the_issuer_entry() {
 
 #[tokio::test]
 async fn a_jwt_typed_token_is_admitted_when_the_issuer_states_it() {
-    let mut r = Runtime::new(json!("from-policies"));
+    let mut r = Runtime::new(json!("from-access-profiles"));
     r.main()["accessTokenType"] = json!("JWT");
     let signer = r.key("main");
     let mut fixture = primary();
@@ -362,7 +405,7 @@ async fn a_jwt_typed_token_is_admitted_when_the_issuer_states_it() {
 
 #[tokio::test]
 async fn an_unlisted_client_is_refused() {
-    let r = Runtime::new(json!("from-policies"));
+    let r = Runtime::new(json!("from-access-profiles"));
     let signer = r.key("main");
     let fixture = token(
         "unlisted",
@@ -399,7 +442,7 @@ async fn a_policy_client_in_a_token_from_another_issuer_is_refused() {
 
 #[test]
 fn a_refused_check_still_lists_the_explicit_production_settings() {
-    let mut r = Runtime::new(json!("from-policies"));
+    let mut r = Runtime::new(json!("from-access-profiles"));
     r.main()["accessTokenType"] = json!("JWT");
     r.document["deployment"]["packages"] = json!([]);
     let result = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
@@ -432,8 +475,8 @@ fn generate(runtime: &Runtime, output: &Path, issuer: Option<&str>) -> std::proc
 }
 
 #[test]
-fn identity_facts_state_each_policy_client_its_scopes_and_sub() {
-    let r = Runtime::new(json!("from-policies"));
+fn identity_facts_state_each_profile_client_its_scopes_and_sub() {
+    let r = Runtime::new(json!("from-access-profiles"));
     let output = r.root.path().join("facts.json");
     let result = generate(&r, &output, None);
     assert!(
@@ -461,7 +504,7 @@ fn identity_facts_require_an_issuer_when_two_entries_are_present() {
 
 #[test]
 fn identity_facts_refuse_an_unknown_issuer() {
-    let r = Runtime::new(json!("from-policies"));
+    let r = Runtime::new(json!("from-access-profiles"));
     let result = generate(&r, &r.root.path().join("facts.json"), Some("absent"));
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("identity.facts.unknown-issuer"));
@@ -469,7 +512,7 @@ fn identity_facts_refuse_an_unknown_issuer() {
 
 #[test]
 fn identity_facts_leave_an_existing_output_untouched() {
-    let r = Runtime::new(json!("from-policies"));
+    let r = Runtime::new(json!("from-access-profiles"));
     let output = r.root.path().join("facts.json");
     fs::write(&output, "existing contents").unwrap();
     let result = generate(&r, &output, None);
@@ -483,7 +526,7 @@ fn identity_facts_leave_an_existing_output_untouched() {
 
 #[tokio::test]
 async fn a_token_without_a_kind_authenticates_as_unspecified() {
-    let r = Runtime::new(json!("from-policies"));
+    let r = Runtime::new(json!("from-access-profiles"));
     let signer = r.key("main");
     let caller = r
         .auth()
@@ -496,7 +539,7 @@ async fn a_token_without_a_kind_authenticates_as_unspecified() {
 
 #[tokio::test]
 async fn a_declared_client_kind_admits_a_token_without_a_kind() {
-    let mut r = Runtime::new(json!("from-policies"));
+    let mut r = Runtime::new(json!("from-access-profiles"));
     r.main()["clientActorKinds"] = json!({(PRIMARY_CLIENT): "service"});
     let signer = r.key("main");
     let caller = r
@@ -513,7 +556,7 @@ async fn a_declared_client_kind_admits_a_token_without_a_kind() {
 
 #[tokio::test]
 async fn the_same_token_reaches_the_same_profile_in_both_postures() {
-    let r = Runtime::new(json!("from-policies"));
+    let r = Runtime::new(json!("from-access-profiles"));
     let signer = r.key("main");
     let raw = signed(&signer, &primary(), MAIN, "urn:main");
     let path = r.write();
@@ -576,7 +619,7 @@ fn cli_check(r: &Runtime, posture: &str, format: &str) -> std::process::Output {
 
 #[test]
 fn only_the_explicit_setting_at_the_refused_pointer_is_excluded() {
-    let mut r = Runtime::new(json!("from-policies"));
+    let mut r = Runtime::new(json!("from-access-profiles"));
     r.main()["accessTokenType"] = json!("JWT");
     r.main()["audience"] = json!(PRIMARY_CLIENT);
     r.main()["scopeClaim"] = json!("sub");
@@ -602,7 +645,7 @@ fn only_the_explicit_setting_at_the_refused_pointer_is_excluded() {
 
 #[test]
 fn human_check_prints_the_explicit_setting_with_its_pointer() {
-    let mut r = Runtime::new(json!("from-policies"));
+    let mut r = Runtime::new(json!("from-access-profiles"));
     r.main()["accessTokenType"] = json!("JWT");
     let output = cli_check(&r, "production", "human");
     assert!(output.status.success());
@@ -613,46 +656,38 @@ fn human_check_prints_the_explicit_setting_with_its_pointer() {
 }
 
 #[test]
-fn facts_refusal_names_the_policy_and_the_reader_rule() {
-    let mut r = Runtime::new(json!("from-policies"));
-    let policies = r.document["deployment"]["authentication"]["policies"]
-        .as_object_mut()
-        .unwrap();
-    let policy = policies.remove(PRIMARY_CLIENT).unwrap();
-    policies.insert("Payments.Client".into(), policy);
+fn facts_keep_external_requester_clients_and_local_profiles_in_the_selected_issuer() {
+    let external_client = "Payments.Client";
+    let mut r = Runtime::new(json!([external_client, "verifier-only"]));
+    r.partner(json!([PARTNER_CLIENT]));
+    r.document["deployment"]["authentication"]["accessProfiles"][PRIMARY_CLIENT]
+        ["requesterClients"] = json!([external_client]);
     let output = r.root.path().join("facts.yaml");
-    let result = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
-        .args([
-            "generate",
-            "identity-facts",
-            "--format",
-            "json",
-            "--runtime-config",
-        ])
-        .arg(r.write())
-        .arg("--output")
-        .arg(&output)
-        .output()
-        .unwrap();
-    assert!(!result.status.success());
-    assert!(!output.exists());
-    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let result = generate(&r, &output, Some("main"));
     assert!(
-        report["diagnostics"].as_array().unwrap().iter().any(|d| {
-            d["code"] == "identity.facts.invalid-id"
-                && d["related"][0]["path"] == "/deployment/authentication/policies/Payments.Client"
-                && d["message"].as_str().unwrap().contains("local identifier")
-                && d["suggestedAction"]
-                    .as_str()
-                    .is_some_and(|text| text.contains("lowercase"))
-        }),
-        "{report}"
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
     );
+    let facts = registry_platform_yaml::Reader::new("facts.yaml")
+        .scan(&fs::read(output).unwrap())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    assert_eq!(
+        facts["allowedClients"],
+        json!([external_client, "verifier-only"])
+    );
+    let profiles = facts["accessProfiles"].as_array().unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0]["id"], PRIMARY_CLIENT);
+    assert_eq!(profiles[0]["requesterClients"], json!([external_client]));
+    assert_eq!(profiles[0]["scopes"], json!(["coordinator:start"]));
 }
 
 #[tokio::test]
 async fn production_refuses_the_test_issuer_key_source_and_development_loads_it() {
-    let mut r = Runtime::new(json!("from-policies"));
+    let mut r = Runtime::new(json!("from-access-profiles"));
     r.main()["jwksSource"]["type"] = json!("test-issuer");
     let signer = r.key("main");
     let code = "platform.posture.test-issuer";
@@ -691,10 +726,10 @@ async fn production_refuses_the_test_issuer_key_source_and_development_loads_it(
 }
 
 #[test]
-fn a_listed_entry_cannot_be_used_beside_from_policies() {
-    let mut r = Runtime::new(json!("from-policies"));
+fn a_listed_entry_cannot_be_used_beside_from_access_profiles() {
+    let mut r = Runtime::new(json!("from-access-profiles"));
     r.partner(json!(["client-without-policy"]));
-    let code = "coordinator.access.listed-clients-without-policy";
+    let code = "coordinator.access.mixed-issuer-client-rules";
     assert_startup_refusal(&r, code);
     let result = cli_check(&r, "production", "json");
     assert!(!result.status.success());
@@ -733,15 +768,15 @@ fn an_assertion_issuer_must_name_a_client_admitted_by_its_entry() {
 }
 
 #[test]
-fn startup_checks_policy_client_coverage() {
+fn startup_checks_requester_client_coverage() {
     let r = Runtime::new(json!([PRIMARY_CLIENT]));
-    assert_startup_refusal(&r, "coordinator.access.policy-client-not-allowed");
+    assert_startup_refusal(&r, "coordinator.access.requester-client-not-allowed");
 }
 
 #[test]
 fn report_write_failure_returns_an_operational_error() {
     use std::{os::fd::OwnedFd, os::unix::net::UnixStream, process::Stdio};
-    let r = Runtime::new(json!("from-policies"));
+    let r = Runtime::new(json!("from-access-profiles"));
     let (writer, reader) = UnixStream::pair().unwrap();
     drop(reader);
     let output = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
@@ -761,9 +796,9 @@ fn report_write_failure_returns_an_operational_error() {
 
 #[tokio::test]
 async fn an_openid_only_policy_requires_a_declared_client_kind_for_an_identity_only_token() {
-    let mut r = Runtime::new(json!("from-policies"));
-    r.document["deployment"]["authentication"]["policies"][PRIMARY_CLIENT]["requiredScopes"] =
-        json!(["openid"]);
+    let mut r = Runtime::new(json!("from-access-profiles"));
+    r.document["deployment"]["authentication"]["accessProfiles"][PRIMARY_CLIENT]
+        ["requiredScopes"] = json!(["openid"]);
     let signer = r.key("main");
     let mut fixture = primary();
     claim_value(&mut fixture, "scope", json!("openid"));

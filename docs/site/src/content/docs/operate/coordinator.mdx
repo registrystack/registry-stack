@@ -343,7 +343,7 @@ Keep the project runtime's `secretProviders`, `database.runtimeUrlRef`, `namespa
 | `deployment.packages` | One `root` and `expectedDigest` per workflow, up to sixteen. |
 | `deployment.listener` | The service socket `bind`, with `tlsTermination: operator-controlled-upstream` behind your TLS terminator. |
 | `deployment.metricsListener` | Optional private address that serves `/metrics`. |
-| `deployment.authentication` | The issuer, audience, signing-key source, and caller policies. |
+| `deployment.authentication` | The issuer, audience, signing-key source, and access profiles. |
 
 The `deployment` block also holds `auditFile` and the three key references from the previous section.
 
@@ -388,9 +388,12 @@ deployment:
 
 ### Admit callers
 
-Key `authentication.policies` by exact verified client identity.
-Each policy declares the exact token subjects it admits, the required scopes, the actions, and, for run actions, the permitted `workflows`.
-The policy keys are the admitted client set, and each verified client resolves one policy.
+Name each `deployment.authentication.accessProfiles` entry with a local identifier.
+List the exact OAuth client identifiers in `requesterClients`, each at most 128 bytes.
+Each profile declares the token subjects it admits, the required scopes, the actions, and the permitted `workflows` for run actions.
+List each client once across the deployment, with at most 64 requester clients in total.
+Use `allowedClients: from-access-profiles` for a single issuer or list each issuer's clients explicitly.
+Keep all clients in a profile on the same issuer entry.
 Coordinator reads scopes from `scope` by default.
 Set `scopeClaim` on an issuer entry if its access tokens carry scopes in another claim.
 The shared `jwksSource` block selects its variant with `type`, for example `type: discovery`.
@@ -399,10 +402,10 @@ Name only confidential backend clients that your institution runs and trusts, ne
 Whoever holds an admitted token chooses the records, subjects, and recipients a workflow acts on.
 
 `subjects` is required and lists one to sixty-four exact `sub` values, each at most 512 bytes without control characters, compared exactly as the issuer writes them.
-A producer policy lists the client's own service-account subject.
-An operator policy lists the named people who operate the deployment.
+Give each producer client with its own service-account subject a separate profile.
+An operator profile lists the named people who operate the deployment. Each requester client in the profile can present any of those subjects.
 A verified token from a listed client whose `sub` is not listed is refused with 403 `operation.not-authorized`, the same as a missing scope, and no run is created.
-A token that carries an `act` claim is refused the same way whatever its subject, because the issuer made it for someone other than the client presenting it.
+A token that carries an `act` claim receives 401 `authentication.refused` because it represents a delegated identity.
 There is no `unrestricted` form.
 
 To find a client's service-account subject, request a token with that client's own credentials (the client credentials grant, as the client will in production) and read the `sub` claim of the access token.
@@ -410,19 +413,19 @@ Or read the service-account user's identifier in your identity provider's admini
 Many providers write a generated identifier such as a UUID rather than the client name; copy it exactly, including case.
 Repeat this after you recreate the client or its service account, because the subject may change.
 
-The run actions `start`, `status`, `inspect`, `retry-same`, `cancel`, and `reconcile` reach only the workflows the policy lists in `workflows`, which is required when the policy lists any of them.
+The run actions `start`, `status`, `inspect`, `retry-same`, `cancel`, and `reconcile` reach only the workflows the profile lists in `workflows`, which is required when the profile lists any of them.
 The deployment-wide actions `doctor`, `restore-hold`, `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`, and `retain` act on every workflow at once, including workflows added later, and need `operator: true`.
-They take no workflow list: a policy that lists only deployment-wide actions omits `workflows`, and the configuration check refuses one that sets it.
-Keep producers and operators in separate policies, and do not give institutional producers operator authority.
+They take no workflow list: a profile that lists only deployment-wide actions omits `workflows`, and the configuration check refuses one that sets it.
+Keep producers and operators in separate profiles, and do not give institutional producers operator authority.
 A task-exchanged inbound token also requires the matching declared assertion issuer for that client, and like any other token it is admitted only when its `sub` is listed and it carries no `act`.
 
-A run belongs to its starting token's exact verified `iss` and `sub`, never to an input field, and admission idempotency comes from the same pair.
+A run belongs to its starting token's exact verified `iss`, `sub`, and client identifier. Admission idempotency uses the same identity.
 The subject decides who owns the run, never which record the start input names.
 Coordinator does not check that a record, subject, or recipient identifier in the input belongs to anyone, so the calling backend must already have authorised every identifier it passes for the person it acts for.
 
-{/* Evidence: crates/registry-coordinator/src/access.rs ClientPolicy, subjects, authenticate, scope_claim;
+{/* Evidence: crates/registry-coordinator/src/access.rs AccessProfile, subjects, authenticate, scope_claim;
     crates/registry-coordinator/tests/deployment_surface.rs scope_claim;
-    products/coordinator/generated/runtime/runtime.schema.json ClientPolicy. */}
+    products/coordinator/generated/runtime/runtime.schema.json AccessProfile. */}
 
 ### Configure signed product events
 
@@ -809,7 +812,7 @@ They expose every label value from the first scrape.
   `unavailable` is an attempt that ended in an internal error, such as an unreadable store, before the step answered.
 - An authentication refusal records a rejected caller credential or signed completion.
   `refused` covers a missing, malformed, or unverified token and a completion with a refused signature or recipient binding.
-  `policy` is a verified token no caller policy admits, and `unavailable` means the token verifier cannot answer.
+  `policy` is a verified token no access profile admits, and `unavailable` means the token verifier cannot answer.
   A resolved caller refused an action is not counted here, but `coordinator_request_refusals_total` counts it.
 - `coordinator_request_refusals_total` counts every refused request under the check that refused it, and no label carries caller text.
   It covers a refused credential, a policy denial after authentication, an event delivery refused under the key configured for its trigger URL, a refused completion callback, a key source the service cannot reach or use (the token verifier's keys), and a run the caller cannot see.
@@ -895,7 +898,7 @@ The client resends an admission whose outcome is unknown only under its original
 
 ### List and inspect runs
 
-`GET /v1/runs`, and `coordinatorctl list`, return at most 100 of the caller's most recently admitted runs, newest first by admission time and run ID, from the workflows its policy lists.
+`GET /v1/runs`, and `coordinatorctl list`, return at most 100 of the caller's most recently admitted runs, newest first by admission time and run ID, from the workflows its access profile lists.
 An operator policy lists every owner's runs in those workflows.
 `limit` takes 1 to 100 and defaults to 20.
 Pass `nextCursor` as `cursor` with the same filters to continue; each page rechecks current caller and workflow permissions.
@@ -1278,7 +1281,7 @@ The admission key stays the same for the deployment's lifetime: `apply` refuses 
 When the key is exposed, close the deployment and admit new work in a fresh one.
 
 1. Stop admissions.
-   Remove `start` from each caller policy's `actions`, remove a policy left with no action, and restart the service.
+   Remove `start` from each access profile's `actions`, remove a profile left with no action, and restart the service.
    Starts are then refused with HTTP 403 `operation.not-authorized`, while status, inspection, and operator actions keep working.
    Do not use `restore-hold` for this step: it also stops dispatch, so runs in flight cannot finish.
 
@@ -1302,7 +1305,7 @@ When the key is exposed, close the deployment and admit new work in a fresh one.
    (umask 077 && openssl rand -out /run/registry-coordinator/secrets/admission-key-2 32)
    ```
 
-5. Write a runtime file for the new deployment with a new `namespace`, a new `deployment.databaseId`, and the new key, and restore `start` to the caller policies:
+5. Write a runtime file for the new deployment with a new `namespace`, a new `deployment.databaseId`, and the new key, and restore `start` to the access profiles:
 
    ```yaml
    namespace: coordinator_follow_up_2

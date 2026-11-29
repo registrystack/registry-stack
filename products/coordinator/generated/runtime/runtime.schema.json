@@ -4,6 +4,18 @@
       "additionalProperties": false,
       "description": "The shared block `oidc-issuers`: the `issuers` map from an issuer id to an\nentry. A product holds it through the shared-block marker\n`registry-platform-yaml/shared-block/oidc-issuers`.",
       "properties": {
+        "accessProfiles": {
+          "additionalProperties": {
+            "$ref": "#/$defs/AccessProfile"
+          },
+          "description": "Local access profile identifiers. Every requester client belongs to exactly one profile.",
+          "maxProperties": 64,
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
         "issuers": {
           "additionalProperties": {
             "$ref": "#/$defs/IssuerConfig"
@@ -14,23 +26,110 @@
             "$ref": "#/$defs/LocalId"
           },
           "type": "object"
-        },
-        "policies": {
-          "additionalProperties": {
-            "$ref": "#/$defs/ClientPolicy"
-          },
-          "maxProperties": 64,
-          "minProperties": 1,
-          "propertyNames": {
-            "$ref": "#/$defs/ExternalId",
-            "maxLength": 128
-          },
-          "type": "object"
         }
       },
       "required": [
         "issuers",
-        "policies"
+        "accessProfiles"
+      ],
+      "type": "object"
+    },
+    "AccessProfile": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "else": {
+            "required": [
+              "workflows"
+            ]
+          },
+          "if": {
+            "properties": {
+              "actions": {
+                "items": {
+                  "enum": [
+                    "doctor",
+                    "restore-hold",
+                    "release-restore-hold",
+                    "release-admission-hold",
+                    "complete-execution-recovery",
+                    "retain"
+                  ]
+                }
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "workflows"
+              ]
+            }
+          }
+        }
+      ],
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/Action"
+          },
+          "maxItems": 15,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "operator": {
+          "default": false,
+          "type": "boolean"
+        },
+        "requesterClients": {
+          "description": "Exact OAuth client identifiers admitted under this profile. All clients\nin the profile must be admitted by one issuer entry and each receives\nthe same subjects, scopes, workflow and action rules.",
+          "items": {
+            "$ref": "#/$defs/ExternalId",
+            "maxLength": 128
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "requiredScopes": {
+          "items": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "subjects": {
+          "description": "The exact token `sub` values this policy admits, compared byte for\nbyte as the issuer writes them: the client's own service-account\nsubject, or the named operators an operator profile serves. Each is at\nmost 512 bytes. A verified token from this client whose subject is not\nlisted is refused, and the list has no unrestricted form.",
+          "items": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "workflows": {
+          "description": "The workflows this profile's run actions reach: start, status, inspect,\nretry-same, cancel and reconcile. Required when the profile lists a run\naction and refused when it lists none.",
+          "items": {
+            "$ref": "#/$defs/ExternalId",
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "requesterClients",
+        "subjects",
+        "requiredScopes",
+        "actions"
       ],
       "type": "object"
     },
@@ -106,93 +205,6 @@
         "signingKeyRef",
         "resource",
         "scopes"
-      ],
-      "type": "object"
-    },
-    "ClientPolicy": {
-      "additionalProperties": false,
-      "allOf": [
-        {
-          "else": {
-            "required": [
-              "workflows"
-            ]
-          },
-          "if": {
-            "properties": {
-              "actions": {
-                "items": {
-                  "enum": [
-                    "doctor",
-                    "restore-hold",
-                    "release-restore-hold",
-                    "release-admission-hold",
-                    "complete-execution-recovery",
-                    "retain"
-                  ]
-                }
-              }
-            }
-          },
-          "then": {
-            "not": {
-              "required": [
-                "workflows"
-              ]
-            }
-          }
-        }
-      ],
-      "properties": {
-        "actions": {
-          "items": {
-            "$ref": "#/$defs/Action"
-          },
-          "maxItems": 15,
-          "minItems": 1,
-          "type": "array",
-          "uniqueItems": true
-        },
-        "operator": {
-          "default": false,
-          "type": "boolean"
-        },
-        "requiredScopes": {
-          "items": {
-            "$ref": "#/$defs/ExternalId"
-          },
-          "maxItems": 64,
-          "minItems": 1,
-          "type": "array",
-          "uniqueItems": true
-        },
-        "subjects": {
-          "description": "The exact token `sub` values this policy admits, compared byte for\nbyte as the issuer writes them: the client's own service-account\nsubject, or the named operators an operator policy serves. Each is at\nmost 512 bytes. A verified token from this client whose subject is not\nlisted is refused, and the list has no unrestricted form.",
-          "items": {
-            "$ref": "#/$defs/ExternalId"
-          },
-          "maxItems": 64,
-          "minItems": 1,
-          "type": "array",
-          "uniqueItems": true
-        },
-        "workflows": {
-          "description": "The workflows this policy's run actions reach: start, status, inspect,\nretry-same, cancel and reconcile. Required when the policy lists a run\naction and refused when it lists none.",
-          "items": {
-            "$ref": "#/$defs/ExternalId",
-            "maxLength": 64,
-            "pattern": "^[A-Za-z0-9_-]+$"
-          },
-          "maxItems": 64,
-          "minItems": 1,
-          "type": "array",
-          "uniqueItems": true
-        }
-      },
-      "required": [
-        "subjects",
-        "requiredScopes",
-        "actions"
       ],
       "type": "object"
     },
@@ -812,7 +824,7 @@
         "allowedClients": {
           "anyOf": [
             {
-              "const": "from-policies",
+              "const": "from-access-profiles",
               "type": "string"
             },
             {

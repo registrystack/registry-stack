@@ -135,7 +135,7 @@ impl CaseworkIssuer {
     pub fn listed_clients(&self) -> Option<&[String]> {
         match self.core.allowed_clients.admitted() {
             Admitted::Listed(clients) => Some(clients),
-            Admitted::Unrestricted | Admitted::FromPackage | Admitted::FromPolicies => None,
+            Admitted::Unrestricted | Admitted::FromPackage | Admitted::FromAccessProfiles => None,
         }
     }
 
@@ -204,7 +204,7 @@ impl<'de> Deserialize<'de> for CaseworkAllowedClients {
             AuthoredClients::Unrestricted(UnrestrictedKeyword) => Self::Unrestricted,
             AuthoredClients::Listed(clients) => match clients.admitted() {
                 Admitted::Listed(listed) => Self::Listed(listed.to_vec()),
-                Admitted::Unrestricted | Admitted::FromPackage | Admitted::FromPolicies => {
+                Admitted::Unrestricted | Admitted::FromPackage | Admitted::FromAccessProfiles => {
                     return Err(allowed_clients_refused());
                 }
             },

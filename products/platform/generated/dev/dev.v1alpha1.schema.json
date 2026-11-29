@@ -207,7 +207,7 @@
         },
         "profile": {
           "$ref": "#/$defs/LocalId",
-          "description": "Local identifier of the product profile, the Coordinator caller policy, or a local label for a product without profiles."
+          "description": "Local identifier of the product access profile or a local label for a product without profiles. Coordinator grants use one profile per OAuth client."
         },
         "scopes": {
           "description": "Distinct scopes written into the token, at most 32, each an OAuth scope-token of 1 to 256 bytes: printable ASCII without spaces, double quotes or backslashes.",

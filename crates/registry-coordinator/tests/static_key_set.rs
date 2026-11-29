@@ -42,10 +42,10 @@ async fn build(document: &Value) -> Result<(), registry_coordinator::Coordinator
         "issuers": {"main": {
             "issuer": "https://issuer.example.test", "audience": "urn:coordinator:test",
             "jwksSource": {"type":"static", "documentRef": format!("secret:file/{KEY_FILE}")},
-            "allowedClients": "from-policies",
+            "allowedClients": "from-access-profiles",
         }},
-        "policies": {"journey-app": {
-            "subjects": ["subject"], "requiredScopes": ["coordinator:start"],
+        "accessProfiles": {"journey-app": {
+            "requesterClients":["journey-app"],"subjects": ["subject"], "requiredScopes": ["coordinator:start"],
             "workflows": ["follow-up"], "actions": ["start"],
         }},
     });
@@ -74,7 +74,7 @@ async fn a_key_set_holding_a_private_member_is_refused_with_the_key_files_own_te
     assert_eq!(error.code, "access.configuration");
     assert!(
         error.message.contains("static key set"),
-        "the refusal names the key set, not the issuer or policies: {}",
+        "the refusal names the key set, not the issuer or access profiles: {}",
         error.message
     );
     assert!(

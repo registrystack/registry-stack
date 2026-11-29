@@ -1,6 +1,6 @@
 ---
 title: Registry Coordinator API
-description: Bearer authentication, caller policies, run admission and ownership, recovery requests, Casework completion wake-ups, problem codes, and routes for the generated Registry Coordinator OpenAPI operations.
+description: Bearer authentication, access profiles, run admission and ownership, recovery requests, Casework completion wake-ups, problem codes, and routes for the generated Registry Coordinator OpenAPI operations.
 status: draft
 owner: registry-docs
 source_repos:
@@ -17,7 +17,7 @@ import ApiReferenceTable from '../../../../components/ApiReferenceTable.astro';
 Registry Coordinator serves one HTTP surface for starting a run of a served workflow, following and
 recovering that run, operating the deployment, and taking Casework completion wake-ups.
 Every route except `/health`, `/ready`, `/v1/review-completions`, and
-`/v1/events/{workflow}/{trigger}` takes a caller access token, and the caller policy that token
+`/v1/events/{workflow}/{trigger}` takes a caller access token, and the access profile that token
 resolves to decides what the caller may do. A Casework completion authenticates with its
 Standard Webhooks signature, as does a product event.
 [API stability](../../api-stability/) states the versioning contract.
@@ -32,24 +32,23 @@ and reachable problem code.
 
 Every caller request presents `Authorization: Bearer <token>` holding an RFC 9068 access token,
 `typ: at+jwt`, signed with RS256 or ES256 by a configured issuer for that entry's audience.
-The token names a client keyed in `authentication.policies` and has a lifetime of at most one hour.
+The token names a client listed in an access profile's `requesterClients` and has a lifetime of at most one hour.
 Coordinator reads scopes from `scope` unless that issuer entry sets `scopeClaim`.
 A missing, malformed or unverified token answers `401 authentication.refused` with `WWW-Authenticate: Bearer`.
 
 {/* Evidence: crates/registry-coordinator/src/access.rs, AccessTokenType, scopeClaim and
     with_max_token_lifetime. */}
 
-Each exact verified client identity resolves its keyed caller policy, which lists the token subjects
-it admits, the scopes it requires and the actions it allows. The token's exact `sub` must be one of
-the policy's `subjects`, the client's own service-account subject or a named operator; a token
-from a listed client for any other subject, and any token carrying an `act` claim, answers
-`403 operation.not-authorized`. The policy's actions divide as follows:
+Each exact verified client identity resolves one access profile, which lists the token subjects
+it admits, the scopes it requires and the actions it allows. A token whose exact `sub` is absent
+from the profile's `subjects` receives `403 operation.not-authorized`.
+A token carrying an `act` claim receives `401 authentication.refused`. The profile authorises two kinds of action.
 
 - The run actions `start`, `status`, `inspect`, `retry-same`, `cancel`, and `reconcile` reach only
-  the workflows the policy lists in `workflows`.
+  the workflows the profile lists in `workflows`.
 - The deployment-wide actions `doctor`, `restore-hold`, `release-restore-hold`,
   `release-admission-hold`, `complete-execution-recovery`, and `retain` act on every workflow at once
-  and need `operator: true` on the policy.
+  and need `operator: true` on the profile.
 
 A resolved caller refused an action answers `403 operation.not-authorized`. Run ownership and the
 idempotency scope come from the token's exact verified `iss` and `sub`, never from input fields;
@@ -59,7 +58,7 @@ authorised them for the person the run concerns. A caller allowed to start
 a run gains no authority over the products its workflow calls: each call uses the identity the operator
 configured for that connection, and the receiving product decides it.
 
-{/* Evidence: crates/registry-coordinator/src/access.rs, ClientPolicy, subjects and
+{/* Evidence: crates/registry-coordinator/src/access.rs, AccessProfile, subjects and
     deployment_wide_actions_need_an_operator_policy_listing_the_action_and_no_workflow;
     crates/registry-coordinator/src/deployment.rs;
     products/coordinator/README.md, Package and deploy. */}
@@ -98,7 +97,7 @@ whether a start was admitted resends it under its original key.
 A start is refused before admission when:
 
 - the caller's policy does not list the workflow, with `403 operation.not-authorized`;
-- the policy lists the workflow but the deployment does not serve it, with `404 workflow.not-served`;
+- the profile lists the workflow but the deployment does not serve it, with `404 workflow.not-served`;
 - the expected revision differs from the active revision, with `409 workflow.revision-mismatch`;
 - the input does not satisfy the workflow's input schema and value bounds, with `400 input.invalid`;
 - the instance runs in recovery-only mode, with `409 admission.recovery-only`;
@@ -299,4 +298,4 @@ metrics are served on that separate socket only, and the service listener has no
 - [Registry Coordinator API operations](../coordinator/) for every route, parameter, and schema.
 - [Author a Coordinator workflow](../../../configure/coordinator/) for the workflows a deployment serves.
 - [Deploy Registry Coordinator](../../../operate/coordinator/) for the runtime, its database, its
-  caller policies, and the operator commands.
+  access profiles, and the operator commands.

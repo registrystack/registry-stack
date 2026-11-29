@@ -1462,9 +1462,10 @@ class Journey:
             "authentication": {"issuers": {"main": {
                 "issuer": self.urls["issuer"], "audience": COORDINATOR_RESOURCE, "scopeClaim": "scope",
                 "jwksSource": {"type": "static", "documentRef": "secret:file/jwks"},
-                "allowedClients": "from-policies"}},
+                "allowedClients": "from-access-profiles"}},
                 # Admission accepts only the producer client's own service subject.
-                "policies": {"coordinator-producer": {
+                "accessProfiles": {"coordinator-producer": {
+                    "requesterClients": ["coordinator-producer"],
                     "subjects": [subject(self.token("coordinator-producer"))],
                     "requiredScopes": ["coordinator:start", "coordinator:operate"],
                     "workflows": [flow_id for flow_id, _ in projects],

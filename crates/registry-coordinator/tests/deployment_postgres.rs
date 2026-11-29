@@ -771,7 +771,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     d["stateKeys"] = json!({"1":{"keyRef":"secret:file/state-key"}});
     d["admissionKeyRef"] = json!("secret:file/admission-key");
     d["auditKeyRef"] = json!("secret:file/audit-key");
-    d["authentication"] = json!({"issuers":{"main":{"issuer":issuer.issuer(),"audience":"urn:coordinator:test","scopeClaim":"scope","jwksSource":{"type":"uri","uri":issuer.jwks_uri()},"allowedClients":"from-policies"}},"policies":{"producer":{"subjects":["owner-a","owner-b","audit-owner"],"requiredScopes":["coordinator:start"],"workflows":["delayed-follow-up"],"actions":["start","status"]},"operator":{"subjects":["operator-1"],"requiredScopes":["coordinator:operate"],"workflows":["delayed-follow-up"],"actions":["status","inspect","retry-same","cancel","reconcile","doctor","restore-hold","release-restore-hold","release-admission-hold","complete-execution-recovery","retain"],"operator":true}}});
+    d["authentication"] = json!({"issuers":{"main":{"issuer":issuer.issuer(),"audience":"urn:coordinator:test","scopeClaim":"scope","jwksSource":{"type":"uri","uri":issuer.jwks_uri()},"allowedClients":"from-access-profiles"}},"accessProfiles":{"producer":{"requesterClients":["producer"],"subjects":["owner-a","owner-b","audit-owner"],"requiredScopes":["coordinator:start"],"workflows":["delayed-follow-up"],"actions":["start","status"]},"operator":{"requesterClients":["operator"],"subjects":["operator-1"],"requiredScopes":["coordinator:operate"],"workflows":["delayed-follow-up"],"actions":["status","inspect","retry-same","cancel","reconcile","doctor","restore-hold","release-restore-hold","release-admission-hold","complete-execution-recovery","retain"],"operator":true}}});
     fs::write(&path, serde_norway::to_string(&doc).unwrap()).unwrap();
     let runtime = Arc::new(RuntimeConfig::load(&path).unwrap());
     let workflows =
@@ -1680,20 +1680,23 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         .await;
     }
     let mut denied_flow_runtime = (*recovery_runtime).clone();
-    let policies = &mut denied_flow_runtime
+    let profiles = &mut denied_flow_runtime
         .deployment
         .as_mut()
         .unwrap()
         .authentication
-        .policies;
-    let run_actions = policies["operator"]
+        .access_profiles;
+    let run_actions = profiles[&registry_platform_yaml::LocalId::new("operator").unwrap()]
         .actions
         .iter()
         .copied()
         .filter(|action| !action.is_deployment_wide())
         .collect();
-    policies.get_mut("producer").unwrap().actions = run_actions;
-    for policy in policies.values_mut() {
+    profiles
+        .get_mut(&registry_platform_yaml::LocalId::new("producer").unwrap())
+        .unwrap()
+        .actions = run_actions;
+    for policy in profiles.values_mut() {
         policy.workflows = vec!["other-flow".into()];
     }
     let denied_flow_authenticator = Arc::new(
@@ -2855,23 +2858,23 @@ impl TwoFlowFixture {
         d["stateKeys"] = json!({"1":{"keyRef":"secret:file/state-key"}});
         d["admissionKeyRef"] = json!("secret:file/admission-key");
         d["auditKeyRef"] = json!("secret:file/audit-key");
-        let producer = |subjects: Value, workflows: Value| json!({"subjects":subjects,"requiredScopes":["coordinator:start"],"workflows":workflows,"actions":["start","status"]});
-        let operator = |subjects: Value, workflows: Value| json!({"subjects":subjects,"requiredScopes":["coordinator:operate"],"workflows":workflows,"actions":OPERATOR_ACTIONS,"operator":true});
+        let producer = |client: &str, subjects: Value, workflows: Value| json!({"requesterClients":[client],"subjects":subjects,"requiredScopes":["coordinator:start"],"workflows":workflows,"actions":["start","status"]});
+        let operator = |client: &str, subjects: Value, workflows: Value| json!({"requesterClients":[client],"subjects":subjects,"requiredScopes":["coordinator:operate"],"workflows":workflows,"actions":OPERATOR_ACTIONS,"operator":true});
         d["authentication"] = json!({
             "issuers": {"main": {
                 "issuer": issuer.issuer(),
                 "audience": "urn:coordinator:test",
                 "scopeClaim": "scope",
                 "jwksSource": {"type": "uri", "uri": issuer.jwks_uri()},
-                "allowedClients": "from-policies",
+                "allowedClients": "from-access-profiles",
             }},
-            "policies": {
-                "producer-a": producer(json!(["owner-a", "shared-subject", "check-producer"]), json!([DELAYED])),
-                "producer-b": producer(json!(["owner-b"]), json!([GOVERNED])),
-                "producer-wide": producer(json!(["owner-wide", "shared-subject"]), json!([DELAYED, GOVERNED, "retired-flow"])),
-                "operator-a": operator(json!(["operator-a"]), json!([DELAYED])),
-                "operator": operator(json!(["operator", "sdk-owner"]), json!([DELAYED, GOVERNED])),
-                "deployment-operator": {"subjects":["deployment-operator"],"requiredScopes":["coordinator:operate"],"actions":DEPLOYMENT_ACTIONS,"operator":true},
+            "accessProfiles": {
+                "producer-a": producer("producer-a", json!(["owner-a", "shared-subject", "check-producer"]), json!([DELAYED])),
+                "producer-b": producer("producer-b", json!(["owner-b"]), json!([GOVERNED])),
+                "producer-wide": producer("producer-wide", json!(["owner-wide", "shared-subject"]), json!([DELAYED, GOVERNED, "retired-flow"])),
+                "operator-a": operator("operator-a", json!(["operator-a"]), json!([DELAYED])),
+                "operator": operator("operator", json!(["operator", "sdk-owner"]), json!([DELAYED, GOVERNED])),
+                "deployment-operator": {"requesterClients":["deployment-operator"],"subjects":["deployment-operator"],"requiredScopes":["coordinator:operate"],"actions":DEPLOYMENT_ACTIONS,"operator":true},
             },
         });
         let delayed_project = root_path.join("delayed-project");
@@ -3359,7 +3362,7 @@ async fn start_input_is_not_bound_to_the_caller_subject() {
 async fn clients_sharing_a_subject_keep_distinct_run_ownership_and_admission_keys() {
     let mut f = TwoFlowFixture::start().await;
     for client in ["producer-a", "producer-wide"] {
-        f.doc["deployment"]["authentication"]["policies"][client]["actions"] = json!([
+        f.doc["deployment"]["authentication"]["accessProfiles"][client]["actions"] = json!([
             "start",
             "status",
             "inspect",
@@ -3369,12 +3372,14 @@ async fn clients_sharing_a_subject_keep_distinct_run_ownership_and_admission_key
         ]);
     }
     let delayed = f.pin(&f.delayed_project, "client-owned-delayed");
-    let (_, runtime, workflows) = f.runtime("client-owned.yaml", json!([delayed]));
+    let (_, runtime, workflows) = f.runtime("client-owned.yaml", json!([delayed.clone()]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
     deployment::apply(&migration, &runtime, &workflows, &[])
         .await
         .unwrap();
-    let (origin, server) = serve_runtime(&runtime, &workflows).await;
+    let state = runtime_http_state(&runtime, &workflows).await;
+    let store = Arc::clone(&state.store);
+    let (origin, server) = serve_fixture(state).await;
     let http = reqwest::Client::new();
     let first = f.token("producer-a", "shared-subject", "coordinator:start");
     let second = f.token("producer-wide", "shared-subject", "coordinator:start");
@@ -3402,6 +3407,42 @@ async fn clients_sharing_a_subject_keep_distinct_run_ownership_and_admission_key
     assert_eq!(status, 200, "{admitted}");
     let second_run = admitted["runId"].as_str().unwrap().to_owned();
     assert_ne!(first_run, second_run);
+
+    // Reload with different profile IDs. The same verified client identities
+    // retain their own durable rows, audit identities and idempotency keys.
+    let rows = f.run_rows(DELAYED).await;
+    let status_record = || {
+        let journal = fs::read_to_string(&audit).unwrap();
+        let request: Value = serde_json::from_str(journal.lines().rev().nth(1).unwrap()).unwrap();
+        assert_eq!(request["schema"], "registry-coordinator/audit/v1");
+        assert_eq!(request["phase"], "request");
+        let record = request["record"].clone();
+        assert_eq!(record.as_object().unwrap().len(), 3);
+        assert_eq!(record["action"], "status");
+        assert!(record["actorRef"].is_string());
+        assert!(record["runRef"].is_string());
+        record
+    };
+    assert_status_audit(&http, &origin, &first, &first_run, &audit, 200, "accepted").await;
+    let before = status_record();
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+    let profiles = f.doc["deployment"]["authentication"]["accessProfiles"]
+        .as_object_mut()
+        .unwrap();
+    for (id, renamed) in [
+        ("producer-a", "renamed-producer-a"),
+        ("operator", "renamed-operator"),
+    ] {
+        let profile = profiles.remove(id).unwrap();
+        profiles.insert(renamed.into(), profile);
+    }
+    let (_, runtime, workflows) = f.runtime("client-owned-renamed.yaml", json!([delayed]));
+    let state = store_http_state(store, &runtime, &workflows).await;
+    let (origin, server) = serve_fixture(state).await;
+    assert_eq!(f.run_rows(DELAYED).await, rows);
+    assert_status_audit(&http, &origin, &first, &first_run, &audit, 200, "accepted").await;
+    assert_eq!(status_record(), before);
     for (credential, expected) in [(&first, &first_run), (&second, &second_run)] {
         let (status, recovered) = start_run(
             &http,
@@ -3476,7 +3517,7 @@ async fn clients_sharing_a_subject_keep_distinct_run_ownership_and_admission_key
 #[tokio::test]
 async fn check_now_answers_an_inspector_and_refuses_a_missing_wait_run_or_grant() {
     let mut f = TwoFlowFixture::start().await;
-    f.doc["deployment"]["authentication"]["policies"]["operator"]["actions"] =
+    f.doc["deployment"]["authentication"]["accessProfiles"]["operator"]["actions"] =
         json!(["status", "inspect"]);
     let delayed = f.pin(&f.delayed_project, "check-now-delayed");
     let (_, runtime, workflows) = f.runtime("check-now.yaml", json!([delayed]));
@@ -5254,9 +5295,9 @@ async fn generated_typed_client_journeys(projects: &[&str]) {
                 "profile":"coordinator-producer", "producer":"coordinator", "authorization":authorization
             });
         }
-        f.doc["deployment"]["authentication"]["policies"]["operator"]["workflows"] =
+        f.doc["deployment"]["authentication"]["accessProfiles"]["operator"]["workflows"] =
             json!([workflow]);
-        f.doc["deployment"]["authentication"]["policies"]["operator"]["actions"]
+        f.doc["deployment"]["authentication"]["accessProfiles"]["operator"]["actions"]
             .as_array_mut()
             .unwrap()
             .push(json!("start"));

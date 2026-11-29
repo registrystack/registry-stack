@@ -23,9 +23,10 @@ deployment:
         scopeClaim: scope
         jwksSource:
           type: discovery
-        allowedClients: from-policies
-    policies:
+        allowedClients: from-access-profiles
+    accessProfiles:
       coordinator-producer:
+        requesterClients: [coordinator-producer]
         subjects: [@SUBJECT@]
         requiredScopes: [coordinator:start]
         workflows: [@WORKFLOW@]

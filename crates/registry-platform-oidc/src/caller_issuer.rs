@@ -85,7 +85,7 @@ impl TokenVerifierConfig {
             (Some(resolved), _) => resolved.as_slice().to_vec(),
             (None, Admitted::Listed(listed)) => listed.to_vec(),
             (None, Admitted::Unrestricted) => Vec::new(),
-            (None, Admitted::FromPackage | Admitted::FromPolicies) => {
+            (None, Admitted::FromPackage | Admitted::FromAccessProfiles) => {
                 return Err(UnresolvedClients)
             }
         };

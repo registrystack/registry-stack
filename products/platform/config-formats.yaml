@@ -3910,7 +3910,7 @@ formats:
       requiredText: /namespace
       optionalText: /connections/applications/profile
       integer: /deployment/activeStateKey
-      boolean: /deployment/authentication/policies/institution-operator/operator
+      boolean: /deployment/authentication/accessProfiles/institution-operator/operator
       set: /connections/applications/authorization/scopes
     securityMembers:
       - pointer: /connections/*/completion
@@ -3923,7 +3923,7 @@ formats:
         whenOmitted: closed
       - pointer: /deployment/metricsListener/networkExposure
         whenOmitted: closed
-      - pointer: /deployment/authentication/policies
+      - pointer: /deployment/authentication/accessProfiles
         whenOmitted: refused
       - pointer: /deployment/authentication/issuers
         whenOmitted: refused
@@ -3939,13 +3939,15 @@ formats:
         whenOmitted: closed
       - pointer: /deployment/authentication/issuers/*/clientActorKinds
         whenOmitted: closed
-      - pointer: /deployment/authentication/policies/*/actions
+      - pointer: /deployment/authentication/accessProfiles/*/actions
         whenOmitted: refused
-      - pointer: /deployment/authentication/policies/*/subjects
+      - pointer: /deployment/authentication/accessProfiles/*/requesterClients
+        whenOmitted: refused
+      - pointer: /deployment/authentication/accessProfiles/*/subjects
         whenOmitted: refused
       - pointer: /deployment/packages/*/expectedDigest
         whenOmitted: refused
-    restrictingMembers: [/deployment/authentication/issuers/*/allowedClients, /deployment/authentication/issuers/*/assertionIssuers, /deployment/authentication/policies/*/subjects]
+    restrictingMembers: [/deployment/authentication/issuers/*/allowedClients, /deployment/authentication/issuers/*/assertionIssuers, /deployment/authentication/accessProfiles/*/requesterClients, /deployment/authentication/accessProfiles/*/subjects]
   - id: coordinator/fixture
     product: coordinator
     title: Coordinator fixture

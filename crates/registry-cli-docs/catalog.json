@@ -13465,7 +13465,7 @@
             {
               "name": "identity-facts",
               "invocation": "coordinatorctl generate identity-facts",
-              "about": "Describe the clients and policies of one configured issuer",
+              "about": "Describe the clients and access profiles of one configured issuer",
               "long_about": null,
               "usage": "coordinatorctl generate identity-facts [OPTIONS] --output <FILE>",
               "arguments": [],
@@ -14587,7 +14587,7 @@
         {
           "name": "list",
           "invocation": "coordinatorctl list",
-          "about": "List the runs the current caller policy permits, newest admission first",
+          "about": "List the runs the current access profile permits, newest admission first",
           "long_about": null,
           "usage": "coordinatorctl list [OPTIONS]",
           "arguments": [],
