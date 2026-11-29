@@ -283,7 +283,10 @@ def write_breg(root, urls, review_policy=None, *, borrower=False):
                         "task-agent", "status-client", "producer", "staff"}
         registration["clients"] = [client for client in clients if client["id"] in breg_clients]
         for client in registration["clients"]:
-            client.pop("grants", None)
+            other_grants = client.pop("grants", [])
+            for grant in other_grants:
+                if grant["audience"] == BREG_RESOURCE:
+                    client["scopes"] = grant["scopes"]
     _write(root / "fixture/issuer-registration.json", registration)
     # Native dev startup runs the maintained adopter journey gate before it
     # serves the package. Claims match the explicitly registered seed client.

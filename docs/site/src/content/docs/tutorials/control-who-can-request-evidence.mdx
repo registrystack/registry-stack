@@ -240,17 +240,20 @@ jq . region-by-age-checker.response
   "status": 403,
   "detail": "the Evidence request is not permitted",
   "code": "evidence.denied",
+  "failedCheck": "access-profile",
   "traceId": "<trace-id>"
 }
 ```
 
-`evidence.denied` does not name the missing grant.
+The development response identifies the failed access-profile check. Production omits
+`failedCheck`. Both responses use `evidence.denied` and keep the grant details private.
 [Evidence problems](../../reference/evidence-problems/) lists every code.
 
 Leave the source and the run going; the next tutorial continues with them.
 
 {/* Evidence: crates/registry-evidencectl/src/request.rs, validate_closed_inputs;
     crates/registry-evidence/src/problem.rs, NotAuthorized;
+    products/evidence/contracts/problem-contract.yaml, development_refusal_member;
     products/evidence/reference/request-adapter/deployment-projects/CONFIG.md, requesterTags. */}
 
 ## Next

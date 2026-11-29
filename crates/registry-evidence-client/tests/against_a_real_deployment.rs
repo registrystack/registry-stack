@@ -1492,6 +1492,8 @@ impl Deployment {
             "iss": self.issuer,
             "aud": TOKEN_AUDIENCE,
             "sub": PRINCIPAL,
+            "client_id": CLIENT_ID,
+            "scope": "evidence:invoke",
             "iat": now - 1,
             "exp": now + 60,
             "registry_actor_kind": "service",
@@ -3162,8 +3164,8 @@ fn rewrite_for_local_profile(
     );
     replace_exact(
         &mut document,
-        "    algorithms:\n      - ES256\n",
-        "    algorithms: [EdDSA, ES256, RS256]\n",
+        "\n        algorithms:\n          - ES256\n",
+        "\n        algorithms: [EdDSA, ES256, RS256]\n",
         1,
     );
     replace_exact(
@@ -3197,8 +3199,8 @@ fn rewrite_for_task_grant_profile(bundle_root: &Path, authority_issuer: &str) {
         fs::read_to_string(&configuration_path).expect("the staged configuration is readable");
     replace_exact(
         &mut document,
-        "    allowedClients: unrestricted\n",
-        &format!("    allowedClients: [{CLIENT_ID}, {TASK_CLIENT_ID}]\n"),
+        "\n        allowedClients: unrestricted\n",
+        &format!("\n        allowedClients: [{CLIENT_ID}, {TASK_CLIENT_ID}]\n"),
         1,
     );
     replace_exact(
@@ -3232,9 +3234,9 @@ fn rewrite_for_assertion_issuer_pairing(bundle_root: &Path, paired_authority: &s
         fs::read_to_string(&configuration_path).expect("the staged configuration is readable");
     replace_exact(
         &mut document,
-        &format!("    allowedClients: [{CLIENT_ID}, {TASK_CLIENT_ID}]\n"),
+        &format!("\n        allowedClients: [{CLIENT_ID}, {TASK_CLIENT_ID}]\n"),
         &format!(
-            "    allowedClients: [{CLIENT_ID}, {TASK_CLIENT_ID}]\n    assertionIssuers:\n      {TASK_CLIENT_ID}:\n        - \"{paired_authority}\"\n"
+            "\n        allowedClients: [{CLIENT_ID}, {TASK_CLIENT_ID}]\n        assertionIssuers:\n          {TASK_CLIENT_ID}:\n            - \"{paired_authority}\"\n"
         ),
         1,
     );

@@ -581,7 +581,22 @@ fn prepare_issuer(
         vec![seed_client, other_seed_client],
     )
     .unwrap();
+    let source_resource = target.resource_servers[0].id.clone();
     description.resource_servers.extend(target.resource_servers);
+    // The reviewer needs a separate source-scoped token for the same subject.
+    // The Casework staff scope grants no permissions in the BReg audience.
+    let reviewer = description
+        .machine_clients
+        .iter()
+        .find(|client| client.client_id == "human-client")
+        .unwrap();
+    description
+        .roles
+        .iter_mut()
+        .find(|role| role.assigned_agents.contains(&reviewer.agent_id))
+        .unwrap()
+        .permissions
+        .push((source_resource, vec!["records:get".into()]));
     description.roles.extend(target.roles);
     description.machine_clients.extend(target.machine_clients);
     description
@@ -1521,17 +1536,39 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
             "human-client",
             &human_key,
             BREG_RESOURCE,
-            "casework:staff",
+            "records:get",
         )
         .bearer_token()
         .await
         .unwrap(),
     );
+    let primary_claims = payload(&human);
+    let source_claims = payload(&human_source);
+    assert_eq!(primary_claims["aud"], CASEWORK_RESOURCE);
+    assert_eq!(source_claims["aud"], BREG_RESOURCE);
+    assert_eq!(source_claims["scope"], "records:get");
+    assert!(
+        source_claims["sub"] == primary_claims["sub"],
+        "the two audience-specific tokens must identify the same reviewer"
+    );
     let base = format!("/v1/review-tasks/{}/task-grants", f.review_task);
+    let templates = format!("/v1/review-tasks/{}/task-templates", f.review_task);
+    let (code, _) = request(
+        &f.app,
+        "GET",
+        &templates,
+        &human,
+        true,
+        Some(&human),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
     let (code, preview) = request(
         &f.app,
         "GET",
-        &format!("/v1/review-tasks/{}/task-templates", f.review_task),
+        &templates,
         &human,
         true,
         Some(&human_source),
@@ -2061,7 +2098,8 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
         Value::Null,
     )
     .await;
-    assert_eq!(wrong_client_read.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong_client_read.status, StatusCode::FORBIDDEN);
+    assert_eq!(wrong_client_read.body["code"], "profile.not-authorized");
     let correction = resource::send(
         &app,
         axum::http::Method::POST,
@@ -2189,7 +2227,8 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
         Value::Null,
     )
     .await;
-    assert_eq!(expired_breg_read.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(expired_breg_read.status, StatusCode::FORBIDDEN);
+    assert_eq!(expired_breg_read.body["code"], "profile.not-authorized");
     let expired_evidence_token =
         bearer(&evidence_exchange.exchange(&evidence_token).await.unwrap());
     let expired_evidence_response = reqwest::Client::builder()

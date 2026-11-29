@@ -433,7 +433,13 @@ async fn qfield_postgis_reaches_both_native_breg_action_modes_without_payload_st
                 .send()
                 .await
                 .expect("the unauthorized mutation receives an answer");
-            assert_eq!(denied.status(), reqwest::StatusCode::NOT_FOUND);
+            assert_eq!(
+                denied.status(),
+                reqwest::StatusCode::FORBIDDEN,
+                "{profile} must not be admitted to {route}"
+            );
+            let problem: serde_json::Value = denied.json().await.unwrap();
+            assert_eq!(problem["code"], "profile.not-authorized");
         }
     }
 
@@ -507,7 +513,23 @@ async fn qfield_postgis_reaches_both_native_breg_action_modes_without_payload_st
         ]
         .into(),
     );
-    for token in [&ingestion, &wrong_owner, &wrong_purpose] {
+    for (token, status, code) in [
+        (
+            &ingestion,
+            reqwest::StatusCode::FORBIDDEN,
+            "profile.not-authorized",
+        ),
+        (
+            &wrong_purpose,
+            reqwest::StatusCode::FORBIDDEN,
+            "profile.not-authorized",
+        ),
+        (
+            &wrong_owner,
+            reqwest::StatusCode::NOT_FOUND,
+            "lookup.unresolved",
+        ),
+    ] {
         let denied = http
             .post(&lookup_url)
             .bearer_auth(token)
@@ -515,7 +537,9 @@ async fn qfield_postgis_reaches_both_native_breg_action_modes_without_payload_st
             .send()
             .await
             .expect("the unauthorized lookup receives an answer");
-        assert_eq!(denied.status(), reqwest::StatusCode::NOT_FOUND);
+        assert_eq!(denied.status(), status);
+        let problem: Value = denied.json().await.unwrap();
+        assert_eq!(problem["code"], code);
     }
     let records_url = format!("{}/v1/records/field-sites", service.origin());
     let record_id = record["data"]["recordIdentifier"]

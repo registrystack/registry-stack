@@ -4069,6 +4069,7 @@ EOF
             project: root.clone(),
             application_root: None,
             application_node: None,
+            issuer_only: false,
             plan,
             scenarios: Vec::new(),
             scenario_digest: String::new(),

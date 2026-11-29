@@ -680,7 +680,7 @@ impl CaseworkService {
         if actor.role != CaseworkActsAs::Administrator {
             return Err(ReviewRuntimeError::Forbidden(FailedCheck::Operation));
         }
-        let mut records = Vec::with_capacity(request.task_ids.len());
+        let mut records = Vec::new();
         for id in &request.task_ids {
             records.push(self.store.active_review_request_for_task(*id).await?);
         }

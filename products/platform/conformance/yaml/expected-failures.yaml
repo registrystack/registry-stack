@@ -20,10 +20,6 @@ expectedFailures:
   case: unique-list-sweep
   reason: missing config.duplicate-item at /deployment/packages/1 41:7; unexpected coordinator.deployment.configuration at /deployment/packages/1/root 41:13 (and 1 more problem)
   digest: fcb820e4cc97
-- format: evidence/bundle
-  case: unique-list-sweep
-  reason: missing config.duplicate-item at /authentication/oidc/tokenTypes/1 18:9; unexpected evidence.bundle.invalid-authentication at /authentication/oidc 12:5 (and 5 more problems)
-  digest: 2766ca3f0c3c
 unreachedFormats:
 - format: breg/backup-binding
   reason: syntax json; the corpus mutates YAML text

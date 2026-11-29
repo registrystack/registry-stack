@@ -276,10 +276,16 @@ live_body, _ = get(live_path, operator)
 if json.loads(live_body).get("live", {}).get("accessProfile") != "facility-operator":
     raise SystemExit("the live profile did not receive a live document")
 
-refused_path = "/v1/statistics/monthly-discharge-reports:live?accessProfile=statistics-reader"
-refused_body, _ = get(refused_path, reader, expected=404)
-if json.loads(refused_body).get("code") != "resource.not_found":
-    raise SystemExit("the release-only reader was not concealed from live mode")
+refused_path = "/v1/statistics/monthly-discharge-reports:live?from=2025-01&to=2025-01&accessProfile=statistics-reader"
+refused_body, _ = get(refused_path, reader, expected=403)
+refusal = json.loads(refused_body)
+if refusal.get("code") != "profile.not-authorized" or refusal.get("failedCheck") != "access-profile":
+    raise SystemExit("the release-only reader did not receive the live-mode admission refusal")
+
+missing_path = "/v1/statistics/monthly-discharge-reports/releases/2025-01/versions/2?accessProfile=statistics-reader"
+missing_body, _ = get(missing_path, reader, expected=404)
+if json.loads(missing_body).get("code") != "resource.not_found":
+    raise SystemExit("the missing release version did not receive the concealed response")
 PY
 
 checkpoint "reading the documented CSV series through the API command"

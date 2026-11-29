@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Map, Value};
 
 use crate::model::{CompiledStatisticalDataset, CompiledStatisticalPeriod};
+use crate::problem::ProblemCode;
 use crate::statistics::{TOTAL_CODE, UNKNOWN_CODE};
 
 pub(crate) fn statistical_dataset_metadata_entry(
@@ -269,7 +270,7 @@ pub(crate) fn append_statistics_openapi(
                     &readers,
                     &admission_readers,
                     release_list_parameters(),
-                    json!({"200": json_response("StatisticalReleasePage", false), "400": problem_response(), "401": bearer_refusal_response(), "404": problem_response(), "503": problem_response(), "504":problem_response()}),
+                    json!({"200": json_response("StatisticalReleasePage", false), "400": ambiguous_or_invalid_response("The query or cursor is invalid, or accessProfile selection is ambiguous."), "401": bearer_refusal_response(), "403": forbidden_response(), "404": problem_response(), "503": problem_response(), "504":problem_response()}),
                     None,
                 ),
             );
@@ -338,7 +339,7 @@ pub(crate) fn append_statistics_openapi(
                     &publisher,
                     &admission_publisher,
                     publish_parameters(false),
-                    json!({"201": json_response("StatisticalReleaseHeader", true), "400":problem_response(), "401":bearer_refusal_response(), "404":problem_response(), "409":problem_response(), "410":problem_response(), "415":problem_response(), "422":problem_response(), "500":problem_response(), "503":problem_response(), "504":problem_response()}),
+                    json!({"201": json_response("StatisticalReleaseHeader", true), "400":problem_response(), "401":bearer_refusal_response(), "403":forbidden_response(), "404":problem_response(), "409":problem_response(), "410":problem_response(), "415":problem_response(), "422":problem_response(), "500":problem_response(), "503":problem_response(), "504":problem_response()}),
                     Some("StatisticalReleaseRequest"),
                 ),
             );
@@ -353,7 +354,7 @@ pub(crate) fn append_statistics_openapi(
                     &publisher,
                     &admission_publisher,
                     dry_run_parameters(),
-                    json!({"200": json_response("StatisticalReleaseDryRun", true), "400":problem_response(), "401":bearer_refusal_response(), "404":problem_response(), "409":problem_response(), "415":problem_response(), "422":problem_response(), "500":problem_response(), "503":problem_response(), "504":problem_response()}),
+                    json!({"200": json_response("StatisticalReleaseDryRun", true), "400":problem_response(), "401":bearer_refusal_response(), "403":forbidden_response(), "404":problem_response(), "409":problem_response(), "415":problem_response(), "422":problem_response(), "500":problem_response(), "503":problem_response(), "504":problem_response()}),
                     Some("StatisticalReleaseRequest"),
                 ),
             );
@@ -368,7 +369,7 @@ pub(crate) fn append_statistics_openapi(
                     &publisher,
                     &admission_publisher,
                     publish_parameters(true),
-                    json!({"200": json_response("StatisticalReleaseHeader", true), "400":problem_response(), "401":bearer_refusal_response(), "404":problem_response(), "409":problem_response(), "410":problem_response(), "415":problem_response(), "422":problem_response(), "500":problem_response(), "503":problem_response(), "504":problem_response()}),
+                    json!({"200": json_response("StatisticalReleaseHeader", true), "400":problem_response(), "401":bearer_refusal_response(), "403":forbidden_response(), "404":problem_response(), "409":problem_response(), "410":problem_response(), "415":problem_response(), "422":problem_response(), "500":problem_response(), "503":problem_response(), "504":problem_response()}),
                     Some("StatisticalWithdrawalRequest"),
                 ),
             );
@@ -421,14 +422,31 @@ fn operation(
                 .then(|| admission_profiles.first())
                 .flatten()
         });
+    let single_publisher = matches!(
+        operation,
+        "publish-release" | "dry-run-release" | "withdraw-release"
+    );
     if let Some(parameter) = parameters
         .iter_mut()
         .find(|parameter| parameter["in"] == "query" && parameter["name"] == "accessProfile")
     {
-        parameter["required"] = json!(default_profile.is_none());
         if let Some(default_profile) = default_profile {
             parameter["schema"]["default"] = json!(default_profile);
         }
+        parameter["description"] = json!(match (selected, single_publisher) {
+            (true, true) => {
+                "Select this caller-visible publisher access profile, or omit it to use that sole admitting profile."
+            }
+            (true, false) => {
+                "Select this caller-visible access profile, or omit it when it is the sole admitting profile or an admitting default. If several profiles admit without an admitting default, the route answers 400 access-profile.ambiguous."
+            }
+            (false, true) => {
+                "Select the dataset publisher access profile, or omit it to use that sole admitting profile."
+            }
+            (false, false) => {
+                "Select one compiled access profile. When omitted, BReg uses the sole admitting profile or an admitting default. If several profiles admit without an admitting default, the route answers 400 access-profile.ambiguous."
+            }
+        });
     }
     let mut value = json!({
         "operationId": format!("statistics.{}.{}", dataset.id, operation),
@@ -449,7 +467,6 @@ fn operation(
             })
         }) {
             parameter["schema"]["const"] = json!(profile);
-            parameter["description"] = json!("Select this caller-visible access profile explicitly unless it is the configured default.");
         }
     } else {
         value["x-registry-accessProfiles"] = json!(profiles);
@@ -561,9 +578,41 @@ fn success_document_response() -> Value {
                 "text/csv":{"schema":{"type":"string"}}
             }
         },
-        "400":problem_response(), "401":bearer_refusal_response(), "404":problem_response(),
+        "400":ambiguous_or_invalid_response("The query is invalid or accessProfile selection is ambiguous."),
+        "401":bearer_refusal_response(), "403":forbidden_response(), "404":problem_response(),
         "410":problem_response(), "500":problem_response(), "503":problem_response(), "504":problem_response()
     })
+}
+
+fn profile_problem_response(code: ProblemCode, description: &str) -> Value {
+    let mut example = json!({
+        "type": code.type_uri(),
+        "title": code.title(),
+        "status": code.status(),
+        "detail": code.description(),
+        "code": code.code(),
+        "traceId": "11111111111111111111111111111111",
+    });
+    if code == ProblemCode::AccessProfileAmbiguous {
+        example["accessProfiles"] = json!(["profile-a", "profile-b"]);
+    }
+    let mut response = problem_response();
+    response["description"] = json!(description);
+    response["content"]["application/problem+json"]["examples"] = json!({
+        code.code(): {"value": example}
+    });
+    response
+}
+
+fn forbidden_response() -> Value {
+    profile_problem_response(
+        ProblemCode::ProfileNotAuthorized,
+        ProblemCode::ProfileNotAuthorized.description(),
+    )
+}
+
+fn ambiguous_or_invalid_response(description: &str) -> Value {
+    profile_problem_response(ProblemCode::AccessProfileAmbiguous, description)
 }
 
 fn json_response(schema: &str, digest: bool) -> Value {

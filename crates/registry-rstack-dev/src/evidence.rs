@@ -321,13 +321,13 @@ impl ProductRunner<'_> {
         // The run issuer is the key set server's own origin: a local Evidence
         // target accepts only a canonical loopback issuer whose key set is
         // served from that origin.
-        if self.input.plan.jwks_uri().is_some() {
-            oidc["issuer"] = json!(self.input.plan.issuer);
-            oidc["jwksSource"] = json!({"type": "uri", "uri": jwks_uri});
-            oidc["audience"] = json!(audience);
-        } else {
-            configure_run_oidc(oidc, &self.input.plan.issuer, jwks_uri, audience);
-        }
+        configure_run_oidc(
+            oidc,
+            &self.input.plan.issuer,
+            jwks_uri,
+            audience,
+            self.input.plan.jwks_uri().is_some(),
+        )?;
         target["listener"]["bind"] = json!(bind);
         target["service"]["publicOrigin"] = json!(format!("http://{bind}"));
         target["package"]["root"] = json!(package);
@@ -343,23 +343,39 @@ impl ProductRunner<'_> {
     }
 }
 
-/// Points a target's token settings at what the run issuer emits. The issuer
-/// signs ES256 access tokens and names the claims the same way for every
-/// project, so an authored target's own algorithm and claim names, including
-/// renamed actor-kind and grant claims, give way to its defaults.
-fn configure_run_oidc(oidc: &mut Value, issuer: &str, jwks_uri: &str, audience: &str) {
-    oidc["issuer"] = json!(issuer);
-    oidc["jwksSource"] = json!({"type": "uri", "uri": jwks_uri});
-    oidc["audience"] = json!(audience);
-    oidc["maximumTokenLifetimeSeconds"] = json!(crate::issuer::TOKEN_LIFETIME_SECONDS);
-    oidc["tokenTypes"] = json!(["at+jwt"]);
-    oidc["algorithms"] = json!(["ES256"]);
-    oidc["principalClaim"] = json!("sub");
-    oidc["requesterTagsClaim"] = json!("evidence_tags");
-    oidc["evidenceAudienceClaim"] = json!("evidence_audience");
-    if let Some(settings) = oidc.as_object_mut() {
-        settings.remove("claims");
+/// Points the target's sole issuer entry at the issuer and resource of this
+/// run. An external issuer keeps its authored token and claim settings.
+fn configure_run_oidc(
+    oidc: &mut Value,
+    issuer: &str,
+    jwks_uri: &str,
+    audience: &str,
+    external: bool,
+) -> Result<()> {
+    let entry = oidc["issuers"]
+        .as_object_mut()
+        .filter(|entries| entries.len() == 1)
+        .and_then(|entries| entries.values_mut().next())
+        .and_then(Value::as_object_mut)
+        .context("rstack dev needs exactly one Evidence caller issuer entry")?;
+    entry.insert("issuer".into(), json!(issuer));
+    entry.insert("jwksSource".into(), json!({"type": "uri", "uri": jwks_uri}));
+    entry.insert("audience".into(), json!(audience));
+    if !external {
+        entry.insert(
+            "maximumTokenLifetimeSeconds".into(),
+            json!(crate::issuer::TOKEN_LIFETIME_SECONDS),
+        );
+        entry.insert("accessTokenType".into(), json!("at+jwt"));
+        entry.insert("algorithms".into(), json!(["ES256"]));
+        oidc["principalClaim"] = json!("sub");
+        oidc["requesterTagsClaim"] = json!("evidence_tags");
+        oidc["evidenceAudienceClaim"] = json!("evidence_audience");
+        if let Some(settings) = oidc.as_object_mut() {
+            settings.remove("claims");
+        }
     }
+    Ok(())
 }
 
 /// The target a project authors beside its Sources.
@@ -445,34 +461,74 @@ fn collect_file_secrets(value: &Value, names: &mut Vec<String>) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_authored_target_reads_the_run_issuer_claims() {
-        let mut oidc = json!({
-            "issuer": "https://unused.example.test",
-            "jwksSource": {"type": "uri", "uri": "https://unused.example.test/keys"},
-            "tokenTypes": ["JWT"],
-            "algorithms": ["RS256"],
+    fn authored_oidc() -> Value {
+        json!({
+            "issuers": {"primary": {
+                "issuer": "https://unused.example.test",
+                "jwksSource": {"type": "uri", "uri": "https://unused.example.test/keys"},
+                "accessTokenType": "JWT",
+                "algorithms": ["RS256"],
+                "allowedClients": ["reader"],
+            }},
             "principalClaim": "client_id",
             "requesterTagsClaim": "roles",
             "evidenceAudienceClaim": "aud_evidence",
             "claims": {"actorKind": "kind", "purpose": "why"},
-        });
+        })
+    }
+
+    #[test]
+    fn an_authored_target_reads_the_run_issuer_claims() {
+        let mut oidc = authored_oidc();
         let issuer = "http://127.0.0.1:36001";
         let key_set = format!("{issuer}/jwks");
-        configure_run_oidc(&mut oidc, issuer, &key_set, "urn:example:evidence");
+        configure_run_oidc(&mut oidc, issuer, &key_set, "urn:example:evidence", false).unwrap();
         assert_eq!(
             oidc,
             json!({
-                "issuer": issuer,
-                "jwksSource": {"type": "uri", "uri": key_set},
-                "audience": "urn:example:evidence",
-                "maximumTokenLifetimeSeconds": 3600,
-                "tokenTypes": ["at+jwt"],
-                "algorithms": ["ES256"],
+                "issuers": {"primary": {
+                    "issuer": issuer,
+                    "jwksSource": {"type": "uri", "uri": key_set},
+                    "audience": "urn:example:evidence",
+                    "maximumTokenLifetimeSeconds": 3600,
+                    "accessTokenType": "at+jwt",
+                    "algorithms": ["ES256"],
+                    "allowedClients": ["reader"],
+                }},
                 "principalClaim": "sub",
                 "requesterTagsClaim": "evidence_tags",
                 "evidenceAudienceClaim": "evidence_audience",
             })
         );
+    }
+
+    #[test]
+    fn an_external_issuer_keeps_its_authored_claims_and_token_profile() {
+        let mut oidc = authored_oidc();
+        let issuer = "https://issuer.example.test";
+        let key_set = format!("{issuer}/jwks");
+        let mut expected = oidc.clone();
+        expected["issuers"]["primary"]["issuer"] = json!(issuer);
+        expected["issuers"]["primary"]["jwksSource"] = json!({"type": "uri", "uri": key_set});
+        expected["issuers"]["primary"]["audience"] = json!("urn:example:evidence");
+
+        configure_run_oidc(&mut oidc, issuer, &key_set, "urn:example:evidence", true).unwrap();
+        assert_eq!(oidc, expected);
+    }
+
+    #[test]
+    fn a_run_refuses_to_select_an_issuer_from_an_ambiguous_target() {
+        let mut oidc = authored_oidc();
+        oidc["issuers"]["secondary"] = oidc["issuers"]["primary"].clone();
+        let before = oidc.clone();
+        assert!(configure_run_oidc(
+            &mut oidc,
+            "https://issuer.example.test",
+            "https://issuer.example.test/jwks",
+            "urn:example:evidence",
+            false,
+        )
+        .is_err());
+        assert_eq!(oidc, before);
     }
 }

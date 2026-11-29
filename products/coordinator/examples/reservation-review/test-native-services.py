@@ -1072,7 +1072,7 @@ class ReservationJourney(native.Journey):
         )
         _, casework_url, runtime_binding = self.review_casework(
             bootstrap,
-            resource,
+            native.CASEWORK_RESOURCE,
             casework_port,
             receiver,
             completion_key,

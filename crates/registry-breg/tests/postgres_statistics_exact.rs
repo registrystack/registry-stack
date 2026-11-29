@@ -418,6 +418,68 @@ async fn the_openapi_document_shows_the_exact_operation_only_to_a_read_exact_hol
         document["paths"][exact_path]["get"]["x-registry-accessProfile"],
         "statistician"
     );
+    let exact_operation = &document["paths"][exact_path]["get"];
+    let access_profile_param = exact_operation["parameters"]
+        .as_array()
+        .expect("exact parameters")
+        .iter()
+        .find(|parameter| parameter["in"] == "query" && parameter["name"] == "accessProfile")
+        .expect("exact declares accessProfile");
+    assert_eq!(access_profile_param["required"], false);
+    assert_eq!(access_profile_param["schema"]["default"], "statistician");
+    assert_eq!(
+        exact_operation["responses"]["403"]["content"]["application/problem+json"]["examples"]
+            ["profile.not-authorized"]["value"]["code"],
+        "profile.not-authorized"
+    );
+    assert_eq!(
+        exact_operation["responses"]["400"]["content"]["application/problem+json"]["examples"]
+            ["access-profile.ambiguous"]["value"]["code"],
+        "access-profile.ambiguous"
+    );
+
+    // Live 403 refusal validates against the served OpenAPI 403 schema.
+    let denied = get(
+        &app,
+        &format!("{exact_path}?accessProfile=live-reader&from=2025-01&to=2025-01"),
+        Some("openapi-reader"),
+        None,
+    )
+    .await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    let denied_body = body_json(denied).await;
+    assert_eq!(denied_body["code"], "profile.not-authorized");
+    let mut schema = exact_operation["responses"]["403"]["content"]["application/problem+json"]
+        ["schema"]
+        .clone();
+    let schema_object = schema.as_object_mut().expect("403 schema is an object");
+    schema_object.insert(
+        "$schema".to_owned(),
+        json!("https://json-schema.org/draft/2020-12/schema"),
+    );
+    schema_object.insert("components".to_owned(), document["components"].clone());
+    let validator = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&schema)
+        .expect("403 Problem schema compiles");
+    assert!(
+        validator.is_valid(&denied_body),
+        "exact 403 wire response validates against OpenAPI: {denied_body}"
+    );
+
+    // Omitting accessProfile admits the sole read-exact profile.
+    let omitted = get(
+        &app,
+        &format!("{exact_path}?from=2025-01&to=2025-01"),
+        Some("openapi-reader"),
+        None,
+    )
+    .await;
+    assert_eq!(omitted.status(), StatusCode::OK);
+    assert_eq!(
+        body_json(omitted).await["exact"]["accessProfile"],
+        "statistician"
+    );
 
     migration_task.abort();
     database.cleanup().await;

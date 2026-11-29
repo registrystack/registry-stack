@@ -301,6 +301,322 @@ async fn fix_terminal_ask_feed_changes_the_etag_once_without_reopening() {
     }
 }
 
+fn terminal_ask_reply(
+    ask: Uuid,
+    binding: &ReviewRequestAccepted,
+    terminal: &str,
+    asked_at: chrono::DateTime<chrono::Utc>,
+) -> Value {
+    let mut reply = json!({
+        "askId": ask,
+        "requestId": binding.request_id,
+        "subject": binding.subject,
+        "text": "Terminal before first poll",
+        "wants": [{"kind": "answer"}],
+        "askedAt": asked_at,
+        "state": terminal,
+    });
+    match terminal {
+        "closed" => {
+            reply["closedAt"] = json!(asked_at + chrono::Duration::minutes(5));
+        }
+        "expired" => {
+            reply["dueAt"] = json!(asked_at + chrono::Duration::minutes(2));
+            reply["closedAt"] = json!(asked_at + chrono::Duration::minutes(5));
+        }
+        "answered" => {
+            reply["answeredAt"] = json!(asked_at + chrono::Duration::minutes(5));
+        }
+        other => panic!("unexpected terminal ask state: {other}"),
+    }
+    reply
+}
+
+#[tokio::test]
+async fn first_mirrored_terminal_ask_advances_proposal_revision_and_etag_once_without_asked_event()
+{
+    for terminal in ["closed", "expired", "answered"] {
+        let authority = Authority::start(false, true).await;
+        let fixture = answer_fixture(&authority).await;
+        let id = submitted(&fixture, &format!("first-terminal-{terminal}")).await;
+        let binding = retained_binding(&fixture, id).await;
+        accept(&fixture, id, &binding).await;
+        *authority.state.accepted.lock().unwrap() = Some(binding.clone());
+
+        let (_, before_headers, before) = request(
+            &fixture,
+            "GET",
+            &format!("/v1/proposals/{id}"),
+            None,
+            None,
+            Value::Null,
+        )
+        .await;
+        assert!(before.get("asks").is_none(), "{terminal}");
+
+        let asked_at = chrono::Utc::now() - chrono::Duration::minutes(10);
+        let ask = Uuid::new_v4();
+        let first_event = Uuid::new_v4();
+        {
+            let mut feed = authority.state.asks.lock().unwrap();
+            feed.entries.push(json!({
+                "eventId": first_event,
+                "requestId": binding.request_id,
+                "askId": ask,
+                "changedAt": asked_at + chrono::Duration::minutes(5),
+            }));
+            feed.replies.insert(
+                ask,
+                (
+                    StatusCode::OK,
+                    terminal_ask_reply(ask, &binding, terminal, asked_at),
+                ),
+            );
+        }
+
+        assert!(worker(&fixture, &authority).await.unwrap());
+        let (_, after_headers, after) = request(
+            &fixture,
+            "GET",
+            &format!("/v1/proposals/{id}"),
+            None,
+            None,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(after["asks"].as_array().unwrap().len(), 1, "{terminal}");
+        assert_eq!(after["asks"][0]["id"], ask.to_string(), "{terminal}");
+        assert_eq!(after["asks"][0]["state"], terminal, "{terminal}");
+        assert_eq!(
+            after["revision"].as_u64().unwrap(),
+            before["revision"].as_u64().unwrap() + 1,
+            "{terminal}: first-mirrored terminal ask must advance Proposal revision once"
+        );
+        assert_ne!(
+            before_headers["etag"], after_headers["etag"],
+            "{terminal}: first-mirrored terminal ask must advance strong ETag"
+        );
+        assert_eq!(after["submissionVersion"], before["submissionVersion"]);
+        assert_eq!(after["effectDigest"], before["effectDigest"]);
+        assert_eq!(after["state"], "submitted");
+        let asked_events: i64 = fixture
+            .database
+            .admin
+            .query_one(
+                "SELECT count(*) FROM registry_internal.registry_outbox WHERE event_type='proposal.asked'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            asked_events, 0,
+            "{terminal}: terminal import must not emit proposal.asked"
+        );
+
+        // Exact replay after receipt pruning and 410 cursor reset must not
+        // refetch or advance the revision or ETag again.
+        assert_eq!(authority.state.asks.lock().unwrap().reads.len(), 1);
+        fixture
+            .database
+            .admin
+            .execute(
+                "DELETE FROM registry_internal.registry_proposal_review_ask_feed_events WHERE event_id=$1",
+                &[&first_event],
+            )
+            .await
+            .unwrap();
+        authority.state.asks.lock().unwrap().gone_once = true;
+        worker(&fixture, &authority).await.unwrap();
+        worker(&fixture, &authority).await.unwrap();
+        let (_, replay_headers, replay) = request(
+            &fixture,
+            "GET",
+            &format!("/v1/proposals/{id}"),
+            None,
+            None,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(replay["revision"], after["revision"], "{terminal}");
+        assert_eq!(replay_headers["etag"], after_headers["etag"], "{terminal}");
+        assert_eq!(replay["asks"], after["asks"], "{terminal}");
+        assert_eq!(authority.state.asks.lock().unwrap().reads.len(), 1);
+
+        // A later duplicate or reopen observation for the same terminal ask
+        // retains the mirrored terminal state without advancing revision.
+        {
+            let mut feed = authority.state.asks.lock().unwrap();
+            let reply = &mut feed.replies.get_mut(&ask).unwrap().1;
+            reply["state"] = json!("open");
+            reply.as_object_mut().unwrap().remove("closedAt");
+            reply.as_object_mut().unwrap().remove("answeredAt");
+            feed.entries.push(json!({
+                "eventId": Uuid::new_v4(),
+                "requestId": binding.request_id,
+                "askId": ask,
+                "changedAt": chrono::Utc::now(),
+            }));
+        }
+        worker(&fixture, &authority).await.unwrap();
+        let (_, dup_headers, dup) = request(
+            &fixture,
+            "GET",
+            &format!("/v1/proposals/{id}"),
+            None,
+            None,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(dup["revision"], after["revision"], "{terminal}");
+        assert_eq!(dup_headers["etag"], after_headers["etag"], "{terminal}");
+        assert_eq!(dup["asks"][0]["state"], terminal, "{terminal}");
+
+        // Multiple feed entries for one newly-seen terminal ask in the same
+        // page (e.g. open + close before first poll) advance revision once.
+        let batch_ask = Uuid::new_v4();
+        let batch_asked_at = chrono::Utc::now() - chrono::Duration::minutes(8);
+        {
+            let mut feed = authority.state.asks.lock().unwrap();
+            feed.entries.push(json!({
+                "eventId": Uuid::new_v4(),
+                "requestId": binding.request_id,
+                "askId": batch_ask,
+                "changedAt": batch_asked_at,
+            }));
+            feed.entries.push(json!({
+                "eventId": Uuid::new_v4(),
+                "requestId": binding.request_id,
+                "askId": batch_ask,
+                "changedAt": batch_asked_at + chrono::Duration::minutes(5),
+            }));
+            feed.replies.insert(
+                batch_ask,
+                (
+                    StatusCode::OK,
+                    terminal_ask_reply(batch_ask, &binding, terminal, batch_asked_at),
+                ),
+            );
+        }
+        worker(&fixture, &authority).await.unwrap();
+        let (_, batch_headers, batch) = request(
+            &fixture,
+            "GET",
+            &format!("/v1/proposals/{id}"),
+            None,
+            None,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(batch["asks"].as_array().unwrap().len(), 2, "{terminal}");
+        assert_eq!(
+            batch["revision"].as_u64().unwrap(),
+            after["revision"].as_u64().unwrap() + 1,
+            "{terminal}: same-page duplicate entries for one terminal ask advance revision once"
+        );
+        assert_ne!(batch_headers["etag"], after_headers["etag"], "{terminal}");
+
+        // Unrelated unknown review request does not touch this Proposal.
+        let unrelated_ask = Uuid::new_v4();
+        {
+            let mut feed = authority.state.asks.lock().unwrap();
+            feed.entries.push(json!({
+                "eventId": Uuid::new_v4(),
+                "requestId": Uuid::new_v4(),
+                "askId": unrelated_ask,
+                "changedAt": chrono::Utc::now(),
+            }));
+        }
+        worker(&fixture, &authority).await.unwrap();
+        let (_, unrelated_headers, unrelated) = request(
+            &fixture,
+            "GET",
+            &format!("/v1/proposals/{id}"),
+            None,
+            None,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(unrelated["revision"], batch["revision"], "{terminal}");
+        assert_eq!(
+            unrelated_headers["etag"], batch_headers["etag"],
+            "{terminal}"
+        );
+
+        // A terminal ask for a hidden prior submission version (after Revise)
+        // must not advance the current Proposal revision or ETag.
+        let revised = request(
+            &fixture,
+            "POST",
+            &format!("/v1/proposals/{id}/revise"),
+            Some(batch_headers["etag"].to_str().unwrap()),
+            Some(&format!("revise-terminal-{terminal}")),
+            json!({"input": batch["input"]}),
+        )
+        .await;
+        assert_eq!(revised.0, StatusCode::OK, "{}", revised.2);
+        let (_, revised_headers, revised_doc) = request(
+            &fixture,
+            "GET",
+            &format!("/v1/proposals/{id}"),
+            None,
+            None,
+            Value::Null,
+        )
+        .await;
+        let hidden_ask = Uuid::new_v4();
+        let hidden_asked_at = chrono::Utc::now() - chrono::Duration::minutes(6);
+        {
+            let mut feed = authority.state.asks.lock().unwrap();
+            feed.entries.push(json!({
+                "eventId": Uuid::new_v4(),
+                "requestId": binding.request_id,
+                "askId": hidden_ask,
+                "changedAt": hidden_asked_at + chrono::Duration::minutes(5),
+            }));
+            feed.replies.insert(
+                hidden_ask,
+                (
+                    StatusCode::OK,
+                    terminal_ask_reply(hidden_ask, &binding, terminal, hidden_asked_at),
+                ),
+            );
+        }
+        worker(&fixture, &authority).await.unwrap();
+        let (_, after_hidden_headers, after_hidden) = request(
+            &fixture,
+            "GET",
+            &format!("/v1/proposals/{id}"),
+            None,
+            None,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(
+            after_hidden["revision"], revised_doc["revision"],
+            "{terminal}: hidden prior-version ask must not advance revision"
+        );
+        assert_eq!(
+            after_hidden_headers["etag"], revised_headers["etag"],
+            "{terminal}: hidden prior-version ask must not advance ETag"
+        );
+        assert!(after_hidden.get("asks").is_none(), "{terminal}");
+
+        let final_asked_events: i64 = fixture
+            .database
+            .admin
+            .query_one(
+                "SELECT count(*) FROM registry_internal.registry_outbox WHERE event_type='proposal.asked'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(final_asked_events, 0, "{terminal}");
+        fixture.finish().await;
+    }
+}
+
 #[tokio::test]
 async fn fix_erased_submission_does_not_retain_late_question_text() {
     let authority = Authority::start(false, true).await;

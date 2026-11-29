@@ -1043,8 +1043,8 @@ or winding.
 
 <ApiReferenceTable id="statistical-dataset-routes" />
 
-Every statistical operation requires a profile selected with `accessProfile`; a released-data
-reader needs no record permissions.
+Every statistical operation selects an access profile under [Authentication and profile selection](#authentication-and-profile-selection).
+A released-data reader needs no record permissions.
 
 `GET /v1/statistics/{dataset}:exact` serves exact values for ended periods to a profile holding
 `read-exact`, which needs no record permissions. `from` and `to` are required and name ended periods at or
@@ -1090,12 +1090,41 @@ releases a sum, `contributor`, `dominanceRule`, and `sumTotals`, never the domin
 `exact-public-values` it is exactly `{"method": "exact-public-values"}`. CSV columns are `period,periodStart,periodEnd,<dimension field IDs...>,measure,value,status`.
 A suppressed or null value is blank, and a decimal string is written as it is; a zero stays zero with its status. Totals round independently; see
 [publish statistics](../../configure/breg-statistics/#review-what-a-release-discloses) for the
-inference risks. Unknown datasets and ungranted profiles answer the concealed 404, and invalid
-ranges `400 query.invalid`.
+inference risks.
 
-{/* Evidence: crates/registry-breg/src/api/statistics.rs;
-    crates/registry-breg/src/postgres/statistics.rs;
-    crates/registry-breg/src/problem.rs. */}
+On a compiled statistical dataset route, a request with no admitting profile answers `403 profile.not-authorized` before query parsing or database access.
+That covers an unknown or ineligible `accessProfile` on that route, token claims that no eligible profile admits, and malformed query options on a denied route.
+If you omit `accessProfile` and several profiles admit without an admitting default, BReg answers `400 access-profile.ambiguous` with their sorted IDs in `accessProfiles`.
+Unlike `403 profile.not-authorized`, `400 access-profile.ambiguous` returns directly without writing a refusal audit entry.
+An unknown dataset, an uncompiled dataset operation, or an unsupported method answers `404 resource.not_found`.
+After admission succeeds, individual release lookups (latest release, specific version, and withdrawal) answer `404 resource.not_found` when no matching release exists for the active definition.
+By contrast, `GET /v1/statistics/{dataset}/releases` returns `200` with an empty `items` list when no releases exist.
+`releases:series` returns `200` with unpublished periods carrying no cells.
+After admission succeeds, invalid query parameters and ranges answer `400 query.invalid`, and an invalid release-list `$skiptoken` answers `400 query.cursor_invalid`.
+
+Caller-specific filtering applies to discovery and live populations, not to direct requests against compiled dataset routes.
+`GET /v1/registry` and `GET /openapi.json` first try dataset admission (`list-releases`, then `:live`, then `:exact`), then project the selected profile's compiled dataset grants.
+They answer `404 resource.not_found` when nothing in the registry is visible to the caller.
+Release-list admission checks only the dataset's authentication profile, which carries no unit row boundaries.
+Discovery can therefore advertise `:live` for a dual-grant profile even when direct `:live` admission refuses a missing row-boundary claim with `403 profile.not-authorized`.
+For a publisher profile, `GET /openapi.json` includes `POST /v1/statistics/{dataset}/releases/{period}/versions:dry-run`, while `GET /v1/registry` omits `dry-run-release` from the dataset's `operations` list for every caller.
+An admitted `:live` read counts only records within the selected profile's current row and membership boundaries.
+A `record` disclosure condition binding a `:live` reader on the unit or a dependency is refused at compilation with `breg.disclosure.statistics-live-bound`.
+It does not dynamically reduce the `:live` population at runtime.
+
+{/* Evidence: crates/registry-breg/src/api/statistics.rs, routes(), dispatch(), authorize_with_reason(), execute(), unknown(), metadata(), append_openapi();
+    crates/registry-breg/src/api/mod.rs, not_found(), refuse_head(), registry_metadata(), profile_not_authorized();
+    crates/registry-breg/src/correlation.rs, ambiguous_access_profile_response();
+    crates/registry-breg/src/statistical_artifacts.rs, statistical_dataset_operations(), append_statistics_openapi();
+    crates/registry-breg/src/compiler/statistics.rs, authentication_profile();
+    crates/registry-breg/src/compiler/disclosure/reach.rs, validate_dataset_reads();
+    crates/registry-breg/src/postgres/statistics.rs, read_version_inner(), read_series(), withdraw_inner(), live();
+    crates/registry-breg/src/problem.rs;
+    crates/registry-breg/tests/compiler_statistics.rs, generated_artifacts_cover_the_effective_model_metadata_and_seven_routes;
+    crates/registry-breg/tests/disclosure_compile.rs, a_live_statistics_read_is_refused_where_a_record_condition_binds_the_reader;
+    crates/registry-breg/tests/postgres_statistics_http.rs, statistical_http_full_journey_preserves_visibility_release_and_withdrawal_rules, exercise_statistical_profile_admission, generated_openapi_validates_the_actual_statistical_http_wire_contract, caller_filtered_openapi_hides_an_inaccessible_statistical_default;
+    crates/registry-breg/tests/postgres_statistics_exact.rs, an_exact_read_refuses_what_it_does_not_serve, the_openapi_document_shows_the_exact_operation_only_to_a_read_exact_holder;
+    crates/registry-breg/tests/postgres_statistics_protected_sums.rs, the_dry_run_is_unavailable_to_a_release_reader_and_a_live_reader. */}
 
 ## Sources
 

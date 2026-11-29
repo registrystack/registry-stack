@@ -379,20 +379,19 @@ async fn wasm_handlers_execute_refuse_replay_and_apply_multi_effect_effects() {
     assert!(phases.1 >= 1, "refusal audit row exists");
     assert_eq!(phases.2, 0, "no terminal audit row for a refusal");
 
-    // Authorization is unchanged: an unauthorized scope never reaches a module.
-    assert_eq!(
-        send(
-            app.clone(),
-            "POST",
-            simple,
-            "wasm-refused",
-            input("0123456789012"),
-            "revoked"
-        )
-        .await
-        .0,
-        StatusCode::NOT_FOUND
-    );
+    // A verified caller without the action scope is refused before the module runs.
+    let denied = send(
+        app.clone(),
+        "POST",
+        simple,
+        "wasm-refused",
+        input("0123456789012"),
+        "revoked",
+    )
+    .await;
+    assert_eq!(denied.0, StatusCode::FORBIDDEN, "{}", denied.1);
+    assert_eq!(denied.1["code"], "profile.not-authorized");
+    assert_eq!(before, counts(&database, &registry).await);
 
     // The refused key was not consumed: the same key now commits.
     let accepted = call(simple, "wasm-refused", input("0123456789012")).await;
@@ -436,6 +435,22 @@ async fn wasm_handlers_execute_refuse_replay_and_apply_multi_effect_effects() {
             .0,
         StatusCode::CONFLICT
     );
+    assert_eq!(after_accept, counts(&database, &registry).await);
+
+    // An admitted registrar receives a value-free refusal for an absent target.
+    let missing_target = call(
+        &format!("{coordinated}/target-conditions"),
+        "wasm-missing-target",
+        json!({"input":{"registerId":"00000000-0000-4000-8000-000000000002"}}),
+    )
+    .await;
+    assert_eq!(
+        missing_target.0,
+        StatusCode::NOT_FOUND,
+        "{}",
+        missing_target.1
+    );
+    assert_eq!(missing_target.1["code"], "resource.not_found");
     assert_eq!(after_accept, counts(&database, &registry).await);
 
     // The multi-effect guest wires fromEffect and fromInput references and
