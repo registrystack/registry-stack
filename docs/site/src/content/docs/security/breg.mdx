@@ -539,6 +539,13 @@ Erasing the Proposal keeps the promoted bytes and removes files that nothing pro
 For the invariants to hold, a deployment must do the following.
 The residuals refer to these obligations by number.
 
+The same [runtime file ownership rules](../../reference/configuration-files/#how-a-runtime-reads-its-file)
+apply to the BReg citizen gateway and review page. Root or the runtime user must own each file
+and its ancestors. Deny other write access in every posture and group write access in production.
+
+{/* Evidence: crates/registry-breg-mcp/src/config.rs, read_runtime;
+    crates/registry-breg-review/src/config.rs, read_runtime. */}
+
 1. Run split database roles in production.
    `bregctl init` writes a split runtime file.
    Startup refuses a runtime role that is a superuser, has `BYPASSRLS`, `CREATEDB`, `CREATEROLE`,

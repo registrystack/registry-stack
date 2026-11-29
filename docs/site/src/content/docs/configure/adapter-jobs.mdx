@@ -150,6 +150,9 @@ Publishing a new message ID alone does not clear the old delivery, and the Adapt
 {/* Evidence: crates/registry-adapter-core/tests/corpus_job_members.rs profile-read-required */}
 
 A job compiler loads a pack, an `AdapterJob` definition and an `AdapterJobRuntimeConfig`.
+Pass an absolute runtime path to `adapter-job`. The runtime user or root must own each runtime file and its ancestors. Deny other write access
+in every posture and group write access in production.
+
 The runtime config is the job's own file, distinct from the facade's `AdapterRuntimeConfig`.
 Job commands default to production and accept `--posture development` or
 `REGISTRY_STACK_POSTURE=development` for development runs.

@@ -85,14 +85,19 @@ fn config_read_failures_and_invalid_input_have_distinct_exits() {
 }
 
 #[test]
-fn authoring_accepts_lexical_parent_components_without_following_final_symlinks() {
+fn authoring_checks_the_literal_runtime_path_before_writing_facts() {
     let work = tempfile::tempdir().unwrap();
     let nested = work.path().join("nested");
     fs::create_dir(&nested).unwrap();
-    fs::write(work.path().join("runtime.yaml"), EXAMPLE).unwrap();
-    std::os::unix::fs::symlink("runtime.yaml", work.path().join("link.yaml")).unwrap();
+    fs::write(nested.join("runtime.yaml"), EXAMPLE).unwrap();
+    std::os::unix::fs::symlink("runtime.yaml", nested.join("link.yaml")).unwrap();
     let output = work.path().join("facts.yaml");
-    for (path, exit) in [("../link.yaml", 1), ("../runtime.yaml", 0)] {
+    for (path, exit, code) in [
+        ("./runtime.yaml", 1, "platform.runtime-config.path"),
+        ("../nested/runtime.yaml", 1, "platform.runtime-config.path"),
+        ("link.yaml", 1, "platform.runtime-config.unsafe-file"),
+        ("runtime.yaml", 0, ""),
+    ] {
         let result = Command::new(env!("CARGO_BIN_EXE_breg-mcp"))
             .current_dir(&nested)
             .args(["generate", "identity-facts", "--runtime-config", path])
@@ -106,6 +111,9 @@ fn authoring_accepts_lexical_parent_components_without_following_final_symlinks(
             !stderr.contains(&*work.path().to_string_lossy()),
             "{stderr}"
         );
+        if exit != 0 {
+            assert!(stderr.contains(code), "{stderr}");
+        }
         assert_eq!(output.exists(), exit == 0);
     }
 }
