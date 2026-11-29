@@ -519,7 +519,7 @@ pub async fn run_only(
     provider_pack_paths: &[PathBuf],
     declared: registry_platform_config::DeclaredPosture,
 ) -> Result<(), ServeError> {
-    let (loaded, payments, _) =
+    let (loaded, payments, posture) =
         crate::serve::load_serve_configuration(runtime_path, Some(payments_path), declared)?;
     let runtime = loaded.config;
     crate::serve::check_database(&runtime.database)?;
@@ -536,6 +536,7 @@ pub async fn run_only(
         false,
         loaded.development.as_ref(),
     )?;
+    let requirements = Arc::new(prepared.requirements());
     {
         let migration = crate::serve::pool(
             &runtime.database,
@@ -550,11 +551,24 @@ pub async fn run_only(
         PreparedPayments::migrate(&mut client).await?;
         // When the grant step makes no grant, the privilege check in
         // `into_router` refuses a role that lacks one.
-        crate::serve::grant_when_split(&mut client, &pool, &prepared.requirements()).await?;
+        crate::serve::grant_when_split(&mut client, &pool, &requirements).await?;
     }
+    let (stopping, stopped) = tokio::sync::watch::channel(false);
+    let posture = Arc::new(posture);
+    let probe_pool = pool.clone();
+    let probes = crate::facade::probe_routes(get(move || {
+        let pool = probe_pool.clone();
+        let requirements = Arc::clone(&requirements);
+        let posture = Arc::clone(&posture);
+        let stopped = stopped.clone();
+        async move {
+            crate::facade::readiness_response(&posture, &stopped, &pool, false, &requirements).await
+        }
+    }));
     let router = prepared
         .into_router(pool)
         .await?
+        .merge(probes)
         .layer(registry_platform_httpsec::refusal_detail::name_failed_check(declared.posture))
         .layer(registry_platform_httpsec::posture_mark(declared.posture));
     let shutdown = crate::serve::shutdown_signal()?;
@@ -563,7 +577,10 @@ pub async fn run_only(
         .map_err(|_| refused("payment listener could not bind"))?;
     tracing::info!("payment listener ready");
     axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown)
+        .with_graceful_shutdown(async move {
+            shutdown.await;
+            stopping.send_replace(true);
+        })
         .await
         .map_err(|_| refused("payment listener stopped"))
 }

@@ -49,6 +49,13 @@ pub const SUPPORTED_SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].0;
 /// "ajobstat", distinct from every other migration lock in the product.
 pub(crate) const MIGRATION_LOCK_KEY: i64 = 0x616a_6f62_7374_6174;
 
+const REQUIRED_TABLE_GRANTS: &str = "
+    WITH required(name, privileges) AS (VALUES
+        ('adapter_job_schema_migrations', ARRAY['SELECT']),
+        ('adapter_job_items', ARRAY['SELECT', 'INSERT', 'UPDATE']),
+        ('adapter_job_state', ARRAY['SELECT', 'INSERT', 'UPDATE'])
+    )";
+
 /// Why a store write, read, or migration failed. Neither the pool nor
 /// the driver repeats the connection string in its message, so naming
 /// the cause costs no credential; no message repeats an item value.
@@ -69,6 +76,8 @@ pub enum StoreError {
         /// The newest version this release supports.
         supported: i64,
     },
+    /// The newest migration is present, but earlier required entries are missing.
+    SchemaIncomplete,
     /// The migration lock was not held when it was released.
     MigrationLock,
     /// A pass holds the job's lease, so an operator write that would
@@ -137,6 +146,10 @@ impl fmt::Display for StoreError {
             } => write!(
                 formatter,
                 "the adapter job database holds schema version {found}, behind the version {supported} this release applies"
+            ),
+            StoreError::SchemaIncomplete => write!(
+                formatter,
+                "the adapter job database is missing required migration entries"
             ),
             StoreError::LeaseHeld => write!(
                 formatter,
@@ -209,6 +222,7 @@ impl StoreError {
         let token = match self {
             StoreError::SchemaNewer { .. } => "schema-newer",
             StoreError::SchemaBehind { .. } => "schema-behind",
+            StoreError::SchemaIncomplete => "schema-incomplete",
             StoreError::MigrationLock => "migration-lock",
             StoreError::LeaseHeld => "lease-held",
             StoreError::LeaseLost => "lease-lost",
@@ -258,6 +272,7 @@ impl std::error::Error for StoreError {
         match self {
             StoreError::SchemaNewer { .. }
             | StoreError::SchemaBehind { .. }
+            | StoreError::SchemaIncomplete
             | StoreError::MigrationLock
             | StoreError::LeaseHeld
             | StoreError::LeaseLost
@@ -390,18 +405,15 @@ pub async fn initialize_split(
     let quoted_role: &str = separation.get(1);
     // Check ownership before issuing GRANT. A non-owner GRANT may only
     // produce a warning, so also check each effective privilege afterward.
-    let job_tables = "
-        WITH required(name, privileges) AS (VALUES
-            ('adapter_job_schema_migrations', ARRAY['SELECT']),
-            ('adapter_job_items', ARRAY['SELECT', 'INSERT', 'UPDATE']),
-            ('adapter_job_state', ARRAY['SELECT', 'INSERT', 'UPDATE'])
-        ), job_tables AS (
+    let job_tables = format!(
+        "{REQUIRED_TABLE_GRANTS}, job_tables AS (
             SELECT c.oid, c.relowner, required.privileges
             FROM required
             JOIN pg_catalog.pg_class c ON c.relname = required.name
             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
             WHERE n.nspname = 'public' AND c.relkind = 'r'
-        )";
+        )"
+    );
     let ownership = format!(
         "{job_tables} SELECT count(*) = 3 AND bool_and(pg_catalog.pg_get_userbyid(relowner) = current_user) FROM job_tables"
     );
@@ -445,37 +457,54 @@ pub async fn initialize_split(
 ///
 /// # Errors
 ///
-/// A missing, older, or newer schema refuses, as does a failed read.
+/// A missing, incomplete, older, or newer schema refuses, as does a failed read.
 pub async fn schema_current(client: &impl GenericClient) -> Result<(), StoreError> {
-    let present = client
+    let expected = MIGRATIONS.map(|(version, _)| version);
+    let inventory = client
         .query_one(
-            "SELECT to_regclass('adapter_job_schema_migrations') IS NOT NULL",
-            &[],
+            "SELECT max(version), count(DISTINCT version) FILTER (WHERE version = ANY($1))
+             FROM adapter_job_schema_migrations",
+            &[&&expected[..]],
         )
-        .await?
-        .get::<_, bool>(0);
-    let found = if present {
-        client
-            .query_one(
-                "SELECT max(version) FROM adapter_job_schema_migrations",
-                &[],
-            )
-            .await?
-            .get::<_, Option<i64>>(0)
-    } else {
-        None
+        .await;
+    let (found, installed) = match inventory {
+        Ok(row) => (row.get::<_, Option<i64>>(0), row.get::<_, i64>(1)),
+        Err(error) if error.code() == Some(&tokio_postgres::error::SqlState::UNDEFINED_TABLE) => {
+            (None, 0)
+        }
+        Err(error) => return Err(error.into()),
     };
+    // Like activation, accept unrelated older entries and refuse any newer version.
     match found {
         Some(found) if found > SUPPORTED_SCHEMA_VERSION => Err(StoreError::SchemaNewer {
             found,
             supported: SUPPORTED_SCHEMA_VERSION,
         }),
-        Some(SUPPORTED_SCHEMA_VERSION) => Ok(()),
+        Some(SUPPORTED_SCHEMA_VERSION) if installed == expected.len() as i64 => Ok(()),
+        Some(SUPPORTED_SCHEMA_VERSION) => Err(StoreError::SchemaIncomplete),
         found => Err(StoreError::SchemaBehind {
             found,
             supported: SUPPORTED_SCHEMA_VERSION,
         }),
     }
+}
+
+/// Check the existing job-store grants in the runtime session's search path.
+#[cfg(feature = "job-hook")]
+pub(crate) async fn runtime_privileges_held(
+    client: &impl GenericClient,
+) -> Result<bool, StoreError> {
+    let sql = format!(
+        "{REQUIRED_TABLE_GRANTS}
+         SELECT bool_and(coalesce(
+             pg_catalog.has_schema_privilege(relation.relnamespace, 'USAGE')
+             AND pg_catalog.has_table_privilege(relation.oid, privilege), false))
+         FROM required
+         CROSS JOIN LATERAL unnest(required.privileges) AS wanted(privilege)
+         LEFT JOIN pg_catalog.pg_class relation
+             ON relation.oid = pg_catalog.to_regclass(required.name) AND relation.relkind = 'r'"
+    );
+    Ok(client.query_one(&sql, &[]).await?.get(0))
 }
 
 async fn apply_migrations(client: &impl GenericClient) -> Result<(), StoreError> {

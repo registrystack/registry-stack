@@ -138,6 +138,10 @@ pub async fn migrate(client: &mut impl GenericClient) -> Result<(), JournalError
 /// hold every [`RUNTIME_PRIVILEGES`] on the journal table in the configured
 /// search path: append to it, and run retention over it.
 pub async fn ready(client: &impl GenericClient) -> Result<bool, JournalError> {
+    Ok(schema_current(client).await? && missing_runtime_privileges(client).await?.is_empty())
+}
+
+pub(crate) async fn schema_current(client: &impl GenericClient) -> Result<bool, JournalError> {
     let applied = client
         .query(
             "SELECT version FROM adapter_schema_migrations ORDER BY version",
@@ -147,15 +151,11 @@ pub async fn ready(client: &impl GenericClient) -> Result<bool, JournalError> {
         .into_iter()
         .map(|row| row.get::<_, i64>(0))
         .collect::<Vec<_>>();
-    if applied
-        != MIGRATIONS
+    Ok(applied
+        == MIGRATIONS
             .iter()
             .map(|(version, _)| *version)
-            .collect::<Vec<_>>()
-    {
-        return Ok(false);
-    }
-    Ok(missing_runtime_privileges(client).await?.is_empty())
+            .collect::<Vec<_>>())
 }
 
 /// The [`RUNTIME_PRIVILEGES`] the active role lacks on

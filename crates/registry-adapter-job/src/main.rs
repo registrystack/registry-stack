@@ -26,6 +26,8 @@ use registry_adapter_job::trigger::{self, Edits, HookPassGate, JobState, LastPas
 use registry_platform_config::{DeclaredPosture, SecretResolver};
 use std::path::Path;
 use std::process::ExitCode;
+#[cfg(feature = "job-hook")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tracing_subscriber::filter::{LevelFilter, Targets};
@@ -364,9 +366,21 @@ async fn pass(
     // The listeners bind before the first pass, so a port that is taken
     // refuses the start rather than a later scrape.
     #[cfg(feature = "job-hook")]
+    let loop_running = Arc::new(AtomicBool::new(false));
+    #[cfg(feature = "job-hook")]
     let hook_server = match hook_plan {
         Some(plan) => {
-            let server = plan.bind().await.map_err(|error| error.to_string())?;
+            let readiness = registry_adapter_job::hook_ingress::HookReadiness::new(
+                pool.clone(),
+                program.job.job.id.as_str().to_owned(),
+                &runtime.posture,
+                Arc::clone(&loop_running),
+                shutdown.clone(),
+            );
+            let server = plan
+                .bind(readiness)
+                .await
+                .map_err(|error| error.to_string())?;
             let hook_address = server.local_addr().map_err(|error| error.to_string())?;
             eprintln!("adapter.job.hook-listening address={hook_address}");
             Some(server)
@@ -439,21 +453,29 @@ async fn pass(
             Ok::<(), String>(())
         }
     };
-    let loop_future = run_pass_loop(
-        &program,
-        &pool,
-        &preview,
-        destination
-            .as_deref()
-            .expect("a loop always has a non-preview destination"),
-        &edits,
-        gate,
-        &metrics,
-        shutdown,
-        declared.posture,
-        refusal_limit,
-        show_values,
-    );
+    let loop_future = async {
+        #[cfg(feature = "job-hook")]
+        loop_running.store(true, Ordering::Release);
+        let result = run_pass_loop(
+            &program,
+            &pool,
+            &preview,
+            destination
+                .as_deref()
+                .expect("a loop always has a non-preview destination"),
+            &edits,
+            gate,
+            &metrics,
+            shutdown,
+            declared.posture,
+            refusal_limit,
+            show_values,
+        )
+        .await;
+        #[cfg(feature = "job-hook")]
+        loop_running.store(false, Ordering::Release);
+        result
+    };
     let companions = async { tokio::try_join!(hook_future, metrics_future).map(|_| ()) };
     tokio::pin!(loop_future);
     tokio::pin!(companions);

@@ -105,26 +105,11 @@ impl PaymentStore {
 
     pub async fn check_privileges(&self) -> Result<(), Error> {
         let client = self.pool.get().await.map_err(|_| Error::Unavailable)?;
-        for (table, privileges) in RUNTIME_GRANTS {
-            if !crate::journal::missing_table_privileges(&client, table, privileges)
-                .await
-                .map_err(|_| Error::Unavailable)?
-                .is_empty()
-            {
-                return Err(Error::Unavailable);
-            }
-        }
-        let row = client
-            .query_one(
-                "SELECT has_sequence_privilege(current_user, $1, 'USAGE')",
-                &[&RUNTIME_SEQUENCE],
-            )
+        crate::serve::Requirements::collections()
+            .held_by(&client)
             .await
-            .map_err(|_| Error::Unavailable)?;
-        if !row.get::<_, bool>(0) {
-            return Err(Error::Unavailable);
-        }
-        Ok(())
+            .then_some(())
+            .ok_or(Error::Unavailable)
     }
 
     pub async fn lookup_command(

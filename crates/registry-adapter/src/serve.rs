@@ -776,27 +776,65 @@ pub(crate) struct Requirements {
 }
 
 impl Requirements {
+    fn journal() -> Self {
+        Self {
+            tables: vec![("adapter_journal_events", &journal::RUNTIME_PRIVILEGES)],
+            sequences: Vec::new(),
+        }
+    }
+
     /// What the payment host requires: the collection tables always, and the
     /// G2P tables when a disbursement connection is declared.
     pub(crate) fn payments(disbursements: bool) -> Self {
-        let mut required = Self {
-            tables: crate::payments::store::RUNTIME_GRANTS.to_vec(),
-            sequences: vec![crate::payments::store::RUNTIME_SEQUENCE],
-        };
+        let mut required = Self::collections();
         if disbursements {
-            required
-                .tables
-                .extend(crate::payments::g2p_store::RUNTIME_GRANTS);
-            required
-                .sequences
-                .push(crate::payments::g2p_store::RUNTIME_SEQUENCE);
+            required.extend(Self::disbursements());
         }
         required
+    }
+
+    pub(crate) fn collections() -> Self {
+        Self {
+            tables: crate::payments::store::RUNTIME_GRANTS.to_vec(),
+            sequences: vec![crate::payments::store::RUNTIME_SEQUENCE],
+        }
+    }
+
+    pub(crate) fn disbursements() -> Self {
+        Self {
+            tables: crate::payments::g2p_store::RUNTIME_GRANTS.to_vec(),
+            sequences: vec![crate::payments::g2p_store::RUNTIME_SEQUENCE],
+        }
     }
 
     pub(crate) fn extend(&mut self, other: Self) {
         self.tables.extend(other.tables);
         self.sequences.extend(other.sequences);
+    }
+
+    /// Check the runtime session's effective grants in its own search path.
+    /// A missing relation, missing grant, or query failure makes it unusable.
+    pub(crate) async fn held_by(&self, client: &impl deadpool_postgres::GenericClient) -> bool {
+        let (tables, privileges): (Vec<_>, Vec<_>) = self
+            .tables
+            .iter()
+            .flat_map(|(table, privileges)| privileges.iter().map(|privilege| (*table, *privilege)))
+            .unzip();
+        client
+            .query_one(
+                "SELECT NOT EXISTS (
+                    SELECT FROM unnest($1::text[], $2::text[]) AS wanted(name, privilege)
+                    WHERE pg_catalog.has_table_privilege(pg_catalog.to_regclass(name), privilege)
+                        IS DISTINCT FROM true
+                 ) AND NOT EXISTS (
+                    SELECT FROM unnest($3::text[]) AS wanted(name)
+                    WHERE pg_catalog.has_sequence_privilege(pg_catalog.to_regclass(name), 'USAGE')
+                        IS DISTINCT FROM true
+                 )",
+                &[&tables, &privileges, &self.sequences],
+            )
+            .await
+            .is_ok_and(|row| row.get(0))
     }
 }
 
@@ -1403,8 +1441,12 @@ async fn run_facade(
     let async_recovery = async_recovery_admission(&loaded)?;
     let async_retention = idempotency.as_ref().map(|(_, retention)| *retention);
     let facade_idempotency = idempotency.as_ref().map(|(store, _)| store.clone());
+    let mut readiness_requirements = Requirements::journal();
     let payments_router = match payments {
-        Some(payments) => Some(payments.into_router(journal.clone()).await?),
+        Some(payments) => {
+            readiness_requirements.extend(payments.requirements());
+            Some(payments.into_router(journal.clone()).await?)
+        }
         None => None,
     };
     let address: SocketAddr = loaded.runtime.listener.bind.0;
@@ -1444,11 +1486,14 @@ async fn run_facade(
         }
         None => None,
     };
+    let (shutdown_sender, shutdown_receiver) = watch::channel(false);
     let state = Arc::new(FacadeState {
         metrics: Arc::clone(&metrics),
         codec,
         loaded,
         readiness_posture,
+        shutdown: shutdown_receiver.clone(),
+        readiness_requirements,
         effective_contract,
         authenticator,
         journal,
@@ -1457,7 +1502,6 @@ async fn run_facade(
         async_retention,
         async_recovery,
     });
-    let (shutdown_sender, shutdown_receiver) = watch::channel(false);
     let mut server_shutdown = shutdown_receiver.clone();
     let routes = match payments_router {
         Some(payments) => router(state).merge(payments),

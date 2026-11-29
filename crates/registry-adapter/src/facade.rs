@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::body::Body;
 use axum::extract::rejection::PathRejection;
@@ -22,7 +22,7 @@ use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post, put, MethodRouter};
 use axum::{Extension, Router};
-use deadpool_postgres::Pool;
+use deadpool_postgres::{Object, Pool, Transaction};
 use registry_adapter_core::{
     decode_slot, fixed_facade_problem_response, parse_envelope_template, problem_data_schema,
     resolve_problem, validate_result_schema, AdapterProfile, AdapterProject, AsyncStatusOutcome,
@@ -33,7 +33,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
-use tokio::sync::Semaphore;
+use tokio::sync::{watch, Semaphore};
 
 use crate::custody::{
     AsyncWriteContext, ResumeWriteContext, WriteExecutionContext, WriteResolution,
@@ -58,6 +58,7 @@ use crate::engine::route::{
     EXCHANGE_DEADLINE,
 };
 use registry_platform_httputil::probe::{HEALTH_BODY, HEALTH_PATH, READY_PATH};
+use registry_platform_metrics::ScrapeDeadline;
 
 use crate::govstack::consultation::{CAPABILITIES_PATH, MOUNT_PATH};
 use crate::govstack::correlation::RequestCorrelation;
@@ -67,7 +68,7 @@ use crate::idempotent::{
     MAX_STORED_RESPONSE_BYTES,
 };
 use crate::journal::{self, JournalEvent};
-use crate::serve::{Authenticator, Caller, CallerRefusal};
+use crate::serve::{Authenticator, Caller, CallerRefusal, Requirements};
 use registry_platform_authcommon::{DeclaredScope, FailedCheck, RefusalNote};
 
 const REQUEST_ID_HEADER: &str = "x-registry-request-id";
@@ -84,6 +85,8 @@ pub struct FacadeState {
     pub loaded: Loaded,
     /// The deployment posture and source-located settings safe for readiness.
     pub readiness_posture: serde_json::Map<String, serde_json::Value>,
+    pub(crate) shutdown: watch::Receiver<bool>,
+    pub(crate) readiness_requirements: Requirements,
     pub effective_contract: EffectiveContract,
     pub authenticator: Authenticator,
     pub journal: Pool,
@@ -341,19 +344,10 @@ pub fn router(state: Arc<FacadeState>) -> Router {
         }),
     );
     let ready = Arc::clone(&state);
-    router = router
-        .route(
-            HEALTH_PATH,
-            get(|| async { probe_response(StatusCode::OK, HEALTH_BODY) }).fallback(probe_refusal),
-        )
-        .route(
-            READY_PATH,
-            get(move || {
-                let shared = Arc::clone(&ready);
-                async move { readiness(shared).await }
-            })
-            .fallback(probe_refusal),
-        );
+    router = router.merge(probe_routes(get(move || {
+        let shared = Arc::clone(&ready);
+        async move { readiness(shared).await }
+    })));
     let unmatched = Arc::clone(&state);
     let metrics = Arc::clone(&state.metrics);
     let refusals = state.metrics.refusals();
@@ -983,9 +977,12 @@ async fn answer_async_status(
     }
 }
 
-/// Body of a readiness probe that finds the journal unusable. It is a
+/// Body of a readiness probe that finds the local store unusable. It is a
 /// constant: it names no project, source, client or database error.
 const NOT_READY_BODY: &str = r#"{"status":"not-ready"}"#;
+const READINESS_TIMEOUT: Duration = Duration::from_secs(2);
+// Leave time to receive cancellation and finish the rollback before replying.
+const READINESS_READ_BUDGET: Duration = Duration::from_millis(1800);
 
 /// A probe answer: a constant JSON body, no request id, no journal event.
 fn probe_response(status: StatusCode, body: &'static str) -> Response {
@@ -997,7 +994,7 @@ fn probe_response(status: StatusCode, body: &'static str) -> Response {
     no_store(response)
 }
 
-/// A probe path called with a method other than GET. The answer is empty so
+/// A probe path called with a method other than GET or HEAD. The answer is empty so
 /// it does not vary with the project's problem document.
 async fn probe_refusal() -> Response {
     let mut response = no_store(StatusCode::METHOD_NOT_ALLOWED.into_response());
@@ -1007,23 +1004,103 @@ async fn probe_refusal() -> Response {
     response
 }
 
-/// Unauthenticated readiness: whether the journal migration set is exactly
-/// the set this binary supports and the runtime role holds its privileges.
-/// It touches no source and appends no journal event. The success body
-/// contains the process posture.
-async fn readiness(state: Arc<FacadeState>) -> Response {
-    let journal_ready = match state.journal.get().await {
-        Ok(client) => journal::ready(&client).await.unwrap_or(false),
-        Err(_) => false,
-    };
-    if journal_ready {
-        let mut body = state.readiness_posture.clone();
+/// The canonical probes belong to the listener, outside the payment router.
+pub(crate) fn probe_routes(ready: MethodRouter) -> Router {
+    Router::new()
+        .route(
+            HEALTH_PATH,
+            get(|| async { probe_response(StatusCode::OK, HEALTH_BODY) }).fallback(probe_refusal),
+        )
+        .route(READY_PATH, ready.fallback(probe_refusal))
+}
+
+/// Bound the whole probe, including pool checkout, and refuse during shutdown.
+pub(crate) async fn readiness_response(
+    posture: &serde_json::Map<String, Value>,
+    shutdown: &watch::Receiver<bool>,
+    pool: &Pool,
+    check_journal: bool,
+    requirements: &Requirements,
+) -> Response {
+    if *shutdown.borrow() {
+        return probe_response(StatusCode::SERVICE_UNAVAILABLE, NOT_READY_BODY);
+    }
+    let ready = readiness_store(pool, check_journal, requirements).await;
+    if ready && !*shutdown.borrow() {
+        let mut body = posture.clone();
         body.insert("status".to_owned(), serde_json::json!("ready"));
         no_store(axum::Json(body).into_response())
     } else {
-        tracing::error!("the readiness probe found the journal unusable");
+        if !ready {
+            tracing::error!("the readiness probe found the Adapter store unusable");
+        }
         probe_response(StatusCode::SERVICE_UNAVAILABLE, NOT_READY_BODY)
     }
+}
+
+/// The journal and configured payment capabilities share one checkout.
+/// This touches no source and appends no journal event.
+async fn readiness_store(pool: &Pool, check_journal: bool, requirements: &Requirements) -> bool {
+    let start = Instant::now();
+    let deadline = tokio::time::Instant::from_std(start + READINESS_TIMEOUT);
+    let budget = ScrapeDeadline::with_budget(start, READINESS_READ_BUDGET);
+    let Ok(Ok(mut client)) = tokio::time::timeout_at(deadline, pool.get()).await else {
+        return false;
+    };
+    match tokio::time::timeout_at(
+        deadline,
+        check_store(&mut client, budget, check_journal, requirements),
+    )
+    .await
+    {
+        Ok(Ok(ready)) => ready,
+        _ => {
+            // A transaction that could not finish must not return to the serving pool.
+            drop(Object::take(client));
+            false
+        }
+    }
+}
+
+async fn check_store(
+    client: &mut Object,
+    budget: ScrapeDeadline,
+    check_journal: bool,
+    requirements: &Requirements,
+) -> Result<bool, tokio_postgres::Error> {
+    let transaction = client.build_transaction().read_only(true).start().await?;
+    let journal_ready = !check_journal
+        || (set_statement_budget(&transaction, budget).await?
+            && journal::schema_current(&transaction).await.unwrap_or(false));
+    let ready = journal_ready
+        && set_statement_budget(&transaction, budget).await?
+        && requirements.held_by(&transaction).await;
+    transaction.rollback().await?;
+    Ok(ready)
+}
+
+async fn set_statement_budget(
+    transaction: &Transaction<'_>,
+    budget: ScrapeDeadline,
+) -> Result<bool, tokio_postgres::Error> {
+    let Some(milliseconds) = budget.statement_timeout_milliseconds() else {
+        return Ok(false);
+    };
+    transaction
+        .batch_execute(&format!("SET LOCAL statement_timeout = {milliseconds}"))
+        .await?;
+    Ok(true)
+}
+
+async fn readiness(state: Arc<FacadeState>) -> Response {
+    readiness_response(
+        &state.readiness_posture,
+        &state.shutdown,
+        &state.journal,
+        true,
+        &state.readiness_requirements,
+    )
+    .await
 }
 
 /// Return the immutable startup contract only to an authenticated machine
