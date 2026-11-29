@@ -35,6 +35,39 @@ fn assert_contract_pin(parameters: &Value) {
     );
 }
 
+fn assert_write_headers(parameters: &Value) {
+    let headers = parameters
+        .as_array()
+        .expect("parameters")
+        .iter()
+        .filter(|parameter| parameter["in"] == "header")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        headers.len(),
+        2,
+        "Idempotency-Key and contract pin headers: {parameters}"
+    );
+    assert_eq!(headers[0]["name"], "Idempotency-Key");
+    assert_eq!(headers[0]["required"], true);
+    assert_eq!(
+        headers[0]["schema"],
+        json!({
+            "type": "string",
+            "minLength": 1,
+            "maxLength": registry_adapter::engine::exchange::MAX_IDEMPOTENCY_KEY_BYTES,
+        })
+    );
+    assert_eq!(
+        headers[1]["name"],
+        registry_adapter::engine::effective_contract::PIN_HEADER
+    );
+    assert_eq!(headers[1]["required"], false);
+    assert_eq!(
+        headers[1]["schema"],
+        json!({"type": "string", "pattern": CONTRACT_PIN_PATTERN})
+    );
+}
+
 fn query_parameter_names(parameters: &Value) -> Vec<&str> {
     parameters
         .as_array()
@@ -249,7 +282,7 @@ fn error_responses_come_from_the_profile_problems_list() {
     ] {
         assert_eq!(responses[status]["description"], description);
         assert_eq!(
-            responses[status]["content"]["application/json"]["schema"]["$ref"],
+            responses[status]["content"]["application/problem+json"]["schema"]["$ref"],
             "#/components/schemas/Problem"
         );
     }
@@ -263,13 +296,9 @@ fn error_responses_come_from_the_profile_problems_list() {
     );
 
     // Every operation carries the error responses, not only the first.
-    for operation in document["paths"]["/v2/cases/case"]
-        .as_object()
-        .unwrap()
-        .values()
-    {
+    for (method, operation) in document["paths"]["/v2/cases/case"].as_object().unwrap() {
         assert!(
-            operation["responses"]["502"]["content"]["application/json"]["schema"]
+            operation["responses"]["502"]["content"]["application/problem+json"]["schema"]
                 .get("$ref")
                 .is_some(),
             "every operation answers the profile's problems"
@@ -282,7 +311,11 @@ fn error_responses_come_from_the_profile_problems_list() {
             operation["responses"]["503"]["content"]["application/problem+json"]["schema"]["$ref"],
             "#/components/schemas/ContractUnavailableProblem"
         );
-        assert_contract_pin(&operation["parameters"]);
+        if method == "get" {
+            assert_contract_pin(&operation["parameters"]);
+        } else {
+            assert_write_headers(&operation["parameters"]);
+        }
     }
 }
 
@@ -441,7 +474,20 @@ fn the_maintained_example_compiles_under_breg_records() {
 
     let create = &document["paths"]["/v1/records/person"]["post"];
     assert_eq!(create["operationId"], "records-create.person");
-    assert_contract_pin(&create["parameters"]);
+    assert_write_headers(&create["parameters"]);
+    assert_eq!(
+        create["responses"]["404"]["content"]["application/problem+json"]["schema"]["$ref"],
+        "#/components/schemas/Problem"
+    );
+    assert_eq!(
+        create["responses"]["503"]["content"]["application/problem+json"]["schema"],
+        json!({
+            "anyOf": [
+                {"$ref": "#/components/schemas/Problem"},
+                {"$ref": "#/components/schemas/ContractUnavailableProblem"},
+            ]
+        })
+    );
     assert_eq!(
         create["requestBody"]["content"]["application/json"]["schema"]["properties"]["data"]
             ["properties"]["domainData"]["properties"]["org_unit"],
@@ -469,6 +515,7 @@ fn the_maintained_example_compiles_under_breg_records() {
 
     let update = &document["paths"]["/v1/records/person/{record_id}"]["put"];
     assert_eq!(update["operationId"], "records-update.person");
+    assert_write_headers(&update["parameters"]);
     assert_eq!(
         update["requestBody"]["content"]["application/json"]["schema"],
         create["requestBody"]["content"]["application/json"]["schema"]
