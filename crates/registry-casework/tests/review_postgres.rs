@@ -1063,7 +1063,7 @@ async fn configured_completion_worker_retries_a_development_response() {
     let await_state = |expected: &'static str| {
         let database = Arc::clone(&database);
         async move {
-            tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::time::timeout(std::time::Duration::from_secs(15), async {
                 loop {
                     let row = database.query_one(
                         "SELECT state,attempt,last_failure_class,next_attempt_at = updated_at + interval '30 seconds'
@@ -1073,7 +1073,7 @@ async fn configured_completion_worker_retries_a_development_response() {
                     if row.get::<_, String>(0) == expected && row.get::<_, i16>(1) > 0 {
                         break row;
                     }
-                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
                 }
             })
             .await
