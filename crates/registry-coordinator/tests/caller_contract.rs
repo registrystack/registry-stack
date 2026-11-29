@@ -685,6 +685,40 @@ fn facts_keep_external_requester_clients_and_local_profiles_in_the_selected_issu
     assert_eq!(profiles[0]["scopes"], json!(["coordinator:start"]));
 }
 
+#[test]
+fn facts_refusal_names_the_access_profile_with_a_standard_scope() {
+    let mut r = Runtime::new(json!("from-access-profiles"));
+    r.document["deployment"]["authentication"]["accessProfiles"][PRIMARY_CLIENT]
+        ["requiredScopes"] = json!(["openid"]);
+    let output = r.root.path().join("facts.yaml");
+    let result = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
+        .args([
+            "generate",
+            "identity-facts",
+            "--format",
+            "json",
+            "--runtime-config",
+        ])
+        .arg(r.write())
+        .arg("--output")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(!output.exists());
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let diagnostic = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["code"] == "identity.facts.standard-scope-name")
+        .unwrap_or_else(|| panic!("{report}"));
+    assert_eq!(
+        diagnostic["related"][0]["path"],
+        "/deployment/authentication/accessProfiles/institution-producer"
+    );
+}
+
 #[tokio::test]
 async fn production_refuses_the_test_issuer_key_source_and_development_loads_it() {
     let mut r = Runtime::new(json!("from-access-profiles"));
