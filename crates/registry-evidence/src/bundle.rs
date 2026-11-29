@@ -6559,7 +6559,7 @@ pub(crate) mod tests {
     fn runtime_with_ca_bindings(
         root: &Path,
         global_ca: Option<&Path>,
-        source_ca: Option<&Path>,
+        source_ca: Option<(&Path, &str)>,
     ) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
 
@@ -6577,9 +6577,9 @@ pub(crate) mod tests {
                 )
             },
         );
-        let source = source_ca.map_or_else(String::new, |path| {
+        let source = source_ca.map_or_else(String::new, |(path, base_url)| {
             format!(
-                "sourceConnections:\n  register:\n    id: register\n    endpoints:\n      - endpoint: provider\n        baseUrl: https://source.invalid\n        credential: {{type: static-authorization, tokenRef: secret:file/source-token}}\n        tlsTrustProfile: source-pki\n    outboundTls:\n      trustProfiles:\n        source-pki: {{caBundleFile: {}}}\n    allowedPrivateCidrs: []\n",
+                "sourceConnections:\n  register:\n    id: register\n    endpoints:\n      - endpoint: provider\n        baseUrl: {base_url}\n        credential: {{type: static-authorization, tokenRef: secret:file/source-token}}\n        tlsTrustProfile: source-pki\n    outboundTls:\n      trustProfiles:\n        source-pki: {{caBundleFile: {}}}\n    allowedPrivateCidrs: []\n",
                 path.display()
             )
         });
@@ -6609,7 +6609,7 @@ pub(crate) mod tests {
                 let runtime = if scope == "global" {
                     runtime_with_ca_bindings(root, Some(ca), None)
                 } else {
-                    runtime_with_ca_bindings(root, None, Some(ca))
+                    runtime_with_ca_bindings(root, None, Some((ca, "https://source.invalid")))
                 };
                 RuntimeDocument::load(
                     runtime,
@@ -6652,6 +6652,31 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn runtime_refuses_plain_source_tls_before_capturing_its_ca() {
+        let directory = tempfile::tempdir().expect("temporary runtime root");
+        let absent_ca = directory.path().join("absent.pem");
+        let runtime_path = runtime_with_ca_bindings(
+            directory.path(),
+            None,
+            Some((&absent_ca, "http://127.0.0.1:8001")),
+        );
+        let error = RuntimeDocument::load(
+            runtime_path,
+            registry_platform_config::DeclaredPosture {
+                posture: registry_platform_config::Posture::Development,
+                source: registry_platform_config::PostureSource::Flag,
+            },
+        )
+        .expect_err("plaintext cannot carry configured source TLS");
+        assert!(matches!(error, BundleError::Config(_)), "{error:?}");
+        assert_eq!(
+            error.artifact_fault().map(|fault| fault.fault().cause()),
+            Some("the source destination must use https when TLS trust or client identity is configured")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn runtime_retains_global_and_source_ca_bytes_after_the_named_files_change() {
         use std::os::unix::fs::PermissionsExt as _;
 
@@ -6664,7 +6689,11 @@ pub(crate) mod tests {
             fs::write(path, ORIGINAL).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o444)).unwrap();
         }
-        let runtime_path = runtime_with_ca_bindings(directory.path(), Some(&global), Some(&source));
+        let runtime_path = runtime_with_ca_bindings(
+            directory.path(),
+            Some(&global),
+            Some((&source, "https://source.invalid")),
+        );
         let runtime = RuntimeDocument::load(
             runtime_path,
             registry_platform_config::DeclaredPosture {

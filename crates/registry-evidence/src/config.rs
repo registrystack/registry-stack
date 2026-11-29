@@ -11564,6 +11564,71 @@ outboundTls:
     }
 
     #[test]
+    fn configured_source_tls_requires_https_on_data_and_token_destinations() {
+        const SOURCE_BINDING: &str = "sourceConnections:
+  provider:
+    id: provider
+    endpoints:
+      - endpoint: provider
+        baseUrl: https://source.invalid
+        credential:
+          type: oauth2-private-key-jwt
+          tokenEndpoint: https://identity.invalid/token
+          clientAssertionAudience: https://identity.invalid
+          clientIdRef: secret:file/source-client-id
+          clientAssertionKeyRef: secret:file/source-client-key
+          maximumCacheSeconds: 60
+    allowedPrivateCidrs: []
+";
+        let document = format!("{LOADER_RUNTIME_DOCUMENT}{SOURCE_BINDING}");
+        for tls in [
+            "        tlsTrustProfile: source-pki\n",
+            "        mtlsIdentity:\n          certificateRef: secret:file/source-cert\n          keyRef: secret:file/source-key\n",
+        ] {
+            let protected = document.replace(
+                "    allowedPrivateCidrs: []\n",
+                &format!("{tls}    allowedPrivateCidrs: []\n"),
+            );
+            RuntimeConfig::parse_yaml(protected.as_bytes()).expect("HTTPS accepts TLS settings");
+            for (secure, plaintext, member) in [
+                ("https://source.invalid", "http://127.0.0.1:8001", "baseUrl"),
+                (
+                    "https://identity.invalid/token",
+                    "http://127.0.0.1:8002/token",
+                    "credential/tokenEndpoint",
+                ),
+            ] {
+                let local = document.replace(secure, plaintext);
+                RuntimeConfig::parse_yaml(local.as_bytes())
+                    .expect("local HTTP without configured TLS passes runtime shape checks");
+                let invalid = protected.replace(secure, plaintext);
+                let decoded = RuntimeConfig::decode_yaml_with(
+                    invalid.as_bytes(),
+                    DeclaredPosture {
+                        posture: Posture::Development,
+                        source: PostureSource::Flag,
+                    },
+                    |_| None,
+                )
+                .expect("the document decodes before semantic checks");
+                let findings = decoded.config.findings();
+                let [finding] = findings.as_slice() else {
+                    panic!("expected one transport finding, got {findings:?}");
+                };
+                assert_eq!(finding.code, RUNTIME_SOURCE_CONNECTION_CODE);
+                assert_eq!(
+                    finding.pointer,
+                    format!("/sourceConnections/provider/endpoints/0/{member}")
+                );
+                assert_eq!(
+                    finding.message(),
+                    "the source destination must use https when TLS trust or client identity is configured"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn an_expected_package_digest_must_be_a_sha256_label() {
         let pinned = LOADER_RUNTIME_DOCUMENT.replace(
             "  root: /etc/registry-evidence/bundle\n",
