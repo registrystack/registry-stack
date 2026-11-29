@@ -431,13 +431,40 @@ modules:
 ```
 
 Regenerate and verify the assembled gateway after adding the binding.
+
+Splice `local-reply.yaml` verbatim into each public connection manager.
+Keep exactly the two generated `503` mappers, with `body_format` omitted, so Session's marked `401` and `403` answers keep their problem envelopes.
+Omit `upstream_http_filters` from the router.
+Keep outer header additions on the route configuration and virtual host literal, and leave `Registry-Source-Profile` untouched at those scopes.
+
+If you enable access logs, give each listener `access_log`, connection manager `access_log`, and router `upstream_log` entry an explicit inline format.
+Use an unfiltered `envoy.access_loggers.file` logger with `log_format.json_format` or `log_format.text_format_source.inline_string`.
+The supported operators take no arguments: `START_TIME`, `PROTOCOL`, `RESPONSE_CODE`, `RESPONSE_FLAGS`, `BYTES_RECEIVED`, `BYTES_SENT`, and `DURATION`.
+You can also use literal fields.
+
+```yaml
+- name: envoy.access_loggers.file
+  typed_config:
+    "@type": type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog
+    path: /dev/stdout
+    log_format:
+      json_format:
+        protocol: "%PROTOCOL%"
+        status: "%RESPONSE_CODE%"
+        flags: "%RESPONSE_FLAGS%"
+        duration_ms: "%DURATION%"
+```
+
+Use that entry under the log list at each scope where you want logging.
+Omit the list or leave it empty to disable logging at that scope.
+
 For a current-source call, send one `Registry-Source-Profile` header and select the Casework profile with `?accessProfile=`.
 The gateway attaches the Casework and BReg bearers from the same live session.
 Casework verifies the pair and applies its current-source rules.
 Leave off `Registry-Source-Profile` for an ordinary request with just the Casework bearer.
 
 {/* Evidence: crates/registry-session/src/config.rs module_findings;
-    crates/registry-session/src/gateway/verify.rs verify_assembled;
+    crates/registry-session/src/gateway/verify.rs verify_assembled, verify_manager, verify_access_log;
     crates/registry-session/src/check.rs paired_call;
     crates/registry-casework/src/http/source_credentials.rs boundary. */}
 

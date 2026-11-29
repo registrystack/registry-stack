@@ -211,7 +211,9 @@ impl Expected {
 /// configures the service's filters, every other route removes the answer
 /// marker, nothing adds it, and nothing in the file redirects.
 /// For paired routes, outer header additions must be literal, and applicable
-/// access logs and local reply formats must use the supported inline subset.
+/// access logs require explicit inline stream statistics. Public managers
+/// keep only the generated local reply mappers, omit the default reply
+/// format, and omit router upstream HTTP filters.
 pub fn verify_assembled(
     runtime_config: &Path,
     assembled: &Path,
@@ -884,17 +886,12 @@ const PAIRED_FORMAT_OPERATORS: [&str; 7] = [
     "DURATION",
 ];
 
-fn paired_format_help() -> String {
-    format!(
-        "use inline text or JSON with literal values or these operators: {}",
-        PAIRED_FORMAT_OPERATORS.join(", ")
-    )
-}
-
 fn supported_format_values(value: &Value) -> bool {
     match value {
         Value::String(format) => supported_format_text(format),
-        Value::Object(map) => map.values().all(supported_format_values),
+        Value::Object(map) => map
+            .iter()
+            .all(|(key, value)| supported_format_text(key) && supported_format_values(value)),
         Value::Array(items) => items.iter().all(supported_format_values),
         _ => true,
     }
@@ -950,7 +947,7 @@ fn supported_file_log(log: &Value) -> bool {
             map.keys()
                 .all(|key| matches!(key.as_str(), "@type" | "path" | "log_format"))
         })
-        && typed.get("log_format").is_none_or(supported_format)
+        && typed.get("log_format").is_some_and(supported_format)
 }
 
 fn verify_access_log(value: &Value, member: &str, place: &str, findings: &mut Vec<String>) {
@@ -959,9 +956,10 @@ fn verify_access_log(value: &Value, member: &str, place: &str, findings: &mut Ve
             .is_none_or(|logs| !logs.iter().all(supported_file_log))
     }) {
         findings.push(format!(
-            "{place}: {member} needs built-in file loggers without credential access; \
-             keep the default format or {}",
-            paired_format_help()
+            "{place}: {member} requires envoy.access_loggers.file with an explicit inline log_format \
+             (json_format or text_format_source.inline_string) using literals or these operators: {}. \
+             Omit the logger to disable logging",
+            PAIRED_FORMAT_OPERATORS.join(", ")
         ));
     }
 }
@@ -1022,15 +1020,32 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
             .and_then(|router| router.get("typed_config"))
         {
             verify_access_log(config, "upstream_log", "router", findings);
+            if config.get("upstream_http_filters").is_some() {
+                findings.push(
+                    "router configures upstream_http_filters after the paired credential check: \
+                     omit upstream_http_filters on a paired connection manager"
+                        .to_owned(),
+                );
+            }
         }
-        if manager
-            .pointer("/local_reply_config/body_format")
-            .is_some_and(|format| !supported_format(format))
-        {
-            findings.push(format!(
-                "local_reply_config.body_format is unsupported on a paired route; {}",
-                paired_format_help()
-            ));
+        if let Some(config) = manager.get("local_reply_config").and_then(Value::as_object) {
+            if config.contains_key("body_format") {
+                findings.push(
+                    "omit local_reply_config.body_format on a paired connection manager so \
+                     marked 401 and 403 session problem answers stay intact"
+                        .to_owned(),
+                );
+            }
+            if config
+                .keys()
+                .any(|key| !matches!(key.as_str(), "mappers" | "body_format"))
+            {
+                findings.push(
+                    "unsupported local_reply_config member on a paired connection manager: \
+                     keep only the generated mappers"
+                        .to_owned(),
+                );
+            }
         }
     }
     for upgrade in array(manager, "upgrade_configs") {
@@ -1064,6 +1079,12 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
     }
     for (index, mapper) in mappers.iter().enumerate().skip(expected.mappers.len()) {
         let place = format!("local reply mapper {index}");
+        if paired {
+            findings.push(format!(
+                "{place}: keep only the two generated 503 mappers on a paired connection manager"
+            ));
+            continue;
+        }
         check_list(
             mapper,
             "headers_to_add",
@@ -1072,34 +1093,6 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
             header_option,
             findings,
         );
-        if paired {
-            if mapper
-                .get("body_format_override")
-                .is_some_and(|format| !supported_format(format))
-            {
-                findings.push(format!(
-                    "{place}: body_format_override is unsupported on a paired route; {}",
-                    paired_format_help()
-                ));
-            }
-            if mapper
-                .get("body")
-                .is_some_and(|body| inline_string(body).is_none())
-            {
-                findings.push(format!(
-                    "{place}: body is unsupported on a paired route; use inline_string"
-                ));
-            }
-            verify_literal_headers(mapper, "headers_to_add", &place, findings);
-            if added_headers(mapper, "headers_to_add")
-                .iter()
-                .any(|name| CREDENTIAL_HEADERS.contains(&name.as_str()))
-            {
-                findings.push(format!(
-                    "{place}: headers_to_add may not set credential headers"
-                ));
-            }
-        }
         if mentions(mapper, SOURCE_AUTHORIZATION_HEADER) {
             findings.push(format!(
                 "local reply mapper {index} references {SOURCE_AUTHORIZATION_HEADER}"
@@ -1739,58 +1732,125 @@ mod tests {
     }
 
     #[test]
-    fn paired_log_and_local_reply_formats_have_a_closed_supported_subset() {
-        let mut document = assembled();
-        let safe = json!({"json_format": {"status": "%RESPONSE_CODE%", "kind": "fixture"}});
-        document["static_resources"]["listeners"][0]["access_log"] = file_log(safe.clone());
-        manager(&mut document)["access_log"] = file_log(safe.clone());
-        chain(&mut document).last_mut().unwrap()["typed_config"]["upstream_log"] =
-            file_log(safe.clone());
-        manager(&mut document)["local_reply_config"]["body_format"] = safe.clone();
-        manager(&mut document)["local_reply_config"]["mappers"]
-            .as_array_mut()
+    fn paired_logs_require_explicit_stream_statistics_at_each_scope() {
+        let operators = PAIRED_FORMAT_OPERATORS.map(|operator| format!("%{operator}%"));
+        let json = json!({"json_format": {"status": operators, "%RESPONSE_CODE%": "fixture"}});
+        let text = json!({"text_format_source": {"inline_string": operators.join(" ")}});
+        let mut default = file_log(json.clone());
+        default[0]["typed_config"]
+            .as_object_mut()
             .unwrap()
-            .push(json!({
-                "filter": {"status_code_filter": {"comparison": {"op": "EQ",
-                    "value": {"default_value": 418, "runtime_key": "fixture.status"}}}},
-                "body_format_override": safe
-            }));
-        verified_against(FIXTURE, &document).expect("known built-in format and literal fields");
+            .remove("log_format");
+        let mut filtered = file_log(json.clone());
+        filtered[0]["filter"] = json!({});
+        let mut extension = file_log(json.clone());
+        extension[0]["name"] = json!("fixture.logger");
 
-        // Inert formatting inputs test the allow-list without sending requests.
-        for unsupported in [
-            json!({"text_format": "100% complete"}),
-            json!({"json_format": {"value": "%CEL(1)%"}}),
-            json!({"text_format_source": {"filename": "/fixture/format"}}),
-            json!({"text_format": "fixture", "formatters": []}),
+        let router = format!(
+            "{MANAGER}/http_filters/{}/typed_config",
+            chain(&mut assembled()).len() - 1
+        );
+        for (scope, member) in [
+            ("/static_resources/listeners/0", "access_log"),
+            (MANAGER, "access_log"),
+            (router.as_str(), "upstream_log"),
         ] {
-            let mut changed = document.clone();
-            changed["static_resources"]["listeners"][0]["access_log"] =
-                file_log(unsupported.clone());
-            refuses(&changed, "access_log");
-            let mut changed = document.clone();
-            manager(&mut changed)["access_log"] = file_log(unsupported.clone());
-            refuses(&changed, "access_log");
-            let mut changed = document.clone();
-            chain(&mut changed).last_mut().unwrap()["typed_config"]["upstream_log"] =
-                file_log(unsupported.clone());
-            refuses(&changed, "upstream_log");
-            let mut changed = document.clone();
-            manager(&mut changed)["local_reply_config"]["body_format"] = unsupported.clone();
-            refuses(&changed, "body_format");
-            let mut changed = document.clone();
-            manager(&mut changed)["local_reply_config"]["mappers"][2]["body_format_override"] =
-                unsupported;
-            refuses(&changed, "body_format_override");
+            for posture in [TEST_PRODUCTION, DEVELOPMENT] {
+                let mut document = assembled();
+                verify_with_posture(FIXTURE, &document, posture).expect("omitted logger");
+                for log in [json!([]), file_log(json.clone()), file_log(text.clone())] {
+                    document.pointer_mut(scope).unwrap()[member] = log;
+                    verify_with_posture(FIXTURE, &document, posture).expect("approved log format");
+                }
+                for log in [
+                    default.clone(),
+                    filtered.clone(),
+                    extension.clone(),
+                    file_log(json!({"text_format": "100% complete"})),
+                    file_log(json!({"text_format": "%REQ(:PATH)%"})),
+                    file_log(json!({"text_format": "%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)%"})),
+                    file_log(json!({"json_format": {"%REQ(:PATH)%": "fixture"}})),
+                    file_log(json!({"json_format": {"value": "%CEL(1)%"}})),
+                    file_log(json!({"text_format_source": {"filename": "/fixture/format"}})),
+                    file_log(json!({"text_format": "fixture", "formatters": []})),
+                ] {
+                    document.pointer_mut(scope).unwrap()[member] = log;
+                    let Err(GatewayError::Assembled(findings)) =
+                        verify_with_posture(FIXTURE, &document, posture)
+                    else {
+                        panic!("expected refusal for {member}");
+                    };
+                    assert!(findings.iter().any(|finding| finding.contains(member)));
+                }
+            }
         }
-        manager(&mut document)["local_reply_config"]["mappers"][2]["headers_to_add"] =
-            json!([{"header": {"key": "x-fixture", "value": "%REQ(x-fixture)%"}}]);
-        refuses(&document, "local reply mapper 2: headers_to_add");
+    }
+
+    #[test]
+    fn paired_local_replies_and_router_keep_the_generated_contract() {
+        for (pointer, input, diagnostic) in [
+            (
+                "/local_reply_config/body_format",
+                json!({"json_format": {"status": "%RESPONSE_CODE%"}}),
+                "local_reply_config.body_format",
+            ),
+            (
+                "/local_reply_config/fixture",
+                json!(true),
+                "unsupported local_reply_config member",
+            ),
+        ] {
+            let mut document = assembled();
+            let (parent, member) = pointer.rsplit_once('/').unwrap();
+            manager(&mut document).pointer_mut(parent).unwrap()[member] = input;
+            refuses(&document, diagnostic);
+        }
 
         let unpaired = FIXTURE.replace("    sourceModule: registry\n", "");
+        for runtime in [FIXTURE, &unpaired] {
+            let mut document = assembled_from(runtime);
+            let local = &mut manager(&mut document)["local_reply_config"];
+            local["mappers"].as_array_mut().unwrap().push(json!({
+                "filter": {"status_code_filter": {"comparison": {"op": "EQ",
+                    "value": {"default_value": 418, "runtime_key": "fixture.status"}}}},
+                "body": {"inline_string": "fixture"}
+            }));
+            if runtime == FIXTURE {
+                refuses(&document, "local reply mapper 2");
+            } else {
+                local["body_format"] = json!({"json_format": {"status": "%RESPONSE_CODE%"}});
+                verified_against(runtime, &document).expect("unpaired reply formatting");
+            }
+            for filters in [
+                json!([]),
+                json!([{"name": "envoy.filters.http.upstream_codec"}]),
+            ] {
+                let mut document = assembled_from(runtime);
+                chain(&mut document).last_mut().unwrap()["typed_config"]["upstream_http_filters"] =
+                    filters;
+                if runtime == FIXTURE {
+                    refuses(&document, "upstream_http_filters");
+                } else {
+                    verified_against(runtime, &document).expect("unpaired upstream filters");
+                }
+            }
+        }
+
         let mut document = assembled_from(&unpaired);
-        manager(&mut document)["access_log"] = file_log(json!({"text_format": "%REQ(x-fixture)%"}));
-        verified_against(&unpaired, &document).expect("ordinary custom log format");
+        let mut default = file_log(json!({"text_format": "%REQ(x-fixture)%"}));
+        manager(&mut document)["access_log"] = default.clone();
+        verified_against(&unpaired, &document).expect("unpaired custom log format");
+        default[0]["typed_config"]
+            .as_object_mut()
+            .unwrap()
+            .remove("log_format");
+        manager(&mut document)["access_log"] = default;
+        verified_against(&unpaired, &document).expect("unpaired default log format");
+        manager(&mut document)["access_log"] = file_log(json!({"text_format": "%REQ(Cookie)%"}));
+        assert!(matches!(
+            verified_against(&unpaired, &document),
+            Err(GatewayError::Assembled(_))
+        ));
     }
 
     #[test]
@@ -2787,7 +2847,20 @@ mod tests {
                 "status_code": 302,
                 "headers_to_add": [{"header": {"key": "location", "value": "/"}}],
             }));
-        refuses(&document, "3xx");
+        refuses(&document, "local reply mapper 2");
+        let unpaired = FIXTURE.replace("    sourceModule: registry\n", "");
+        let mut unpaired_document = assembled_from(&unpaired);
+        let mapper = manager(&mut document)["local_reply_config"]["mappers"][2].clone();
+        manager(&mut unpaired_document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .unwrap()
+            .push(mapper);
+        let Err(GatewayError::Assembled(findings)) =
+            verified_against(&unpaired, &unpaired_document)
+        else {
+            panic!("expected unpaired redirect refusal");
+        };
+        assert!(findings.iter().any(|finding| finding.contains("3xx")));
     }
 
     #[test]

@@ -337,8 +337,10 @@ it does not try to model the rest of Envoy.
   connection manager's `local_reply_config`, as generated and in order: a 503 from
   a failed check (`UAEX`), then a 503 with an upstream failure flag on a request
   path under `/session/`. Envoy uses the first mapper that matches. A host route's
-  503 matches neither. A later mapper may not answer with a 3xx status or add the
-  answer marker.
+  503 matches neither. A paired public connection manager keeps only those two
+  mappers and omits `body_format` to preserve marked Session problem answers.
+  On an unpaired connection manager, a later mapper may not answer with a 3xx
+  status or add the answer marker.
 - **Routes.** The generated routes go first, as generated and in order, in a
   virtual host of their own whose only domain is the public authority. Envoy picks
   that virtual host for the authority in any case, so the routes do not match on
@@ -356,7 +358,17 @@ it does not try to model the rest of Envoy.
   `registry-source-authorization` before the check. The paired route preserves
   the check's injected value after authorization. A paired route switches every
   host HTTP filter off and uses one exclusive static cluster with no upstream
-  HTTP filters. Keep credentials out of response formatting and access logs.
+  HTTP filters. Omit `upstream_http_filters` from its public connection manager's
+  router. Keep outer header additions literal and leave `registry-source-profile`
+  untouched at the route configuration and virtual host scopes.
+- **Paired access logs.** At the public listener, public connection manager,
+  and router upstream scopes, either omit logging or use unfiltered
+  `envoy.access_loggers.file` entries with explicit inline `log_format`.
+  Use `json_format` or `text_format_source.inline_string` with literal text
+  and argument-free `START_TIME`, `PROTOCOL`, `RESPONSE_CODE`,
+  `RESPONSE_FLAGS`, `BYTES_RECEIVED`, `BYTES_SENT`, and `DURATION`
+  substitutions. These formats keep request paths, queries, and headers out of
+  access logs.
 - **Authority and ports.** `gateway.authority` is lower case, as a browser sends it.
   When it carries a port, the connection manager must not strip ports before routing
   (`strip_any_host_port`, `strip_matching_host_port` and

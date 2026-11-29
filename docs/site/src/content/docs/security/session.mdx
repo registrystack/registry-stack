@@ -92,11 +92,14 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
    Treat local session termination and the provider's browser session as separate outcomes.
 9. Keep the paired Casework route and its upstream cluster free of additional HTTP filters.
    Reserve that cluster for the paired Casework route.
-   Exclude the source authorization header from gateway logs and response formatting.
+   Omit router upstream HTTP filters from public connection managers so the checked credentials and selector reach the paired cluster intact.
+   Keep only the two generated local-reply mappers and omit the connection manager's default body format to preserve Session's marked problem answers.
+   If you enable listener, connection manager, or router access logs, use explicit inline file log formats limited to literals and stream statistics.
+   This keeps credential headers and callback query values out of those logs.
 
 {/* Evidence: crates/registry-session/src/runtime.rs build_with_clock;
     crates/registry-session/src/config.rs RuntimeConfig, SESSION_COOKIE, DEVELOPMENT_LOOPBACK;
-    crates/registry-session/src/gateway/verify.rs verify_assembled, verify_chain;
+    crates/registry-session/src/gateway/verify.rs verify_assembled, verify_chain, verify_manager, verify_access_log;
     crates/registry-session/src/public.rs sign_out;
     crates/registry-session/README.md. */}
 
