@@ -72,7 +72,7 @@ recordTypes:
     - type: unique
       fields:
       - registration-number
-    selectorProfiles:
+    lookups:
     - id: by-code
       fields:
       - code

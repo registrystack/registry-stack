@@ -1297,7 +1297,7 @@ fn readme(plan: &Plan) -> String {
     );
     let _ = writeln!(
         out,
-        "\nThis model-derived project declares no lookup grant or selector profile. To add \
+        "\nThis model-derived project declares no lookup or lookup grant. To add \
          Evidence later, start the development run and run `bregctl prepare-source . --run-id RUN_ID` to \
          select the existing unique identifier, readable facts, explicit row scope, and a \
          dedicated client. It previews that bounded policy successor, `--apply` prepares it, and \
@@ -1353,7 +1353,7 @@ fn readme(plan: &Plan) -> String {
     let _ = writeln!(
         out,
         "3. Adjust the fields: tighten a length, add `required: true` where a record cannot \
-         do without a value, and add a `selectorProfiles` entry for each exact-match question \
+         do without a value, and add a `lookups` entry for each exact-match question \
          a caller may ask."
     );
     let _ = writeln!(
@@ -2120,7 +2120,7 @@ mod tests {
         assert!(readme.contains(&plan.model.repository));
         assert!(readme.contains(&plan.model.license_url));
         assert!(readme.contains("bregctl prepare-source"));
-        assert!(readme.contains("declares no lookup grant or selector profile"));
+        assert!(readme.contains("declares no lookup or lookup grant"));
         assert!(
             !readme.contains("assigned by the registry") && !readme.contains("registry assigns"),
             "the identifier is supplied by the caller"

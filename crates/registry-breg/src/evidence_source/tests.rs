@@ -14,7 +14,7 @@ fn project() -> Value {
             {"id":"registration-number","type":"string","minimumLength":1,"maximumLength":32,"classification":"internal"},
             {"id":"status","type":"string","maximumLength":16,"classification":"internal"},
             {"id":"tenant","type":"string","maximumLength":16,"classification":"internal"}],
-            "selectorProfiles":[{"id":"by-code","fields":["code"]},{"id":"by-registration-number","fields":["registration-number"]}],
+            "lookups":[{"id":"by-code","fields":["code"]},{"id":"by-registration-number","fields":["registration-number"]}],
             "derived":[{"id":"status-read","sql":"status.sql","key":"id","execution":"live","fields":[{"id":"active","type":"boolean","classification":"internal"}]}]}},
         "accessProfiles":{"evidence-source": {"principalClaim":"principal","requiredScopes":["registry.read"],"permissions":{"records":[{
             "recordType":"record","operations":["lookup"],"readableFields":["code","registration-number","status","active"],
@@ -679,7 +679,7 @@ fn refuses_alternative_union_that_exceeds_runtime_projection_bound() {
                 .push(json!(id));
             fields.push(id);
         }
-        original["recordTypes"]["record"]["selectorProfiles"]
+        original["recordTypes"]["record"]["lookups"]
             .as_array_mut()
             .unwrap()
             .push(json!({"id":selector,"fields":fields}));
@@ -775,7 +775,7 @@ fn long_eligible_selector_names_export_as_stable_distinct_bounded_profiles() {
         json!(entity);
     original["accessProfiles"]["evidence-source"]["permissions"]["records"][0]["readableFields"] =
         json!(["code", "status"]);
-    original["recordTypes"]["record"]["selectorProfiles"] = json!([
+    original["recordTypes"]["record"]["lookups"] = json!([
         {"id":first,"fields":["code"]},{"id":second,"fields":["code"]}]);
     let renamed = original["recordTypes"]
         .as_object_mut()
@@ -846,7 +846,7 @@ fn refuses_a_composite_selector_beyond_the_aggregate_selector_bound() {
             .push(json!(id));
         fields.push(id);
     }
-    original["recordTypes"]["record"]["selectorProfiles"]
+    original["recordTypes"]["record"]["lookups"]
         .as_array_mut()
         .unwrap()
         .push(json!({"id":"by-parts","fields":fields}));

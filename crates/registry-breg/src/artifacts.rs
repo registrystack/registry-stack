@@ -770,7 +770,7 @@ pub fn inspect_registry(registry: &crate::model::CompiledRegistry) -> Value {
                 "temporal": record_type.temporal, "geojson": record_type.geojson,
                 "accessLog": record_type.access_log,
                 "constraints": record_type.constraints, "indexes": record_type.indexes,
-                "selectorProfiles": record_type.selector_profiles,
+                "lookups": record_type.selector_profiles,
                 "readPaths": record_type.read_paths, "hooks": hooks,
                 "relationships": record_type.relationships,
                 "derivedRelations": record_type.derived_relations.values().map(|relation| json!({

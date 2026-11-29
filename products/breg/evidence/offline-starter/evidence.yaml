@@ -3,7 +3,7 @@ kind: EvidenceProject
 project:
   id: registry-evidence
   version: "1"
-selectorProfiles:
+lookups:
   record-by-code-v1:
     maximumAggregateBytes: 96
     fields:

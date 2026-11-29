@@ -17,5 +17,5 @@ accessProfiles:
       subjectBinding: audience-scoped
       subjects:
       - role: subject
-        selectorProfile: record-by-code-v1
+        lookup: record-by-code-v1
         valueOrigin: request

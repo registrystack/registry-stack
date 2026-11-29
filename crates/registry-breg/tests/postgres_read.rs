@@ -1866,7 +1866,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
 
 fn compiled_registry_with_composite_lookup() -> registry_breg::CompiledRegistry {
     let mut source: Value = serde_json::from_str(&registry_source()).expect("read fixture is JSON");
-    source["recordTypes"]["widget"]["selectorProfiles"]
+    source["recordTypes"]["widget"]["lookups"]
         .as_array_mut()
         .expect("widget has selector profiles")
         .push(json!({"id": "by-amount-and-label", "fields": ["amount", "label"]}));
@@ -1921,7 +1921,7 @@ fn registry_source() -> String {
             "mutationMode":"mutable",
             "tombstone":true,
             "classification":"restricted",
-            "selectorProfiles":[{"id":"by-amount","fields":["amount"]}],
+            "lookups":[{"id":"by-amount","fields":["amount"]}],
             "fields":[
               {"id":"jurisdiction","type":"vocabulary-code","vocabulary":"jurisdiction","values":["zone-a","zone-b"],"required":true,"classification":"internal"},
               {"id":"label","type":"string","required":true,"minimumLength":2,"maximumLength":100,"classification":"internal"},

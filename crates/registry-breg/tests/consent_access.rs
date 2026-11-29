@@ -738,8 +738,7 @@ fn the_recipient_claim_binds_only_the_consent_feed() {
     let mut value = source();
     value["accessProfiles"][FEED]["permissions"]["records"][0]["operations"] =
         json!(["get", "list", "lookup"]);
-    value["recordTypes"][CONSENT]["selectorProfiles"] =
-        json!([{"id": "subject", "fields": ["subject"]}]);
+    value["recordTypes"][CONSENT]["lookups"] = json!([{"id": "subject", "fields": ["subject"]}]);
     value["accessProfiles"][FEED]["permissions"]["records"][0]["lookups"] =
         json!([{"selector": "subject", "valueOrigin": "request"}]);
     assert_refused(&value, "breg.consent.feed-claim");
@@ -791,7 +790,7 @@ fn assert_only_reserved_claim_refusal(value: &Value, path: &str) {
 /// from a verified claim.
 fn consent_claim_lookup(field: &str, claim: &str) -> Value {
     let mut value = source();
-    value["recordTypes"][CONSENT]["selectorProfiles"] = json!([{"id": field, "fields": [field]}]);
+    value["recordTypes"][CONSENT]["lookups"] = json!([{"id": field, "fields": [field]}]);
     value["accessProfiles"].as_object_mut().unwrap().insert("claim-lookup".to_owned(), json!({"principalClaim": "principal", "actorKind": "service",
         "requesterClients": ["wfp-scope"], "requiredScopes": ["consent:read"],
         "permissions": {"records": [{

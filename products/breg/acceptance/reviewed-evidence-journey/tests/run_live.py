@@ -482,7 +482,7 @@ def activate_evidence(h, source_project, source, origin):
     # Import starts from a valid standalone project. Only the imported HTTP
     # Source and its Functions remain in this composition's final model.
     model["sources"].pop("record-status")
-    model["selectorProfiles"].pop("record-by-code-v1")
+    model["lookups"].pop("record-by-code-v1")
     model["functions"] = {
         id: function
         for id, function in model["functions"].items()

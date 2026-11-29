@@ -176,7 +176,8 @@ The import supplies no AssertionDefinition or Evidence caller grant.
 To add a dedicated lookup client, open a ready BReg run from
 [`rstack dev`](../run-a-project-with-rstack-dev/) and run `bregctl prepare-source PROJECT --run-id RUN_ID`.
 Select one unique identifier, the fields the Source may see, and an explicit row boundary or
-`--all-records`. Review the preview before adding `--apply`. Stop the run and start the project
+`--all-records`. Use `--lookup` to set the ID of the new lookup. Review the preview before adding
+`--apply`. Stop the run and start the project
 again to activate the policy successor. Obtain its short-lived header with `rstack dev token`
 for the named Source client and configure the local Evidence connection with that credential.
 

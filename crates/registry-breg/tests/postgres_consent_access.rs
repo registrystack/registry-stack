@@ -1068,7 +1068,7 @@ fn ungrouped_recipient_source() -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn real_postgres_consent_refusals_reach_no_recipient_through_an_authored_selector() {
     let mut selector = ungrouped_recipient_source();
-    selector["recordTypes"][consent_fixture::CONSENT_RECORD]["selectorProfiles"] =
+    selector["recordTypes"][consent_fixture::CONSENT_RECORD]["lookups"] =
         json!([{"id": "recipient", "fields": ["recipient"]}]);
     selector["accessProfiles"]
         .as_object_mut()

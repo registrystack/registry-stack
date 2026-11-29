@@ -8,7 +8,7 @@ Copy `functions/` and `fixtures/` into the editable project's corresponding
 directories. In its existing `evidence.yaml`, merge the `functions` and
 `assertionDefinitions` entries from `definitions.yaml.fragment`.
 This is ordinary authoring, not a separate import format. Do not replace the
-existing Sources, selector profiles, Functions or offline definition.
+existing Sources, lookups, Functions or offline definition.
 
 `record-active` answers one boolean using `by-code`. `record-status-pair` uses
 `by-registration-number` and releases the reviewed active/retired pair. Both

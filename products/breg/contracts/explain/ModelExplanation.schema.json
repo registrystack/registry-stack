@@ -117,7 +117,7 @@
           "accessLog",
           "constraints",
           "indexes",
-          "selectorProfiles",
+          "lookups",
           "readPaths",
           "hooks",
           "derivedRelations",
@@ -285,7 +285,7 @@
                   "$ref": "#/$defs/LocalId"
                 }
               },
-              "selectorProfiles": {
+              "lookups": {
                 "type": "object",
                 "propertyNames": {
                   "$ref": "#/$defs/LocalId"

@@ -159,7 +159,7 @@
           ]
         }
       ],
-      "selectorProfiles": [
+      "lookups": [
         {
           "id": "by-local-reference",
           "fields": [

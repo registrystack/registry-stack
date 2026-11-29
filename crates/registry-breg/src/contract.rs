@@ -2160,7 +2160,7 @@ pub struct EntitySource {
     pub temporal: Option<TemporalSource>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub derived: Vec<DerivedSource>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "lookups")]
     pub selector_profiles: Vec<SelectorProfileSource>,
     #[serde(
         default,
@@ -2653,7 +2653,7 @@ pub struct EntityExtensionSource {
     pub access_profiles: Vec<AccessProfileSource>,
     #[serde(default)]
     pub hooks: Vec<HookSource>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "lookups")]
     pub selector_profiles: Vec<SelectorProfileSource>,
     /// Additive timer definitions. Only a root-project `timerGrants` entry can
     /// enable a contributed timer.

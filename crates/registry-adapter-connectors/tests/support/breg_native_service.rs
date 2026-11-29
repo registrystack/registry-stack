@@ -351,7 +351,7 @@ impl Breg {
                         {"id": "respondent-name", "apiName": "respondentName", "type": "string", "required": true, "minimumLength": 1, "maximumLength": 256, "classification": "internal"},
                         {"id": "household-size", "apiName": "householdSize", "type": "int64", "required": true, "classification": "internal"}
                     ],
-                    "selectorProfiles": [
+                    "lookups": [
                         {"id": "by-source-submission", "fields": ["source-submission-id"]}
                     ]
                 }},

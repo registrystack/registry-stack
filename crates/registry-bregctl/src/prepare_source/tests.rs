@@ -20,7 +20,7 @@ fn model() -> Value {
     model["recordTypes"]["record"]
         .as_object_mut()
         .unwrap()
-        .remove("selectorProfiles");
+        .remove("lookups");
     model["accessProfiles"]
         .as_object_mut()
         .unwrap()
@@ -46,7 +46,7 @@ fn args(root: &Path) -> PrepareSourceArgs {
         row_value_file: None,
         client: "source-reader".into(),
         access_profile: "source-reader".into(),
-        selector_profile: "by-code".into(),
+        lookup: "by-code".into(),
         source_id: "registry".into(),
         connection: "registry".into(),
         apply: false,
@@ -138,6 +138,28 @@ fn a_pending_edit_only_accepts_the_reviewed_before_or_after() {
     assert!(!edit.pending(&path).unwrap());
     fs::write(&path, b"project: concurrent-edit\n").unwrap();
     assert!(edit.pending(&path).is_err());
+}
+
+#[test]
+fn pending_preparation_refuses_a_legacy_lookup_report() {
+    let scratch = tempfile::tempdir().unwrap();
+    let files = registry_files(&model());
+    let pending = prepare(&args(scratch.path()), &files).unwrap();
+    let journal = serde_json::to_value(pending).unwrap();
+    assert!(Pending::decode(&serde_json::to_vec(&journal).unwrap()).is_ok());
+
+    for mixed in [false, true] {
+        let mut old = journal.clone();
+        let report = old["report"].as_object_mut().unwrap();
+        report.insert("selectorProfile".into(), json!("by-code"));
+        if !mixed {
+            report.remove("lookup");
+        }
+        let error = Pending::decode(&serde_json::to_vec(&old).unwrap())
+            .err()
+            .expect("old journal is refused");
+        assert!(error.to_string().contains("release that wrote it"));
+    }
 }
 
 #[test]
@@ -309,7 +331,7 @@ fn required_unique_references_are_offered_prepared_and_exported_without_row_scop
     let files = registry_files(&model);
     let mut selected = args(scratch.path());
     selected.selector_field = Some("organization".into());
-    selected.selector_profile = "by-organization".into();
+    selected.lookup = "by-organization".into();
     selected.readable_fields.push("organization".into());
     row_scope(&mut selected, "label", "source_label", &json!("allowed"));
     let pending = prepare(&selected, &files).unwrap();
@@ -388,11 +410,21 @@ fn existing_unique_selector_and_lookup_grant_are_a_zero_ddl_successor() {
     let files = registry_files(&model());
     let pending = prepare(&args(scratch.path()), &files).unwrap();
     assert_eq!(pending.report["status"], "preview");
+    assert_eq!(pending.report["lookup"], "by-code");
+    assert!(pending.report.get("selectorProfile").is_none());
     assert_eq!(
         pending.report["scopes"],
         json!(["registry:source-reader:lookup"])
     );
     let mut successor_files = files.clone();
+    let candidate = yaml(&pending.registry.after);
+    assert_eq!(
+        candidate["recordTypes"]["record"]["lookups"],
+        json!([{"id":"by-code","fields":["code"]}])
+    );
+    assert!(candidate["recordTypes"]["record"]
+        .get("selectorProfiles")
+        .is_none());
     successor_files.insert("registry.yaml".into(), pending.registry.after);
     let changes = registry_breg::package::compiled_registry_change_set(
         &compile_files(&files),

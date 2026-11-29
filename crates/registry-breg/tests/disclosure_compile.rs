@@ -390,8 +390,7 @@ fn a_withheld_field_a_bound_profile_can_reach_is_refused() {
         json!(true);
     assert_refused(&export, "breg.disclosure.withheld-field-exposed", &path);
     let mut lookup = source();
-    lookup["recordTypes"]["person"]["selectorProfiles"] =
-        json!([{"id":"by-phone","fields":["phone"]}]);
+    lookup["recordTypes"]["person"]["lookups"] = json!([{"id":"by-phone","fields":["phone"]}]);
     lookup["accessProfiles"]["registrar"]["permissions"]["records"][0]["operations"] =
         json!(["get", "list", "lookup"]);
     lookup["accessProfiles"]["registrar"]["permissions"]["records"][0]["lookups"] =
@@ -2551,7 +2550,7 @@ fn evidence_project(exempt: &str) -> Value {
             {"id":"code","type":"string","minimumLength":1,"maximumLength":32,"required":true,"classification":"internal"},
             {"id":"status","type":"string","maximumLength":16,"classification":"internal"},
             {"id":"sealed","type":"boolean","classification":"internal"}],
-            "selectorProfiles":[{"id":"by-code","fields":["code"]}],
+            "lookups":[{"id":"by-code","fields":["code"]}],
             "disclosureConditions":{"hide-status": {"when":[{"type":"field-equals","field":"sealed","value":true}],
               "withhold":"fields","fields":["status"],"exemptProfiles":[exempt]}}}},
         "accessProfiles":{

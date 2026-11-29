@@ -350,6 +350,7 @@
       },
       "id": "entry",
       "indexes": {},
+      "lookups": {},
       "moduleOrigins": {},
       "mutationMode": "create-only",
       "mutationPolicy": {},
@@ -358,7 +359,6 @@
       "relationships": {},
       "revision": "sha256:bdcf1267345e2ee7cf42136ba3b21271700046a3f29cf2ead885559ebdc3109e",
       "route": "entries",
-      "selectorProfiles": {},
       "sourceModule": null,
       "temporal": null,
       "tombstone": false
@@ -366,7 +366,7 @@
   ],
   "registryId": "labelled-directory",
   "reviewAuthorities": [],
-  "revision": "sha256:e913a1299950c4d3f5792eefa7c7d456ef18090cefcafa596712b851a8e224c8",
+  "revision": "sha256:238f2a3e7546829bebc4120bb74d4a25d62c7c1877111a34069ab25402aed4f1",
   "statisticalDatasets": [
     {
       "accessProfiles": {
