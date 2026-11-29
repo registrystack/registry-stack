@@ -10,6 +10,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -861,6 +862,53 @@ class CiChangesTest(unittest.TestCase):
                     self.assertEqual(expected_status, rust_status)
                     self.assertEqual(rust_status, final_status)
 
+    def test_aggregates_require_rust_tests_when_they_cover_bregctl_wasm(
+        self,
+    ) -> None:
+        for job_name, variable in (
+            ("rust-result", "RUST_JOB_RESULTS"),
+            ("ci-result", "CI_JOB_RESULTS"),
+        ):
+            with self.subTest(aggregate=job_name):
+                job = self.workflow_jobs[job_name]
+                run = job["steps"][0]["run"]
+                script = run.removeprefix("python3 - <<'PY'\n").rsplit(
+                    "\nPY", 1
+                )[0]
+                results = {
+                    name: {"result": "success"}
+                    for name in self.normalized_needs(job)
+                }
+                results["changes"]["outputs"] = {
+                    "bregctl_wasm_in_rust": "true"
+                }
+                results["rust-tests"]["result"] = "skipped"
+
+                completed = subprocess.run(
+                    (sys.executable, "-c", script),
+                    env={variable: json.dumps(results)},
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(1, completed.returncode)
+                self.assertIn("rust-tests", completed.stderr)
+                self.assertIn("skipped", completed.stderr)
+
+    def test_breg_wasm_keeps_an_independent_bregctl_fallback(self) -> None:
+        steps = {
+            step["name"]: step for step in self.workflow_jobs["breg-wasm"]["steps"]
+        }
+        fallback = steps["Base Registry Engine tooling WASM suites"]
+        self.assertEqual(
+            "needs.changes.outputs.bregctl_wasm_in_rust != 'true'",
+            fallback["if"],
+        )
+        self.assertEqual(
+            "cargo test --locked -p registry-bregctl --features wasm",
+            folded_command(fallback),
+        )
+
     def test_config_conformance_inputs_select_the_conformance_gate(self) -> None:
         for path in (
             "crates/registry-breg-mcp/src/config.rs",
@@ -1142,6 +1190,86 @@ class CiChangesTest(unittest.TestCase):
         assigned = [package for packages in SHARDS.values() for package in packages]
         self.assertCountEqual(assigned, self.workspace.package_names)
         self.assertEqual(len(assigned), len(set(assigned)))
+
+    def test_developer_tools_starts_first_in_broad_and_sparse_matrices(self) -> None:
+        for name, paths, expected_shards in (
+            ("broad", (".github/workflows/ci.yml",), set(SHARDS)),
+            (
+                "sparse",
+                ("crates/registry-evidence/src/source.rs",),
+                {"casework", "developer-tools", "discovery", "evidence"},
+            ),
+        ):
+            with self.subTest(selection=name):
+                matrix = classify(self.workspace, paths)["rust_matrix"]["include"]
+                self.assertGreater(len(matrix), 1)
+                self.assertEqual("developer-tools", matrix[0]["name"])
+                self.assertEqual(expected_shards, {row["name"] for row in matrix})
+
+    def test_bregctl_wasm_coverage_tracks_the_selected_normal_rust_suite(
+        self,
+    ) -> None:
+        cases = (
+            (
+                "both",
+                (".github/workflows/ci.yml",),
+                {},
+                True,
+                True,
+            ),
+            (
+                "wasm-only",
+                ("crates/registry-evidence/src/source.rs",),
+                {},
+                True,
+                False,
+            ),
+            (
+                "rust-only",
+                ("crates/registry-bregctl/src/main.rs",),
+                {"pull_request": True},
+                False,
+                False,
+            ),
+            (
+                "neither",
+                ("docs/site/src/content/docs/reference/glossary.mdx",),
+                {},
+                False,
+                False,
+            ),
+        )
+        for name, paths, options, wasm_selected, covered_in_rust in cases:
+            with self.subTest(selection=name):
+                outputs = classify(self.workspace, paths, **options)
+                self.assertEqual(wasm_selected, outputs["breg_integration"])
+                self.assertEqual(
+                    covered_in_rust, outputs["bregctl_wasm_in_rust"]
+                )
+
+    def test_bregctl_wasm_coverage_fails_safe_on_manifest_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory, "Cargo.toml")
+            for name, text in (
+                ("wasm-not-default", '[features]\ndefault = ["schema"]\n'),
+                ("invalid", "[features\n"),
+            ):
+                with self.subTest(manifest=name):
+                    manifest.write_text(text, encoding="utf-8")
+                    outputs = classify(
+                        self.workspace,
+                        ("crates/registry-bregctl/src/main.rs",),
+                        bregctl_manifest_path=manifest,
+                    )
+                    self.assertFalse(outputs["bregctl_wasm_in_rust"])
+
+            missing = Path(directory, "missing.toml")
+            outputs = classify(
+                self.workspace,
+                ("crates/registry-bregctl/src/main.rs",),
+                bregctl_manifest_path=missing,
+            )
+            self.assertFalse(outputs["bregctl_wasm_in_rust"])
 
     def test_discovery_product_material_selects_the_complete_product_gate(self) -> None:
         outputs = classify(
@@ -3020,13 +3148,13 @@ class CiChangesTest(unittest.TestCase):
             {
                 "include": [
                     {
-                        "name": "mcp",
-                        "packages": ["registry-mcp"],
+                        "name": "developer-tools",
+                        "packages": ["registry-cli-docs"],
                         "all_features": False,
                     },
                     {
-                        "name": "developer-tools",
-                        "packages": ["registry-cli-docs"],
+                        "name": "mcp",
+                        "packages": ["registry-mcp"],
                         "all_features": False,
                     },
                 ]
@@ -3721,13 +3849,31 @@ on:
         build = next(
             step
             for step in steps
-            if step.get("run")
-            == "cargo build --locked -p registry-bregctl -p registry-caseworkctl -p registry-evidencectl -p registry-evidence --bins"
+            if step.get("name") == "Build the rstack dev hosts"
         )
         self.assertEqual(
             build.get("if"),
             "matrix.name == 'developer-tools' && contains(matrix.packages, 'registry-rstack')",
         )
+        arguments = shlex.split(folded_command(build))
+        self.assertEqual(["cargo", "build", "--locked", "--bins"], arguments[:4])
+        self.assertEqual(
+            {
+                "registry-adapterctl",
+                "registry-bregctl",
+                "registry-caseworkctl",
+                "registry-coordinator",
+                "registry-discoveryctl",
+                "registry-documentsctl",
+                "registry-evidence",
+                "registry-evidencectl",
+                "registry-messagingctl",
+                "registry-render",
+                "registry-schedulingctl",
+            },
+            set(arguments[5::2]),
+        )
+        self.assertTrue(all(option == "-p" for option in arguments[4::2]))
         self.assertLess(steps.index(build), names.index("Test affected packages"))
 
     def test_development_schema_drift_runs_in_the_conformance_job(self) -> None:
@@ -5158,6 +5304,13 @@ class RunCargoPackagesTest(unittest.TestCase):
     def test_rejects_shell_syntax_in_package_names(self) -> None:
         with self.assertRaisesRegex(ValueError, "invalid Cargo package name"):
             package_args('["registry-relay-v2; id"]')
+
+    def test_normal_rust_suite_preserves_package_default_features(self) -> None:
+        packages = package_args('["registry-bregctl"]')
+        self.assertEqual(
+            command_args("test", packages, False),
+            ["cargo", "test", "--locked", "-p", "registry-bregctl"],
+        )
 
 
 class DocsInstallTest(unittest.TestCase):

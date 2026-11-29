@@ -68,6 +68,7 @@ jobs:
       discovery_contracts: ${{ steps.filter.outputs.discovery_contracts }}
       breg_contracts: ${{ steps.filter.outputs.breg_contracts }}
       breg_integration: ${{ steps.filter.outputs.breg_integration }}
+      bregctl_wasm_in_rust: ${{ steps.filter.outputs.bregctl_wasm_in_rust }}
       breg_contracts_lanes: ${{ steps.filter.outputs.breg_contracts_lanes }}
       casework_postgres: ${{ steps.filter.outputs.casework_postgres }}
       scheduling_postgres: ${{ steps.filter.outputs.scheduling_postgres }}
@@ -881,14 +882,19 @@ jobs:
       # rstack, and fail with this command when they are missing.
       - name: Build the rstack dev hosts
         if: matrix.name == 'developer-tools' && contains(matrix.packages, 'registry-rstack')
-        run: cargo build --locked -p registry-bregctl -p registry-caseworkctl -p registry-evidencectl -p registry-evidence --bins
-
-      - name: Build the additional rstack dev hosts
-        if: matrix.name == 'developer-tools' && contains(matrix.packages, 'registry-rstack')
         run: |
-          cargo build --locked -p registry-messagingctl -p registry-schedulingctl --bins
-          cargo build --locked -p registry-documentsctl -p registry-coordinator -p registry-adapterctl --bins
-          cargo build --locked -p registry-render -p registry-discoveryctl --bins
+          cargo build --locked --bins \
+            -p registry-bregctl \
+            -p registry-caseworkctl \
+            -p registry-evidencectl \
+            -p registry-evidence \
+            -p registry-messagingctl \
+            -p registry-schedulingctl \
+            -p registry-documentsctl \
+            -p registry-coordinator \
+            -p registry-adapterctl \
+            -p registry-render \
+            -p registry-discoveryctl
 
       - name: Test affected packages
         run: python3 .github/scripts/run_cargo_packages.py test
@@ -2337,6 +2343,7 @@ jobs:
         run: cargo test --locked -p registry-breg --no-default-features --features runtime,tooling --test immediate_action_compiler --test hook_declaration
 
       - name: Base Registry Engine tooling WASM suites
+        if: needs.changes.outputs.bregctl_wasm_in_rust != 'true'
         run: cargo test --locked -p registry-bregctl --features wasm
 
       - name: Base Registry Engine WASM handler PostgreSQL journeys
@@ -2530,6 +2537,11 @@ jobs:
               for name, details in jobs.items()
               if details["result"] not in {"success", "skipped"}
           }
+          if (
+              jobs["changes"].get("outputs", {}).get("bregctl_wasm_in_rust") == "true"
+              and jobs["rust-tests"]["result"] != "success"
+          ):
+              failed["rust-tests"] = jobs["rust-tests"]["result"]
           if failed:
               print(f"Rust jobs did not pass: {failed}", file=sys.stderr)
               raise SystemExit(1)
@@ -4217,6 +4229,7 @@ jobs:
           # Review skips the heavy integration tier by design. Wherever the
           # classifier selected one of these jobs, a skip is a failure.
           selected_by = {
+              "rust-tests": "bregctl_wasm_in_rust",
               "breg-contracts": "breg_contracts",
               "breg-postgres-18": "breg_contracts",
               "breg-wasm": "breg_integration",
