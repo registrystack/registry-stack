@@ -14,6 +14,7 @@ import {
   startSessionGateway,
   type LocalIssuer,
 } from './fixtures.ts'
+import { fetchFixture, fixtureOrigin, readFixtureContract } from './fixture-http.ts'
 import type { LiveManifest } from './manifest.ts'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
@@ -113,7 +114,7 @@ async function freePort(): Promise<number> {
   return port
 }
 
-function writePrivateFile(path: string, content: string | Buffer): void {
+function writePrivateFile(path: string, content: string | Uint8Array): void {
   writeFileSync(path, content, { mode: 0o600 })
   chmodSync(path, 0o600)
 }
@@ -1183,6 +1184,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
     const mainManagedDb = mainReport.database?.mode === 'managed'
     tracker.recordRun(mainRunId, { clean: mainManagedDb })
     const mainUrls = mainReport.products
+    const adapterUrl = fixtureOrigin(mainUrls.adapter)
 
     // 3. Start rstack dev Run 2 (Evidence alone; needs no Docker or Postgres).
     throwIfAborted(signal)
@@ -1333,15 +1335,11 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
     // 7. Export the live Adapter's effective contract and start registry-mcp
     //    against the running Adapter binary.
     throwIfAborted(signal)
-    const adapterUrl = mainUrls.adapter!
-    const contractResponse = await fetch(`${adapterUrl}/.well-known/registry-adapter/effective-contract`, {
+    const contractResponse = await fetchFixture(adapterUrl, 'adapterContract', {
       headers: { authorization: `Bearer ${adapterReaderTokens.adapter!}` },
       signal,
     })
-    if (!contractResponse.ok) {
-      throw new Error(`Failed to fetch live Adapter effective contract: HTTP ${contractResponse.status}`)
-    }
-    const contractDocument = await contractResponse.json() as { digest: string }
+    const contractDocument = await readFixtureContract(contractResponse)
     const mcpPort = await freePort()
     const mcpOrigin = `http://127.0.0.1:${mcpPort}`
     const mcpResource = `${mcpOrigin}/mcp`
@@ -1351,7 +1349,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
     writePrivateFile(join(mcpSecrets, 'audit-key'), randomBytes(32))
     writePrivateFile(join(mcpSecrets, 'adapter-token'), adapterReaderTokens.adapter!)
     const contractFilePath = join(mcpDir, 'adapter-contract.json')
-    writePrivateFile(contractFilePath, JSON.stringify(contractDocument, null, 2))
+    writePrivateFile(contractFilePath, contractDocument.bytes)
     const mcpConfigPath = join(mcpDir, 'runtime.json')
     const mcpToolName = 'get_person'
     writePrivateFile(mcpConfigPath, JSON.stringify({
@@ -1586,7 +1584,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
         mcpCaller,
       },
       adapter: {
-        upstreamStatsUrl: dhis2.statsUrl,
+        upstreamOrigin: dhis2.origin,
         contractDigest: contractDocument.digest,
         personRecordId: 'EeBJ3Sn9uLg',
       },
