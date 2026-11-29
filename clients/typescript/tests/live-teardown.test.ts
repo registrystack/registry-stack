@@ -26,6 +26,13 @@ const runIdA = '11111111111111111111111111111111'
 const runIdB = '22222222222222222222222222222222'
 const projectKey = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 
+const surviveTerminationScript = [
+  'const fs = require("node:fs")',
+  'process.on("SIGTERM", () => {})',
+  'fs.writeFileSync(process.argv[1], "ready")',
+  'setTimeout(() => {}, 15_000)',
+].join('\n')
+
 function makeScratch(): { root: string; stateDir: string } {
   const root = mkdtempSync(join(tmpdir(), 'rstack-ts-teardown-test-'))
   const stateDir = join(root, 'rstack-state')
@@ -857,7 +864,8 @@ test('runLiveSuite settles when suite child fails to stop with no exit, runs fix
             process.execPath,
             [
               '-e',
-              `const fs = require("node:fs"); process.on("SIGTERM", () => {}); fs.writeFileSync(${JSON.stringify(readyMarker)}, "ready"); setTimeout(() => {}, 15_000);`,
+              surviveTerminationScript,
+              readyMarker,
             ],
             env,
             signal,
@@ -931,7 +939,8 @@ test('runLiveSuite settles when suite child fails to stop with no exit, runs fix
             process.execPath,
             [
               '-e',
-              `const fs = require("node:fs"); process.on("SIGTERM", () => {}); fs.writeFileSync(${JSON.stringify(readyMarker)}, "ready"); setTimeout(() => {}, 15_000);`,
+              surviveTerminationScript,
+              readyMarker,
             ],
             env,
             signal,

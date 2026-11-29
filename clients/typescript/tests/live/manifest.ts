@@ -39,7 +39,7 @@ export interface LiveManifest {
     readonly mcpCaller: string
   }
   readonly adapter: {
-    readonly upstreamStatsUrl: string
+    readonly upstreamOrigin: string
     readonly contractDigest: string
     readonly personRecordId: string
   }

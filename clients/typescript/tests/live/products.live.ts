@@ -13,6 +13,7 @@ import { Client as MessagingClient } from '../../generated/messaging.ts'
 import { Client as RenderClient } from '../../generated/render.ts'
 import { Client as SchedulingClient } from '../../generated/scheduling.ts'
 import { McpClient } from '../../mcp.ts'
+import { fetchFixture } from './fixture-http.ts'
 import type { LiveManifest } from './manifest.ts'
 
 export type LiveTestRegistrar = (name: string, fn: () => Promise<void>) => void
@@ -527,7 +528,9 @@ export function registerServerLiveMatrix(
     assert.equal(replayed.status, 201)
     assert.equal(replayed.idempotencyKey, created.idempotencyKey)
 
-    const stats = await (await fetch(manifest.adapter.upstreamStatsUrl)).json() as {
+    const statsResponse = await fetchFixture(manifest.adapter.upstreamOrigin, 'upstreamStats')
+    assert.equal(statsResponse.status, 200)
+    const stats = await statsResponse.json() as {
       createCounts: Record<string, number>
     }
     assert.equal(stats.createCounts[uid], 1, 'Adapter same-key retry must produce exactly one upstream create')

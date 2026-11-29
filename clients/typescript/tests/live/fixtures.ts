@@ -279,10 +279,8 @@ export async function startLocalIssuer(): Promise<LocalIssuer> {
         return
       }
       if (request.method === 'GET' && url.pathname === '/logout') {
-        const postLogout = url.searchParams.get('post_logout_redirect_uri')
-        if (postLogout) {
-          response.writeHead(302, { location: postLogout })
-          response.end()
+        if (url.searchParams.has('post_logout_redirect_uri')) {
+          sendJson(response, 400, { error: 'invalid_request' })
           return
         }
         response.writeHead(200)
@@ -321,7 +319,6 @@ export async function startLocalIssuer(): Promise<LocalIssuer> {
 
 export interface Dhis2Upstream {
   readonly origin: string
-  readonly statsUrl: string
   close(): Promise<void>
 }
 
@@ -422,7 +419,6 @@ export async function startDhis2Upstream(): Promise<Dhis2Upstream> {
   origin = await listen(server)
   return {
     origin,
-    statsUrl: `${origin}/__stats`,
     close: () => closeServer(server),
   }
 }
