@@ -469,7 +469,7 @@ async fn a_token_carrying_act_is_refused_and_an_exchange_without_one_is_not() {
         .await
         .err()
         .expect("a token carrying act is refused");
-    assert_eq!(error.code, "access.denied");
+    assert_eq!(error.code, "access.unauthenticated");
 
     // Without an actor the exchanged token keeps the service subject.
     let subject =

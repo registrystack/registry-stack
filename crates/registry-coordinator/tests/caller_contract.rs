@@ -140,11 +140,15 @@ fn signed(signer: &TokenSigner, fixture: &TokenFixture, issuer: &str, audience: 
         .into()
 }
 
-async fn refused(auth: &registry_coordinator::access::Authenticator, token: &str) -> FailedCheck {
+async fn refused(
+    auth: &registry_coordinator::access::Authenticator,
+    token: &str,
+    expected_code: &str,
+) -> FailedCheck {
     let Err(error) = auth.authenticate(token).await else {
         panic!("token was admitted")
     };
-    assert_eq!(error.code, "access.unauthenticated");
+    assert_eq!(error.code, expected_code);
     error.check.unwrap()
 }
 
@@ -181,7 +185,8 @@ async fn a_token_naming_one_issuer_signed_by_the_other_is_refused() {
     assert_eq!(
         refused(
             &r.auth().await,
-            &signed(&partner, &primary(), MAIN, "urn:main")
+            &signed(&partner, &primary(), MAIN, "urn:main"),
+            "access.unauthenticated",
         )
         .await,
         FailedCheck::TokenKey
@@ -195,7 +200,8 @@ async fn a_token_from_an_unconfigured_issuer_is_refused() {
     assert_eq!(
         refused(
             &r.auth().await,
-            &signed(&main, &primary(), PARTNER, "urn:main")
+            &signed(&main, &primary(), PARTNER, "urn:main"),
+            "access.unauthenticated",
         )
         .await,
         FailedCheck::TokenIssuer
@@ -366,7 +372,8 @@ async fn an_unlisted_client_is_refused() {
     assert_eq!(
         refused(
             &r.auth().await,
-            &signed(&signer, &fixture, MAIN, "urn:main")
+            &signed(&signer, &fixture, MAIN, "urn:main"),
+            "access.denied",
         )
         .await,
         FailedCheck::TokenClient
@@ -382,7 +389,8 @@ async fn a_policy_client_in_a_token_from_another_issuer_is_refused() {
     assert_eq!(
         refused(
             &r.auth().await,
-            &signed(&partner, &primary(), PARTNER, "urn:partner")
+            &signed(&partner, &primary(), PARTNER, "urn:partner"),
+            "access.denied",
         )
         .await,
         FailedCheck::TokenClient
@@ -760,7 +768,10 @@ async fn an_openid_only_policy_requires_a_declared_client_kind_for_an_identity_o
     let mut fixture = primary();
     claim_value(&mut fixture, "scope", json!("openid"));
     let raw = signed(&signer, &fixture, MAIN, "urn:main");
-    assert_eq!(refused(&r.auth().await, &raw).await, FailedCheck::ActorKind);
+    assert_eq!(
+        refused(&r.auth().await, &raw, "access.denied").await,
+        FailedCheck::ActorKind
+    );
     r.main()["clientActorKinds"] = json!({(PRIMARY_CLIENT): "service"});
     let caller = r.auth().await.authenticate(&raw).await.unwrap();
     caller
