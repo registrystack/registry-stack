@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.49.0 - 2026-12-01
+
 ### Operator and application changes
 
 - Runtime images overlay Debian 13 `libzstd1 1.5.7+dfsg-1+deb13u1` to fix

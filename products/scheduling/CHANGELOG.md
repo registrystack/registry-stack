@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.49.0 - 2026-12-01
+
 - Signed reminders require HTTPS or loopback HTTP in either posture. The
   fallback and all purpose URLs share this policy. For plain HTTP, reminders
   and observers accept `127.0.0.0/8`, `::1`, IPv4-mapped forms of `127.0.0.0/8`

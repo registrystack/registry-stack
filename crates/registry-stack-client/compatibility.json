@@ -6,8 +6,8 @@
   },
   "namespaces": {
     "discovery": {
-      "testedServerBaseline": "0.48.0",
-      "compatibleServerPatchLine": "0.48.x",
+      "testedServerBaseline": "0.49.0",
+      "compatibleServerPatchLine": "0.49.x",
       "responseCompatibility": {
         "additiveObjectMembers": "ignored-after-duplicate-key-rejection",
         "unknownProblemCodes": "http-status-only",
