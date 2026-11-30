@@ -4550,10 +4550,7 @@ holdPolicy:
                     assert_eq!(diagnostic.code, code);
                     assert_eq!(diagnostic.path, pointer);
                     let error = RuntimeConfig::load(&path, declared).unwrap_err();
-                    assert_eq!(
-                        refusal(&error),
-                        (code.to_owned(), pointer.clone())
-                    );
+                    assert_eq!(refusal(&error), (code.to_owned(), pointer.clone()));
                 }
             }
         }
