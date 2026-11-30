@@ -3547,6 +3547,14 @@ class RegistryReleaseTest(TestCase):
                 + "https://snapshot.debian.org/archive/debian-security/20261107T075304Z/"
                 + "pool/updates/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_arm64.deb "
                 + "/workspace/runtime-packages/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_arm64.deb",
+                "ADD --checksum=sha256:23a6f8a774d5dceda5f759b4ecdcdd652dfbefbf8271912e6a7ab0ee3250dc75 "
+                + "https://snapshot.debian.org/archive/debian-security/20261124T215723Z/"
+                + "pool/updates/main/libz/libzstd/libzstd1_1.5.7+dfsg-1+deb13u1_amd64.deb "
+                + "/workspace/runtime-packages/libzstd1_1.5.7+dfsg-1+deb13u1_amd64.deb",
+                "ADD --checksum=sha256:ab5ad90f986b315bfa12be50f438aa3453e32da3b29540844d2d847800d2ce08 "
+                + "https://snapshot.debian.org/archive/debian-security/20261124T215723Z/"
+                + "pool/updates/main/libz/libzstd/libzstd1_1.5.7+dfsg-1+deb13u1_arm64.deb "
+                + "/workspace/runtime-packages/libzstd1_1.5.7+dfsg-1+deb13u1_arm64.deb",
                 "COPY --from=runtime-root /workspace/runtime-root/ /",
             ],
             copy_instructions,

@@ -62,6 +62,16 @@ RUNTIME_PACKAGES = {
             "arm64": "0e41b3d7ad8ad7fcd36dd4d61ca91a70018478fc4af652e044f4be770784ddff",
         },
     },
+    "libzstd1": {
+        "archive": "debian-security",
+        "snapshot": "20261124T215723Z",
+        "pool": "pool/updates/main/libz/libzstd",
+        "version": "1.5.7+dfsg-1+deb13u1",
+        "sha256": {
+            "amd64": "23a6f8a774d5dceda5f759b4ecdcdd652dfbefbf8271912e6a7ab0ee3250dc75",
+            "arm64": "ab5ad90f986b315bfa12be50f438aa3453e32da3b29540844d2d847800d2ce08",
+        },
+    },
 }
 
 
