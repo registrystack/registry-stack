@@ -215,7 +215,7 @@ pub async fn fetch_discovery_for_issuer(
         .await
         .map_err(|error| refusal(OidcEndpoint::Issuer, error))?;
     let response = validated_url
-        .immediate_get()?
+        .read_only_get(DEFAULT_VALIDATED_FETCH_TIMEOUT, &[])?
         .timeout(cfg.discovery_timeout)
         .send()
         .await
@@ -354,7 +354,7 @@ pub async fn fetch_discovery_at_with_policy(
         .validate_for_immediate_fetch_with_timeout(&url, cfg.discovery_timeout)
         .await?;
     let resp = validated_url
-        .immediate_get()?
+        .read_only_get(DEFAULT_VALIDATED_FETCH_TIMEOUT, &[])?
         .timeout(cfg.discovery_timeout)
         .send()
         .await
@@ -922,10 +922,7 @@ impl JwksFetcher {
                     .validate_for_immediate_fetch_with_timeout(&url, self.config.request_timeout)
                     .await?;
                 let resp = validated_url
-                    .immediate_get_with_additional_roots(
-                        DEFAULT_VALIDATED_FETCH_TIMEOUT,
-                        additional_roots,
-                    )?
+                    .read_only_get(DEFAULT_VALIDATED_FETCH_TIMEOUT, additional_roots)?
                     .timeout(self.config.request_timeout)
                     .send()
                     .await

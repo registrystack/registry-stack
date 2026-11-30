@@ -271,6 +271,11 @@ search domains. Write the fully qualified name, such as
 - Requests built from `ValidatedFetchUrl` disable redirects and ignore proxy
   environment variables, so a redirect response cannot move the fetch to a URL
   that bypassed validation.
+- The generic request builders require verified HTTPS or exact loopback HTTP
+  because callers can add credentials. The explicit private-network and
+  non-loopback HTTP options still admit pinned reads through
+  `ValidatedFetchUrl::read_only_get`, which fixes the method to GET and
+  exposes no header or body customization. Configured CA roots require HTTPS.
 - Enabling private-network HTTP does not by itself allow link-local or cloud
   metadata targets. Keeping `deny_cloud_metadata = true` denies those ranges;
   set it to `false` only for explicit, trusted fixtures or deployments that

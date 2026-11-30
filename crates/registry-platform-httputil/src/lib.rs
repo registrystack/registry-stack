@@ -747,20 +747,26 @@ impl FetchUrlPolicy {
             }
         }
 
-        if url.scheme() == "http" {
-            let http_private_network_allowed = self.allow_http_private_network
-                && resolved
-                    .iter()
-                    .all(|ip| is_http_private_network_ip(*ip, !self.deny_cloud_metadata));
-            if !(localhost_allowed || http_private_network_allowed || self.allow_http_non_loopback)
-            {
-                return Err(FetchUrlError::HttpRequiresLoopback);
+        let transport = match url.scheme() {
+            "https" => FetchTransport::VerifiedHttps,
+            "http" if localhost_allowed => FetchTransport::Plaintext(PlaintextFetch::Loopback),
+            "http" => {
+                let private_network_allowed = self.allow_http_private_network
+                    && resolved
+                        .iter()
+                        .all(|ip| is_http_private_network_ip(*ip, !self.deny_cloud_metadata));
+                if !(private_network_allowed || self.allow_http_non_loopback) {
+                    return Err(FetchUrlError::HttpRequiresLoopback);
+                }
+                FetchTransport::Plaintext(PlaintextFetch::ReadOnly)
             }
-        }
+            _ => FetchTransport::Unsupported,
+        };
 
         Ok(ValidatedFetchUrl {
             url: url.clone(),
             resolved_addrs,
+            transport,
         })
     }
 
@@ -798,6 +804,36 @@ impl FetchUrlPolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FetchTransport {
+    VerifiedHttps,
+    Plaintext(PlaintextFetch),
+    // Preserve validation for a custom scheme allowlist. Only HTTP(S) builds.
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlaintextFetch {
+    Loopback,
+    ReadOnly,
+}
+
+/// A pinned GET whose method, URL, headers, and body cannot be changed.
+pub struct ReadOnlyFetch(reqwest::RequestBuilder);
+
+impl ReadOnlyFetch {
+    /// Override the request timeout, preserving the client's connect timeout.
+    #[must_use]
+    pub fn timeout(self, timeout: Duration) -> Self {
+        Self(self.0.timeout(timeout))
+    }
+
+    /// Send the pinned GET.
+    pub async fn send(self) -> Result<reqwest::Response, reqwest::Error> {
+        self.0.send().await
+    }
+}
+
 /// URL plus DNS evidence produced by [`FetchUrlPolicy`].
 ///
 /// Requests created from this value use reqwest's per-client DNS override to
@@ -808,6 +844,7 @@ impl FetchUrlPolicy {
 pub struct ValidatedFetchUrl {
     url: reqwest::Url,
     resolved_addrs: Vec<SocketAddr>,
+    transport: FetchTransport,
 }
 
 impl ValidatedFetchUrl {
@@ -817,7 +854,7 @@ impl ValidatedFetchUrl {
         &self.url
     }
 
-    /// Build an immediate GET request from this validated URL.
+    /// Build an immediate GET request for HTTPS or exact loopback HTTP.
     ///
     /// The returned request builder uses a short-lived client whose resolver is
     /// pinned to the socket addresses accepted by the policy check. Requests use
@@ -850,7 +887,23 @@ impl ValidatedFetchUrl {
         timeout: Duration,
         additional_roots: &[reqwest::Certificate],
     ) -> Result<reqwest::RequestBuilder, FetchUrlError> {
-        self.immediate_request_trusting(reqwest::Method::GET, timeout, additional_roots)
+        self.validate_configured_roots(!additional_roots.is_empty())?;
+        self.require_credential_capable_transport()?;
+        self.pinned_request(reqwest::Method::GET, timeout, additional_roots)
+    }
+
+    /// Build a pinned GET without caller headers or a body. Explicitly
+    /// admitted non-loopback HTTP is available only through read-only fetches.
+    pub fn read_only_get(
+        &self,
+        timeout: Duration,
+        additional_roots: &[reqwest::Certificate],
+    ) -> Result<ReadOnlyFetch, FetchUrlError> {
+        Ok(ReadOnlyFetch(self.pinned_request(
+            reqwest::Method::GET,
+            timeout,
+            additional_roots,
+        )?))
     }
 
     /// Build an immediate POST using the hardened service-client options while
@@ -866,24 +919,8 @@ impl ValidatedFetchUrl {
         user_agent: Option<&str>,
         trusted_root_certificates: Option<&[u8]>,
     ) -> Result<reqwest::RequestBuilder, FetchUrlError> {
-        self.immediate_request_with_outbound_options(
-            reqwest::Method::POST,
-            request_timeout,
-            connect_timeout,
-            user_agent,
-            trusted_root_certificates,
-        )
-    }
-
-    fn immediate_request_with_outbound_options(
-        &self,
-        method: reqwest::Method,
-        request_timeout: Duration,
-        connect_timeout: Duration,
-        user_agent: Option<&str>,
-        trusted_root_certificates: Option<&[u8]>,
-    ) -> Result<reqwest::RequestBuilder, FetchUrlError> {
         self.validate_configured_roots(trusted_root_certificates.is_some())?;
+        self.require_credential_capable_transport()?;
         let host = self
             .url
             .host_str()
@@ -899,12 +936,21 @@ impl ValidatedFetchUrl {
         if let Some(certificates) = trusted_root_certificates {
             builder = builder.trusted_root_certificates(certificates.to_vec());
         }
-        let client = builder
-            .try_build()
-            .map_err(FetchUrlError::OutboundClientBuild)?;
-        Ok(client
-            .request(method, self.url.clone())
-            .timeout(request_timeout))
+        match self.transport {
+            FetchTransport::VerifiedHttps => {
+                let client = builder
+                    .try_build_from(reqwest::Client::builder().https_only(true))
+                    .map_err(FetchUrlError::OutboundClientBuild)?;
+                Ok(client.post(self.url.clone()).timeout(request_timeout))
+            }
+            FetchTransport::Plaintext(PlaintextFetch::Loopback) => {
+                let client = builder
+                    .try_build()
+                    .map_err(FetchUrlError::OutboundClientBuild)?;
+                Ok(client.post(self.url.clone()).timeout(request_timeout))
+            }
+            _ => Err(self.scheme_denied()),
+        }
     }
 
     /// Build an immediate request with an explicit request timeout.
@@ -913,10 +959,11 @@ impl ValidatedFetchUrl {
         method: reqwest::Method,
         timeout: Duration,
     ) -> Result<reqwest::RequestBuilder, FetchUrlError> {
-        self.immediate_request_trusting(method, timeout, &[])
+        self.require_credential_capable_transport()?;
+        self.pinned_request(method, timeout, &[])
     }
 
-    fn immediate_request_trusting(
+    fn pinned_request(
         &self,
         method: reqwest::Method,
         timeout: Duration,
@@ -928,20 +975,53 @@ impl ValidatedFetchUrl {
             .host_str()
             .ok_or(FetchUrlError::MissingHost)?
             .to_string();
-        let mut builder = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .timeout(timeout)
             .connect_timeout(timeout.min(DEFAULT_VALIDATED_FETCH_CONNECT_TIMEOUT))
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .retry(reqwest::retry::never())
             .pool_max_idle_per_host(0)
-            .https_only(!additional_roots.is_empty())
             .resolve_to_addrs(&host, &self.resolved_addrs);
-        for root in additional_roots {
-            builder = builder.add_root_certificate(root.clone());
+        match self.transport {
+            FetchTransport::VerifiedHttps if self.url.scheme() == "https" => {
+                let mut builder = builder.https_only(true);
+                for root in additional_roots {
+                    builder = builder.add_root_certificate(root.clone());
+                }
+                let client = builder.build().map_err(FetchUrlError::ClientBuild)?;
+                Ok(client.request(method, self.url.clone()).timeout(timeout))
+            }
+            FetchTransport::Plaintext(plaintext) if self.url.scheme() == "http" => {
+                let method = match plaintext {
+                    PlaintextFetch::Loopback => method,
+                    PlaintextFetch::ReadOnly if method == reqwest::Method::GET => method,
+                    PlaintextFetch::ReadOnly => return Err(FetchUrlError::HttpRequiresLoopback),
+                };
+                let client = builder.build().map_err(FetchUrlError::ClientBuild)?;
+                Ok(client.request(method, self.url.clone()).timeout(timeout))
+            }
+            _ => Err(self.scheme_denied()),
         }
-        let client = builder.build().map_err(FetchUrlError::ClientBuild)?;
-        Ok(client.request(method, self.url.clone()).timeout(timeout))
+    }
+
+    fn require_credential_capable_transport(&self) -> Result<(), FetchUrlError> {
+        match self.transport {
+            FetchTransport::VerifiedHttps if self.url.scheme() == "https" => Ok(()),
+            FetchTransport::Plaintext(PlaintextFetch::Loopback) if self.url.scheme() == "http" => {
+                Ok(())
+            }
+            FetchTransport::Plaintext(PlaintextFetch::ReadOnly) if self.url.scheme() == "http" => {
+                Err(FetchUrlError::HttpRequiresLoopback)
+            }
+            _ => Err(self.scheme_denied()),
+        }
+    }
+
+    fn scheme_denied(&self) -> FetchUrlError {
+        FetchUrlError::SchemeDenied {
+            scheme: self.url.scheme().to_owned(),
+        }
     }
 
     fn validate_configured_roots(&self, configured: bool) -> Result<(), FetchUrlError> {
@@ -2417,6 +2497,73 @@ mod tests {
     }
 
     #[test]
+    fn non_loopback_plaintext_cannot_build_credential_capable_requests() {
+        let mut policy = FetchUrlPolicy::https_or_loopback();
+        policy.allow_http_private_network = true;
+        policy.deny_private_ranges = false;
+        let timeout = Duration::from_secs(1);
+
+        for (raw, allow_non_loopback) in [
+            ("http://10.0.0.1/token", false),
+            ("http://93.184.216.34/token", true),
+        ] {
+            policy.allow_http_non_loopback = allow_non_loopback;
+            let url = reqwest::Url::parse(raw).expect("url parses");
+            let validated = policy
+                .validate_dns_pinned_for_immediate_fetch(&url)
+                .expect("explicit policy admits plaintext reads");
+            let read = validated
+                .read_only_get(timeout, &[])
+                .expect("read-only GET builds")
+                .0
+                .build()
+                .expect("request builds");
+            assert_eq!(read.method(), reqwest::Method::GET);
+            assert_eq!(read.url(), &url);
+            assert!(read.headers().is_empty());
+            assert!(read.body().is_none());
+            assert!(matches!(
+                validated.immediate_get(),
+                Err(FetchUrlError::HttpRequiresLoopback)
+            ));
+            assert!(matches!(
+                validated.immediate_request_with_timeout(reqwest::Method::POST, timeout),
+                Err(FetchUrlError::HttpRequiresLoopback)
+            ));
+            assert!(matches!(
+                validated.immediate_post_with_outbound_options(
+                    timeout,
+                    timeout,
+                    Some("fixture"),
+                    None
+                ),
+                Err(FetchUrlError::HttpRequiresLoopback)
+            ));
+            assert!(matches!(
+                validated.immediate_post_with_outbound_options(
+                    timeout,
+                    timeout,
+                    Some("fixture"),
+                    Some(&[])
+                ),
+                Err(FetchUrlError::OutboundClientBuild(
+                    OutboundClientBuildError::ConfiguredRootsRequireHttps
+                ))
+            ));
+        }
+    }
+
+    #[test]
+    fn validated_https_cannot_be_reused_for_http() {
+        let url = reqwest::Url::parse("https://93.184.216.34/").expect("url parses");
+        let mut validated = FetchUrlPolicy::strict()
+            .validate_dns_pinned_for_immediate_fetch(&url)
+            .expect("HTTPS is allowed");
+        validated.url.set_scheme("http").expect("scheme changes");
+        assert!(validated.immediate_get().is_err());
+    }
+
+    #[test]
     fn immediate_get_builds_request_from_validated_url() {
         let url = reqwest::Url::parse("https://93.184.216.34/jwks").expect("url parses");
         let validated = FetchUrlPolicy::strict()
@@ -2457,10 +2604,11 @@ mod tests {
         let validated = ValidatedFetchUrl {
             url,
             resolved_addrs: vec![addr],
+            transport: FetchTransport::Plaintext(PlaintextFetch::ReadOnly),
         };
 
         let response = validated
-            .immediate_get()
+            .read_only_get(DEFAULT_VALIDATED_FETCH_TIMEOUT, &[])
             .expect("pinned request builds")
             .send()
             .await
@@ -2487,10 +2635,11 @@ mod tests {
         let validated = ValidatedFetchUrl {
             url,
             resolved_addrs: vec![addr],
+            transport: FetchTransport::Plaintext(PlaintextFetch::ReadOnly),
         };
 
         let response = validated
-            .immediate_get()
+            .read_only_get(DEFAULT_VALIDATED_FETCH_TIMEOUT, &[])
             .expect("pinned request builds")
             .send()
             .await
