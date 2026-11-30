@@ -336,10 +336,11 @@ cutover. `v0.43.0` continued this forward path from `v0.42.0`. `v0.45.0` retired
 Source form (`http-json`, `sqlite-extract`) for Adapter packs: it refuses a `v0.44.0` project with
 `evidence.project.source-acquisition-retired`, and the project moves forward only by the
 [retired Source project steps](https://github.com/registrystack/registry-stack/blob/main/products/evidence/reference/authoring-projects/CONFIG.md#migrate-a-retired-source-project).
-For the transition from `v0.48.0`, retain the previous Evidence authority store and its active
-and sealed audit files byte-intact for inspection with the matching version. Migrate a copy of
-the authored project and target, rebuild the bundle, activate regenerated authority in a fresh
-root, and start a fresh audit stream as [the upgrade runbook](../../operate/advanced/upgrade-and-retire/#upgrade-in-this-order)
+For the transition from `v0.48.0`, retain the previous Evidence authority store and the active
+and sealed files for both the service and activation audit streams byte-intact. Read authority
+history with the matching binary and inspect the JSON Lines against that release's audit contracts.
+Migrate a copy of the authored project and target, rebuild the bundle, activate regenerated authority
+in a fresh root, and start fresh audit streams as [the upgrade runbook](../../operate/advanced/upgrade-and-retire/#upgrade-in-this-order)
 describes. The current predecessor rehearsal starts at `v0.48.0`. Bring older retained state
 through each intervening release first.
 

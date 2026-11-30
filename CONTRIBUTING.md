@@ -239,10 +239,11 @@ Every pull request should make the review path clear:
   each refusal until its format's next stable version.
   `FORWARD_PATH_FLOOR` in `release/scripts/rehearse-upgrade.py` names the
   earliest predecessor covered by this rehearsal, v0.48.0. For the Evidence
-  transition, keep the v0.48.0 authority store and active and sealed audit files
-  byte-intact and readable with v0.48.0. Rebuild the migrated project and target,
-  activate the regenerated authority in a fresh root, and start a fresh audit
-  stream. Messaging continues its retained state, and
+  transition, keep the v0.48.0 authority store and the active and sealed files
+  of both audit streams byte-intact and readable. Use v0.48.0 for authority
+  history and its audit contracts to inspect the JSON Lines. Rebuild the
+  migrated project and target, activate the regenerated authority in a fresh
+  root, and start fresh service and activation audit streams. Messaging continues its retained state, and
   [`api-stability.mdx`](docs/site/src/content/docs/reference/api-stability.mdx)
   states the promise for operators.
 
