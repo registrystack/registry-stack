@@ -328,6 +328,10 @@ it is listed with them.
   fallback share the same destination origin and private CIDR allowlist. Trust the network path
   and receiver to handle appointment data. Standard Webhooks authenticates the signed message to
   the receiver. Plaintext exposes the payload and signature to anyone who can observe that path.
+  Scheduling treats an unsigned `2xx` status as acceptance and stops retrying. A forged status
+  can mark a reminder delivered even if the intended receiver never accepted it.
+  A forged terminal refusal can stop retries as well. Use verified HTTPS unless you trust the
+  intermediaries and return path to preserve the integrity of the receiver's response.
   Configure a distinct signing key for each reminder and hook
   destination, including each configured reminder purpose. See the
   [delivery signing guide](../../reference/delivery-signing/) for destination key isolation,
@@ -336,6 +340,7 @@ it is listed with them.
 
 {/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-24,
     SCHEDULING-SEC-38;
+    crates/registry-scheduling/src/runtime/intents.rs IntentTransport;
     crates/registry-scheduling/tests/postgres_commitments.rs
     a_signed_reminder_uses_the_standard_webhooks_delivery_contract;
     crates/registry-scheduling/src/config.rs signed_reminder_transport_applies_to_fallback_and_purposes_in_both_postures. */}
