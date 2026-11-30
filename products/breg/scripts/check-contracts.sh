@@ -21,5 +21,6 @@ python3 "$script_dir/../examples/external-views/test_source.py"
 python3 "$script_dir/../loadtest/external-views/test_scale.py"
 python3 "$script_dir/../loadtest/external-views/test_runners.py"
 python3 -m unittest discover -s "$script_dir/../acceptance/reviewed-evidence-journey/tests"
+python3 -m unittest discover -s "$script_dir/../examples/payment-fee-issuance/tests"
 
 echo "Base Registry Engine product contracts passed"
