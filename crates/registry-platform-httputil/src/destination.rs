@@ -8265,7 +8265,7 @@ mod tests {
                 .unwrap();
                 let response = policy.send(request, Duration::from_secs(2)).await;
                 if answer != "unmarked" && peer_policy == crate::PeerPolicy::RefuseDevelopmentPeer {
-                    let error = response.err().expect("the marked response is refused");
+                    let error = response.expect_err("the marked response is refused");
                     assert_eq!(error, DestinationSendError::DevelopmentPeer);
                     assert_eq!(
                         error.delivery_certainty(),
