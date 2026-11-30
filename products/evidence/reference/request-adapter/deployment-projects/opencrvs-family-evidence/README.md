@@ -1,7 +1,9 @@
-# OpenCRVS family legacy conformance snapshot
+# OpenCRVS family captured conformance snapshot
 
-This legacy conformance snapshot preserves the closed `bundle/`, including
+This captured conformance snapshot preserves the closed `bundle/`, including
 `SHA256SUMS`, and the companion `runtime.yaml`. Keep them unchanged.
+The embedded Adapter pack preserves the intermediate Registry Record contract
+used when the bundle was sealed.
 For a new integration, start with the [OpenCRVS event search source recipe](../../../../source-recipes/opencrvs-event-search/README.md).
 
 This complete target bundle uses one uniquely resolved registered birth event

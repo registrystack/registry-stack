@@ -428,7 +428,7 @@ configuration and synthetic issuer.
 
 ```sh
 rstack breg check household-registry-2
-RUN_DIR="$(dirname "$(awk '$1 == "Logs" {print $2}' household-registry/dev-run.txt)")"
+RUN_DIR="$(dirname "$(sed -n 's/^[[:space:]]*Logs[[:space:]]\{1,\}//p' household-registry/dev-run.txt)")"
 rstack breg diff household-registry-2 --runtime-config "$RUN_DIR/breg-runtime.yaml" --posture development
 ```
 

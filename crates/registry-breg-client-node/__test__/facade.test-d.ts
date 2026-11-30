@@ -281,7 +281,7 @@ client.continueList({
   skiptoken: 'opaque',
   format: 'json',
   datasetIdentifier: 'people',
-  recordTypeId: 'person',
+  recordTypeIdentifier: 'person',
 })
 // @ts-expect-error Relay-only record members are not promised by BReg.
 record.data.lifecycleState.toUpperCase()

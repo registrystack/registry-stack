@@ -221,6 +221,104 @@ fn opencrvs_reference_compiles_its_exact_captured_pack() {
 }
 
 #[test]
+fn maintained_opencrvs_routes_compile_through_evidence() {
+    use registry_adapter_core::{AdapterPack, ADAPTER_PACK_API_VERSION, ADAPTER_PACK_KIND};
+    use registry_evidence::{
+        bundle::{evidence_package_limits, Bundle},
+        config::{Posture, EVIDENCE_BUNDLE_FORMAT},
+        fixture_source::compile_sources,
+    };
+    use registry_platform_config::{package, sha256_uri, verify_package};
+    use registry_platform_yaml::{ApiVersion, EnvelopeRule, Expect, FormatSpec, Reader};
+    use std::{collections::BTreeMap, fs, path::PathBuf};
+
+    const PACK_FORMAT: FormatSpec<'static> = FormatSpec {
+        kind: ADAPTER_PACK_KIND,
+        envelope: EnvelopeRule::ApiVersionKind {
+            api_versions: &[ApiVersion::current(ADAPTER_PACK_API_VERSION)],
+            retired_api_versions: &[],
+        },
+        removed_keys: &[],
+    };
+
+    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let captured = repository.join("products/evidence/reference/request-adapter/deployment-projects/opencrvs-family-evidence/bundle");
+    let maintained = repository.join("products/adapter/packs/opencrvs-events");
+    let limits = evidence_package_limits();
+    let verified = verify_package(&captured, &limits, "evidencectl package")
+        .expect("verify the captured Evidence package");
+    let mut files = verified
+        .files()
+        .filter(|path| {
+            !package::is_envelope_file(path) && !path.starts_with("adapter-packs/opencrvs-events/")
+        })
+        .map(|path| {
+            (
+                path.to_owned(),
+                fs::read(captured.join(path)).expect("read verified Evidence package member"),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+
+    let pack_bytes = fs::read(maintained.join("pack.yaml")).expect("read maintained OpenCRVS pack");
+    let pack = Reader::new("pack.yaml")
+        .decode::<AdapterPack>(&pack_bytes, &Expect::one(&PACK_FORMAT))
+        .expect("decode maintained OpenCRVS pack")
+        .value;
+    let digest = sha256_uri(&pack_bytes);
+    let hex = digest
+        .strip_prefix("sha256:")
+        .expect("computed SHA-256 URI");
+    let prefix = format!("adapter-packs/opencrvs-events/{hex}");
+    for artifact in pack.pinned_files() {
+        files.insert(
+            format!("{prefix}/{}", artifact.path),
+            fs::read(maintained.join(&artifact.path)).expect("read maintained OpenCRVS artifact"),
+        );
+    }
+    files.insert(format!("{prefix}/pack.yaml"), pack_bytes);
+
+    // Reuse the reviewed Evidence bindings and policy in a disposable package.
+    let mut config = Reader::new("evidence.yaml")
+        .decode::<serde_json::Value>(
+            &files["evidence.yaml"],
+            &Expect::one(&EVIDENCE_BUNDLE_FORMAT),
+        )
+        .expect("decode captured Evidence config")
+        .value;
+    let source_ids = ["registered-birth-date", "registered-birth-parents"];
+    for id in source_ids {
+        let pin = &mut config["sources"][id]["pack"];
+        pin["digest"] = json!(digest);
+        pin["artifactPrefix"] = json!(prefix);
+    }
+    files.insert(
+        "evidence.yaml".to_owned(),
+        serde_norway::to_string(&config)
+            .expect("encode test Evidence config")
+            .into_bytes(),
+    );
+
+    let scratch = tempfile::tempdir().expect("temporary maintained-pack check");
+    let root = scratch.path().join("bundle");
+    let verified = package::write_package(
+        &root,
+        &files,
+        verified.revision(),
+        &limits,
+        "evidencectl package",
+    )
+    .expect("seal the disposable Evidence package");
+    let bundle = Bundle::load_as_found(&root, &verified)
+        .expect("load Evidence bindings for the maintained OpenCRVS pack");
+    let compiled = compile_sources(&bundle, Posture::Production)
+        .expect("compile maintained OpenCRVS routes through Evidence");
+    for id in source_ids {
+        assert!(compiled.contains_key(id), "missing compiled source {id}");
+    }
+}
+
+#[test]
 fn reference_fixture_reader_accepts_the_complete_acquisition_transcript() {
     use registry_evidence::{config::AssuranceProfile, fixture::read_fixture};
     let fixture = b"apiVersion: id.registrystack.org/formats/evidence/fixture/v1alpha1\nkind: EvidenceFixture\nsyntheticOnly: true\ncommon: {}\nprivacyExpectation: {}\ncases:\n  - id: positive\n    acquisition: {intercepts: [], exchanges: []}\n    expected: {lookup: match, signed: true, derivationRuns: true}\n";

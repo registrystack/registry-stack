@@ -56,13 +56,18 @@ fn projected_bundle() -> (TempDir, Bundle) {
     let mut config: Value =
         serde_norway::from_slice(&fs::read(&config_path).expect("read copied Evidence config"))
             .expect("parse copied Evidence config");
+    let maintained_pack_dir = repository.join("products/adapter/packs/dhis2-tracker");
     let maintained_pack =
-        fs::read(repository.join("products/adapter/packs/dhis2-tracker/pack.yaml"))
-            .expect("read maintained DHIS2 pack");
+        fs::read(maintained_pack_dir.join("pack.yaml")).expect("read maintained DHIS2 pack");
     let pack_digest = registry_platform_config::sha256_uri(&maintained_pack);
     let pack_hex = pack_digest
         .strip_prefix("sha256:")
         .expect("computed digest uses sha256 URI form");
+    let prefix = format!("adapter-packs/dhis2-tracker/{pack_hex}");
+    let projected_pack_dir = temporary.path().join(&prefix);
+    if !projected_pack_dir.exists() {
+        copy_tree(&maintained_pack_dir, &projected_pack_dir);
+    }
     let projection = br#"fn project_facts(source) {
     let date_of_birth = ();
     for attribute in source.attributes {
@@ -82,7 +87,7 @@ fn projected_bundle() -> (TempDir, Bundle) {
             "id": "dhis2-tracker",
             "version": "1",
             "digest": pack_digest,
-            "artifactPrefix": format!("adapter-packs/dhis2-tracker/{pack_hex}")
+            "artifactPrefix": prefix
         },
         "route": "evidence-native-entity",
         "connection": "population-tracker",

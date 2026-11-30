@@ -1,6 +1,6 @@
-# Protected-read legacy conformance snapshot
+# Protected-read captured conformance snapshot
 
-This legacy conformance snapshot preserves the closed `bundle/`, including
+This captured conformance snapshot preserves the closed `bundle/`, including
 `SHA256SUMS`, and the companion `runtime.yaml`. Keep them unchanged.
 For a new residence-region assertion, start with the [standalone Evidence example](../../../../examples/standalone/README.md).
 
@@ -8,10 +8,12 @@ This complete target bundle reads a protected, scoped, read-only registry API
 rather than a registry product's own API, and supports one minimum-disclosure
 requirement: residence region as a coarse controlled code.
 
-The fixture preserves the response shape of historical Registry Relay V2
-releases. Relay is retired from maintained Registry Stack. For a new protected
-read, review a maintained source that projects fields, filters by an exact
-reference, and reports whether the result page is complete.
+The fixture preserves a historical Registry Relay V2 response using an
+intermediate Registry Record contract. It uses `recordId` alongside
+`revisionIdentifier`, `registryIdentifier`, `datasetIdentifier`, and
+`recordTypeIdentifier`. Relay is retired from maintained Registry Stack.
+For a new protected read, review a maintained source that projects fields,
+filters by an exact reference, and reports whether the result page is complete.
 
 ## Lookup shape
 

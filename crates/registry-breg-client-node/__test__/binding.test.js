@@ -46,9 +46,9 @@ before(async () => {
         items: [],
         pageInfo: { nextCursor: null },
         meta: {
-          registryIdentifier: 'test-registry',
-          datasetIdentifier: 'people',
-          recordTypeIdentifier: 'person',
+          registryId: 'test-registry',
+          datasetId: 'people',
+          recordTypeId: 'person',
         },
       }));
     }

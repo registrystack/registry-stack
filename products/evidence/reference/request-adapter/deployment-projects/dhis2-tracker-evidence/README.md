@@ -1,7 +1,9 @@
-# DHIS2 Tracker legacy conformance snapshot
+# DHIS2 Tracker captured conformance snapshot
 
-This legacy conformance snapshot preserves the closed `bundle/`, including
+This captured conformance snapshot preserves the closed `bundle/`, including
 `SHA256SUMS`, and the companion `runtime.yaml`. Keep them unchanged.
+The embedded Adapter pack preserves the intermediate Registry Record contract
+used when the bundle was sealed.
 For a new integration, start with the [DHIS2 Tracker source recipe](../../../../source-recipes/dhis2-tracker/README.md).
 
 This complete target bundle uses two DHIS2 Tracker programmes for two separate
