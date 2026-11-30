@@ -74,7 +74,7 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
 2. Run one replica.
    A second replica has a different session store and cannot accept the first replica's cookies.
 3. Keep the check listener unreachable from browsers and every caller except the gateway.
-   Run the gateway and Session listeners on the same host or in the same pod.
+   The gateway reaches both Session listeners over cleartext HTTP, so run them on the same host or in the same pod.
    A private bind alone does not establish that restriction.
 4. Regenerate the gateway fragments after every runtime change.
    Splice them and verify the assembled static configuration before deploying it.

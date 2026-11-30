@@ -5,32 +5,40 @@
 - BREAKING: A valid token whose caller is not admitted (its kind or its client) answers 403 instead of 401. Configuration-refused issuer key sources (`KeySourceUnavailable`) answer 503 `service.unavailable` alongside live key-source outages. Migration: Clients that retried or re-authenticated on 401 treat 403 as final, and operators diagnosing 503 key-source refusals inspect issuer key-source configuration alongside network availability.
 - BREAKING: Production runtimes refuse bearer tokens carrying `registry_posture: development` on every route with HTTP 401 `authentication.refused`. Development runtimes accept them. Migration: Point production Messaging deployments at production token issuers.
 
-- Verify external-issuer delivery and operator submit refusal in the shared-issuer journey.
+- The shared-issuer journey checks external-issuer delivery and refusal when an operator tries to submit a message.
 
 - Clean up managed project data through `rstack dev` after fixture runs.
 - `messaging` refuses repeated `--posture` flags, including flags on both sides of `serve`.
 
 - The Node and Python clients accept development peers by default and offer a configuration option to reject them.
 
-- BREAKING: Use `rstack dev` for local Messaging runs. The `messagingctl dev` command and legacy session-state format are retired.
+- BREAKING: The `messagingctl dev` command and its session-state format are retired. Migration: Start a fresh local Messaging run with `rstack dev start`.
 
 - BREAKING: Rust client configurations take a peer policy in `MessagingClientConfig::new`. Migration: pass `PeerPolicy::AcceptDevelopmentPeer` in application code and the runtime's policy in runtimes.
 - Under `database.transport: loopback-plaintext` or `private-network-plaintext`, the database connection goes to the numeric addresses its host check accepted at startup. A host name such as `localhost` is no longer looked up again for each connection, so a later, different answer cannot send the connection to an address that was not checked.
-- Under `database.transport: loopback-plaintext` or `private-network-plaintext`, a keyword connection string host written as an IP address in brackets, such as `host=[::1]` or `host=[127.0.0.1]`, is skipped when the transport otherwise permits it and the driver would dial it, as the driver itself fails that entry and tries the next. When no other host is left, the connection is refused when it is configured, with `platform.database.bracketed-host` naming the address. Write `host=::1`. When a keyword host has an authored `hostaddr`, the connection still uses that `hostaddr`. A bracketed IPv6 address in a URL, such as `postgresql://app@[::1]/registry`, still works.
-
-- `messagingctl provision` reports all diagnostics returned by its runtime configuration loader.
+- BREAKING: Under `database.transport: loopback-plaintext` or `private-network-plaintext`, a keyword connection string host written as an IP address in brackets, such as `host=[::1]` or `host=[127.0.0.1]`, is skipped when the transport otherwise permits it and the driver would dial it, as the driver itself fails that entry and tries the next. When no other host is left, the connection is refused when it is configured, with `platform.database.bracketed-host` naming the address. When a keyword host has an authored `hostaddr`, the connection still uses that `hostaddr`. A bracketed IPv6 address in a URL, such as `postgresql://app@[::1]/registry`, still works. Migration: Remove brackets from IP addresses in keyword `host` values, for example `host=::1`.
 
 - BREAKING: An undeclared posture is production. Runtime files with development settings are refused. Migration: Set REGISTRY_STACK_POSTURE=development for laptop and test runs; rstack dev sets it for you.
 - BREAKING: `check` reports development settings as errors when no posture is declared. Migration: Pass --posture development, or set REGISTRY_STACK_POSTURE, when checking a laptop file.
-- BREAKING: Use `loopback-plaintext` to bind a plaintext listener to loopback in either posture. Migration: Write tlsTermination: loopback-plaintext; settings it used to relax now follow the posture.
+- BREAKING: Settings that previously depended on the listener now follow the posture. Migration: Use `tlsTermination: loopback-plaintext` for loopback placement and declare development explicitly when you need its settings.
 - BREAKING: Issuer `allowInsecureHttp: true` requires development. Migration: Delete allowInsecureHttp where the issuer is on loopback: no setting is needed in any posture.
-- BREAKING: SMTP plaintext to a loopback relay uses `loopback-plaintext` in either posture. Migration: Write tls: loopback-plaintext.
+- BREAKING: SMTP plaintext to a loopback relay uses `loopback-plaintext` in either posture. Migration: Write `tls: loopback-plaintext` in place of `tls: development-loopback`.
 - BREAKING: Plaintext PostgreSQL on a private address requires development. The test-only plaintext diagnostic becomes `platform.database.test-only-plaintext`. Migration: Use database.transport: private-network-plaintext for a database container beside the product. Update scripts that match the old codes.
 - BREAKING: Activation records the deployment posture. Existing rows read as production. Migration: Recreate development databases: a fresh apply is the way.
 - BREAKING: Successful `/ready` replies include `posture` and `developmentSettings` in JSON. Migration: No change for probes that read the status code.
 - BREAKING: Audit lines include the process posture. Migration: Audit readers with a closed line parser accept the posture member.
 - BREAKING: Development responses carry `Registry-Posture: development`, and production peers refuse development responses. Migration: Point production runtimes at production peers.
-- BREAKING: The runtime accepts tokens from an issuer set. `authentication.oidc` holds `issuers`, keyed by issuer id, and each entry carries `issuer`, `audience`, `allowedClients`, `jwksSource`, `allowInsecureHttp`, `scopeClaim`, `accessTokenType`, `actorKind`, `clientActorKinds` and `assertionIssuers`. A client belongs to one issuer, and the lists of all entries together cover every client an access profile names. Messaging refuses `allowedClients: unrestricted` in every entry. Migration: Move the members of `authentication.oidc` under `authentication.oidc.issuers.<id>`.
+- BREAKING: The runtime accepts tokens from an issuer set. `authentication.oidc` holds
+  `issuers`, keyed by issuer id. Each entry carries `issuer`, `audience`,
+  `allowedClients`, `jwksSource`, `allowInsecureHttp`, `scopeClaim`,
+  `accessTokenType`, `actorKind`, `clientActorKinds` and `assertionIssuers`.
+  `allowedClients` is required. With explicit lists, the entries together
+  cover every requester client the package's access profiles name. One
+  issuer entry may use `from-package` to admit all those clients directly
+  from the package. Each client belongs to one issuer. Migration: Move the
+  members of `authentication.oidc` under `authentication.oidc.issuers.<id>`.
+  Replace empty or unrestricted client lists with explicit lists or
+  `from-package`, as appropriate.
 - BREAKING: An access token typed `JWT` is accepted only when the entry states `accessTokenType: JWT`, and an ID token stays refused in either setting. Migration: State `accessTokenType: JWT` for an issuer that does not type its access tokens `at+jwt`.
 - BREAKING: A token that grants only OpenID Connect scopes, or none, is refused unless the issuer or client declares an actor kind. Migration: Declare `actorKind` or `clientActorKinds` for the entry, or issue tokens that carry the profile's scopes.
 - A runtime declares the kind of a caller with `actorKind` for an issuer or `clientActorKinds` for named clients. A token without a kind claim is an unspecified caller and reaches an access profile unless the profile pins a kind, which refuses it with 403 `profile.not-authorized`.
@@ -47,33 +55,32 @@
   authentication, message, rate limit and callback refusals, each under the
   check its producer names, and a key endpoint outage under
   `key-source-unavailable`. `messaging_authentication_refusals_total{reason}`
-  is unchanged. Refusal statuses, headers and production bodies are unchanged.
+  is unchanged. The logging change leaves refusal statuses, headers and
+  production bodies as they were.
 - A scope refusal line also names the scope claim the deployment reads, the
   scope the access profile requires and the profile's id. The values come from
   the configuration and the reviewed package, never from the token. No other
   refusal line carries them, and the answer is unchanged.
-- A static key set with a private key member or a repeated member name is
-  refused at startup under `messaging.runtime.unreadable-jwks-secret`, with
-  the rule it broke, and `messagingctl` names the rule when it refuses a
-  borrowed owner's key set. A public member the service does not know loads.
+- BREAKING: A static key set with a private key member or a repeated member name
+  is refused at startup under `messaging.runtime.unreadable-jwks-secret`, with
+  the rule it broke. `messagingctl` names the rule when it refuses a borrowed
+  owner's key set. Unknown public members still load.
+  Migration: Remove private and repeated members before upgrading and update
+  scripts that match the old diagnostic.
 - `messagingctl provision --runtime-config FILE` creates the migration and
-  runtime roles and the database from the runtime file's two database URLs, as
-  a non-superuser administrator over verified TLS or loopback plaintext. It can also print the script with
-  `--print-sql`. It also grants the runtime role USAGE on the `public` schema,
-  and running it again restores that grant.
-  It accepts `database.transport: loopback-plaintext` from the runtime file
-  in both postures using the runtime loopback host rule.
-  It refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
-- A plain `http` provider base URL and an SMTP relay in development use the
-  same loopback rule: `127.0.0.0/8`, `::1`, or an IPv4-mapped form of
-  `127.0.0.0/8`. Both accept `localhost` pinned to loopback addresses. SMTP refuses names
-  such as `relay.localhost`.
-
-- Each issuer entry's `allowedClients` accepts the keyword `from-package`,
-  which admits the requester clients of the package's access profiles, so the
-  clients are written once, in the package. The member stays required, and an
-  omitted member, an empty list and `unrestricted` are still refused. A list
-  must still include every client a profile names.
+  runtime roles and the database from the runtime file's two database URLs.
+  It reports all diagnostics returned by the runtime configuration loader.
+  It connects as a non-superuser administrator over verified TLS by default.
+  `database.transport: loopback-plaintext` uses the runtime's loopback host
+  rule in either posture. Execution refuses `private-network-plaintext`
+  with `platform.provision.transport-unsupported`. Use `--print-sql` to
+  print the script without connecting. It grants the runtime role `USAGE`
+  on the `public` schema and restores that grant on a rerun.
+- A plain `http` provider base URL and an SMTP relay using
+  `tls: loopback-plaintext` share the loopback rule in either posture. Both
+  accept `127.0.0.0/8`, `::1`, IPv4-mapped forms of `127.0.0.0/8` or the
+  exact name `localhost` pinned to loopback addresses. Both refuse
+  `localhost.` and subdomains of `localhost`.
 
 - `registry-messaging-client` accepts an empty body or a JSON object of at
   most 4096 bytes from `/health` and `/ready`, and refuses a larger one. The

@@ -8,7 +8,7 @@
 
 - Add a TypeScript client for the Render HTTP API and a shared OpenAPI document.
 
-- BREAKING: Render reads a RenderProject with project identity and documentTypes in render.yaml and lists document types at /v1/document-types. Migration: rename manifest.yaml to render.yaml, RenderBundle to RenderProject, render/bundle to render/project, bundleVersion to project.version as text, documents to documentTypes, and /v1/documents to /v1/document-types.
+- BREAKING: Render reads a `RenderProject` and lists document types at `GET /v1/document-types`. Migration: Rename `manifest.yaml` to `render.yaml`, set `kind: RenderProject` and `apiVersion: id.registrystack.org/formats/render/project/v1alpha1`, give `project.id` a stable identifier, move `bundleVersion` to `project.version` as a string, rename `documents` to `documentTypes`, and rebuild the deployment package. Move HTTP callers to `/v1/document-types` and read `documentTypes` from its response. Read `projectVersion` as a string where health, document discovery, and render or seal audit records previously exposed `bundleVersion`.
 - The Node and Python clients accept development peers by default and offer a configuration option to reject them.
 
 - BREAKING: Rust client configurations take a peer policy in `RenderClient::new`. Migration: pass `PeerPolicy::AcceptDevelopmentPeer` in application code and the runtime's policy in runtimes.
@@ -17,10 +17,10 @@
 
 - Start a local development run from the starter with `rstack dev start`.
 
-- BREAKING: An undeclared posture is production. Migration: Set REGISTRY_STACK_POSTURE=development for laptop and test runs; rstack dev sets it for you.
+- BREAKING: An undeclared posture is production. Migration: Set REGISTRY_STACK_POSTURE=development for laptop and test runs. `rstack dev` sets it for you.
 - BREAKING: `check` without a declared posture reports development settings as errors. Migration: Pass --posture development, or set REGISTRY_STACK_POSTURE, when checking a laptop file.
 - BREAKING: Render accepts `assuranceProfile: local` in development and `assuranceProfile: production` in production. Migration: Use assuranceProfile: local under development, and package a Render project for production.
-- BREAKING: Render local seals carry a signed `/Reason`. Migration: No change.
+- Render local seals carry a signed `/Reason`.
 - BREAKING: `/ready` gains `posture` and `developmentSettings`. Migration: No change for probes that read the status code.
 - BREAKING: Render audit lines gain `posture`. Migration: Audit readers with a closed line parser accept the posture member.
 - BREAKING: Development responses carry `Registry-Posture: development` and production refuses development peers. Migration: Point production runtimes at production peers.

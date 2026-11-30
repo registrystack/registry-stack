@@ -10,17 +10,16 @@
 
 - BREAKING: Rust client configurations take a peer policy in `DiscoveryClientConfig::new`. Migration: pass `PeerPolicy::AcceptDevelopmentPeer` in application code and the runtime's policy in runtimes.
 
-- Offline check and startup report a package root lookup failure as `discovery.runtime.package-refused` at `/package/root`. The offline check exits 3 for this operational failure.
+- `discoveryctl check --runtime-config` exits 3 with `discovery.runtime.package-refused` for package root lookup failures and unreadable files during package verification. A root lookup failure points to `/package/root` in the offline check and at startup.
 
 - Start a local development run from the starter with `rstack dev start`.
 
-- BREAKING: An undeclared posture is production. Migration: Set REGISTRY_STACK_POSTURE=development for laptop and test runs; rstack dev sets it for you.
+- BREAKING: An undeclared posture is production. Migration: Set REGISTRY_STACK_POSTURE=development for laptop and test runs. `rstack dev` sets it for you.
 - BREAKING: `check` without a declared posture reports development settings as errors. Migration: Pass --posture development, or set REGISTRY_STACK_POSTURE, when checking a laptop file.
 - BREAKING: `discoveryctl --allow-loopback` is removed and the runtime refuses loopback URLs in production. Migration: Use --posture development for local catalogs, and publish https URLs for production.
 - BREAKING: `/ready` gains `posture` and `developmentSettings`. Migration: No change for probes that read the status code.
 - BREAKING: Development responses carry `Registry-Posture: development` and production refuses development peers. Migration: Point production runtimes at production peers.
 - `discoveryctl package` names a development-marked provider as the cause when it refuses one in production.
-- `discoveryctl check --runtime-config` exits 3 when it cannot read the package file it verifies.
 
 ## 0.47.0 - 2026-11-21
 

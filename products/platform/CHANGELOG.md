@@ -4,7 +4,9 @@
 
 ### Operator and application changes
 
-- BREAKING: Mutable pinned fetch requests require HTTPS or loopback HTTP. Migrate explicitly allowed headerless, non-loopback HTTP reads to `ValidatedFetchUrl::read_only_get`.
+- BREAKING: The TypeScript client removes `private-network-plaintext` and `allowedPrivateCidrs` from its Fetch transport options. Migration: remove these options and use HTTPS for remote endpoints or HTTP on loopback.
+
+- BREAKING: Mutable pinned fetch requests require HTTPS or loopback HTTP. Migration: Move explicitly allowed headerless, non-loopback HTTP reads to `ValidatedFetchUrl::read_only_get`.
 - BREAKING: Use hyphens in shared hook diagnostic codes. `hook.causation.child_missing_parent` → `hook.causation.child-missing-parent`, `hook.causation.child_not_chained` → `hook.causation.child-not-chained`, `hook.causation.child_own_parent` → `hook.causation.child-own-parent`, `hook.causation.hop_beyond_ceiling` → `hook.causation.hop-beyond-ceiling`, `hook.causation.invalid_id` → `hook.causation.invalid-id`, `hook.causation.root_carries_parent` → `hook.causation.root-carries-parent`, `hook.causation.root_not_own_root` → `hook.causation.root-not-own-root`, `hook.declaration.abi_missing` → `hook.declaration.abi-missing`, `hook.declaration.abi_unknown` → `hook.declaration.abi-unknown`, `hook.declaration.before_phase_remote_handler` → `hook.declaration.before-phase-remote-handler`, `hook.declaration.id_duplicate` → `hook.declaration.id-duplicate`, `hook.declaration.id_empty` → `hook.declaration.id-empty`, `hook.envelope.bad_shape` → `hook.envelope.bad-shape`, `hook.envelope.invalid_revision` → `hook.envelope.invalid-revision`, `hook.envelope.not_canonical` → `hook.envelope.not-canonical`, `hook.envelope.not_canonicalizable` → `hook.envelope.not-canonicalizable`, `hook.envelope.not_strict_json` → `hook.envelope.not-strict-json`, `hook.envelope.payload_too_large` → `hook.envelope.payload-too-large`, `hook.envelope.time_not_normalized` → `hook.envelope.time-not-normalized`, `hook.message.bad_shape` → `hook.message.bad-shape`, `hook.message.not_canonical` → `hook.message.not-canonical`, `hook.message.not_canonicalizable` → `hook.message.not-canonicalizable`, `hook.message.not_strict_json` → `hook.message.not-strict-json`, `hook.message.output_too_large` → `hook.message.output-too-large`, `hook.proposal.answer_conflict` → `hook.proposal.answer-conflict`, `hook.proposal.no_principal` → `hook.proposal.no-principal`, `hook.proposal.outcome_refused` → `hook.proposal.outcome-refused`. Migration: match the new codes.
 - BREAKING: `rstack dev` reads the `RStackJourneys` companion named by `journeyFile`. Starters write `dev-journeys.yaml` at the project root. Migration: rename `scenarioFile` to `journeyFile`, move the companion to `dev-journeys.yaml`, and set its `kind` to `RStackJourneys`, `apiVersion` to `id.registrystack.org/formats/rstack/journeys/v1alpha1`, and list key to `journeys`.
 - `rstack dev` checks the PostgreSQL 17 minimum when provisioning over TLS and reports the provisioning step when retained database objects differ from the expected setup.
@@ -12,16 +14,16 @@
 - BREAKING: Registry MCP refuses a runtime configuration file that another account can change. Migration: make the file and its directories owned by root or the runtime account and not writable by others.
 - Add `@registrystack/client/mcp` for explicit Registry MCP initialization, tool listing and tool invocation using the shared TypeScript transport and error type.
 - `provision` and `rstack dev` attach support `loopback-plaintext` using the runtime's loopback host rule in both development and production postures, pinning the connection to the checked numeric loopback addresses, refusing non-loopback hosts, transport/sslmode disagreements, and `private-network-plaintext` execution (`platform.provision.transport-unsupported`), and emitting `database.transport: loopback-plaintext` with `sslmode=disable` product URLs when `rstack dev` attaches with `sslmode=disable`.
-- BREAKING: Production runtimes refuse bearer tokens marked `registry_posture: development`. In production, `registry-session` refuses marked ID and access tokens during sign-in and renewal. For local runs that accept `rstack dev` tokens, use `REGISTRY_STACK_POSTURE=development` or `--posture development`.
+- BREAKING: Production runtimes refuse bearer tokens marked `registry_posture: development`. In production, `registry-session` refuses marked ID and access tokens during sign-in and renewal. Migration: For local runs that accept `rstack dev` tokens, use `REGISTRY_STACK_POSTURE=development` or `--posture development`.
 - `registry-session` defaults to production and requires development posture for `listener.tlsTermination: development-loopback`. Both listeners mark development responses and the audit journal records the declared posture.
 - `rstack dev issuer <PROJECT>` serves a loopback-only ES256 development issuer from `dev.yaml` with `GET /oauth2/jwks` and `POST /oauth2/token` supporting `private_key_jwt` `client_credentials` and RFC 8693 `token-exchange`, marking every issued token with `registry_posture: development`.
-- BREAKING: Render reads a RenderProject with project identity and documentTypes in render.yaml and lists document types at /v1/document-types. Migration: rename manifest.yaml to render.yaml, RenderBundle to RenderProject, render/bundle to render/project, bundleVersion to project.version as text, documents to documentTypes, and /v1/documents to /v1/document-types.
+- Render authoring and HTTP callers move to `RenderProject` and `/v1/document-types`. See the migration in the Render changelog.
 - `rstack identity` covers every product that writes identity facts and passes the selected issuer entry to each writer. Generation can require an exact issuer URL before writing output.
 - BREAKING: In `registry-mcp-edge` (and the gateways built on it: `registry-mcp` and `registry-breg-mcp`), a valid token whose caller is not admitted (its actor kind or its client) answers HTTP 403 `forbidden` without a `WWW-Authenticate` challenge instead of HTTP 401 `invalid-token`, and both live key-source outages and configuration-refused issuer key sources (`KeySourceUnavailable`) answer HTTP 503 `temporarily-unavailable`. Migration: Treat HTTP 403 on valid tokens as caller admission failure rather than retrying token acquisition, and inspect issuer key-source configuration alongside network availability when diagnosing HTTP 503 key-source refusals.
 - BREAKING: `rstack dev` removes `caseworkContext` from person entries in `dev.yaml` and always issues one scalar-audience token per granted product, automatically configuring `humanSourceAuthentication.audience` on paired Casework context providers, sending `Registry-Source-Authorization` on Casework journey steps that declare `Registry-Source-Profile`, and emitting a `casework-source` companion header file from `rstack dev token`. Migration: remove `caseworkContext` from `dev.yaml` and give each reviewer separate `breg` and `casework` grants with each product's own scopes.
 - Add `IssuerSet::verify_with_delegation` to `registry-platform-oidc` so a product can identify a verified delegated token and settle it as a declared agent regardless of copied or declared caller kind, leaving `IssuerSet::verify` unchanged.
-- BREAKING: in `registry-mcp` and `registry-mcp-edge`, rename `resourceServer.issuer`, `resourceServer.jwksSource`, `resourceServer.allowInsecureHttp`, `resourceServer.algorithms`, `resourceServer.allowedClients`, `resourceServer.scopeClaim`, and `resourceServer.maximumTokenLifetimeSeconds` to `resourceServer.issuers.<id>.*` with a required `audience` per entry, and replace `registry_mcp_edge::token_verifier` and single-issuer `ResourceServerOptions` fields with `issuer_entry` and `ResourceServerIssuerOptions`.
-- BREAKING: `registry_mcp_edge::ServerOptions` now requires a `posture: PostureReport` field, and tokens carrying only OpenID Connect scopes (`openid`, `profile`, `email`, `address`, `phone`, `offline_access`) without a declared `actorKind` or `clientActorKinds` are refused at authentication with `401 invalid-token` (`actor-kind`) before scope checking runs.
+- BREAKING: `registry-mcp` and `registry-mcp-edge` use a named issuer map. Migration: Move `issuer`, `jwksSource`, `allowInsecureHttp`, `algorithms`, `allowedClients`, `scopeClaim`, and `maximumTokenLifetimeSeconds` from `resourceServer` into `resourceServer.issuers.<id>` and give each entry an `audience`. In Rust, replace `registry_mcp_edge::token_verifier` and single-issuer `ResourceServerOptions` fields with `issuer_entry` and `ResourceServerIssuerOptions`.
+- BREAKING: `registry_mcp_edge::ServerOptions` requires `posture: PostureReport`. Tokens carrying only OpenID Connect scopes (`openid`, `profile`, `email`, `address`, `phone`, `offline_access`) without a declared caller kind are refused before scope checking with HTTP 403 `forbidden` (`actor-kind`). Migration: Supply the runtime posture and declare `actorKind` or `clientActorKinds` for identity-only callers, or give their tokens the required resource scope.
 - Production `registry-mcp` and `registry-mcp-edge` refuse bearer access tokens carrying `registry_posture: "development"` with `401` and problem code `platform.task-grant.development-assertion`. In development posture, pre-tool RFC 9457 refusal bodies include `failedCheck` naming the failed check.
 - BREAKING: the shared crates no longer carry the Version 1 delivery signature. Migration: verify deliveries with the Standard Webhooks headers.
 - The ThunderID journey example acquires task grants only through its own numeric loopback issuer and a numeric loopback Casework service.
@@ -44,7 +46,7 @@
 - Managed development volumes are bound to a private per-user project state directory. A missing volume on the same Docker daemon moves the old state to a timestamped orphan directory and reports its path. Switching Docker daemons requires switching back or starting with `--clean`. Use `rstack dev stop RUN_ID --clean` to remove the managed volume and state after stopping.
 - Managed restarts validate retained files before opening them and refresh run-specific PostgreSQL TLS and Messaging gateway credentials. Only Coordinator projects with authenticated workflow connections retain their local issuer port.
 
-- BREAKING: `rstack dev` is the local development entry point for Registry Stack projects and supports an explicitly declared external issuer.
+- `rstack dev` supports an explicitly declared external issuer.
 
 - Managed Coordinator runs reuse their local connection issuer address so workflows already waiting can resume after a restart.
 
@@ -98,8 +100,8 @@
 - The generator requires an application-local `@registrystack/client` installation and prints installation guidance when it cannot resolve the package.
 
 - BREAKING: The Rust-backed Node package moved to `@registrystack/client-node`.
-  Migration: For Node services and tools, run `npm install @registrystack/client-node` and change imports to `@registrystack/client-node`.
-  `@registrystack/client` is now the Fetch-based browser and edge client.
+  The `@registrystack/client` name now installs the Fetch-based browser and edge client.
+  Migration: Replace the old `@registrystack/client` dependency with `@registrystack/client-node` and update native-client imports to `@registrystack/client-node`.
 - `rstack client generate` runs the application’s local `registry-generate` with the BReg CLI resolved by `rstack`.
 - Signed deliveries have the same form in both postures.
 
@@ -109,10 +111,9 @@
   in `clients/typescript/`. They use Fetch and WebCrypto and have no runtime
   dependencies. Their tests run on Node 24 and Deno, and the browser build has
   a manual smoke page. Every
-  generated module exports a `Client` typed to that registry's operations. A base URL is HTTPS, or plain HTTP to a
-  loopback host. With `allowInsecureHttp` and no token, it may also be plain HTTP to a
-  private address or to a host name without a dot (link-local addresses are refused). Operations
-  that declare `Idempotency-Key` send the caller's key or a generated one.
+  generated module exports a `Client` typed to that registry's operations.
+  The Fetch client accepts HTTPS or loopback HTTP.
+  Operations that declare `Idempotency-Key` send the caller's key or a generated one.
   The Messaging and Scheduling
   receipt lookups, listed by contract and route, require the original key.
   A dispatched write whose outcome could not be established
@@ -125,16 +126,16 @@
   Webhooks delivery from raw headers and body, or from a Fetch request. They
   require one `application/json` content type, refuse a body over 1 MiB, and
   `verifyRequest` checks the headers before it reads the body.
-
 - The TypeScript clients have a page mode. `token` is optional, and without
   it a client sends no `Authorization` and sends cookies with
   `credentials: 'same-origin'`. With a token it sends `'omit'`. The client
-  sends `Registry-Client: page` on every call, from the exported
-  `registryClientHeader` constant. A client with a token does not send it. Page mode works only on the
-  page's own origin, because no registry answers a cross-origin page call. In page mode,
-  a 401 with the session answer header (`Registry-Session-Answer: 1`) and a matching `session.expired`
-  problem is reason `sign-in-expired` with `outcomeUnknown: false`. Any other page-mode 401 is
-  reason `configuration`. A 412 is
+  sends `Registry-Client: page` on session-bound calls, from the exported
+  `registryClientHeader` constant. Bearer calls and public anonymous operations
+  omit that header. The session-bound page client calls the page's own origin.
+  A matching `session.expired` 401 with `Registry-Session-Answer: 1` is reason
+  `sign-in-expired` with `outcomeUnknown: false`. A matching
+  `session.unavailable` 503 with that header is an unreachable service with
+  `outcomeUnknown: false`. Any other page-mode 401 is reason `configuration`. A 412 is
   reason `stale` in
   both modes. Every call, page method, Action and byte transfer takes
   `{ signal }`.
@@ -166,11 +167,11 @@
   client checks the same rules before sending and refuses with a `TypeError`
   that names the property and profile, never a filter value.
 
-- Registry MCP and MCP Edge refuse HTTP issuers in production.
+- BREAKING: Registry MCP and MCP Edge refuse HTTP issuers in production.
   Migration: Configure an HTTPS issuer, or declare development for a test deployment that needs HTTP.
-- MCP Edge's Rust resource and issuer accessors return a result and take an optional development witness.
+- BREAKING: MCP Edge's Rust resource and issuer accessors return a result and take an optional development witness.
   Migration: Pass the witness returned by the runtime loader and handle the refusal. For production callers, pass `None`.
-- Registry MCP's Casework and BReg bindings refuse development-marked peers in production and accept them in development.
+- BREAKING: Registry MCP's Casework and BReg bindings refuse development-marked peers in production and accept them in development.
   Migration: Use production peers with a production gateway, or declare development for the gateway in a test deployment.
 - Coordinator uses the shared OIDC issuer set and caller-kind checks. Each
   issuer entry declares its own audience, key source and client rule.
@@ -178,18 +179,15 @@
 - Coordinator checks report explicit production settings per issuer.
   Development refusal bodies include the shared `failedCheck` member.
 
-- BREAKING: in Coordinator, a token that grants only OpenID Connect scopes
-  and lacks a declared caller kind fails authentication with 401
-  (`IdentityOnly`). A request that failed the policy scope check with 403
-  now receives 401 at authentication. The check also applies when the
-  caller's policy requires only OpenID Connect scopes. Declare an actor kind
-  for the issuer or client, or have the issuer grant a scope beyond the
-  OpenID Connect scopes.
-
-- BREAKING: in Coordinator, a token whose actor-kind claim contradicts the
-  configured kind fails authentication with 401 (`ActorKindConflict`).
-  Development responses name `actor-kind` in `failedCheck` for both
-  refusals. The operator log gives the corresponding remedy.
+- BREAKING: Coordinator refuses both an identity-only token without a declared
+  caller kind (`IdentityOnly`) and a token whose actor-kind claim contradicts
+  the configured kind (`ActorKindConflict`) with HTTP 403
+  `operation.not-authorized` before scope checking. The identity-only check
+  also applies when the caller's policy requires only OpenID Connect scopes.
+  Development responses name `actor-kind` in `failedCheck` for both cases
+  and the operator log gives the corresponding remedy. Migration: Declare an
+  actor kind for the issuer or client or issue a token with a resource scope.
+  Align any actor-kind claim with the declared kind.
 - BREAKING: Registry Adapter uses the shared caller issuer set, access token
   type, scope claim and caller-kind checks. The facade and payment runtime
   read named issuer entries under `oidc.issuers`. Each entry has its own
@@ -197,7 +195,8 @@
   effective contract publishes. Startup, `adapterctl check`, provisioning and
   engine load refuse the top-level `oidc.issuer`, `oidc.audience`,
   `oidc.jwksSource`, `oidc.allowInsecureHttp` and `allowedClients` keys and
-  name the issuer entry where each now belongs.
+  name the issuer entry where each now belongs. Migration: Move those
+  settings to `oidc.issuers.<id>`.
 
 - Every Adapter payment 401 carries a `WWW-Authenticate: Bearer` challenge,
   as the facade's 401 already did. Adapter development refusal bodies include
@@ -213,19 +212,19 @@
   digest of the verified issuer and subject, so equal subjects from different
   issuers stay distinct.
 
-- Hook activation refuses a URL, transport or private range with the code
+- BREAKING: Hook activation refuses a URL, transport or private range with the code
   and member `check_url_hook_destination` reports for the same destination.
   Before, a URL the fixed destination policy refused (a name under
   `localhost`, `localhost.`, or port zero) and a URL with a query or a
   fragment were refused as `InvalidDestination` with no code or member.
-  BREAKING (Rust API): `UrlHookActivationError::DestinationRefused` is a
-  struct variant with `destination`, `code`, `member`, `message` and
+  `UrlHookActivationError::DestinationRefused` is a struct variant with `destination`, `code`, `member`, `message` and
   `suggested_action`, `UrlHookActivationError::code` returns
   `Option<&str>`, and the new `pointer_under(block)` gives the member's
   JSON pointer. `InvalidDestination` now names only an internal
-  inconsistency.
+  inconsistency. Migration: Match the new variant and handle an optional code
+  and a member-specific pointer.
 
-- A URL hook destination over https to a loopback address literal
+- BREAKING: A URL hook destination over https to a loopback address literal
   (`127.0.0.0/8`, `[::1]`, or an IPv4-mapped loopback such as
   `[::ffff:127.0.0.1]`) or the exact name `localhost` is admitted in
   every posture, as the object store admits it. Before, `https://localhost`
@@ -240,10 +239,9 @@
   credential destinations are unchanged: `localhost` over https is refused
   when the policy is built and a loopback literal is refused at send, and
   either slot refuses the `LoopbackHttps` profile with the new
-  `DestinationPolicyError::LoopbackHttpsRequiresEventDelivery`. BREAKING
-  (Rust API): an exhaustive match on `DestinationProfile` needs the
-  `LoopbackHttps` arm, and one on `DestinationPolicyError` needs the
-  `LoopbackHttpsRequiresEventDelivery` arm.
+  `DestinationPolicyError::LoopbackHttpsRequiresEventDelivery`. Migration:
+  Add `LoopbackHttps` to exhaustive matches on `DestinationProfile` and
+  `LoopbackHttpsRequiresEventDelivery` to matches on `DestinationPolicyError`.
 
 - `registry-session check` refuses page prefixes that derive the same
   gateway route name, such as `/a/b/` and `/a-b/`, with
@@ -332,7 +330,9 @@
   application must require a scope no other profile of that product requires.
   The refusal is `identity.deployment.profile-without-own-scope`.
   Standard scope names are refused on every audience with
-  `identity.facts.standard-scope-name`.
+  `identity.facts.standard-scope-name`. Migration: Assign a distinct resource
+  scope to each profile reachable through the application and request that
+  scope from the issuer.
 - Identity machine clients declare `side: registry` or `side: host`.
   Only a registry-side machine client may receive an exchange profile.
   An omitted side counts as host, and interactive applications cannot
@@ -392,6 +392,9 @@
   `UrlHookActivationError` has `SigningKeyUnavailable`, `InvalidSigningKey`
   and `RepeatedSigningKey` in place of `InvalidSigningMaterial`. A hook
   delivery no longer carries the Version 1 headers or `Idempotency-Key`.
+  Migration: Configure the HMAC key references, verify Standard Webhooks at
+  the receiver, use `webhook-id` for delivery identity, and update the
+  affected Rust constructors and error matches.
 
 - The request template `EventDestinationRequestTemplate::signed_event_delivery`
   sends exactly five headers, `accept`, `content-type`, `webhook-id`,
@@ -465,8 +468,9 @@
   (`100.64.0.0/10`) answer that `strict()` admits today. The way out is to
   list the range in `allowedPrivateCidrs`.
 
-- Outbound clients the platform builds refuse credential slots over private
-  plain text. A secret a caller writes into a free header or a body
+- BREAKING: Platform-built outbound clients refuse credential slots over
+  private plaintext. Migration: Use HTTPS or loopback HTTP for credential
+  destinations and update exhaustive Rust matches for the errors below. A secret a caller writes into a free header or a body
   is the caller's to keep off private plain text.
   `select::select_credential_destination` refuses such a selection, and
   `SelectedDestination::admits_credentials` is the one predicate.
@@ -480,14 +484,14 @@
   to the selected name or to an address literal, fails before anything is
   resolved or dialled.
   `transport_protects_the_credential` is the credential selector with nothing
-  declared. BREAKING (Rust API): `DestinationSendError` adds
+  declared. `DestinationSendError` adds
   `CredentialRequiresProtectedTransport` and `DestinationNameMismatch`, so an
   exhaustive match needs both arms. The non-exhaustive
   `OutboundClientBuildError` adds `DestinationAddressDenied` and
   `CredentialRequiresProtectedTransport`, and `FetchUrlError` adds
   `DestinationAddressDenied` and `Request`.
 
-- `OutboundClientBuilder::destination(&selected)` confines a client's name
+- BREAKING: `OutboundClientBuilder::destination(&selected)` confines a client's name
   resolution to its selection. The client resolves only the selected host
   name and refuses any other name with `DestinationNameMismatch` before it is
   looked up. Every answer must be one the selection admits: loopback for
@@ -500,7 +504,7 @@
   a private answer needs no range, so a selection's ranges have no effect on
   a client. An address literal is checked when the client is built, where an
   explicit loopback literal is admitted over https while a name that answers
-  loopback is refused. BREAKING (Rust API): `destination()` returns a
+  loopback is refused. `destination()` returns a
   `DestinationClientBuilder`, whose `try_build()` returns a
   `DestinationClient` and never a raw `reqwest::Client`.
   `DestinationClient::execute` sends a request only to the selection's own
@@ -520,7 +524,9 @@
   `https://objects.example./` or `https://objects.0xrelay/` passes its own
   signed `Host`. Only one root dot is read: a `Host` whose last label is
   empty after it, such as `objects.example..`, is refused, even against a
-  selection spelled the same way.
+  selection spelled the same way. Migration: Build a `DestinationClient`
+  with `try_build()`, handle its errors, and send requests to its selected
+  origin with a matching `Host` header if one is needed.
 
 - `registry-platform-objectstore` selects the bucket URL and the verifier URL
   with `select_credential_destination` and builds each client through
@@ -530,7 +536,7 @@
   literal is admitted. A virtual-hosted bucket under `http://localhost` is
   refused, since `bucket.localhost` is not loopback.
 
-- The shared URL hook destination block takes `transport` and
+- BREAKING: The shared URL hook destination block takes `transport` and
   `allowedPrivateCidrs`. `private-network-plaintext` reaches a receiver inside
   the declared ranges and is reported as the explicit production setting
   `platform.posture.destination-private-plaintext`. The binding digest covers
@@ -542,11 +548,12 @@
   `transport` or `url`, and at `url` a query or fragment, an https URL naming
   a name under `localhost` or `localhost.`, or port zero. Scheduling and
   Documents call this check during offline runtime checks and at startup.
-  BREAKING (Rust API): `UrlDestinationAddress` adds `selected`,
-  `UrlDestinationError` adds `Refused`, and `UrlHookActivationError` adds
-  `DestinationRefused`, each carrying the selector's refusal with `code()`.
-  `url_destination_address_selected` is exported. The generated platform,
-  Scheduling and Documents runtime schemas carry both members.
+  `UrlDestinationAddress` adds `selected` and `UrlDestinationError` adds
+  `Refused`, which carries the selector's refusal. The generated platform,
+  Scheduling and Documents runtime schemas carry both configuration members.
+  Migration: Declare the transport and CIDRs for a private HTTP receiver.
+  In Rust, build the address with `url_destination_address_selected` and
+  handle `UrlDestinationError::Refused` and the hook activation refusal above.
 
 - `registry-platform-config` re-exports `declared`, `declared_from`,
   `PostureError`, `POSTURE_ENV` and `DEVELOPMENT`, so a product resolves its
@@ -872,8 +879,8 @@
   private CIDR. In 0.48.0 an empty list admitted any eligible private
   address. It is now refused when the destination is frozen, with
   `DestinationPolicyError::PrivateServiceRequiresPrivateCidr`, so the
-  operator learns it at activation instead of at the first send. Name the
-  range that holds the service's addresses. `ProductionHttps` and loopback
+  operator learns it at activation instead of at the first send. Migration:
+  Name the range that holds the service's addresses. `ProductionHttps` and loopback
   destinations still take an empty list.
 
 - `registry-platform-hooks` gives a receiver that names no window of its own
@@ -941,6 +948,7 @@
   `products/platform/scripts/check-no-cross-origin.sh` enforces this in CI, and
   also refuses any `Access-Control-Allow-Credentials`. The tower-http `cors`
   feature is no longer on the workspace dependency, and Evidence enables it.
+  Migration: Provide any application-owned CORS handling in the application or its gateway.
 
 - `registry-platform-httputil`'s `PrivateKeyJwt` now reports an access token
   in the server's answer that it cannot present (empty, or not visible ASCII)
