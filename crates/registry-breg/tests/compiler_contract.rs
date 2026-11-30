@@ -2306,7 +2306,13 @@ fn batch_route_requires_explicit_bounds_and_compiles_bounded_openapi() {
     let batch_result = &batch_response_schema["properties"]["results"]["items"];
     assert_eq!(
         batch_result["required"],
-        json!(["operation", "recordId", "revisionId", "etag", "domainData"])
+        json!([
+            "operation",
+            "recordId",
+            "revisionIdentifier",
+            "etag",
+            "domainData"
+        ])
     );
     assert_eq!(
         batch_result["properties"]["revisionIdentifier"]["type"],
