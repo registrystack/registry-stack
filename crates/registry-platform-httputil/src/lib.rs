@@ -822,6 +822,24 @@ enum PlaintextFetch {
 ///
 /// Callers cannot add headers or a body, or extract the underlying builder.
 ///
+/// ```no_run
+/// use std::time::Duration;
+/// use registry_platform_httputil::ReadOnlyFetch;
+///
+/// async fn fetch_with_deadline(fetch: ReadOnlyFetch) {
+///     let result = fetch.timeout(Duration::from_secs(2)).send().await;
+///     assert!(result.is_ok());
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use registry_platform_httputil::ReadOnlyFetch;
+///
+/// fn clone_builder(fetch: ReadOnlyFetch) {
+///     let _ = fetch.try_clone();
+/// }
+/// ```
+///
 /// ```compile_fail,E0599
 /// use registry_platform_httputil::ReadOnlyFetch;
 ///
@@ -1393,7 +1411,8 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
         listener.set_nonblocking(true).expect("set nonblocking");
         let address = listener.local_addr().expect("listener address");
-        let https_url = reqwest::Url::parse(&format!("https://{address}/token")).expect("HTTPS URL");
+        let https_url =
+            reqwest::Url::parse(&format!("https://{address}/token")).expect("HTTPS URL");
         let http_url = reqwest::Url::parse(&format!("http://{address}/token")).expect("HTTP URL");
         let validated = FetchUrlPolicy::https_or_loopback()
             .validate_dns_pinned_for_immediate_fetch(&https_url)
@@ -1425,6 +1444,19 @@ mod tests {
         use std::sync::Arc;
 
         let (tls_address, root, root_pem) = serve_under_private_ca().await;
+        let mut private_policy = FetchUrlPolicy::https_or_loopback();
+        private_policy.allow_http_private_network = true;
+        private_policy.deny_private_ranges = false;
+        let private_url = reqwest::Url::parse("http://10.0.0.1/resource").unwrap();
+        let private_read = private_policy
+            .validate_dns_pinned_for_immediate_fetch(&private_url)
+            .expect("a read-only request is allowed");
+        assert!(private_read
+            .read_only_get(Duration::from_secs(1), &[])
+            .is_ok());
+        assert!(private_read
+            .read_only_get(Duration::from_secs(1), std::slice::from_ref(&root))
+            .is_err());
         let hits = Arc::new(AtomicUsize::new(0));
         let listener_hits = Arc::clone(&hits);
         let base = serve(Router::new().route(
@@ -2559,6 +2591,27 @@ mod tests {
         FetchUrlPolicy::strict()
             .validate(&url)
             .expect("legacy policy helper still validates");
+    }
+
+    #[test]
+    fn admitted_private_http_exposes_only_the_read_only_request() {
+        let mut policy = FetchUrlPolicy::https_or_loopback();
+        policy.allow_http_private_network = true;
+        policy.deny_private_ranges = false;
+        let url = reqwest::Url::parse("http://10.0.0.1/token").expect("URL");
+        let validated = policy
+            .validate_dns_pinned_for_immediate_fetch(&url)
+            .expect("private HTTP is admitted for reads");
+        let timeout = Duration::from_secs(1);
+
+        assert!(validated.immediate_get().is_err());
+        assert!(validated
+            .immediate_get_with_additional_roots(timeout, &[])
+            .is_err());
+        assert!(validated
+            .immediate_post_with_outbound_options(timeout, timeout, None, None)
+            .is_err());
+        assert!(validated.read_only_get(timeout, &[]).is_ok());
     }
 
     #[test]
