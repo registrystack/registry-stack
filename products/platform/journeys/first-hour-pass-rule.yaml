@@ -11,9 +11,7 @@ notCounted:
   - Docker installed and running.
   - Images pulled.
   - Product binaries installed.
-  - On the own-provider path, an identity provider the reader already runs with
-    one user, and a stock PostgreSQL server. Creating the client, scope and
-    audience for the product in that provider is counted (counter 4).
+  - "On the own-provider path, an identity provider the reader already runs with one user, and a stock PostgreSQL server. Creating the client, scope and audience for the product in that provider is counted (counter 4)."
 
 endPoints:
   t1:
@@ -21,9 +19,7 @@ endPoints:
     meaning: The first 2xx answer to an authenticated read.
   t2:
     name: the hour
-    meaning: >-
-      One write accepted, the process restarted, and the written record read
-      back. Where the product delivers hooks, one delivery received.
+    meaning: "One write accepted, the process restarted, and the written record read back. Where the product delivers hooks, one delivery received."
 
 # Any one failing makes the hour fail. Each is counted mechanically as a use of
 # an assist (a function in lib-assists.sh) or as a refusal the documented path
@@ -40,9 +36,7 @@ hardConditions:
   - id: signature-verifier
     text: No signature verifier written by the reader.
   - id: no-refusal
-    text: >-
-      No refusal met while following the documented path exactly (a refused
-      start, a 4xx on the documented call).
+    text: "No refusal met while following the documented path exactly (a refused start, a 4xx on the documented call)."
 
 # Thresholds are upper bounds, except counter 10, which is a lower bound
 # written as a required count out of three planted mistakes.
@@ -55,10 +49,7 @@ counters:
     ownProvider: 10
   - id: 2
     name: files-touched-to-t1
-    how: >-
-      Files the reader creates or edits by hand, counted as the journey's
-      write_file and edit_file calls. Files a command writes are listed, not
-      counted.
+    how: "Files the reader creates or edits by hand, counted as the journey's write_file and edit_file calls. Files a command writes are listed, not counted."
     unit: files
     rstackDev: 0
     ownProvider: 2
@@ -70,9 +61,7 @@ counters:
     ownProvider: 25
   - id: 4
     name: identity-provider-changes
-    how: >-
-      Objects created or changed in the reader's identity provider. A client, a
-      scope and an audience count. A mapper or a hook is never allowed.
+    how: "Objects created or changed in the reader's identity provider. A client, a scope and an audience count. A mapper or a hook is never allowed."
     unit: objects
     rstackDev: 0
     ownProvider: 3
@@ -84,9 +73,7 @@ counters:
     ownProvider: 0
   - id: 6
     name: concepts-met-to-t1
-    how: >-
-      The size of the union of entries in concepts.yaml that the reader must
-      type or choose a value for. Each step declares the concepts it introduces.
+    how: "The size of the union of entries in concepts.yaml that the reader must type or choose a value for. Each step declares the concepts it introduces."
     unit: concepts
     rstackDev: 10
     ownProvider: 14
@@ -104,18 +91,13 @@ counters:
     ownProvider: 60
   - id: 9
     name: machine-time-to-t1
-    how: >-
-      Measured wall time of the commands, without image pulls and builds.
-      Directional only on a shared machine.
+    how: "Measured wall time of the commands, without image pulls and builds. Directional only on a shared machine."
     unit: minutes
     rstackDev: 3
     ownProvider: 3
   - id: 10
     name: errors-that-say-what-to-change
-    how: >-
-      Three planted mistakes (wrong audience, missing scope, expired token).
-      In development each answer names the setting or claim to change.
-      The value is the number of the three that do.
+    how: "Three planted mistakes (wrong audience, missing scope, expired token). In development each answer names the setting or claim to change. The value is the number of the three that do."
     unit: of-three
     direction: at-least
     rstackDev: 3

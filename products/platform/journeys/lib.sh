@@ -267,8 +267,7 @@ journey__yaml_json() {
 }
 
 # The reader-time model is the readerTimeModel block of the pass rule: one
-# integer per line. The rest of that file uses YAML the core reader cannot
-# parse, so only that block is read, and every constant must be present.
+# positive integer per line. Every constant must be present.
 _journey_perl_reader_model='
 use strict;
 use warnings;
@@ -299,6 +298,42 @@ journey__reader_model() {
 	[[ -f "$1" ]] || journey_usage_error "the pass rule $1 does not exist"
 	_jr_json="$(perl -e "$_journey_perl_reader_model" "$1")" || journey_usage_error "cannot read the reader-time model in $1"
 	_journey_model_json=$_jr_json
+}
+
+# The pass rule applies to the two first-hour paths. ThunderID uses the
+# own-provider thresholds. Promote starts from a previously measured cell.
+journey__first_hour_column() {
+	case "$1" in
+	own-provider | own-provider-thunderid) printf '%s\n' ownProvider ;;
+	rstack-dev) printf '%s\n' rstackDev ;;
+	*) return 1 ;;
+	esac
+}
+
+journey__first_hour_rule() {
+	local rule
+	journey__yaml_json "$1" rule
+	journey__require_schema "$rule" registry.first-hour-pass-rule/v1 "$1"
+	jq -e '
+		def limit: type == "number" and isfinite and . >= 0;
+		.counters | type == "array" and
+		(map(.id) | sort) == [range(1; 11)] and
+		(map(.name) | unique | length) == 10 and
+		all(.[]; (.name | test("^[a-z][a-z0-9-]+$")) and
+		    (.ownProvider | limit) and (.rstackDev | limit) and
+		    (if .id == 10 then .direction == "at-least"
+		     else (has("direction") | not) end))
+		' <<<"$rule" >/dev/null || journey_usage_error "invalid first-hour counter thresholds in $1"
+	_journey_first_hour_rule=$rule
+}
+
+journey__first_hour_receipt() {
+	local column limits
+	column="$(journey__first_hour_column "$1")" || return 1
+	limits="$(jq -ec --arg column "$column" '.counters | map({
+		name, unit, threshold: .[$column], direction: (.direction // "at-most")
+	})' <<<"$_journey_first_hour_rule")" || return 1
+	jq -eRs --argjson limits "$limits" -f "$JOURNEY_LIB_DIR/first-hour-receipt.jq" "$2"
 }
 
 journey__require_schema() {
@@ -451,6 +486,9 @@ journey__load_tables() {
 	journey__yaml_json "$JOURNEY_TABLES_DIR/concepts.yaml" _journey_concepts_json
 	journey__jq_into _journey_concept_ids "$_journey_concepts_json" '.concepts[].id'
 	journey__reader_model "$JOURNEY_TABLES_DIR/first-hour-pass-rule.yaml"
+	if journey__first_hour_column "$JOURNEY_NAME" >/dev/null; then
+		journey__first_hour_rule "$JOURNEY_TABLES_DIR/first-hour-pass-rule.yaml"
+	fi
 	if [[ -n "$_journey_expected_option" ]]; then
 		[[ -f "$_journey_expected_option" ]] || journey_usage_error "--expected $_journey_expected_option is not a file"
 		expected="$(CDPATH='' cd -- "$(dirname -- "$_journey_expected_option")" && pwd -P)/${_journey_expected_option##*/}" ||
@@ -1514,7 +1552,7 @@ journey_cell_begin() {
 	_jc_idp=0
 	_jc_certs=0
 	_jc_refusals=0
-	_jc_named=0
+	_jc_named=null
 	_jc_assist_count=0
 	_jc_seconds=0.000
 	_jc_concepts=''
@@ -2314,7 +2352,10 @@ journey_count() {
 	certificates) _jc_certs=$((_jc_certs + amount)) ;;
 	documentation-words) _jc_doc_words=$((_jc_doc_words + amount)) ;;
 	refusals) _jc_refusals=$((_jc_refusals + amount)) ;;
-	errors-that-say-what-to-change) _jc_named=$((_jc_named + amount)) ;;
+	errors-that-say-what-to-change)
+		[[ "$_jc_named" != null ]] || _jc_named=0
+		_jc_named=$((_jc_named + amount))
+		;;
 	*) journey__script_error "journey_count: unknown counter $counter" ;;
 	esac
 }
@@ -2367,7 +2408,7 @@ journey_reached() {
 # A cell that neither failed nor was unreached must have passed the journey's
 # last step.
 journey_cell_end() {
-	local outcome total
+	local outcome total receipt public verdict
 	journey__require_cell
 	journey__require_resolved
 	if [[ $_jc_failed -eq 1 ]]; then
@@ -2400,10 +2441,21 @@ journey_cell_end() {
 		     "concepts-met-to-t1": $t1.conceptCount,
 		     "reader-time-to-t1-modelled": $t1.readerMinutesModelled,
 		     "reader-time-to-t2-modelled": $t2.readerMinutesModelled,
-		     "machine-time-to-t1": (if $t1 == null then null else ($t1.machineSeconds / 60 * 100 | round / 100) end),
+		     "machine-time-to-t1": (if $t1 == null then null else ($t1.machineSeconds / 60) end),
 		     "errors-that-say-what-to-change": $total.errorsThatSayWhatToChange
 		   }
 		 }' >"$JOURNEY_OUT/$_jc_product/cell.json" || journey_harness_failure "cannot write the cell of $_jc_product"
+	if journey__first_hour_column "$JOURNEY_NAME" >/dev/null; then
+		public="$JOURNEY_OUT/public-cell-receipts/$_jc_product"
+		receipt="$(journey__first_hour_receipt "$JOURNEY_NAME" "$JOURNEY_OUT/$_jc_product/cell.json")" ||
+			journey_harness_failure "cannot evaluate the first-hour cell of $_jc_product"
+		mkdir -p -- "$public" || journey_harness_failure "cannot create the public first-hour directory"
+		printf '%s\n' "$receipt" >"$public/cell.json" ||
+			journey_harness_failure "cannot write the public first-hour cell of $_jc_product"
+		verdict="$(jq -er '.verdict | select(. == "MET" or . == "NOT MET")' <<<"$receipt")" ||
+			journey_harness_failure "cannot read the first-hour verdict of $_jc_product"
+		journey__say "$_jc_product first-hour comparison: $verdict (functional outcome: $outcome)"
+	fi
 	_journey_done_cells+="$_jc_product"$'\n'
 	_jc_open=0
 }

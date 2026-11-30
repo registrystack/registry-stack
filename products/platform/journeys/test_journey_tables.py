@@ -1029,5 +1029,98 @@ class TokenAudienceAndWrongAgentChecks(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, should_pass, f"{label}: {result.stderr}")
 
 
+class FirstHourReceiptTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.rows = load("first-hour-pass-rule.yaml")["counters"]
+
+    def project(self, receipt, path):
+        return subprocess.run(
+            ["bash", "-eu", "-c",
+             'source "$1/lib.sh"; journey__first_hour_rule "$1/first-hour-pass-rule.yaml"; '
+             'journey__first_hour_receipt "$2" /dev/stdin',
+             "bash", str(HERE), path],
+            input=receipt, capture_output=True, text=True,
+        )
+
+    def test_every_threshold_is_reported(self):
+        for path, column in (("rstack-dev", "rstackDev"), ("own-provider", "ownProvider"),
+                             ("own-provider-thunderid", "ownProvider")):
+            limits = {row["name"]: row[column] for row in self.rows}
+            receipt = {"outcome": "pass", "passRule": limits}
+            passing = self.project(json.dumps(receipt), path)
+            self.assertEqual(passing.returncode, 0, passing.stderr)
+            self.assertEqual(json.loads(passing.stdout)["verdict"], "MET")
+            for row in self.rows:
+                name, limit = row["name"], row[column]
+                exceeded = limit - 1 if row.get("direction") == "at-least" else limit + 1
+                for value, status in ((None, "missing"), ("1", "invalid"), (True, "invalid"),
+                                      (-1, "invalid"), (exceeded, "outside-threshold")):
+                    with self.subTest(path=path, name=name, value=value):
+                        counters = dict(limits)
+                        if value is None:
+                            del counters[name]
+                        else:
+                            counters[name] = value
+                        result = self.project(json.dumps(dict(receipt, passRule=counters)), path)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        report = json.loads(result.stdout)
+                        self.assertEqual(report["verdict"], "NOT MET")
+                        self.assertEqual(report["counters"][name], {
+                            "actual": value if status == "outside-threshold" else None,
+                            "threshold": limit, "direction": row.get("direction", "at-most"),
+                            "status": status,
+                        })
+
+    def test_unreadable_and_missing_measurements_are_reported(self):
+        for contents, outcome, status in (
+            ("", "unknown", "invalid"),
+            ("garbled", "unknown", "invalid"),
+            ("{} {}", "unknown", "invalid"),
+            ('{"outcome":"pass","passRule":[]}', "pass", "invalid"),
+            ('{"outcome":"pass"}', "pass", "missing"),
+        ):
+            with self.subTest(contents=contents):
+                result = self.project(contents, "own-provider")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+                report = json.loads(result.stdout)
+                self.assertEqual(report["outcome"], outcome)
+                self.assertEqual(report["verdict"], "NOT MET")
+                self.assertEqual(len(report["counters"]), 10)
+                self.assertTrue(all(counter["actual"] is None and counter["status"] == status
+                                    for counter in report["counters"].values()))
+
+    def test_comparison_code_error_is_visible(self):
+        with tempfile.TemporaryDirectory() as temp:
+            Path(temp, "first-hour-receipt.jq").write_text('error("comparison failure")')
+            result = subprocess.run(
+                ["bash", "-eu", "-c",
+                 'source "$1/lib.sh"; journey__first_hour_rule "$1/first-hour-pass-rule.yaml"; '
+                 'JOURNEY_LIB_DIR="$2"; journey__first_hour_receipt own-provider /dev/stdin',
+                 "bash", str(HERE), temp],
+                input="{}", capture_output=True, text=True,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("comparison failure", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_projection_contains_only_public_measurements(self):
+        limits = {row["name"]: row["ownProvider"] for row in self.rows}
+        private_values = ("sentinel-secret", "Bearer fixture-credential", "/private/runner/file")
+        result = self.project(json.dumps({
+            "outcome": "fail", "reason": private_values[0], "blockers": [private_values[1]],
+            "toT1": {"files": [private_values[2]]},
+            "passRule": dict(limits, surprise=private_values[0]),
+        }), "own-provider")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(all(value not in result.stdout for value in private_values))
+        report = json.loads(result.stdout)
+        self.assertEqual(set(report), {"outcome", "verdict", "counters"})
+        self.assertEqual(set(report["counters"]), set(limits))
+        self.assertEqual(report["outcome"], "fail")
+        self.assertEqual(report["verdict"], "MET")
+
+
 if __name__ == "__main__":
     unittest.main()
