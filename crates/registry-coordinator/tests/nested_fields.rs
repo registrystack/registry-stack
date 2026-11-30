@@ -441,8 +441,7 @@ fn a_nested_mapping_survives_the_snapshot() {
     );
 }
 
-/// A flat mapping compiles to the same definition, digest included, as it
-/// did before members could nest.
+/// Flat mappings keep their compiled shape when members can also nest.
 #[test]
 fn a_flat_mapping_is_unchanged() {
     let mut project = project();
@@ -459,9 +458,16 @@ fn a_flat_mapping_is_unchanged() {
             "query": {"type": "literal", "value": {"page": "1"}}
         }})
     );
+    let outputs = BTreeMap::from([("read".to_owned(), record())]);
+    assert_eq!(
+        definition.evaluate("done", &input(), &outputs).unwrap(),
+        json!({"record": "record-1", "a": {"b": {"c": {"d": "x", "n": 1}}}})
+    );
+    // The revision also seals the finish reference and the operation schemas.
+    // The read schema requires recordId and explicitly rejects recordIdentifier.
     assert_eq!(
         definition.digest,
-        "sha256:e59dfd27afc7da6ce6b71cde63d839db135915bb10dec0b482ef424e74fc090c"
+        "sha256:1883ea1e0b4d47094dfc6d69ac631526f827ab48267b4d4b4109ca7811551687"
     );
 }
 
