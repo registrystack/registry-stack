@@ -81,7 +81,7 @@ fn record_schema() -> Value {
 fn row(identifier: &str) -> Value {
     json!({
         "recordId": identifier,
-        "revisionIdentifier": "1",
+        "revisionId": "1",
         "domainData": {"district": "Colombo", "officer": "synthetic-officer", "startsOn": "2026-01-01"}
     })
 }
@@ -97,9 +97,9 @@ fn collection(items: Vec<Value>) -> ResponseTemplate {
             "items": items,
             "pageInfo": {"nextCursor": null},
             "meta": {
-                "registryIdentifier": "registry",
-                "datasetIdentifier": "dataset",
-                "recordTypeIdentifier": "assignment"
+                "registryId": "registry",
+                "datasetId": "dataset",
+                "recordTypeId": "assignment"
             }
         }))
 }

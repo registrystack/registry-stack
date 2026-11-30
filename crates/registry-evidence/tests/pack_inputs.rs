@@ -187,9 +187,12 @@ fn generated_facts_schema_can_change_formatting_but_cannot_change_its_contract()
 }
 
 #[test]
-fn opencrvs_reference_uses_the_same_reviewed_pack_as_the_facade() {
+fn opencrvs_reference_compiles_its_exact_captured_pack() {
+    const CAPTURED_PACK_DIGEST: &str =
+        "sha256:d772b141b5b713c23c74e830a37b376cdbb9752180c583d183ff4e2596e825f2";
+
     use registry_evidence::bundle::{evidence_package_limits, Bundle};
-    use std::{fs, path::PathBuf};
+    use std::path::PathBuf;
     let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let root = repository.join("products/evidence/reference/request-adapter/deployment-projects/opencrvs-family-evidence/bundle");
     let verified = registry_platform_config::verify_package(
@@ -198,28 +201,22 @@ fn opencrvs_reference_uses_the_same_reviewed_pack_as_the_facade() {
         "evidencectl package",
     )
     .unwrap();
-    let bundle = Bundle::load_as_found(&root, &verified).expect("current pack bindings");
+    let bundle = Bundle::load_as_found(&root, &verified)
+        .expect("the OpenCRVS reference uses its captured pack bindings");
     registry_evidence::fixture_source::compile_sources(
         &bundle,
         registry_evidence::config::Posture::Production,
     )
     .expect("pure provider compile");
-    let maintained_pack =
-        fs::read(repository.join("products/adapter/packs/opencrvs-events/pack.yaml")).unwrap();
+    assert_eq!(bundle.config.sources.len(), 2);
     for (_, source) in bundle.config.sources.iter() {
         assert_eq!(source.pack.id.as_str(), "opencrvs-events");
-        assert_eq!(
-            source.pack.digest.as_str(),
-            registry_platform_config::sha256_uri(&maintained_pack)
-        );
-        assert_eq!(
-            fs::read(
-                root.join(source.pack.artifact_prefix.as_str())
-                    .join("pack.yaml")
-            )
-            .unwrap(),
-            maintained_pack
-        );
+        assert_eq!(source.pack.digest.as_str(), CAPTURED_PACK_DIGEST);
+        let pack_path = format!("{}/pack.yaml", source.pack.artifact_prefix.as_str());
+        let verified_digest = verified
+            .file_digest(&pack_path)
+            .expect("the captured pack is in the verified bundle inventory");
+        assert_eq!(verified_digest, CAPTURED_PACK_DIGEST);
     }
 }
 

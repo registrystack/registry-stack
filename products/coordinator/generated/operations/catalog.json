@@ -179,11 +179,6 @@
       "$defs": {
         "BRegActionResultReference": {
           "description": "One disclosed effect reference in a successful action receipt.",
-          "not": {
-            "required": [
-              "recordIdentifier"
-            ]
-          },
           "properties": {
             "recordId": {
               "format": "uuid",
@@ -338,11 +333,6 @@
       "$defs": {
         "Provenance": {
           "description": "Where a record came from and when the workflow looked at it.\n\n`observedAt` is the Coordinator's clock when the read returned. It says when\nthe workflow looked, not when the fact became true.",
-          "not": {
-            "required": [
-              "recordIdentifier"
-            ]
-          },
           "properties": {
             "observedAt": {
               "format": "date-time",
@@ -351,13 +341,13 @@
             "recordId": {
               "type": "string"
             },
-            "revisionIdentifier": {
+            "revisionId": {
               "type": "string"
             }
           },
           "required": [
             "recordId",
-            "revisionIdentifier",
+            "revisionId",
             "observedAt"
           ],
           "type": "object"
@@ -365,11 +355,6 @@
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "description": "The one record a lookup resolved, with its provenance.",
-      "not": {
-        "required": [
-          "recordIdentifier"
-        ]
-      },
       "properties": {
         "domainData": {
           "additionalProperties": true,
@@ -381,13 +366,13 @@
         "recordId": {
           "type": "string"
         },
-        "revisionIdentifier": {
+        "revisionId": {
           "type": "string"
         }
       },
       "required": [
         "recordId",
-        "revisionIdentifier",
+        "revisionId",
         "domainData",
         "provenance"
       ],
@@ -502,11 +487,6 @@
     "output": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "description": "The record in force on the date, with the Coordinator's own observation\ntime. `asOf` is the requested date, not a BReg echo.",
-      "not": {
-        "required": [
-          "recordIdentifier"
-        ]
-      },
       "properties": {
         "asOf": {
           "format": "date",
@@ -523,13 +503,13 @@
         "recordId": {
           "type": "string"
         },
-        "revisionIdentifier": {
+        "revisionId": {
           "type": "string"
         }
       },
       "required": [
         "recordId",
-        "revisionIdentifier",
+        "revisionId",
         "domainData",
         "asOf",
         "observedAt"
@@ -749,11 +729,6 @@
         "RegistryRecord": {
           "additionalProperties": true,
           "description": "One Registry Record v1 member.",
-          "not": {
-            "required": [
-              "recordIdentifier"
-            ]
-          },
           "properties": {
             "domainData": {
               "additionalProperties": true,
@@ -763,13 +738,13 @@
             "recordId": {
               "type": "string"
             },
-            "revisionIdentifier": {
+            "revisionId": {
               "type": "string"
             }
           },
           "required": [
             "recordId",
-            "revisionIdentifier",
+            "revisionId",
             "domainData"
           ],
           "type": "object"
@@ -800,20 +775,20 @@
           "additionalProperties": true,
           "description": "The homogeneous Registry, primary dataset, and record type context shared by a\nsingle response or every member of a collection.",
           "properties": {
-            "datasetIdentifier": {
+            "datasetId": {
               "type": "string"
             },
-            "recordTypeIdentifier": {
+            "recordTypeId": {
               "type": "string"
             },
-            "registryIdentifier": {
+            "registryId": {
               "type": "string"
             }
           },
           "required": [
-            "registryIdentifier",
-            "datasetIdentifier",
-            "recordTypeIdentifier"
+            "registryId",
+            "datasetId",
+            "recordTypeId"
           ],
           "type": "object"
         }
@@ -939,11 +914,6 @@
       "$defs": {
         "Provenance": {
           "description": "Where a record came from and when the workflow looked at it.\n\n`observedAt` is the Coordinator's clock when the read returned. It says when\nthe workflow looked, not when the fact became true.",
-          "not": {
-            "required": [
-              "recordIdentifier"
-            ]
-          },
           "properties": {
             "etag": {
               "description": "The entity tag BReg sent with the record, where it sends one.",
@@ -956,13 +926,13 @@
             "recordId": {
               "type": "string"
             },
-            "revisionIdentifier": {
+            "revisionId": {
               "type": "string"
             }
           },
           "required": [
             "recordId",
-            "revisionIdentifier",
+            "revisionId",
             "observedAt"
           ],
           "type": "object"
@@ -970,11 +940,6 @@
         "RegistryRecord": {
           "additionalProperties": true,
           "description": "One Registry Record v1 member.",
-          "not": {
-            "required": [
-              "recordIdentifier"
-            ]
-          },
           "properties": {
             "domainData": {
               "additionalProperties": true,
@@ -984,13 +949,13 @@
             "recordId": {
               "type": "string"
             },
-            "revisionIdentifier": {
+            "revisionId": {
               "type": "string"
             }
           },
           "required": [
             "recordId",
-            "revisionIdentifier",
+            "revisionId",
             "domainData"
           ],
           "type": "object"
@@ -1021,20 +986,20 @@
           "additionalProperties": true,
           "description": "The homogeneous Registry, primary dataset, and record type context shared by a\nsingle response or every member of a collection.",
           "properties": {
-            "datasetIdentifier": {
+            "datasetId": {
               "type": "string"
             },
-            "recordTypeIdentifier": {
+            "recordTypeId": {
               "type": "string"
             },
-            "registryIdentifier": {
+            "registryId": {
               "type": "string"
             }
           },
           "required": [
-            "registryIdentifier",
-            "datasetIdentifier",
-            "recordTypeIdentifier"
+            "registryId",
+            "datasetId",
+            "recordTypeId"
           ],
           "type": "object"
         }

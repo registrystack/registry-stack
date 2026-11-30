@@ -1183,7 +1183,7 @@ mod tests {
                 facade.problem_class, facade.problem_code
             );
             let body = facade.body.expect("a response body");
-            assert_eq!(body["meta"]["recordTypeIdentifier"], record_type);
+            assert_eq!(body["meta"]["recordTypeId"], record_type);
         }
     }
 

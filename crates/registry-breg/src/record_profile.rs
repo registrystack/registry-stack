@@ -23,11 +23,11 @@ const RESERVED_DOMAIN_MEMBERS: &[&str] = &[
     "items",
     "pageInfo",
     "meta",
-    "registryIdentifier",
-    "datasetIdentifier",
-    "recordTypeIdentifier",
+    "registryId",
+    "datasetId",
+    "recordTypeId",
     "recordId",
-    "revisionIdentifier",
+    "revisionId",
     "domainData",
     "nextCursor",
 ];
@@ -98,7 +98,7 @@ pub fn record_member(
         || extensions.keys().any(|name| {
             RESERVED_DOMAIN_MEMBERS.contains(&name.as_str())
                 || name == "recordId"
-                || name == "revisionIdentifier"
+                || name == "revisionId"
                 || name == "domainData"
         })
         || domain_data.values().any(contains_inline_context)
@@ -109,7 +109,7 @@ pub fn record_member(
     let mut member = Map::from_iter([
         ("recordId".to_owned(), Value::String(record_identifier)),
         (
-            "revisionIdentifier".to_owned(),
+            "revisionId".to_owned(),
             Value::String(revision_identifier),
         ),
         ("domainData".to_owned(), Value::Object(domain_data)),
@@ -192,15 +192,15 @@ fn response_meta(
     }
     Ok(Value::Object(Map::from_iter([
         (
-            "registryIdentifier".to_owned(),
+            "registryId".to_owned(),
             Value::String(registry_identifier.to_owned()),
         ),
         (
-            "datasetIdentifier".to_owned(),
+            "datasetId".to_owned(),
             Value::String(dataset_identifier.to_owned()),
         ),
         (
-            "recordTypeIdentifier".to_owned(),
+            "recordTypeId".to_owned(),
             Value::String(entity.id.clone()),
         ),
     ])))
@@ -213,7 +213,7 @@ fn validate_member(value: &Value) -> Result<(), RecordProfileError> {
         .and_then(Value::as_str)
         .is_none_or(str::is_empty)
         || object
-            .get("revisionIdentifier")
+            .get("revisionId")
             .and_then(Value::as_str)
             .is_none_or(str::is_empty)
         || !object.get("domainData").is_some_and(Value::is_object)

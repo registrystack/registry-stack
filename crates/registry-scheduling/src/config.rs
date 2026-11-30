@@ -18,11 +18,10 @@ use registry_platform_config::package::is_envelope_file;
 use registry_platform_config::{
     sha256_uri, url_hook_destinations, AllowedClients, CallerIssuerCore, CallerIssuerEntry,
     CallerIssuers, ConfigBlockError, ConfigBlockErrorKind, DatabaseTransportError, DeclaredPosture,
-    DestinationTransport, DevelopmentWitness, FoundExplicitSetting, MetricsBindError,
-    OidcClientsConfig, PackageDigestMismatch, PackageError, PackageErrorKind, PackageLimits,
-    Posture, PostureReport, PostureSource, PrivateRanges, RemovedKey, RuntimeConfigLoader,
-    RuntimeEnvelope, RuntimeFileCheck, SecretReference, SecretResolver, Stated, VerifiedPackage,
-    DEFAULT_STAND_IN,
+    DevelopmentWitness, FoundExplicitSetting, MetricsBindError, OidcClientsConfig,
+    PackageDigestMismatch, PackageError, PackageErrorKind, PackageLimits, Posture, PostureReport,
+    PostureSource, PrivateRanges, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck,
+    SecretReference, SecretResolver, VerifiedPackage, DEFAULT_STAND_IN,
 };
 pub use registry_platform_config::{
     AuditKeyConfig, DatabaseConfig, EnvironmentSecretProviderConfig, FileSecretProviderConfig,
@@ -33,9 +32,7 @@ pub use registry_platform_config::{
 use registry_platform_httputil::destination::{
     validate_fixed_destination_path, EventDestinationPolicy, EventDestinationRequestTemplate,
 };
-use registry_platform_httputil::select::{
-    select_destination, DestinationSelectionError, TransportClass,
-};
+use registry_platform_httputil::select::select_destination;
 use registry_platform_oidc::task_grant::{TaskGrantStatusEndpoint, TaskGrantStatusRegistry};
 use registry_platform_oidc::{
     fetch_discovery_for_issuer, parse_static_jwks, AccessTokenAlgorithm, DeclaredKinds,
@@ -603,11 +600,6 @@ pub struct ReminderDestinationConfig {
     #[serde(deserialize_with = "registry_scheduling_core::url")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::Url"))]
     pub url: String,
-    /// Shared by the fallback and every purpose. HTTPS and loopback HTTP
-    /// keep their defaults.
-    #[serde(default)]
-    #[cfg_attr(feature = "schema", schemars(with = "Stated<DestinationTransport>"))]
-    pub transport: Option<Stated<DestinationTransport>>,
     /// The private ranges allowed for the common origin. Empty admits none.
     #[serde(default)]
     pub allowed_private_cidrs: PrivateRanges,
@@ -1480,7 +1472,6 @@ fn read_policy(path: &Path) -> Result<Vec<u8>, RuntimeConfigError> {
 }
 
 const REMINDER_URL_POINTER: &str = "/destinations/reminders/url";
-const REMINDER_TRANSPORT_POINTER: &str = "/destinations/reminders/transport";
 const REMINDER_RANGES_POINTER: &str = "/destinations/reminders/allowedPrivateCidrs";
 
 pub(crate) const REMINDER_MAXIMUM_BODY_BYTES: usize = 16 * 1024;
@@ -1522,14 +1513,6 @@ impl ReminderDestinationConfig {
         &self,
         defers: impl Fn(&str) -> bool,
     ) -> Result<Option<ReminderRoutes>, Vec<RuntimeConfigError>> {
-        let private_plaintext_refusal = || {
-            RuntimeConfigError::ReminderTransport(Box::new(Diagnostic::error(
-                "platform.destination.private-plaintext-disabled",
-                REMINDER_TRANSPORT_POINTER,
-                "the reminder destination requires HTTPS or loopback HTTP",
-                "Use verified HTTPS or use HTTP with a loopback host.",
-            )))
-        };
         let fallback_path = ["destinations", "reminders", "url"];
         let mut refusals = Vec::new();
         let mut parse = |url: &str, segments: &[&str]| {
@@ -1564,79 +1547,30 @@ impl ReminderDestinationConfig {
                 }
             }
         }
-        let transport_deferred = defers(REMINDER_TRANSPORT_POINTER);
-        let ranges_deferred = defers(REMINDER_RANGES_POINTER);
-        let transport = self
-            .transport
-            .as_ref()
-            .map(|value| TransportClass::from(*value.get()));
-        if !transport_deferred
-            && transport == Some(TransportClass::PrivateNetworkPlaintext)
-            && (defers(REMINDER_URL_POINTER) || ranges_deferred)
-        {
-            refusals.push(private_plaintext_refusal());
-        }
         if !refusals.is_empty() {
             return Err(refusals);
         }
         let Some(fallback) = fallback else {
             return Ok(None);
         };
-        if transport_deferred {
-            return Ok(None);
-        }
-        let ranges = if ranges_deferred {
+        let ranges = if defers(REMINDER_RANGES_POINTER) {
             None
         } else {
             self.allowed_private_cidrs.ranges().ok()
         };
-        // Empty ranges let the selector check the authored scheme, host and
-        // opt-in without treating unresolved ranges as actual addresses.
-        let selection = select_destination(&fallback, transport, ranges.as_deref().unwrap_or(&[]));
-        let selected = match selection {
-            Ok(selected) => selected,
-            Err(DestinationSelectionError::PrivateNetworkRequiresRanges) if ranges.is_none() => {
-                return Ok(None);
-            }
-            Err(error) => {
-                let pointer = match error {
-                    DestinationSelectionError::TransportSchemeMismatch
-                    | DestinationSelectionError::TransportHostMismatch
-                    | DestinationSelectionError::PrivateNetworkRequiresRanges => {
-                        REMINDER_TRANSPORT_POINTER
-                    }
-                    _ => REMINDER_URL_POINTER,
-                };
-                return Err(vec![RuntimeConfigError::ReminderTransport(Box::new(
+        // Empty ranges let the selector check the authored scheme and host
+        // without treating unresolved ranges as actual addresses.
+        let selected = select_destination(&fallback, None, ranges.as_deref().unwrap_or(&[]))
+            .map_err(|error| {
+                vec![RuntimeConfigError::ReminderTransport(Box::new(
                     Diagnostic::error(
                         error.code(),
-                        pointer,
-                        error.to_string(),
-                        error.protected_transport_fix(transport),
-                    ),
-                ))]);
-            }
-        };
-        if selected.is_private_plaintext() {
-            let literal = match fallback.host() {
-                Some(url::Host::Ipv4(ip)) => Some(ip.into()),
-                Some(url::Host::Ipv6(ip)) => Some(ip.into()),
-                _ => None,
-            };
-            // Membership in an eligible private CIDR is already checked by
-            // selection. The shared metadata exclusion overrides membership.
-            if literal.is_some_and(registry_platform_httputil::is_cloud_metadata_ip) {
-                return Err(vec![RuntimeConfigError::ReminderTransport(Box::new(
-                    Diagnostic::error(
-                        "config.invalid-value",
                         REMINDER_URL_POINTER,
-                        "the reminder URL names a cloud metadata address",
+                        error.to_string(),
                         "Use a verified HTTPS URL for the reminder receiver, or an HTTP URL on loopback.",
                     ),
-                ))]);
-            }
-            return Err(vec![private_plaintext_refusal()]);
-        }
+                ))]
+            })?;
         let mut origin = fallback.clone();
         origin.set_path("/");
         // Keep the reminder HTTPS profile. The event policy's from_selected
@@ -2040,9 +1974,7 @@ fn stand_in_for(pointer: &str) -> &'static str {
         | ["destinations", "reminders", "url"]
         | ["destinations", "reminders", "purposes", _, "url"]
         | ["destinations", "hooks", _, "url"] => "https://deferred.invalid",
-        ["destinations", "hooks", _, "transport"] | ["destinations", "reminders", "transport"] => {
-            "verified-tls"
-        }
+        ["destinations", "hooks", _, "transport"] => "verified-tls",
         ["taskGrantStatus", _, "sourceIssuer"]
         | ["taskGrantStatus", _, "statusResource"]
         | ["taskGrantStatus", _, "clientAssertionAudience"] => "urn:deferred:status",
@@ -4284,44 +4216,23 @@ holdPolicy:
     fn signed_reminder_transport_applies_to_fallback_and_purposes_in_both_postures() {
         let root = canonical_tempdir();
         let (_, mut document) = development(root.path());
-        document["destinations"]["reminders"] = serde_json::json!({
-            "url": "http://10.20.0.2:8080/fallback",
-            "transport": "private-network-plaintext",
-            "allowedPrivateCidrs": ["10.20.0.0/24"],
-            "hmacSha256KeyRef": "secret:file/missing-reminder",
-            "purposes": {
-                "confirmation": {
-                    "url": "http://10.20.0.2:8080/confirmation",
-                    "hmacSha256KeyRef": "secret:file/missing-purpose"
+        for origin in ["https://receiver.example.test", "http://127.0.0.1:8080"] {
+            document["destinations"]["reminders"] = serde_json::json!({
+                "url": format!("{origin}/fallback"),
+                "hmacSha256KeyRef": "secret:file/missing-reminder",
+                "purposes": {
+                    "confirmation": {
+                        "url": format!("{origin}/confirmation"),
+                        "hmacSha256KeyRef": "secret:file/missing-purpose"
+                    }
                 }
-            }
-        });
-        for posture in [Posture::Production, Posture::Development] {
-            let declared = DeclaredPosture {
-                posture,
-                ..DEFAULT_POSTURE
-            };
-            let path = write_operator(root.path(), document.clone());
-            let pointer = "/destinations/reminders/transport";
-            let code = "platform.destination.private-plaintext-disabled";
-            let error = RuntimeConfig::load(&path, declared).unwrap_err();
-            assert_eq!(error.code(), code);
-            assert_eq!(error.pointer(), pointer);
-            let checked = check_runtime(&path, None, false, declared);
-            assert!(checked
-                .diagnostics
-                .iter()
-                .any(|diagnostic| { diagnostic.code == code && diagnostic.path == pointer }));
-            for origin in ["https://receiver.example.test", "http://127.0.0.1:8080"] {
-                let mut supported = document.clone();
-                let binding = &mut supported["destinations"]["reminders"];
-                binding["url"] = format!("{origin}/fallback").into();
-                binding["purposes"]["confirmation"]["url"] =
-                    format!("{origin}/confirmation").into();
-                let members = binding.as_object_mut().unwrap();
-                members.remove("transport");
-                members.remove("allowedPrivateCidrs");
-                let path = write_operator(root.path(), supported);
+            });
+            for posture in [Posture::Production, Posture::Development] {
+                let declared = DeclaredPosture {
+                    posture,
+                    ..DEFAULT_POSTURE
+                };
+                let path = write_operator(root.path(), document.clone());
                 assert!(check_runtime(&path, None, false, declared)
                     .diagnostics
                     .is_empty());
@@ -4333,83 +4244,75 @@ holdPolicy:
     #[test]
     fn signed_reminder_offline_checks_defer_only_range_values() {
         let root = canonical_tempdir();
-        let (_, base) = development(root.path());
+        let (_, mut document) = development(root.path());
         for ranges in [
             ["${REMINDER_RANGE_A}", "${REMINDER_RANGE_B}"],
             ["10.0.0.0/8", "${REMINDER_RANGE_A}"],
         ] {
-            let mut document = base.clone();
             document["identity"]["databaseId"] = serde_json::json!(" padded ");
             document["destinations"]["reminders"] = serde_json::json!({
                 "url": "http://receiver.example.test/fallback",
                 "allowedPrivateCidrs": ranges,
                 "hmacSha256KeyRef": "secret:file/missing-reminder",
             });
-            for opted_in in [false, true] {
-                if opted_in {
-                    document["destinations"]["reminders"]["transport"] =
-                        "private-network-plaintext".into();
-                }
-                let path = write_operator(root.path(), document.clone());
-                let checked = check_runtime(&path, None, false, DEFAULT_POSTURE);
-                let mut found: Vec<_> = checked
-                    .diagnostics
-                    .iter()
-                    .map(|d| (d.code.as_str(), d.path.as_str()))
-                    .collect();
-                found.sort_unstable();
-                let mut expected = vec![(
-                    "scheduling.runtime.invalid-database-id",
-                    "/identity/databaseId",
-                )];
-                if opted_in {
-                    expected.insert(
-                        0,
-                        (
-                            "platform.destination.private-plaintext-disabled",
-                            "/destinations/reminders/transport",
-                        ),
-                    );
-                } else {
-                    expected.insert(
-                        0,
-                        (
-                            "platform.destination.private-network-not-declared",
-                            "/destinations/reminders/url",
-                        ),
-                    );
-                }
-                assert_eq!(found, expected);
-            }
+            let path = write_operator(root.path(), document.clone());
+            let checked = check_runtime(&path, None, false, DEFAULT_POSTURE);
+            let mut found: Vec<_> = checked
+                .diagnostics
+                .iter()
+                .map(|d| (d.code.as_str(), d.path.as_str()))
+                .collect();
+            found.sort_unstable();
+            assert_eq!(
+                found,
+                [
+                    (
+                        "platform.destination.private-network-not-declared",
+                        "/destinations/reminders/url",
+                    ),
+                    (
+                        "scheduling.runtime.invalid-database-id",
+                        "/identity/databaseId",
+                    ),
+                ],
+            );
         }
     }
 
     #[test]
-    fn signed_reminder_offline_check_refuses_only_literal_private_transport() {
+    fn signed_reminder_transport_is_an_unknown_key_in_both_postures() {
         let root = canonical_tempdir();
         let (_, mut document) = development(root.path());
-        for (transport, refused) in [
-            ("private-network-plaintext", true),
-            ("${SCHEDULING_REMINDER_TEST_UNSET_TRANSPORT}", false),
+        for transport in [
+            "verified-tls",
+            "loopback-plaintext",
+            "private-network-plaintext",
+            "${SCHEDULING_REMINDER_TEST_UNSET_TRANSPORT}",
         ] {
             document["destinations"]["reminders"] = serde_json::json!({
-                "url": "${SCHEDULING_REMINDER_TEST_UNSET_URL}",
+                "url": "https://receiver.example.test/reminders",
                 "transport": transport,
-                "allowedPrivateCidrs": ["${SCHEDULING_REMINDER_TEST_UNSET_RANGE}"],
                 "hmacSha256KeyRef": "secret:file/missing-reminder",
             });
             let path = write_operator(root.path(), document.clone());
-            let check = check_runtime(&path, None, false, DEFAULT_POSTURE);
-            let found: Vec<_> = check
-                .diagnostics
-                .iter()
-                .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.as_str()))
-                .collect();
-            let expected = [(
-                "platform.destination.private-plaintext-disabled",
-                "/destinations/reminders/transport",
-            )];
-            assert_eq!(found.as_slice(), if refused { &expected[..] } else { &[] });
+            let code = "config.unknown-key";
+            let pointer = "/destinations/reminders/transport";
+            for posture in [Posture::Production, Posture::Development] {
+                let declared = DeclaredPosture {
+                    posture,
+                    ..DEFAULT_POSTURE
+                };
+                let checked = check_runtime(&path, None, false, declared);
+                let [diagnostic] = checked.diagnostics.as_slice() else {
+                    panic!("{:?}", checked.diagnostics);
+                };
+                assert_eq!(diagnostic.code, code);
+                assert_eq!(diagnostic.path, pointer);
+                if !transport.starts_with('$') {
+                    let error = RuntimeConfig::load(&path, declared).unwrap_err();
+                    assert_eq!(refusal(&error), (code.to_owned(), pointer.to_owned()));
+                }
+            }
         }
     }
 
@@ -4417,45 +4320,21 @@ holdPolicy:
     fn signed_reminder_transport_refusals_match_offline_and_startup() {
         let root = canonical_tempdir();
         let (_, base) = development(root.path());
-        for (url, transport, ranges, code, member) in [
+        for (url, ranges, code, member) in [
             (
                 "http://10.20.0.2/fallback",
-                None,
+                Some("10.20.0.0/24"),
+                "platform.destination.private-network-not-declared",
+                "url",
+            ),
+            (
+                "http://[fd00:ec2::254]/fallback",
                 None,
                 "platform.destination.private-network-not-declared",
                 "url",
             ),
             (
-                "http://10.20.0.2/fallback",
-                Some("private-network-plaintext"),
-                None,
-                "platform.destination.private-network-requires-ranges",
-                "transport",
-            ),
-            (
                 "https://receiver.example.test/fallback",
-                Some("private-network-plaintext"),
-                Some("10.20.0.0/24"),
-                "platform.destination.transport-scheme-mismatch",
-                "transport",
-            ),
-            (
-                "http://10.20.0.2/fallback",
-                Some("private-network-plaintext"),
-                Some("10.21.0.0/24"),
-                "platform.destination.literal-outside-ranges",
-                "url",
-            ),
-            (
-                "http://[fd00:ec2::254]/fallback",
-                Some("private-network-plaintext"),
-                Some("fd00:ec2::/64"),
-                "config.invalid-value",
-                "url",
-            ),
-            (
-                "http://10.20.0.2/fallback",
-                Some("private-network-plaintext"),
                 Some("10.20.0.2/24"),
                 "platform.destination.range-not-canonical",
                 "allowedPrivateCidrs/0",
@@ -4466,9 +4345,6 @@ holdPolicy:
                 "url": url,
                 "hmacSha256KeyRef": "secret:file/missing-reminder",
             });
-            if let Some(transport) = transport {
-                reminders["transport"] = transport.into();
-            }
             if let Some(cidr) = ranges {
                 reminders["allowedPrivateCidrs"] = serde_json::json!([cidr]);
             }
@@ -4490,11 +4366,9 @@ holdPolicy:
                     .as_ref()
                     .is_some_and(|source| { source.line.is_some() && source.column.is_some() }));
                 assert!(!diagnostic.message.contains(url));
-                if member != "allowedPrivateCidrs/0" {
+                if member == "url" {
                     assert!(diagnostic.suggested_action.contains("HTTPS"));
-                    assert!(!diagnostic
-                        .suggested_action
-                        .contains("private-network-plaintext"));
+                    assert!(!diagnostic.suggested_action.contains("transport:"));
                 }
                 let error = RuntimeConfig::load(&path, declared).unwrap_err();
                 assert_eq!(refusal(&error), (code.to_owned(), pointer.clone()));
@@ -4503,7 +4377,7 @@ holdPolicy:
     }
 
     #[test]
-    fn signed_reminder_private_transport_refuses_credential_and_header_configuration() {
+    fn signed_reminder_refuses_credential_and_header_configuration() {
         let root = canonical_tempdir();
         let (_, base) = development(root.path());
         for (member, value) in [
@@ -4513,13 +4387,11 @@ holdPolicy:
             for scope in ["", "/purposes/reminder"] {
                 let mut document = base.clone();
                 let mut reminders = serde_json::json!({
-                    "url": "http://10.20.0.2/fallback",
-                    "transport": "private-network-plaintext",
-                    "allowedPrivateCidrs": ["10.20.0.0/24"],
+                    "url": "https://receiver.example.test/fallback",
                     "hmacSha256KeyRef": "secret:file/missing-reminder",
                     "purposes": {
                         "reminder": {
-                            "url": "http://10.20.0.2/reminder",
+                            "url": "https://receiver.example.test/reminder",
                             "hmacSha256KeyRef": "secret:file/missing-purpose"
                         }
                     }

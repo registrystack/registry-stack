@@ -39,7 +39,7 @@
 - BREAKING: An access token typed `JWT` is refused unless the issuer entry sets `accessTokenType: JWT`. Under either type an ID token is refused, and a resolved package client equal to the audience is refused under `JWT`.
   Migration: Set `accessTokenType: JWT` on the entry of an issuer that types its access tokens `JWT`.
 
-- BREAKING: A token that grants only OpenID Connect scopes, or none, is refused at authentication unless the issuer entry or the client declares an actor kind. A kind the token claims does not exempt it. Every access profile requires a scope, so such a token used to be refused with 403 `profile.not-authorized` and is now refused with 401 `authentication.refused`.
+- BREAKING: A token that grants only OpenID Connect scopes, or none, is refused at authentication unless the issuer entry or the client declares an actor kind. A kind the token claims does not exempt it. An identity-only token refused by this rule answers HTTP 403 `profile.not-authorized`.
   Migration: Declare `actorKind` or `clientActorKinds` on the issuer entry, or issue tokens that carry the scopes the access profile requires.
 
 - An issuer entry can declare the actor kind of its tokens with `actorKind`, or of each client's tokens with `clientActorKinds`. A token that names another kind than the declared one is refused. A caller with no kind is refused by every access profile with 403, because every profile pins a kind.
@@ -50,14 +50,13 @@
 
 - `documentsctl check` reports `explicitProductionSettings`, right after `posture`: each explicit setting of the runtime file that is valid in every posture and worth a reviewer's attention, such as `accessTokenType: JWT` or a non-default `scopeClaim`.
 
-- Startup refuses a hook destination's URL, transport or private range with
-  the code and pointer `documentsctl check` reports, such as `config.invalid-value:
-  /destinations/hooks/owning-system-events/url: ...` for `https://localhost.:9443/hooks`.
-  Before, startup said only that a hook destination binding was invalid.
-  BREAKING (Rust API): `HookActivationError` gains `DestinationRefused`,
-  `HookActivationError::code` is no longer `const` and returns
-  `Option<&str>`, and the new `HookActivationError::pointer` gives the
-  refused member's pointer.
+- Startup reports the same hook destination diagnostics as `documentsctl check`,
+  including the code and pointer for a refused URL, transport or private range.
+  For example, a refused URL can point to `/destinations/hooks/owning-system-events/url`.
+- BREAKING: In the Rust API, `HookActivationError` gains `DestinationRefused`,
+  and `HookActivationError::code` becomes non-const and returns `Option<&str>`.
+  Migration: Update exhaustive matches and handle the optional code at runtime.
+  Use `HookActivationError::pointer` to get the refused member's pointer.
 
 - A `destinations.hooks` URL over https to a loopback address literal or the
   exact name `localhost`, such as `https://localhost:9443/hooks`, now
@@ -165,12 +164,15 @@
 - An issuer entry's `allowedClients` accepts the keyword `from-package`,
   which admits the requester clients of the package's access profiles, so the
   clients are written once, in the package. The member stays required, and an
-  omitted member, an empty list and `unrestricted` are still refused. A list
+  omitted member, an empty list and `unrestricted` are still refused.
+- BREAKING: An explicit list
   must now include every client a profile names, or startup is refused with
   `documents.runtime.profile-client-not-allowed`, where before the runtime
   started and the missing client failed at run time. A client named under
   `assertionIssuers` must be an admitted client, or startup is refused with
   `documents.runtime.assertion-issuer-client-not-allowed`.
+  Migration: Include every profile and assertion issuer client in the
+  applicable issuer entry's admission rule before starting the service.
 
 - The Document Store counts every refused request by the check that refused
   it, in `documents_request_refusals_total{check}` on the metrics listener,
@@ -239,6 +241,8 @@
   `platform.runtime-config.unsafe-file` when it or an ancestor directory is not
   owned by root or the runtime user, or is writable by group or others. A
   root-owned sticky ancestor stays allowed.
+  Migration: Set ownership to root or the runtime user and remove group and
+  other write permissions from the runtime file and its directories.
 - Adopt the shared platform implementations for the access-token algorithm
   roster (still exactly RS256 and ES256), framework-rejection normalization
   (400, 413, 415 and 422 answer the same `request.*` problem codes) and the

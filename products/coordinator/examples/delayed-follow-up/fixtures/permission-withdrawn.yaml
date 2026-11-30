@@ -11,12 +11,12 @@ replies:
   - type: success
     value:
       meta:
-        registryIdentifier: applications-registry
-        datasetIdentifier: applications
-        recordTypeIdentifier: application
+        registryId: applications-registry
+        datasetId: applications
+        recordTypeId: application
       data:
         recordId: 00000000-0000-4000-8000-000000000001
-        revisionIdentifier: revision-1
+        revisionId: revision-1
         domainData:
           noticeAllowed: false
 expect:

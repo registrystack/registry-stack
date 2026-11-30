@@ -14,7 +14,7 @@ replies:
       '@context': https://id.registrystack.org/contexts/registry-record/v1
       data:
         recordId: 00000000-0000-4000-8000-000000000001
-        revisionIdentifier: '3'
+        revisionId: '3'
         domainData:
           applicantName: Amina Example
           benefitProgram: housing-support
@@ -22,9 +22,9 @@ replies:
           email: person@example.invalid
           noticeAllowed: true
       meta:
-        registryIdentifier: coordinator-source
-        datasetIdentifier: synthetic-applications
-        recordTypeIdentifier: application
+        registryId: coordinator-source
+        datasetId: synthetic-applications
+        recordTypeId: application
 expect:
   path:
   - read-for-review

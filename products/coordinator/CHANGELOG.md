@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- BREAKING: BReg record operation outputs use `revisionId` and the updated Registry Record metadata names. Migration: update workflow mappings and scenario replies, then recompile against the regenerated operation contracts.
+
 - BREAKING: Coordinator record operation outputs and hold details use `recordId` and `recordIds`. Migration: rename `recordIdentifier` and `recordIdentifiers` in workflows, fixtures, and consumers, and finish runs using the retired keys before upgrading.
 - BREAKING: Use hyphens in Coordinator definition, function, and mapping diagnostics. `definition.operation_removed` → `definition.operation-removed`, `definition.snapshot_limit` → `definition.snapshot-limit`, `function.resource_limit` → `function.resource-limit`, `function.source_limit` → `function.source-limit`, `function.value_limit` → `function.value-limit`, `mapping.call_shape` → `mapping.call-shape`, `mapping.missing_output` → `mapping.missing-output`. Migration: match the new codes.
 
@@ -88,10 +90,10 @@
 - Coordinator counts every refused caller by the check that refused it, in
   `coordinator_request_refusals_total{check}` on the metrics listener, and
   writes one `request refused` line with `failed_check` and the request's
-  trace id, at most five lines per check per minute. A policy denial after
+  trace id, at most five lines per check per minute. An access-profile denial after
   authentication and a refused signed event delivery are now counted and
   logged too. A scope refusal's line also names the scope claim the
-  deployment configured and the scope the caller's policy requires, as
+  deployment configured and the scope the caller's access profile requires, as
   `scope_claim` and `required_scope`, and nothing from the token. Refusal
   statuses and production bodies are unchanged, and
   `coordinator_authentication_refusals_total{reason}` stays.
@@ -99,7 +101,7 @@
   host, an IPv4-mapped loopback literal such as `[::ffff:127.0.0.1]` counts as
   loopback, the same as `127.0.0.1`. A database host of `localhost` is matched
   in any letter case. Host names other than `localhost` stay refused.
-- **BREAKING**. Coordinator verifies event and review completion deliveries
+- BREAKING: Coordinator verifies event and review completion deliveries
   with Standard Webhooks. The signature is `v1,<base64>` over `webhook-id`,
   `webhook-timestamp` and the exact body bytes. A delivery must be within 300
   seconds of the Coordinator clock in either direction. A refused delivery
@@ -109,7 +111,7 @@
   connection's key. A completion no longer reads `Idempotency-Key` or
   `Authorization`, and its `eventId` must equal `webhook-id`. An event route
   no longer answers `503 event.source-unavailable`.
-- **BREAKING**. Configure one key per event trigger under
+- BREAKING: Configure one key per event trigger under
   `eventSources.<alias>.triggers.<workflow>.<trigger>.hmacSha256KeyRef`, in
   place of `eventSources.<alias>.signingKeyRef`. Configure
   `connections.<id>.completion.hmacSha256KeyRef` in place of

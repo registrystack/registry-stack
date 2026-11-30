@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- BREAKING: Registry Record envelopes use `revisionId` beside `recordId`, and `registryId`, `datasetId`, and `recordTypeId` in `meta`. Migration: update JSON and JSON-LD consumers, Rust record field access, and Node and Python code using these wire-shaped records. The new keys remain required.
+
 - BREAKING: Statistical release lists accept `limit` and `cursor`. Migration: rename `$top` to `limit` and `$skiptoken` to `cursor`. In Python, rename `top=` to `limit=` and `skip_token=` to `cursor=`.
 
 - BREAKING: The pre-1.0 Registry Record v1 profile, schema and context, batch items and results, and client bindings use `recordId` under their existing contract identifiers. Migration: rename `recordIdentifier` to `recordId`, use `record_id` for Python batch items and keyword arguments, recompile packages with the retired key in their OpenAPI artifacts, and replay stored ingestion receipts with the retired key before upgrading.
@@ -20,7 +22,7 @@
   the registry yet. Generate facts from the runtime file the server runs.
 - `bregctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
 - BREAKING: HTTP 401 answers for bearer authentication now carry `WWW-Authenticate: Bearer`, and the `authentication.refused` problem `detail` changed from `"The bearer credential is missing or refused."` to `"The bearer token or delivery signature was not accepted."`. Clients that matched the old `detail` text must match the HTTP 401 status and the `authentication.refused` `code` instead.
-- BREAKING: A verified caller refused by profile admission on a served route receives `403 profile.not-authorized`. When `accessProfile` is omitted, BReg uses the sole admitting profile or an admitting route default. If several profiles admit and none is the route default, BReg returns `400 access-profile.ambiguous` with their sorted IDs in `accessProfiles`. Update clients to select a profile explicitly when required. After Proposal route admission, a missing or inaccessible Proposal returns `404 resource.not_found`. A mixed review-context batch keeps each visible item and marks inaccessible or missing items as `concealed`.
+- BREAKING: A verified caller refused by profile admission on a served route receives `403 profile.not-authorized`. When `accessProfile` is omitted, BReg uses the sole admitting profile or an admitting route default. If several profiles admit and none is the route default, BReg returns `400 access-profile.ambiguous` with their sorted IDs in `accessProfiles`. Update clients to select a profile explicitly when required. After Proposal route admission, a missing or inaccessible Proposal returns `404 resource.not-found`. A mixed review-context batch keeps each visible item and marks inaccessible or missing items as `concealed`.
 - Set `authentication.oidc.issuers.<id>.accessProfiles` to limit an issuer entry's tokens to the listed compiled profiles.
 - `bregctl provision` no longer requires `package.root` to exist on disk, so operators can provision the database before building the package.
 - BREAKING: Use `dev.yaml` for local BReg development. The `dev-clients.yaml` (`BRegDevClients`) format and its schema have been removed, and `bregctl check` refuses any project or file that retains it with `breg.check.retired-development-file`. Migration: move people, bindings, and seeds to `dev.yaml` (using `externalBreg.hooks`, `bindings.bregReviewAuthority` or `externalBreg.reviewAuthority`, `externalBreg.taskGrant`, and `issuer` or `externalJwksUri` where needed), move `destinations.hooks`, `evidenceProviders`, `reviewAuthorities`, `taskGrantStatus`, `secretProviders`, and `issuer` settings to the BReg runtime configuration, and remove the retired file.
@@ -62,7 +64,7 @@
 - Under `database.transport: loopback-plaintext` or `private-network-plaintext`, the database connection goes to the numeric addresses its host check accepted at startup. A host name such as `localhost` is no longer looked up again for each connection, so a later, different answer cannot send the connection to an address that was not checked.
 - Under `database.transport: loopback-plaintext` or `private-network-plaintext`, a keyword connection string host written as an IP address in brackets, such as `host=[::1]` or `host=[127.0.0.1]`, is skipped when the transport otherwise permits it and the driver would dial it, as the driver itself fails that entry and tries the next. When no other host is left, the connection is refused when it is configured, with `platform.database.bracketed-host` naming the address. Write `host=::1`. When a keyword host has an authored `hostaddr`, the connection still uses that `hostaddr`. A bracketed IPv6 address in a URL, such as `postgresql://app@[::1]/registry`, still works.
 
-- `bregctl init` writes a plan and scenario for `rstack dev`, including projects derived from PublicSchema.
+- `bregctl init` writes a plan and journey for `rstack dev`, including projects derived from PublicSchema.
 - BREAKING: an `attachmentStorage` or `attachmentVerification` URL over https
   whose host name answers a loopback, link-local, `0.0.0.0` or cloud metadata
   address is now refused at every request, so attachment uploads and

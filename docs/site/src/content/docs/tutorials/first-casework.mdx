@@ -201,7 +201,7 @@ for one of the plan's people. This function asks for one and prints the header f
 
 ```sh
 headers_for() {
-  rstack dev token "$run_id" --as "$1" | awk '$1 == "casework" && $2 == "headers" {print $3}'
+  rstack dev token "$run_id" --as "$1" | awk '$1 == "casework" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}'
 }
 ```
 

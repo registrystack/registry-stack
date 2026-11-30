@@ -5,16 +5,16 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { CheckedRouteError, decodeSessionRoutes, maximumSessionRoutesBytes, type CheckedSessionInput } from './checked-session-routes.ts'
+import { validRegisterRoutePrefix } from './core.ts'
 import { generate } from './generate.ts'
-import { checkRegisterMember, checkedServicePrefixes, generateService, type RegisterDescription, type ServiceSettings } from './generate-service.ts'
+import { checkRegisterMember, generateService, type RegisterDescription, type ServiceSettings } from './generate-service.ts'
 import { compatibleClientVersions } from './version.ts'
 import { checkInstalledClient, packageFile, packageVersion } from './generator-package.ts'
 import { MAXIMUM_MANIFEST_BYTES, parseYamlManifestHeader, type YamlManifestHeader } from './manifest-yaml.ts'
 
 const packageRoot = dirname(realpathSync(fileURLToPath(packageFile)))
 const usage = 'Usage: registry-generate --register member=/path/to/project [--register member=/other/project] '
-  + '[--products documents,casework] [--author-profile member=profile] [--route-prefix member=/prefix] [--session-routes FILE --session-route MEMBER=ID ...] --output service.ts'
+  + '[--products documents,casework] [--author-profile member=profile] [--route-prefix member=/prefix] --output service.ts'
 
 function assignment(value: string): [string, string] {
   const equal = value.indexOf('=')
@@ -67,9 +67,7 @@ function precompiledOpenApiPresent(path: string): boolean {
   return true
 }
 
-function readBoundedRegularFileUtf8(path: string, maxBytes: number, checked = false): string {
-  const refusal = (reason: 'file-type' | 'size' | 'utf8', legacy: string) =>
-    checked ? new CheckedRouteError(reason, '--session-routes') : new Error('Manifest ' + path + legacy)
+function readBoundedRegularFileUtf8(path: string, maxBytes: number): string {
   const flags = fsConstants.O_RDONLY
     | (fsConstants.O_NONBLOCK ?? 0)
     | (fsConstants.O_NOCTTY ?? 0)
@@ -77,10 +75,10 @@ function readBoundedRegularFileUtf8(path: string, maxBytes: number, checked = fa
   try {
     const stat = fstatSync(fd)
     if (!stat.isFile()) {
-      throw refusal('file-type', ' must be a regular file.')
+      throw new Error('Manifest ' + path + ' must be a regular file.')
     }
     if (stat.size > maxBytes) {
-      throw refusal('size', ' exceeds the ' + maxBytes + '-byte (1 MiB) document limit.')
+      throw new Error('Manifest ' + path + ' exceeds the ' + maxBytes + '-byte (1 MiB) document limit.')
     }
     const chunks: Buffer[] = []
     let total = 0
@@ -92,7 +90,7 @@ function readBoundedRegularFileUtf8(path: string, maxBytes: number, checked = fa
       if (bytesRead === 0) break
       total += bytesRead
       if (total > maxBytes) {
-        throw refusal('size', ' exceeds the ' + maxBytes + '-byte (1 MiB) document limit.')
+        throw new Error('Manifest ' + path + ' exceeds the ' + maxBytes + '-byte (1 MiB) document limit.')
       }
       chunks.push(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead))
     }
@@ -100,7 +98,7 @@ function readBoundedRegularFileUtf8(path: string, maxBytes: number, checked = fa
     try {
       return utf8Decoder.decode(bytes)
     } catch {
-      throw refusal('utf8', ' is not valid UTF-8.')
+      throw new Error('Manifest ' + path + ' is not valid UTF-8.')
     }
   } finally {
     closeSync(fd)
@@ -165,43 +163,17 @@ function checkCompilerVersion(tool: 'bregctl' | 'adapterctl', compiler: string):
   }
 }
 
-function readCheckedDeclaration(path: string) {
-  let source: string
-  try {
-    source = readBoundedRegularFileUtf8(path, maximumSessionRoutesBytes, true)
-  } catch (error) {
-    if (error instanceof CheckedRouteError) throw error
-    throw new CheckedRouteError('unreadable', '--session-routes')
-  }
-  return decodeSessionRoutes(source)
-}
-
-const argumentsGiven = process.argv.slice(2)
-const checkedMode = argumentsGiven.some(value => /^--session-routes?(?:=|$)/u.test(value))
-
-function projectArguments() {
-  try {
-    return parseArgs({ args: argumentsGiven, options: {
-      register: { type: 'string', multiple: true },
-      products: { type: 'string' },
-      'author-profile': { type: 'string', multiple: true },
-      'route-prefix': { type: 'string', multiple: true },
-      'session-routes': { type: 'string' },
-      'session-route': { type: 'string', multiple: true },
-      output: { type: 'string' },
-      help: { type: 'boolean' },
-    } }).values
-  } catch (error) {
-    if (!checkedMode) throw error
-    throw new CheckedRouteError('usage', '--session-routes')
-  }
-}
-
 function generateProject(): void {
-  const values = projectArguments()
+  const { values } = parseArgs({ options: {
+    register: { type: 'string', multiple: true },
+    products: { type: 'string' },
+    'author-profile': { type: 'string', multiple: true },
+    'route-prefix': { type: 'string', multiple: true },
+    output: { type: 'string' },
+    help: { type: 'boolean' },
+  } })
   if (values.help) { console.log(usage); return }
   if (!values.register?.length || !values.output?.endsWith('.ts') || values.output.endsWith('.d.ts')) {
-    if (checkedMode) throw new CheckedRouteError('usage', '--register / --output')
     throw new Error(usage)
   }
 
@@ -225,29 +197,10 @@ function generateProject(): void {
     const entry = requested.get(member)
     if (!entry) throw new Error('Unknown register member ' + member)
     if (entry.routePrefix !== undefined) throw new Error('Duplicate route prefix for ' + member)
+    if (!validRegisterRoutePrefix(routePrefix)) throw new Error('Invalid route prefix for ' + member + '.')
     entry.routePrefix = routePrefix
   }
   const products = values.products ? values.products.split(',') : []
-  let sessionRoutes: CheckedSessionInput | undefined
-  if (checkedMode) {
-    const file = values['session-routes']
-    const selections = values['session-route']
-    if (!file || !selections?.length || argumentsGiven.filter(value => /^--session-routes(?:=|$)/u.test(value)).length !== 1) {
-      throw new CheckedRouteError('usage', '--session-routes / --session-route')
-    }
-    const bindings: Record<string, string> = Object.create(null)
-    for (const [index, value] of selections.entries()) {
-      const equal = value.indexOf('=')
-      if (equal < 1 || equal === value.length - 1 || Object.hasOwn(bindings, value.slice(0, equal))) {
-        throw new CheckedRouteError('binding', '--session-route/' + index)
-      }
-      bindings[value.slice(0, equal)] = value.slice(equal + 1)
-    }
-    sessionRoutes = { declaration: readCheckedDeclaration(file), bindings }
-    checkedServicePrefixes(sessionRoutes, [...requested].map(([name, { source, routePrefix }]) => ({
-      name, kind: source.kind, routePrefix,
-    })), products)
-  }
   const output = resolve(values.output)
   outsidePackage(output)
   for (const member of requested.keys()) outsidePackage(output.slice(0, -3) + '.' + member + '.ts')
@@ -274,7 +227,7 @@ function generateProject(): void {
         } else {
           openapi = join(workspace, member + '.openapi.json')
           const result = spawnSync(adapterCompiler,
-            ['compile', project, '--output', openapi], { stdio: checkedMode ? 'ignore' : ['ignore', 'inherit', 'inherit'] })
+            ['compile', project, '--output', openapi], { stdio: ['ignore', 'inherit', 'inherit'] })
           if (result.error) throw missingCompiler('adapterctl', result.error) ?? result.error
           if (result.status !== 0) {
             throw new Error('adapterctl could not compile adapter ' + member + ' (' + (result.status ?? result.signal) + ').')
@@ -283,7 +236,7 @@ function generateProject(): void {
       } else {
         const artifacts = join(workspace, member)
         const result = spawnSync(bregCompiler,
-          ['generate', 'openapi', project, '--output', artifacts], { stdio: checkedMode ? 'ignore' : ['ignore', 'inherit', 'inherit'] })
+          ['generate', 'openapi', project, '--output', artifacts], { stdio: ['ignore', 'inherit', 'inherit'] })
         if (result.error) throw missingCompiler('bregctl', result.error) ?? result.error
         if (result.status !== 0) {
           throw new Error('bregctl could not compile register ' + member + ' (' + (result.status ?? result.signal) + ').')
@@ -304,7 +257,7 @@ function generateProject(): void {
       settings[member] = { source, import: './' + basename(module, '.ts') + '.js', routePrefix }
     }
     const service = generateService({ registers, products }, {
-      registers: settings, ...(checkedMode ? { sessionRoutes } : {}),
+      registers: settings,
     })
     const parent = dirname(output)
     mkdirSync(parent, { recursive: true })
@@ -329,12 +282,6 @@ try {
   }
   generateProject()
 } catch (error) {
-  if (checkedMode) {
-    const safe = error instanceof CheckedRouteError ? error : new CheckedRouteError('generation', '--register / --output')
-    console.error(safe.message)
-    process.exitCode = safe.reason === 'usage' ? 2 : 1
-  } else {
-    console.error(error instanceof Error ? error.message : String(error))
-    process.exitCode = 1
-  }
+  console.error(error instanceof Error ? error.message : String(error))
+  process.exitCode = 1
 }

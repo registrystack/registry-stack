@@ -447,10 +447,10 @@ fn assert_registry_record(
     domain_data: &Value,
 ) {
     assert!(response.json_ld_context.is_none());
-    assert_eq!(response.meta.registry_identifier, "asset-site-placement");
-    assert_eq!(response.meta.dataset_identifier, "asset-site-placement");
-    assert_eq!(response.meta.record_type_identifier, entity_identifier);
-    assert_eq!(response.data.revision_identifier, revision_identifier);
+    assert_eq!(response.meta.registry_id, "asset-site-placement");
+    assert_eq!(response.meta.dataset_id, "asset-site-placement");
+    assert_eq!(response.meta.record_type_id, entity_identifier);
+    assert_eq!(response.data.revision_id, revision_identifier);
     assert_eq!(
         serde_json::to_value(&response.data.domain_data)
             .expect("decoded Registry Record data serializes"),
@@ -486,8 +486,8 @@ async fn create_record(
         gold_dataset["records"][0]["domainData"]
     );
     assert_eq!(
-        document["data"]["revisionIdentifier"],
-        gold_dataset["records"][0]["revisionIdentifier"]
+        document["data"]["revisionId"],
+        gold_dataset["records"][0]["revisionId"]
     );
     document["data"]["recordId"]
         .as_str()
@@ -704,17 +704,17 @@ fn assert_shared_single(document: &Value, gold: &Value, dataset: &Value, json_ld
     let (dataset_identifier, record_type_identifier) = server_resource_identifiers(dataset);
     assert_eq!(gold["profileIdentifier"], PROFILE_IDENTIFIER);
     assert_eq!(
-        document["meta"]["registryIdentifier"],
+        document["meta"]["registryId"],
         BREG_REGISTRY_IDENTIFIER
     );
-    assert_eq!(document["meta"]["datasetIdentifier"], dataset_identifier);
+    assert_eq!(document["meta"]["datasetId"], dataset_identifier);
     assert_eq!(
-        document["meta"]["recordTypeIdentifier"],
+        document["meta"]["recordTypeId"],
         record_type_identifier
     );
     assert_eq!(
-        document["data"]["revisionIdentifier"],
-        dataset["records"][0]["revisionIdentifier"]
+        document["data"]["revisionId"],
+        dataset["records"][0]["revisionId"]
     );
     assert_eq!(
         document["data"]["domainData"],
@@ -734,19 +734,19 @@ fn assert_shared_collection(document: &Value, gold: &Value, dataset: &Value, jso
     let (dataset_identifier, record_type_identifier) = server_resource_identifiers(dataset);
     assert_eq!(gold["profileIdentifier"], PROFILE_IDENTIFIER);
     assert_eq!(
-        document["meta"]["registryIdentifier"],
+        document["meta"]["registryId"],
         BREG_REGISTRY_IDENTIFIER
     );
-    assert_eq!(document["meta"]["datasetIdentifier"], dataset_identifier);
+    assert_eq!(document["meta"]["datasetId"], dataset_identifier);
     assert_eq!(
-        document["meta"]["recordTypeIdentifier"],
+        document["meta"]["recordTypeId"],
         record_type_identifier
     );
     let items = document["items"].as_array().expect("collection items");
     assert_eq!(items.len(), 1);
     assert_eq!(
-        items[0]["revisionIdentifier"],
-        dataset["records"][0]["revisionIdentifier"]
+        items[0]["revisionId"],
+        dataset["records"][0]["revisionId"]
     );
     assert_eq!(items[0]["domainData"], dataset["records"][0]["domainData"]);
     assert!(document["pageInfo"].get("nextCursor").is_some());
@@ -846,9 +846,9 @@ fn exact_response_validator(
 
 fn assert_meta_constant_mutations_are_rejected(validator: &JSONSchema, document: &Value) {
     for member in [
-        "registryIdentifier",
-        "datasetIdentifier",
-        "recordTypeIdentifier",
+        "registryId",
+        "datasetId",
+        "recordTypeId",
     ] {
         let mut mutated = document.clone();
         mutated["meta"][member] = json!(format!("wrong-{member}"));

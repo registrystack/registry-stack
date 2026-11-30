@@ -11,7 +11,7 @@
 
 use std::{fmt, fs, io, path::Path};
 
-use registry_platform_config::{LoadedRuntimeConfig, PostureReport, RuntimeFileCheck};
+use registry_platform_config::{LoadedRuntimeConfig, PostureReport};
 use registry_platform_posture::DeclaredPosture;
 use registry_platform_yaml::{Diagnostic, Reader, Report};
 use serde_json::Value;
@@ -157,16 +157,6 @@ pub enum Mode<'a> {
 /// out of, so the host's own routes get theirs when the recipe assembles the
 /// configuration, and [`verify_assembled`] checks it.
 pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayError> {
-    let paired = config.modules.iter().enumerate().filter(|(_, module)| module.source_module.is_some())
-        .map(|(index, _)| format!("/modules/{index}/sourceModule: Session paired source delivery is withheld. Remove sourceModule."))
-        .collect::<Vec<_>>();
-    if !paired.is_empty() {
-        return Err(GatewayError::Refused(paired));
-    }
-    render_fragments(config)
-}
-
-fn render_fragments(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayError> {
     let gateway = config
         .gateway
         .as_ref()
@@ -178,10 +168,7 @@ fn render_fragments(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, Gatewa
     Ok(vec![
         GeneratedFile {
             name: "http-filters.yaml",
-            content: http_filters(
-                gateway.check_timeout_milliseconds.get(),
-                guarded.iter().any(|route| route.paired),
-            ),
+            content: http_filters(gateway.check_timeout_milliseconds.get()),
         },
         GeneratedFile {
             name: "routes.yaml",
@@ -198,12 +185,6 @@ fn render_fragments(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, Gatewa
     ])
 }
 
-struct GatewayRuntime {
-    loaded: LoadedRuntimeConfig<RuntimeConfig>,
-    file: RuntimeFileCheck<RuntimeConfig>,
-    diagnostics: Vec<Diagnostic>,
-}
-
 /// Load the runtime file for the gateway commands. The output must not depend
 /// on the environment they run in, so no `${NAME}` expression is filled in and
 /// a member the fragments are written from may not hold one. No secret is
@@ -211,15 +192,8 @@ struct GatewayRuntime {
 fn load_for_gateway(
     runtime_config: &Path,
     posture: DeclaredPosture,
-) -> Result<GatewayRuntime, GatewayError> {
-    let (file, check) = read_runtime_file(runtime_config, false, posture);
-    finish_gateway_load(file, check)
-}
-
-fn finish_gateway_load(
-    mut file: RuntimeFileCheck<RuntimeConfig>,
-    check: crate::config::RuntimeCheck,
-) -> Result<GatewayRuntime, GatewayError> {
+) -> Result<LoadedRuntimeConfig<RuntimeConfig>, GatewayError> {
+    let (mut file, check) = read_runtime_file(runtime_config, false, posture);
     let Some(loaded) = file.loaded.take() else {
         return Err(GatewayError::Config(RuntimeConfigError {
             diagnostics: check.diagnostics,
@@ -250,7 +224,7 @@ fn finish_gateway_load(
             continue;
         }
         for index in 0..count {
-            for field in ["id", "prefix", "upstream", "product", "sourceModule"] {
+            for field in ["id", "prefix", "upstream", "product"] {
                 let pointer = format!("/{list}/{index}/{field}");
                 require(
                     &pointer,
@@ -264,11 +238,7 @@ fn finish_gateway_load(
         }
     }
     if unresolved.is_empty() {
-        Ok(GatewayRuntime {
-            loaded,
-            file,
-            diagnostics: check.diagnostics,
-        })
+        Ok(loaded)
     } else {
         Err(GatewayError::Deferred(unresolved))
     }
@@ -280,7 +250,7 @@ pub fn run_envoy(
     mode: Mode<'_>,
     posture: DeclaredPosture,
 ) -> Result<PostureReport, GatewayError> {
-    let loaded = load_for_gateway(runtime_config, posture)?.loaded;
+    let loaded = load_for_gateway(runtime_config, posture)?;
     let files = generate(&loaded.config)?;
     match mode {
         Mode::Write(directory) => {
@@ -396,7 +366,7 @@ fn lua_source() -> String {
     format!("local own_cookies = {{\n{cookies}}}\n{LUA_BODY}")
 }
 
-fn http_filters(check_timeout_milliseconds: u64, paired: bool) -> String {
+fn http_filters(check_timeout_milliseconds: u64) -> String {
     let mut out = header(
         "HTTP filters, to splice at the head of the host's chain, in this order, ahead of the \
          host's own filters and its router",
@@ -449,12 +419,6 @@ fn http_filters(check_timeout_milliseconds: u64, paired: bool) -> String {
         prefix = quoted(CHECK_PREFIX),
         authorization = quoted(AUTHORIZATION_HEADER),
     ));
-    if paired {
-        out.push_str(&format!(
-            "            - exact: {}\n",
-            quoted(SOURCE_AUTHORIZATION_HEADER)
-        ));
-    }
     out.push_str("        allowed_client_headers:\n          patterns:\n");
     for name in CHECK_CLIENT_HEADERS
         .iter()
@@ -492,7 +456,6 @@ struct GuardedRoute<'a> {
     prefix: &'a str,
     upstream: &'a UpstreamConfig,
     page: bool,
-    paired: bool,
 }
 
 /// The guarded routes in the order the service resolves them: the longest
@@ -506,7 +469,6 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
             prefix: &module.prefix,
             upstream: module.upstream.as_ref()?,
             page: false,
-            paired: module.source_module.is_some(),
         })
     });
     let pages = config.pages.iter().filter_map(|page| {
@@ -515,7 +477,6 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
             prefix: &page.prefix,
             upstream: page.upstream.as_ref()?,
             page: true,
-            paired: false,
         })
     });
     let mut routes: Vec<GuardedRoute<'_>> = modules.chain(pages).collect();
@@ -698,11 +659,7 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
             // reach the page's upstream unless the route removes it.
             out.push_str(&format!("    - {}\n", quoted(AUTHORIZATION_HEADER)));
         }
-        // Per-route removals run in the router, after the authorization
-        // filter. The paired route preserves only the check's trusted value.
-        if !route.paired {
-            out.push_str(&format!("    - {}\n", quoted(SOURCE_AUTHORIZATION_HEADER)));
-        }
+        out.push_str(&format!("    - {}\n", quoted(SOURCE_AUTHORIZATION_HEADER)));
         if route.page {
             response_header_lines(&mut out, "cache-control", "no-cache");
         }
@@ -855,10 +812,7 @@ fn array<'a>(value: &'a Value, key: &str) -> &'a [Value] {
         .map_or(&[][..], Vec::as_slice)
 }
 
-pub(crate) mod checked_routes;
-mod checked_transport;
 mod verify;
-pub use checked_routes::{emit_checked_routes, CheckedCommandFailure};
 pub use verify::verify_assembled;
 
 #[cfg(test)]
@@ -872,30 +826,16 @@ mod tests {
 
     pub(super) const FIXTURE: &str = include_str!("../tests/gateway/runtime.yaml");
 
-    pub(super) fn unpaired_fixture() -> String {
-        FIXTURE.replace("    sourceModule: registry\n", "")
-    }
-
     fn golden_dir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gateway/golden")
     }
 
-    pub(super) fn legacy_fixture(text: &str) -> RuntimeConfig {
-        if !text.contains("    sourceModule: registry\n") {
-            return crate::config::tests::load(text).expect("the ordinary fixture loads");
-        }
-        RuntimeConfig::loader(TEST_PRODUCTION)
-            .parse_str::<RuntimeConfig>(text, |_| None)
-            .expect("the legacy model decodes")
-            .config
-    }
-
     pub(super) fn fixture() -> RuntimeConfig {
-        legacy_fixture(FIXTURE)
+        crate::config::tests::load(FIXTURE).expect("gateway fixture")
     }
 
     pub(super) fn files(config: &RuntimeConfig) -> Vec<GeneratedFile> {
-        render_fragments(config).expect("fragments are rendered for inspection")
+        generate(config).expect("fragments are rendered for inspection")
     }
 
     fn file<'a>(files: &'a [GeneratedFile], name: &str) -> &'a str {
@@ -935,20 +875,8 @@ mod tests {
     }
 
     #[test]
-    fn pairing_refuses_direct_generation_and_file_output() {
-        let config = legacy_fixture(FIXTURE);
-        assert!(generate(&config)
-            .unwrap_err()
-            .to_string()
-            .contains("sourceModule"));
-
-        let (_directory, path) = crate::config::tests::written(FIXTURE);
-        let output = path.with_file_name("fragments");
-        let error = run_envoy(&path, Mode::Write(&output), TEST_PRODUCTION).unwrap_err();
-        assert!(error.to_string().contains("sourceModule"), "{error}");
-        assert!(!output.exists());
-
-        let ordinary = crate::config::tests::load(&unpaired_fixture()).unwrap();
+    fn ordinary_gateway_only_forwards_one_bearer_and_strips_source_credentials() {
+        let ordinary = crate::config::tests::load(FIXTURE).unwrap();
         let generated = generate(&ordinary).unwrap();
         let filters = sequence(fragment_of(&generated, "http-filters.yaml"));
         let check = &filters[2]["typed_config"];
@@ -973,7 +901,7 @@ mod tests {
             fs::create_dir_all(golden_dir()).expect("golden directory");
             for file in files(&fixture()) {
                 fs::write(golden_dir().join(file.name), file.content)
-                    .expect("legacy fixture output");
+                    .expect("gateway fixture output");
             }
         }
         let generated = files(&fixture());
@@ -987,11 +915,12 @@ mod tests {
     #[test]
     fn moving_a_module_to_its_own_audience_changes_no_route() {
         let before = fixture();
-        let moved = legacy_fixture(&FIXTURE.replacen(
+        let moved = crate::config::tests::load(&FIXTURE.replacen(
             "    prefix: /api/documents/\n    audience: person",
             "    prefix: /api/documents/\n    audience: https://documents.example/api",
             1,
-        ));
+        ))
+        .expect("gateway fixture");
         assert_ne!(
             before.audience_set("citizen"),
             moved.audience_set("citizen"),
@@ -1032,9 +961,7 @@ mod tests {
             "  - prefix: /api/registry/staff/\n    signIn: staff",
             1,
         );
-        let config =
-            crate::config::tests::load(&nested.replace("    sourceModule: registry\n", ""))
-                .expect("the nested fixture loads");
+        let config = crate::config::tests::load(&nested).expect("the nested fixture loads");
         let generated = files(&config);
         let names = route_names(file(&generated, "routes.yaml"));
         let page = names
@@ -1056,7 +983,7 @@ mod tests {
             .canonicalize()
             .expect("canonical directory");
         let runtime = root.join("runtime.yaml");
-        fs::write(&runtime, unpaired_fixture()).expect("fixture copy");
+        fs::write(&runtime, FIXTURE).expect("fixture copy");
         let out = root.join("out");
         run_envoy(&runtime, Mode::Write(&out), TEST_PRODUCTION).expect("files are written");
         run_envoy(&runtime, Mode::Check(&out), TEST_PRODUCTION)
@@ -1101,7 +1028,7 @@ mod tests {
             skipping = false;
             lines.push(line);
         }
-        without = lines.join("\n").replace("    sourceModule: registry\n", "");
+        without = lines.join("\n");
         let config = crate::config::tests::load(&without).expect("a file without a gateway loads");
         assert!(matches!(
             generate(&config),
@@ -1426,12 +1353,12 @@ mod tests {
 
     #[test]
     fn the_fixture_has_no_findings() {
-        assert_eq!(codes(&unpaired_fixture()), Vec::<String>::new());
+        assert_eq!(codes(FIXTURE), Vec::<String>::new());
     }
 
     #[test]
     fn the_gateway_block_is_refused_where_it_is_wrong() {
-        let fixture = unpaired_fixture();
+        let fixture = FIXTURE;
         let wrong = |from: &str, to: &str| fixture.replacen(from, to, 1);
         for (text, code) in [
             (
@@ -1510,7 +1437,7 @@ mod tests {
             fixture().gateway_authority().as_deref(),
             Some("app.example")
         );
-        let with_port = crate::config::tests::load(&unpaired_fixture().replacen(
+        let with_port = crate::config::tests::load(&FIXTURE.replacen(
             "publicOrigin: https://app.example",
             "publicOrigin: https://app.example:8443",
             1,
@@ -1520,7 +1447,7 @@ mod tests {
             with_port.gateway_authority().as_deref(),
             Some("app.example:8443")
         );
-        let written = crate::config::tests::load(&unpaired_fixture().replacen(
+        let written = crate::config::tests::load(&FIXTURE.replacen(
             "gateway:\n",
             "gateway:\n  authority: web.example\n",
             1,
@@ -1671,7 +1598,7 @@ end
 
     #[test]
     fn every_generated_file_is_valid_yaml_and_quotes_its_names() {
-        let hostile = unpaired_fixture()
+        let hostile = FIXTURE
             .replacen("prefix: /apply/", "prefix: /a:b/", 1)
             .replacen("- envoy.filters.http.cors", "- on", 1);
         let config = crate::config::tests::load(&hostile).expect("the fixture loads");
@@ -1692,7 +1619,7 @@ end
     }
 
     fn refusal(config: &RuntimeConfig) -> Vec<String> {
-        match render_fragments(config) {
+        match generate(config) {
             Err(GatewayError::Refused(findings)) => findings,
             other => panic!("expected a refusal, got {other:?}"),
         }
@@ -1769,9 +1696,7 @@ end
             "  - prefix: /api/registry/staff/\n    signIn: staff",
             1,
         );
-        let config =
-            crate::config::tests::load(&nested.replace("    sourceModule: registry\n", ""))
-                .expect("the nested fixture loads");
+        let config = crate::config::tests::load(&nested).expect("the nested fixture loads");
         assert!(matches!(
             config.route("/api/registry/staff/form"),
             Some(crate::config::Route::Page(_))
@@ -1802,7 +1727,7 @@ end
                 .canonicalize()
                 .expect("canonical directory");
             let runtime = root.join("runtime.yaml");
-            fs::write(&runtime, unpaired_fixture().replacen(from, to, 1)).expect("runtime file");
+            fs::write(&runtime, FIXTURE.replacen(from, to, 1)).expect("runtime file");
             let error = run_envoy(&runtime, Mode::Write(&root.join("out")), TEST_PRODUCTION)
                 .expect_err("an expression in a gateway member is refused");
             let GatewayError::Deferred(found) = &error else {
@@ -1826,7 +1751,7 @@ end
         let runtime = root.join("runtime.yaml");
         fs::write(
             &runtime,
-            unpaired_fixture().replacen(
+            FIXTURE.replacen(
                 "path: /var/lib/session/audit.jsonl",
                 "path: ${SESSION_TEST_AUDIT}",
                 1,

@@ -1,7 +1,7 @@
 {
   "apiVersion": "id.registrystack.org/formats/adapter/effective-contract/v1alpha1",
   "kind": "AdapterEffectiveContract",
-  "digest": "sha256:e9a2323b15af1ee9ddf7e9e14cea0b55855c575282c40dc4e8a488251c5a0b72",
+  "digest": "sha256:a67559af6bf8ac240de3218c9ad9807875fb88a8b280f8d60658dd4a68c058fa",
   "contract": {
     "schemaDialect": "https://json-schema.org/draft/2020-12/schema",
     "project": {
@@ -9,7 +9,7 @@
       "version": "1.0.0"
     },
     "profileVersion": "1",
-    "artifactDeploymentDigest": "sha256:e528ecb7de01ea389bf0731b03228a934c0e2f434e11a5f748b7a9d5ea1e7edf",
+    "artifactDeploymentDigest": "sha256:92090c004592c4170fcdfeab269e6b35171b41013e10c318a84b6c1564a31322",
     "authentication": {
       "scheme": "bearer",
       "audience": "adapter-example",
@@ -122,20 +122,20 @@
             "meta": {
               "additionalProperties": false,
               "properties": {
-                "datasetIdentifier": {
+                "datasetId": {
                   "type": "string"
                 },
-                "recordTypeIdentifier": {
+                "recordTypeId": {
                   "type": "string"
                 },
-                "registryIdentifier": {
+                "registryId": {
                   "type": "string"
                 }
               },
               "required": [
-                "datasetIdentifier",
-                "recordTypeIdentifier",
-                "registryIdentifier"
+                "datasetId",
+                "recordTypeId",
+                "registryId"
               ],
               "type": "object"
             },
@@ -252,20 +252,20 @@
             "meta": {
               "additionalProperties": false,
               "properties": {
-                "datasetIdentifier": {
+                "datasetId": {
                   "type": "string"
                 },
-                "recordTypeIdentifier": {
+                "recordTypeId": {
                   "type": "string"
                 },
-                "registryIdentifier": {
+                "registryId": {
                   "type": "string"
                 }
               },
               "required": [
-                "datasetIdentifier",
-                "recordTypeIdentifier",
-                "registryIdentifier"
+                "datasetId",
+                "recordTypeId",
+                "registryId"
               ],
               "type": "object"
             }

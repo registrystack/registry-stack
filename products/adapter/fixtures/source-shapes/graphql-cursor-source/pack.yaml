@@ -193,9 +193,9 @@ scripts:
   - path: scripts/next-cursor.rhai
     digest: sha256:fbfc328262af7147ce307afbe69a15a7e9712b4885d3c819bc2e4fbaccf38f49
   - path: scripts/to-cases.rhai
-    digest: sha256:1d98d623ed957f45179ea550786c1a762d5fd51b4e20ae0ad714447bf17db164
+    digest: sha256:fb161465c35cd6c274895443b30d8023a91c04afc32a334029b441d4461fb1b2
   - path: scripts/to-case.rhai
-    digest: sha256:b9ee5461fc681aa11fdce57eba74e71fd69e8a00ccd794fbb81919831faaa2fa
+    digest: sha256:dce8feee3d63f4ee312959d261af6723cd0e903f15abf56aef64a9d8fe715fd4
   - path: scripts/is-missing.rhai
     digest: sha256:18975718664a3a46c79880cef8e58791569ce3844920c1060c0224ff19cf731a
 queryFiles:

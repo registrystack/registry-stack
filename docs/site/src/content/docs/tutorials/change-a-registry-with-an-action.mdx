@@ -226,7 +226,7 @@ List the contacts as `editor`, with a fresh token for the new run:
 ```sh
 RUN="$(awk '$1 == "Run" {print $2}' dev-run.txt)"
 BREG_URL="$(awk '$1 == "breg" {print $2}' dev-run.txt)"
-EDITOR_HEADERS="$(rstack dev token "$RUN" --as editor | awk '$2 == "headers" {print $3}')"
+EDITOR_HEADERS="$(rstack dev token "$RUN" --as editor | awk '$2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}')"
 rstack breg api /v1/records/contacts --url "$BREG_URL" --header @"$EDITOR_HEADERS"
 ```
 
@@ -241,7 +241,7 @@ one the Proposal created. The registry's record of the Proposal's result looks l
     "name": "Registered contact"
   },
   "recordId": "<record-id>",
-  "revisionIdentifier": "1"
+  "revisionId": "1"
 }
 ```
 

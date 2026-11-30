@@ -468,13 +468,13 @@ async fn assert_batch_corrected(response: axum::response::Response, pair: &Membe
     assert_eq!(results.len(), 2);
     assert!(results.iter().any(|item| {
         item["recordId"] == pair.a_id
-            && item["revisionIdentifier"] == "2"
+            && item["revisionId"] == "2"
             && item["domainData"]["group"] == "A"
             && item["domainData"]["validTo"] == "2026-06-15"
     }));
     assert!(results.iter().any(|item| {
         item["recordId"] == pair.b_id
-            && item["revisionIdentifier"] == "2"
+            && item["revisionId"] == "2"
             && item["domainData"]["group"] == "B"
             && item["domainData"]["validFrom"] == "2026-06-15"
     }));

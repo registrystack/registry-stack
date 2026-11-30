@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- BREAKING: A valid token whose caller is not admitted (its actor kind or its client) answers HTTP 403 `render.forbidden` with a caller-admission detail and audited credential fingerprint instead of HTTP 401 `render.unauthorized`, and configuration-refused issuer key sources (`KeySourceUnavailable`) answer HTTP 503 `render.authentication-unavailable` alongside live key-source outages. `/openapi.json` documents `401`, `403`, and `503` on `GET /v1/documents` and caller-admission `403` refusals on render and seal routes. Migration: Treat HTTP 403 on valid tokens as caller admission failure rather than retrying token acquisition, and inspect issuer key-source configuration alongside network availability when diagnosing HTTP 503 key-source refusals.
+- BREAKING: A valid token whose caller is not admitted (its actor kind or its client) answers HTTP 403 `render.forbidden` with a caller-admission detail and audited credential fingerprint instead of HTTP 401 `render.unauthorized`, and configuration-refused issuer key sources (`KeySourceUnavailable`) answer HTTP 503 `render.authentication-unavailable` alongside live key-source outages. `/openapi.json` documents `401`, `403`, and `503` on `GET /v1/document-types` and caller-admission `403` refusals on render and seal routes. Migration: Treat HTTP 403 on valid tokens as caller admission failure rather than retrying token acquisition, and inspect issuer key-source configuration alongside network availability when diagnosing HTTP 503 key-source refusals.
 
 - BREAKING: Production runtimes refuse bearer tokens carrying `registry_posture: development` on every route with HTTP 401 `render.unauthorized`. Development runtimes accept them. Migration: Point production Render deployments at production token issuers. Run local Render in development posture when using `rstack dev` tokens.
 
@@ -19,7 +19,7 @@
 
 - BREAKING: An undeclared posture is production. Migration: Set REGISTRY_STACK_POSTURE=development for laptop and test runs; rstack dev sets it for you.
 - BREAKING: `check` without a declared posture reports development settings as errors. Migration: Pass --posture development, or set REGISTRY_STACK_POSTURE, when checking a laptop file.
-- BREAKING: Render accepts `assuranceProfile: local` in development and `assuranceProfile: production` in production. Migration: Use assuranceProfile: local under development, and build a production bundle for production.
+- BREAKING: Render accepts `assuranceProfile: local` in development and `assuranceProfile: production` in production. Migration: Use assuranceProfile: local under development, and package a Render project for production.
 - BREAKING: Render local seals carry a signed `/Reason`. Migration: No change.
 - BREAKING: `/ready` gains `posture` and `developmentSettings`. Migration: No change for probes that read the status code.
 - BREAKING: Render audit lines gain `posture`. Migration: Audit readers with a closed line parser accept the posture member.
@@ -36,7 +36,7 @@
 - `check --runtime-config` verifies the configured package when its path is resolved and the runtime file passes its structural checks. A structural runtime error stops package inspection even when the package exists. An invalid package or digest mismatch returns exit 1 with `render.runtime.package-refused`. An unreadable package returns exit 3.
 - Production check and startup report `render.posture.local-assurance` for a local assurance profile and `render.posture.seals-not-served` for a sealed package without `signing`. When both apply, they appear in one refusal.
 - `test-seal` refuses an undeclared or production posture with the diagnostic `render.posture.test-signing`.
-- `serve` logs the posture block and refuses a sealed bundle served without `signing` before authentication starts. `healthcheck` refuses a listener bound to a scoped IPv6 address, which a URL cannot name.
+- `serve` logs the posture block and refuses a sealed project served without `signing` before authentication starts. `healthcheck` refuses a listener bound to a scoped IPv6 address, which a URL cannot name.
 
 - A scope refusal writes the scope claim name and the scope the route
   requires on its `request refused` log line. Both values come from the
@@ -56,7 +56,7 @@
   An IPv4-mapped address off the host, such as `[::ffff:10.0.0.5]`, stays
   refused.
 - `registry-render test-seal` creates a test-signed PDF and its public test CA
-  certificate from a bundle and an example record. Each run uses a fresh local
+  certificate from a Render project and an example record. Each run uses a fresh local
   development signer.
 
 ## 0.47.0 - 2026-11-21

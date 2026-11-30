@@ -68,11 +68,11 @@
           { "required": ["items"] },
           { "required": ["pageInfo"] },
           { "required": ["meta"] },
-          { "required": ["registryIdentifier"] },
-          { "required": ["datasetIdentifier"] },
-          { "required": ["recordTypeIdentifier"] },
+          { "required": ["registryId"] },
+          { "required": ["datasetId"] },
+          { "required": ["recordTypeId"] },
           { "required": ["recordId"] },
-          { "required": ["revisionIdentifier"] },
+          { "required": ["revisionId"] },
           { "required": ["nextCursor"] }
         ]
       },
@@ -80,47 +80,46 @@
     },
     "record": {
       "type": "object",
-      "required": ["recordId", "revisionIdentifier", "domainData"],
+      "required": ["recordId", "revisionId", "domainData"],
       "not": {
         "anyOf": [
           { "required": ["data"] },
           { "required": ["items"] },
           { "required": ["pageInfo"] },
           { "required": ["meta"] },
-          { "required": ["registryIdentifier"] },
-          { "required": ["datasetIdentifier"] },
-          { "required": ["recordTypeIdentifier"] },
-          { "required": ["recordIdentifier"] },
+          { "required": ["registryId"] },
+          { "required": ["datasetId"] },
+          { "required": ["recordTypeId"] },
           { "required": ["nextCursor"] },
           { "required": ["@context"] }
         ]
       },
       "properties": {
         "recordId": { "$ref": "#/$defs/opaqueIdentifier" },
-        "revisionIdentifier": { "$ref": "#/$defs/opaqueIdentifier" },
+        "revisionId": { "$ref": "#/$defs/opaqueIdentifier" },
         "domainData": { "$ref": "#/$defs/domainData" }
       },
       "additionalProperties": { "$ref": "#/$defs/extensionValue" }
     },
     "responseMeta": {
       "type": "object",
-      "required": ["registryIdentifier", "datasetIdentifier", "recordTypeIdentifier"],
+      "required": ["registryId", "datasetId", "recordTypeId"],
       "not": {
         "anyOf": [
           { "required": ["data"] },
           { "required": ["items"] },
           { "required": ["pageInfo"] },
           { "required": ["recordId"] },
-          { "required": ["revisionIdentifier"] },
+          { "required": ["revisionId"] },
           { "required": ["domainData"] },
           { "required": ["nextCursor"] },
           { "required": ["@context"] }
         ]
       },
       "properties": {
-        "registryIdentifier": { "$ref": "#/$defs/opaqueIdentifier" },
-        "datasetIdentifier": { "$ref": "#/$defs/opaqueIdentifier" },
-        "recordTypeIdentifier": { "$ref": "#/$defs/opaqueIdentifier" }
+        "registryId": { "$ref": "#/$defs/opaqueIdentifier" },
+        "datasetId": { "$ref": "#/$defs/opaqueIdentifier" },
+        "recordTypeId": { "$ref": "#/$defs/opaqueIdentifier" }
       },
       "additionalProperties": { "$ref": "#/$defs/extensionValue" }
     },
@@ -132,11 +131,11 @@
           { "required": ["data"] },
           { "required": ["items"] },
           { "required": ["meta"] },
-          { "required": ["registryIdentifier"] },
-          { "required": ["datasetIdentifier"] },
-          { "required": ["recordTypeIdentifier"] },
+          { "required": ["registryId"] },
+          { "required": ["datasetId"] },
+          { "required": ["recordTypeId"] },
           { "required": ["recordId"] },
-          { "required": ["revisionIdentifier"] },
+          { "required": ["revisionId"] },
           { "required": ["domainData"] },
           { "required": ["@context"] }
         ]
@@ -158,11 +157,11 @@
         "anyOf": [
           { "required": ["items"] },
           { "required": ["pageInfo"] },
-          { "required": ["registryIdentifier"] },
-          { "required": ["datasetIdentifier"] },
-          { "required": ["recordTypeIdentifier"] },
+          { "required": ["registryId"] },
+          { "required": ["datasetId"] },
+          { "required": ["recordTypeId"] },
           { "required": ["recordId"] },
-          { "required": ["revisionIdentifier"] },
+          { "required": ["revisionId"] },
           { "required": ["domainData"] },
           { "required": ["nextCursor"] }
         ]
@@ -179,11 +178,11 @@
       "not": {
         "anyOf": [
           { "required": ["data"] },
-          { "required": ["registryIdentifier"] },
-          { "required": ["datasetIdentifier"] },
-          { "required": ["recordTypeIdentifier"] },
+          { "required": ["registryId"] },
+          { "required": ["datasetId"] },
+          { "required": ["recordTypeId"] },
           { "required": ["recordId"] },
-          { "required": ["revisionIdentifier"] },
+          { "required": ["revisionId"] },
           { "required": ["domainData"] },
           { "required": ["nextCursor"] }
         ]

@@ -9,8 +9,8 @@ const id = '00000000-0000-4000-8000-000000000001';
 const snapshot = 'breg1_00000000-0000-4000-8000-000000000002';
 const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
 const link = '<https://id.registrystack.org/profiles/registry-record/v1>; rel="profile", </v1/schemas/company>; rel="describedby"';
-const meta = { registryIdentifier: 'registry', datasetIdentifier: 'dataset', recordTypeIdentifier: 'company' };
-const record = { recordId: id, revisionIdentifier: '1', domainData: { label: 'one' } };
+const meta = { registryId: 'registry', datasetId: 'dataset', recordTypeId: 'company' };
+const record = { recordId: id, revisionId: '1', domainData: { label: 'one' } };
 const polygon = { type: 'Polygon', coordinates: [[[100.25, 13.25], [101, 13.25], [101, 14], [100.25, 13.25]]] };
 const multiPolygon = { type: 'MultiPolygon', coordinates: [[[[100.25, 13.25], [101, 13.25], [101, 14], [100.25, 13.25]]]] };
 const feature = { type: 'Feature', id, geometry: polygon, properties: { wide: 9007199254740992 }, registry: { revision: 1 } };
@@ -35,7 +35,7 @@ test('specialized read methods keep routes, cursors, snapshots, exact JSON and o
     }
     const collection = !path.endsWith(id) && !path.includes('/revisions/');
     const responseMeta = path.includes('/incomplete-meta/')
-      ? { registryIdentifier: meta.registryIdentifier, datasetIdentifier: meta.datasetIdentifier }
+      ? { registryId: meta.registryId, datasetId: meta.datasetId }
       : meta;
     if (collection) {
       const document = { items: [record], pageInfo: { nextCursor: continuation ? null : 'next' }, meta: responseMeta };

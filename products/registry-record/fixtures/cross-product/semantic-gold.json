@@ -5,7 +5,7 @@
       "visibility": "public",
       "records": [
         {
-          "revisionIdentifier": "1",
+          "revisionId": "1",
           "domainData": {
             "label": "PUBLIC-SEMANTIC-CANARY"
           }
@@ -16,7 +16,7 @@
       "visibility": "protected",
       "records": [
         {
-          "revisionIdentifier": "1",
+          "revisionId": "1",
           "domainData": {
             "label": "PROTECTED-SEMANTIC-CANARY"
           }

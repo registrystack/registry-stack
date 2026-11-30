@@ -68,7 +68,7 @@ async fn each_record_type_of_one_operation_is_answered_by_its_own_binding() {
             Some(&token),
         );
         assert_eq!(status, 200, "{record_type}: {body}");
-        assert_eq!(body["meta"]["recordTypeIdentifier"], record_type, "{body}");
+        assert_eq!(body["meta"]["recordTypeId"], record_type, "{body}");
         assert_eq!(body["data"]["recordId"], "EeBJ3Sn9uLg", "{body}");
     }
     assert_eq!(upstream.request_count(), 2);

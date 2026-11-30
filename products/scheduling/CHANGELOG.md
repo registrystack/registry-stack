@@ -7,8 +7,7 @@
   destination selects `private-network-plaintext` and declares its permitted CIDRs.
   With resolved settings, startup and offline checks enforce the same fixed-path
   and transport rules as activation.
-- BREAKING: Remove the duplicate `/healthz` and `/readyz` probe routes and the corresponding `getLiveness` and `getReadiness` operations in the generated Scheduling TypeScript client. Migration: use `/health` and `getHealth` for liveness, and `/ready` and `getReady` for readiness.
-- `schedulingctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
+- BREAKING: Remove the duplicate `/healthz` and `/readyz` probe routes and the corresponding `getLiveness` and `getReadiness` operations in the generated Scheduling TypeScript client. Migration: use `/health` and `getHealth` for liveness, and `/ready` and `getReady` for readiness. `/health` returns `{"status":"ok"}` and `/ready` returns JSON with `status`, `posture` and `developmentSettings`. Both probes accept unauthenticated requests.
 - Add `schedulingctl generate identity-facts --runtime-config FILE --output FILE [--issuer ISSUER_ID]` to write `PlatformIdentityFacts` for a selected issuer entry, requiring `--issuer` with `identity.facts.issuer-required` when multiple entries are declared and refusing unknown issuer ids or existing output files.
 - BREAKING: Scheduling derives HTTP refusal status for authentication and admission checks from the shared `FailedCheck::class()` classification, so a verified token from an unlisted client (`token-client`), an identity-only or kind-conflicting token (`actor-kind`), or a partial or expired task grant (`task-grant-claims`, `task-grant-expired`) now answers HTTP 403 `profile.not-authorized` without a Bearer challenge instead of HTTP 401 `authentication.refused`; failed credentials remain 401, development assertions remain 401 `platform.task-grant.development-assertion`, key-source outages remain 503, and production bodies are unchanged. Migration: Update callers that matched HTTP 401 on admission refusals to treat HTTP 403 `profile.not-authorized` as an authorization refusal rather than retrying token sign-in.
 - BREAKING: Scheduling's source-busy (`/v1/source-busy/preview`, `/v1/source-busy/apply`) and operational appointment (`/v1/operational/appointments`) routes replace the `profile` query parameter with optional `accessProfile` and choose the access profile by fit from the token's verified claims, breaking ties with an optional `default: true` profile or answering HTTP 400 `access-profile.ambiguous` naming the sorted admitting `accessProfiles`; the Rust, Node, Python, and generated TypeScript clients are updated accordingly. Migration: Pass `accessProfile` instead of `profile` when naming a profile explicitly, or omit it when one profile admits or a default is configured.
@@ -26,14 +25,13 @@
 
 - BREAKING: `schedulingctl records apply` reports a swap the store refuses (`package-not-active`, `deployment-identity`, `not-activated`, `database-id-mismatch`, `combined-invariant`) as a domain refusal with exit 1 and its own code, as the other activation commands do. It was exit 3 `store-unavailable`. Migration: Scripts that retry on exit 3 no longer retry these refusals. Run the command the message names.
 
-- Startup refuses a hook destination's URL, transport or private range with
-  the code and pointer `schedulingctl check` reports, such as `config.invalid-value:
-  /destinations/hooks/appointment-events/url: ...` for `https://localhost.:9443/hooks`.
-  Before, startup said only that a hook destination binding was invalid.
-  BREAKING (Rust API): `HookActivationError` gains `DestinationRefused`,
-  `HookActivationError::code` is no longer `const` and returns
-  `Option<&str>`, and the new `HookActivationError::pointer` gives the
-  refused member's pointer.
+- Startup reports the same hook destination diagnostics as `schedulingctl check`,
+  including the code and pointer for a refused URL, transport or private range.
+  For example, a refused URL can point to `/destinations/hooks/appointment-events/url`.
+- BREAKING: In the Rust API, `HookActivationError` gains `DestinationRefused`,
+  and `HookActivationError::code` becomes non-const and returns `Option<&str>`.
+  Migration: Update exhaustive matches and handle the optional code at runtime.
+  Use `HookActivationError::pointer` to get the refused member's pointer.
 
 - A `destinations.hooks` URL over https to a loopback address literal or the
   exact name `localhost`, such as `https://localhost:9443/hooks`, now
@@ -93,8 +91,8 @@
 
 - Add `schedulingctl provision`. From the two database URLs in the runtime file
   and an administrator URL (`--admin-url-file` or `--admin-url-env`, a role
-  with `CREATEROLE` and `CREATEDB` on the same host and port, over verified
-  TLS), it creates the migration role and the runtime role, each with `LOGIN`
+  with `CREATEROLE` and `CREATEDB` on the same host and port using verified
+  TLS or loopback plaintext), it creates the migration role and the runtime role, each with `LOGIN`
   and no other privilege, and the database, closed to `PUBLIC`. Both roles get
   `CONNECT` on the database. The migration role gets `USAGE` and `CREATE` on
   the `public` schema, `CREATE` on it is taken from `PUBLIC`, and the runtime
@@ -102,6 +100,9 @@
   refuses a role that exists with a different password than its URL holds.
   `--print-sql` connects to nothing and prints a `psql` script that prompts for
   each password. `--format json` reports each statement and its outcome.
+  It accepts `database.transport: loopback-plaintext` from the runtime file
+  in both postures using the runtime loopback host rule.
+  It refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
 - Scheduling counts every refused request by the check that refused it, in
   `scheduling_request_refusals_total{check}` on the metrics listener,
   published at zero for every check. Each refusal writes one
@@ -119,25 +120,21 @@
   deployment configured, the scope the route needs, and the source-busy
   profile id when one applies. It never names a scope the token carries.
   Production answers are unchanged.
-- A static key set that the shared key set rule refuses is refused at startup
+- BREAKING: A static key set that the shared key set rule refuses is refused at startup
   under `scheduling.runtime.unreadable-jwks-secret`, with the rule it broke,
   in place of `scheduling.runtime-dependency.unavailable`. The rule refuses a
   key set that is not JSON, is not a key set, is empty, holds a key that is
   not an object, a symmetric or unsupported key type, an OKP key or a key of
   the wrong shape, a private key member, a missing `kid`, or a repeated
   `kid`.
+  Migration: Match `scheduling.runtime.unreadable-jwks-secret` for a refused static key set.
 - A reminder or hook destination in plain `http` accepts any loopback host by
   the shared rule: an address of `127.0.0.0/8`, `::1`, an IPv4-mapped form of
   `127.0.0.0/8`, or `localhost` in any case. `localhost.` and `*.localhost`
   stay refused.
 
-- Add `GET /health` and `GET /ready`, answering `{"status":"ok"}` on
-  `/health` and JSON with `status: "ready"`, `posture` and
-  `developmentSettings` on `/ready` as `application/json` with no token, as
-  the other services do. `/healthz` keeps answering an empty 200, and
-  `/readyz` returns the same JSON readiness body as `/ready`.
 
-- A task grant with more than 900 seconds left on the offline path
+- BREAKING: A task grant with more than 900 seconds left on the offline path
   (`taskGrantStatus: unchecked-final-fifteen-minutes`) now answers 403
   `grant.lifetime-too-long` in place of `operation.not-authorized`, so the
   caller learns to present a grant that expires sooner. The status is
@@ -151,7 +148,7 @@
   so the answer does not say whether the identifier exists. Clients that
   branch on the code gain the new member in `SchedulingProblemCode`. A client
   from before this release reports the code as a protocol error with an
-  unknown outcome, so upgrade clients before upgrading the server if their
+  unknown outcome. Migration: Upgrade clients before upgrading the server if
   grants can have more than 900 seconds left on the offline path.
 
 ## 0.47.0 - 2026-11-21

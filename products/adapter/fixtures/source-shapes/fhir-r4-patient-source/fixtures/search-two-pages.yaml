@@ -131,6 +131,6 @@ entries:
               gender: male
         pageInfo: {}
         meta:
-          registryIdentifier: fhir-r4-patient-source-registry
-          datasetIdentifier: records
-          recordTypeIdentifier: patient
+          registryId: fhir-r4-patient-source-registry
+          datasetId: records
+          recordTypeId: patient

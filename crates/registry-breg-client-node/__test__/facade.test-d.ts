@@ -258,10 +258,10 @@ client.recoverProposal(proposal, preparedProposal)
 client.executeProposal(preparedProposal)
 client.continueList(continuation)
 record.data.recordId.toUpperCase()
-record.data.revisionIdentifier.toUpperCase()
-record.meta.registryIdentifier.toUpperCase()
-record.meta.datasetIdentifier.toUpperCase()
-record.meta.recordTypeIdentifier.toUpperCase()
+record.data.revisionId.toUpperCase()
+record.meta.registryId.toUpperCase()
+record.meta.datasetId.toUpperCase()
+record.meta.recordTypeId.toUpperCase()
 continuation.registryIdentifier.toUpperCase()
 continuation.datasetIdentifier.toUpperCase()
 continuation.recordTypeIdentifier.toUpperCase()
@@ -281,7 +281,7 @@ client.continueList({
   skiptoken: 'opaque',
   format: 'json',
   datasetIdentifier: 'people',
-  recordTypeIdentifier: 'person',
+  recordTypeId: 'person',
 })
 // @ts-expect-error Relay-only record members are not promised by BReg.
 record.data.lifecycleState.toUpperCase()

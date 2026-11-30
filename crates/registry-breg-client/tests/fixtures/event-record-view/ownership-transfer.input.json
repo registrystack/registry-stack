@@ -97,7 +97,7 @@
       "previousOwnership": "8b3e0000-0000-4000-8000-000000000b11"
     },
     "recordId": "8b3e0000-0000-4000-8000-000000000020",
-    "revisionIdentifier": "1"
+    "revisionId": "1"
   },
   "recordType": "ownership-transfer",
   "registryRevision": "sha256:00000000000000000000000000000000000000000000000000000000000000aa"

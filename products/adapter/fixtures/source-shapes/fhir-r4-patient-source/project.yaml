@@ -19,11 +19,11 @@ project:
 profile:
   id: breg-records
   version: "1"
-  digest: sha256:4c2e7f064355b4d34434b21cb7a7ffe1fa6be19f5258009be458255c382603a5
+  digest: sha256:b4114149df6a52b2598bcdc7e03a80a47bab6ebc3cc105edd4258904123cdb67
 pack:
   id: fhir-r4-patient
   version: "1"
-  digest: sha256:7180257e320f2a83a45006683cb89d594bdd644c897e6778025c5b7b028ff23f
+  digest: sha256:18fddf11e8902b2c5d0b21ca493313c4556db8f94672b01eda13044589a96d91
 recordTypes:
   - name: patient
     fields:
@@ -60,5 +60,5 @@ accessProfiles:
     recordTypes:
       - patient
 parameterizedParts:
-  registryIdentifier: fhir-r4-patient-source-registry
-  datasetIdentifier: records
+  registryId: fhir-r4-patient-source-registry
+  datasetId: records

@@ -166,7 +166,7 @@ pub(crate) async fn load(
         proposed,
         target: RecordRevision {
             record: target.data.record_id.clone(),
-            revision: target.data.revision_identifier.clone(),
+            revision: target.data.revision_id.clone(),
         },
         submit,
         proposal,

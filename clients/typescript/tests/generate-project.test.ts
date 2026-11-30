@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const { name, version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { name: string; version: string }
 const fixture = fileURLToPath(new URL('./fixtures/breg-list.openapi.json', import.meta.url))
 
-for (const scenario of ['renamed writable registry', 'two registers', 'missing bregctl', 'failed compile', 'inside package', 'duplicate', 'incompatible package', 'compatible patch',
+for (const scenario of ['renamed writable registry', 'two registers', 'missing bregctl', 'failed compile', 'invalid route prefix', 'inside package', 'duplicate', 'incompatible package', 'compatible patch',
   'old Node', 'missing package', 'invalid author profile', 'blocked register', 'different compiler patch', 'older compiler minor', 'newer compiler minor', 'browser import map'] as const) {
   test('project generator: ' + scenario, t => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-project-')))
@@ -31,7 +31,7 @@ for (const scenario of ['renamed writable registry', 'two registers', 'missing b
       'set -eu',
       '[ "$1" != --version ] || { printf "bregctl %s\\n" "$BREG_TEST_VERSION"; exit 0; }',
       '[ "$1" = generate ] && [ "$2" = openapi ] && [ -d "$3" ] && [ "$4" = --output ] || exit 2',
-      scenario === 'failed compile' ? 'exit 14' : 'mkdir -p "$5/generated"',
+      scenario === 'failed compile' ? 'printf "fixture compiler diagnostic\\n" >&2; exit 14' : 'mkdir -p "$5/generated"',
       'cp "$BREG_TEST_OPENAPI" "$5/generated/openapi.json"',
     ].join('\n'), { mode: 0o755 })
     const output = scenario === 'inside package'
@@ -57,6 +57,7 @@ for (const scenario of ['renamed writable registry', 'two registers', 'missing b
       writeFileSync(openapi, JSON.stringify(source))
       args.push('--author-profile', 'licences=directory-editor')
     }
+    if (scenario === 'invalid route prefix') args.push('--route-prefix', 'licences=/registry/../other')
     if (scenario === 'two registers') args.push('--register', 'other=' + second, '--route-prefix', 'other=/other')
     if (scenario === 'duplicate') args.push('--register', 'licences=' + second)
     if (scenario === 'invalid author profile') args.push('--author-profile', 'licences=x')
@@ -72,9 +73,11 @@ for (const scenario of ['renamed writable registry', 'two registers', 'missing b
       ...process.env, RSTACK_BREGCTL_BIN: scenario === 'missing bregctl' || scenario === 'inside package' || scenario === 'incompatible package'
         ? join(dir, 'missing') : stub, BREG_TEST_OPENAPI: openapi, BREG_TEST_VERSION: compilerVersion,
     } })
+    if (scenario === 'failed compile') assert.match(result.stderr, /^fixture compiler diagnostic$/mu)
     const failure = {
       'missing bregctl': /bregctl.*PATH.*RSTACK_BREGCTL_BIN/u,
       'failed compile': /bregctl.*compile.*licences.*14/u,
+      'invalid route prefix': /invalid route prefix for licences/iu,
       'inside package': /output.*inside.*package/iu,
       'incompatible package': /Generator version .* installed .* version 999\.0\.0.* regenerate .* install /iu,
       duplicate: /duplicate.*licences/iu,
@@ -282,7 +285,7 @@ void server.tracker.call('records-get.person', { path: { record_id: 'p1' } })
       seenUrl = String(url)
       return Response.json({
         data: { recordId: 'p1', domainData: { org_unit: 'OU-1', tracked_entity_type: 'person' } },
-        meta: { datasetIdentifier: 'persons', recordTypeIdentifier: 'person', registryIdentifier: 'dhis2-tracker-registry' },
+        meta: { datasetId: 'persons', recordTypeId: 'person', registryId: 'dhis2-tracker-registry' },
       })
     },
   })

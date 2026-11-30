@@ -1173,20 +1173,20 @@
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
-                        "datasetIdentifier": {
+                        "datasetId": {
                           "type": "string"
                         },
-                        "recordTypeIdentifier": {
+                        "recordTypeId": {
                           "type": "string"
                         },
-                        "registryIdentifier": {
+                        "registryId": {
                           "type": "string"
                         }
                       },
                       "required": [
-                        "datasetIdentifier",
-                        "recordTypeIdentifier",
-                        "registryIdentifier"
+                        "datasetId",
+                        "recordTypeId",
+                        "registryId"
                       ],
                       "type": "object"
                     },
@@ -1393,20 +1393,20 @@
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
-                        "datasetIdentifier": {
+                        "datasetId": {
                           "type": "string"
                         },
-                        "recordTypeIdentifier": {
+                        "recordTypeId": {
                           "type": "string"
                         },
-                        "registryIdentifier": {
+                        "registryId": {
                           "type": "string"
                         }
                       },
                       "required": [
-                        "datasetIdentifier",
-                        "recordTypeIdentifier",
-                        "registryIdentifier"
+                        "datasetId",
+                        "recordTypeId",
+                        "registryId"
                       ],
                       "type": "object"
                     }

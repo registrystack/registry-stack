@@ -23,15 +23,15 @@ and interpret responses require a new profile version.
 {
   "data": {
     "recordId": "company-123",
-    "revisionIdentifier": "42",
+    "revisionId": "42",
     "domainData": {
       "legalName": "Example Ltd"
     }
   },
   "meta": {
-    "registryIdentifier": "business-registry",
-    "datasetIdentifier": "legal-entities",
-    "recordTypeIdentifier": "company"
+    "registryId": "business-registry",
+    "datasetId": "legal-entities",
+    "recordTypeId": "company"
   }
 }
 ```
@@ -43,7 +43,7 @@ and interpret responses require a new profile version.
   "items": [
     {
       "recordId": "company-123",
-      "revisionIdentifier": "42",
+      "revisionId": "42",
       "domainData": {
         "legalName": "Example Ltd"
       }
@@ -53,15 +53,15 @@ and interpret responses require a new profile version.
     "nextCursor": null
   },
   "meta": {
-    "registryIdentifier": "business-registry",
-    "datasetIdentifier": "legal-entities",
-    "recordTypeIdentifier": "company"
+    "registryId": "business-registry",
+    "datasetId": "legal-entities",
+    "recordTypeId": "company"
   }
 }
 ```
 
-All five identifiers, `registryIdentifier`, `datasetIdentifier`,
-`recordTypeIdentifier`, `recordId`, and `revisionIdentifier`, are
+All five identifiers, `registryId`, `datasetId`,
+`recordTypeId`, `recordId`, and `revisionId`, are
 opaque non-empty strings. `nextCursor` is either `null` or an opaque non-empty
 string. `domainData` is an object containing only fields released by the
 selected product access context and projection. It must not contain profile
@@ -100,15 +100,15 @@ IRIs belong in separate governed terms or links.
   "@context": "https://id.registrystack.org/contexts/registry-record/v1",
   "data": {
     "recordId": "company-123",
-    "revisionIdentifier": "42",
+    "revisionId": "42",
     "domainData": {
       "legalName": "Example Ltd"
     }
   },
   "meta": {
-    "registryIdentifier": "business-registry",
-    "datasetIdentifier": "legal-entities",
-    "recordTypeIdentifier": "company"
+    "registryId": "business-registry",
+    "datasetId": "legal-entities",
+    "recordTypeId": "company"
   }
 }
 ```

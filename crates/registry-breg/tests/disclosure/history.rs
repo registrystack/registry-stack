@@ -762,7 +762,7 @@ async fn assert_latest_equals_current(history: &History, id: &str, revision: u32
     );
     let list = history.revisions("people", id, WRITER).await;
     assert_eq!(
-        list.body["items"][0]["revisionIdentifier"],
+        list.body["items"][0]["revisionId"],
         revision.to_string(),
         "no revision is newer than {revision}"
     );

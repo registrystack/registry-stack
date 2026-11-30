@@ -2234,7 +2234,7 @@ async fn revision_and_history_reads_decrypt_at_the_response_edge() {
     let listed = body_json(listed).await;
     let items = listed["items"].as_array().expect("revision items");
     assert_eq!(items.len(), 2);
-    assert_eq!(items[0]["revisionIdentifier"], "2");
+    assert_eq!(items[0]["revisionId"], "2");
     assert_eq!(items[0]["domainData"]["secret"], "delta-nine");
     assert_eq!(items[1]["domainData"]["secret"], "gamma-seven");
 

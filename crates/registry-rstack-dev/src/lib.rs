@@ -2492,7 +2492,6 @@ fn state_dir() -> Result<PathBuf> {
         env::var_os("RSTACK_DEV_STATE_DIR").map(PathBuf::from),
         env::var_os("XDG_STATE_HOME").map(PathBuf::from),
         env::home_dir(),
-        cfg!(target_os = "macos"),
     )
 }
 
@@ -2500,17 +2499,12 @@ fn select_state_dir(
     override_dir: Option<PathBuf>,
     xdg: Option<PathBuf>,
     home: Option<PathBuf>,
-    macos: bool,
 ) -> Result<PathBuf> {
     let path = override_dir.unwrap_or_else(|| {
         let home = home.unwrap_or_default();
-        let base = xdg.filter(|path| path.is_absolute()).unwrap_or_else(|| {
-            if macos {
-                home.join("Library/Application Support")
-            } else {
-                home.join(".local/state")
-            }
-        });
+        let base = xdg
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| home.join(".local/state"));
         base.join("registry-stack/rstack-dev")
     });
     ensure!(
@@ -2847,20 +2841,21 @@ mod tests {
     fn state_directory_defaults_and_override() {
         let home = Some(PathBuf::from("/home/developer"));
         assert_eq!(
-            select_state_dir(None, None, home.clone(), false).unwrap(),
+            select_state_dir(None, None, home.clone()).unwrap(),
             Path::new("/home/developer/.local/state/registry-stack/rstack-dev")
         );
         assert_eq!(
-            select_state_dir(None, None, home.clone(), true).unwrap(),
-            Path::new("/home/developer/Library/Application Support/registry-stack/rstack-dev")
+            select_state_dir(None, Some("relative".into()), home.clone()).unwrap(),
+            Path::new("/home/developer/.local/state/registry-stack/rstack-dev")
         );
         assert_eq!(
-            select_state_dir(None, Some("/state".into()), home.clone(), false).unwrap(),
-            Path::new("/state/registry-stack/rstack-dev")
+            select_state_dir(None, Some("/state with spaces".into()), home.clone()).unwrap(),
+            Path::new("/state with spaces/registry-stack/rstack-dev")
         );
+        let override_dir = Some("/override with spaces".into());
         assert_eq!(
-            select_state_dir(Some("/override".into()), Some("/state".into()), home, true).unwrap(),
-            Path::new("/override")
+            select_state_dir(override_dir, Some("/state".into()), home).unwrap(),
+            Path::new("/override with spaces")
         );
     }
 
@@ -2936,9 +2931,7 @@ mod tests {
     #[test]
     fn relative_state_directory_names_the_absolute_override() {
         for path in [None, Some(PathBuf::from("relative"))] {
-            let error = select_state_dir(path, None, None, false)
-                .unwrap_err()
-                .to_string();
+            let error = select_state_dir(path, None, None).unwrap_err().to_string();
             assert!(error.contains("absolute") && error.contains("RSTACK_DEV_STATE_DIR"));
         }
     }

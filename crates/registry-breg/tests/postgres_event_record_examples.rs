@@ -634,7 +634,7 @@ async fn decision_recorded_now_with_future_effect() {
     // later and is the decision's own fact, not a state change.
     let stored_grant = fixture.get(&format!("/v1/records/grants/{grant}")).await;
     assert_eq!(stored_grant.body["data"]["domainData"]["status"], "active");
-    assert_eq!(stored_grant.body["data"]["revisionIdentifier"], "1");
+    assert_eq!(stored_grant.body["data"]["revisionId"], "1");
 
     let stored = fixture
         .get(&format!("/v1/records/grant-pause-decisions/{decision}"))
@@ -826,7 +826,7 @@ async fn correction_links_original() {
         .get(&format!("/v1/records/grant-pause-decisions/{original}"))
         .await;
     assert_eq!(unchanged.status, StatusCode::OK, "{}", unchanged.body);
-    assert_eq!(unchanged.body["data"]["revisionIdentifier"], "1");
+    assert_eq!(unchanged.body["data"]["revisionId"], "1");
     assert_eq!(
         unchanged.body["data"]["domainData"]["decidedOn"],
         "2026-10-20"

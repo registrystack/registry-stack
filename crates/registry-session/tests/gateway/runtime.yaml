@@ -59,7 +59,6 @@ modules:
       timeoutSeconds: 60
   - id: casework
     product: casework
-    sourceModule: registry
     prefix: /api/casework/
     audience: https://casework.example/api
     signIns: [staff]

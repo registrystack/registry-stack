@@ -130,7 +130,7 @@ fn wide_export_body(payload_length: usize, item_count: usize) -> Vec<u8> {
         .map(|index| {
             json!({
                 "recordId": format!("00000000-0000-4000-8000-{index:012}"),
-                "revisionIdentifier": "1",
+                "revisionId": "1",
                 "domainData": {"payload": "x".repeat(payload_length)}
             })
         })
@@ -138,9 +138,9 @@ fn wide_export_body(payload_length: usize, item_count: usize) -> Vec<u8> {
     canonicalize_json(&json!({
         "items": items,
         "meta": {
-            "registryIdentifier": WIDE_REGISTRY,
-            "datasetIdentifier": WIDE_DATASET,
-            "recordTypeIdentifier": WIDE_ENTITY
+            "registryId": WIDE_REGISTRY,
+            "datasetId": WIDE_DATASET,
+            "recordTypeId": WIDE_ENTITY
         },
         "pageInfo": {"nextCursor": Value::Null}
     }))

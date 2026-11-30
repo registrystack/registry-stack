@@ -289,7 +289,7 @@ Apply the [access-log example](#configure-access-logs) at every scope where you 
 This keeps callback query values and credential headers out of the logs.
 
 {/* Evidence: crates/registry-session/src/gateway.rs routes;
-    crates/registry-session/src/gateway/verify.rs verify_chain, verify_access_log;
+    crates/registry-session/src/gateway/verify.rs verify_chain, credential_logs;
     crates/registry-session/README.md. */}
 
 Verify the result before deploying:
@@ -410,18 +410,14 @@ The service does not force silence with `prompt=none`.
 
 Give a module declaring `product: casework` a dedicated audience and list the
 sign-in kinds allowed to reach it. Ordinary calls receive the Casework bearer.
-Session refuses `sourceModule` and withholds checked Casework route publication.
 
-{/* Evidence: crates/registry-session/src/config.rs SOURCE_MODULE_WITHHELD;
-    crates/registry-session/src/check.rs decide_route, module_call;
-    crates/registry-session/src/gateway/checked_routes.rs checked_routes. */}
+{/* Evidence: crates/registry-session/src/check.rs decide_route, module_call. */}
 
 ## Configure access logs
 
 If you enable access logs, give each listener `access_log`, connection manager `access_log`, and router `upstream_log` entry an explicit inline format.
 Use an unfiltered `envoy.access_loggers.file` logger with `log_format.json_format` or `log_format.text_format_source.inline_string`.
-The supported operators take no arguments: `START_TIME`, `PROTOCOL`, `RESPONSE_CODE`, `RESPONSE_FLAGS`, `BYTES_RECEIVED`, `BYTES_SENT`, and `DURATION`.
-You can also use literal fields.
+Keep the format to literals and stream statistics, as in the example below. The assembly verifier refuses credential headers and external text format sources.
 
 ```yaml
 - name: envoy.access_loggers.file
@@ -439,148 +435,7 @@ You can also use literal fields.
 Use that entry under the log list at each scope where you want logging.
 Omit the list or leave it empty to disable logging at that scope.
 
-## Build a browser client from checked routes
-
-Use a dedicated shared IPv4 loopback deployment for checked export. Start from
-the runtime above and replace these four top-level settings. Keep
-the issuer's five endpoint URLs literal and HTTPS. Omit `keepHostFilters` from
-each upstream. The two Session binds and every module and page destination
-must use separate sockets.
-
-```yaml
-listener:
-  bind: 127.0.0.1:8120
-  tlsTermination: loopback-plaintext
-  networkExposure: private-address
-checkListener: 127.0.0.1:8121
-publicOrigin: https://127.0.0.1:8443
-gateway:
-  service:
-    host: 127.0.0.1
-    publicPort: 8120
-    checkPort: 8121
-```
-
-Keep the ordinary BReg module from the runtime above.
-
-Add this entry to `modules` and keep the `pages` declaration from your runtime.
-
-```yaml
-- id: documents
-  product: documents
-  prefix: /api/documents/
-  audience: person
-  upstream:
-    cluster: documents
-    prefixRewrite: /
-```
-
-Generate the fragments from the dedicated runtime using the ordinary
-`gateway envoy --out` command. Use the following Envoy wrapper. Splice the complete generated lists from
-`http-filters.yaml` and `routes.yaml` into their indicated positions. Insert
-the generated `local_reply_config` member at the connection manager level.
-Append both generated `clusters.yaml` entries verbatim. Repeat the illustrated
-`STATIC` cluster once per remaining module or page, using that route's
-`upstream.cluster` for both names and a distinct loopback socket. Replace the
-certificate filenames with absolute paths to your local files.
-
-```yaml
-static_resources:
-  listeners:
-    - name: session-https
-      address:
-        socket_address: {address: "127.0.0.1", port_value: 8443}
-      filter_chains:
-        - transport_socket:
-            name: envoy.transport_sockets.tls
-            typed_config:
-              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
-              common_tls_context:
-                alpn_protocols: [h2, http/1.1]
-                tls_certificates:
-                  - certificate_chain: {filename: /etc/envoy/tls/cert.pem}
-                    private_key: {filename: /etc/envoy/tls/key.pem}
-          filters:
-            - name: envoy.filters.network.http_connection_manager
-              typed_config:
-                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
-                stat_prefix: session
-                codec_type: AUTO
-                strip_trailing_host_dot: true
-                http_filters:
-                  # Insert all generated filter entries before the router.
-                  - name: envoy.filters.http.router
-                    typed_config:
-                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
-                # Insert the complete generated local_reply_config here.
-                route_config:
-                  name: session-routes
-                  virtual_hosts:
-                    - name: session-app
-                      domains: ["127.0.0.1:8443"]
-                      routes:
-                        # Insert all generated routes here.
-  clusters:
-    # Insert both generated Session cluster entries here.
-    - name: breg
-      type: STATIC
-      connect_timeout: 2s
-      load_assignment:
-        cluster_name: breg
-        endpoints:
-          - lb_endpoints:
-              - endpoint:
-                  address:
-                    socket_address: {address: "127.0.0.1", port_value: 9000}
-```
-
-When you use the default HTTPS port, set the listener port to 443 and omit the
-port from the origin and domain. Add `strip_matching_host_port: true` to the
-HTTP connection manager. Use ordinary `--verify-assembled` if your deployment
-needs a DNS origin, extra listeners or chains, host forwarding, host filters,
-access logs or other wrapper extensions. Keep checked publication on hold for
-those layouts.
-
-Select only the modules the page calls. This example uses the BReg and Document Store modules.
-
-```sh test-skip="requires a built registry-session and assembled Envoy configuration"
-registry-session --runtime-config runtime.yaml gateway envoy \
-  --verify-assembled envoy.yaml --emit-checked-routes \
-  --checked-route breg --checked-route documents \
-  > session-checked-routes.json
-```
-
-Stage the declaration in your build and stop if the command exits nonzero.
-Discard that build's declaration on failure, since a write error can leave a
-partial file. Each selected module needs a literal public prefix ending in
-`/`, a declared product and `upstream.prefixRewrite: /`. Checked Casework route
-publication is withheld. See
-[checked paths in the TypeScript generator](../../reference/typescript-clients/#generate-checked-page-paths)
-to bind the selected IDs explicitly.
-
-### Retire a prefix during a route move
-
-1. Keep the previous declaration with the browser build that uses it.
-2. Compare each retired prefix in it with **every** module and page prefix in
-   the final runtime. Check equality and containment in both directions at path
-   segment boundaries, including case aliases. Resolve overlaps before
-   promotion, including any with unselected routes.
-3. Add an explicit static 404 for each retired prefix after the generated
-   routes. Use a unique local ID for each route and a literal prefix ending in
-   `/`. Remove `Registry-Session-Answer` from the response. The tail admits up
-   to 64 entries with pairwise disjoint prefix trees. Verify the assembled Envoy file and confirm that the old path
-   returns the unmarked 404 without a Session check or product forward.
-4. Export and regenerate from the final pair. Verify the regenerated page at
-   the new path and promote that browser build with its checked gateway pair.
-
-The export checks disjointness for the selected modules in its current runtime.
-Keep the historical comparison as a rollout step. Complete the
-[deployment transport checks](../../security/session/#promote-a-checked-browser-build)
-before sending credentials.
-
-{/* Evidence: crates/registry-session/src/gateway/checked_routes.rs emit_checked_routes, checked_routes;
-    crates/registry-session/src/gateway/checked_transport.rs runtime_sockets, verify_profile, verify_clusters;
-    clients/typescript/core.ts isSessionProblem. */}
+{/* Evidence: crates/registry-session/src/gateway/verify.rs credential_logs, log_can_read_credentials. */}
 
 ## Next
 

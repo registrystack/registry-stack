@@ -109,7 +109,7 @@
       "summary": "Synthetic incorporation of a test company."
     },
     "recordId": "6f1e0c62-0000-4000-8000-000000000001",
-    "revisionIdentifier": "1"
+    "revisionId": "1"
   },
   "recordType": "incorporation",
   "registryRevision": "sha256:00000000000000000000000000000000000000000000000000000000000000aa"

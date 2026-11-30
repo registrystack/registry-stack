@@ -19,11 +19,11 @@ project:
 profile:
   id: breg-records
   version: "1"
-  digest: sha256:4c2e7f064355b4d34434b21cb7a7ffe1fa6be19f5258009be458255c382603a5
+  digest: sha256:b4114149df6a52b2598bcdc7e03a80a47bab6ebc3cc105edd4258904123cdb67
 pack:
   id: fhir-r4-conditional-create
   version: "1"
-  digest: sha256:172ffae5234ba98d3028fb23ff49b44c8d3919b70a97a50793dc4d9847505288
+  digest: sha256:120aef28bccbdeda8b2050e64c1b73bb2fe6f5c69fd1ba50a9d3cfbbce7b50e9
 recordTypes:
   - name: patient
     fields:
@@ -58,5 +58,5 @@ accessProfiles:
     recordTypes:
       - patient
 parameterizedParts:
-  registryIdentifier: fhir-r4-conditional-create-registry
-  datasetIdentifier: records
+  registryId: fhir-r4-conditional-create-registry
+  datasetId: records

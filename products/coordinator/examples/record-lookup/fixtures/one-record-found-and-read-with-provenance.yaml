@@ -10,28 +10,28 @@ replies:
   - type: success
     value:
       recordId: 00000000-0000-4000-8000-0000000000a1
-      revisionIdentifier: '7'
+      revisionId: '7'
       domainData:
         name: Synthetic Registrant
       provenance:
         recordId: 00000000-0000-4000-8000-0000000000a1
-        revisionIdentifier: '7'
+        revisionId: '7'
         observedAt: '2026-10-09T09:00:00Z'
   read:
   - type: success
     value:
       meta:
-        registryIdentifier: registry
-        datasetIdentifier: dataset
-        recordTypeIdentifier: registrant
+        registryId: registry
+        datasetId: dataset
+        recordTypeId: registrant
       data:
         recordId: 00000000-0000-4000-8000-0000000000a1
-        revisionIdentifier: '7'
+        revisionId: '7'
         domainData:
           name: Synthetic Registrant
       provenance:
         recordId: 00000000-0000-4000-8000-0000000000a1
-        revisionIdentifier: '7'
+        revisionId: '7'
         etag: '"breg-record-000000000001"'
         observedAt: '2026-10-09T09:00:01Z'
 expect:
@@ -45,5 +45,5 @@ expect:
     value: registered
   output:
     recordId: 00000000-0000-4000-8000-0000000000a1
-    revisionIdentifier: '7'
+    revisionId: '7'
     observedAt: '2026-10-09T09:00:01Z'

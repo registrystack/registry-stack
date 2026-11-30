@@ -114,7 +114,7 @@ async fn real_postgres_revision_http_is_bounded_authorized_atomic_and_audit_gate
         items
             .iter()
             .map(|item| {
-                item["revisionIdentifier"]
+                item["revisionId"]
                     .as_str()
                     .expect("revision")
                     .parse::<u64>()
@@ -171,15 +171,15 @@ async fn real_postgres_revision_http_is_bounded_authorized_atomic_and_audit_gate
     .await;
     assert_eq!(tombstoned_detail.status(), StatusCode::OK);
     let detail = body_json(tombstoned_detail).await;
-    assert_eq!(detail["data"]["revisionIdentifier"], "3");
+    assert_eq!(detail["data"]["revisionId"], "3");
     assert_eq!(detail["data"]["recordId"], RECORD_ID);
     assert_eq!(detail["data"]["lifecycle"], "tombstoned");
     assert_eq!(
-        detail["meta"]["registryIdentifier"],
+        detail["meta"]["registryId"],
         "revision-http-registry"
     );
-    assert_eq!(detail["meta"]["datasetIdentifier"], "test-dataset");
-    assert_eq!(detail["meta"]["recordTypeIdentifier"], "widget");
+    assert_eq!(detail["meta"]["datasetId"], "test-dataset");
+    assert_eq!(detail["meta"]["recordTypeId"], "widget");
 
     let bounded = send(
         &app,
@@ -192,11 +192,11 @@ async fn real_postgres_revision_http_is_bounded_authorized_atomic_and_audit_gate
     let bounded = bounded["items"].as_array().expect("bounded items");
     assert_eq!(bounded.len(), 100);
     assert_eq!(
-        bounded.first().expect("newest")["revisionIdentifier"],
+        bounded.first().expect("newest")["revisionId"],
         "101"
     );
     assert_eq!(
-        bounded.last().expect("oldest retained")["revisionIdentifier"],
+        bounded.last().expect("oldest retained")["revisionId"],
         "2"
     );
 
@@ -398,7 +398,7 @@ async fn real_postgres_revision_http_lists_internal_migration_revisions() {
     let body = body_json(response).await;
     let items = body["items"].as_array().expect("list returns items");
     assert_eq!(items.len(), 2);
-    assert_eq!(items[0]["revisionIdentifier"], "2");
+    assert_eq!(items[0]["revisionId"], "2");
     assert_eq!(items[0]["mutationKind"], "migration");
     assert_eq!(items[0]["operationIdentifier"], MIGRATION_REFERENCE);
     assert_eq!(items[0]["actorReference"], MIGRATION_SYSTEM_ORIGIN);
@@ -475,7 +475,7 @@ async fn event_record_history_is_caller_bounded() {
     let list = json_from_bytes(&list_bytes);
     let items = list["items"].as_array().expect("list returns items");
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0]["revisionIdentifier"], "1");
+    assert_eq!(items[0]["revisionId"], "1");
     assert_eq!(items[0]["mutationKind"], "create");
     assert_eq!(items[0]["operationIdentifier"], "records.widget.create");
     assert_eq!(

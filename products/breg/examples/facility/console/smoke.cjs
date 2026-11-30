@@ -10,7 +10,7 @@ const facility = '00000000-0000-4000-8000-000000000001';
 const assignment = '00000000-0000-4000-8000-000000000002';
 const operator = '00000000-0000-4000-8000-000000000003';
 const calls = [];
-const record = (id, domainData) => ({recordId: id, revisionIdentifier: '1', domainData});
+const record = (id, domainData) => ({recordId: id, revisionId: '1', domainData});
 const handle = state => ({documentJson: JSON.stringify({id: facility, actionId: 'correct-address', state, links: {
   apply: {availability: {available: false, observedRevision: 2, reason: 'pending-review', recovery: 'refresh'}}}})});
 const continuation = {opaque: 'native continuation'};

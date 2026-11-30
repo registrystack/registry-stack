@@ -776,9 +776,9 @@ mod tests {
 
     fn meta() -> RegistryRecordMeta {
         RegistryRecordMeta {
-            registry_identifier: "registry".into(),
-            dataset_identifier: "dataset".into(),
-            record_type_identifier: "entry".into(),
+            registry_id: "registry".into(),
+            dataset_id: "dataset".into(),
+            record_type_id: "entry".into(),
             extensions: BTreeMap::new(),
         }
     }

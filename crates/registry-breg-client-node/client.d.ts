@@ -282,15 +282,15 @@ export interface GeoJsonListContinuation {
 
 export interface RegistryRecord {
   recordId: string
-  revisionIdentifier: string
+  revisionId: string
   domainData: Readonly<Record<string, JsonValue>>
   readonly [member: string]: JsonValue | undefined
 }
 
 export interface RecordMetadata {
-  registryIdentifier: string
-  datasetIdentifier: string
-  recordTypeIdentifier: string
+  registryId: string
+  datasetId: string
+  recordTypeId: string
   readonly [member: string]: JsonValue | undefined
 }
 

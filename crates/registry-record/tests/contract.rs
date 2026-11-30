@@ -2,7 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use registry_record::{
-    RegistryRecordRepresentation, RegistryRecordResponse, REGISTRY_RECORD_CONTEXT_IDENTIFIER,
+    RegistryRecordDecodeError, RegistryRecordRepresentation, RegistryRecordResponse,
+    REGISTRY_RECORD_CONTEXT_IDENTIFIER,
 };
 use serde_json::{json, Value};
 
@@ -125,14 +126,14 @@ fn duplicate_wire_members_are_rejected_before_profile_decoding() {
     let duplicate = br#"{
         "data": {
             "recordId": "00000000-0000-4000-8000-000000000001",
-            "revisionIdentifier": "1",
-            "revisionIdentifier": "2",
+            "revisionId": "1",
+            "revisionId": "2",
             "domainData": {}
         },
         "meta": {
-            "registryIdentifier": "registry",
-            "datasetIdentifier": "dataset",
-            "recordTypeIdentifier": "entity"
+            "registryId": "registry",
+            "datasetId": "dataset",
+            "recordTypeId": "entity"
         }
     }"#;
     assert!(
@@ -145,7 +146,7 @@ fn product_extensions_are_preserved_at_every_open_level() {
     let document = json!({
         "items": [{
             "recordId": "company-123",
-            "revisionIdentifier": "42",
+            "revisionId": "42",
             "domainData": {
                 "legalName": "Example Ltd",
                 "nestedDomainValue": {"data": "domain-owned name"}
@@ -157,9 +158,9 @@ fn product_extensions_are_preserved_at_every_open_level() {
             "pageExtension": 50
         },
         "meta": {
-            "registryIdentifier": "business-registry",
-            "datasetIdentifier": "legal-entities",
-            "recordTypeIdentifier": "company",
+            "registryId": "business-registry",
+            "datasetId": "legal-entities",
+            "recordTypeId": "company",
             "metaExtension": true
         },
         "collectionExtension": {
@@ -200,10 +201,10 @@ fn all_required_identifiers_and_object_domain_data_are_enforced() {
 
     for pointer in [
         "/data/recordId",
-        "/data/revisionIdentifier",
-        "/meta/registryIdentifier",
-        "/meta/datasetIdentifier",
-        "/meta/recordTypeIdentifier",
+        "/data/revisionId",
+        "/meta/registryId",
+        "/meta/datasetId",
+        "/meta/recordTypeId",
     ] {
         let mut document = base.clone();
         *document
@@ -220,7 +221,7 @@ fn all_required_identifiers_and_object_domain_data_are_enforced() {
     missing_identifier["meta"]
         .as_object_mut()
         .expect("fixture meta is an object")
-        .remove("datasetIdentifier");
+        .remove("datasetId");
     assert!(RegistryRecordResponse::from_value(
         missing_identifier,
         RegistryRecordRepresentation::Json,
@@ -262,13 +263,13 @@ fn product_context_identifiers_are_inert_and_never_resolved() {
         ],
         "data": {
             "recordId": "company-123",
-            "revisionIdentifier": "42",
+            "revisionId": "42",
             "domainData": {}
         },
         "meta": {
-            "registryIdentifier": "business-registry",
-            "datasetIdentifier": "legal-entities",
-            "recordTypeIdentifier": "company"
+            "registryId": "business-registry",
+            "datasetId": "legal-entities",
+            "recordTypeId": "company"
         }
     });
 
@@ -290,15 +291,15 @@ fn decode_errors_never_render_response_controlled_member_names() {
     let document = json!({
         "data": {
             "recordId": "company-123",
-            "revisionIdentifier": "42",
+            "revisionId": "42",
             "domainData": {
                 sensitive_member: {"@context": "https://attacker.invalid/context"}
             }
         },
         "meta": {
-            "registryIdentifier": "business-registry",
-            "datasetIdentifier": "legal-entities",
-            "recordTypeIdentifier": "company"
+            "registryId": "business-registry",
+            "datasetId": "legal-entities",
+            "recordTypeId": "company"
         }
     });
 
@@ -331,7 +332,7 @@ fn infrastructure_cannot_be_duplicated_into_another_profile_level() {
         },
         {
             let mut value = base.clone();
-            value["pageInfo"]["registryIdentifier"] = json!("duplicated");
+            value["pageInfo"]["registryId"] = json!("duplicated");
             value
         },
     ] {
@@ -344,17 +345,17 @@ fn infrastructure_cannot_be_duplicated_into_another_profile_level() {
 }
 
 #[test]
-fn record_uses_record_id_and_refuses_legacy_record_identifier() {
+fn record_requires_record_id_and_round_trips_product_extensions() {
     let valid = json!({
         "data": {
             "recordId": "company-123",
-            "revisionIdentifier": "42",
+            "revisionId": "42",
             "domainData": { "legalName": "Example Ltd" }
         },
         "meta": {
-            "registryIdentifier": "business-registry",
-            "datasetIdentifier": "legal-entities",
-            "recordTypeIdentifier": "company"
+            "registryId": "business-registry",
+            "datasetId": "legal-entities",
+            "recordTypeId": "company"
         }
     });
     assert!(
@@ -364,15 +365,54 @@ fn record_uses_record_id_and_refuses_legacy_record_identifier() {
     );
 
     let mut mixed = valid;
-    mixed["data"]["recordIdentifier"] = json!("company-123");
-    assert!(
+    mixed["data"]["recordIdentifier"] = json!("product-reference");
+    let decoded =
         RegistryRecordResponse::from_value(mixed.clone(), RegistryRecordRepresentation::Json)
-            .is_err(),
-        "the retired key must not be accepted as a product extension"
-    );
+            .unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), mixed);
     mixed["data"].as_object_mut().unwrap().remove("recordId");
-    assert!(
-        RegistryRecordResponse::from_value(mixed, RegistryRecordRepresentation::Json).is_err(),
-        "the retired key must not satisfy the required record ID"
-    );
+    let error =
+        RegistryRecordResponse::from_value(mixed, RegistryRecordRepresentation::Json).unwrap_err();
+    assert!(matches!(error, RegistryRecordDecodeError::Profile));
+}
+
+#[test]
+fn sibling_identity_members_round_trip_and_are_required_by_their_current_names() {
+    let valid = json!({
+        "data": {
+            "recordId": "r-1",
+            "revisionId": "1",
+            "domainData": {}
+        },
+        "meta": {
+            "registryId": "registry",
+            "datasetId": "dataset",
+            "recordTypeId": "entry"
+        }
+    });
+    let representation = RegistryRecordRepresentation::Json;
+    let decoded = RegistryRecordResponse::from_value(valid.clone(), representation).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), valid);
+
+    for (container, current, former) in [
+        ("data", "revisionId", "revisionIdentifier"),
+        ("meta", "registryId", "registryIdentifier"),
+        ("meta", "datasetId", "datasetIdentifier"),
+        ("meta", "recordTypeId", "recordTypeIdentifier"),
+    ] {
+        let mut former_only = valid.clone();
+        let members = former_only[container].as_object_mut().unwrap();
+        let value = members.remove(current).unwrap();
+        members.insert(former.to_owned(), value);
+        let error = RegistryRecordResponse::from_value(former_only, representation).unwrap_err();
+        assert!(
+            matches!(error, RegistryRecordDecodeError::Profile),
+            "{container}.{former} cannot supply {current}"
+        );
+
+        let mut extended = valid.clone();
+        extended[container][former] = json!("extension value");
+        let decoded = RegistryRecordResponse::from_value(extended.clone(), representation).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), extended);
+    }
 }

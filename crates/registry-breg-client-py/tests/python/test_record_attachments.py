@@ -25,9 +25,9 @@ PROFILE_LINK = (
     '</v1/schemas/application>; rel="describedby"'
 )
 META = {
-    "registryIdentifier": "registry",
-    "datasetIdentifier": "dataset",
-    "recordTypeIdentifier": "application",
+    "registryId": "registry",
+    "datasetId": "dataset",
+    "recordTypeId": "application",
 }
 PROPOSAL = {
     "actionId": "amend",
@@ -36,7 +36,7 @@ PROPOSAL = {
 }
 REVISION = {
     "recordId": RECORD_ID,
-    "revisionIdentifier": "2",
+    "revisionId": "2",
     "domainData": {"name": "one"},
     "proposal": PROPOSAL,
 }

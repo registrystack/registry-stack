@@ -13,7 +13,7 @@ fn to_household(exchange) {
     }
     #{
         recordId: resource.id,
-        revisionIdentifier: version,
+        revisionId: version,
         domainData: #{
             household_number: attributes.householdNumber,
             region_code: attributes.regionCode,

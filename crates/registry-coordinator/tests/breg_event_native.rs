@@ -493,7 +493,7 @@ async fn native_proposal_event_admits_one_run_without_conferring_apply_authority
         .await
         .unwrap();
     assert_eq!(unchanged.value.data.domain_data["label"], "Before");
-    assert_eq!(unchanged.value.data.revision_identifier, "1");
+    assert_eq!(unchanged.value.data.revision_id, "1");
     drop(process);
     drop(client);
     breg.finish();

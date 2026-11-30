@@ -22,7 +22,7 @@ const LINK: &str = "<https://id.registrystack.org/profiles/registry-record/v1>; 
 fn row(identifier: &str, revision: &str) -> Value {
     json!({
         "recordId": identifier,
-        "revisionIdentifier": revision,
+        "revisionId": revision,
         "domainData": {"district": "Colombo", "officer": "synthetic-officer"}
     })
 }
@@ -35,9 +35,9 @@ fn collection(items: Vec<Value>) -> ResponseTemplate {
             "items": items,
             "pageInfo": {"nextCursor": null},
             "meta": {
-                "registryIdentifier": "registry",
-                "datasetIdentifier": "dataset",
-                "recordTypeIdentifier": "assignment"
+                "registryId": "registry",
+                "datasetId": "dataset",
+                "recordTypeId": "assignment"
             }
         }))
 }
@@ -116,7 +116,7 @@ async fn one_row_in_force_is_the_step_output() {
         panic!("one row in force succeeds, got {}", refusal_code(&outcome));
     };
     assert_eq!(value["recordId"], ASSIGNMENT);
-    assert_eq!(value["revisionIdentifier"], "3");
+    assert_eq!(value["revisionId"], "3");
     assert_eq!(
         value["domainData"],
         json!({"district": "Colombo", "officer": "synthetic-officer"})

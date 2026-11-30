@@ -158,9 +158,9 @@ async fn batch_observation_reads_the_receipt_snapshot_back() {
                 "snapshot": format!("breg1_{RUN_ID}"),
                 "pageInfo": {"nextCursor": null},
                 "meta": {
-                    "registryIdentifier": "business-registry",
-                    "datasetIdentifier": "legal-entities",
-                    "recordTypeIdentifier": "company"
+                    "registryId": "business-registry",
+                    "datasetId": "legal-entities",
+                    "recordTypeId": "company"
                 }
             }),
         )

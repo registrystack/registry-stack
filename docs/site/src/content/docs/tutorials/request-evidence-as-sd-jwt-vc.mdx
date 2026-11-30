@@ -45,7 +45,7 @@ run_id="$(jq -r .run_id run.json)"
 evidence_url="$(jq -r .products.evidence run.json)"
 runtime_config="$(jq -r .runtimeConfigs.evidence run.json)"
 headers_for() {
-  rstack dev token "$run_id" --as "$1" | awk '$1 == "evidence" && $2 == "headers" {print $3}'
+  rstack dev token "$run_id" --as "$1" | awk '$1 == "evidence" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}'
 }
 ```
 

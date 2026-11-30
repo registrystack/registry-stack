@@ -6,7 +6,7 @@ fn review_subject_route(args) {
     let record = args["record"];
 
     if record.data.recordId == input.applicationId
-        && record.data.revisionIdentifier == input.applicationRevision {
+        && record.data.revisionId == input.applicationRevision {
         "current"
     } else {
         "changed"
@@ -48,7 +48,7 @@ fn notice_route(args) {
     if !record.data.domainData.noticeAllowed {
         "permission-gone"
     } else if record.data.recordId != input.applicationId
-        || record.data.revisionIdentifier != input.applicationRevision {
+        || record.data.revisionId != input.applicationRevision {
         "changed"
     } else {
         "send"

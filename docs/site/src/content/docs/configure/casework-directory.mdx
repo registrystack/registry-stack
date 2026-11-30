@@ -58,7 +58,7 @@ Find the run you left going. The start report you saved in `run.json` names it:
 run_id="$(jq -r .run_id run.json)"
 casework_url="$(jq -r .products.casework run.json)"
 headers_for() {
-  rstack dev token "$run_id" --as "$1" | awk '$1 == "casework" && $2 == "headers" {print $3}'
+  rstack dev token "$run_id" --as "$1" | awk '$1 == "casework" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}'
 }
 ```
 

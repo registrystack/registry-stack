@@ -122,26 +122,26 @@ fn transfer_descriptor() -> Value {
 }
 
 fn incorporation_record() -> Value {
-    json!({"recordId": INCORPORATION_ID, "revisionIdentifier": "1",
+    json!({"recordId": INCORPORATION_ID, "revisionId": "1",
         "domainData": {"company": COMPANY_ID, "applicationReference": "APP-2026-0042",
             "effectiveAt": "2026-11-02T09:00:00Z", "occurredOn": null,
             "summary": "Synthetic incorporation of a test company.", "corrects": null}})
 }
 
 fn decision_record() -> Value {
-    json!({"recordId": DECISION_ID, "revisionIdentifier": "1",
+    json!({"recordId": DECISION_ID, "revisionId": "1",
         "domainData": {"permit": PERMIT_ID, "decidedOn": "2026-10-26",
             "effectiveFrom": "2026-12-01", "effectiveUntil": null, "corrects": null}})
 }
 
 fn correction_record() -> Value {
-    json!({"recordId": CORRECTION_ID, "revisionIdentifier": "1",
+    json!({"recordId": CORRECTION_ID, "revisionId": "1",
         "domainData": {"permit": PERMIT_ID, "decidedOn": "2026-10-27",
             "effectiveFrom": "2026-12-15", "effectiveUntil": "2027-01-15", "corrects": DECISION_ID}})
 }
 
 fn transfer_record() -> Value {
-    json!({"recordId": TRANSFER_ID, "revisionIdentifier": "1",
+    json!({"recordId": TRANSFER_ID, "revisionId": "1",
         "domainData": {"asset": "8b3e0000-0000-4000-8000-000000000b01",
             "previousOwnership": "8b3e0000-0000-4000-8000-000000000b11",
             "newOwnership": "8b3e0000-0000-4000-8000-000000000b12",
@@ -840,7 +840,7 @@ fn a_creation_revision_for_another_record_type_with_the_same_id_is_refused() {
         BRegEventRecordDescriptor::from_value(&incorporation_descriptor()).expect("descriptor");
     let mut other_type_revision =
         creation_revision_envelope(INCORPORATION_ID, "1", Value::Null, "create");
-    other_type_revision["meta"]["recordTypeIdentifier"] = json!("ownership-transfer");
+    other_type_revision["meta"]["recordTypeId"] = json!("ownership-transfer");
     other_type_revision["data"]["createdAt"] = json!("2026-10-25T07:00:00Z");
     let creation = BRegCreationRevision::from_document(INCORPORATION_ID, &other_type_revision)
         .expect("revision 1 for the other record type");
@@ -909,7 +909,7 @@ fn a_creation_revision_with_an_invalid_timestamp_is_refused() {
 #[test]
 fn a_receipt_for_another_revision_is_listed_as_ignored_evidence() {
     let mut arguments = transfer_arguments();
-    arguments["record"]["revisionIdentifier"] = json!("2");
+    arguments["record"]["revisionId"] = json!("2");
     arguments.insert(
         "actionReceipts".into(),
         json!([{"effect": "record-transfer", "receipt": {
@@ -1263,7 +1263,7 @@ fn invalid_input_errors_carry_no_supplied_value() {
     wrong_record_member["record"]
         .as_object_mut()
         .expect("record")
-        .remove("revisionIdentifier");
+        .remove("revisionId");
     wrong_record_member["record"]["recordId"] = json!(secret);
     for arguments in [
         wrong_type,
@@ -1382,7 +1382,7 @@ fn error_codes_and_display_are_stable() {
 fn registry_record(value: &Value) -> RegistryRecord {
     RegistryRecord {
         record_id: value["recordId"].as_str().expect("id").to_owned(),
-        revision_identifier: value["revisionIdentifier"]
+        revision_id: value["revisionId"]
             .as_str()
             .expect("revision")
             .to_owned(),
@@ -1462,7 +1462,7 @@ fn creation_revision_envelope(
     json!({
         "data": {
             "recordId": record_id,
-            "revisionIdentifier": revision,
+            "revisionId": revision,
             "domainData": {"company": COMPANY_ID},
             "predecessorRevision": predecessor,
             "lifecycle": "active",
@@ -1473,8 +1473,8 @@ fn creation_revision_envelope(
             "actorReference": "actor-ref-1",
             "requestReference": "request-ref-1"
         },
-        "meta": {"registryIdentifier": "registry", "datasetIdentifier": "dataset",
-            "recordTypeIdentifier": "incorporation"}
+        "meta": {"registryId": "registry", "datasetId": "dataset",
+            "recordTypeId": "incorporation"}
     })
 }
 
@@ -1510,7 +1510,7 @@ fn from_document_accepts_only_the_creating_revision_of_the_record() {
             "mutation kind",
         ),
         (
-            json!({"meta": {"recordTypeIdentifier": "incorporation"}}),
+            json!({"meta": {"recordTypeId": "incorporation"}}),
             "missing data",
         ),
         (json!([]), "not an object"),
@@ -1813,6 +1813,23 @@ async fn a_concealed_or_absent_history_is_none_and_never_a_substitute_time() {
 
 #[tokio::test]
 async fn other_failures_and_invalid_documents_stay_visible() {
+    let unsupported = problem_body(
+        404,
+        "Not Found",
+        "resource.not_found",
+        "The requested resource was not found.",
+    );
+    let fixture = test_client(vec![MockResponse::problem(StatusCode::NOT_FOUND, unsupported)]).await;
+    let error = fixture
+        .client
+        .event_record_creation_revision("incorporations", INCORPORATION_ID, None)
+        .await
+        .expect_err("unsupported registry problem codes remain protocol failures");
+    assert!(matches!(
+        error,
+        BaseRegistryClientError::Protocol { status: 404, .. }
+    ));
+
     let unauthorized = problem_body(
         401,
         "Unauthorized",

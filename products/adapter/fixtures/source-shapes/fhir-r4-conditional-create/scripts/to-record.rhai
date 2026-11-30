@@ -26,7 +26,7 @@ fn to_record(exchange) {
     }
     #{
         recordId: patient.id,
-        revisionIdentifier: patient.meta.versionId,
+        revisionId: patient.meta.versionId,
         domainData: #{
             national_id: national_id,
             family_name: family,

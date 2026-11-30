@@ -37,7 +37,6 @@
         allowed_upstream_headers:
           patterns:
             - exact: "authorization"
-            - exact: "registry-source-authorization"
         allowed_client_headers:
           patterns:
             - exact: "content-type"

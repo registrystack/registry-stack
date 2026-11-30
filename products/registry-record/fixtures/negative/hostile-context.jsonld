@@ -2,12 +2,12 @@
   "@context": "https://hostile.invalid/registry-record/v1",
   "data": {
     "recordId": "company-123",
-    "revisionIdentifier": "42",
+    "revisionId": "42",
     "domainData": {}
   },
   "meta": {
-    "registryIdentifier": "business-registry",
-    "datasetIdentifier": "legal-entities",
-    "recordTypeIdentifier": "company"
+    "registryId": "business-registry",
+    "datasetId": "legal-entities",
+    "recordTypeId": "company"
   }
 }

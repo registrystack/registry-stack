@@ -33,12 +33,12 @@ replies:
   - type: success
     value:
       meta:
-        registryIdentifier: invitation-source
-        datasetIdentifier: invitations
-        recordTypeIdentifier: invitation
+        registryId: invitation-source
+        datasetId: invitations
+        recordTypeId: invitation
       data:
         recordId: 00000000-0000-4000-8000-000000000001
-        revisionIdentifier: revision-1
+        revisionId: revision-1
         domainData:
           notificationDestination: person@example.invalid
           expiresOn: '2026-10-31'

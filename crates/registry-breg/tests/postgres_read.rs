@@ -119,7 +119,7 @@ async fn benchmark_audited_record_read(workload: ReadBenchmark) {
     );
     let app = read_router(pool.clone(), compiled, identity, lock_key, profile, None);
     let expected_record = format!(
-        "{{\"data\":{{\"domainData\":{{\"label\":\"label-001\"}},\"recordId\":\"{VISIBLE_RECORD}\",\"revisionIdentifier\":\"1\"}},\"meta\":{{\"datasetIdentifier\":\"test-dataset\",\"recordTypeIdentifier\":\"widget\",\"registryIdentifier\":\"read-registry\"}}}}"
+        "{{\"data\":{{\"domainData\":{{\"label\":\"label-001\"}},\"recordId\":\"{VISIBLE_RECORD}\",\"revisionId\":\"1\"}},\"meta\":{{\"datasetId\":\"test-dataset\",\"recordTypeId\":\"widget\",\"registryId\":\"read-registry\"}}}}"
     );
     let (name, uri, expected_body) = match workload {
         ReadBenchmark::Get => (
@@ -162,16 +162,16 @@ async fn benchmark_audited_record_read(workload: ReadBenchmark) {
                 json!({
                     "domainData": {"label": label},
                     "recordId": record_id,
-                    "revisionIdentifier": "1",
+                    "revisionId": "1",
                 })
             });
             let expected = json!({
                 "count": 103,
                 "items": items,
                 "meta": {
-                    "datasetIdentifier": "test-dataset",
-                    "recordTypeIdentifier": "widget",
-                    "registryIdentifier": "read-registry",
+                    "datasetId": "test-dataset",
+                    "recordTypeId": "widget",
+                    "registryId": "read-registry",
                 },
                 "pageInfo": {"nextCursor": null},
             });
@@ -279,17 +279,17 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
     assert_eq!(
         get_bytes,
         format!(
-            "{{\"data\":{{\"domainData\":{{\"label\":\"label-001\"}},\"recordId\":\"{VISIBLE_RECORD}\",\"revisionIdentifier\":\"1\"}},\"meta\":{{\"datasetIdentifier\":\"test-dataset\",\"recordTypeIdentifier\":\"widget\",\"registryIdentifier\":\"read-registry\"}}}}"
+            "{{\"data\":{{\"domainData\":{{\"label\":\"label-001\"}},\"recordId\":\"{VISIBLE_RECORD}\",\"revisionId\":\"1\"}},\"meta\":{{\"datasetId\":\"test-dataset\",\"recordTypeId\":\"widget\",\"registryId\":\"read-registry\"}}}}"
         )
         .as_bytes()
     );
     let body = json_from_bytes(&get_bytes);
     assert_eq!(body["data"]["recordId"], VISIBLE_RECORD);
-    assert_eq!(body["data"]["revisionIdentifier"], "1");
+    assert_eq!(body["data"]["revisionId"], "1");
     assert_eq!(body["data"]["domainData"], json!({"label": "label-001"}));
-    assert_eq!(body["meta"]["registryIdentifier"], "read-registry");
-    assert_eq!(body["meta"]["datasetIdentifier"], "test-dataset");
-    assert_eq!(body["meta"]["recordTypeIdentifier"], "widget");
+    assert_eq!(body["meta"]["registryId"], "read-registry");
+    assert_eq!(body["meta"]["datasetId"], "test-dataset");
+    assert_eq!(body["meta"]["recordTypeId"], "widget");
     assert!(body.get("@context").is_none());
     assert!(body.get("@id").is_none());
     assert!(body.get("@type").is_none());
@@ -317,11 +317,11 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
         "https://id.registrystack.org/contexts/registry-record/v1"
     );
     assert_eq!(json_ld["data"]["recordId"], VISIBLE_RECORD);
-    assert_eq!(json_ld["data"]["revisionIdentifier"], "1");
+    assert_eq!(json_ld["data"]["revisionId"], "1");
     assert_eq!(json_ld["data"]["domainData"], json!({"label": "label-001"}));
-    assert_eq!(json_ld["meta"]["registryIdentifier"], "read-registry");
-    assert_eq!(json_ld["meta"]["datasetIdentifier"], "test-dataset");
-    assert_eq!(json_ld["meta"]["recordTypeIdentifier"], "widget");
+    assert_eq!(json_ld["meta"]["registryId"], "read-registry");
+    assert_eq!(json_ld["meta"]["datasetId"], "test-dataset");
+    assert_eq!(json_ld["meta"]["recordTypeId"], "widget");
     assert!(json_ld.get("@id").is_none());
     assert!(json_ld.get("@type").is_none());
 
@@ -335,7 +335,7 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
     assert_eq!(lookup.status(), StatusCode::OK);
     let lookup = body_json(lookup).await;
     assert_eq!(lookup["data"]["recordId"], VISIBLE_RECORD);
-    assert_eq!(lookup["data"]["revisionIdentifier"], "1");
+    assert_eq!(lookup["data"]["revisionId"], "1");
     assert_eq!(lookup["data"]["domainData"], json!({"label": "label-001"}));
     for amount in ["99.99", "2.00"] {
         let unresolved = send_lookup(
@@ -385,7 +385,7 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
     assert_eq!(
         decimal_bytes,
         format!(
-            "{{\"data\":{{\"domainData\":{{\"amount\":\"1.20\"}},\"recordId\":\"{VISIBLE_RECORD}\",\"revisionIdentifier\":\"1\"}},\"meta\":{{\"datasetIdentifier\":\"test-dataset\",\"recordTypeIdentifier\":\"widget\",\"registryIdentifier\":\"read-registry\"}}}}"
+            "{{\"data\":{{\"domainData\":{{\"amount\":\"1.20\"}},\"recordId\":\"{VISIBLE_RECORD}\",\"revisionId\":\"1\"}},\"meta\":{{\"datasetId\":\"test-dataset\",\"recordTypeId\":\"widget\",\"registryId\":\"read-registry\"}}}}"
         )
         .as_bytes(),
         "fixed-scale decimals are returned as exact strings, not JSON numbers"

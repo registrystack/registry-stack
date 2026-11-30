@@ -7,7 +7,7 @@ import { Client as FacilityClient } from '../generated/breg-facility.ts'
 
 const id = '00000000-0000-4000-8000-000000000001'
 const input = { contactId: id, email: 'alice@example.org' }
-const meta = { datasetIdentifier: 'directory', recordTypeIdentifier: 'contact', registryIdentifier: 'local-directory' }
+const meta = { datasetId: 'directory', recordTypeId: 'contact', registryId: 'local-directory' }
 const json = (body: unknown) => Response.json(body)
 
 test('BReg continuation keeps the same route and just the profile and skiptoken', async () => {

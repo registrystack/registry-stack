@@ -698,13 +698,13 @@ pub fn record_body() -> Value {
     json!({
         "data": {
             "recordId": RECORD_ID,
-            "revisionIdentifier": "3",
+            "revisionId": "3",
             "domainData": {"legalName": "Example Ltd"}
         },
         "meta": {
-            "registryIdentifier": "business-registry",
-            "datasetIdentifier": "legal-entities",
-            "recordTypeIdentifier": "company"
+            "registryId": "business-registry",
+            "datasetId": "legal-entities",
+            "recordTypeId": "company"
         }
     })
 }
@@ -713,7 +713,7 @@ pub fn record_body() -> Value {
 pub fn created_record(record_identifier: &str) -> MockResponse {
     let mut body = record_body();
     body["data"]["recordId"] = json!(record_identifier);
-    body["data"]["revisionIdentifier"] = json!("1");
+    body["data"]["revisionId"] = json!("1");
     MockResponse::json(StatusCode::CREATED, body)
         .with_header("etag", SERVER_ETAG)
         .with_header(

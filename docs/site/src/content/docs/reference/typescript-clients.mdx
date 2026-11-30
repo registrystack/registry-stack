@@ -143,44 +143,8 @@ output inside the installed package. You can generate a single register with one
     clients/typescript/generate-all.ts; clients/typescript/tests/generator.test.ts;
     clients/typescript/tests/service.test.ts. */}
 
-## Generate checked page paths
-
-If you deploy the Session gateway, use the declaration from
-[assembled gateway verification](../../configure/session/#build-a-browser-client-from-checked-routes).
-Bind each browser member to its exact declared module. This service uses one
-BReg register and can also include Documents on the page. If your previous
-declaration included Casework, re-export it with Casework omitted and remove
-the Casework product and its `--session-route` binding from this checked
-generation command. For Casework on an ordinary unpaired gateway route, use
-a separate service generated without the checked declaration or binding flags.
-
-```sh test-skip="requires a BReg project and a checked Session route declaration"
-npx --no-install registry-generate \
-  --register facility=./projects/facility \
-  --author-profile facility=facility-correction-author \
-  --products documents \
-  --session-routes session-checked-routes.json \
-  --session-route facility=breg \
-  --session-route documents=documents \
-  --output ./src/service.ts
-```
-
-Construct the generated page client with `createRegistryClient()`. It starts at
-the same-origin root and joins each operation to its checked prefix. Remove
-the common base path and per-register route override from your page options.
-If you set a BReg profile in the factory, it applies to BReg calls.
-
-Server clients keep the supplied base URL, bearer callback and direct route
-options. If you leave a generation-time `--route-prefix` on the checked BReg
-member, it has to agree with the checked path, with or without its trailing
-slash. Omit it to keep direct BReg calls rooted at the server base URL.
-Without the Session declaration and binding flags, use the ordinary generator
-and page factory above.
-
-{/* Evidence: clients/typescript/generate-project.ts;
-    clients/typescript/checked-session-routes.ts;
-    clients/typescript/generate-service.ts;
-    clients/typescript/tests/checked-session-routes.test.ts. */}
+For a register behind a Session gateway, pass `--route-prefix member=/prefix`
+with the public path from that register module in the Session runtime file.
 
 ## Match the generator and runtime versions
 
@@ -646,7 +610,7 @@ The client refuses `where`, `orderBy`, `select`, `count` and `top` alongside `af
 Sub-collection lists use `call` by operation ID or their generated page method.
 As-of, current and snapshot queries, and bounding-box filters, use `call`.
 
-Each item has the shape `{ id, revision, data }`, from `recordId`, `revisionIdentifier` and `domainData`.
+Each item has the shape `{ id, revision, data }`, from `recordId`, `revisionId` and `domainData`.
 Use the row ID to load the detail page in the same shape.
 
 ```ts

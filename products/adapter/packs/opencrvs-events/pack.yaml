@@ -292,7 +292,7 @@ scripts:
   - path: scripts/get-outcome.rhai
     digest: sha256:a5426740ef9e64647533cc4b3fea0680215efde5f098025d4694ee3ec27ad705
   - path: scripts/to-record.rhai
-    digest: sha256:bf10129d366111b7c439ad37c40c271386931166b92c75348f65a52f988df603
+    digest: sha256:5b1d7f669fdeac89bcc8981f2bbdfb79583809e3f01d0ae58a431d8a4b50da4b
   - path: scripts/evidence.rhai
     digest: sha256:6b6b2d8a93bc3c41e7eca8f054c12f93416a461b3813b2261e3a871aebaf894a
 capabilities:

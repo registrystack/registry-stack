@@ -2,11 +2,6 @@
   "$defs": {
     "Provenance": {
       "description": "Where a record came from and when the workflow looked at it.\n\n`observedAt` is the Coordinator's clock when the read returned. It says when\nthe workflow looked, not when the fact became true.",
-      "not": {
-        "required": [
-          "recordIdentifier"
-        ]
-      },
       "properties": {
         "etag": {
           "description": "The entity tag BReg sent with the record, where it sends one.",
@@ -19,13 +14,13 @@
         "recordId": {
           "type": "string"
         },
-        "revisionIdentifier": {
+        "revisionId": {
           "type": "string"
         }
       },
       "required": [
         "recordId",
-        "revisionIdentifier",
+        "revisionId",
         "observedAt"
       ],
       "type": "object"
@@ -33,11 +28,6 @@
     "RegistryRecord": {
       "additionalProperties": true,
       "description": "One Registry Record v1 member.",
-      "not": {
-        "required": [
-          "recordIdentifier"
-        ]
-      },
       "properties": {
         "domainData": {
           "additionalProperties": true,
@@ -47,13 +37,13 @@
         "recordId": {
           "type": "string"
         },
-        "revisionIdentifier": {
+        "revisionId": {
           "type": "string"
         }
       },
       "required": [
         "recordId",
-        "revisionIdentifier",
+        "revisionId",
         "domainData"
       ],
       "type": "object"
@@ -84,20 +74,20 @@
       "additionalProperties": true,
       "description": "The homogeneous Registry, primary dataset, and record type context shared by a\nsingle response or every member of a collection.",
       "properties": {
-        "datasetIdentifier": {
+        "datasetId": {
           "type": "string"
         },
-        "recordTypeIdentifier": {
+        "recordTypeId": {
           "type": "string"
         },
-        "registryIdentifier": {
+        "registryId": {
           "type": "string"
         }
       },
       "required": [
-        "registryIdentifier",
-        "datasetIdentifier",
-        "recordTypeIdentifier"
+        "registryId",
+        "datasetId",
+        "recordTypeId"
       ],
       "type": "object"
     }

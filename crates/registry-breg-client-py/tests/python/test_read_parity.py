@@ -26,16 +26,16 @@ PROFILE_LINK = (
 def record_data() -> dict:
     return {
         "recordId": RECORD_ID,
-        "revisionIdentifier": "1",
+        "revisionId": "1",
         "domainData": {"label": "one"},
     }
 
 
 def metadata() -> dict:
     return {
-        "registryIdentifier": "registry",
-        "datasetIdentifier": "dataset",
-        "recordTypeIdentifier": "company",
+        "registryId": "registry",
+        "datasetId": "dataset",
+        "recordTypeId": "company",
     }
 
 
@@ -129,7 +129,7 @@ class ReadParityTests(unittest.TestCase):
                 revision_detail = "/revisions/" in self.path
                 response_meta = metadata()
                 if "/incomplete-meta/" in self.path:
-                    del response_meta["recordTypeIdentifier"]
+                    del response_meta["recordTypeId"]
                 self.respond(
                     {"data": record_data(), "meta": response_meta},
                     "application/json",

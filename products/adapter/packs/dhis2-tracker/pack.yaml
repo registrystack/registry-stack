@@ -41,7 +41,7 @@
 # refused with E1323 (a 409 import report, so `outcome.rejected`) and the
 # entity reads back 404; the fixtures pin the refused repeat. On a repeat
 # the end state is the same but updatedAt moves, so the record's
-# revisionIdentifier moves with it. The project-owned `attribute_fields`
+# revisionId moves with it. The project-owned `attribute_fields`
 # map controls attributes in both directions: only listed record fields
 # become attribute rows, and only listed attribute UIDs reach a record. An
 # empty map preserves the earlier empty-list payload, which updates an
@@ -667,9 +667,9 @@ scripts:
   - path: scripts/is-bad-request.rhai
     digest: sha256:e2a258176d2576b3dfee4d7431f3d82329e3e200c9007c8effce83f1175a8bfa
   - path: scripts/to-record.rhai
-    digest: sha256:f79cd2ac1c49c469b4c2bfda7b59de546d61ae028d3dc320f03566d67ec4c780
+    digest: sha256:46a47b1ecee4f9498fbff123dc46db80ce2564d4f464d684d735cb95d5c35fe7
   - path: scripts/shape-records.rhai
-    digest: sha256:3fa77f00f5ce400be1649255ba5d0f01aac522da48465189f81a0018a103c25a
+    digest: sha256:a84c493e849da7d2a2aef0c77682ee8f0130639d248edf65f66611bf4b5fd5eb
   - path: scripts/to-bundle.rhai
     digest: sha256:5d540860fb4f76ff7e100167a568f4131fc7aa79a7052a2e440d58ce1b5f65ea
   - path: scripts/accepted-record.rhai

@@ -152,7 +152,7 @@ async fn real_breg_action_recovers_exactly_once_and_rechecks_current_authority()
         .await
         .unwrap();
     assert_eq!(unchanged.value.data.domain_data["label"], "Before");
-    assert_eq!(unchanged.value.data.revision_identifier, "1");
+    assert_eq!(unchanged.value.data.revision_id, "1");
     let mut proxy = LostResponse::start(&service.base_url);
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let mut runtime = support::config(root.path(), &issuer, &proxy.base_url, "http://127.0.0.1:1");
@@ -204,7 +204,7 @@ async fn real_breg_action_recovers_exactly_once_and_rechecks_current_authority()
         .await
         .unwrap();
     assert_eq!(committed.value.data.domain_data["label"], "After");
-    assert_eq!(committed.value.data.revision_identifier, "2");
+    assert_eq!(committed.value.data.revision_id, "2");
     let after_loss = proxy.observations();
     assert_eq!(
         after_loss["commands"].as_array().unwrap().len(),
@@ -242,7 +242,7 @@ async fn real_breg_action_recovers_exactly_once_and_rechecks_current_authority()
         .await
         .unwrap();
     assert_eq!(
-        final_record.value.data.revision_identifier, "2",
+        final_record.value.data.revision_id, "2",
         "only one applied patch"
     );
     let observations = proxy.observations();
@@ -667,7 +667,7 @@ fn result(args) {
         .await
         .unwrap();
     assert_eq!(
-        record.value.data.revision_identifier, "2",
+        record.value.data.revision_id, "2",
         "one BReg patch despite notice recovery/duplicate start"
     );
     assert_eq!(record.value.data.domain_data["label"], "After");

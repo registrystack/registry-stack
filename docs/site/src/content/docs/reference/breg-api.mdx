@@ -100,7 +100,7 @@ Reads, creates, patches, tombstones, revisions, and snapshots return the Registr
 {
   "data": {
     "recordId": "2d7e5e0c-5b2c-4b8e-9f1e-0d3c1a2b3c4d",
-    "revisionIdentifier": "3",
+    "revisionId": "3",
     "domainData": {
       "code": "SITE-001",
       "label": "North depot",
@@ -108,9 +108,9 @@ Reads, creates, patches, tombstones, revisions, and snapshots return the Registr
     }
   },
   "meta": {
-    "registryIdentifier": "asset-registry",
-    "datasetIdentifier": "asset-sites",
-    "recordTypeIdentifier": "asset-site"
+    "registryId": "asset-registry",
+    "datasetId": "asset-sites",
+    "recordTypeId": "asset-site"
   }
 }
 ```
@@ -118,9 +118,9 @@ Reads, creates, patches, tombstones, revisions, and snapshots return the Registr
 | Member | Type | Meaning |
 | --- | --- | --- |
 | `data.recordId` | string, UUID | Stable identity of the record. |
-| `data.revisionIdentifier` | string, `^[1-9][0-9]*$` | Revision counter, starting at `1`. Compare as a string. |
+| `data.revisionId` | string, `^[1-9][0-9]*$` | Revision counter, starting at `1`. Compare as a string. |
 | `data.domainData` | object | The record's fields under their `apiName`, narrowed to the grant's `readableFields` and to `$select`. |
-| `meta.registryIdentifier`, `meta.datasetIdentifier`, `meta.recordTypeIdentifier` | strings | The registry, dataset, and Record type IDs from the compiled package. |
+| `meta.registryId`, `meta.datasetId`, `meta.recordTypeId` | strings | The registry, dataset, and Record type IDs from the compiled package. |
 
 Fields travel under their `apiName`: by default the camelCase form of the field ID, so
 `household-code` is `householdCode`. The field ID is never accepted in its place.
@@ -171,14 +171,14 @@ The GeoJSON branch keeps its named BReg shape in the `x-registry-responseShapes`
 ## Collections and paging
 
 A collection read returns `items`, `pageInfo`, and the same `meta` as a single record. Collection
-members carry `recordId`, `revisionIdentifier`, and `domainData` directly, so the field path
+members carry `recordId`, `revisionId`, and `domainData` directly, so the field path
 is `items[0].domainData`, not `items[0].data.domainData`:
 
 ```json
 {
-  "items": [{"recordId": "…", "revisionIdentifier": "1", "domainData": {}}],
+  "items": [{"recordId": "…", "revisionId": "1", "domainData": {}}],
   "pageInfo": {"nextCursor": "eyJ…"},
-  "meta": {"registryIdentifier": "asset-registry", "datasetIdentifier": "asset-sites", "recordTypeIdentifier": "asset-site"}
+  "meta": {"registryId": "asset-registry", "datasetId": "asset-sites", "recordTypeId": "asset-site"}
 }
 ```
 
@@ -767,7 +767,7 @@ Continuation uses the opaque cursor and selected profile.
 References, spatial reads, historical reads, and statistical datasets expose only their declared capability variants.
 
 Record routes use the shared Registry Record v1 envelope.
-Its independently versioned `recordTypeIdentifier` names the Record type; it is not a BReg authoring key.
+Its independently versioned `recordTypeId` names the Record type; it is not a BReg authoring key.
 Action receipts and Proposals have separate response contracts.
 All responses use `Cache-Control: no-store`.
 

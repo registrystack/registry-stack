@@ -213,7 +213,7 @@ fn happy_response(request: &CapturedRequest, mode: Mode) -> Response<Body> {
         && matches!(mode, Mode::MismatchedContinuation)
         && request.uri.contains("$skiptoken=")
     {
-        document["meta"]["registryIdentifier"] = Value::String("other-registry".into());
+        document["meta"]["registryId"] = Value::String("other-registry".into());
     }
     if json_ld {
         document["@context"] = Value::String(REGISTRY_RECORD_CONTEXT_IDENTIFIER.into());
@@ -290,16 +290,16 @@ fn happy_response(request: &CapturedRequest, mode: Mode) -> Response<Body> {
 fn record() -> Value {
     json!({
         "recordId": RECORD_ID,
-        "revisionIdentifier": "1",
+        "revisionId": "1",
         "domainData": {"legalName": "Example Ltd"},
     })
 }
 
 fn meta() -> Value {
     json!({
-        "registryIdentifier": "business-registry",
-        "datasetIdentifier": "legal-entities",
-        "recordTypeIdentifier": "company",
+        "registryId": "business-registry",
+        "datasetId": "legal-entities",
+        "recordTypeId": "company",
     })
 }
 

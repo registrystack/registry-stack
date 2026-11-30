@@ -672,7 +672,7 @@ if expected_valid_to == "null":
         raise SystemExit(f"expected open end, got {data.get('validTo')}")
 elif data.get("validTo") != expected_valid_to:
     raise SystemExit(f"expected validTo {expected_valid_to}, got {data.get('validTo')}")
-if not isinstance(item.get("revisionIdentifier"), str) or not item["revisionIdentifier"].isdigit() or int(item["revisionIdentifier"]) < 1:
+if not isinstance(item.get("revisionId"), str) or not item["revisionId"].isdigit() or int(item["revisionId"]) < 1:
     raise SystemExit("historical item did not include its actual revision")
 if document.get("validAt") != expected_valid_at:
     raise SystemExit(f"validAt was not normalized: {document.get('validAt')}")
@@ -693,7 +693,7 @@ def decision(document, decision_id):
         "decisionId": decision_id,
         "subject": item["domainData"]["subject"],
         "resultGroup": item["domainData"]["group"],
-        "inputRevision": item["revisionIdentifier"],
+        "inputRevision": item["revisionId"],
         "snapshot": document["snapshot"],
         "effectiveDate": document["validAt"],
         "rulePackageDigest": package_digest,

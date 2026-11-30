@@ -15,21 +15,11 @@ use crate::config::{
     RewritePrefix, RuntimeConfig, ScopeToken, RUNTIME_API_VERSION, RUNTIME_KIND,
 };
 
-use crate::gateway::checked_routes::{
-    CheckedRoutes, API_VERSION as CHECKED_API_VERSION, KIND as CHECKED_KIND, MAXIMUM_ENTRIES,
-};
-
 /// The `$id` of the runtime schema.
 pub const RUNTIME_SCHEMA_ID: &str =
     "https://id.registrystack.org/schemas/platform/session-runtime/session-runtime.v1alpha1.schema.json";
 /// The file name of the committed runtime schema.
 pub const RUNTIME_SCHEMA_FILE: &str = "session-runtime.schema.json";
-
-/// The canonical identifier of the checked route declaration schema.
-pub const CHECKED_ROUTES_SCHEMA_ID: &str =
-    "https://id.registrystack.org/schemas/platform/session-checked-routes/session-checked-routes.v1alpha1.schema.json";
-/// The file name of the generated checked route declaration schema.
-pub const CHECKED_ROUTES_SCHEMA_FILE: &str = "session-checked-routes.schema.json";
 
 /// Every generated schema, by file name, as the bytes to commit.
 pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::Error> {
@@ -51,42 +41,9 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
             }
         }
     ]);
-    modules["not"] = json!({"required": ["sourceModule"]});
     let mut rendered = serde_json::to_string_pretty(&runtime)?;
     rendered.push('\n');
-    let mut checked = serde_json::to_value(schemars::schema_for!(CheckedRoutes))?;
-    checked["$id"] = json!(CHECKED_ROUTES_SCHEMA_ID);
-    checked["title"] = json!("Registry Stack Session checked routes");
-    checked["properties"]["apiVersion"]["const"] = json!(CHECKED_API_VERSION);
-    checked["properties"]["kind"]["const"] = json!(CHECKED_KIND);
-    for list in [
-        "/properties/routes",
-        "/$defs/CheckedRoute/properties/signIns",
-    ] {
-        let array = checked.pointer_mut(list).expect("checked route array");
-        array["minItems"] = json!(1);
-        array["maxItems"] = json!(MAXIMUM_ENTRIES);
-        array["uniqueItems"] = json!(true);
-    }
-    checked["$defs"]["CheckedRoute"]["not"] =
-        json!({"properties": {"product": {"const": "casework"}}});
-    checked["$defs"]["CheckedRoute"]["properties"]["prefix"] = json!({
-        "type": "string",
-        "minLength": 2,
-        "maxLength": 256,
-        "pattern": r"^/[a-zA-Z0-9_.:-]+(?:/[a-zA-Z0-9_.:-]+)*/(?![\s\S])",
-        "not": {"anyOf": [
-            {"pattern": r"/\.\.?/"},
-            {"pattern": "^/[sS][eE][sS][sS][iI][oO][nN]/"}
-        ]}
-    });
-    let mut checked_rendered = serde_json::to_string_pretty(&checked)?;
-    checked_rendered.push('\n');
-    Ok([
-        (RUNTIME_SCHEMA_FILE, rendered),
-        (CHECKED_ROUTES_SCHEMA_FILE, checked_rendered),
-    ]
-    .into())
+    Ok([(RUNTIME_SCHEMA_FILE, rendered)].into())
 }
 
 /// File audit requires an absolute path. Stdout accepts no file-only setting.
@@ -205,55 +162,12 @@ mod tests {
     const PRODUCT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../products/platform");
 
     #[test]
-    fn schema_refuses_the_withheld_source_module_member() {
+    fn schema_refuses_unknown_source_module_member() {
         let schema = validator();
         assert!(schema.is_valid(&as_json(&document())));
-        assert!(!schema.is_valid(&as_json(&crate::config::tests::paired_document())));
-    }
-
-    #[test]
-    fn checked_route_schema_uses_the_closed_wire_shape_and_shared_identifier() {
-        let documents = schema_documents().expect("schemas");
-        let schema: Value = serde_json::from_str(&documents[CHECKED_ROUTES_SCHEMA_FILE])
-            .expect("checked route schema");
-        let runtime: Value =
-            serde_json::from_str(&documents[RUNTIME_SCHEMA_FILE]).expect("runtime schema");
-        assert_eq!(schema["$defs"]["LocalId"], runtime["$defs"]["LocalId"]);
-        assert_eq!(
-            schema["$defs"]["CheckedRoute"]["properties"]["id"]["$ref"],
-            "#/$defs/LocalId"
-        );
-        assert_eq!(
-            schema["$defs"]["CheckedRoute"]["properties"]["signIns"]["items"]["$ref"],
-            "#/$defs/LocalId"
-        );
-        let validator = JSONSchema::options()
-            .with_draft(Draft::Draft202012)
-            .compile(&schema)
-            .expect("the checked route schema compiles");
-        let valid = json!({
-            "apiVersion": CHECKED_API_VERSION,
-            "kind": CHECKED_KIND,
-            "routes": [{"id":"registry", "product":"breg", "prefix":"/api/registry/", "signIns":["staff"]}]
-        });
-        assert!(validator.is_valid(&valid));
-        for (field, replacement) in [
-            ("prefix", json!("/api/../")),
-            ("prefix", json!("/api/registry/\n")),
-            ("prefix", json!("/Session/branch/")),
-            ("product", json!("other")),
-            ("product", json!("casework")),
-            ("signIns", json!([])),
-            ("signIns", json!(["staff", "staff"])),
-            ("unknown", json!(true)),
-        ] {
-            let mut invalid = valid.clone();
-            invalid["routes"][0][field] = replacement;
-            assert!(
-                !validator.is_valid(&invalid),
-                "invalid {field} was accepted"
-            );
-        }
+        assert!(!schema.is_valid(&as_json(
+            &crate::config::tests::document_with_unknown_module_member()
+        )));
     }
 
     fn validator() -> JSONSchema {
@@ -369,39 +283,9 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_and_reader_refuse_paired_declarations() {
-        let schema = validator();
-        let paired = crate::config::tests::paired_document();
-        assert!(!schema.is_valid(&as_json(&paired)));
-        for text in [
-            paired.replace(
-                "sourceModule: registry-api",
-                "sourceModule: null",
-            ),
-            paired.replace(
-                "sourceModule: registry-api",
-                "sourceModule: registry-api\n    upstream: {cluster: casework, keepHostFilters: [envoy.filters.http.rbac]}",
-            ),
-            paired.replace("product: breg", "product: unknown"),
-            paired.replace("product: casework", "product: evidence"),
-            paired.replace("signIns: [staff]", "signIns: []"),
-            paired.replace("    signIns: [staff]\n", ""),
-            paired.replace("https://casework.example/api", "person"),
-            paired.replace(
-                "sourceModule: registry-api",
-                "sourceModule: '${SOURCE_MODULE}'",
-            ),
-        ] {
-            assert!(!schema.is_valid(&as_json(&text)));
-            assert!(!reader_accepts(&text));
-        }
-    }
-
-    #[test]
     fn a_prefix_and_its_rewrite_are_judged_alike_by_schema_and_reader() {
         let validator = validator();
-        let fixture = &include_str!("../tests/gateway/runtime.yaml")
-            .replace("    sourceModule: registry\n", "");
+        let fixture = include_str!("../tests/gateway/runtime.yaml");
         assert!(reader_accepts(fixture));
         assert!(validator.is_valid(&as_json(fixture)));
         for (from, to, accepted) in [
@@ -442,7 +326,7 @@ mod tests {
             ),
         ] {
             let text = fixture.replacen(from, to, 1);
-            assert_ne!(text.as_str(), fixture.as_str(), "{to}");
+            assert_ne!(text.as_str(), fixture, "{to}");
             assert_eq!(reader_accepts(&text), accepted, "reader: {to}");
             assert_eq!(
                 validator.is_valid(&as_json(&text)),

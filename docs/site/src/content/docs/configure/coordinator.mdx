@@ -733,7 +733,7 @@ A selector that needs a verified claim and no field values cannot be reached by 
 
 | BReg answer | Step result |
 | --- | --- |
-| One record | Success: `recordId`, a string `revisionIdentifier`, `domainData`, and `provenance`. |
+| One record | Success: `recordId`, a string `revisionId`, `domainData`, and `provenance`. |
 | `lookup.unresolved` | The declared refusal `unresolved`, which `onDeclaredRefusal` may route. An unrouted refusal stops the run as `product-refused`. |
 | 401, 403, or 404 other than `lookup.unresolved` | A failure of the lookup through the ordinary error path, never `unresolved`. |
 
@@ -745,7 +745,7 @@ Only the direct route is refused: a step that cannot write a record (a Casework 
 
 `breg.read-record/v2` takes the same input as `breg.read-record/v1` and returns the same record envelope plus a `provenance` member; `breg.read-record/v1` is unchanged, so existing bindings keep their exact input and output.
 A BReg answer that already carries a `provenance` member is refused as `invalid-response` rather than overwritten.
-`provenance` holds `recordId`, `revisionIdentifier`, `etag` where BReg sends one, and `observedAt`, Coordinator's clock when the read returned, as an RFC 3339 instant in UTC.
+`provenance` holds `recordId`, `revisionId`, `etag` where BReg sends one, and `observedAt`, Coordinator's clock when the read returned, as an RFC 3339 instant in UTC.
 It says when the workflow looked, not when the fact became true, and a lookup's provenance omits `etag` because a lookup sends and receives none.
 
 The `breg` profile must grant the BReg operation `lookup` for a lookup and `get` for `breg.read-record/v2`.

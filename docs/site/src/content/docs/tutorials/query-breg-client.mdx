@@ -40,7 +40,7 @@ Put both where your programs will read them:
 ```sh test-cwd="tutorial-work/project"
 RUN="$(awk '$1 == "Run" {print $2}' dev-run.txt)"
 export REGISTRY_URL="$(awk '$1 == "breg" {print $2}' dev-run.txt)"
-EDITOR_HEADERS="$(rstack dev token "$RUN" --as editor | awk '$2 == "headers" {print $3}')"
+EDITOR_HEADERS="$(rstack dev token "$RUN" --as editor | awk '$2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}')"
 export REGISTRY_TOKEN="$(sed 's/^Authorization: Bearer //' "$EDITOR_HEADERS")"
 ```
 
@@ -258,7 +258,7 @@ action = contract.select_action("update-contact-email", PROFILE)
 
 try:
     record = client.get_record("contacts", record_id, access_profile=PROFILE)
-    revision = record["value"]["data"]["revisionIdentifier"]
+    revision = record["value"]["data"]["revisionId"]
     conditions = client.action_target_conditions(action, {"contactId": record_id})
     outcome = client.invoke_action(
         action,
@@ -284,7 +284,7 @@ const action = contract.selectAction('update-contact-email', PROFILE);
 
 try {
   const record = await client.getRecord('contacts', recordId, { accessProfile: PROFILE });
-  const revision = record.value.data.revisionIdentifier;
+  const revision = record.value.data.revisionId;
   const conditions = await client.actionTargetConditions(action, { contactId: recordId });
   const outcome = await client.invokeAction(
     action,

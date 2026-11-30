@@ -673,7 +673,7 @@ fn problem_responses(problems: &[Problem]) -> Map<String, Value> {
 
 /// Type a parameterized part's member as a plain string, recursively.
 ///
-/// A part member (`parameterizedParts`, e.g. `meta.registryIdentifier`)
+/// A part member (`parameterizedParts`, e.g. `meta.registryId`)
 /// carries the part name itself as stand-in literal text in the envelope
 /// template, which the core derivation renders as a string const. The
 /// compiled contract cannot know the deployment's value, so the const is

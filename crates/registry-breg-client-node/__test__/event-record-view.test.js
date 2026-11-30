@@ -65,13 +65,13 @@ test('the metadata accessor and the creation-revision read follow the declared c
   };
   const created = {
     data: {
-      recordId: recordId, revisionIdentifier: '1', domainData: {},
+      recordId: recordId, revisionId: '1', domainData: {},
       predecessorRevision: null, lifecycle: 'active', packageRevision: revision,
       operationIdentifier: 'records.incorporation.create', mutationKind: 'create',
       createdAt: '2026-10-26T08:15:30.123456Z', actorReference: 'actor-ref-1',
       requestReference: 'request-ref-1',
     },
-    meta: { registryIdentifier: 'registry', datasetIdentifier: 'dataset', recordTypeIdentifier: 'incorporation' },
+    meta: { registryId: 'registry', datasetId: 'dataset', recordTypeId: 'incorporation' },
   };
   const requests = [];
   const server = http.createServer((request, response) => {

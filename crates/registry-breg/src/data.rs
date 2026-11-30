@@ -2189,15 +2189,15 @@ fn validate_export_response(
     require_exact_keys(
         meta,
         &[
-            "registryIdentifier",
-            "datasetIdentifier",
-            "recordTypeIdentifier",
+            "registryId",
+            "datasetId",
+            "recordTypeId",
         ],
     )
     .map_err(|_| DataError::InvalidResponse)?;
-    if meta["registryIdentifier"].as_str() != Some(plan.registry_id.as_str())
-        || meta["datasetIdentifier"].as_str() != Some(plan.dataset_id.as_str())
-        || meta["recordTypeIdentifier"].as_str() != Some(plan.entity_id.as_str())
+    if meta["registryId"].as_str() != Some(plan.registry_id.as_str())
+        || meta["datasetId"].as_str() != Some(plan.dataset_id.as_str())
+        || meta["recordTypeId"].as_str() != Some(plan.entity_id.as_str())
     {
         return Err(DataError::InvalidResponse);
     }
@@ -2229,13 +2229,13 @@ fn validate_export_response(
     let mut records = Vec::with_capacity(items.len());
     for item in items {
         let item = item.as_object().ok_or(DataError::InvalidResponse)?;
-        require_exact_keys(item, &["recordId", "revisionIdentifier", "domainData"])
+        require_exact_keys(item, &["recordId", "revisionId", "domainData"])
             .map_err(|_| DataError::InvalidResponse)?;
         let record_identifier = item["recordId"]
             .as_str()
             .filter(|value| valid_uuid(value))
             .ok_or(DataError::InvalidResponse)?;
-        let revision_identifier = item["revisionIdentifier"]
+        let revision_identifier = item["revisionId"]
             .as_str()
             .ok_or(DataError::InvalidResponse)?;
         if !valid_revision_identifier(revision_identifier) {

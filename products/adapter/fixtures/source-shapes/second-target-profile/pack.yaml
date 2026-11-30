@@ -273,7 +273,7 @@ scripts:
   - path: scripts/to-households.rhai
     digest: sha256:c8836a6e98b675207c4dd15964e65e3c70b44d8a61c0ae75243a666ead9515d4
   - path: scripts/to-household.rhai
-    digest: sha256:c396c66d31c2d17eb0e68f03337bd9fc6cfbea5ffe14d1c71963b61e339f3ae2
+    digest: sha256:0881cb93fa09a000738a394a5b32b6b438a52e32ec6650ff1d0573cf72e043c3
 capabilities:
   components:
     - direct

@@ -71,6 +71,6 @@ entries:
             created_at: "2017-01-20T10:44:02.770"
             updated_at: "2017-05-26T11:46:22.372"
         meta:
-          registryIdentifier: dhis2-tracker-registry
-          datasetIdentifier: persons
-          recordTypeIdentifier: person
+          registryId: dhis2-tracker-registry
+          datasetId: persons
+          recordTypeId: person

@@ -1,36 +1,24 @@
-# Deployment-shaped Evidence projects
+# Closed Evidence bundle references
 
-Status: Implemented Version 1 deployment references
+The DHIS2 Tracker, OpenCRVS family, and protected-read bundles are **legacy
+conformance snapshots**. Each preserves the closed bundle, checksum inventory,
+and companion runtime configuration for conformance tests. Keep these artifacts
+together and unchanged.
 
-These projects show the complete immutable bundle an operator would deploy,
-not only a connector fragment. They include runtime security settings, source
-authentication references, authority grants, selector profiles, requirement
-definitions, scripts, schemas, and sanitized contract cases.
+## Start an editable project
 
-The projects use the Version 1 script contract:
+Use the [standalone Evidence example](../../../examples/standalone/README.md)
+for a complete editable project, including a residence-region assertion.
+For provider-specific source integration, start with the
+[DHIS2 Tracker recipe](../../../source-recipes/dhis2-tracker/README.md) or the
+[OpenCRVS event search recipe](../../../source-recipes/opencrvs-event-search/README.md).
+Recipes supply source integration assets. Define and review your own assertions,
+target authority, and fixtures in the editable project. Follow the
+[authoring configuration guide](../../authoring-projects/CONFIG.md) and
+[production build workflow](CONFIG.md#authoring-and-production-build-workflow)
+to check, test, and package your project.
 
-```text
-prepare(source_required_selectors, adapter_context) -> RequestParts
-extract(source_response, adapter_context) -> LookupResult
-derive(facts, authorized_requirement_selectors, evaluation_context)
-    -> array<DerivedConceptValue>
-```
-
-They are conformance inputs for the implemented product contract and runtime,
-not pseudoconfiguration that silently falls back to fixed selector placements.
-The Evidence package tests load both runtime files and complete bundle
-configurations, capture every referenced artifact, and compile every script
-through the production ABI. Offline evaluation executes every fixture case
-through production request materialization, lookup, derivation, output
-validation, Evidence construction, ephemeral signing, JWS verification,
-privacy, and failure contracts. It intentionally does not authenticate a JWT,
-resolve deployment credentials, write audit, start HTTP, or contact the source;
-package and HTTP-path tests cover those runtime boundaries. An adopter must run
-the same fixtures with `evidence evaluate` before deployment, and can add
-`--explain` to a run that failed to see how far each case got, described in
-[Explain a failing run](https://docs.registrystack.org/reference/evidence-fixtures/#explain-a-failing-run).
-
-## Projects
+## Legacy conformance snapshots
 
 - [`dhis2-tracker-evidence/`](dhis2-tracker-evidence/) resolves one tracked
   entity by an exact reference and supports adult status from the configured
@@ -42,9 +30,10 @@ the same fixtures with `evidence evaluate` before deployment, and can add
 - [`protected-read-evidence/`](protected-read-evidence/) resolves
   one record through a protected, scoped, read-only registry API of the shape
   historical Registry Relay V2 releases used, and supports residence region as
-  a coarse controlled code mapped from the register's own code. Relay is retired;
-  adapt this project to a maintained source with the required bounded lookup
-  and projection behavior.
+  a coarse controlled code mapped from the register's own code.
+
+## Other packaged references
+
 - [`sqlite-extract-evidence/`](sqlite-extract-evidence/) answers professional
   licence status from one reviewed statement over a published, read-only
   SQLite extract, without an outbound source credential or network request.
@@ -62,13 +51,6 @@ hosts must be replaced during deployment. Secret files are referenced only by
 logical names and must be independent, owner-only files beneath the configured
 secret root. No credential value belongs in a bundle, command argument, test
 fixture, snapshot, or diagnostic.
-
-Follow the [authoring and production-build workflow](CONFIG.md#authoring-and-production-build-workflow)
-when adapting a project. Use these complete bundles as reference material, not
-as local state to copy or promote. An editable project gains its own reviewed
-governance metadata and fixtures, then `evidencectl package` produces one closed
-package. Keep that package unchanged across environments and bind
-each environment through its own runtime file and secret mounts.
 
 ## Security boundary
 
@@ -99,7 +81,7 @@ complete for the declared relationship contract. If a provider's namespace or
 contract varies by record, extraction must derive and validate that value from
 projected provider data instead of copying a bundle constant.
 
-Before copying a project, apply the
+When reviewing a source for your editable project, apply the
 [provider prerequisites](CONFIG.md#provider-prerequisites). A source that cannot
 distinguish zero, one, and multiple matches in one bounded request is not a
 Version 1 integration even if its JSON can otherwise be mapped by Rhai.

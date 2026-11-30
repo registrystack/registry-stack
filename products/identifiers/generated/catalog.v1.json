@@ -12,11 +12,11 @@
       "description": "Governed JSON-LD terms for the Registry Record v1 base response profile.",
       "source": {
         "path": "products/registry-record/profile/registry-record-v1.md",
-        "sha256": "abaceb8b00cf5e256f851f945f879916c5ffe0e2ca4532c54ea1dde36744a3e2"
+        "sha256": "c910af9a89a11f0aba1a7977f8aace6c20ac7abbebdb1634860f0cd7077c4cd4"
       },
       "artifact": {
         "path": "products/registry-record/context/registry-record-v1.jsonld",
-        "sha256": "c50e7650bf17a59e37644ee77e52e59d133c7b2bef1789e6a740d5b110fa9280",
+        "sha256": "4cdefb5bebb9660fa90ac9410c1729525ce12164a4a32e5845e48c0d460bdbce",
         "mediaType": "application/ld+json"
       }
     },
@@ -4336,7 +4336,7 @@
       "description": "The session service has no capacity for another sign-in.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "4461eda1189d6ac8c403577d9937f123f7e586d84ebf3c33f4d7f88a045bd8c8"
+        "sha256": "8fc97a68e2cd73fb2421f46b50409b92be317146f03fbfdbc46400b9ed2a22ee"
       },
       "problem": {
         "code": "session.busy",
@@ -4355,7 +4355,7 @@
       "description": "The session is absent, expired, or no longer valid. Sign in again.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "4461eda1189d6ac8c403577d9937f123f7e586d84ebf3c33f4d7f88a045bd8c8"
+        "sha256": "8fc97a68e2cd73fb2421f46b50409b92be317146f03fbfdbc46400b9ed2a22ee"
       },
       "problem": {
         "code": "session.expired",
@@ -4374,7 +4374,7 @@
       "description": "The session service cannot complete the request.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "4461eda1189d6ac8c403577d9937f123f7e586d84ebf3c33f4d7f88a045bd8c8"
+        "sha256": "8fc97a68e2cd73fb2421f46b50409b92be317146f03fbfdbc46400b9ed2a22ee"
       },
       "problem": {
         "code": "session.internal",
@@ -4393,7 +4393,7 @@
       "description": "The session route does not accept this HTTP method.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "4461eda1189d6ac8c403577d9937f123f7e586d84ebf3c33f4d7f88a045bd8c8"
+        "sha256": "8fc97a68e2cd73fb2421f46b50409b92be317146f03fbfdbc46400b9ed2a22ee"
       },
       "problem": {
         "code": "session.method-not-allowed",
@@ -4412,7 +4412,7 @@
       "description": "The requested session route does not exist.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "4461eda1189d6ac8c403577d9937f123f7e586d84ebf3c33f4d7f88a045bd8c8"
+        "sha256": "8fc97a68e2cd73fb2421f46b50409b92be317146f03fbfdbc46400b9ed2a22ee"
       },
       "problem": {
         "code": "session.not-found",
@@ -4431,7 +4431,7 @@
       "description": "The session service's request limit has been reached.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "4461eda1189d6ac8c403577d9937f123f7e586d84ebf3c33f4d7f88a045bd8c8"
+        "sha256": "8fc97a68e2cd73fb2421f46b50409b92be317146f03fbfdbc46400b9ed2a22ee"
       },
       "problem": {
         "code": "session.rate-limited",
@@ -4450,7 +4450,7 @@
       "description": "The request is not permitted by the session's route or origin rules.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "4461eda1189d6ac8c403577d9937f123f7e586d84ebf3c33f4d7f88a045bd8c8"
+        "sha256": "8fc97a68e2cd73fb2421f46b50409b92be317146f03fbfdbc46400b9ed2a22ee"
       },
       "problem": {
         "code": "session.refused",
@@ -4469,7 +4469,7 @@
       "description": "The return path is not an allowed local page route.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "4461eda1189d6ac8c403577d9937f123f7e586d84ebf3c33f4d7f88a045bd8c8"
+        "sha256": "8fc97a68e2cd73fb2421f46b50409b92be317146f03fbfdbc46400b9ed2a22ee"
       },
       "problem": {
         "code": "session.return-refused",
@@ -4488,7 +4488,7 @@
       "description": "The session check cannot complete. Retry later.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "4461eda1189d6ac8c403577d9937f123f7e586d84ebf3c33f4d7f88a045bd8c8"
+        "sha256": "8fc97a68e2cd73fb2421f46b50409b92be317146f03fbfdbc46400b9ed2a22ee"
       },
       "problem": {
         "code": "session.unavailable",
@@ -5209,11 +5209,11 @@
       "description": "Open base response profile for one Registry record or a homogeneous Registry record collection.",
       "source": {
         "path": "products/registry-record/profile/registry-record-v1.md",
-        "sha256": "abaceb8b00cf5e256f851f945f879916c5ffe0e2ca4532c54ea1dde36744a3e2"
+        "sha256": "c910af9a89a11f0aba1a7977f8aace6c20ac7abbebdb1634860f0cd7077c4cd4"
       },
       "artifact": {
         "path": "products/registry-record/profile/registry-record-v1.md",
-        "sha256": "abaceb8b00cf5e256f851f945f879916c5ffe0e2ca4532c54ea1dde36744a3e2",
+        "sha256": "c910af9a89a11f0aba1a7977f8aace6c20ac7abbebdb1634860f0cd7077c4cd4",
         "mediaType": "text/markdown"
       }
     },
@@ -5497,7 +5497,7 @@
       "description": "Base Registry Engine portable Action contract export schema, reproduced from the canonical compiled project.",
       "source": {
         "path": "crates/registry-breg/src/artifacts.rs",
-        "sha256": "4be01a751074a3c00e15512644c3afeb3cf3fe46e09c171bfcb7bebf4b90cc4c"
+        "sha256": "c520ecb0fa494f0d49d63d34b8cc45f6ec4744f77285401b884cece3320690c6"
       },
       "artifact": {
         "path": "products/breg/generated/facility/generated/action-contracts.schema.json",
@@ -6712,24 +6712,6 @@
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/platform/session-checked-routes/session-checked-routes.v1alpha1.schema.json",
-      "kind": "schema",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "platform",
-      "title": "Registry Stack Session checked routes",
-      "description": "Checked public Session route declarations for client generation.",
-      "source": {
-        "path": "crates/registry-session/src/schema.rs",
-        "sha256": "b27448c8e2608e42130f29a6aba68235029c2a26444ecb95f30cdfb0ef093333"
-      },
-      "artifact": {
-        "path": "products/platform/generated/session-runtime/session-checked-routes.schema.json",
-        "sha256": "80d83e77a438c7dc67360bba1aff4b7ee9e57556645cc96bb3f7a39ae9854817",
-        "mediaType": "application/schema+json"
-      }
-    },
-    {
       "uri": "https://id.registrystack.org/schemas/platform/session-runtime/session-runtime.v1alpha1.schema.json",
       "kind": "schema",
       "status": "active",
@@ -6739,11 +6721,11 @@
       "description": "Registry Stack session service runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "b27448c8e2608e42130f29a6aba68235029c2a26444ecb95f30cdfb0ef093333"
+        "sha256": "280ac4ba91fc96ef4421ccc9deac1bab492036b8e48f48c197ff4c2bbf817091"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
-        "sha256": "ca582048bba171c30f4b8833094d1e11ade91f299b21a2e9d25fcc3f8f4699ad",
+        "sha256": "65afffcd321fa818de14a7f568ee36ee8f42ac621d686a0c58bc0bba163ddf8c",
         "mediaType": "application/schema+json"
       }
     },
@@ -6775,11 +6757,11 @@
       "description": "Registry Record base response profile JSON Schema.",
       "source": {
         "path": "products/registry-record/schema/registry-record-v1.schema.json",
-        "sha256": "77c0f6b47088f8b50d8b4eddd0319d812c3ba12880767ca01580444fd1ac6f6d"
+        "sha256": "549d515d31b2b193a6860c8e31f2bab54276721a407696fa14f38ee2f6716dba"
       },
       "artifact": {
         "path": "products/registry-record/schema/registry-record-v1.schema.json",
-        "sha256": "77c0f6b47088f8b50d8b4eddd0319d812c3ba12880767ca01580444fd1ac6f6d",
+        "sha256": "549d515d31b2b193a6860c8e31f2bab54276721a407696fa14f38ee2f6716dba",
         "mediaType": "application/schema+json"
       }
     },
@@ -6937,11 +6919,11 @@
       "description": "Registry Scheduling runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-scheduling/src/schema.rs",
-        "sha256": "f317d848aec82f4c5d3368890809c34b8f976767348ed1ab1106fc116f5b28b3"
+        "sha256": "def0d874b3f6d0652f6951b65a0c67a7316416f9cda4dfdffcf2e37b740a69cd"
       },
       "artifact": {
         "path": "products/scheduling/generated/runtime/runtime.schema.json",
-        "sha256": "82a1cfe59b3acfed88cfa29b8793fc1568198625cf30fb40cea0b99aae344a11",
+        "sha256": "3994ba81be800176372d33491965eb6f756d0426d3262135bf500cce1d6a6949",
         "mediaType": "application/schema+json"
       }
     },
@@ -6968,7 +6950,7 @@
       "description": "Vocabulary base for Registry Record v1 response-profile terms.",
       "source": {
         "path": "products/registry-record/context/registry-record-v1.jsonld",
-        "sha256": "c50e7650bf17a59e37644ee77e52e59d133c7b2bef1789e6a740d5b110fa9280"
+        "sha256": "4cdefb5bebb9660fa90ac9410c1729525ce12164a4a32e5845e48c0d460bdbce"
       }
     }
   ]

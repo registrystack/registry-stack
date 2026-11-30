@@ -1374,7 +1374,7 @@ fn response_id(outcome: &MutationOutcome) -> String {
 }
 
 fn response_revision(outcome: &MutationOutcome) -> i64 {
-    response_json(outcome)["data"]["revisionIdentifier"]
+    response_json(outcome)["data"]["revisionId"]
         .as_str()
         .and_then(|revision| revision.parse().ok())
         .expect("response carries a record revision")

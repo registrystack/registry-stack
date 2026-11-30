@@ -96,8 +96,8 @@ flow pool. Workload selection uses a deterministic per-VU PRNG
 The harness does not benchmark the token issuer. Before every k6 process,
 `run.sh` calls `rstack dev token` for the `staff` and `requester` people,
 validates each reported owner-only header file, and gives k6 only those paths.
-Each k6 invocation must fit within four minutes so the five-minute development
-tokens remain usable.
+The harness limits each k6 invocation to four minutes. Development tokens
+last up to one hour and expire with the run.
 
 ## Tuning
 

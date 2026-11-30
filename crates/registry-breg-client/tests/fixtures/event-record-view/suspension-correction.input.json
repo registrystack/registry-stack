@@ -60,7 +60,7 @@
       "permit": "7a2d0000-0000-4000-8000-000000000a01"
     },
     "recordId": "7a2d0000-0000-4000-8000-000000000011",
-    "revisionIdentifier": "1"
+    "revisionId": "1"
   },
   "recordType": "suspension-decision",
   "registryRevision": "sha256:00000000000000000000000000000000000000000000000000000000000000aa"

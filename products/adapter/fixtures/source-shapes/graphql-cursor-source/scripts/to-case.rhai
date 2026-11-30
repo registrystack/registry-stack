@@ -18,7 +18,7 @@ fn to_case(exchange) {
     }
     #{
         recordId: node.id,
-        revisionIdentifier: node.version,
+        revisionId: node.version,
         domainData: #{
             status: lower_status(node.status),
             opened_on: node.openedOn,

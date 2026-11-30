@@ -43,9 +43,9 @@ async fn a_found_record_comes_back_shaped_through_the_served_binary() {
                 }
             },
             "meta": {
-                "registryIdentifier": "dhis2-tracker-registry",
-                "datasetIdentifier": "persons",
-                "recordTypeIdentifier": "person"
+                "registryId": "dhis2-tracker-registry",
+                "datasetId": "persons",
+                "recordTypeId": "person"
             }
         })
     );
@@ -493,7 +493,7 @@ async fn a_post_write_binding_is_served_with_its_configured_success_status() {
 
     assert_eq!(status, 201, "{body}");
     assert_eq!(body["data"]["org_unit"], "qfg4XUDJtgS");
-    assert_eq!(body["meta"]["recordTypeIdentifier"], "person");
+    assert_eq!(body["meta"]["recordTypeId"], "person");
     let requests = upstream.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].method, "POST");
@@ -611,7 +611,7 @@ async fn an_item_envelope_carries_the_record_identifier_beside_the_record() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["data"]["recordId"], "EeBJ3Sn9uLg");
     assert_eq!(body["data"]["data"]["org_unit"], "slSrf7H9lMf");
-    assert_eq!(body["meta"]["recordTypeIdentifier"], "person");
+    assert_eq!(body["meta"]["recordTypeId"], "person");
 }
 
 #[tokio::test]

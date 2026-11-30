@@ -90,12 +90,12 @@ async fn snapshot_http_reconstructs_before_filters_and_keeps_pages_pinned() {
     assert_eq!(old["snapshot"], snapshot_ref(OLD_REFERENCE_UUID));
     assert_eq!(old["validAt"], "2026-06-05");
     assert_eq!(old["count"], 1);
-    assert_eq!(old["meta"]["registryIdentifier"], "history-demo");
-    assert_eq!(old["meta"]["datasetIdentifier"], "test-dataset");
-    assert_eq!(old["meta"]["recordTypeIdentifier"], "membership");
+    assert_eq!(old["meta"]["registryId"], "history-demo");
+    assert_eq!(old["meta"]["datasetId"], "test-dataset");
+    assert_eq!(old["meta"]["recordTypeId"], "membership");
     assert!(old.get("@context").is_none());
     assert_eq!(old["items"][0]["recordId"], MEMBERSHIP);
-    assert_eq!(old["items"][0]["revisionIdentifier"], "1");
+    assert_eq!(old["items"][0]["revisionId"], "1");
     assert_eq!(
         old["items"][0]["domainData"],
         json!({"householdCode": "BB"})
@@ -151,7 +151,7 @@ async fn snapshot_http_reconstructs_before_filters_and_keeps_pages_pinned() {
     assert_eq!(corrected["items"].as_array().unwrap().len(), 1);
     assert_eq!(corrected["items"][0]["recordId"], MEMBERSHIP);
     assert_eq!(
-        corrected["items"][0]["revisionIdentifier"], "3",
+        corrected["items"][0]["revisionId"], "3",
         "the highest revision in the same commit wins before filters run"
     );
 
@@ -433,7 +433,7 @@ async fn snapshot_row_authority_uses_selected_historical_row_values() {
         .unwrap();
     assert_eq!(old_zone_a.value.value.items.len(), 1);
     assert_eq!(old_zone_a.value.value.items[0].record_id, AUTHORITY_CHANGED);
-    assert_eq!(old_zone_a.value.value.items[0].revision_identifier, "1");
+    assert_eq!(old_zone_a.value.value.items[0].revision_id, "1");
 
     let old_zone_b = zone_b
         .client
@@ -459,7 +459,7 @@ async fn snapshot_row_authority_uses_selected_historical_row_values() {
         latest_zone_b.value.value.items[0].record_id,
         AUTHORITY_CHANGED
     );
-    assert_eq!(latest_zone_b.value.value.items[0].revision_identifier, "2");
+    assert_eq!(latest_zone_b.value.value.items[0].revision_id, "2");
 
     drop((zone_a, zone_b));
     database.cleanup().await;

@@ -85,7 +85,7 @@ class EventRecordViewTests(unittest.TestCase):
         }
         created = {
             "data": {
-                "recordId": RECORD_ID, "revisionIdentifier": "1",
+                "recordId": RECORD_ID, "revisionId": "1",
                 "domainData": {}, "predecessorRevision": None, "lifecycle": "active",
                 "packageRevision": REVISION,
                 "operationIdentifier": "records.incorporation.create",
@@ -93,8 +93,8 @@ class EventRecordViewTests(unittest.TestCase):
                 "actorReference": "actor-ref-1", "requestReference": "request-ref-1",
             },
             "meta": {
-                "registryIdentifier": "registry", "datasetIdentifier": "dataset",
-                "recordTypeIdentifier": "incorporation",
+                "registryId": "registry", "datasetId": "dataset",
+                "recordTypeId": "incorporation",
             },
         }
         hidden = {

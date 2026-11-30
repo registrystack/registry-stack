@@ -134,7 +134,7 @@ function asks for one and prints the header file to pass to the commands:
 
 ```sh
 headers_for() {
-  rstack dev token "$run_id" --as "$1" | awk '$1 == "messaging" && $2 == "headers" {print $3}'
+  rstack dev token "$run_id" --as "$1" | awk '$1 == "messaging" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}'
 }
 ```
 

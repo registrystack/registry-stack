@@ -86,7 +86,7 @@ export function registerServerLiveMatrix(
     })
     assert.equal(replayed.idempotencyKey, created.idempotencyKey)
     assert.equal(replayed.data.data.recordId, created.data.data.recordId)
-    assert.equal(replayed.data.data.revisionIdentifier, created.data.data.revisionIdentifier)
+    assert.equal(replayed.data.data.revisionId, created.data.data.revisionId)
 
     const fetched = await client.read('contact', created.data.data.recordId, {
       accessProfile: 'directory-editor',

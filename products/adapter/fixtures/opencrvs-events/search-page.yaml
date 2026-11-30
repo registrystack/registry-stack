@@ -106,6 +106,6 @@ entries:
         pageInfo:
           nextCursor: AaW8rI1CvWK9y53Ni6oLOJeDjcl5fBVpQyicqzLMqPodcjKcJsY6mPbB0--gjl3Ug9OlPB5DhcNNlQXT9_M
         meta:
-          registryIdentifier: opencrvs-events-registry
-          datasetIdentifier: births
-          recordTypeIdentifier: birth
+          registryId: opencrvs-events-registry
+          datasetId: births
+          recordTypeId: birth

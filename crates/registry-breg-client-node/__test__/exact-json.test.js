@@ -83,10 +83,10 @@ const metadata = {id:'test-registry',version:'1',revision:`sha256:${'a'.repeat(6
       operations:[{operation:'create',accessProfile:profile}],readableFields:fields.map(f=>f.id)}],
   operations:[...['create','patch','list'].map(operation), lookupOperation(), tombstoneOperation(), batchOperation(), otherCreateOperation()],
 };
-const meta = {registryIdentifier:'test-registry',datasetIdentifier:'items',recordTypeIdentifier:'item'};
-const record = `{"recordId":"${id}","revisionIdentifier":"1","domainData":{"wide":9007199254740992,"decimal":"12.3400","date":"2026-09-08","nullable":null,"reference":"${id}"}}`;
+const meta = {registryId:'test-registry',datasetId:'items',recordTypeId:'item'};
+const record = `{"recordId":"${id}","revisionId":"1","domainData":{"wide":9007199254740992,"decimal":"12.3400","date":"2026-09-08","nullable":null,"reference":"${id}"}}`;
 const lookupValues = '{"wide":9007199254740992,"decimal":"12.3400"}';
-const lookupRecord = `{"recordId":"${id}","revisionIdentifier":"1","domainData":{"wide":9007199254740992,"decimal":"12.3400"}}`;
+const lookupRecord = `{"recordId":"${id}","revisionId":"1","domainData":{"wide":9007199254740992,"decimal":"12.3400"}}`;
 test('native JSON methods preserve values, metadata, cursors and mutation preconditions', async () => {
   const requests = [];
   let responseNumber = '9007199254740992';

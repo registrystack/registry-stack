@@ -142,8 +142,8 @@ fn input() -> Value {
 
 fn record() -> Value {
     json!({
-        "data": {"recordId": "record-1", "revisionIdentifier": "1", "domainData": {}},
-        "meta": {"registryIdentifier": "r", "datasetIdentifier": "d", "recordTypeIdentifier": "e"}
+        "data": {"recordId": "record-1", "revisionId": "1", "domainData": {}},
+        "meta": {"registryId": "r", "datasetId": "d", "recordTypeId": "e"}
     })
 }
 
@@ -217,7 +217,7 @@ fn function_arguments_accept_paths_and_literals() {
     project["workflow"]["steps"]["done"]["output"] = json!({"type": "function", "function": "combine", "inputs": {"arg0": {"type": "input", "path": "/applicationId"}, "arg1": {"type": "literal", "value": {"nested": [1, true, null]}}, "arg2": {"type": "step", "step": "read", "path": "/data"}, "arg3": {"type": "step", "step": "read"}}});
     let definition = load(
         &project,
-        "fn combine(__named) { let id = __named.arg0; let literal = __named.arg1; let data = __named.arg2; let whole = __named.arg3;  let count = if literal.nested.len() == 3 && literal.nested[1] { \"3\" } else { \"?\" }; #{ record: data.recordId + \":\" + id + \":\" + count + \":\" + whole.meta.datasetIdentifier, note: () } }",
+        "fn combine(__named) { let id = __named.arg0; let literal = __named.arg1; let data = __named.arg2; let whole = __named.arg3;  let count = if literal.nested.len() == 3 && literal.nested[1] { \"3\" } else { \"?\" }; #{ record: data.recordId + \":\" + id + \":\" + count + \":\" + whole.meta.datasetId, note: () } }",
     )
     .unwrap();
     let outputs = BTreeMap::from([("read".to_owned(), record())]);

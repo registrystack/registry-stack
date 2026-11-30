@@ -601,7 +601,7 @@ fn address_record(identifier: &str, address: &Address) -> Value {
     json!({
         "data": {
             "recordId": identifier,
-            "revisionIdentifier": address.revision.to_string(),
+            "revisionId": address.revision.to_string(),
             "domainData": {
                 "addressLine": address.line,
                 "locality": address.locality,
@@ -609,9 +609,9 @@ fn address_record(identifier: &str, address: &Address) -> Value {
             }
         },
         "meta": {
-            "registryIdentifier": "citizen-address-correction",
-            "datasetIdentifier": "citizen-address-correction",
-            "recordTypeIdentifier": TARGET_ENTITY
+            "registryId": "citizen-address-correction",
+            "datasetId": "citizen-address-correction",
+            "recordTypeId": TARGET_ENTITY
         }
     })
 }

@@ -20,10 +20,10 @@ use served_harness::{Served, STDERR_WAIT};
 
 const CREATE_PROFILE: &str = r#"    successStatus: 201
     requestEnvelope: '{"data": {"recordId": "{{recordId}}", "domainData": {{record}}}}'
-    responseEnvelope: '{"data": {{record}}, "meta": {"registryIdentifier": "registryIdentifier", "datasetIdentifier": "datasetIdentifier", "recordTypeIdentifier": "{{recordType}}"}}'"#;
+    responseEnvelope: '{"data": {{record}}, "meta": {"registryId": "registryId", "datasetId": "datasetId", "recordTypeId": "{{recordType}}"}}'"#;
 const ASYNC_CREATE_PROFILE: &str = r#"    successStatus: 202
     requestEnvelope: '{"data": {"recordId": "{{recordId}}", "domainData": {{record}}}}'
-    responseEnvelope: '{"data": {{record}}, "meta": {"registryIdentifier": "registryIdentifier", "datasetIdentifier": "datasetIdentifier", "recordTypeIdentifier": "{{recordType}}"}}'
+    responseEnvelope: '{"data": {{record}}, "meta": {"registryId": "registryId", "datasetId": "datasetId", "recordTypeId": "{{recordType}}"}}'
     asyncCompletion:
       completedStatus: 201
       statusPath: /v1/write-status/{statusId}

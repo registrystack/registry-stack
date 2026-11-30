@@ -88,6 +88,6 @@ entries:
             mother_reference: PERSON-SYNTHETIC-A
             father_reference: PERSON-SYNTHETIC-B
         meta:
-          registryIdentifier: opencrvs-events-registry
-          datasetIdentifier: births
-          recordTypeIdentifier: birth
+          registryId: opencrvs-events-registry
+          datasetId: births
+          recordTypeId: birth

@@ -9,9 +9,9 @@ import { generate } from '../generate.ts'
 import { Client } from '../generated/adapter-dhis2-tracker.ts'
 
 const meta = {
-  datasetIdentifier: 'persons',
-  recordTypeIdentifier: 'person',
-  registryIdentifier: 'dhis2-tracker-registry',
+  datasetId: 'persons',
+  recordTypeId: 'person',
+  registryId: 'dhis2-tracker-registry',
 }
 const digest = 'sha256:' + 'a'.repeat(64)
 const requestId = 'b'.repeat(32)

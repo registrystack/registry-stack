@@ -230,7 +230,6 @@ impl<G: Grants> Checker<G> {
                 &route,
                 Route::Module(module)
                     if matches!(module.product, None | Some(ModuleProduct::Casework))
-                        || module.source_module.is_some()
             )
         {
             return Decision::Refused;
@@ -751,19 +750,6 @@ mod tests {
                 .authorization_header_value()
         }
 
-        async fn paired_get(&self, cookie: &str) -> Reply {
-            let cookie = self.cookie_header(cookie);
-            self.call(
-                "GET",
-                "/check/api/casework/v1/review-tasks?accessProfile=staff",
-                &[
-                    ("cookie", &cookie),
-                    (SOURCE_PROFILE_HEADER, "source-reader"),
-                ],
-            )
-            .await
-        }
-
         async fn call(&self, method: &str, target: &str, headers: &[(&str, &str)]) -> Reply {
             let mut request = Request::builder().method(method).uri(target);
             for (name, value) in headers {
@@ -800,64 +786,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_direct_pair_request_is_refused_before_refresh() {
-        let config = RuntimeConfig::loader(crate::config::tests::TEST_PRODUCTION)
-            .parse_str::<RuntimeConfig>(&crate::config::tests::paired_document(), |_| None)
-            .expect("the paired model can be constructed outside the owning loader")
-            .config;
-        let harness = Harness::with_config(config, None);
-        let no_cookie = harness
+    async fn an_ordinary_module_returns_one_bearer_and_strips_browser_credentials() {
+        let harness = Harness::new();
+        let cookie = harness.sign_in("staff");
+        let cookie_header = harness.cookie_header(&cookie);
+        let reply = harness
             .call(
                 "GET",
                 "/check/api/casework/v1/review-tasks",
-                &[(SOURCE_PROFILE_HEADER, "")],
+                &[
+                    ("cookie", &cookie_header),
+                    ("authorization", "Bearer browser-input"),
+                    (SOURCE_AUTHORIZATION_HEADER, "Bearer browser-source"),
+                ],
             )
             .await;
-        assert_problem(&no_cookie, StatusCode::FORBIDDEN, "session.refused");
-        for age in [0, 301] {
-            let cookie = harness.sign_in("staff");
-            harness.clock.advance(Duration::from_secs(age));
-            let reply = harness.paired_get(&cookie).await;
-            assert_problem(&reply, StatusCode::FORBIDDEN, "session.refused");
-            assert!(reply.authorization().is_none());
-            assert!(!reply.headers.contains_key(SOURCE_AUTHORIZATION_HEADER));
-            assert!(harness.issuer.refresh_resources().is_empty());
-        }
-
-        // A forged selector on an independently configured ordinary Casework
-        // route must not turn into an ordinary direct check.
-        let ordinary_harness = Harness::new();
-        let cookie = ordinary_harness.sign_in("staff");
-        assert_problem(
-            &ordinary_harness.paired_get(&cookie).await,
-            StatusCode::FORBIDDEN,
-            "session.refused",
-        );
-
-        let cookie = harness.sign_in("staff");
-        let ordinary = harness
-            .get(&cookie, "/check/api/casework/v1/review-tasks")
-            .await;
+        assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(
-            ordinary.authorization(),
+            reply.headers.get_all(header::AUTHORIZATION).iter().count(),
+            1
+        );
+        assert_eq!(
+            reply.authorization(),
             Some(harness.bearer(&cookie, CASEWORK))
         );
-        assert!(!ordinary.headers.contains_key(SOURCE_AUTHORIZATION_HEADER));
+        assert!(!reply.headers.contains_key(SOURCE_AUTHORIZATION_HEADER));
         assert_eq!(
-            ordinary.header("x-envoy-auth-headers-to-remove"),
+            reply.header("x-envoy-auth-headers-to-remove"),
             Some("cookie,registry-source-authorization")
         );
     }
 
     #[tokio::test]
     async fn source_selection_stops_at_the_check_before_renewal() {
-        let document = include_str!("../tests/gateway/runtime.yaml")
-            .replace("    sourceModule: registry\n", "");
+        let document = include_str!("../tests/gateway/runtime.yaml");
         let generic = document.replace(
             "id: casework\n    product: casework\n",
             "id: review-compat\n",
         );
-        for runtime in [&document, &generic] {
+        for runtime in [document, &generic] {
             let harness = Harness::with_document(runtime);
             let generated = crate::gateway::generate(&harness.config).expect("gateway fragments");
             let fragment = generated

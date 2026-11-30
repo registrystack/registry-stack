@@ -239,7 +239,7 @@ for a test caller, and `rstack breg api` sends one request with it. List the con
 ```sh
 RUN="$(awk '$1 == "Run" {print $2}' dev-run.txt)"
 BREG_URL="$(awk '$1 == "breg" {print $2}' dev-run.txt)"
-EDITOR_HEADERS="$(rstack dev token "$RUN" --as editor | awk '$2 == "headers" {print $3}')"
+EDITOR_HEADERS="$(rstack dev token "$RUN" --as editor | awk '$2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}')"
 rstack breg api /v1/records/contacts --url "$BREG_URL" --header @"$EDITOR_HEADERS"
 ```
 
@@ -253,13 +253,13 @@ rstack breg api /v1/records/contacts --url "$BREG_URL" --header @"$EDITOR_HEADER
         "name": "Example contact"
       },
       "recordId": "<record-id>",
-      "revisionIdentifier": "1"
+      "revisionId": "1"
     }
   ],
   "meta": {
-    "datasetIdentifier": "directory",
-    "recordTypeIdentifier": "contact",
-    "registryIdentifier": "local-directory"
+    "datasetId": "directory",
+    "recordTypeId": "contact",
+    "registryId": "local-directory"
   },
   "pageInfo": {
     "nextCursor": null
@@ -267,12 +267,12 @@ rstack breg api /v1/records/contacts --url "$BREG_URL" --header @"$EDITOR_HEADER
 }
 ```
 
-The Record carries a stable identifier and a revision number beside the fields. Tokens last five
-minutes: when a request is refused with status 401, run the `token` command again. Now list the same
+The Record carries a stable identifier and a revision number beside the fields. Tokens expire after one hour or when the run ends, whichever comes first. If the token expires
+while the run is active, run the `token` command again. Now list the same
 contacts as `foreign-editor`, whose token says `zone-b`:
 
 ```sh
-FOREIGN_HEADERS="$(rstack dev token "$RUN" --as foreign-editor | awk '$2 == "headers" {print $3}')"
+FOREIGN_HEADERS="$(rstack dev token "$RUN" --as foreign-editor | awk '$2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}')"
 rstack breg api /v1/records/contacts --url "$BREG_URL" --header @"$FOREIGN_HEADERS"
 ```
 
@@ -280,9 +280,9 @@ rstack breg api /v1/records/contacts --url "$BREG_URL" --header @"$FOREIGN_HEADE
 {
   "items": [],
   "meta": {
-    "datasetIdentifier": "directory",
-    "recordTypeIdentifier": "contact",
-    "registryIdentifier": "local-directory"
+    "datasetId": "directory",
+    "recordTypeId": "contact",
+    "registryId": "local-directory"
   },
   "pageInfo": {
     "nextCursor": null

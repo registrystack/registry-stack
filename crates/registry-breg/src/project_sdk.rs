@@ -519,10 +519,10 @@ interface ProjectDefinitions {
 /** Uses the maintained native client's bounded reads and promoted Action/Proposal handles. */
 export class ProjectClient {
   constructor(private readonly native: breg.BaseRegistryClient, private readonly profile: string) {}
-  private view<T>(recordType: string, record: {recordId: string; revisionIdentifier: string; domainData: Readonly<Record<string, unknown>>}): RecordView<T> {
+  private view<T>(recordType: string, record: {recordId: string; revisionId: string; domainData: Readonly<Record<string, unknown>>}): RecordView<T> {
     const titleField = definitions.records[recordType]?.titleField;
     const title = titleField ? record.domainData[titleField] : undefined;
-    return {id: record.recordId, revision: record.revisionIdentifier,
+    return {id: record.recordId, revision: record.revisionId,
       title: typeof title === 'string' && title.length ? title : record.recordId,
       data: record.domainData as Partial<T>};
   }
@@ -656,7 +656,7 @@ class ProjectClient:
     def _view(self, record_type: str, record: Any) -> RecordView[Any]:
         field = _definitions['records'][record_type]['titleField']
         title = record['domainData'].get(field) if field else None
-        return {'id': record['recordId'], 'revision': record['revisionIdentifier'],
+        return {'id': record['recordId'], 'revision': record['revisionId'],
                 'title': title if isinstance(title, str) and title else record['recordId'], 'data': record['domainData']}
     # READ_OVERLOADS
     def read(self, record_type: str, identifier: str) -> RecordView[Any]:

@@ -781,8 +781,6 @@ impl registry_session::clock::Clock for TestClock {
 }
 
 pub struct Options {
-    /// Inject a legacy pair into the model for issuer policy tests.
-    pub legacy_pair: bool,
     /// Rewrites the runtime document before it is written.
     pub edit: Box<dyn Fn(String) -> String>,
     pub audit_sink: Option<AuditSink>,
@@ -796,7 +794,6 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            legacy_pair: false,
             edit: Box::new(|document| document),
             audit_sink: None,
             extra_document: String::new(),
@@ -1013,22 +1010,6 @@ impl Harness {
         std::fs::write(&config_path, text).expect("write document");
 
         let mut loaded = RuntimeConfig::load(&config_path, posture).expect("document loads");
-        if options.legacy_pair {
-            let mut modules = std::mem::take(&mut loaded.config.modules).into_vec();
-            let source = modules
-                .iter()
-                .find(|module| module.id.as_str() == "breg")
-                .expect("BReg module")
-                .id
-                .clone();
-            modules
-                .iter_mut()
-                .find(|module| module.id.as_str() == "casework")
-                .expect("Casework module")
-                .source_module = Some(source);
-            loaded.config.modules =
-                registry_platform_yaml::UniqueIdList::new(modules).expect("unique modules");
-        }
         if let Some(issuer) = loopback_issuer {
             loaded.config.issuer = issuer;
         }

@@ -159,7 +159,7 @@ fn route_record(domain: &Value, wrapped: bool) -> Value {
     if wrapped {
         json!({
             "recordId": "generated-id",
-            "revisionIdentifier": "generated-revision",
+            "revisionId": "generated-revision",
             "domainData": domain,
         })
     } else {

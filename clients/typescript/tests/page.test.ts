@@ -14,7 +14,7 @@ const read: Operation = { method: 'GET', path: '/v1/items', responses: {
 } }
 const write: Operation = { ...read, method: 'POST', keyed: true, mutating: true, requestMediaType: 'application/json',
   problemValidators: { default: () => true } }
-const meta = { datasetIdentifier: 'directory', recordTypeIdentifier: 'contact', registryIdentifier: 'local-directory' }
+const meta = { datasetId: 'directory', recordTypeId: 'contact', registryId: 'local-directory' }
 
 interface Seen { authorization: string | null; credentials: unknown; page: string | null }
 function recording(answer: () => Response = () => Response.json({})) {
