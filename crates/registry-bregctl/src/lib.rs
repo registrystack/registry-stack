@@ -6420,6 +6420,13 @@ fn data_lifecycle_failure(
             DiagnosticArtifact::DataOperation,
             SuggestedAction::CorrectDataBinding,
         ),
+        DataLifecycleError::Data(DataError::ExportRowFormatMismatch) => (
+            format!("{prefix}.checkpoint.refused"),
+            "checkpoint",
+            "committed export row keys differ from this format. Finish an older export with its matching bregctl, serving runtime, and compiled package, or start a fresh output and checkpoint pair",
+            DiagnosticArtifact::DataCheckpoint,
+            SuggestedAction::VerifyDataCheckpoint,
+        ),
         DataLifecycleError::Checkpoint
         | DataLifecycleError::Data(DataError::CheckpointMismatch)
         | DataLifecycleError::Data(DataError::CheckpointDocument(_))

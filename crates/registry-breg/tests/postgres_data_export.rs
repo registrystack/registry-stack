@@ -271,7 +271,7 @@ async fn real_postgres_export_is_authenticated_projected_audited_and_resumable()
                 .to_owned(),
         );
         assert!(record["recordId"].is_string());
-        assert_eq!(record["revisionIdentifier"], "1");
+        assert_eq!(record["revisionId"], "1");
         assert_eq!(record.as_object().expect("export record").len(), 3);
         assert!(record.get("etag").is_none());
     }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **BREAKING**. `bregctl data export` JSONL uses `recordId` and `revisionId` in place of v0.48.0's `recordIdentifier` and `revisionIdentifier`. Update export file consumers for both keys. Finish an in-progress export with the matching v0.48.0 `bregctl`, serving runtime, and compiled package before upgrading, or start a fresh output and checkpoint pair after upgrading. Convert archived exports on a separate copy to preserve any checkpoint digest.
+
 - BREAKING: Registry Record envelopes use `revisionId` beside `recordId`, and `registryId`, `datasetId`, and `recordTypeId` in `meta`. Migration: update JSON and JSON-LD consumers, Rust record field access, and Node and Python code using these wire-shaped records. The new keys remain required.
 
 - BREAKING: Statistical release lists accept `limit` and `cursor`. Migration: rename `$top` to `limit` and `$skiptoken` to `cursor`. In Python, rename `top=` to `limit=` and `skip_token=` to `cursor=`.

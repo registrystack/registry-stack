@@ -3835,7 +3835,7 @@ mod tests {
         fn an_export_state_read_after_an_ancestor_swap_reads_only_the_named_file() {
             let tree = race_tree();
             let named = tree.named("records.jsonl");
-            let record = b"{\"id\":\"one\"}\n";
+            let record = concat!(r#"{"domainData":{"code":"AA"},"recordId":"00000000-0000-4000-8000-000000000001","revisionId":"1"}"#, "\n").as_bytes();
             fs::write(&named, record).unwrap();
             // Bytes no export state can be built from, so reading the tree the
             // operator never named would fail rather than pass quietly.
@@ -3956,6 +3956,15 @@ mod tests {
             .unwrap()
             .unwrap();
         let (first_page, _, _) = first.into_parts();
+        assert_eq!(
+            first_page.as_slice(),
+            concat!(
+                r#"{"domainData":{"code":"AA"},"recordId":"00000000-0000-4000-8000-000000000001","#,
+                r#""revisionId":"1"}"#,
+                "\n",
+            )
+            .as_bytes()
+        );
         append_export_page(&started.destinations.output, &first_page).unwrap();
         publish_checkpoint(&started);
 
@@ -4071,6 +4080,58 @@ mod tests {
             checkpoint_path,
             started,
         }
+    }
+
+    #[test]
+    fn export_refuses_a_v048_committed_prefix_before_recovery_or_dispatch() {
+        use sha2::{Digest, Sha256};
+
+        let (plan, inspected) = export_plan_and_inspected();
+        let committed = committed_export(&plan, &inspected, "export-v048-prefix");
+        // v0.48.0 used the same checkpoint header and these canonical row keys.
+        let legacy_prefix = concat!(
+            r#"{"domainData":{"code":"AA"},"recordIdentifier":"00000000-0000-4000-8000-000000000001","#,
+            r#""revisionIdentifier":"1"}"#,
+            "\n",
+        )
+        .as_bytes();
+        let mut checkpoint = parse_json_strict(&committed.committed_checkpoint).unwrap();
+        checkpoint["outputLength"] = json!(legacy_prefix.len());
+        checkpoint["outputPrefixDigest"] = json!(crate::hex_lower(&Sha256::digest(legacy_prefix)));
+        let checkpoint_bytes = canonicalize_json(&checkpoint).unwrap();
+        fs::write(&committed.checkpoint_path, &checkpoint_bytes).unwrap();
+
+        // Leave an interrupted append that a successful resume would truncate.
+        let mut output_bytes = legacy_prefix.to_vec();
+        output_bytes.extend_from_slice(&committed.committed_output);
+        fs::write(&committed.output_path, &output_bytes).unwrap();
+
+        let mut dispatched = false;
+        let outcome = load_or_start_export(
+            &plan,
+            &inspected,
+            &committed.output_path,
+            &committed.checkpoint_path,
+        )
+        .and_then(|mut started| {
+            run_export_pages(&plan, &inspected, &mut started, Some(1), |_| {
+                dispatched = true;
+                async { Ok(export_response("BB", None)) }
+            })
+        });
+        assert!(!dispatched);
+        let error = outcome.expect_err("the older output format must be refused");
+        let report = crate::data_lifecycle_failure("data export", "data.export", error);
+        let diagnostic = &report.diagnostics[0];
+        assert_eq!(diagnostic.code, "data.export.checkpoint.refused");
+        assert!(diagnostic.message.contains("committed export row keys"));
+        assert_eq!(fs::read(&committed.output_path).unwrap(), output_bytes);
+        assert_eq!(
+            fs::read(&committed.checkpoint_path).unwrap(),
+            checkpoint_bytes
+        );
+
+        fs::remove_dir_all(committed.directory).unwrap();
     }
 
     #[test]
