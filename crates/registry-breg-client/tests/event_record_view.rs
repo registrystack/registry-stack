@@ -1382,10 +1382,7 @@ fn error_codes_and_display_are_stable() {
 fn registry_record(value: &Value) -> RegistryRecord {
     RegistryRecord {
         record_id: value["recordId"].as_str().expect("id").to_owned(),
-        revision_id: value["revisionId"]
-            .as_str()
-            .expect("revision")
-            .to_owned(),
+        revision_id: value["revisionId"].as_str().expect("revision").to_owned(),
         domain_data: value["domainData"]
             .as_object()
             .expect("domain data")
@@ -1819,7 +1816,11 @@ async fn other_failures_and_invalid_documents_stay_visible() {
         "resource.not_found",
         "The requested resource was not found.",
     );
-    let fixture = test_client(vec![MockResponse::problem(StatusCode::NOT_FOUND, unsupported)]).await;
+    let fixture = test_client(vec![MockResponse::problem(
+        StatusCode::NOT_FOUND,
+        unsupported,
+    )])
+    .await;
     let error = fixture
         .client
         .event_record_creation_revision("incorporations", INCORPORATION_ID, None)

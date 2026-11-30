@@ -2186,15 +2186,8 @@ fn validate_export_response(
     let meta = object["meta"]
         .as_object()
         .ok_or(DataError::InvalidResponse)?;
-    require_exact_keys(
-        meta,
-        &[
-            "registryId",
-            "datasetId",
-            "recordTypeId",
-        ],
-    )
-    .map_err(|_| DataError::InvalidResponse)?;
+    require_exact_keys(meta, &["registryId", "datasetId", "recordTypeId"])
+        .map_err(|_| DataError::InvalidResponse)?;
     if meta["registryId"].as_str() != Some(plan.registry_id.as_str())
         || meta["datasetId"].as_str() != Some(plan.dataset_id.as_str())
         || meta["recordTypeId"].as_str() != Some(plan.entity_id.as_str())

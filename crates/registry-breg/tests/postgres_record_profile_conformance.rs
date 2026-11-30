@@ -703,15 +703,9 @@ fn assert_profile_link(headers: &axum::http::HeaderMap) {
 fn assert_shared_single(document: &Value, gold: &Value, dataset: &Value, json_ld: bool) {
     let (dataset_identifier, record_type_identifier) = server_resource_identifiers(dataset);
     assert_eq!(gold["profileIdentifier"], PROFILE_IDENTIFIER);
-    assert_eq!(
-        document["meta"]["registryId"],
-        BREG_REGISTRY_IDENTIFIER
-    );
+    assert_eq!(document["meta"]["registryId"], BREG_REGISTRY_IDENTIFIER);
     assert_eq!(document["meta"]["datasetId"], dataset_identifier);
-    assert_eq!(
-        document["meta"]["recordTypeId"],
-        record_type_identifier
-    );
+    assert_eq!(document["meta"]["recordTypeId"], record_type_identifier);
     assert_eq!(
         document["data"]["revisionId"],
         dataset["records"][0]["revisionId"]
@@ -733,21 +727,12 @@ fn assert_shared_single(document: &Value, gold: &Value, dataset: &Value, json_ld
 fn assert_shared_collection(document: &Value, gold: &Value, dataset: &Value, json_ld: bool) {
     let (dataset_identifier, record_type_identifier) = server_resource_identifiers(dataset);
     assert_eq!(gold["profileIdentifier"], PROFILE_IDENTIFIER);
-    assert_eq!(
-        document["meta"]["registryId"],
-        BREG_REGISTRY_IDENTIFIER
-    );
+    assert_eq!(document["meta"]["registryId"], BREG_REGISTRY_IDENTIFIER);
     assert_eq!(document["meta"]["datasetId"], dataset_identifier);
-    assert_eq!(
-        document["meta"]["recordTypeId"],
-        record_type_identifier
-    );
+    assert_eq!(document["meta"]["recordTypeId"], record_type_identifier);
     let items = document["items"].as_array().expect("collection items");
     assert_eq!(items.len(), 1);
-    assert_eq!(
-        items[0]["revisionId"],
-        dataset["records"][0]["revisionId"]
-    );
+    assert_eq!(items[0]["revisionId"], dataset["records"][0]["revisionId"]);
     assert_eq!(items[0]["domainData"], dataset["records"][0]["domainData"]);
     assert!(document["pageInfo"].get("nextCursor").is_some());
     if json_ld {
@@ -845,11 +830,7 @@ fn exact_response_validator(
 }
 
 fn assert_meta_constant_mutations_are_rejected(validator: &JSONSchema, document: &Value) {
-    for member in [
-        "registryId",
-        "datasetId",
-        "recordTypeId",
-    ] {
+    for member in ["registryId", "datasetId", "recordTypeId"] {
         let mut mutated = document.clone();
         mutated["meta"][member] = json!(format!("wrong-{member}"));
         assert!(

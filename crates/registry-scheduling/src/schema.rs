@@ -169,8 +169,7 @@ mod tests {
     use super::*;
     use crate::config::{
         reads_block, DestinationsConfig, ReminderDestinationConfig, RetentionConfig,
-        MAX_HOOK_DESTINATIONS,
-        MAX_RECEIPT_RETENTION_DAYS,
+        MAX_HOOK_DESTINATIONS, MAX_RECEIPT_RETENTION_DAYS,
     };
     use crate::operational::{OperationalProjectionConfig, OperationalResourceScope};
     use crate::source_busy::{
@@ -721,10 +720,17 @@ mod tests {
         });
         assert!(validator.is_valid(&binding));
         assert!(reads_block::<ReminderDestinationConfig>(&binding));
-        for transport in ["verified-tls", "loopback-plaintext", "private-network-plaintext"] {
+        for transport in [
+            "verified-tls",
+            "loopback-plaintext",
+            "private-network-plaintext",
+        ] {
             binding["transport"] = transport.into();
             assert!(!validator.is_valid(&binding), "{transport}");
-            assert!(!reads_block::<ReminderDestinationConfig>(&binding), "{transport}");
+            assert!(
+                !reads_block::<ReminderDestinationConfig>(&binding),
+                "{transport}"
+            );
         }
     }
 

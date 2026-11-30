@@ -174,10 +174,7 @@ async fn real_postgres_revision_http_is_bounded_authorized_atomic_and_audit_gate
     assert_eq!(detail["data"]["revisionId"], "3");
     assert_eq!(detail["data"]["recordId"], RECORD_ID);
     assert_eq!(detail["data"]["lifecycle"], "tombstoned");
-    assert_eq!(
-        detail["meta"]["registryId"],
-        "revision-http-registry"
-    );
+    assert_eq!(detail["meta"]["registryId"], "revision-http-registry");
     assert_eq!(detail["meta"]["datasetId"], "test-dataset");
     assert_eq!(detail["meta"]["recordTypeId"], "widget");
 
@@ -191,14 +188,8 @@ async fn real_postgres_revision_http_is_bounded_authorized_atomic_and_audit_gate
     let bounded = body_json(bounded).await;
     let bounded = bounded["items"].as_array().expect("bounded items");
     assert_eq!(bounded.len(), 100);
-    assert_eq!(
-        bounded.first().expect("newest")["revisionId"],
-        "101"
-    );
-    assert_eq!(
-        bounded.last().expect("oldest retained")["revisionId"],
-        "2"
-    );
+    assert_eq!(bounded.first().expect("newest")["revisionId"], "101");
+    assert_eq!(bounded.last().expect("oldest retained")["revisionId"], "2");
 
     for uri in [
         format!("/v1/records/widgets/{HIDDEN_RECORD_ID}/revisions"),

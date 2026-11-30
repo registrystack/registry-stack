@@ -1193,11 +1193,7 @@ fn normalize_record_member(value: Value) -> Value {
 fn assert_record_meta(meta: Value) {
     let meta = meta.as_object().expect("record meta is an object");
     assert_eq!(meta.len(), 3, "record meta is closed");
-    for name in [
-        "registryId",
-        "datasetId",
-        "recordTypeId",
-    ] {
+    for name in ["registryId", "datasetId", "recordTypeId"] {
         assert!(
             meta.get(name)
                 .and_then(Value::as_str)

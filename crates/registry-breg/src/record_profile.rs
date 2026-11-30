@@ -108,10 +108,7 @@ pub fn record_member(
     }
     let mut member = Map::from_iter([
         ("recordId".to_owned(), Value::String(record_identifier)),
-        (
-            "revisionId".to_owned(),
-            Value::String(revision_identifier),
-        ),
+        ("revisionId".to_owned(), Value::String(revision_identifier)),
         ("domainData".to_owned(), Value::Object(domain_data)),
     ]);
     member.extend(extensions);
@@ -199,10 +196,7 @@ fn response_meta(
             "datasetId".to_owned(),
             Value::String(dataset_identifier.to_owned()),
         ),
-        (
-            "recordTypeId".to_owned(),
-            Value::String(entity.id.clone()),
-        ),
+        ("recordTypeId".to_owned(), Value::String(entity.id.clone())),
     ])))
 }
 
