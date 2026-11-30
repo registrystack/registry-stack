@@ -72,7 +72,8 @@ pub struct AddConnectionArgs {
     /// PEM certificate authority bundle for a private-institution endpoint.
     #[arg(long)]
     pub ca_file: Option<PathBuf>,
-    /// Casework only: stable caller access profile applied to its profile headers.
+    /// Casework caller access profile for requests using this connection.
+    /// Other products, including Discovery, refuse this option.
     #[arg(long)]
     pub access_profile: Option<String>,
     /// Save a connection that sends no Authorization header.

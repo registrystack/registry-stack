@@ -39,6 +39,7 @@ pub enum JobCommand {
     /// job document.
     Lock(JobLockArgs),
     /// Provision the PostgreSQL database and login roles for the job store.
+    /// Use --print-sql to print the provisioning SQL without connecting to PostgreSQL.
     Provision(registry_platform_provision::ProvisionArgs),
 }
 
