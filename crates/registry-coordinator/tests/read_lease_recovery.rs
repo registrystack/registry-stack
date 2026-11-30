@@ -319,7 +319,7 @@ fn response(operation: Operation, marker: &str) -> CallOutcome {
         CallOutcome::Success(json!({
             "meta": {
                 "registryId": "fixture",
-                "datasetIdentifier": "people",
+                "datasetId": "people",
                 "recordTypeId": "person"
             },
             "data": {

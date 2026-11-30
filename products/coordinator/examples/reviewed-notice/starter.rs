@@ -52,7 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     let record = response.value.data;
     if record.record_id != arguments.record_id.to_string()
-        || response.value.meta.record_type_identifier != "application"
+        || response.value.meta.record_type_id != "application"
     {
         return Err(invalid("BReg returned a different application identity").into());
     }
@@ -61,7 +61,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let digest = ContentDigest::for_bytes(&canonical_bytes(&projection)?);
     let input = json!({
         "applicationId": record.record_id,
-        "applicationRevision": record.revision_identifier,
+        "applicationRevision": record.revision_id,
         "applicationDigest": digest,
     });
     write_private_new(&arguments.output, &serde_json::to_vec_pretty(&input)?)?;
