@@ -10,10 +10,7 @@ use std::{
 
 use ipnet::IpNet;
 use registry_platform_canonical_json::canonicalize_json;
-use registry_platform_config::{
-    DestinationTransport, ExplicitClass, ExplicitProductionSetting, PrivateRange, ProtectedSecret,
-    SecretError, SecretReference, SecretResolver, Stated,
-};
+use registry_platform_config::{ProtectedSecret, SecretError, SecretReference, SecretResolver};
 use registry_platform_crypto::delivery_signature::{
     distinct_delivery_keys, DeliveryKey, DeliveryKeyError, DeliveryKeys,
 };
@@ -24,7 +21,6 @@ use registry_platform_httputil::destination::{
     MAX_DESTINATION_REQUEST_BODY_BYTES, MAX_DESTINATION_REQUEST_HEADER_BYTES,
     MAX_DESTINATION_TARGET_BYTES,
 };
-use registry_platform_httputil::select::{select_destination, TransportClass};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -436,8 +432,11 @@ struct EventDestinationConfig {
 
 impl EventDestinationConfig {
     fn from_raw(logical_id: &str, raw: RawEventDestinationConfig) -> ConfigResult<Self> {
-        let network_profile = *raw.network_profile.get();
-        if network_profile.is_plaintext() && raw.tls.is_some() {
+        if matches!(
+            raw.network_profile,
+            EventDestinationNetworkProfile::LoopbackHttp
+        ) && raw.tls.is_some()
+        {
             return Err(EventDestinationConfigError);
         }
         let hmac_sha256_key_ref = raw.hmac_sha256_key_ref;
@@ -450,7 +449,7 @@ impl EventDestinationConfig {
         let config = Self {
             origin: raw.origin,
             path: raw.path,
-            network_profile,
+            network_profile: raw.network_profile,
             dns_family: raw.dns_family,
             allowed_private_cidrs,
             hmac_sha256_key_ref,
@@ -470,49 +469,11 @@ impl EventDestinationConfig {
             MAX_EVENT_REQUEST_BYTES,
         )
         .map_err(|_| EventDestinationConfigError)?;
-        let (profile, ranges);
-        let selection;
-        if matches!(
-            self.network_profile,
-            EventDestinationNetworkProfile::PrivateNetworkPlaintext
-        ) {
-            if self.origin.len()
-                > registry_platform_httputil::destination::MAX_DESTINATION_ORIGIN_URL_BYTES
-            {
-                return Err(EventDestinationConfigError);
-            }
-            let url = reqwest::Url::parse(&self.origin).map_err(|_| EventDestinationConfigError)?;
-            let private_ranges = self
-                .allowed_private_cidrs
-                .iter()
-                .map(|range| range.to_string().parse::<PrivateRange>())
-                .collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(|_| EventDestinationConfigError)?;
-            let selected = select_destination(
-                &url,
-                Some(TransportClass::PrivateNetworkPlaintext),
-                &private_ranges,
-            )
-            .map_err(|_| EventDestinationConfigError)?;
-            selected
-                .validate_literal_host()
-                .map_err(|_| EventDestinationConfigError)?;
-            selected
-                .validate_request_template(&template)
-                .map_err(|_| EventDestinationConfigError)?;
-            selection = selected;
-            (profile, ranges) = (selection.profile(), selection.allowed_private_cidrs());
-        } else {
-            (profile, ranges) = (
-                self.network_profile.platform(),
-                self.allowed_private_cidrs.as_slice(),
-            );
-        }
         let policy = EventDestinationPolicy::new_with_dns_family(
             logical_id,
             &self.origin,
-            profile,
-            ranges,
+            self.network_profile.platform(),
+            &self.allowed_private_cidrs,
             self.dns_family.platform(),
         )
         .map_err(|_| EventDestinationConfigError)?;
@@ -641,7 +602,6 @@ impl EventDestinationDeliveryCeilings {
 enum EventDestinationNetworkProfile {
     ProductionHttps,
     LoopbackHttp,
-    PrivateNetworkPlaintext,
     #[cfg(feature = "postgres-test")]
     #[cfg_attr(feature = "schema", schemars(skip))]
     PinnedLoopbackHttpsTest,
@@ -656,7 +616,6 @@ impl<'de> Deserialize<'de> for EventDestinationNetworkProfile {
         match profile.as_str() {
             "production-https" => Ok(Self::ProductionHttps),
             "loopback-http" => Ok(Self::LoopbackHttp),
-            "private-network-plaintext" => Ok(Self::PrivateNetworkPlaintext),
             #[cfg(feature = "postgres-test")]
             "pinned-loopback-https-test" => Ok(Self::PinnedLoopbackHttpsTest),
             "loopback-development-http" => Err(registry_platform_yaml::Invalid::expected(
@@ -666,44 +625,17 @@ impl<'de> Deserialize<'de> for EventDestinationNetworkProfile {
             .into_error()),
             other => Err(D::Error::unknown_variant(
                 other,
-                &[
-                    "production-https",
-                    "loopback-http",
-                    "private-network-plaintext",
-                ],
+                &["production-https", "loopback-http"],
             )),
         }
     }
 }
 
-pub(crate) static PRIVATE_PLAINTEXT_NETWORK_PROFILE: ExplicitProductionSetting =
-    ExplicitProductionSetting {
-        key: "networkProfile",
-        ..*DestinationTransport::SETTINGS[0]
-    };
-
-impl ExplicitClass for EventDestinationNetworkProfile {
-    const SETTINGS: &'static [&'static ExplicitProductionSetting] =
-        &[&PRIVATE_PLAINTEXT_NETWORK_PROFILE];
-
-    fn explicit_setting(&self) -> Option<&'static ExplicitProductionSetting> {
-        match self {
-            Self::PrivateNetworkPlaintext => Some(&PRIVATE_PLAINTEXT_NETWORK_PROFILE),
-            _ => None,
-        }
-    }
-}
-
 impl EventDestinationNetworkProfile {
-    fn is_plaintext(self) -> bool {
-        matches!(self, Self::LoopbackHttp | Self::PrivateNetworkPlaintext)
-    }
-
     fn platform(self) -> DestinationProfile {
         match self {
             Self::ProductionHttps => DestinationProfile::ProductionHttps,
             Self::LoopbackHttp => DestinationProfile::LoopbackHttp,
-            Self::PrivateNetworkPlaintext => DestinationProfile::PrivateServiceHttp,
             #[cfg(feature = "postgres-test")]
             Self::PinnedLoopbackHttpsTest => DestinationProfile::PinnedLoopbackHttpsTest,
         }
@@ -717,7 +649,6 @@ impl EventDestinationNetworkProfile {
             Self::ProductionHttps => "productionHttps",
             // Keep this digest input so retained loopback deliveries stay bound.
             Self::LoopbackHttp => "loopbackDevelopmentHttp",
-            Self::PrivateNetworkPlaintext => "privateNetworkPlaintext",
             #[cfg(feature = "postgres-test")]
             Self::PinnedLoopbackHttpsTest => "pinnedLoopbackHttpsTest",
         }
@@ -766,8 +697,8 @@ pub(crate) struct RawEventDestinationConfig {
     origin: String,
     /// Absolute request path on the configured origin, such as `/events`.
     path: String,
-    /// Verified HTTPS, loopback HTTP, or explicit private-network HTTP confined to declared ranges.
-    network_profile: Stated<EventDestinationNetworkProfile>,
+    /// Verified HTTPS or HTTP confined to loopback addresses.
+    network_profile: EventDestinationNetworkProfile,
     /// Address families to validate when resolving the destination.
     dns_family: EventDestinationDnsFamily,
     /// Explicitly allowed private network ranges in canonical CIDR notation.

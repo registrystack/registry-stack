@@ -26,10 +26,10 @@ pub const ORIGIN_HEADER: &str = "origin";
 /// requesting site and the target.
 pub const FETCH_SITE_HEADER: &str = "sec-fetch-site";
 
-/// Selects the paired credential check on a configured Casework route.
+/// Reserved Casework source selector. Direct paired checks are refused.
 pub const SOURCE_PROFILE_HEADER: &str = "registry-source-profile";
 
-/// The proxy-supplied BReg bearer on a successful paired Casework call.
+/// Source bearer header stripped at the Session gateway.
 pub const SOURCE_AUTHORIZATION_HEADER: &str = "registry-source-authorization";
 
 /// The request headers the gateway forwards to the check: the session cookie

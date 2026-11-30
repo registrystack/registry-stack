@@ -679,12 +679,12 @@ and its ancestors. Deny other write access in every posture and group write acce
         a_static_key_set_with_unknown_public_members_loads,
         public_origin_accepts_only_explicit_web_origins_and_redacts_debug;
         crates/registry-breg/src/runtime_config.rs, insecure_http_startup_diagnostic. */}
-   For signed URL hooks, use verified HTTPS wherever the receiver supports it.
-   `networkProfile: private-network-plaintext` explicitly admits only configured
-   private ranges and produces a notice at check and startup. Operators must
-   isolate that network from untrusted peers. The HMAC authenticates the
-   message and leaves its contents readable on the wire. Production still
-   refuses a development-marked response before accepting delivery.
+   Use verified HTTPS for signed URL hooks to network receivers. BReg permits HTTP
+   only over loopback in either posture. The HMAC authenticates the request content.
+   Production refuses a development-marked response before accepting delivery.
+   {/* Evidence: crates/registry-breg/tests/runtime_config.rs,
+        event_destinations_refuse_non_loopback_plaintext_in_both_postures;
+        crates/registry-platform-hooks/src/delivery/destination.rs, send_delivery. */}
 
 8. Keep the metrics listener private.
    `metricsListener.bind` must be a loopback or private address; it carries no authentication.

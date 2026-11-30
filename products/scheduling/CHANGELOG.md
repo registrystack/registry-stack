@@ -1,9 +1,12 @@
 # Registry Scheduling changelog
 
 ## Unreleased
-- Allow signed reminder delivery over a trusted private network when `destinations.reminders.transport` is `private-network-plaintext` and `allowedPrivateCidrs` names the receiver's private ranges. The fallback and all purpose URLs share this policy.
+- Signed reminders require HTTPS or loopback HTTP in either posture. The fallback and all purpose URLs share this policy.
 - BREAKING: Reminder URLs must now spell the exact fixed path. Replace any dot segments or other URL-parser-normalized path spelling in the fallback or a purpose URL with the final path before running `schedulingctl check`. For transport refusals, use the shared `platform.destination.*` code and pointer printed by the check.
-- Admit signed observer hooks over HTTP in both postures when the binding explicitly selects `private-network-plaintext` and declares the receiver's private CIDR ranges. Startup and offline checks use the same destination and fixed-path rules as activation. For observer URL refusals, use the shared diagnostic code and pointer printed by the check.
+- Admit signed observers over private-network HTTP in either posture when each
+  destination selects `private-network-plaintext` and declares its permitted CIDRs.
+  With resolved settings, startup and offline checks enforce the same fixed-path
+  and transport rules as activation.
 - BREAKING: Remove the duplicate `/healthz` and `/readyz` probe routes and the corresponding `getLiveness` and `getReadiness` operations in the generated Scheduling TypeScript client. Migration: use `/health` and `getHealth` for liveness, and `/ready` and `getReady` for readiness.
 - `schedulingctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
 - Add `schedulingctl generate identity-facts --runtime-config FILE --output FILE [--issuer ISSUER_ID]` to write `PlatformIdentityFacts` for a selected issuer entry, requiring `--issuer` with `identity.facts.issuer-required` when multiple entries are declared and refusing unknown issuer ids or existing output files.

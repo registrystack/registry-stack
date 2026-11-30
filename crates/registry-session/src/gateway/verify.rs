@@ -16,6 +16,7 @@ use registry_platform_yaml::{Reader, Refusal, ScalarHook, ScalarSite, ScalarStyl
 use serde_json::Value;
 
 use super::*;
+use crate::wire::SOURCE_PROFILE_HEADER;
 
 /// The most bytes of an assembled configuration `--verify-assembled` reads.
 const MAXIMUM_ASSEMBLED_BYTES: u64 = 16 * 1024 * 1024;
@@ -125,7 +126,13 @@ pub(super) struct Expected {
 
 impl Expected {
     pub(super) fn new(config: &RuntimeConfig) -> Result<Self, GatewayError> {
-        let files = generate(config)?;
+        Self::from_fragments(config, generate(config)?)
+    }
+
+    fn from_fragments(
+        config: &RuntimeConfig,
+        files: Vec<super::GeneratedFile>,
+    ) -> Result<Self, GatewayError> {
         let fragment = |name: &str| {
             files
                 .iter()
@@ -1295,18 +1302,18 @@ fn level_rules(
                 ));
             }
         }
+        if names_header(
+            value.get("request_headers_to_remove"),
+            SOURCE_PROFILE_HEADER,
+        ) || value
+            .get("request_headers_to_add")
+            .is_some_and(|entries| mentions(entries, SOURCE_PROFILE_HEADER))
+        {
+            findings.push(format!(
+                "{place} changes or references {SOURCE_PROFILE_HEADER} above the generated routes"
+            ));
+        }
         if paired {
-            if names_header(
-                value.get("request_headers_to_remove"),
-                SOURCE_PROFILE_HEADER,
-            ) || value
-                .get("request_headers_to_add")
-                .is_some_and(|entries| mentions(entries, SOURCE_PROFILE_HEADER))
-            {
-                findings.push(format!(
-                    "{place} changes or references {SOURCE_PROFILE_HEADER} above the paired route"
-                ));
-            }
             for member in ["request_headers_to_add", "response_headers_to_add"] {
                 verify_literal_headers(value, member, place, findings);
             }
@@ -1611,7 +1618,9 @@ mod tests {
 
     use super::*;
     use crate::config::tests::TEST_PRODUCTION;
-    use crate::gateway::tests::{files, fragment_of, sequence, FIXTURE};
+    use crate::gateway::tests::{
+        files, fragment_of, legacy_fixture, sequence, unpaired_fixture, FIXTURE,
+    };
 
     const MANAGER: &str = "/static_resources/listeners/0/filter_chains/0/filters/0/typed_config";
 
@@ -1619,7 +1628,7 @@ mod tests {
     /// generated fragments in place, the host's filters behind them, and one
     /// host route.
     fn assembled_from(text: &str) -> Value {
-        let config = crate::config::tests::load(text).expect("the runtime file loads");
+        let config = legacy_fixture(text);
         let authority = config.gateway_authority().expect("an authority");
         let generated = files(&config);
         let mut chain = sequence(fragment_of(&generated, "http-filters.yaml"));
@@ -1667,8 +1676,12 @@ mod tests {
 
     const CHECKED_FIXTURE: &str = include_str!("../../tests/gateway/checked-runtime.yaml");
 
+    fn checked_fixture() -> String {
+        CHECKED_FIXTURE.replace("    sourceModule: registry\n", "")
+    }
+
     fn checked_assembly(text: &str) -> Value {
-        let config = crate::config::tests::load(text).expect("checked runtime");
+        let config = legacy_fixture(text);
         let mut document = assembled_from(text);
         let generated = files(&config);
         let mut filters = sequence(fragment_of(&generated, "http-filters.yaml"));
@@ -1771,6 +1784,46 @@ mod tests {
     }
 
     #[test]
+    fn checked_export_and_assembled_verification_refuse_even_unselected_pairing() {
+        let unpaired = checked_fixture();
+        let assembly = checked_assembly(CHECKED_FIXTURE);
+        let (_directory, runtime) = crate::config::tests::written(CHECKED_FIXTURE);
+        let envoy = runtime.with_file_name("envoy.yaml");
+        fs::write(&envoy, assembly.to_string()).unwrap();
+        assert!(matches!(
+            verify_assembled(&runtime, &envoy, TEST_PRODUCTION),
+            Err(GatewayError::Config(error)) if error.diagnostics.iter().any(|finding| {
+                finding.code == "platform.session-runtime.source-module-withheld" && finding.source.is_some()
+            })
+        ));
+        for ids in [&["registry", "casework"][..], &["registry"]] {
+            let output = assert_checked(
+                CHECKED_FIXTURE,
+                &assembly,
+                ids,
+                Some((
+                    "source-module-withheld",
+                    "/modules/2/sourceModule",
+                    "Remove sourceModule",
+                )),
+            );
+            assert!(output.is_empty());
+        }
+        let ordinary_assembly = checked_assembly(&unpaired);
+        assert!(!assert_checked(&unpaired, &ordinary_assembly, &["registry"], None).is_empty());
+        assert_checked(
+            &unpaired,
+            &ordinary_assembly,
+            &["casework"],
+            Some((
+                "casework-withheld",
+                "/modules/2/product",
+                "Omit the Casework module",
+            )),
+        );
+    }
+
+    #[test]
     fn checked_transport_refusals_cover_all_destinations_independent_of_selection() {
         const PROFILE: &str = "Use the dedicated single-listener HTTPS assembly";
         const INVENTORY: &str = "connect_timeout: 2s";
@@ -1784,13 +1837,10 @@ mod tests {
         const ADDRESS: &str =
             "/load_assignment/endpoints/0/lb_endpoints/0/endpoint/address/socket_address";
 
-        let unpaired = CHECKED_FIXTURE.replace("    sourceModule: registry\n", "");
-        let mut previous = None;
-        for text in [CHECKED_FIXTURE, &unpaired] {
+        let fixture = checked_fixture();
+        let text = fixture.as_str();
+        for selected in ["registry", "documents"] {
             let assembly = checked_assembly(text);
-            if text == CHECKED_FIXTURE {
-                assert_checked(text, &assembly, &["registry", "casework"], None);
-            }
             let breg = assert_checked(text, &assembly, &["registry"], None);
             assert_eq!(
                 serde_json::from_slice::<Value>(&breg).unwrap()["routes"],
@@ -1801,10 +1851,6 @@ mod tests {
                 serde_json::from_slice::<Value>(&documents).unwrap()["routes"],
                 json!([{"id":"documents","product":"documents","prefix":"/api/documents/","signIns":["citizen","staff"]}])
             );
-
-            if let Some(prior) = previous.replace((breg.clone(), documents.clone())) {
-                assert_eq!(prior, (breg, documents));
-            }
 
             for (pointer, replacement, code, refused, action) in [
                 (
@@ -1866,7 +1912,7 @@ mod tests {
             ] {
                 let mut changed = assembly.clone();
                 *changed.pointer_mut(pointer).unwrap() = replacement;
-                assert_checked(text, &changed, &["registry"], Some((code, refused, action)));
+                assert_checked(text, &changed, &[selected], Some((code, refused, action)));
             }
 
             for (pointer, refused) in [
@@ -1880,7 +1926,7 @@ mod tests {
             ] {
                 let mut changed = assembly.clone();
                 changed.pointer_mut(pointer).unwrap()["value_canary"] = json!("VALUE_CANARY");
-                assert_checked(text, &changed, &["registry"], Some(("transport-profile", refused, PROFILE)));
+                assert_checked(text, &changed, &[selected], Some(("transport-profile", refused, PROFILE)));
             }
 
             let filter_path = format!("{MANAGER}/http_filters");
@@ -1889,7 +1935,7 @@ mod tests {
             assert_checked(
                 text,
                 &changed,
-                &["registry"],
+                &[selected],
                 Some((
                     "assembly-mismatch",
                     &filter_path,
@@ -1902,7 +1948,7 @@ mod tests {
             assert_checked(
                 text,
                 &changed,
-                &["registry"],
+                &[selected],
                 Some(("transport-profile", &filter_path, PROFILE)),
             );
 
@@ -1912,7 +1958,7 @@ mod tests {
             assert_checked(
                 text,
                 &changed,
-                &["registry"],
+                &[selected],
                 Some(("transport-profile", &filter_path, PROFILE)),
             );
 
@@ -1922,7 +1968,7 @@ mod tests {
             assert_checked(
                 text,
                 &changed,
-                &["registry"],
+                &[selected],
                 Some(("assembly-mismatch", &format!("{HOST}/routes"), FRAGMENTS)),
             );
 
@@ -1947,7 +1993,7 @@ mod tests {
                 assert_checked(
                     text,
                     &missing,
-                    &["registry"],
+                    &[selected],
                     Some(("reserved-clusters", CLUSTERS, RESERVED)),
                 );
             }
@@ -1961,7 +2007,7 @@ mod tests {
                 assert_checked(
                     &changed,
                     &assembly,
-                    &["registry"],
+                    &[selected],
                     Some((
                         "cluster-inventory",
                         "/pages/1/upstream/cluster",
@@ -1983,7 +2029,7 @@ mod tests {
                 assert_checked(
                     text,
                     &changed,
-                    &["registry"],
+                    &[selected],
                     Some(("cluster-inventory", CLUSTERS, INVENTORY)),
                 );
             }
@@ -1997,7 +2043,7 @@ mod tests {
                     assert_checked(
                         text,
                         &changed,
-                        &["registry"],
+                        &[selected],
                         Some((
                             "cluster-inventory",
                             &format!("{CLUSTERS}/{index}"),
@@ -2031,7 +2077,7 @@ mod tests {
             assert_checked(
                 text,
                 &changed,
-                &["registry"],
+                &[selected],
                 Some((
                     "transport-profile",
                     &format!("{HOST}/routes/{index}"),
@@ -2046,7 +2092,7 @@ mod tests {
         const TRANSPORT: &str = "Write the listener and issuer settings literally.";
         const ORIGIN: &str = "Write a canonical HTTPS numeric IPv4 loopback publicOrigin";
         const SOCKET: &str = "Configure one canonical numeric IPv4 loopback gateway service host";
-        let text = CHECKED_FIXTURE;
+        let text = &checked_fixture();
         let assembly = checked_assembly(text);
         for (from, to, code, pointer, action) in [
             (
@@ -2163,7 +2209,7 @@ mod tests {
             ),
         ] {
             let changed = text.replacen(from, to, 1);
-            assert_ne!(changed, text);
+            assert_ne!(changed.as_str(), text.as_str());
             assert_checked(
                 &changed,
                 &assembly,
@@ -2197,7 +2243,7 @@ mod tests {
                     &format!("{member}: https://id.example/oauth2/{leaf}"),
                     &format!("{member}: {replacement}"),
                 );
-                assert_ne!(changed, text);
+                assert_ne!(changed.as_str(), text.as_str());
                 assert_checked(
                     &changed,
                     &assembly,
@@ -2214,7 +2260,7 @@ mod tests {
 
     #[test]
     fn checked_https_default_port_uses_the_browser_authority() {
-        let text = CHECKED_FIXTURE
+        let text = checked_fixture()
             .replace("https://127.0.0.1:8443", "https://127.0.0.1")
             .replace("gateway:\n", "gateway:\n  authority: '127.0.0.1'\n");
         let mut assembly = checked_assembly(&text);
@@ -2245,9 +2291,9 @@ mod tests {
                 "response_headers_to_remove": ["registry-session-answer"],
             })
         };
-        let mut assembly = checked_assembly(CHECKED_FIXTURE);
+        let mut assembly = checked_assembly(&checked_fixture());
         host_routes(&mut assembly).push(retired("old-one", "/old/"));
-        assert_checked(CHECKED_FIXTURE, &assembly, &["registry"], None);
+        assert_checked(&checked_fixture(), &assembly, &["registry"], None);
         for (name, prefix) in [
             ("old-two", "/OLD/"),
             ("old-two", "/old/child/"),
@@ -2263,7 +2309,7 @@ mod tests {
             let index = routes.len();
             routes.push(retired(name, prefix));
             assert_checked(
-                CHECKED_FIXTURE,
+                &checked_fixture(),
                 &changed,
                 &["registry"],
                 Some(("transport-profile", &format!("{ROUTES}/{index}"), ACTION)),
@@ -2275,10 +2321,10 @@ mod tests {
                 &format!("/retired-{index}/"),
             ));
         }
-        assert_checked(CHECKED_FIXTURE, &assembly, &["documents"], None);
+        assert_checked(&checked_fixture(), &assembly, &["documents"], None);
         host_routes(&mut assembly).push(retired("old-over-limit", "/over-limit/"));
         assert_checked(
-            CHECKED_FIXTURE,
+            &checked_fixture(),
             &assembly,
             &["documents"],
             Some(("transport-profile", ROUTES, ACTION)),
@@ -2287,10 +2333,11 @@ mod tests {
 
     #[test]
     fn ordinary_dns_assembly_still_verifies_but_is_outside_checked_export() {
-        let assembly = assembled();
-        verified_against(FIXTURE, &assembly).expect("ordinary DNS and private-bind assembly");
+        let runtime = FIXTURE.replace("    sourceModule: registry\n", "");
+        let assembly = assembled_from(&runtime);
+        verified_against(&runtime, &assembly).expect("ordinary DNS and private-bind assembly");
         assert_checked(
-            FIXTURE,
+            &runtime,
             &assembly,
             &["registry"],
             Some((
@@ -2310,8 +2357,8 @@ mod tests {
             .expect("canonical directory");
         let runtime = root.join("runtime.yaml");
         let envoy = root.join("envoy.yaml");
-        fs::write(&runtime, CHECKED_FIXTURE).expect("write runtime");
-        fs::write(&envoy, checked_assembly(CHECKED_FIXTURE).to_string())
+        fs::write(&runtime, checked_fixture()).expect("write runtime");
+        fs::write(&envoy, checked_assembly(&checked_fixture()).to_string())
             .expect("write assembled file");
         let export = |ids: &[&str], out: &mut dyn std::io::Write, diagnostics: &mut Vec<u8>| {
             crate::gateway::emit_checked_routes(
@@ -2324,23 +2371,20 @@ mod tests {
             )
         };
         let (mut out, mut diagnostics) = (Vec::new(), Vec::new());
-        assert_eq!(
-            export(&["registry", "casework"], &mut out, &mut diagnostics),
-            0
-        );
+        assert_eq!(export(&["registry"], &mut out, &mut diagnostics), 0);
         assert_eq!(
             serde_json::from_slice::<Value>(&out).expect("declaration"),
             json!({
                 "apiVersion": "id.registrystack.org/formats/platform/session-checked-routes/v1alpha1",
                 "kind": "PlatformSessionCheckedRoutes",
                 "routes": [
-                    {"id":"casework","product":"casework","prefix":"/api/casework/","signIns":["staff"]},
                     {"id":"registry","product":"breg","prefix":"/api/registry/","signIns":["citizen","staff"]}
                 ]
             })
         );
         for ids in [
             &["casework"][..],
+            &["registry", "casework"],
             &["registry", "registry"],
             &["apply"],
             &["missing"],
@@ -2374,7 +2418,7 @@ mod tests {
             assert_eq!(sink.accepted, limit);
             assert!(String::from_utf8_lossy(&diagnostics).contains("session.checked-routes.output"));
         }
-        let mut mismatched = checked_assembly(CHECKED_FIXTURE);
+        let mut mismatched = checked_assembly(&checked_fixture());
         route(&mut mismatched, "module-registry")["route"]["prefix_rewrite"] = json!("/other/");
         fs::write(&envoy, mismatched.to_string()).expect("write assembled file");
         assert_eq!(export(&["registry"], &mut out, &mut diagnostics), 1);
@@ -2384,7 +2428,7 @@ mod tests {
     #[test]
     fn retiring_a_prefix_checks_every_active_tree_and_the_final_assembly() {
         let retired = "/api/casework/";
-        let moved = CHECKED_FIXTURE.replace(retired, "/api/casework-next/");
+        let moved = checked_fixture().replace(retired, "/api/casework-next/");
         let config = crate::config::tests::load(&moved).expect("moved runtime");
         let overlaps_retired = |config: &RuntimeConfig| {
             config
@@ -2400,7 +2444,7 @@ mod tests {
             reinstated.pages[0].prefix = prefix.to_owned();
             assert!(overlaps_retired(&reinstated));
         }
-        assert!(verified_against(&moved, &checked_assembly(CHECKED_FIXTURE)).is_err());
+        assert!(verified_against(&moved, &checked_assembly(&checked_fixture())).is_err());
         let mut final_assembly = checked_assembly(&moved);
         let routes = host_routes(&mut final_assembly);
         routes.push(json!({
@@ -2421,8 +2465,8 @@ mod tests {
             .expect("canonical directory");
         let runtime = root.join("runtime.yaml");
         let envoy = root.join("envoy.yaml");
-        fs::write(&runtime, CHECKED_FIXTURE).expect("write runtime");
-        fs::write(&envoy, checked_assembly(CHECKED_FIXTURE).to_string())
+        fs::write(&runtime, checked_fixture()).expect("write runtime");
+        fs::write(&envoy, checked_assembly(&checked_fixture()).to_string())
             .expect("write assembled file");
         let (mut out, mut diagnostics) = (Vec::new(), Vec::new());
         assert_eq!(
@@ -2460,7 +2504,7 @@ mod tests {
         let envoy = root.join("envoy.yaml");
         let (mut out, mut diagnostics) = (Vec::new(), Vec::new());
         for path in ["/api/registry/child/", "/API/REGISTRY/child/", "/api/"] {
-            let text = CHECKED_FIXTURE.replacen("prefix: /apply/", &format!("prefix: {path}"), 1);
+            let text = checked_fixture().replacen("prefix: /apply/", &format!("prefix: {path}"), 1);
             fs::write(&runtime, &text).expect("write runtime");
             fs::write(&envoy, checked_assembly(&text).to_string()).expect("write assembled file");
             assert_eq!(
@@ -2481,20 +2525,20 @@ mod tests {
             diagnostics.clear();
         }
 
-        fs::write(&envoy, checked_assembly(CHECKED_FIXTURE).to_string())
+        fs::write(&envoy, checked_assembly(&checked_fixture()).to_string())
             .expect("write assembled file");
         for (from, to, status) in [
             ("    clientId: citizen-app", "    clientId: ${CHECKED_FIXTURE_CLIENT_ID}", 0),
-            ("    signIns: [staff]", r#"    signIns: ["${CHECKED_FIXTURE_KIND}"]"#, 1),
+            ("    audience: person", "    audience: person\n    signIns: [\"${CHECKED_FIXTURE_KIND}\"]", 1),
             ("  citizen:\n    clientId: citizen-app\n    clientSecretRef: secret:file/citizen-secret\n    scopes: [registry:read]", "  citizen: ${CHECKED_FIXTURE_KIND}", 1),
         ] {
-            let text = CHECKED_FIXTURE.replacen(from, to, 1);
-            assert_ne!(text, CHECKED_FIXTURE);
-            fs::write(&runtime, text).expect("write runtime");
+            let text = checked_fixture().replacen(from, to, 1);
+            assert_ne!(text.as_str(), checked_fixture().as_str());
+            fs::write(&runtime, &text).expect("write runtime");
             out.clear();
             diagnostics.clear();
             assert_eq!(crate::gateway::emit_checked_routes(
-                &runtime, &envoy, TEST_PRODUCTION, &["registry".to_owned(), "casework".to_owned()], &mut out, &mut diagnostics,
+                &runtime, &envoy, TEST_PRODUCTION, &["registry".to_owned()], &mut out, &mut diagnostics,
             ), status, "{}", String::from_utf8_lossy(&diagnostics));
             assert_eq!(out.is_empty(), status != 0);
             assert!(!String::from_utf8_lossy(&diagnostics).contains("CHECKED_FIXTURE_"));
@@ -2551,7 +2595,35 @@ mod tests {
     }
 
     #[test]
-    fn paired_routes_protect_the_selector_at_both_outer_scopes() {
+    fn ordinary_casework_requires_the_selector_on_the_authorization_request() {
+        let unpaired = unpaired_fixture();
+        let generic = unpaired.replace(
+            "id: casework\n    product: casework\n",
+            "id: review-compat\n",
+        );
+        for runtime in [&unpaired, &generic] {
+            let mut document = assembled_from(runtime);
+            verified_against(runtime, &document).expect("selector-aware authorization filter");
+            let patterns = manager(&mut document)
+                .pointer_mut("/http_filters/2/typed_config/allowed_headers/patterns")
+                .and_then(Value::as_array_mut)
+                .expect("authorization request allow-list");
+            patterns.retain(|pattern| pattern["exact"] != SOURCE_PROFILE_HEADER);
+            let Err(GatewayError::Assembled(findings)) = verified_against(runtime, &document)
+            else {
+                panic!("the legacy selector-blind filter passed verification");
+            };
+            assert!(
+                findings
+                    .iter()
+                    .any(|finding| finding.contains("allowed headers")),
+                "{findings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn guarded_routes_protect_the_selector_at_both_outer_scopes() {
         let unpaired = FIXTURE.replace("    sourceModule: registry\n", "");
         for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
             for (field, mutation) in [
@@ -2572,7 +2644,16 @@ mod tests {
 
                 let mut document = assembled_from(&unpaired);
                 manager(&mut document).pointer_mut(pointer).unwrap()[field] = mutation;
-                verified_against(&unpaired, &document).expect("ordinary selector handling");
+                let Err(GatewayError::Assembled(findings)) = verified_against(&unpaired, &document)
+                else {
+                    panic!("outer selector mutation passed verification");
+                };
+                assert!(
+                    findings
+                        .iter()
+                        .any(|finding| finding.contains(SOURCE_PROFILE_HEADER)),
+                    "{findings:?}"
+                );
             }
             for (value, allowed) in [("fixture", true), ("%REQ(x-fixture)%", false)] {
                 let mut document = assembled();
@@ -2884,7 +2965,7 @@ mod tests {
             .canonicalize()
             .expect("canonical directory");
         let runtime = root.join("runtime.yaml");
-        fs::write(&runtime, FIXTURE).expect("runtime file");
+        fs::write(&runtime, unpaired_fixture()).expect("runtime file");
         let path = root.join("envoy.yaml");
         fs::write(&path, text).expect("assembled file");
         verify_assembled(&runtime, &path, TEST_PRODUCTION).map(drop)
@@ -2892,7 +2973,7 @@ mod tests {
 
     /// The passing assembled file as text, with `from` replaced by `to` once.
     fn assembled_text(from: &str, to: &str) -> String {
-        let text = serde_json::to_string(&assembled()).expect("json");
+        let text = serde_json::to_string(&assembled_from(&unpaired_fixture())).expect("json");
         assert_eq!(text.matches(from).count(), 1, "{from} occurs once");
         text.replacen(from, to, 1)
     }
@@ -2960,6 +3041,13 @@ mod tests {
         fs::write(&runtime, runtime_text).expect("runtime file");
         let path = root.join("envoy.yaml");
         fs::write(&path, serde_json::to_string(document).expect("json")).expect("assembled file");
+        if runtime_text.contains("    sourceModule: registry\n") {
+            // Exercise legacy isolation checks directly. The public verifier
+            // refuses this declaration before inspecting the assembly.
+            let config = legacy_fixture(runtime_text);
+            let expected = Expected::from_fragments(&config, files(&config))?;
+            return verify_document(&expected, &read_assembly(&path)?);
+        }
         verify_assembled(&runtime, &path, posture).map(drop)
     }
 
@@ -3449,7 +3537,7 @@ mod tests {
         let runtime = root.join("runtime.yaml");
         fs::write(
             &runtime,
-            FIXTURE.replacen(
+            unpaired_fixture().replacen(
                 "prefix: /api/registry/",
                 "prefix: ${SESSION_TEST_PREFIX}",
                 1,
@@ -3457,7 +3545,11 @@ mod tests {
         )
         .expect("runtime file");
         let path = root.join("envoy.yaml");
-        fs::write(&path, serde_json::to_string(&assembled()).expect("json")).expect("file");
+        fs::write(
+            &path,
+            serde_json::to_string(&assembled_from(&unpaired_fixture())).expect("json"),
+        )
+        .expect("file");
         assert!(matches!(
             verify_assembled(&runtime, &path, TEST_PRODUCTION),
             Err(GatewayError::Deferred(_))

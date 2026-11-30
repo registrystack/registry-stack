@@ -261,34 +261,30 @@ gateway configuration asserts that prefix. Do not drop it from a hand-written on
 Declare `product: breg` or `product: documents` on a module routed on
 `audience: person`. Add that declaration when migrating an existing module.
 The module `id` identifies the route. Give a host-specific module its own
-absolute audience URI and omit `product` and `sourceModule`.
+absolute audience URI and omit `product`.
 A dedicated audience can be shared by routes for the same declared product
 or by routes with no product declaration.
 `registry-session check --identity-receipt` checks each declared product's
 person-audience membership and the products and resolved audiences available
 to each sign-in application.
 
-### A Casework route with a BReg source
+### Ordinary Casework routes
 
-Set `product: casework` and give the module its own audience. Set
-`sourceModule` to the `id` of a module declaring `product: breg` with a
-distinct audience. List at least one `signIns` kind. Each listed kind must
-also reach the source module. Write `product` and `sourceModule` literally.
-Use an upstream cluster exclusive to that paired route.
+Declare `product: casework` with a dedicated audience and choose the sign-in
+kinds allowed to call it. Session attaches only the Casework bearer. The
+runtime refuses `sourceModule`. Generated gateways forward
+`Registry-Source-Profile` to the check listener. Session refuses its presence,
+including an empty value, with `403 session.refused` before session lookup,
+renewal or upstream dispatch. The same rule applies to module routes that
+omit `product`, which can front Casework.
 
-A single, bounded `Registry-Source-Profile` selects the paired check on that
-route. Casework reads its own profile from `?accessProfile=` and authorizes
-source use. An ordinary call carries the Casework bearer alone. A paired
-call carries both bearers from the same live session. For those audiences
-the issuer must supply a single exact `aud` string at sign-in and renewal.
-
-The check gives expired credentials priority. It starts early renewal only
-while an issuer attempt fits in the check's remaining time. A check can
-return while a detached renewal settles a rotated grant. It releases the
-pair only after reading session liveness and both current expiries together.
-An expired grant without a refresh token ends the session and queues
-revocation of the other grant. A temporary renewal failure keeps the session
-and returns 503 if the check cannot obtain a valid pair.
+For a hand-written gateway, preserve the selector from the original request
+and include it in the authorization request even when empty. In Envoy, add
+an exact `registry-source-profile` match to the check filter's
+`allowed_headers.patterns`. Run the check
+before dispatch and fail closed on any refusal or check error. Regenerate or
+update older configurations that omit the selector from the authorization
+request, and verify the assembled configuration before serving traffic.
 
 ### Checked browser route declarations
 
@@ -299,8 +295,12 @@ against it, and emits one `PlatformSessionCheckedRoutes` JSON document. Each
 row carries the module ID, declared product, public prefix and effective
 sign-in kinds. The selected trees must be disjoint from every other Session
 module and page. The selected upstream must explicitly rewrite to `/`.
-A Casework selection requires exactly one selected BReg module, its paired
-source.
+Checked Casework route publication is withheld. Select eligible unpaired
+modules such as BReg or Document Store. The current checked-declaration schema
+and Session export exclude Casework. The TypeScript project generator still
+accepts Casework rows in historical v1alpha1 declarations for compatibility
+with projects that use the earlier Session contract. A historical declaration
+does not establish that a route is supported by the current Session runtime.
 
 Checked export requires one static HTTPS listener on a numeric IPv4 loopback
 `publicOrigin`, literal HTTPS issuer endpoints, and exact literal loopback
@@ -395,20 +395,10 @@ it does not try to model the rest of Envoy.
   answer marker and nothing adds it. Neither the generated virtual host nor the
   route configuration adds an `authorization` or `cookie` request header.
 - **Source credential.** The source-authorization filter removes the incoming
-  `registry-source-authorization` before the check. The paired route preserves
-  the check's injected value after authorization. A paired route switches every
-  host HTTP filter off and uses one exclusive static cluster with no upstream
-  HTTP filters. Omit `upstream_http_filters` from its public connection manager's
-  router. Keep outer header additions literal and leave `registry-source-profile`
-  untouched at the route configuration and virtual host scopes.
-- **Paired access logs.** At the public listener, public connection manager,
-  and router upstream scopes, either omit logging or use unfiltered
-  `envoy.access_loggers.file` entries with explicit inline `log_format`.
-  Use `json_format` or `text_format_source.inline_string` with literal text
-  and argument-free `START_TIME`, `PROTOCOL`, `RESPONSE_CODE`,
-  `RESPONSE_FLAGS`, `BYTES_RECEIVED`, `BYTES_SENT`, and `DURATION`
-  substitutions. These formats keep request paths, queries, and headers out of
-  access logs.
+  `registry-source-authorization` before the check. The authorization request
+  forwards `registry-source-profile` so Session can refuse source-selected
+  Casework requests. Leave that header untouched at the route configuration
+  and virtual host scopes.
 - **Authority and ports.** `gateway.authority` is lower case, as a browser sends it.
   When it carries a port, the connection manager must not strip ports before routing
   (`strip_any_host_port`, `strip_matching_host_port` and

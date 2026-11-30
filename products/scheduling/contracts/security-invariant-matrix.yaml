@@ -445,7 +445,7 @@ invariants:
       cannot name actor, credential, capacity, duplicate-key, or cancellation
       reason fields; outbox capture in the appointment transaction; shared
       signed-destination and fixed-path checks on observer bindings before key
-      lookup, with explicit private transport and ranges for private HTTP;
+      lookup, with explicit private transport and ranges for each private HTTP observer;
       an attempt audit entry accepted before egress; and a delivery seam that
       refuses every proposal. Terminal metadata cleanup preserves active and
       uncertain work, requires completed expiry before dead-letter pruning,

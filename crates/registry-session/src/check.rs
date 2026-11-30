@@ -25,13 +25,13 @@ use tokio::sync::{OwnedMutexGuard, Semaphore};
 use tokio::time::{timeout_at, Instant};
 use zeroize::Zeroizing;
 
-use crate::config::{ModuleConfig, Route, RuntimeConfig, SESSION_COOKIE};
+use crate::config::{ModuleConfig, ModuleProduct, Route, RuntimeConfig, SESSION_COOKIE};
 use crate::grants::{GrantError, Grants};
 use crate::journal::{Action, Journal, Outcome};
 use crate::store::{well_formed_token, CheckedAccess, Live, Store};
 use crate::wire::{
     problem, ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CLIENT_HEADER,
-    FETCH_SITE_HEADER, ORIGIN_HEADER, SOURCE_AUTHORIZATION_HEADER, SOURCE_PROFILE_HEADER,
+    FETCH_SITE_HEADER, ORIGIN_HEADER, SOURCE_PROFILE_HEADER,
 };
 
 /// The path prefix the gateway adds to the original path.
@@ -46,11 +46,6 @@ pub enum Decision {
     /// Let the call through. `authorization` is the bearer token to attach to
     /// a module call; a page call carries none.
     Allow { authorization: Option<BearerToken> },
-    /// Let a Casework call through with both required bearers.
-    AllowPair {
-        authorization: BearerToken,
-        source_authorization: BearerToken,
-    },
     /// Send the browser to sign in. Holds the `Location` value.
     SignIn(String),
     /// 403 `session.refused`.
@@ -69,21 +64,13 @@ impl Decision {
     /// The response the gateway receives.
     #[must_use]
     pub fn into_response(self) -> Response {
-        let (authorization, source_authorization, removed) = match self {
+        let (authorization, removed) = match self {
             Self::Allow {
                 authorization: None,
-            } => (
-                None,
-                None,
-                "cookie,authorization,registry-source-authorization",
-            ),
+            } => (None, "cookie,authorization,registry-source-authorization"),
             Self::Allow { authorization } => {
-                (authorization, None, "cookie,registry-source-authorization")
+                (authorization, "cookie,registry-source-authorization")
             }
-            Self::AllowPair {
-                authorization,
-                source_authorization,
-            } => (Some(authorization), Some(source_authorization), "cookie"),
             Self::SignIn(location) => {
                 let mut response = Response::new(Body::empty());
                 *response.status_mut() = StatusCode::FOUND;
@@ -116,31 +103,19 @@ impl Decision {
         if let Some(token) = authorization {
             headers.insert(header::AUTHORIZATION, token.authorization_header_value());
         }
-        if let Some(token) = source_authorization {
-            headers.insert(
-                SOURCE_AUTHORIZATION_HEADER,
-                token.authorization_header_value(),
-            );
-        }
         response
     }
 
     /// The outcome word logs carry.
     fn outcome(&self) -> &'static str {
         match self {
-            Self::Allow { .. } | Self::AllowPair { .. } => "allow",
+            Self::Allow { .. } => "allow",
             Self::SignIn(_) => "sign-in",
             Self::Refused => "refused",
             Self::Expired => "expired",
             Self::Unavailable => "unavailable",
         }
     }
-}
-
-/// What a spawned renewal reports back to the check that started it.
-enum Renewal {
-    Continue,
-    Stop,
 }
 
 /// How many renewals may be in flight at the issuer at once, across all
@@ -248,6 +223,18 @@ impl<G: Grants> Checker<G> {
     ) -> Decision {
         let config = &self.inner.config;
         let read = method == Method::GET || method == Method::HEAD;
+        // An undeclared product can also be a Casework route. Refuse before
+        // reading the session or renewing the ordinary audience grant.
+        if headers.contains_key(SOURCE_PROFILE_HEADER)
+            && matches!(
+                &route,
+                Route::Module(module)
+                    if matches!(module.product, None | Some(ModuleProduct::Casework))
+                        || module.source_module.is_some()
+            )
+        {
+            return Decision::Refused;
+        }
         // A request another site started never carries a token to a module,
         // whatever its method: it could trigger a read with side effects.
         if matches!(route, Route::Module(_))
@@ -277,10 +264,7 @@ impl<G: Grants> Checker<G> {
         match route {
             Route::Page(page) if live.kind == page.sign_in.as_str() => Decision::allow(None),
             Route::Page(_) => sign_in(original),
-            Route::Module(module) => {
-                self.module_call(module, cookie, &live, headers, deadline)
-                    .await
-            }
+            Route::Module(module) => self.module_call(module, cookie, &live, deadline).await,
         }
     }
 
@@ -289,21 +273,11 @@ impl<G: Grants> Checker<G> {
         module: &ModuleConfig,
         cookie: &str,
         live: &Live,
-        headers: &HeaderMap,
         deadline: Instant,
     ) -> Decision {
         let inner = &self.inner;
         if !module.admits(&live.kind) {
             return Decision::Refused;
-        }
-        if let Some(audiences) = inner.config.paired_audiences(module) {
-            match single_header(headers, SOURCE_PROFILE_HEADER) {
-                Ok(None) => {}
-                Ok(Some(value)) if valid_source_profile_header(value) => {
-                    return self.paired_call(cookie, live, audiences, deadline).await;
-                }
-                _ => return Decision::Refused,
-            }
         }
         let Some(audience) = inner.config.module_audience(module) else {
             return Decision::Refused;
@@ -354,85 +328,6 @@ impl<G: Grants> Checker<G> {
             Ok(Ok(())) | Err(_) => single_decision(&inner.store, cookie, audience),
         }
     }
-
-    async fn paired_call(
-        &self,
-        cookie: &str,
-        live: &Live,
-        audiences: [&str; 2],
-        deadline: Instant,
-    ) -> Decision {
-        let inner = &self.inner;
-        let (now, grants) = match inner.store.checked_access(cookie, audiences) {
-            CheckedAccess::Present { now, grants } => (now, grants),
-            CheckedAccess::Gone => return Decision::Expired,
-            CheckedAccess::Missing => return Decision::Refused,
-        };
-        let valid = grants.iter().all(|access| access.expires_at > now);
-        let renew_before = renew_before(&inner.config);
-        if grants[0].retry_after.is_some_and(|after| after > now)
-            || grants
-                .iter()
-                .all(|access| now < access.renew_at(renew_before))
-        {
-            return pair_decision(&inner.store, cookie, audiences);
-        }
-        let held = match live.renewal.clone().try_lock_owned() {
-            Ok(held) => held,
-            Err(_) if valid => return pair_decision(&inner.store, cookie, audiences),
-            Err(_) => {
-                let Ok(held) = timeout_at(deadline, live.renewal.clone().lock_owned()).await else {
-                    return pair_decision(&inner.store, cookie, audiences);
-                };
-                held
-            }
-        };
-        // A disconnected request drops its wait. The owner of the refresh
-        // lock still settles the grant the issuer might already have rotated.
-        let inner = inner.clone();
-        let renewal_cookie = Zeroizing::new(cookie.to_owned());
-        let renewal_audiences = audiences.map(str::to_owned);
-        let kind = live.kind.clone();
-        let renewal = tokio::spawn(async move {
-            let _held = held;
-            renew_pair(&inner, &renewal_cookie, &renewal_audiences, &kind, deadline).await;
-        });
-        match timeout_at(deadline, renewal).await {
-            Ok(Err(error)) => {
-                tracing::error!(
-                    panicked = error.is_panic(),
-                    "a paired session renewal task failed"
-                );
-                Decision::Unavailable
-            }
-            Ok(Ok(())) | Err(_) => pair_decision(&self.inner.store, cookie, audiences),
-        }
-    }
-}
-
-/// Check only header framing. Casework decides whether this source profile is
-/// meaningful and authorized for the request.
-fn valid_source_profile_header(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_graphic() && byte != b',')
-}
-
-fn pair_decision(store: &Store, cookie: &str, audiences: [&str; 2]) -> Decision {
-    match store.checked_access(cookie, audiences) {
-        CheckedAccess::Gone => Decision::Expired,
-        CheckedAccess::Missing => Decision::Refused,
-        CheckedAccess::Present {
-            now,
-            grants: [primary, source],
-        } if primary.expires_at > now && source.expires_at > now => Decision::AllowPair {
-            authorization: primary.token,
-            source_authorization: source.token,
-        },
-        CheckedAccess::Present { .. } => Decision::Unavailable,
-    }
 }
 
 fn single_decision(store: &Store, cookie: &str, audience: &str) -> Decision {
@@ -444,55 +339,6 @@ fn single_decision(store: &Store, cookie: &str, audience: &str) -> Decision {
             grants: [access],
         } if access.expires_at > now => Decision::allow(Some(access.token)),
         CheckedAccess::Present { .. } => Decision::Unavailable,
-    }
-}
-
-/// Renew at most once per audience under the session's single-flight lock.
-/// Observe current expiries between attempts, since either one can pass while
-/// an issuer request is in progress.
-async fn renew_pair<G: Grants>(
-    inner: &Inner<G>,
-    cookie: &str,
-    audiences: &[String; 2],
-    kind: &str,
-    deadline: Instant,
-) {
-    let audiences = audiences.each_ref().map(String::as_str);
-    let early_budget = Duration::from_millis(inner.config.issuer.timeout_milliseconds.get());
-    let renew_before = renew_before(&inner.config);
-    let mut attempted = [false; 2];
-    for _ in 0..audiences.len() {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return;
-        }
-        let CheckedAccess::Present { now, grants } = inner.store.checked_access(cookie, audiences)
-        else {
-            return;
-        };
-        let pending = || {
-            grants
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| !attempted[*index])
-        };
-        let next = pending()
-            .find(|(_, grant)| grant.expires_at <= now)
-            .or_else(|| {
-                (remaining >= early_budget)
-                    .then(|| pending().find(|(_, grant)| grant.renew_at(renew_before) <= now))
-                    .flatten()
-            });
-        let Some((index, _)) = next else {
-            return;
-        };
-        if !matches!(
-            renew_locked(inner, cookie, audiences[index], kind).await,
-            Renewal::Continue
-        ) {
-            return;
-        }
-        attempted[index] = true;
     }
 }
 
@@ -529,38 +375,33 @@ async fn renew<G: Grants>(
     }
 }
 
-async fn renew_locked<G: Grants>(
-    inner: &Inner<G>,
-    cookie: &str,
-    audience: &str,
-    kind: &str,
-) -> Renewal {
+async fn renew_locked<G: Grants>(inner: &Inner<G>, cookie: &str, audience: &str, kind: &str) {
     let store = &inner.store;
     let CheckedAccess::Present {
         now,
         grants: [access],
     } = store.checked_access(cookie, [audience])
     else {
-        return Renewal::Stop;
+        return;
     };
     if now < access.renew_at(renew_before(&inner.config)) {
-        return Renewal::Continue;
+        return;
     }
     if access.retry_after.is_some_and(|after| after > now) {
-        return Renewal::Stop;
+        return;
     }
     let Some(refresh_token) = store.refresh_token(cookie, audience) else {
-        return Renewal::Continue;
+        return;
     };
     let Ok(permit) = inner.refresh_permits.try_acquire() else {
-        return Renewal::Stop;
+        return;
     };
     let result = inner.grants.refresh(kind, &refresh_token, audience).await;
     drop(permit);
     match result {
         Ok(renewed) => {
             match store.apply_renewed(cookie, audience, renewed) {
-                Ok(()) => Renewal::Continue,
+                Ok(()) => {}
                 Err(gone) => {
                     // The session ended during the renewal. The rotated
                     // refresh token would stay live at the issuer, so it goes
@@ -569,7 +410,6 @@ async fn renew_locked<G: Grants>(
                     if let Some(rotated) = gone.refresh_token {
                         store.revoke_later(kind, vec![rotated]);
                     }
-                    Renewal::Stop
                 }
             }
         }
@@ -578,11 +418,9 @@ async fn renew_locked<G: Grants>(
                 store.release(&session);
                 record_ended(inner, &session).await;
             }
-            Renewal::Stop
         }
         Err(GrantError::Unavailable) => {
             store.note_unavailable(cookie);
-            Renewal::Stop
         }
     }
 }
@@ -772,6 +610,7 @@ mod tests {
     use crate::clock::{Clock, ManualClock};
     use crate::grants::fake::FakeIssuer;
     use crate::store::{random_token, Access, AudienceGrant, Session};
+    use crate::wire::SOURCE_AUTHORIZATION_HEADER;
 
     const PERSON: &str = "https://api.example/person";
     const CASEWORK: &str = "https://casework.example/api";
@@ -822,7 +661,14 @@ mod tests {
         }
 
         fn build(text: &str, refresh_limit: Option<usize>) -> Self {
-            let config = Arc::new(crate::config::tests::load(text).expect("config"));
+            Self::with_config(
+                crate::config::tests::load(text).expect("config"),
+                refresh_limit,
+            )
+        }
+
+        fn with_config(config: RuntimeConfig, refresh_limit: Option<usize>) -> Self {
+            let config = Arc::new(config);
             let clock = Arc::new(ManualClock::new());
             let issuer = FakeIssuer::new(clock.clone());
             let (ended, revoker) = crate::revoker::channel(16);
@@ -905,21 +751,6 @@ mod tests {
                 .authorization_header_value()
         }
 
-        fn set_lifetime(&self, cookie: &str, audience: &str, lifetime: Duration) {
-            let (access_token, _, refresh_token) = self.issuer.sign_in(audience);
-            self.store
-                .apply_renewed(
-                    cookie,
-                    audience,
-                    crate::grants::Renewed {
-                        access_token,
-                        expires_at: self.clock.now() + lifetime,
-                        refresh_token: Some(refresh_token),
-                    },
-                )
-                .expect("live session");
-        }
-
         async fn paired_get(&self, cookie: &str) -> Reply {
             let cookie = self.cookie_header(cookie);
             self.call(
@@ -969,352 +800,112 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_a_paired_casework_check_with_one_source_profile_returns_the_source_bearer() {
-        const SOURCE: &str = "registry-source-authorization";
-        const PROFILE: &str = "registry-source-profile";
-        let harness = Harness::with_document(&crate::config::tests::paired_document());
-        let cookie = harness.sign_in("staff");
-        let header = harness.cookie_header(&cookie);
-        let casework = "/check/api/casework/v1/review-tasks?accessProfile=staff";
-        let target =
-            "/check/api/casework/v1/review-tasks/72529803-64e2-4e56-8813-396c7b5c97a1/context";
-        for path in [casework, target] {
-            let reply = harness
-                .call(
-                    "GET",
-                    path,
-                    &[
-                        ("cookie", &header),
-                        (PROFILE, "source-reader"),
-                        (SOURCE, "Bearer caller"),
-                    ],
-                )
-                .await;
-            assert_eq!(reply.status, StatusCode::OK);
-            assert_eq!(
-                reply.authorization(),
-                Some(harness.bearer(&cookie, CASEWORK))
-            );
-            assert_eq!(
-                reply.headers.get(SOURCE),
-                Some(&harness.bearer(&cookie, PERSON))
-            );
-            assert_eq!(
-                reply.header("x-envoy-auth-headers-to-remove"),
-                Some("cookie")
-            );
-        }
-        for path in [casework, "/check/api/registry/v1/records", "/check/staff/"] {
-            let reply = harness
-                .call(
-                    "GET",
-                    path,
-                    &[("cookie", &header), (SOURCE, "Bearer caller")],
-                )
-                .await;
-            assert_eq!(reply.status, StatusCode::OK);
-            assert!(reply.headers.get(SOURCE).is_none());
-        }
-        let long = "x".repeat(129);
-        for bad in [
-            vec![(PROFILE, "")],
-            vec![(PROFILE, " ")],
-            vec![(PROFILE, "one,two")],
-            vec![(PROFILE, "one\ttwo")],
-            vec![(PROFILE, long.as_str())],
-            vec![(PROFILE, "one"), (PROFILE, "two")],
-        ] {
-            let mut headers = vec![("cookie", header.as_str())];
-            headers.extend(bad);
-            let reply = harness.call("GET", casework, &headers).await;
-            assert_problem(&reply, StatusCode::FORBIDDEN, "session.refused");
-            assert!(reply.headers.get(SOURCE).is_none());
-        }
-        assert_eq!(harness.get(&cookie, casework).await.status, StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn an_unavailable_expired_source_sends_neither_bearer_and_keeps_the_session() {
-        let harness = Harness::with_document(&crate::config::tests::paired_document());
-        let cookie = harness.sign_in("staff");
-        let initial = harness.issuer.sign_in(PERSON);
-        harness
-            .store
-            .apply_renewed(
-                &cookie,
-                PERSON,
-                crate::grants::Renewed {
-                    access_token: initial.0,
-                    expires_at: harness.clock.now(),
-                    refresh_token: Some(initial.2),
-                },
+    async fn a_direct_pair_request_is_refused_before_refresh() {
+        let config = RuntimeConfig::loader(crate::config::tests::TEST_PRODUCTION)
+            .parse_str::<RuntimeConfig>(&crate::config::tests::paired_document(), |_| None)
+            .expect("the paired model can be constructed outside the owning loader")
+            .config;
+        let harness = Harness::with_config(config, None);
+        let no_cookie = harness
+            .call(
+                "GET",
+                "/check/api/casework/v1/review-tasks",
+                &[(SOURCE_PROFILE_HEADER, "")],
             )
-            .expect("live session");
-        harness.issuer.set_unavailable(true);
-        let header = harness.cookie_header(&cookie);
-        let casework = "/check/api/casework/v1/review-tasks";
-        let headers = [
-            ("cookie", header.as_str()),
-            ("registry-source-profile", "source-reader"),
-        ];
-        let reply = harness.call("GET", casework, &headers).await;
-        assert_problem(
-            &reply,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "session.unavailable",
-        );
-        assert!(reply.headers.get("registry-source-authorization").is_none());
-        assert_eq!(harness.get(&cookie, casework).await.status, StatusCode::OK);
-        assert_eq!(
-            harness.call("GET", casework, &headers).await.status,
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-        assert_eq!(harness.issuer.refresh_calls(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_failed_expired_refresh_preserves_backoff_when_both_grants_are_due() {
-        let harness = Harness::with_document(&crate::config::tests::paired_document());
-        let cookie = harness.sign_in("staff");
-        harness.set_lifetime(&cookie, PERSON, Duration::from_secs(5));
-        harness.set_lifetime(&cookie, CASEWORK, Duration::from_secs(60));
-        harness.clock.advance(Duration::from_secs(40));
-        harness.issuer.fail_next_refresh();
-
-        for _ in 0..2 {
-            let reply = harness.paired_get(&cookie).await;
-            assert_problem(
-                &reply,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "session.unavailable",
-            );
-            assert!(!reply.headers.contains_key(SOURCE_AUTHORIZATION_HEADER));
-            assert_eq!(harness.issuer.refresh_resources(), [PERSON]);
-        }
-
-        harness.clock.advance(Duration::from_secs(5));
-        let reply = harness.paired_get(&cookie).await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert!(reply.headers.contains_key(SOURCE_AUTHORIZATION_HEADER));
-        assert_eq!(
-            harness.issuer.refresh_resources(),
-            [PERSON, PERSON, CASEWORK]
-        );
-    }
-
-    #[tokio::test]
-    async fn isolation_an_expired_unrefreshable_source_ends_the_session_during_backoff() {
-        let harness = Harness::with_document(&crate::config::tests::paired_document());
-        let cookie = harness.sign_in_with("staff", false);
-        harness.set_lifetime(&cookie, CASEWORK, Duration::from_secs(900));
-        let sibling = harness
-            .store
-            .refresh_token(&cookie, CASEWORK)
-            .expect("sibling grant");
-        harness.clock.advance(Duration::from_secs(301));
-        harness.store.note_unavailable(&cookie);
-        let reply = harness.paired_get(&cookie).await;
-        assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
-        assert!(!reply.headers.contains_key(SOURCE_AUTHORIZATION_HEADER));
-        assert!(harness.store.live(&cookie).is_none());
-        assert_eq!(harness.issuer.refresh_calls(), 0);
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !harness.issuer.family_revoked(&sibling) {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("a sibling grant was revoked");
-    }
-
-    #[tokio::test]
-    async fn isolation_a_live_staff_session_missing_the_configured_source_is_refused() {
-        let harness = Harness::with_document(&crate::config::tests::paired_document());
-        let cookie = random_token().expect("cookie");
-        let now = harness.clock.now();
-        let (access_token, expires_at, refresh_token) = harness.issuer.sign_in(CASEWORK);
-        let session = Session::new(
-            "staff".to_owned(),
-            "https://id.example".to_owned(),
-            "fixture-staff".to_owned(),
-            Map::new(),
-            vec![AudienceGrant {
-                audience: CASEWORK.to_owned(),
-                access_token,
-                expires_at,
-                issued_at: now,
-                refresh_token: Some(refresh_token),
-            }],
-            now + Duration::from_secs(900),
-        );
-        let _ = harness.store.insert(&cookie, session).expect("room");
-        let refused = harness.paired_get(&cookie).await;
-        assert_problem(&refused, StatusCode::FORBIDDEN, "session.refused");
-        assert!(!refused.headers.contains_key(SOURCE_AUTHORIZATION_HEADER));
-        assert!(harness.store.live(&cookie).is_some());
-        assert_eq!(harness.issuer.refresh_calls(), 0);
-        assert_eq!(
-            harness
-                .get(&cookie, "/check/api/casework/v1/review-tasks")
-                .await
-                .status,
-            StatusCode::OK
-        );
-    }
-
-    #[tokio::test]
-    async fn the_expired_grant_renews_before_an_early_grant_for_either_audience() {
-        for (expired, early) in [(CASEWORK, PERSON), (PERSON, CASEWORK)] {
-            let harness = Harness::with_document(&crate::config::tests::paired_document());
+            .await;
+        assert_problem(&no_cookie, StatusCode::FORBIDDEN, "session.refused");
+        for age in [0, 301] {
             let cookie = harness.sign_in("staff");
-            harness.set_lifetime(&cookie, expired, Duration::from_secs(5));
-            harness.set_lifetime(&cookie, early, Duration::from_secs(60));
-            harness.clock.advance(Duration::from_secs(40));
+            harness.clock.advance(Duration::from_secs(age));
             let reply = harness.paired_get(&cookie).await;
-            assert_eq!(reply.status, StatusCode::OK);
-            assert!(reply.headers.contains_key(SOURCE_AUTHORIZATION_HEADER));
-            assert_eq!(harness.issuer.refresh_resources(), [expired, early]);
+            assert_problem(&reply, StatusCode::FORBIDDEN, "session.refused");
+            assert!(reply.authorization().is_none());
+            assert!(!reply.headers.contains_key(SOURCE_AUTHORIZATION_HEADER));
+            assert!(harness.issuer.refresh_resources().is_empty());
         }
-    }
 
-    fn spawn_pair(harness: &Harness, cookie: &str) -> tokio::task::JoinHandle<Response> {
-        let router = harness.router.clone();
-        let request = Request::builder()
-            .uri("/check/api/casework/v1/review-tasks")
-            .header("cookie", harness.cookie_header(cookie))
-            .header(SOURCE_PROFILE_HEADER, "source-reader")
-            .body(Body::empty())
-            .expect("request");
-        tokio::spawn(async move { router.oneshot(request).await.expect("response") })
-    }
+        // A forged selector on an independently configured ordinary Casework
+        // route must not turn into an ordinary direct check.
+        let ordinary_harness = Harness::new();
+        let cookie = ordinary_harness.sign_in("staff");
+        assert_problem(
+            &ordinary_harness.paired_get(&cookie).await,
+            StatusCode::FORBIDDEN,
+            "session.refused",
+        );
 
-    async fn wait_for_refreshes(issuer: &FakeIssuer, count: usize) {
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while issuer.refresh_resources().len() < count {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the fixture reached the renewal gate");
+        let cookie = harness.sign_in("staff");
+        let ordinary = harness
+            .get(&cookie, "/check/api/casework/v1/review-tasks")
+            .await;
+        assert_eq!(
+            ordinary.authorization(),
+            Some(harness.bearer(&cookie, CASEWORK))
+        );
+        assert!(!ordinary.headers.contains_key(SOURCE_AUTHORIZATION_HEADER));
+        assert_eq!(
+            ordinary.header("x-envoy-auth-headers-to-remove"),
+            Some("cookie,registry-source-authorization")
+        );
     }
 
     #[tokio::test]
-    async fn concurrent_paired_checks_share_one_refresh_per_expired_audience() {
-        let harness = Harness::with_document(&crate::config::tests::paired_document());
-        let cookie = harness.sign_in("staff");
-        harness.clock.advance(Duration::from_secs(301));
-        harness.issuer.close_gate();
-        let requests: Vec<_> = (0..5).map(|_| spawn_pair(&harness, &cookie)).collect();
-        wait_for_refreshes(&harness.issuer, 1).await;
-        harness.issuer.open_gate();
-        for request in requests {
-            let reply = reply_of(request).await;
-            assert_eq!(reply.status, StatusCode::OK);
+    async fn source_selection_stops_at_the_check_before_renewal() {
+        let document = include_str!("../tests/gateway/runtime.yaml")
+            .replace("    sourceModule: registry\n", "");
+        let generic = document.replace(
+            "id: casework\n    product: casework\n",
+            "id: review-compat\n",
+        );
+        for runtime in [&document, &generic] {
+            let harness = Harness::with_document(runtime);
+            let generated = crate::gateway::generate(&harness.config).expect("gateway fragments");
+            let fragment = generated
+                .iter()
+                .find(|file| file.name == "http-filters.yaml")
+                .expect("HTTP filters");
+            let filters = registry_platform_yaml::Reader::new(fragment.name)
+                .scan(fragment.content.as_bytes())
+                .expect("valid filters")
+                .expect("filter document")
+                .to_json_value();
+            let patterns = filters
+                .pointer("/2/typed_config/allowed_headers/patterns")
+                .and_then(Value::as_array)
+                .expect("authorization request allow-list");
+            let forwarded = |name: &str| patterns.iter().any(|pattern| pattern["exact"] == name);
+            let cookie = harness.sign_in("staff");
+            let cookie_header = harness.cookie_header(&cookie);
+            harness.clock.advance(Duration::from_secs(301));
+            let mut admitted_upstreams = 0;
+            let path = "/check/api/casework/v1/review-tasks";
+            for selector in ["source-reader", ""] {
+                let headers = [
+                    ("cookie", cookie_header.as_str()),
+                    (SOURCE_PROFILE_HEADER, selector),
+                ];
+                let forwarded_headers: Vec<_> = headers
+                    .into_iter()
+                    .filter(|(name, _)| forwarded(name))
+                    .collect();
+                let reply = harness.call("GET", path, &forwarded_headers).await;
+                // Model Envoy dispatch: only a successful check admits the upstream.
+                admitted_upstreams += usize::from(reply.status.is_success());
+                assert_problem(&reply, StatusCode::FORBIDDEN, "session.refused");
+                assert!(!reply.headers.contains_key(SOURCE_AUTHORIZATION_HEADER));
+                assert!(harness.issuer.refresh_resources().is_empty());
+            }
+            assert_eq!(admitted_upstreams, 0);
+
+            let ordinary = harness.get(&cookie, path).await;
+            assert_eq!(ordinary.status, StatusCode::OK);
             assert_eq!(
-                reply.authorization(),
+                ordinary.authorization(),
                 Some(harness.bearer(&cookie, CASEWORK))
             );
-            assert_eq!(
-                reply.headers.get(SOURCE_AUTHORIZATION_HEADER),
-                Some(&harness.bearer(&cookie, PERSON))
-            );
+            assert!(!ordinary.headers.contains_key(SOURCE_AUTHORIZATION_HEADER));
+            assert_eq!(harness.issuer.refresh_resources(), [CASEWORK]);
         }
-        assert_eq!(harness.issuer.refresh_resources(), [CASEWORK, PERSON]);
-    }
-
-    #[tokio::test]
-    async fn expiry_during_the_second_refresh_is_rechecked_before_any_bearer_is_returned() {
-        for session_ends in [false, true] {
-            let harness = Harness::with_document(&crate::config::tests::paired_document());
-            let cookie = harness.sign_in("staff");
-            let old_source = harness
-                .store
-                .refresh_token(&cookie, PERSON)
-                .expect("source grant");
-            harness.clock.advance(Duration::from_secs(301));
-            harness.issuer.close_gate_for(PERSON);
-            let request = spawn_pair(&harness, &cookie);
-            wait_for_refreshes(&harness.issuer, 2).await;
-            let seconds = if session_ends {
-                harness.config.session.absolute_lifetime_seconds.get()
-            } else {
-                301
-            };
-            harness.clock.advance(Duration::from_secs(seconds));
-            harness.issuer.open_gate();
-            let reply = reply_of(request).await;
-            let (status, code) = if session_ends {
-                (StatusCode::UNAUTHORIZED, "session.expired")
-            } else {
-                (StatusCode::SERVICE_UNAVAILABLE, "session.unavailable")
-            };
-            assert_problem(&reply, status, code);
-            assert!(!reply.headers.contains_key(SOURCE_AUTHORIZATION_HEADER));
-            if session_ends {
-                tokio::time::timeout(Duration::from_secs(2), async {
-                    while !harness.issuer.family_revoked(&old_source) {
-                        tokio::task::yield_now().await;
-                    }
-                })
-                .await
-                .expect("the source family was revoked");
-            } else {
-                assert_eq!(harness.paired_get(&cookie).await.status, StatusCode::OK);
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn a_check_deadline_leaves_the_in_flight_rotation_to_finish() {
-        let harness = Harness::with_document(&crate::config::tests::paired_document());
-        let cookie = harness.sign_in("staff");
-        harness.clock.advance(Duration::from_secs(301));
-        let previous = harness.bearer(&cookie, CASEWORK);
-        harness.issuer.close_gate_for(CASEWORK);
-        let request = spawn_pair(&harness, &cookie);
-        wait_for_refreshes(&harness.issuer, 1).await;
-        let reply = tokio::time::timeout(Duration::from_secs(4), reply_of(request))
-            .await
-            .expect("check answered within its budget");
-        assert_problem(
-            &reply,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "session.unavailable",
-        );
-        assert!(!reply.headers.contains_key(SOURCE_AUTHORIZATION_HEADER));
-        assert_eq!(harness.issuer.refresh_resources(), [CASEWORK]);
-        harness.issuer.open_gate();
-        let later = harness.paired_get(&cookie).await;
-        assert_eq!(later.status, StatusCode::OK);
-        assert!(later.authorization().is_some_and(|token| token != previous));
-        assert_eq!(harness.issuer.refresh_resources(), [CASEWORK, PERSON]);
-        harness.clock.advance(Duration::from_secs(301));
-        assert_eq!(harness.paired_get(&cookie).await.status, StatusCode::OK);
-        assert_eq!(
-            harness.issuer.refresh_resources(),
-            [CASEWORK, PERSON, CASEWORK, PERSON]
-        );
-    }
-
-    #[tokio::test]
-    async fn an_optional_second_refresh_is_skipped_if_its_attempt_does_not_fit() {
-        let text = crate::config::tests::paired_document()
-            .replace("issuer:\n", "issuer:\n  attemptTimeoutMilliseconds: 2980\n");
-        let harness = Harness::with_document(&text);
-        let cookie = harness.sign_in("staff");
-        harness.set_lifetime(&cookie, PERSON, Duration::from_secs(5));
-        harness.set_lifetime(&cookie, CASEWORK, Duration::from_secs(60));
-        harness.clock.advance(Duration::from_secs(40));
-        let original = harness.bearer(&cookie, CASEWORK);
-        harness.issuer.close_gate_for(PERSON);
-        let request = spawn_pair(&harness, &cookie);
-        wait_for_refreshes(&harness.issuer, 1).await;
-        tokio::time::sleep(Duration::from_millis(25)).await;
-        harness.issuer.open_gate();
-        let reply = reply_of(request).await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(reply.authorization(), Some(original));
-        assert_eq!(harness.issuer.refresh_resources(), [PERSON]);
     }
 
     /// A module route is called by scripts that cannot follow a sign-in
@@ -2357,7 +1948,6 @@ mod tests {
                 module,
                 &cookie,
                 &live,
-                &HeaderMap::new(),
                 Instant::now() + Duration::from_secs(3),
             )
             .await;

@@ -808,16 +808,6 @@
     "ReminderDestinationConfig": {
       "additionalProperties": false,
       "description": "Fallback destination for reminder delivery.",
-      "if": {
-        "properties": {
-          "transport": {
-            "const": "private-network-plaintext"
-          }
-        },
-        "required": [
-          "transport"
-        ]
-      },
       "properties": {
         "allowedPrivateCidrs": {
           "default": [],
@@ -845,7 +835,10 @@
         },
         "transport": {
           "$ref": "#/$defs/DestinationTransport",
-          "description": "Shared by the fallback and every purpose. HTTPS and loopback HTTP\nkeep their defaults. Private HTTP requires an explicit selection.",
+          "description": "Shared by the fallback and every purpose. HTTPS and loopback HTTP\nkeep their defaults.",
+          "not": {
+            "const": "private-network-plaintext"
+          },
           "x-registry-explicit-production": [
             "platform.posture.destination-private-plaintext"
           ]
@@ -859,16 +852,6 @@
         "url",
         "hmacSha256KeyRef"
       ],
-      "then": {
-        "properties": {
-          "allowedPrivateCidrs": {
-            "minItems": 1
-          }
-        },
-        "required": [
-          "allowedPrivateCidrs"
-        ]
-      },
       "type": "object"
     },
     "ReminderPurposeDestinationConfig": {

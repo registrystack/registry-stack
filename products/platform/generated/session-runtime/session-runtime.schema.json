@@ -342,31 +342,6 @@
               "product"
             ]
           }
-        },
-        {
-          "if": {
-            "required": [
-              "sourceModule"
-            ]
-          },
-          "then": {
-            "properties": {
-              "product": {
-                "const": "casework"
-              },
-              "upstream": {
-                "properties": {
-                  "keepHostFilters": {
-                    "maxItems": 0
-                  }
-                }
-              }
-            },
-            "required": [
-              "product",
-              "signIns"
-            ]
-          }
         }
       ],
       "description": "A product or host-specific module reached under one path prefix.",
@@ -387,6 +362,11 @@
             "pattern": "/$"
           }
         }
+      },
+      "not": {
+        "required": [
+          "sourceModule"
+        ]
       },
       "properties": {
         "audience": {
@@ -419,7 +399,7 @@
         },
         "sourceModule": {
           "$ref": "#/$defs/LocalId",
-          "description": "The BReg module supplying a Casework route's separate human source\ncredential. The reference is a module id in this file."
+          "description": "Reserved BReg source reference. Session pairing is withheld."
         },
         "upstream": {
           "$ref": "#/$defs/UpstreamConfig",

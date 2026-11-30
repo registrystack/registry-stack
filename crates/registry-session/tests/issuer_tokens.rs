@@ -204,12 +204,7 @@ async fn a_paired_sign_in_refuses_a_token_that_adds_another_audience() {
 
 fn paired_options() -> Options {
     Options {
-        edit: Box::new(|text| {
-            text.replace(
-                "product: casework\n",
-                "product: casework\n    sourceModule: breg\n",
-            )
-        }),
+        legacy_pair: true,
         ..Options::default()
     }
 }

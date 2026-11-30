@@ -136,10 +136,8 @@ In development, the public and metrics listeners add `Registry-Posture: developm
   grant with 15 minutes or less left.
 - `audit`: `hashKeyRef`, a key you generate with `openssl rand -hex 32`, plus either a file
   `path` or `destination: stdout`.
-- `destinations`: where reminders and the hook events your policy names are delivered. If you
-  configure private-network HTTP for reminders, put the transport and CIDRs on the shared
-  [reminder destination](../../reference/scheduling-configuration/#reminder-destination). Review
-  the explicit production setting in the check report before deploying.
+- `destinations` names the receivers for reminders and hook events. Use verified HTTPS for
+  reminders beyond loopback.
 
 [Scheduling configuration](../../reference/scheduling-configuration/) lists every key and default.
 

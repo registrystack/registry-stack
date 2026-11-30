@@ -415,6 +415,12 @@ async fn native_url_delivery_keeps_exact_bytes_tightened_budgets_and_expired_lea
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].1, bytes);
     let (headers, body) = &requests[0];
+    for credential_header in ["authorization", "proxy-authorization", "cookie"] {
+        assert!(
+            !headers.contains_key(credential_header),
+            "signed loopback delivery must omit {credential_header}"
+        );
+    }
     let application_headers = headers
         .keys()
         .map(|name| name.as_str())

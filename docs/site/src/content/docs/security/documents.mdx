@@ -124,6 +124,7 @@ Findings name the member and rule.
     disabled_content_verification_requires_declared_development,
     a_non_loopback_plaintext_hook_destination_is_refused_in_both_postures,
     explicit_private_signed_hook_loads_in_both_postures,
+    production_requires_each_private_hook_destination_to_opt_in,
     private_hook_settings_have_positioned_offline_diagnostics,
     signed_hook_configuration_refuses_bearer_and_custom_headers,
     shared_runtime_loader_refuses_environment_expressions_in_secret_references;
@@ -137,18 +138,22 @@ Use one posture across a deployment. Development responses carry
 `Registry-Posture: development`, which the Document Store Rust client refuses. Development can
 approve finalized versions with `contentVerification: {type: disabled}`.
 Loopback HTTP storage, verifier and hook URLs are valid in either posture.
-If you set a signed hook's `transport` to `private-network-plaintext`, list the receiver's canonical
-RFC 1918, RFC 6598, or IPv6 unique local ranges in `allowedPrivateCidrs`.
-The worker checks every resolved address against these ranges and pins the connection to a checked address.
+For each signed observer destination that needs HTTP beyond loopback, set
+`transport: private-network-plaintext` and list the receiver's canonical RFC 1918, RFC 6598, or
+IPv6 unique local ranges in `allowedPrivateCidrs` under that destination's own
+`destinations.hooks` entry. The worker checks every resolved address against those ranges and
+pins the connection to a checked address.
 
-Use private HTTP only when you trust the receiver, intermediaries, and network path in both
-directions to keep the event confidential and the acknowledgement intact. Standard Webhooks
-authenticates the request to the receiver. An empty successful HTTP response counts as an unsigned
-acknowledgement. A successful delivery can erase the retained event payload once its sibling
-deliveries have drained.
+Custody identifiers and event times can identify or reveal activity about a person when linked
+with other records. Private HTTP provides neither confidentiality nor receiver authentication.
+Standard Webhooks authenticates the request to the receiver. An empty successful HTTP response
+counts as an unsigned acknowledgement. A successful delivery can erase the retained event
+payload once its sibling deliveries have drained.
 Production refuses development-marked observer responses before accepting an acknowledgement.
-For authenticated acknowledgements, use verified HTTPS to the receiver or to a trusted TLS
-termination point with a protected downstream path. Configure the receiver to acknowledge only
+Prefer verified HTTPS to the receiver or to a trusted TLS termination point with a protected
+downstream path. Use private HTTP only when you trust the receiver, intermediaries, and
+network path in both directions to keep the event confidential and the acknowledgement intact.
+Configure the receiver to acknowledge only
 after the acceptance you rely on, such as durably queuing the event.
 
 Signed hook deliveries use the same canonical envelope in both postures.
@@ -375,6 +380,7 @@ Related rows are the neighbouring enforced behaviour, not the residual itself.
 - Consequence: the observer learns that a document exists, when it became ready or was rejected,
   and when grants on it change, keyed by stable ids.
   No event carries content, label, media type, name or subject.
+  Those identifiers and event times can still be linked to a person using other records.
 - Mitigation: obligation 8.
 - Related: DOCUMENTS-SEC-48 to DOCUMENTS-SEC-53.
 

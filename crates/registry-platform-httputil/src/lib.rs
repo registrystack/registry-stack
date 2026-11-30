@@ -819,6 +819,40 @@ enum PlaintextFetch {
 }
 
 /// A pinned GET whose method, URL, headers, and body cannot be changed.
+///
+/// Callers cannot add headers or a body, or extract the underlying builder.
+///
+/// ```compile_fail,E0599
+/// use registry_platform_httputil::ReadOnlyFetch;
+///
+/// fn add_header(fetch: ReadOnlyFetch) {
+///     let _ = fetch.header("x-example", "fixture");
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use registry_platform_httputil::ReadOnlyFetch;
+///
+/// fn add_body(fetch: ReadOnlyFetch) {
+///     let _ = fetch.body("fixture");
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use registry_platform_httputil::ReadOnlyFetch;
+///
+/// fn extract_builder(fetch: ReadOnlyFetch) {
+///     let _ = fetch.build_split();
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// use registry_platform_httputil::ReadOnlyFetch;
+///
+/// fn access_inner_builder(fetch: ReadOnlyFetch) {
+///     let _ = fetch.0;
+/// }
+/// ```
 pub struct ReadOnlyFetch(reqwest::RequestBuilder);
 
 impl ReadOnlyFetch {
@@ -1352,6 +1386,37 @@ mod tests {
             .expect("a certificate the named private CA signed is accepted");
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.text().await.expect("response body"), "private-ca");
+    }
+
+    #[tokio::test]
+    async fn https_only_credential_post_client_refuses_http_before_connecting() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+        listener.set_nonblocking(true).expect("set nonblocking");
+        let address = listener.local_addr().expect("listener address");
+        let https_url = reqwest::Url::parse(&format!("https://{address}/token")).expect("HTTPS URL");
+        let http_url = reqwest::Url::parse(&format!("http://{address}/token")).expect("HTTP URL");
+        let validated = FetchUrlPolicy::https_or_loopback()
+            .validate_dns_pinned_for_immediate_fetch(&https_url)
+            .expect("HTTPS loopback is allowed");
+        let timeout = Duration::from_secs(1);
+        let (client, request) = validated
+            .immediate_post_with_outbound_options(timeout, timeout, None, None)
+            .expect("HTTPS credential POST builder")
+            .build_split();
+        let request = request.expect("HTTPS credential POST builds");
+        assert_eq!(request.method(), reqwest::Method::POST);
+        assert_eq!(request.url(), &https_url);
+
+        let error = client
+            .post(http_url)
+            .send()
+            .await
+            .expect_err("HTTPS-only client refuses a credential-free HTTP POST");
+        assert!(error.is_builder(), "{error:?}");
+        assert!(matches!(
+            listener.accept(),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+        ));
     }
 
     #[tokio::test]
@@ -2561,6 +2626,25 @@ mod tests {
             .expect("HTTPS is allowed");
         validated.url.set_scheme("http").expect("scheme changes");
         assert!(validated.immediate_get().is_err());
+        let timeout = Duration::from_secs(1);
+        assert!(validated
+            .immediate_post_with_outbound_options(timeout, timeout, None, None)
+            .is_err());
+        assert!(validated.read_only_get(timeout, &[]).is_err());
+    }
+
+    #[test]
+    fn validated_loopback_http_cannot_be_reused_for_https() {
+        let url = reqwest::Url::parse("http://127.0.0.1:8080/token").expect("url parses");
+        let mut validated = FetchUrlPolicy::https_or_loopback()
+            .validate_dns_pinned_for_immediate_fetch(&url)
+            .expect("HTTP loopback is allowed");
+        validated.url.set_scheme("https").expect("scheme changes");
+        let timeout = Duration::from_secs(1);
+        assert!(validated
+            .immediate_post_with_outbound_options(timeout, timeout, None, None)
+            .is_err());
+        assert!(validated.read_only_get(timeout, &[]).is_err());
     }
 
     #[test]

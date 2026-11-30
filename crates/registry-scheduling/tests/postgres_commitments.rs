@@ -2309,6 +2309,19 @@ async fn hook_delivery_requires_the_workers_posture_to_match() {
             ));
         }
     }
+
+    let requests = destination.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    // The shared assertion checks the complete header set, excluding HTTP framing.
+    let content = signed_webhook_content(&request.headers, &request.body);
+    verify(
+        &webhook_keys(b"0123456789abcdef0123456789abcdef"),
+        content,
+        std::time::SystemTime::now(),
+        DELIVERY_TOLERANCE,
+    )
+    .expect("the loopback request has a valid signature and only protocol headers");
 }
 
 #[tokio::test]

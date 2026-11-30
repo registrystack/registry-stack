@@ -236,8 +236,8 @@ decisions:
     subject: Reminder purposes share one outbound transport
     decision: >-
       The fallback and every typed reminder purpose use the same origin and
-      destination transport selection. Scheduling admits non-loopback HTTP
-      only with the explicit private transport and an applicable CIDR list.
+      destination transport selection. Scheduling requires HTTPS or loopback
+      HTTP for every reminder route.
     alsoTrue: >-
       A purpose can vary the fixed path and signing key. Configuration checks
       and activation use the same route preparation, before reminder key

@@ -661,6 +661,24 @@ impl DestinationSelectionError {
             }
         }
     }
+
+    /// What to write for a destination that allows only verified TLS and loopback HTTP.
+    #[must_use]
+    pub fn protected_transport_fix(&self, declared: Option<TransportClass>) -> &'static str {
+        match self {
+            Self::UnsupportedScheme
+            | Self::PrivateNetworkNotDeclared
+            | Self::PrivateNetworkRequiresRanges
+            | Self::TransportSchemeMismatch
+            | Self::TransportHostMismatch => {
+                "Use an HTTPS URL with transport: verified-tls, or a loopback HTTP URL with transport: loopback-plaintext."
+            }
+            Self::LiteralOutsideRanges if declared == Some(TransportClass::PrivateNetworkPlaintext) => {
+                "Use an HTTPS URL with transport: verified-tls and authorize the receiver's private range."
+            }
+            _ => self.fix(),
+        }
+    }
 }
 
 /// A range written in code is refused with the code configuration gives it.
@@ -1703,8 +1721,10 @@ mod tests {
     /// needed.
     #[test]
     fn a_private_plain_text_fetch_builds_one_get_with_accept_only() {
+        let endpoint = "http://feed.internal.test:8080/feed";
+        assert!(select_destination(&url(endpoint), None, &[range("10.0.0.0/8")]).is_err());
         let selected = select(
-            "http://feed.internal.test:8080/feed",
+            endpoint,
             Some(TransportClass::PrivateNetworkPlaintext),
             &["10.0.0.0/8"],
         );
@@ -1716,6 +1736,10 @@ mod tests {
 
         let accept = reqwest::header::HeaderValue::from_static("application/x-test");
         let timeout = std::time::Duration::from_secs(5);
+        assert!(selected_fetch
+            .0
+            .pinned_request(reqwest::Method::POST, timeout, &[])
+            .is_err());
         let request = selected_fetch
             .pinned_get(&accept, timeout)
             .expect("the pinned client builds")

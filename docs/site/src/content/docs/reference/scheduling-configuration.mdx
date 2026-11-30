@@ -622,13 +622,9 @@ Write each URL as an absolute endpoint with its final slash-separated path. Omit
 queries, fragments, percent escapes, and dot segments. Scheduling checks the written paths before
 loading any reminder signing key.
 
-Set `transport` and `allowedPrivateCidrs` once under `destinations.reminders`. The fallback and
-every purpose use that policy. When you omit `transport`, HTTPS selects `verified-tls` and an
-explicit loopback HTTP URL selects `loopback-plaintext`. For private-network HTTP, set
-`transport: private-network-plaintext` and give `allowedPrivateCidrs` a nonempty list of the
-receiver's private network ranges. Scheduling reports that transport as an explicit production
-setting. See the [Scheduling security model](../../security/scheduling/) for the network trust
-this choice requires.
+The fallback and every purpose share the same origin and transport policy.
+When you omit `transport`, HTTPS selects `verified-tls` and loopback HTTP selects
+`loopback-plaintext`. Use verified HTTPS to reach a receiver beyond loopback.
 
 Delivery runs on the shared dispatch core, with a five-second attempt timeout and a fixed back-off
 of thirty seconds doubling to 1920 seconds.
@@ -675,6 +671,8 @@ To reach a private HTTP observer in either posture, explicitly set `transport` t
 Each range must be a canonical CIDR inside RFC 1918, RFC 6598 or `fc00::/7`.
 Every resolved address must be eligible and within the configured ranges.
 The production check and startup report the explicit transport choice without logging the addresses.
+Configure transport and ranges on each destination. Use verified HTTPS for confidentiality
+and receiver authentication. See the [observer trust requirements](../../security/scheduling/#deployment-posture).
 
 Startup names the same code and pointer as `schedulingctl check` for a refused hook destination
 `url`, `transport` or private range.
@@ -691,7 +689,9 @@ Startup refuses if a retained event's binding is no longer available.
     a_hook_policy_requires_and_accepts_its_deployment_binding,
     hook_destination_ids_refuse_separator_lookalikes_at_both_keys,
     signed_observer_private_transport_is_admitted_with_an_explicit_range,
-    signed_observer_admission_reports_shared_refusals_before_key_lookup;
+    signed_observer_admission_reports_shared_refusals_before_key_lookup,
+    signed_observer_offline_check_defers_an_unsubstituted_url;
+    crates/registry-platform-hooks/src/delivery/url_binding.rs;
     crates/registry-scheduling/src/hooks.rs. */}
 
 ## Retention

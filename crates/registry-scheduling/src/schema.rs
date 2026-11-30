@@ -99,14 +99,8 @@ fn install_runtime_constraints(schema: &mut Value) {
     );
     set_audit_destination_constraints(schema);
     if let Some(reminder) = schema.pointer_mut("/$defs/ReminderDestinationConfig") {
-        reminder["if"] = serde_json::json!({
-            "required": ["transport"],
-            "properties": {"transport": {"const": "private-network-plaintext"}}
-        });
-        reminder["then"] = serde_json::json!({
-            "required": ["allowedPrivateCidrs"],
-            "properties": {"allowedPrivateCidrs": {"minItems": 1}}
-        });
+        reminder["properties"]["transport"]["not"] =
+            serde_json::json!({"const": "private-network-plaintext"});
     }
     // The shared block also admits the keyword `unrestricted`, which this
     // runtime refuses in every mode, so the member is restated as the list.
@@ -185,6 +179,39 @@ mod tests {
     use crate::source_busy::{
         BusyImportProfileConfig, MAX_BUSY_IMPORT_FRESHNESS_MINUTES, MAX_BUSY_IMPORT_SPAN_DAYS,
     };
+
+    #[test]
+    fn runtime_hooks_map_admits_explicit_private_plaintext() {
+        let documents = runtime_documents().unwrap();
+        let schema: Value = serde_json::from_str(&documents[RUNTIME_SCHEMA_FILE]).unwrap();
+        let mut runtime: Value = serde_norway::from_str(include_str!(
+            "../../../products/scheduling/examples/standalone-exact-time/runtime.example.yaml"
+        ))
+        .unwrap();
+        let validator = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&schema)
+            .unwrap();
+        runtime["destinations"]["hooks"]["observer"] = serde_json::json!({
+            "url": "https://observer.example.test/events",
+            "transport": "verified-tls",
+            "allowedPrivateCidrs": ["10.20.0.0/24"],
+            "hmacSha256KeyRef": "secret:file/observer-key"
+        });
+        assert!(validator.is_valid(&runtime));
+        runtime["destinations"]["hooks"]["observer"]["url"] = "http://10.20.0.2/events".into();
+        runtime["destinations"]["hooks"]["observer"]["transport"] =
+            "private-network-plaintext".into();
+        assert!(validator.is_valid(&runtime));
+        let observer = &mut runtime["destinations"]["hooks"]["observer"];
+        observer
+            .as_object_mut()
+            .unwrap()
+            .remove("allowedPrivateCidrs");
+        observer["url"] = "http://127.0.0.1/events".into();
+        observer["transport"] = "loopback-plaintext".into();
+        assert!(validator.is_valid(&runtime));
+    }
 
     #[test]
     fn runtime_schema_is_deterministic_and_versioned() {
@@ -672,7 +699,7 @@ mod tests {
     }
 
     #[test]
-    fn private_plaintext_reminder_schema_requires_a_nonempty_range_list() {
+    fn reminder_schema_refuses_private_plaintext_even_with_ranges() {
         let documents = runtime_documents().unwrap();
         let schema: Value = serde_json::from_str(&documents[RUNTIME_SCHEMA_FILE]).unwrap();
         let reminder = serde_json::json!({
@@ -680,7 +707,10 @@ mod tests {
             "$defs": schema["$defs"],
             "$ref": "#/$defs/ReminderDestinationConfig"
         });
-        let validator = jsonschema::JSONSchema::compile(&reminder).unwrap();
+        let validator = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&reminder)
+            .unwrap();
         let mut binding = serde_json::json!({
             "url": "http://receiver.example.test/reminders",
             "hmacSha256KeyRef": "secret:file/reminder-key",
@@ -690,13 +720,21 @@ mod tests {
         binding["allowedPrivateCidrs"] = serde_json::json!([]);
         assert!(!validator.is_valid(&binding));
         binding["allowedPrivateCidrs"] = serde_json::json!(["10.20.0.0/24"]);
-        assert!(validator.is_valid(&binding));
+        assert!(!validator.is_valid(&binding));
+        binding["purposes"] = serde_json::json!({
+            "reminder": {
+                "url": "http://receiver.example.test/purpose",
+                "hmacSha256KeyRef": "secret:file/purpose-key"
+            }
+        });
+        assert!(!validator.is_valid(&binding));
         binding.as_object_mut().unwrap().remove("transport");
         binding
             .as_object_mut()
             .unwrap()
             .remove("allowedPrivateCidrs");
         binding["url"] = "https://receiver.example.test/reminders".into();
+        binding["purposes"]["reminder"]["url"] = "https://receiver.example.test/purpose".into();
         assert!(validator.is_valid(&binding));
     }
 
