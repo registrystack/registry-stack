@@ -158,7 +158,7 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                         failures,
                     )
 
-    def test_runtime_package_overlay_fixes_libc6_libssl3t64_and_zlib1g(self) -> None:
+    def test_runtime_package_overlay_pins_exact_security_versions(self) -> None:
         self.assertEqual(
             Path("release/scripts/install-runtime-packages.sh"),
             POLICY.RUNTIME_PACKAGE_INSTALLER,
@@ -184,6 +184,13 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                     {
                         "amd64": "8c27c342230503b73dfde629642c3b352e87b554e06d60cf58772f236a305ceb",
                         "arm64": "0e41b3d7ad8ad7fcd36dd4d61ca91a70018478fc4af652e044f4be770784ddff",
+                    },
+                ),
+                "libzstd1": (
+                    "1.5.7+dfsg-1+deb13u1",
+                    {
+                        "amd64": "23a6f8a774d5dceda5f759b4ecdcdd652dfbefbf8271912e6a7ab0ee3250dc75",
+                        "arm64": "ab5ad90f986b315bfa12be50f438aa3453e32da3b29540844d2d847800d2ce08",
                     },
                 ),
             },
@@ -227,6 +234,11 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 "install_package zlib1g 1:1.3.dfsg+really1.3.1-1+deb13u1",
                 "install_package zlib1g 1:1.3.dfsg+really1.3.1-1+b1",
                 "exact fixed runtime zlib1g version",
+            ),
+            (
+                "install_package libzstd1 1.5.7+dfsg-1+deb13u1",
+                "install_package libzstd1 1.5.7+dfsg-1",
+                "exact fixed runtime libzstd1 version",
             ),
         ]
         for name, package in POLICY.RUNTIME_PACKAGES.items():
@@ -360,6 +372,7 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 "zlib1g",
                 "1:1.3.dfsg+really1.3.1-1+deb13u1",
             ),
+            "libzstd1_1.5.7+dfsg-1+deb13u1_amd64.deb": ("libzstd1", "1.5.7+dfsg-1+deb13u1"),
         }
         self.assertEqual(
             {name for name, _version in archives.values()},
@@ -405,6 +418,11 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                     f"{name}\n{version}\n", encoding="utf-8"
                 )
             runtime_root = base / "runtime-root"
+            status = runtime_root / "var/lib/dpkg/status.d"
+            status.mkdir(parents=True)
+            (status / "libzstd1").write_text(
+                "Package: libzstd1\nVersion: 1.5.7+dfsg-1\n", encoding="utf-8"
+            )
             environment = os.environ.copy()
             environment["PATH"] = f"{fake_bin}{os.pathsep}{environment['PATH']}"
 
@@ -422,7 +440,6 @@ class ReleaseImagePolicyTests(unittest.TestCase):
             )
 
             self.assertEqual(0, result.returncode, result.stderr)
-            status = runtime_root / "var/lib/dpkg/status.d"
             for name, version in archives.values():
                 self.assertEqual(
                     f"Package: {name}\nVersion: {version}\n",
@@ -473,6 +490,7 @@ class ReleaseImagePolicyTests(unittest.TestCase):
         for marker in (
             "/libssl3t64_3.5.7-1~deb13u3_",
             "/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_",
+            "/libzstd1_1.5.7+dfsg-1+deb13u1_",
         ):
             package_adds = [
                 line
