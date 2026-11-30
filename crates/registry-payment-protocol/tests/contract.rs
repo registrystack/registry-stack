@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 use registry_payment_protocol::{
     CollectionState, CollectionStatus, DisbursementState, DisbursementStatus, Money,
-    ProviderConfirmation, RequestCollection, RequestDisbursement,
+    PaymentProblem, PaymentProblemCode, ProviderConfirmation, RequestCollection,
+    RequestDisbursement,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -225,4 +226,27 @@ fn authored_money_refuses_zero_and_unsupported_fractional_precision() {
             "{value}"
         );
     }
+}
+
+#[test]
+fn payment_problem_accepts_only_declared_fields() {
+    let problem = PaymentProblem::from(PaymentProblemCode::Forbidden);
+    let mut wire = serde_json::to_value(&problem).unwrap();
+    assert!(wire.get("failedCheck").is_none());
+    assert_eq!(
+        serde_json::from_value::<PaymentProblem>(wire.clone()).unwrap(),
+        problem
+    );
+
+    wire["failedCheck"] = json!("scope");
+    let detailed = serde_json::from_value::<PaymentProblem>(wire.clone()).unwrap();
+    assert_eq!(detailed.code, PaymentProblemCode::Forbidden);
+    assert_eq!(serde_json::to_value(&detailed).unwrap(), wire);
+
+    let mut unknown = wire.clone();
+    unknown["extra"] = json!("value");
+    assert!(serde_json::from_value::<PaymentProblem>(unknown).is_err());
+
+    wire["failedCheck"] = json!(42);
+    assert!(serde_json::from_value::<PaymentProblem>(wire).is_err());
 }

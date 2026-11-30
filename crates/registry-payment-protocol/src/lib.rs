@@ -85,6 +85,9 @@ pub struct PaymentProblem {
     pub title: String,
     pub status: u16,
     pub code: PaymentProblemCode,
+    /// Name of the failed check supplied by a development peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_check: Option<String>,
 }
 
 impl From<PaymentProblemCode> for PaymentProblem {
@@ -94,6 +97,7 @@ impl From<PaymentProblemCode> for PaymentProblem {
             title: code.as_str().to_owned(),
             status: code.status(),
             code,
+            failed_check: None,
         }
     }
 }
