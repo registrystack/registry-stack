@@ -60,8 +60,6 @@ test('base URL, path values, tokens and controlled request headers', async () =>
 
 const invalid = /^TypeError: Invalid registry base URL$/u
 const tokenOverHttp = /^TypeError: A client with a token needs an https base URL, or a loopback host\.$/u
-const privateUnsupported = /^TypeError: Fetch cannot enforce private-network-plaintext destination ranges; use HTTPS\.$/u
-const invalidRanges = /^TypeError: Invalid private destination ranges$/u
 const invalidTransport = /^TypeError: Invalid registry destination transport$/u
 
 test('implicit plain http beyond loopback is refused even with the retired option', () => {
@@ -89,7 +87,7 @@ test('HTTPS and explicit loopback use the same protected request path', async ()
   const bases = ['http://127.0.0.1:8080', 'http://localhost:8080', 'http://127.5.6.7', 'http://[::1]:8080', 'https://breg.example.org']
   for (const baseUrl of bases) {
     const transport = baseUrl.startsWith('https:') ? 'verified-tls' : 'loopback-plaintext'
-    const client = new Transport({ baseUrl, transport, allowedPrivateCidrs: [], token, fetch: async (url, init) => {
+    const client = new Transport({ baseUrl, transport, token, fetch: async (url, init) => {
       assert.equal(String(url), baseUrl + '/v1/items')
       assert.equal(init?.credentials, 'omit')
       assert.equal(init?.redirect, 'manual')
@@ -135,20 +133,16 @@ test('a metadata or always-denied literal is refused under https too, with or wi
   }
 })
 
-test('private plaintext is refused before tokens and dispatch, even with a valid private range', () => {
+test('non-loopback HTTP is refused before tokens and dispatch', () => {
   let asked = 0
   let sent = 0
   const token = () => { asked++; return 'fixture' }
   const fetch = async () => { sent++; return ok() }
-  const cases = [
-    ['http://breg:8080', '172.16.0.0/12'], ['http://breg.internal', '100.64.0.0/10'],
-    ['http://10.0.0.5', '10.0.0.0/8'], ['http://[::ffff:10.0.0.5]', '10.0.0.0/8'],
-    ['http://192.168.1.20', '192.168.0.0/16'],
-    ['http://[fc00::1]', 'fc00::/7'], ['http://[fdff:ffff::1]:8080', 'FDFF:FFFF:0:0::/64'],
-  ] as const
-  for (const [baseUrl, cidr] of cases) {
-    const options = { baseUrl, transport: 'private-network-plaintext', allowedPrivateCidrs: [cidr], fetch } as const
-    assert.throws(() => new Transport(options), privateUnsupported, baseUrl)
+  const bases = ['http://breg:8080', 'http://breg.internal', 'http://10.0.0.5',
+    'http://[::ffff:10.0.0.5]', 'http://192.168.1.20', 'http://[fc00::1]', 'http://[fdff:ffff::1]:8080']
+  for (const baseUrl of bases) {
+    const options = { baseUrl, fetch }
+    assert.throws(() => new Transport(options), invalid, baseUrl)
     assert.throws(() => new Transport({ ...options, token }), tokenOverHttp, baseUrl)
   }
   assert.equal(asked, 0)
@@ -156,10 +150,6 @@ test('private plaintext is refused before tokens and dispatch, even with a valid
 })
 
 test('explicit transport settings must match the scheme and host', () => {
-  const privateSettings = { transport: 'private-network-plaintext', allowedPrivateCidrs: ['10.0.0.0/8'] } as const
-  for (const baseUrl of ['https://breg.example.org', 'http://localhost', 'http://breg.localhost.', 'http://127.0.0.1', 'http://[::1]']) {
-    assert.throws(() => new Transport({ baseUrl, ...privateSettings }), invalidTransport, baseUrl)
-  }
   assert.throws(() => new Transport({ baseUrl: 'http://breg', transport: 'verified-tls' }), invalidTransport)
   assert.throws(() => new Transport({ baseUrl: 'http://breg', transport: 'loopback-plaintext' }), invalidTransport)
   assert.throws(() => new Transport({ baseUrl, transport: 'loopback-plaintext' }), invalidTransport)
@@ -168,25 +158,6 @@ test('explicit transport settings must match the scheme and host', () => {
   for (const baseUrl of ['http://breg', 'http://breg:8080', 'http://registry-db/prefix', 'http://breg.internal',
     'http://localhost.example', 'http://breg.svc.cluster.local:8080', 'http://registry.local', 'http://localhost.', 'http://breg.']) {
     assert.throws(() => new Transport({ baseUrl, allowInsecureHttp: true } as never), invalid, baseUrl)
-  }
-})
-
-test('private ranges must be bounded, canonical, wholly private and cover a literal host', () => {
-  const options = { baseUrl: 'http://breg:8080', transport: 'private-network-plaintext' } as const
-  for (const ranges of [undefined, null, '10.0.0.0/8', [], [null], Array<string>(1), Array<string>(17).fill('10.0.0.0/8'),
-    ['0.0.0.0/0'], ['10.0.0.1/8'], ['10.0.0.0/7'], ['10.0.0.0/08'], ['10.0.0.0/33'], ['10.1/16'],
-    ['169.254.0.0/16'], ['100.100.100.200/32'], ['fd00:ec2::254/128'], ['fd00::1/64'], ['fc00::/6'], ['fc00::/129'],
-    ['fc00::/7 '], ['fc00::/7/8'], ['[fc00::]/7']]) {
-    assert.throws(() => new Transport({ ...options, allowedPrivateCidrs: ranges as never }), invalidRanges)
-  }
-  assert.throws(() => new Transport({ ...options, allowedPrivateCidrs: Array<string>(16).fill('10.0.0.0/8') }), privateUnsupported)
-  for (const baseUrl of ['http://10.0.0.5', 'http://[::ffff:10.0.0.5]', 'http://[::ffff:127.0.0.1]',
-    'http://[fbff:ffff::1]', 'http://[fe00::1]', 'http://[fe7f::1]', 'http://[fec0::1]']) {
-    assert.throws(() => new Transport({ ...options, baseUrl, allowedPrivateCidrs: ['172.16.0.0/12', 'fc00::/7'] }), invalidRanges)
-  }
-  for (const url of [baseUrl, 'http://localhost']) {
-    assert.throws(() => new Transport({ baseUrl: url, allowedPrivateCidrs: ['10.0.0.0/8'] }), invalidRanges)
-    assert.throws(() => new Transport({ baseUrl: url, allowedPrivateCidrs: null as never }), invalidRanges)
   }
 })
 

@@ -331,7 +331,7 @@ returning the server information. The maintained gateway uses stateless JSON
 replies. If an initialization response includes an MCP session ID, the client
 sends it in the acknowledgement and subsequent requests to the same endpoint. The tool catalog and argument schemas depend on the gateway's
 configured bindings and the caller's access. Each call accepts an optional
-`AbortSignal`. The client uses the shared `transport`, `allowedPrivateCidrs`,
+`AbortSignal`. The client uses the shared `transport`,
 timeout and response limit options. Bearer calls require HTTPS or loopback HTTP.
 
 HTTP failures, JSON-RPC errors and tool failures throw `RegistryError`.
@@ -464,15 +464,7 @@ its IPv4-mapped, NAT64 and IPv4-compatible IPv6 spellings.
 
 Remove `allowInsecureHttp` from existing client options. For a container or
 other private service previously reached over HTTP, use a TLS listener that
-the client runtime trusts. Fetch provides no connection address check or
-address pinning across browser and server runtimes. The client validates a
-declared `private-network-plaintext` base and its `allowedPrivateCidrs`, then
-refuses it during construction, including with a custom `fetch`. The range
-list takes one to sixteen canonical CIDRs within RFC 1918, RFC 6598 or
-`fc00::/7` and must cover any IP literal in the base. Nonempty lists are
-refused on HTTPS and loopback because Fetch cannot enforce them there either.
-This refusal occurs before request construction, including before page
-cookies, bearer tokens, caller headers or signed metadata can be sent.
+the client runtime trusts.
 
 On a container network (Compose), put a TLS hop in front of the module and
 give the runtime its CA, or call through a gateway's HTTPS listener. In

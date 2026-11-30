@@ -2,7 +2,7 @@ import { RegistryError, Transport, type ClientOptions, type JsonValue, type Oper
 import { clientVersion } from './generated-client-version.ts'
 
 export interface McpClientOptions extends Pick<ClientOptions,
-  'baseUrl' | 'transport' | 'allowedPrivateCidrs' | 'fetch' | 'timeoutMs' | 'maxResponseBytes' | 'refuseDevelopmentPeer'> {
+  'baseUrl' | 'transport' | 'fetch' | 'timeoutMs' | 'maxResponseBytes' | 'refuseDevelopmentPeer'> {
   token: () => string | Promise<string>
 }
 
@@ -139,13 +139,13 @@ export class McpClient {
   #sessionId?: string
 
   constructor(options: McpClientOptions) {
-    const { token, transport, allowedPrivateCidrs, fetch, timeoutMs, maxResponseBytes, refuseDevelopmentPeer } = options
+    const { token, transport, fetch, timeoutMs, maxResponseBytes, refuseDevelopmentPeer } = options
     const baseUrl = String(options.baseUrl)
     if (typeof token !== 'function') throw new TypeError('Registry MCP requires a token source')
     if ((globalThis as { document?: unknown }).document !== undefined) {
       throw new TypeError('Registry MCP requires a server runtime')
     }
-    this.#transport = new Transport({ baseUrl, transport, allowedPrivateCidrs, fetch, timeoutMs, maxResponseBytes, refuseDevelopmentPeer,
+    this.#transport = new Transport({ baseUrl, transport, fetch, timeoutMs, maxResponseBytes, refuseDevelopmentPeer,
       token: async () => {
         const value = await token()
         if (typeof value !== 'string' || value.length === 0 || /\s/u.test(value)) {

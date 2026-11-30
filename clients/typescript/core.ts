@@ -18,9 +18,7 @@ export interface ClientOptions {
    * origin only.
    */
   token?: () => string | undefined | Promise<string | undefined>
-  transport?: 'verified-tls' | 'loopback-plaintext' | 'private-network-plaintext'
-  /** Private plaintext settings are validated before being refused by the Fetch transport. */
-  allowedPrivateCidrs?: readonly string[]
+  transport?: 'verified-tls' | 'loopback-plaintext'
   refuseDevelopmentPeer?: boolean
   timeoutMs?: number
   maxResponseBytes?: number
@@ -157,7 +155,6 @@ const invalidBase = () => new TypeError('Invalid registry base URL')
 const tokenOverHttp = () => new TypeError('A client with a token needs an https base URL, or a loopback host.')
 
 const invalidTransport = () => new TypeError('Invalid registry destination transport')
-const invalidRanges = () => new TypeError('Invalid private destination ranges')
 
 /**
  * The IPv4 address an IPv6 literal carries in its last 32 bits: the mapped (`::ffff:`), NAT64 (`64:ff9b::`) and
@@ -189,73 +186,7 @@ function deniedHost(hostname: string): boolean {
   return false
 }
 
-type IpLiteral = { address: bigint; bits: 32 | 128 }
-
-function ipLiteral(hostname: string): IpLiteral | undefined {
-  if (/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/u.test(hostname)) {
-    const octets = hostname.split('.').map(Number)
-    if (octets.some(octet => octet > 255)) return undefined
-    return { address: octets.reduce((address, octet) => (address << 8n) + BigInt(octet), 0n), bits: 32 }
-  }
-  if (!hostname.startsWith('[')) return undefined
-  // The URL parser has already validated and normalized the IPv6 literal.
-  const [left, right] = hostname.slice(1, -1).split('::')
-  const groups = left ? left.split(':') : []
-  if (right !== undefined) {
-    const trailing = right ? right.split(':') : []
-    groups.push(...Array<string>(8 - groups.length - trailing.length).fill('0'), ...trailing)
-  }
-  return { address: groups.reduce((address, group) => (address << 16n) + BigInt(`0x${group}`), 0n), bits: 128 }
-}
-
-const privateNetworks = [
-  { address: 0x0a000000n, bits: 32, prefix: 8 },   // 10.0.0.0/8
-  { address: 0xac100000n, bits: 32, prefix: 12 },  // 172.16.0.0/12
-  { address: 0xc0a80000n, bits: 32, prefix: 16 },  // 192.168.0.0/16
-  { address: 0x64400000n, bits: 32, prefix: 10 },  // 100.64.0.0/10
-  { address: 0xfc00n << 112n, bits: 128, prefix: 7 }, // fc00::/7
-] as const
-
-function withinRange(ip: IpLiteral, range: IpLiteral & { prefix: number }): boolean {
-  const shift = BigInt(range.bits - range.prefix)
-  return ip.bits === range.bits && ip.address >> shift === range.address >> shift
-}
-
-function privateRange(value: unknown): IpLiteral & { prefix: number } {
-  const cidr = typeof value === 'string' && /^([a-f\d:.]{1,45})\/(0|[1-9]\d{0,2})$/iu.exec(value)
-  if (!cidr) throw invalidRanges()
-  const [, address, length] = cidr
-  let hostname = address!
-  if (hostname.includes(':')) {
-    try {
-      hostname = new URL(`http://[${hostname}]`).hostname
-    } catch {
-      throw invalidRanges()
-    }
-  }
-  const ip = ipLiteral(hostname)
-  const prefix = Number(length)
-  if (!ip || prefix > ip.bits || ip.address % (1n << BigInt(ip.bits - prefix)) !== 0n ||
-      !privateNetworks.some(network => prefix >= network.prefix && withinRange(ip, network)) ||
-      prefix === ip.bits && deniedHost(hostname)) throw invalidRanges()
-  return { ...ip, prefix }
-}
-
-function validatePrivateRanges(hostname: string, ranges: readonly string[] | undefined): void {
-  if (!Array.isArray(ranges)) throw invalidRanges()
-  const count = ranges.length
-  if (count < 1 || count > 16) throw invalidRanges()
-  const mapped = hostname.startsWith('[::ffff:') ? embeddedIpv4(hostname) : undefined
-  const literal = ipLiteral(mapped ?? hostname)
-  let matched = literal === undefined
-  for (let index = 0; index < count; index++) {
-    const range = privateRange(ranges[index])
-    if (literal && withinRange(literal, range)) matched = true
-  }
-  if (!matched) throw invalidRanges()
-}
-
-function baseAddress({ baseUrl, transport, allowedPrivateCidrs, token }: ClientOptions): string {
+function baseAddress({ baseUrl, transport, token }: ClientOptions): string {
   let input = String(baseUrl)
   // A path such as /registry resolves against the page origin where one exists.
   if (/^\/(?!\/)/u.test(input)) {
@@ -283,23 +214,11 @@ function baseAddress({ baseUrl, transport, allowedPrivateCidrs, token }: ClientO
   if (url.username || url.password || deniedHost(hostname)) throw invalidBase()
   const https = protocol === 'https:'
   const loopback = hostname === 'localhost' || hostname === '[::1]' || /^127(\.\d{1,3}){3}$/u.test(hostname)
-  if (transport === 'private-network-plaintext') {
-    const name = hostname.replace(/\.$/u, '')
-    if (https || loopback || name === 'localhost' || name.endsWith('.localhost')) throw invalidTransport()
-    validatePrivateRanges(hostname, allowedPrivateCidrs)
-    if (token !== undefined) throw tokenOverHttp()
-    // Fetch cannot pin the connection to addresses in these ranges, even with a caller-supplied Fetch.
-    // Refuse before assembling any request, including page credentials and signed delivery metadata.
-    throw new TypeError('Fetch cannot enforce private-network-plaintext destination ranges; use HTTPS.')
-  }
   if (transport !== undefined && transport !== (https ? 'verified-tls' : 'loopback-plaintext')) throw invalidTransport()
   if (!https && !loopback) {
     if (transport === 'loopback-plaintext') throw invalidTransport()
     if (token !== undefined) throw tokenOverHttp()
     throw invalidBase()
-  }
-  if (allowedPrivateCidrs !== undefined && (!Array.isArray(allowedPrivateCidrs) || allowedPrivateCidrs.length !== 0)) {
-    throw invalidRanges()
   }
   return url.href.replace(/\/+$/u, '')
 }
@@ -839,7 +758,8 @@ export class Transport {
         (mediaType(entry.mediaType) === media || (entry.mediaType === '*/*' && media !== '')))
         ?? variants?.find(entry => entry.mode === 'empty')
       // A status can carry both an ordinary response and a declared HTTP problem.
-      const declaredProblem = !variant && media === 'application/problem+json'
+      const declaredProblem = (!variant || variant.mode === 'empty')
+        && media === 'application/problem+json'
         && operation.problemValidators?.[response.status] !== undefined
       if (!variants || declaredProblem) {
         stage = 'schema'

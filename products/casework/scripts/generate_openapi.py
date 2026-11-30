@@ -101,11 +101,17 @@ ENDPOINTS = [
     Endpoint("GET","/v1/directory/holidays/{id}/revisions/{revision}","getHolidayRevision","HolidaySetDocument"),
 ]
 ROUTES = {endpoint.path for endpoint in ENDPOINTS}
-RESULT_LOOKUP_DESCRIPTIONS = {
-    "202": "The review result is pending.",
-    "404": "The review request is concealed or unknown.",
-    "410": "The review result has expired.",
+EMPTY_RESPONSE_DESCRIPTIONS = {
+    "getReviewResult": {
+        "202": "The review result is pending.",
+        "404": "The review request is concealed or unknown.",
+        "410": "The review result has expired.",
+    },
+    "getReviewAsk": {"404": "The review request or ask is concealed or unknown."},
+    "answerReviewAsk": {"404": "The review request or ask is concealed or unknown."},
+    "getReviewDecisionDraft": {"404": "No decision draft has been saved for the review task."},
 }
+EMPTY_OR_PROBLEM = ("GET", "/v1/review-tasks/{task_id}/draft", 404)
 
 def ref(name: str) -> dict:
     return {"$ref": f"#/components/schemas/{name}"}
@@ -240,8 +246,9 @@ def verify_operation_responses(openapi: dict, contract: dict) -> None:
         expected_by_status={}
         for code in codes:
             status=catalog[code]["httpStatuses"][0]
-            if status not in op["successStatuses"]:expected_by_status.setdefault(status,set()).add(code)
-        actual_by_status={int(status):schema_problem_codes(openapi,value["content"]["application/problem+json"]["schema"]) for status,value in responses.items() if int(status)>=400 and int(status) not in op["successStatuses"]}
+            if status not in op["successStatuses"] or (op["method"], op["path"], status) == EMPTY_OR_PROBLEM:
+                expected_by_status.setdefault(status,set()).add(code)
+        actual_by_status={int(status):schema_problem_codes(openapi,value["content"]["application/problem+json"]["schema"]) for status,value in responses.items() if "application/problem+json" in value.get("content",{})}
         if actual_by_status!=expected_by_status:raise ValueError(f"Rust/OpenAPI problem response drifted for {op['method']} {op['path']}")
 
 def document(contract: dict, wire: dict) -> dict:
@@ -279,10 +286,10 @@ def document(contract: dict, wire: dict) -> dict:
         if endpoint.revision:parameters.append(parameter("If-Match","header",{"type":"string","pattern":'^"[1-9][0-9]*"$' if endpoint.revision=="positive" else '^"(?:0|[1-9][0-9]*)"$'},True,"Quoted current revision."))
         if endpoint.idempotency:parameters.append(parameter("Idempotency-Key","header",{"type":"string","minLength":1,"maxLength":128,"pattern":"^[!-~]+$"},True,"Retain this exact key and request bytes for explicit recovery."))
         responses={str(status):response(endpoint.response if status in (200,201) else None) for status in op["successStatuses"]}
-        if endpoint.path == "/v1/review-requests/{request_id}/result":
-            for status, description in RESULT_LOOKUP_DESCRIPTIONS.items():
-                if status in responses:
-                    responses[status]["description"] = description
+        for status, description in EMPTY_RESPONSE_DESCRIPTIONS.get(endpoint.operation_id, {}).items():
+            responses[status]["description"] = description
+            if status.startswith("4"):
+                responses[status]["x-registry-empty-answer"] = True
         if endpoint.body == "ReviewCreateRequest":
             for status in ("200", "201"):
                 if status in responses:
@@ -290,6 +297,9 @@ def document(contract: dict, wire: dict) -> dict:
         codes=operation_problem_codes(op, contract["frameworkProblems"])
         for status,value in problem_responses(codes,catalog).items():
             if status not in responses:responses[status]=value
+            elif (*key, int(status)) == EMPTY_OR_PROBLEM:
+                responses[status]["description"] += " A concealed or unknown task returns a problem document."
+                responses[status]["content"] = value["content"]
         operation={"operationId":endpoint.operation_id,"summary":re.sub(r"([a-z])([A-Z])",r"\1 \2",endpoint.operation_id).capitalize(),"security":[] if endpoint.public else [{"bearerAuth":[]}],"parameters":parameters,"responses":responses}
         if endpoint.body:
             if endpoint.body not in schemas:raise ValueError(f"missing Rust body DTO {endpoint.body}")
