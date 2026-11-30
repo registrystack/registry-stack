@@ -6919,7 +6919,7 @@
       "description": "Registry Scheduling runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-scheduling/src/schema.rs",
-        "sha256": "def0d874b3f6d0652f6951b65a0c67a7316416f9cda4dfdffcf2e37b740a69cd"
+        "sha256": "d4bf75699e0ca96ec574975f10d6794f4e05c0a9cfca4fdcd7915dd1d7921c2d"
       },
       "artifact": {
         "path": "products/scheduling/generated/runtime/runtime.schema.json",

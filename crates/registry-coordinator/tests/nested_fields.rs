@@ -464,10 +464,11 @@ fn a_flat_mapping_is_unchanged() {
         json!({"record": "record-1", "a": {"b": {"c": {"d": "x", "n": 1}}}})
     );
     // The revision also seals the finish reference and the operation schemas.
-    // The read schema requires recordId and explicitly rejects recordIdentifier.
+    // The read schema requires recordId and revisionId in data, and registryId,
+    // datasetId, and recordTypeId in meta.
     assert_eq!(
         definition.digest,
-        "sha256:1883ea1e0b4d47094dfc6d69ac631526f827ab48267b4d4b4109ca7811551687"
+        "sha256:a942f87bfec4d48e3004c1eba5a04f8dbc44462252af3a43935e8adbe5dc5be3"
     );
 }
 

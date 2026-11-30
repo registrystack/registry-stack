@@ -625,6 +625,8 @@ loading any reminder signing key.
 The fallback and every purpose share the same origin and transport policy.
 Scheduling selects verified TLS for HTTPS and permits plaintext HTTP on loopback.
 Use verified HTTPS to reach a receiver beyond loopback.
+For a verified HTTPS receiver on a private network, list its address ranges in
+`destinations.reminders.allowedPrivateCidrs`.
 
 Delivery runs on the shared dispatch core, with a five-second attempt timeout and a fixed back-off
 of thirty seconds doubling to 1920 seconds.
