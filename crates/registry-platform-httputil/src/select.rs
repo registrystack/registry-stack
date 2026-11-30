@@ -489,7 +489,7 @@ impl SelectedFetch {
     ) -> Result<reqwest::RequestBuilder, crate::FetchUrlError> {
         Ok(self
             .0
-            .immediate_get_with_timeout(timeout)?
+            .pinned_request(reqwest::Method::GET, timeout, &[])?
             .header(reqwest::header::ACCEPT, accept))
     }
 }
@@ -535,6 +535,15 @@ fn validate_selected_fetch_resolved_by(
     Ok(crate::ValidatedFetchUrl {
         url: url.clone(),
         resolved_addrs,
+        transport: match selected.transport() {
+            TransportClass::VerifiedTls => crate::FetchTransport::VerifiedHttps,
+            TransportClass::LoopbackPlaintext => {
+                crate::FetchTransport::Plaintext(crate::PlaintextFetch::Loopback)
+            }
+            TransportClass::PrivateNetworkPlaintext => {
+                crate::FetchTransport::Plaintext(crate::PlaintextFetch::ReadOnly)
+            }
+        },
     })
 }
 
