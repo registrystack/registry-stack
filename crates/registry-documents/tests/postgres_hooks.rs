@@ -37,6 +37,12 @@ const SOURCE: &str = "urn:registrystack:documents:civil-registry-documents";
 
 fn assert_signed_delivery(request: &wiremock::Request, stored: &[u8], key_bytes: &[&[u8]]) {
     assert_eq!(request.body, stored, "the stored canonical bytes are sent");
+    for name in ["authorization", "proxy-authorization", "cookie"] {
+        assert!(
+            !request.headers.contains_key(name),
+            "signed observer delivery carried a {name} header"
+        );
+    }
     let envelope: Value = serde_json::from_slice(stored).unwrap();
     let header = |name: &str| {
         request.headers[name]

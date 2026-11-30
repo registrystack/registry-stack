@@ -124,10 +124,12 @@ explicit transport and range settings.
 The Standard Webhooks signature authenticates the request to the receiver. Scheduling accepts an
 unsigned successful HTTP response with an empty body as an acknowledgement. The final successful
 delivery can erase the retained event payload once sibling deliveries have drained.
-The CIDR allowlist constrains where Scheduling connects.
+The CIDR allowlist constrains where Scheduling connects. Appointment and commitment IDs
+and timestamps can be linked to a person. HTTP exposes the event to anyone who can observe
+the connection and provides no receiver authentication.
 Use private HTTP only if you trust the receiver, intermediaries and network path in both directions
 for confidentiality and response integrity.
-For authenticated delivery status, use verified HTTPS to the receiver or to a trusted TLS
+For confidentiality and receiver authentication, use verified HTTPS to the receiver or to a trusted TLS
 termination point with a protected downstream path.
 Scheduling sends the observer envelope and protocol headers without caller credentials or
 operator-supplied authentication headers.
@@ -323,15 +325,11 @@ it is listed with them.
   reminder, and receivers get no ordering across processes.
   One worker serves each runtime process.
 - Operator mitigation: deduplicate by `webhook-id`, which is the outbox id for reminders, and
-  treat reminders as advisory. Use TLS when the network path requires confidentiality or
-  receiver authentication. With explicit private-network HTTP, every reminder purpose and the
-  fallback share the same destination origin and private CIDR allowlist. Trust the network path
-  and receiver to handle appointment data. Standard Webhooks authenticates the signed message to
-  the receiver. Plaintext exposes the payload and signature to anyone who can observe that path.
-  Scheduling treats an unsigned `2xx` status as acceptance and stops retrying. A forged status
-  can mark a reminder delivered even if the intended receiver never accepted it.
-  A forged terminal refusal can stop retries as well. Use verified HTTPS unless you trust the
-  intermediaries and return path to preserve the integrity of the receiver's response.
+  treat reminders as advisory. Every reminder purpose and the fallback share the same
+  origin and transport. Use verified HTTPS beyond loopback. Scheduling treats an unsigned
+  `2xx` status as acceptance and stops retrying. A forged status can mark a reminder
+  delivered even if the intended receiver never accepted it. A forged terminal refusal can
+  stop retries as well.
   Configure a distinct signing key for each reminder and hook
   destination, including each configured reminder purpose. See the
   [delivery signing guide](../../reference/delivery-signing/) for destination key isolation,

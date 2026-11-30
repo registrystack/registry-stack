@@ -3,7 +3,7 @@ import { validRegisterRoutePrefix } from './core.ts'
 
 const apiVersion = 'id.registrystack.org/formats/platform/session-checked-routes/v1alpha1'
 const kind = 'PlatformSessionCheckedRoutes'
-const products = ['adapter', 'breg', 'casework', 'coordinator', 'documents', 'evidence', 'messaging', 'render', 'scheduling'] as const
+const products = ['adapter', 'breg', 'coordinator', 'documents', 'evidence', 'messaging', 'render', 'scheduling'] as const
 const maximumEntries = 64
 export const maximumSessionRoutesBytes = 1024 * 1024
 
@@ -191,10 +191,10 @@ export function checkedPrefixes(input: CheckedSessionInput, members: readonly Ch
   const breg = members.filter(member => member.kind === 'breg')
   if (breg.length !== 1) throw new CheckedRouteError('binding', '--register')
   const browserProducts = new Map([[breg[0]!.name, 'breg']])
-  if (installed.includes('evidence') || installed.includes('scheduling')) throw new CheckedRouteError('product', '--products')
-  for (const product of installed) {
-    if (product === 'casework' || product === 'documents') browserProducts.set(product, product)
+  if (installed.some(product => product === 'casework' || product === 'evidence' || product === 'scheduling')) {
+    throw new CheckedRouteError('product', '--products')
   }
+  if (installed.includes('documents')) browserProducts.set('documents', 'documents')
   if (routes.length !== browserProducts.size || bindings.length !== routes.length) {
     throw new CheckedRouteError('binding', '--session-route')
   }

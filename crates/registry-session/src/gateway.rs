@@ -25,7 +25,7 @@ use crate::{
     },
     wire::{
         ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CHECK_REQUEST_HEADERS,
-        SOURCE_AUTHORIZATION_HEADER, SOURCE_PROFILE_HEADER,
+        SOURCE_AUTHORIZATION_HEADER,
     },
 };
 
@@ -157,6 +157,16 @@ pub enum Mode<'a> {
 /// out of, so the host's own routes get theirs when the recipe assembles the
 /// configuration, and [`verify_assembled`] checks it.
 pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayError> {
+    let paired = config.modules.iter().enumerate().filter(|(_, module)| module.source_module.is_some())
+        .map(|(index, _)| format!("/modules/{index}/sourceModule: Session paired source delivery is withheld. Remove sourceModule."))
+        .collect::<Vec<_>>();
+    if !paired.is_empty() {
+        return Err(GatewayError::Refused(paired));
+    }
+    render_fragments(config)
+}
+
+fn render_fragments(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayError> {
     let gateway = config
         .gateway
         .as_ref()
@@ -455,9 +465,7 @@ fn http_filters(check_timeout_milliseconds: u64, paired: bool) -> String {
     }
     out.push_str("    allowed_headers:\n      patterns:\n");
     for name in CHECK_REQUEST_HEADERS {
-        if paired || name != SOURCE_PROFILE_HEADER {
-            out.push_str(&format!("        - exact: {}\n", quoted(name)));
-        }
+        out.push_str(&format!("        - exact: {}\n", quoted(name)));
     }
     out.push_str(&format!(
         "- name: {}\n\
@@ -864,16 +872,30 @@ mod tests {
 
     pub(super) const FIXTURE: &str = include_str!("../tests/gateway/runtime.yaml");
 
+    pub(super) fn unpaired_fixture() -> String {
+        FIXTURE.replace("    sourceModule: registry\n", "")
+    }
+
     fn golden_dir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gateway/golden")
     }
 
+    pub(super) fn legacy_fixture(text: &str) -> RuntimeConfig {
+        if !text.contains("    sourceModule: registry\n") {
+            return crate::config::tests::load(text).expect("the ordinary fixture loads");
+        }
+        RuntimeConfig::loader(TEST_PRODUCTION)
+            .parse_str::<RuntimeConfig>(text, |_| None)
+            .expect("the legacy model decodes")
+            .config
+    }
+
     pub(super) fn fixture() -> RuntimeConfig {
-        crate::config::tests::load(FIXTURE).expect("the fixture loads")
+        legacy_fixture(FIXTURE)
     }
 
     pub(super) fn files(config: &RuntimeConfig) -> Vec<GeneratedFile> {
-        generate(config).expect("fragments are generated")
+        render_fragments(config).expect("fragments are rendered for inspection")
     }
 
     fn file<'a>(files: &'a [GeneratedFile], name: &str) -> &'a str {
@@ -913,18 +935,46 @@ mod tests {
     }
 
     #[test]
+    fn pairing_refuses_direct_generation_and_file_output() {
+        let config = legacy_fixture(FIXTURE);
+        assert!(generate(&config)
+            .unwrap_err()
+            .to_string()
+            .contains("sourceModule"));
+
+        let (_directory, path) = crate::config::tests::written(FIXTURE);
+        let output = path.with_file_name("fragments");
+        let error = run_envoy(&path, Mode::Write(&output), TEST_PRODUCTION).unwrap_err();
+        assert!(error.to_string().contains("sourceModule"), "{error}");
+        assert!(!output.exists());
+
+        let ordinary = crate::config::tests::load(&unpaired_fixture()).unwrap();
+        let generated = generate(&ordinary).unwrap();
+        let filters = sequence(fragment_of(&generated, "http-filters.yaml"));
+        let check = &filters[2]["typed_config"];
+        assert_eq!(
+            check["http_service"]["authorization_response"]["allowed_upstream_headers"]["patterns"],
+            json!([{"exact": "authorization"}])
+        );
+        let routes = sequence(fragment_of(&generated, "routes.yaml"));
+        let casework = routes
+            .iter()
+            .find(|route| route["name"] == "module-casework")
+            .unwrap();
+        assert_eq!(
+            casework["request_headers_to_remove"],
+            json!(["cookie", "registry-source-authorization"])
+        );
+    }
+
+    #[test]
     fn the_fixture_produces_the_committed_files_byte_for_byte() {
         if std::env::var_os("REGISTRY_SESSION_UPDATE_GOLDEN").is_some() {
             fs::create_dir_all(golden_dir()).expect("golden directory");
-            let directory = tempfile::tempdir().expect("temporary directory");
-            let path = directory
-                .path()
-                .canonicalize()
-                .expect("canonical directory")
-                .join("runtime.yaml");
-            fs::write(&path, FIXTURE).expect("fixture copy");
-            run_envoy(&path, Mode::Write(&golden_dir()), TEST_PRODUCTION)
-                .expect("golden files are written");
+            for file in files(&fixture()) {
+                fs::write(golden_dir().join(file.name), file.content)
+                    .expect("legacy fixture output");
+            }
         }
         let generated = files(&fixture());
         for file in &generated {
@@ -937,12 +987,11 @@ mod tests {
     #[test]
     fn moving_a_module_to_its_own_audience_changes_no_route() {
         let before = fixture();
-        let moved = crate::config::tests::load(&FIXTURE.replacen(
+        let moved = legacy_fixture(&FIXTURE.replacen(
             "    prefix: /api/documents/\n    audience: person",
             "    prefix: /api/documents/\n    audience: https://documents.example/api",
             1,
-        ))
-        .expect("the moved fixture loads");
+        ));
         assert_ne!(
             before.audience_set("citizen"),
             moved.audience_set("citizen"),
@@ -983,7 +1032,9 @@ mod tests {
             "  - prefix: /api/registry/staff/\n    signIn: staff",
             1,
         );
-        let config = crate::config::tests::load(&nested).expect("the nested fixture loads");
+        let config =
+            crate::config::tests::load(&nested.replace("    sourceModule: registry\n", ""))
+                .expect("the nested fixture loads");
         let generated = files(&config);
         let names = route_names(file(&generated, "routes.yaml"));
         let page = names
@@ -1005,7 +1056,7 @@ mod tests {
             .canonicalize()
             .expect("canonical directory");
         let runtime = root.join("runtime.yaml");
-        fs::write(&runtime, FIXTURE).expect("fixture copy");
+        fs::write(&runtime, unpaired_fixture()).expect("fixture copy");
         let out = root.join("out");
         run_envoy(&runtime, Mode::Write(&out), TEST_PRODUCTION).expect("files are written");
         run_envoy(&runtime, Mode::Check(&out), TEST_PRODUCTION)
@@ -1050,7 +1101,7 @@ mod tests {
             skipping = false;
             lines.push(line);
         }
-        without = lines.join("\n");
+        without = lines.join("\n").replace("    sourceModule: registry\n", "");
         let config = crate::config::tests::load(&without).expect("a file without a gateway loads");
         assert!(matches!(
             generate(&config),
@@ -1375,7 +1426,7 @@ mod tests {
 
     #[test]
     fn the_fixture_has_no_findings() {
-        assert_eq!(codes(FIXTURE), Vec::<String>::new());
+        assert_eq!(codes(&unpaired_fixture()), Vec::<String>::new());
     }
 
     #[test]
@@ -1458,7 +1509,7 @@ mod tests {
             fixture().gateway_authority().as_deref(),
             Some("app.example")
         );
-        let with_port = crate::config::tests::load(&FIXTURE.replacen(
+        let with_port = crate::config::tests::load(&unpaired_fixture().replacen(
             "publicOrigin: https://app.example",
             "publicOrigin: https://app.example:8443",
             1,
@@ -1468,7 +1519,7 @@ mod tests {
             with_port.gateway_authority().as_deref(),
             Some("app.example:8443")
         );
-        let written = crate::config::tests::load(&FIXTURE.replacen(
+        let written = crate::config::tests::load(&unpaired_fixture().replacen(
             "gateway:\n",
             "gateway:\n  authority: web.example\n",
             1,
@@ -1619,7 +1670,7 @@ end
 
     #[test]
     fn every_generated_file_is_valid_yaml_and_quotes_its_names() {
-        let hostile = FIXTURE
+        let hostile = unpaired_fixture()
             .replacen("prefix: /apply/", "prefix: /a:b/", 1)
             .replacen("- envoy.filters.http.cors", "- on", 1);
         let config = crate::config::tests::load(&hostile).expect("the fixture loads");
@@ -1640,7 +1691,7 @@ end
     }
 
     fn refusal(config: &RuntimeConfig) -> Vec<String> {
-        match generate(config) {
+        match render_fragments(config) {
             Err(GatewayError::Refused(findings)) => findings,
             other => panic!("expected a refusal, got {other:?}"),
         }
@@ -1717,7 +1768,9 @@ end
             "  - prefix: /api/registry/staff/\n    signIn: staff",
             1,
         );
-        let config = crate::config::tests::load(&nested).expect("the nested fixture loads");
+        let config =
+            crate::config::tests::load(&nested.replace("    sourceModule: registry\n", ""))
+                .expect("the nested fixture loads");
         assert!(matches!(
             config.route("/api/registry/staff/form"),
             Some(crate::config::Route::Page(_))
@@ -1748,7 +1801,7 @@ end
                 .canonicalize()
                 .expect("canonical directory");
             let runtime = root.join("runtime.yaml");
-            fs::write(&runtime, FIXTURE.replacen(from, to, 1)).expect("runtime file");
+            fs::write(&runtime, unpaired_fixture().replacen(from, to, 1)).expect("runtime file");
             let error = run_envoy(&runtime, Mode::Write(&root.join("out")), TEST_PRODUCTION)
                 .expect_err("an expression in a gateway member is refused");
             let GatewayError::Deferred(found) = &error else {
@@ -1772,7 +1825,7 @@ end
         let runtime = root.join("runtime.yaml");
         fs::write(
             &runtime,
-            FIXTURE.replacen(
+            unpaired_fixture().replacen(
                 "path: /var/lib/session/audit.jsonl",
                 "path: ${SESSION_TEST_AUDIT}",
                 1,

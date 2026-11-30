@@ -2836,6 +2836,39 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn production_requires_each_private_hook_destination_to_opt_in() {
+        let allowed = "\n      allowedPrivateCidrs: [10.20.30.0/24]";
+        let settings = format!("{PRIVATE_HOOK_TRANSPORT}{allowed}");
+        let opted_in = with_hook_destination(PRIVATE_HOOK_URL, &settings);
+        let posture = DeclaredPosture {
+            posture: Posture::Production,
+            source: PostureSource::Flag,
+        };
+        assert!(parse_with_posture(&opted_in, posture).is_ok());
+
+        let mirror_url = "url: http://10.20.30.40:8080/mirror-events";
+        let with_mirror = opted_in.replace(
+            "    owning-system-events:\n",
+            &format!(
+                "    audit-mirror:\n      {mirror_url}\n      hmacSha256KeyRef: secret:file/mirror\n    owning-system-events:\n"
+            ),
+        );
+        let Err(RuntimeConfigError::Refused(findings)) = parse_with_posture(&with_mirror, posture)
+        else {
+            panic!("production must refuse the undeclared mirror destination");
+        };
+        assert_eq!(findings.len(), 1);
+        assert_eq!(
+            findings[0].code,
+            "platform.destination.private-network-not-declared"
+        );
+        assert_eq!(findings[0].pointer, "/destinations/hooks/audit-mirror/url");
+
+        let both_opted_in = with_mirror.replace(mirror_url, &format!("{mirror_url}{settings}"));
+        assert!(parse_with_posture(&both_opted_in, posture).is_ok());
+    }
+
     #[cfg(unix)]
     #[test]
     fn explicit_private_signed_hook_activates_with_a_fixed_binding() {

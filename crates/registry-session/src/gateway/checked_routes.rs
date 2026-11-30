@@ -58,7 +58,8 @@ pub(super) enum Finding {
     RuntimeFilters,
     Selection,
     Product,
-    Pair,
+    SourceModuleWithheld,
+    CaseworkWithheld,
     Prefix,
     Overlap,
     Rewrite,
@@ -91,7 +92,8 @@ impl Finding {
             Self::RuntimeFilters => ("runtime", "host-filters", "checked export admits no host filters", "Omit hostFilters and keepHostFilters or supply empty lists in a dedicated checked deployment. Use ordinary --verify-assembled for deployments that require host filters."),
             Self::Selection => ("arguments", "selection", "invalid, unknown, or repeated module selection", "Select one to 64 distinct declared module IDs."),
             Self::Product => ("runtime", "product", "selected module has no declared product", "Declare the module's product or omit the selection."),
-            Self::Pair => ("runtime", "source-module", "Casework selection needs its paired BReg source", "Select exactly one BReg module and use it as the Casework sourceModule."),
+            Self::SourceModuleWithheld => ("runtime", "source-module-withheld", "Session paired source delivery is withheld", "Remove sourceModule from the runtime file."),
+            Self::CaseworkWithheld => ("runtime", "casework-withheld", "checked Casework route publication is withheld", "Omit the Casework module from the selection."),
             Self::Prefix => ("runtime", "prefix", "selected module path is outside the checked grammar", "Use a trailing-slash public path with ordinary ASCII segments outside the Session tree."),
             Self::Overlap => ("runtime", "overlap", "selected module overlaps another Session route", "Give the module a disjoint prefix tree."),
             Self::Rewrite => ("runtime", "rewrite", "selected module does not rewrite to the product root", "Set upstream.prefixRewrite to / and reassemble Envoy."),
@@ -227,6 +229,7 @@ fn structural_runtime_path(original: &Diagnostic) -> String {
 fn safe_runtime_diagnostic(original: &Diagnostic) -> Diagnostic {
     let finding = match original.code.as_str() {
         "config.unknown-key" => Finding::UnknownKey,
+        crate::config::SOURCE_MODULE_WITHHELD => Finding::SourceModuleWithheld,
         "platform.session-runtime.public-origin-not-canonical"
         | "platform.session-runtime.public-origin-not-origin"
         | "platform.session-runtime.development-origin-not-loopback" => Finding::PublicOrigin,
@@ -408,21 +411,14 @@ fn checked_routes(
         }
     }
 
-    let breg = selected
-        .iter()
-        .filter(|(_, module)| module.product == Some(ModuleProduct::Breg))
-        .map(|(_, module)| &module.id)
-        .collect::<Vec<_>>();
     let mut routes = Vec::with_capacity(selected.len());
     for (index, module) in selected {
         let row = format!("/modules/{index}");
         let product = module
             .product
             .ok_or_else(|| at(Finding::Product, &format!("{row}/product")))?;
-        if product == ModuleProduct::Casework
-            && (breg.len() != 1 || module.source_module.as_ref() != breg.first().copied())
-        {
-            return Err(at(Finding::Pair, &format!("{row}/sourceModule")));
+        if product == ModuleProduct::Casework {
+            return Err(at(Finding::CaseworkWithheld, &format!("{row}/product")));
         }
         if !checked_prefix(&module.prefix) {
             return Err(at(Finding::Prefix, &format!("{row}/prefix")));

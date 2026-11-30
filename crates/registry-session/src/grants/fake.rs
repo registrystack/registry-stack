@@ -34,10 +34,8 @@ pub(crate) struct FakeIssuer {
     resources: Mutex<Vec<String>>,
     revocations: AtomicUsize,
     unavailable: AtomicBool,
-    fail_next_refresh: AtomicBool,
     /// Whether `refresh` waits at the gate before answering.
     gated: AtomicBool,
-    gated_resource: Mutex<Option<String>>,
     open: Notify,
     started: Notify,
 }
@@ -51,9 +49,7 @@ impl FakeIssuer {
             resources: Mutex::new(Vec::new()),
             revocations: AtomicUsize::new(0),
             unavailable: AtomicBool::new(false),
-            fail_next_refresh: AtomicBool::new(false),
             gated: AtomicBool::new(false),
-            gated_resource: Mutex::new(None),
             open: Notify::new(),
             started: Notify::new(),
         })
@@ -95,18 +91,9 @@ impl FakeIssuer {
         self.unavailable.store(unavailable, Ordering::SeqCst);
     }
 
-    pub(crate) fn fail_next_refresh(&self) {
-        self.fail_next_refresh.store(true, Ordering::SeqCst);
-    }
-
     /// Hold every refresh at the gate until [`FakeIssuer::open_gate`].
     pub(crate) fn close_gate(&self) {
         self.gated.store(true, Ordering::SeqCst);
-    }
-
-    pub(crate) fn close_gate_for(&self, resource: &str) {
-        *self.gated_resource.lock().expect("resource") = Some(resource.to_owned());
-        self.close_gate();
     }
 
     pub(crate) fn open_gate(&self) {
@@ -147,19 +134,10 @@ impl Grants for FakeIssuer {
         tokio::pin!(open);
         open.as_mut().enable();
         self.started.notify_waiters();
-        let gated = self.gated.load(Ordering::SeqCst)
-            && self
-                .gated_resource
-                .lock()
-                .expect("resource")
-                .as_deref()
-                .is_none_or(|gated| gated == resource);
-        if gated {
+        if self.gated.load(Ordering::SeqCst) {
             open.await;
         }
-        if self.fail_next_refresh.swap(false, Ordering::SeqCst)
-            || self.unavailable.load(Ordering::SeqCst)
-        {
+        if self.unavailable.load(Ordering::SeqCst) {
             return Err(GrantError::Unavailable);
         }
         let mut state = self.state.lock().expect("state");

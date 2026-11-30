@@ -143,7 +143,7 @@ Each module names a path prefix and its token audience.
 Declare `product: breg` or `product: documents` on each member route.
 The `id` remains the route's own identifier.
 To migrate an existing runtime, add `product` to each person-audience route and give each host-specific route its own absolute audience URI.
-A host-specific route can omit `product` and `sourceModule`.
+A host-specific route can omit `product`.
 A page selects a sign-in kind through `signIn`.
 A module's optional `signIns` restricts which kinds reach that route.
 Products still decide what the person may read or change.
@@ -284,8 +284,8 @@ A kept filter runs after the session check and sees the person's bearer token on
 Keep only filters that preserve the path, route cache and authorisation header.
 All host filters are switched off on every `/session/` route, including its reserved catch-all.
 
-Use an explicit file log format limited to literals and stream statistics on all public listeners, including gateways without a paired route.
-Apply the [access-log example](#pair-casework-with-its-breg-source) at every scope where you enable logging.
+Use an explicit file log format limited to literals and stream statistics on all public listeners.
+Apply the [access-log example](#configure-access-logs) at every scope where you enable logging.
 This keeps callback query values and credential headers out of the logs.
 
 {/* Evidence: crates/registry-session/src/gateway.rs routes;
@@ -406,40 +406,17 @@ The service does not force silence with `prompt=none`.
     crates/registry-session/src/gateway.rs moving_a_module_to_its_own_audience_changes_no_route;
     crates/registry-session/src/signin.rs next_hop. */}
 
-## Pair Casework with its BReg source
+## Configure an ordinary Casework route
 
-Give the Casework module a dedicated audience and name the BReg module's `id` in `sourceModule`.
-List the sign-in kinds that reach both routes.
-Write both declarations literally and keep the session application's products and audiences in agreement with the routes.
-Define the Casework route's upstream cluster once in the static gateway configuration and reserve it for that route.
+Give a module declaring `product: casework` a dedicated audience and list the
+sign-in kinds allowed to reach it. Ordinary calls receive the Casework bearer.
+Session refuses `sourceModule` and withholds checked Casework route publication.
 
-```yaml
-modules:
-  - id: facility-register
-    product: breg
-    prefix: /api/registry/
-    audience: person
-    signIns: [staff]
-    upstream:
-      cluster: breg
-      prefixRewrite: /
-  - id: address-review
-    product: casework
-    prefix: /api/casework/
-    audience: urn:example:casework
-    signIns: [staff]
-    sourceModule: facility-register
-    upstream:
-      cluster: casework
-      prefixRewrite: /
-```
+{/* Evidence: crates/registry-session/src/config.rs SOURCE_MODULE_WITHHELD;
+    crates/registry-session/src/check.rs decide_route, module_call;
+    crates/registry-session/src/gateway/checked_routes.rs checked_routes. */}
 
-Regenerate and verify the assembled gateway after adding the binding.
-
-Splice `local-reply.yaml` verbatim into each public connection manager.
-Keep exactly the two generated `503` mappers, with `body_format` omitted, so Session's marked `401` and `403` answers keep their problem envelopes.
-Omit `upstream_http_filters` from the router.
-Keep outer header additions on the route configuration and virtual host literal, and leave `Registry-Source-Profile` untouched at those scopes.
+## Configure access logs
 
 If you enable access logs, give each listener `access_log`, connection manager `access_log`, and router `upstream_log` entry an explicit inline format.
 Use an unfiltered `envoy.access_loggers.file` logger with `log_format.json_format` or `log_format.text_format_source.inline_string`.
@@ -461,16 +438,6 @@ You can also use literal fields.
 
 Use that entry under the log list at each scope where you want logging.
 Omit the list or leave it empty to disable logging at that scope.
-
-For a current-source call, send one `Registry-Source-Profile` header and select the Casework profile with `?accessProfile=`.
-The gateway attaches the Casework and BReg bearers from the same live session.
-Casework verifies the pair and applies its current-source rules.
-Leave off `Registry-Source-Profile` for an ordinary request with just the Casework bearer.
-
-{/* Evidence: crates/registry-session/src/config.rs module_findings;
-    crates/registry-session/src/gateway/verify.rs verify_assembled, verify_manager, verify_access_log;
-    crates/registry-session/src/check.rs paired_call;
-    crates/registry-casework/src/http/source_credentials.rs boundary. */}
 
 ## Build a browser client from checked routes
 
@@ -494,16 +461,7 @@ gateway:
     checkPort: 8121
 ```
 
-Replace `modules` with the paired module definitions above. Add `staff` alongside `citizen`
-under the existing `signIns` mapping. Register a separate staff client with
-your issuer and configure its own secret and scopes.
-
-```yaml
-  staff:
-    clientId: staff-app
-    clientSecretRef: secret:file/staff-client-secret
-    scopes: [registry:read, casework:work]
-```
+Keep the ordinary BReg module from the runtime above.
 
 Add this entry to `modules` and keep the `pages` declaration from your runtime.
 
@@ -583,21 +541,20 @@ needs a DNS origin, extra listeners or chains, host forwarding, host filters,
 access logs or other wrapper extensions. Keep checked publication on hold for
 those layouts.
 
-Select only the modules the page calls. The command below uses the paired
-modules above and a Document Store module with the ID `documents`.
+Select only the modules the page calls. This example uses the BReg and Document Store modules.
 
 ```sh test-skip="requires a built registry-session and assembled Envoy configuration"
 registry-session --runtime-config runtime.yaml gateway envoy \
   --verify-assembled envoy.yaml --emit-checked-routes \
-  --checked-route facility-register --checked-route address-review --checked-route documents \
+  --checked-route breg --checked-route documents \
   > session-checked-routes.json
 ```
 
 Stage the declaration in your build and stop if the command exits nonzero.
 Discard that build's declaration on failure, since a write error can leave a
 partial file. Each selected module needs a literal public prefix ending in
-`/`, a declared product and `upstream.prefixRewrite: /`. A selected Casework
-module needs its paired BReg module in the selection. See
+`/`, a declared product and `upstream.prefixRewrite: /`. Checked Casework route
+publication is withheld. See
 [checked paths in the TypeScript generator](../../reference/typescript-clients/#generate-checked-page-paths)
 to bind the selected IDs explicitly.
 

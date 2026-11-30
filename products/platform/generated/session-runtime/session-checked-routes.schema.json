@@ -2,6 +2,13 @@
   "$defs": {
     "CheckedRoute": {
       "additionalProperties": false,
+      "not": {
+        "properties": {
+          "product": {
+            "const": "casework"
+          }
+        }
+      },
       "properties": {
         "id": {
           "$ref": "#/$defs/LocalId"

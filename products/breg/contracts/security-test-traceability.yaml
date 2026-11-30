@@ -301,4 +301,4 @@ traceability:
   - {"id":"BREG-SEC-241","state":"enforced","negativeId":"BREG-NEG-241","negativeTest":{"path":"crates/registry-breg/tests/support/proposal_final.rs","name":"concealed_or_deleted_apply_targets_create_no_block_or_revision"}}
   - {"id":"BREG-SEC-242","state":"enforced","negativeId":"BREG-NEG-242","negativeTest":{"path":"crates/registry-breg/tests/support/proposal_review_asks_final.rs","name":"only_an_explicit_display_read_serves_and_audits_intrinsic_answers"}}
   - {"id":"BREG-SEC-243","state":"enforced","negativeId":"BREG-NEG-243","negativeTest":{"path":"crates/registry-breg/tests/support/proposal_review_asks_final.rs","name":"pruning_a_receipt_then_resetting_the_cursor_never_refetches_or_duplicates_its_stored_ask"}}
-  - {id: BREG-SEC-244, state: enforced, negativeId: BREG-NEG-244, negativeTest: {path: crates/registry-breg/tests/runtime_config.rs, name: private_plaintext_event_destination_is_explicit_and_range_bound}}
+  - {id: BREG-SEC-244, state: enforced, negativeId: BREG-NEG-244, negativeTest: {path: crates/registry-breg/tests/runtime_config.rs, name: event_destinations_refuse_non_loopback_plaintext_in_both_postures}}

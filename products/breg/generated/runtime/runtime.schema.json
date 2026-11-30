@@ -233,8 +233,7 @@
     "EventDestinationNetworkProfile": {
       "enum": [
         "production-https",
-        "loopback-http",
-        "private-network-plaintext"
+        "loopback-http"
       ],
       "type": "string"
     },
@@ -1315,26 +1314,7 @@
           "if": {
             "properties": {
               "networkProfile": {
-                "const": "private-network-plaintext"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "allowedPrivateCidrs": {
-                "minItems": 1
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "networkProfile": {
-                "enum": [
-                  "private-network-plaintext",
-                  "loopback-http"
-                ]
+                "const": "loopback-http"
               }
             }
           },
@@ -1375,10 +1355,7 @@
         },
         "networkProfile": {
           "$ref": "#/$defs/EventDestinationNetworkProfile",
-          "description": "Verified HTTPS, loopback HTTP, or explicit private-network HTTP confined to declared ranges.",
-          "x-registry-explicit-production": [
-            "platform.posture.destination-private-plaintext"
-          ]
+          "description": "Verified HTTPS or HTTP confined to loopback addresses."
         },
         "origin": {
           "description": "Receiver origin without a path or query, such as `https://receiver.example.com`.",

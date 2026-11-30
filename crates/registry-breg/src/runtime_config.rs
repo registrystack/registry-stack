@@ -20,8 +20,8 @@ use registry_platform_config::{
     DatabaseTransportError, DeclaredPosture, DevelopmentWitness, ExplicitProductionSetting,
     FoundExplicitSetting, JwksSource, LoadedRuntimeConfig, MetricsBindError,
     PackageConfig as SharedPackageConfig, Posture, PostureReport, RemovedKey, RuntimeConfigLoader,
-    RuntimeEnvelope, RuntimeFileCheck, SecretError, SecretFileCheck, SecretReference,
-    SecretResolver, SettingOrigin, TaskGrantStatusConfig, REMOVED_OIDC_JWKS_SOURCE_KIND,
+    RuntimeEnvelope, SecretError, SecretFileCheck, SecretReference, SecretResolver, SettingOrigin,
+    TaskGrantStatusConfig, REMOVED_OIDC_JWKS_SOURCE_KIND,
 };
 use registry_platform_crypto::{delivery_signature::DeliveryKeys, PublicJwk, SigningAlgorithm};
 #[cfg(feature = "schema")]
@@ -54,7 +54,7 @@ use crate::{
         labeled_delivery_keys, present_hook_key_reference, resolve_delivery_keys,
         signing_key_action, ActivatedEventDestinationRegistry, EventDestinationActivationError,
         EventDestinationConfigs, RawEventDestinationConfigs, CURRENT_KEY_MEMBER,
-        PREVIOUS_KEY_MEMBER, PRIVATE_PLAINTEXT_NETWORK_PROFILE,
+        PREVIOUS_KEY_MEMBER,
     },
     model::CompiledRegistry,
     package::{
@@ -432,13 +432,6 @@ pub enum RuntimeConfigError {
     /// deciding diagnostic on one line and never repeats a value.
     #[error("{0}")]
     Reader(ReaderRefusal),
-    /// Startup diagnostics carrying the original refusal and explicit settings.
-    #[error("{refusal}")]
-    WithPrivateHookNotices {
-        #[source]
-        refusal: Box<RuntimeConfigError>,
-        notices: Vec<Diagnostic>,
-    },
     #[error("runtime configuration contains an invalid deployment binding")]
     InvalidBinding,
     /// One `externalSources` entry breaks a rule of its own; `path` is the
@@ -564,7 +557,6 @@ impl RuntimeConfigError {
     fn code(&self) -> &str {
         match self {
             Self::Reader(refusal) => &refusal.deciding_diagnostic().code,
-            Self::WithPrivateHookNotices { refusal, .. } => refusal.code(),
             Self::InvalidBinding => "breg.runtime.invalid-binding",
             Self::InvalidExternalSource { .. } => "breg.runtime.invalid-external-sources",
             Self::InvalidTaskGrantStatus => "breg.runtime.invalid-task-grant-status",
@@ -614,7 +606,6 @@ impl RuntimeConfigError {
     fn path(&self) -> &str {
         match self {
             Self::Reader(refusal) => &refusal.deciding_diagnostic().path,
-            Self::WithPrivateHookNotices { refusal, .. } => refusal.path(),
             Self::InvalidBinding | Self::Secret | Self::SecretFile(_) => "",
             Self::InvalidExternalSource { path, .. }
             | Self::InvalidDeliveryKey { path, .. }
@@ -664,7 +655,6 @@ impl RuntimeConfigError {
     fn suggested_action(&self) -> &str {
         match self {
             Self::Reader(_) => "",
-            Self::WithPrivateHookNotices { refusal, .. } => refusal.suggested_action(),
             Self::InvalidTaskGrantStatus => {
                 "Configure at most 32 distinct taskGrantStatus source issuers, safe service/token URLs, a client and assertion audience, absolute resource identifiers, one statusScope token, and a statusPath that starts with / and holds exactly one {grantId} segment."
             }
@@ -721,7 +711,7 @@ impl RuntimeConfigError {
             Self::InvalidDeliveryKey { action, .. } => action,
             Self::DuplicateCompletionRecipient { .. } => "Give each review authority its own completion.recipientBinding.",
             Self::InvalidEventDestination => {
-                "Match the origin scheme to networkProfile, use a fixed path starting with `/`, and name signing keys by secret reference. Omit tls on HTTP profiles and declare canonical allowedPrivateCidrs for private-network-plaintext."
+                "Use a verified HTTPS or loopback HTTP origin matching networkProfile, a fixed path starting with `/`, and signing key secret references. Omit tls for loopback HTTP."
             }
             Self::EventDestinationIdCollision
             | Self::EvidenceProviderIdCollision
@@ -764,11 +754,6 @@ impl RuntimeConfigError {
     /// decides itself, naming `file` as its source when one is given.
     #[must_use]
     pub fn diagnostics(&self, file: Option<&Path>) -> Vec<Diagnostic> {
-        if let Self::WithPrivateHookNotices { refusal, notices } = self {
-            let mut diagnostics = refusal.diagnostics(file);
-            diagnostics.extend(notices.iter().cloned());
-            return diagnostics;
-        }
         if let Self::Reader(refusal) = self {
             return refusal.diagnostics().to_vec();
         }
@@ -908,20 +893,16 @@ pub(crate) fn load_verified_startup_config(
 ) -> std::result::Result<(RuntimeConfig, VerifiedPackage), crate::startup::StartupError> {
     use crate::startup::StartupError;
 
-    let mut check = runtime_config_loader(declared).check_offline::<RawRuntimeConfig>(
+    let check = runtime_config_loader(declared).check_offline::<RawRuntimeConfig>(
         path,
         true,
         runtime_stand_in,
     );
-    let Some(loaded) = check.loaded.take() else {
-        let notices = authored_private_hook_settings(&check)
-            .map(|found| private_hook_posture_notice(&found, path))
-            .collect::<Vec<_>>();
-        check.diagnostics.extend(notices);
-        return Err(StartupError::RuntimeConfig(RuntimeConfigError::Reader(
-            ReaderRefusal(ReaderRefusalKind::Diagnostics(check.diagnostics)),
-        )));
-    };
+    let loaded = check.loaded.ok_or({
+        StartupError::RuntimeConfig(RuntimeConfigError::Reader(ReaderRefusal(
+            ReaderRefusalKind::Diagnostics(check.diagnostics),
+        )))
+    })?;
     let package = loaded.config.package.shared.clone();
     let package_root = selected_package.unwrap_or(&package.root);
     let mut report = loaded.posture.clone();
@@ -930,11 +911,7 @@ pub(crate) fn load_verified_startup_config(
     // A development-only binding can fail construction without a witness, so
     // a pending posture refusal takes precedence over that typed error.
     let config = match RuntimeConfig::from_raw(loaded) {
-        Err(error) if !pending_refusal => {
-            return Err(StartupError::RuntimeConfig(with_private_hook_notices(
-                error, &report, path,
-            )));
-        }
+        Err(error) if !pending_refusal => return Err(StartupError::RuntimeConfig(error)),
         config => config,
     };
     let verify_package = || {
@@ -971,7 +948,6 @@ pub(crate) fn load_verified_startup_config(
         Ok(verified) => verified,
         Err(error) if pending_refusal => {
             let mut diagnostics = report.diagnostics(path);
-            diagnostics.extend(private_hook_posture_notices(&report, path));
             match error {
                 StartupError::RuntimeConfig(cause) => {
                     diagnostics.extend(cause.diagnostics(Some(path)))
@@ -1014,11 +990,8 @@ pub(crate) fn load_verified_startup_config(
             .authentication
             .access_profile_diagnostics(verified.registry(), Some(path), None);
     if !profile_problems.is_empty() {
-        let error = RuntimeConfigError::Reader(ReaderRefusal(ReaderRefusalKind::Diagnostics(
-            profile_problems,
-        )));
-        return Err(StartupError::RuntimeConfig(with_private_hook_notices(
-            error, &report, path,
+        return Err(StartupError::RuntimeConfig(RuntimeConfigError::Reader(
+            ReaderRefusal(ReaderRefusalKind::Diagnostics(profile_problems)),
         )));
     }
     for setting in config
@@ -1029,72 +1002,10 @@ pub(crate) fn load_verified_startup_config(
     }
     config.posture = report;
     config.source_path = Some(path.to_path_buf());
-    config.validate_loaded_paths().map_err(|error| {
-        StartupError::RuntimeConfig(with_private_hook_notices(error, &config.posture, path))
-    })?;
+    config
+        .validate_loaded_paths()
+        .map_err(StartupError::RuntimeConfig)?;
     Ok((config, verified))
-}
-
-// When typed decoding fails, keep an independently authored opt-in from
-// the same checked YAML tree alongside the positioned shape errors.
-fn authored_private_hook_settings(
-    check: &RuntimeFileCheck<RawRuntimeConfig>,
-) -> impl Iterator<Item = FoundExplicitSetting> + '_ {
-    const HOOKS: &str = "/destinations/hooks";
-    check.authored_keys(HOOKS).into_iter().filter_map(|id| {
-        let id = registry_platform_yaml::escape_pointer_segment(id);
-        let key = PRIVATE_PLAINTEXT_NETWORK_PROFILE.key;
-        let pointer = format!("{HOOKS}/{id}/{key}");
-        let (value, position) = check.authored_scalar(&pointer)?;
-        (value == "private-network-plaintext").then_some(FoundExplicitSetting {
-            setting: &PRIVATE_PLAINTEXT_NETWORK_PROFILE,
-            pointer: Some(pointer),
-            position: Some(position),
-            origin: SettingOrigin::RuntimeFile,
-        })
-    })
-}
-
-fn with_private_hook_notices(
-    refusal: RuntimeConfigError,
-    report: &PostureReport,
-    file: &Path,
-) -> RuntimeConfigError {
-    let notices = private_hook_posture_notices(report, file).collect::<Vec<_>>();
-    if notices.is_empty() {
-        refusal
-    } else {
-        RuntimeConfigError::WithPrivateHookNotices {
-            refusal: Box::new(refusal),
-            notices,
-        }
-    }
-}
-
-fn private_hook_posture_notices<'a>(
-    report: &'a PostureReport,
-    file: &'a Path,
-) -> impl Iterator<Item = Diagnostic> + 'a {
-    report
-        .explicit_settings()
-        .iter()
-        .filter(|found| found.setting.code == PRIVATE_PLAINTEXT_NETWORK_PROFILE.code)
-        .map(|found| private_hook_posture_notice(found, file))
-}
-
-fn private_hook_posture_notice(found: &FoundExplicitSetting, file: &Path) -> Diagnostic {
-    let mut notice = Diagnostic::warning(
-        found.setting.code,
-        found.pointer.as_deref().unwrap_or(""),
-        found.setting.summary,
-        "Use verified HTTPS where supported by the receiver.",
-    );
-    notice.source = Some(Source {
-        file: file.display().to_string(),
-        line: found.position.map(|position| position.line),
-        column: found.position.map(|position| position.column),
-    });
-    notice
 }
 
 pub(crate) fn decide_startup_posture(
@@ -1119,7 +1030,6 @@ pub(crate) fn decide_startup_posture(
         .iter()
         .any(|diagnostic| diagnostic.severity == Severity::Error)
     {
-        diagnostics.extend(private_hook_posture_notices(report, runtime_path));
         return Err(RuntimeConfigError::Reader(ReaderRefusal(
             ReaderRefusalKind::Diagnostics(diagnostics),
         )));
@@ -1235,11 +1145,9 @@ pub fn check_runtime_config(
         };
     }
     let mut diagnostics = std::mem::take(&mut check.diagnostics);
-    let mut explicit_settings = check.loaded.as_ref().map_or_else(
-        || authored_private_hook_settings(&check).collect(),
-        |loaded| loaded.posture.explicit_settings().to_vec(),
-    );
+    let mut explicit_settings = Vec::new();
     if let Some(loaded) = check.loaded.take() {
+        explicit_settings = loaded.posture.explicit_settings().to_vec();
         // The issuer set's own rules, positioned in the file. Startup runs
         // the same rules, so its refusal of them is not reported twice.
         let issuers = &loaded.config.authentication.oidc.issuers;
@@ -5087,11 +4995,7 @@ fn install_schema_constraints(schema: &mut Value) {
         .expect("the runtime schema defines hook destinations");
     hook["allOf"] = serde_json::json!([
         {
-            "if": {"properties": {"networkProfile": {"const": "private-network-plaintext"}}},
-            "then": {"properties": {"allowedPrivateCidrs": {"minItems": 1}}}
-        },
-        {
-            "if": {"properties": {"networkProfile": {"enum": ["private-network-plaintext", "loopback-http"]}}},
+            "if": {"properties": {"networkProfile": {"const": "loopback-http"}}},
             "then": {"not": {"required": ["tls"]}}
         }
     ]);

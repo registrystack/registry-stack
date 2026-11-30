@@ -146,9 +146,8 @@ audit:
   hashKeyRef: secret:file/scheduling-audit-key
 destinations: {}
   # Due reminders are delivered as signed JSON POSTs. The fallback and
-  # every purpose share one origin and transport. For a trusted private
-  # network, select private-network-plaintext at reminders.transport and
-  # list the permitted receiver ranges under reminders.allowedPrivateCidrs.
+  # every purpose share one origin and transport. Use verified HTTPS for
+  # receivers beyond loopback.
   # Without a reminder destination, due intents stay readable in the outbox
   # and are set aside as local.
   # reminders:

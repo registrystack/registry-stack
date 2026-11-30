@@ -234,19 +234,16 @@ Some values need a decision:
 
 - `classificationCeiling` must cover the classification of every field the event sends. A binding
   cannot add fields to a payload.
-- Use `loopback-http` for a loopback HTTP receiver in either posture.
-  `production-https` refuses `localhost` and every name under it.
+- Use `production-https` for a network receiver and list any private receiver ranges in
+  `allowedPrivateCidrs`. This profile refuses `localhost` and names under it.
+  Use `dnsFamily: ipv4-only` only for a hostname on a network without IPv6.
+- Use `loopback-http` for a local HTTP receiver in either posture. You can use a numeric loopback
+  address or `localhost`, which BReg checks and pins to numeric loopback addresses.
   Replace `loopback-development-http` with `loopback-http`. Retained deliveries
   keep their destination binding.
-  {/* Evidence: crates/registry-breg/tests/runtime_config.rs, event_destination_profiles_are_written_in_kebab_case_and_keep_their_binding_digest. */}
-- Prefer `production-https` and list any private receiver ranges in `allowedPrivateCidrs`.
-  For an isolated private network where operators deliberately use HTTP beyond loopback, select
-  `private-network-plaintext` and list at least one canonical private CIDR in address order,
-  without repeats. Every admitted receiver address must be inside those ranges. This opt-in is
-  available in both postures and is reported by runtime configuration check and startup.
-  Use `dnsFamily: ipv4-only` only for a hostname on a network without IPv6.
+  {/* Evidence: crates/registry-breg/tests/runtime_config.rs, event_destination_profiles_are_written_in_kebab_case_and_keep_their_binding_digest, event_destinations_refuse_non_loopback_plaintext_in_both_postures. */}
 - For HTTPS with a private certificate authority or mutual TLS, name the PEM material with
-  `tls.caBundleRef` and `tls.clientIdentityRef`. Omit `tls` with either HTTP profile.
+  `tls.caBundleRef` and `tls.clientIdentityRef`. Omit `tls` with `loopback-http`.
   BReg sends the fixed signed webhook POST with Standard Webhooks headers. The binding has
   no HTTP application credential or custom header fields.
 - `deliveryCeilings` may tighten what the package compiled, never widen it. This example tightens

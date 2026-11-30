@@ -12,14 +12,17 @@ import { generateService } from '../generate-service.ts'
 const apiVersion = 'id.registrystack.org/formats/platform/session-checked-routes/v1alpha1'
 const kind = 'PlatformSessionCheckedRoutes'
 const fixture = () => ({ apiVersion, kind, routes: [
-  { id: 'review', product: 'casework', prefix: '/api/review/', signIns: ['staff'] },
   { id: 'store', product: 'documents', prefix: '/api/files/', signIns: ['citizen'] },
   { id: 'write', product: 'breg', prefix: '/api/registry/', signIns: ['citizen', 'staff'] },
 ] })
-const bindings = { intake: 'write', casework: 'review', documents: 'store' }
+const historicalFixture = () => ({ ...fixture(), routes: [
+  { id: 'review', product: 'casework', prefix: '/api/review/', signIns: ['staff'] },
+  ...fixture().routes,
+] })
+const bindings = { intake: 'write', documents: 'store' }
 const description = {
   registers: { prior: { register: 'adapter-dhis2-tracker', kind: 'adapter' as const }, intake: { register: 'breg-facility', authorProfiles: ['facility-correction-author'] } },
-  products: ['casework', 'documents'],
+  products: ['documents'],
 }
 
 test('checked declarations reject invalid authored JSON and structural drift without reflecting keys', () => {
@@ -28,10 +31,10 @@ test('checked declarations reject invalid authored JSON and structural drift wit
   for (const source of [
     valid.replace('"kind":', '"\\u006bind":"ignored","kind":'),
     valid.replace('"product":', '"private-marker":0,"product":'),
-    valid.replace('/api/review/', '/api/registry/child/'),
-    valid.replace('/api/review/', '/api/./review/'),
-    valid.replace('/api/review/', '/api/review/\\n'),
-    valid.replace('/api/review/', '/Session/review/'),
+    valid.replace('/api/files/', '/api/registry/child/'),
+    valid.replace('/api/files/', '/api/./review/'),
+    valid.replace('/api/files/', '/api/review/\\n'),
+    valid.replace('/api/files/', '/Session/review/'),
     valid.replace('"staff"', '[[[["staff"]]]]'),
     JSON.stringify({ ...fixture(), routes: fixture().routes.reverse() }),
     valid + ' true',
@@ -45,7 +48,6 @@ test('checked declarations reject invalid authored JSON and structural drift wit
 test('checked generation requires one explicit browser binding per row', () => {
   const service = generateService(description, { sessionRoutes: { declaration: fixture(), bindings } })
   assert.match(service, /member1\(transport, \{ routePrefix: "\/api\/registry\/"/u)
-  assert.match(service, /transport\.register\("\/api\/review\/"\)/u)
   assert.match(service, /transport\.register\("\/api\/files\/"\)/u)
   assert.doesNotMatch(service, /"citizen"|"staff"|PlatformSessionCheckedRoutes|checked-session-routes/u)
   const matching = generateService(description, {
@@ -69,6 +71,23 @@ test('checked generation requires one explicit browser binding per row', () => {
   assert.throws(() => generateService(description, { sessionRoutes: { declaration, bindings } }), /session\.checked-routes\.shape/u)
 })
 
+test('checked declarations reject historical Casework at the product pointer', () => {
+  const declaration = historicalFixture()
+  const diagnostic = /^session\.checked-routes\.product \/routes\/0\/product\./u
+  assert.throws(() => decodeSessionRoutes(JSON.stringify(declaration)), (error: Error) => diagnostic.test(error.message))
+  assert.throws(() => generateService(description, {
+    sessionRoutes: { declaration, bindings },
+  }), (error: Error) => diagnostic.test(error.message))
+})
+
+test('checked generation rejects selected Casework while ordinary generation includes it', () => {
+  const withCasework = { ...description, products: ['casework', 'documents'] }
+  assert.throws(() => generateService(withCasework, {
+    sessionRoutes: { declaration: fixture(), bindings },
+  }), (error: Error) => /^session\.checked-routes\.product --products\./u.test(error.message))
+  assert.match(generateService(withCasework), /casework: new CaseworkClient\(transport\)/u)
+})
+
 test('checked generation distinguishes omission from a supplied undefined option', () => {
   assert.match(generateService(description),
     /export function createRegistryClient\(options: PageClientOptions\): RegistryClient/u)
@@ -87,12 +106,9 @@ test('checked generation distinguishes omission from a supplied undefined option
 test('checked validation and rendering use one read of each register and product fact', () => {
   const options = { sessionRoutes: { declaration: fixture(), bindings } }
   const expected = generateService(description, options)
-  const reads = { kind: 0, register: 0, authors: 0, casework: 0, documents: 0 }
-  const products = ['casework', 'documents']
-  Object.defineProperties(products, {
-    0: { get() { reads.casework++; return 'casework' } },
-    1: { get() { reads.documents++; return 'documents' } },
-  })
+  const reads = { kind: 0, register: 0, authors: 0, documents: 0 }
+  const products = ['documents']
+  Object.defineProperty(products, 0, { get() { reads.documents++; return 'documents' } })
   const source = generateService({
     registers: {
       prior: description.registers.prior,
@@ -105,7 +121,7 @@ test('checked validation and rendering use one read of each register and product
     products,
   }, options)
   assert.equal(source, expected)
-  assert.deepEqual(reads, { kind: 1, register: 1, authors: 1, casework: 1, documents: 1 })
+  assert.deepEqual(reads, { kind: 1, register: 1, authors: 1, documents: 1 })
 })
 
 test('the checked page uses normal operations and joins each route once', async t => {
@@ -125,9 +141,9 @@ test('the checked page uses normal operations and joins each route once', async 
   }
   const original = fixture()
   const initial = emitted(original)
-  original.routes[0]!.prefix = '/api/review-next/'
+  original.routes[0]!.prefix = '/api/files-next/'
   const updated = emitted(original)
-  assert.equal(initial.replace('"/api/review/"', '"/api/review-next/"'), updated)
+  assert.equal(initial.replace('"/api/files/"', '"/api/files-next/"'), updated)
   assert.equal(initial.match(/function proposalsAs/g)?.length, 1)
   const { createRegistryClient, createRegistryServerClient } = await load('initial', initial)
   const moved = await load('updated', updated)
@@ -161,23 +177,17 @@ test('the checked page uses normal operations and joins each route once', async 
   }), TypeError)
   assert.equal(seen.length, 0)
 
-  const context = { path: { task_id: 'task' }, query: { accessProfile: 'staff' }, headers: { 'registry-source-profile': 'reviewer' } }
   const refusal = (error: unknown) => error instanceof RegistryError && error.status === 404 && error.reason !== 'sign-in-expired'
   await assert.rejects(page.intake.call('records.facility.get', { path: { record_id: 'record' } }), refusal)
   await assert.rejects(page.intake.proposals.get('proposal'), refusal)
-  await assert.rejects(page.casework.call('listReviewTasks', { query: { accessProfile: 'staff' } }), refusal)
-  await assert.rejects(page.casework.call('getReviewTaskContext', context), refusal)
   await assert.rejects(page.documents.call('listDocuments'), refusal)
   await assert.rejects(page.documents.call('listDocumentGrants', { path: { documentId: 'document' } }), refusal)
-  await assert.rejects(moved.createRegistryClient({ fetch }).casework.call('getReviewTaskContext', context), refusal)
+  await assert.rejects(moved.createRegistryClient({ fetch }).documents.call('listDocuments'), refusal)
   assert.deepEqual(seen.map(call => call.url.pathname), [
     '/api/registry/v1/records/facilities/record', '/api/registry/v1/proposals/proposal',
-    '/api/review/v1/review-tasks', '/api/review/v1/review-tasks/task/context',
     '/api/files/v1/documents', '/api/files/v1/documents/document/grants',
-    '/api/review-next/v1/review-tasks/task/context',
+    '/api/files-next/v1/documents',
   ])
-  assert.equal(seen[3]!.url.searchParams.get('accessProfile'), 'staff')
-  assert.equal(seen[3]!.headers.get('registry-source-profile'), 'reviewer')
   for (const call of seen) {
     assert.equal(call.credentials, 'same-origin')
     assert.equal(call.headers.get('authorization'), null)
@@ -223,14 +233,15 @@ test('CLI checked preflight reports safe errors and leaves existing outputs inta
   writeFileSync(register, 'existing register')
   const args = [
     fileURLToPath(new URL('../generate-project.ts', import.meta.url)),
-    '--register', 'intake=' + root, '--products', 'casework,documents',
-    '--session-route', 'intake=write', '--session-route', 'casework=review', '--session-route', 'documents=store',
+    '--register', 'intake=' + root,
+    '--session-route', 'intake=write', '--session-route', 'documents=store',
     '--output', output,
   ]
-  const run = (extra: string[], status: number, code: string) => {
-    const result = spawnSync(process.execPath, [...args, ...extra], { encoding: 'utf8' })
+  const run = (extra: string[], status: number, code: string, position = '', products = 'documents') => {
+    const result = spawnSync(process.execPath, [...args, '--products', products, ...extra], { encoding: 'utf8' })
     assert.equal(result.status, status, result.stderr)
     assert.equal(result.stdout, '')
+    if (position) assert.ok(result.stderr.includes(' ' + position + '.'), result.stderr)
     assert.match(result.stderr, new RegExp('session[.]checked-routes[.]' + code + ' '))
     assert.ok(!result.stderr.includes('private-marker') && !result.stderr.includes(root))
     assert.equal(readFileSync(output, 'utf8'), 'existing service')
@@ -245,6 +256,9 @@ test('CLI checked preflight reports safe errors and leaves existing outputs inta
   run(['--session-routes', declaration], 1, 'utf8')
   writeFileSync(declaration, Buffer.alloc(1024 * 1024 + 1))
   run(['--session-routes', declaration], 1, 'size')
+  writeFileSync(declaration, JSON.stringify(historicalFixture()))
+  run(['--session-routes', declaration], 1, 'product', '/routes/0/product')
   writeFileSync(declaration, JSON.stringify(fixture()))
+  run(['--session-routes', declaration], 1, 'product', '--products', 'casework,documents')
   run(['--session-routes', declaration, '--route-prefix', 'intake=/private-marker/'], 1, 'prefix-conflict')
 })

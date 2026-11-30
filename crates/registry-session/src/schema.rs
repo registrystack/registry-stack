@@ -49,18 +49,9 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
                 "required": ["product"],
                 "properties": {"product": {"enum": ["breg", "documents"]}}
             }
-        },
-        {
-            "if": {"required": ["sourceModule"]},
-            "then": {
-                "required": ["product", "signIns"],
-                "properties": {
-                    "product": {"const": "casework"},
-                    "upstream": {"properties": {"keepHostFilters": {"maxItems": 0}}}
-                }
-            }
         }
     ]);
+    modules["not"] = json!({"required": ["sourceModule"]});
     let mut rendered = serde_json::to_string_pretty(&runtime)?;
     rendered.push('\n');
     let mut checked = serde_json::to_value(schemars::schema_for!(CheckedRoutes))?;
@@ -77,6 +68,8 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
         array["maxItems"] = json!(MAXIMUM_ENTRIES);
         array["uniqueItems"] = json!(true);
     }
+    checked["$defs"]["CheckedRoute"]["not"] =
+        json!({"properties": {"product": {"const": "casework"}}});
     checked["$defs"]["CheckedRoute"]["properties"]["prefix"] = json!({
         "type": "string",
         "minLength": 2,
@@ -212,15 +205,10 @@ mod tests {
     const PRODUCT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../products/platform");
 
     #[test]
-    fn isolation_schema_refuses_retained_filters_on_a_paired_route() {
-        let runtime = include_str!("../tests/gateway/runtime.yaml");
+    fn schema_refuses_the_withheld_source_module_member() {
         let schema = validator();
-        assert!(schema.is_valid(&as_json(runtime)));
-        let retained = runtime.replace(
-            "cluster: casework",
-            "cluster: casework\n      keepHostFilters: [envoy.filters.http.rbac]",
-        );
-        assert!(!schema.is_valid(&as_json(&retained)));
+        assert!(schema.is_valid(&as_json(&document())));
+        assert!(!schema.is_valid(&as_json(&crate::config::tests::paired_document())));
     }
 
     #[test]
@@ -254,6 +242,7 @@ mod tests {
             ("prefix", json!("/api/registry/\n")),
             ("prefix", json!("/Session/branch/")),
             ("product", json!("other")),
+            ("product", json!("casework")),
             ("signIns", json!([])),
             ("signIns", json!(["staff", "staff"])),
             ("unknown", json!(true)),
@@ -380,11 +369,19 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_accepts_pairing_and_refuses_invalid_declaration_shapes() {
+    fn the_schema_and_reader_refuse_paired_declarations() {
         let schema = validator();
         let paired = crate::config::tests::paired_document();
-        assert!(schema.is_valid(&as_json(&paired)));
+        assert!(!schema.is_valid(&as_json(&paired)));
         for text in [
+            paired.replace(
+                "sourceModule: registry-api",
+                "sourceModule: null",
+            ),
+            paired.replace(
+                "sourceModule: registry-api",
+                "sourceModule: registry-api\n    upstream: {cluster: casework, keepHostFilters: [envoy.filters.http.rbac]}",
+            ),
             paired.replace("product: breg", "product: unknown"),
             paired.replace("product: casework", "product: evidence"),
             paired.replace("signIns: [staff]", "signIns: []"),
@@ -403,7 +400,8 @@ mod tests {
     #[test]
     fn a_prefix_and_its_rewrite_are_judged_alike_by_schema_and_reader() {
         let validator = validator();
-        let fixture = include_str!("../tests/gateway/runtime.yaml");
+        let fixture = &include_str!("../tests/gateway/runtime.yaml")
+            .replace("    sourceModule: registry\n", "");
         assert!(reader_accepts(fixture));
         assert!(validator.is_valid(&as_json(fixture)));
         for (from, to, accepted) in [
@@ -444,7 +442,7 @@ mod tests {
             ),
         ] {
             let text = fixture.replacen(from, to, 1);
-            assert_ne!(text, fixture, "{to}");
+            assert_ne!(text.as_str(), fixture.as_str(), "{to}");
             assert_eq!(reader_accepts(&text), accepted, "reader: {to}");
             assert_eq!(
                 validator.is_valid(&as_json(&text)),

@@ -316,8 +316,7 @@ pub struct ModuleConfig {
         schemars(with = "ModuleProduct", skip_serializing_if = "Option::is_none")
     )]
     pub product: Option<ModuleProduct>,
-    /// The BReg module supplying a Casework route's separate human source
-    /// credential. The reference is a module id in this file.
+    /// Reserved BReg source reference. Session pairing is withheld.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
@@ -1162,6 +1161,8 @@ impl RuntimeConfig {
     }
 }
 
+pub(crate) const SOURCE_MODULE_WITHHELD: &str = "platform.session-runtime.source-module-withheld";
+
 /// Check the runtime file at the absolute `path` as the service reads it, with
 /// no secret material, network, or listener (CFG-CHECK-1).
 ///
@@ -1214,11 +1215,16 @@ pub(crate) fn read_runtime_file(
         check.diagnostics = loaded.posture.diagnostics(path);
     }
     let mut diagnostics = check.diagnostics.clone();
-    for index in
-        (0..).take_while(|index| !check.authored_keys(&format!("/modules/{index}")).is_empty())
-    {
+    let authored_module_count = (0..)
+        .take_while(|index| !check.authored_keys(&format!("/modules/{index}")).is_empty())
+        .count();
+    let effective_modules = check.loaded.as_ref().map(|loaded| &loaded.config.modules);
+    let module_count =
+        authored_module_count.max(effective_modules.map_or(0, |modules| modules.len()));
+    for index in 0..module_count {
+        let base = format!("/modules/{index}");
         for member in ["product", "sourceModule"] {
-            let pointer = format!("/modules/{index}/{member}");
+            let pointer = format!("{base}/{member}");
             if check
                 .authored_scalar(&pointer)
                 .is_some_and(|(value, _)| value.contains("${"))
@@ -1232,6 +1238,19 @@ pub(crate) fn read_runtime_file(
                     "Write the product name or source module id directly in the file.",
                 ));
             }
+        }
+        if check.authored_keys(&base).contains(&"sourceModule")
+            || effective_modules.is_some_and(|modules| {
+                index < modules.len() && modules[index].source_module.is_some()
+            })
+        {
+            diagnostics.push(check.error_at(
+                RUNTIME_KIND,
+                SOURCE_MODULE_WITHHELD,
+                &format!("{base}/sourceModule"),
+                "Session paired source delivery is withheld",
+                "Remove sourceModule from the runtime file.",
+            ));
         }
     }
     if let Some(loaded) = &check.loaded {
@@ -2266,6 +2285,29 @@ audit:
     }
 
     #[test]
+    fn authored_pairing_is_refused_in_both_load_modes_and_postures() {
+        let (_directory, path) = written(&paired_document());
+        for posture in [TEST_PRODUCTION, TEST_DEVELOPMENT] {
+            for substitute in [false, true] {
+                assert!(check_runtime(&path, substitute, posture)
+                    .diagnostics
+                    .iter()
+                    .any(|finding| {
+                        finding.path == "/modules/2/sourceModule"
+                            && finding.code == "platform.session-runtime.source-module-withheld"
+                            && finding.source.as_ref().is_some_and(|source| {
+                                source.line.is_some() && source.column.is_some()
+                            })
+                            && !format!("{finding:?}").contains("registry-api")
+                    }));
+            }
+            assert!(RuntimeConfig::load(&path, posture).is_err());
+            assert!(RuntimeConfig::load_without_substitution(&path, posture).is_err());
+        }
+        assert!(load(&document()).is_ok());
+    }
+
+    #[test]
     fn isolation_refuses_cross_product_audiences_and_shared_paired_upstreams() {
         let gateway = include_str!("../tests/gateway/runtime.yaml");
         let dedicated_source = gateway.replacen(
@@ -2328,15 +2370,15 @@ audit:
             }
         }
         assert!(
-            load(gateway).is_ok(),
+            load(&gateway.replace("    sourceModule: registry\n", "")).is_ok(),
             "same-class functions and page routes can share"
         );
     }
 
     #[test]
-    fn a_paired_route_has_explicit_reach_and_distinct_resolved_audiences() {
+    fn invalid_module_details_remain_positioned_when_pairing_is_withheld() {
         let valid = paired_document();
-        assert!(load(&valid).is_ok(), "{:?}", findings_of(&valid));
+        assert!(load(&valid).is_err(), "{:?}", findings_of(&valid));
         for (text, pointer) in [
             (
                 valid.replace("product: casework", "product: custom"),
@@ -2985,7 +3027,8 @@ audit:
                 "/issuer/attemptTimeoutMilliseconds",
             );
         }
-        let fixture = include_str!("../tests/gateway/runtime.yaml");
+        let fixture = &include_str!("../tests/gateway/runtime.yaml")
+            .replace("    sourceModule: registry\n", "");
         let gateway = |check: u32, issuer: u32| {
             with_issuer_timeout(
                 &fixture.replace(
@@ -3109,7 +3152,8 @@ audit:
 
     #[test]
     fn a_prefix_and_its_rewrite_that_disagree_on_the_closing_slash_are_refused() {
-        let fixture = include_str!("../tests/gateway/runtime.yaml");
+        let fixture = &include_str!("../tests/gateway/runtime.yaml")
+            .replace("    sourceModule: registry\n", "");
         // A bare prefix with a rewrite that ends in `/` turns /a/b/x into //x.
         refused(
             &fixture.replace(
@@ -3141,7 +3185,8 @@ audit:
 
     #[test]
     fn a_prefix_and_its_rewrite_that_agree_on_the_closing_slash_are_accepted() {
-        let fixture = include_str!("../tests/gateway/runtime.yaml");
+        let fixture = &include_str!("../tests/gateway/runtime.yaml")
+            .replace("    sourceModule: registry\n", "");
         assert_eq!(findings_of(fixture), []);
         for (from, to) in [
             ("prefixRewrite: /functions/v1/\n", "prefixRewrite: /v2/\n"),
@@ -3155,14 +3200,15 @@ audit:
             ),
         ] {
             let text = fixture.replacen(from, to, 1);
-            assert_ne!(text, fixture, "{to}");
+            assert_ne!(text.as_str(), fixture.as_str(), "{to}");
             assert_eq!(findings_of(&text), [], "{to}");
         }
     }
 
     #[test]
     fn a_rewrite_to_the_root_needs_a_prefix_that_ends_with_a_slash() {
-        let fixture = include_str!("../tests/gateway/runtime.yaml");
+        let fixture = &include_str!("../tests/gateway/runtime.yaml")
+            .replace("    sourceModule: registry\n", "");
         assert_eq!(
             findings_of(&fixture.replace("prefixRewrite: /functions/v1/\n", "prefixRewrite: /\n")),
             []

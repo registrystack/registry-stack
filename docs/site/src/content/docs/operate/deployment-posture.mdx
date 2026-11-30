@@ -85,7 +85,8 @@ Each development-only setting carries a stable `<owner>.posture.<setting>` code:
 Explicit production settings are valid in every posture.
 They represent deliberate operator choices that relax a stricter default, such as
 `accessTokenType: JWT`, a custom `scopeClaim`, issuer-level `actorKind` or `clientActorKinds`,
-loopback HTTP issuer URLs, `private-network-plaintext` hook destinations, or
+loopback HTTP issuer URLs, `private-network-plaintext` observer hook destinations in
+Document Store and Registry Scheduling, or
 `anonymousHttps: operator-approved` in Registry Adapter.
 
 Explicit production settings never refuse and are never diagnostics or warnings:

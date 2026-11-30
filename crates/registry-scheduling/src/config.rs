@@ -604,7 +604,7 @@ pub struct ReminderDestinationConfig {
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::Url"))]
     pub url: String,
     /// Shared by the fallback and every purpose. HTTPS and loopback HTTP
-    /// keep their defaults. Private HTTP requires an explicit selection.
+    /// keep their defaults.
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(with = "Stated<DestinationTransport>"))]
     pub transport: Option<Stated<DestinationTransport>>,
@@ -1522,6 +1522,14 @@ impl ReminderDestinationConfig {
         &self,
         defers: impl Fn(&str) -> bool,
     ) -> Result<Option<ReminderRoutes>, Vec<RuntimeConfigError>> {
+        let private_plaintext_refusal = || {
+            RuntimeConfigError::ReminderTransport(Box::new(Diagnostic::error(
+                "platform.destination.private-plaintext-disabled",
+                REMINDER_TRANSPORT_POINTER,
+                "the reminder destination requires HTTPS or loopback HTTP",
+                "Use verified HTTPS or use HTTP with a loopback host.",
+            )))
+        };
         let fallback_path = ["destinations", "reminders", "url"];
         let mut refusals = Vec::new();
         let mut parse = |url: &str, segments: &[&str]| {
@@ -1556,24 +1564,32 @@ impl ReminderDestinationConfig {
                 }
             }
         }
+        let transport_deferred = defers(REMINDER_TRANSPORT_POINTER);
+        let ranges_deferred = defers(REMINDER_RANGES_POINTER);
+        let transport = self
+            .transport
+            .as_ref()
+            .map(|value| TransportClass::from(*value.get()));
+        if !transport_deferred
+            && transport == Some(TransportClass::PrivateNetworkPlaintext)
+            && (defers(REMINDER_URL_POINTER) || ranges_deferred)
+        {
+            refusals.push(private_plaintext_refusal());
+        }
         if !refusals.is_empty() {
             return Err(refusals);
         }
         let Some(fallback) = fallback else {
             return Ok(None);
         };
-        if defers(REMINDER_TRANSPORT_POINTER) {
+        if transport_deferred {
             return Ok(None);
         }
-        let ranges = if defers(REMINDER_RANGES_POINTER) {
+        let ranges = if ranges_deferred {
             None
         } else {
             self.allowed_private_cidrs.ranges().ok()
         };
-        let transport = self
-            .transport
-            .as_ref()
-            .map(|value| TransportClass::from(*value.get()));
         // Empty ranges let the selector check the authored scheme, host and
         // opt-in without treating unresolved ranges as actual addresses.
         let selection = select_destination(&fallback, transport, ranges.as_deref().unwrap_or(&[]));
@@ -1592,7 +1608,12 @@ impl ReminderDestinationConfig {
                     _ => REMINDER_URL_POINTER,
                 };
                 return Err(vec![RuntimeConfigError::ReminderTransport(Box::new(
-                    Diagnostic::error(error.code(), pointer, error.to_string(), error.fix()),
+                    Diagnostic::error(
+                        error.code(),
+                        pointer,
+                        error.to_string(),
+                        error.protected_transport_fix(transport),
+                    ),
                 ))]);
             }
         };
@@ -1610,10 +1631,11 @@ impl ReminderDestinationConfig {
                         "config.invalid-value",
                         REMINDER_URL_POINTER,
                         "the reminder URL names a cloud metadata address",
-                        "Use the private address or hostname of the reminder receiver.",
+                        "Use a verified HTTPS URL for the reminder receiver, or an HTTP URL on loopback.",
                     ),
                 ))]);
             }
+            return Err(vec![private_plaintext_refusal()]);
         }
         let mut origin = fallback.clone();
         origin.set_path("/");
@@ -4274,24 +4296,36 @@ holdPolicy:
                 }
             }
         });
-        let path = write_operator(root.path(), document);
         for posture in [Posture::Production, Posture::Development] {
             let declared = DeclaredPosture {
                 posture,
                 ..DEFAULT_POSTURE
             };
+            let path = write_operator(root.path(), document.clone());
+            let pointer = "/destinations/reminders/transport";
+            let code = "platform.destination.private-plaintext-disabled";
+            let error = RuntimeConfig::load(&path, declared).unwrap_err();
+            assert_eq!(error.code(), code);
+            assert_eq!(error.pointer(), pointer);
             let checked = check_runtime(&path, None, false, declared);
-            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
-            let config = RuntimeConfig::load(&path, declared)
-                .expect("validation does not read signing keys");
-            for settings in [
-                checked.explicit_settings.as_deref().unwrap(),
-                config.posture_report().explicit_settings(),
-            ] {
-                assert!(settings.iter().any(|setting| {
-                    setting.pointer.as_deref() == Some("/destinations/reminders/transport")
-                        && setting.setting.code == "platform.posture.destination-private-plaintext"
-                }));
+            assert!(checked
+                .diagnostics
+                .iter()
+                .any(|diagnostic| { diagnostic.code == code && diagnostic.path == pointer }));
+            for origin in ["https://receiver.example.test", "http://127.0.0.1:8080"] {
+                let mut supported = document.clone();
+                let binding = &mut supported["destinations"]["reminders"];
+                binding["url"] = format!("{origin}/fallback").into();
+                binding["purposes"]["confirmation"]["url"] =
+                    format!("{origin}/confirmation").into();
+                let members = binding.as_object_mut().unwrap();
+                members.remove("transport");
+                members.remove("allowedPrivateCidrs");
+                let path = write_operator(root.path(), supported);
+                assert!(check_runtime(&path, None, false, declared)
+                    .diagnostics
+                    .is_empty());
+                RuntimeConfig::load(path, declared).expect("protected reminder routes load");
             }
         }
     }
@@ -4328,7 +4362,15 @@ holdPolicy:
                     "scheduling.runtime.invalid-database-id",
                     "/identity/databaseId",
                 )];
-                if !opted_in {
+                if opted_in {
+                    expected.insert(
+                        0,
+                        (
+                            "platform.destination.private-plaintext-disabled",
+                            "/destinations/reminders/transport",
+                        ),
+                    );
+                } else {
                     expected.insert(
                         0,
                         (
@@ -4339,6 +4381,35 @@ holdPolicy:
                 }
                 assert_eq!(found, expected);
             }
+        }
+    }
+
+    #[test]
+    fn signed_reminder_offline_check_refuses_only_literal_private_transport() {
+        let root = canonical_tempdir();
+        let (_, mut document) = development(root.path());
+        for (transport, refused) in [
+            ("private-network-plaintext", true),
+            ("${SCHEDULING_REMINDER_TEST_UNSET_TRANSPORT}", false),
+        ] {
+            document["destinations"]["reminders"] = serde_json::json!({
+                "url": "${SCHEDULING_REMINDER_TEST_UNSET_URL}",
+                "transport": transport,
+                "allowedPrivateCidrs": ["${SCHEDULING_REMINDER_TEST_UNSET_RANGE}"],
+                "hmacSha256KeyRef": "secret:file/missing-reminder",
+            });
+            let path = write_operator(root.path(), document.clone());
+            let check = check_runtime(&path, None, false, DEFAULT_POSTURE);
+            let found: Vec<_> = check
+                .diagnostics
+                .iter()
+                .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.as_str()))
+                .collect();
+            let expected = [(
+                "platform.destination.private-plaintext-disabled",
+                "/destinations/reminders/transport",
+            )];
+            assert_eq!(found.as_slice(), if refused { &expected[..] } else { &[] });
         }
     }
 
@@ -4419,8 +4490,71 @@ holdPolicy:
                     .as_ref()
                     .is_some_and(|source| { source.line.is_some() && source.column.is_some() }));
                 assert!(!diagnostic.message.contains(url));
+                if member != "allowedPrivateCidrs/0" {
+                    assert!(diagnostic.suggested_action.contains("HTTPS"));
+                    assert!(!diagnostic
+                        .suggested_action
+                        .contains("private-network-plaintext"));
+                }
                 let error = RuntimeConfig::load(&path, declared).unwrap_err();
                 assert_eq!(refusal(&error), (code.to_owned(), pointer.clone()));
+            }
+        }
+    }
+
+    #[test]
+    fn signed_reminder_private_transport_refuses_credential_and_header_configuration() {
+        let root = canonical_tempdir();
+        let (_, base) = development(root.path());
+        for (member, value) in [
+            ("bearerTokenRef", serde_json::json!("unused")),
+            ("headers", serde_json::json!({"Authorization": "unused"})),
+        ] {
+            for scope in ["", "/purposes/reminder"] {
+                let mut document = base.clone();
+                let mut reminders = serde_json::json!({
+                    "url": "http://10.20.0.2/fallback",
+                    "transport": "private-network-plaintext",
+                    "allowedPrivateCidrs": ["10.20.0.0/24"],
+                    "hmacSha256KeyRef": "secret:file/missing-reminder",
+                    "purposes": {
+                        "reminder": {
+                            "url": "http://10.20.0.2/reminder",
+                            "hmacSha256KeyRef": "secret:file/missing-purpose"
+                        }
+                    }
+                });
+                let binding = if scope.is_empty() {
+                    &mut reminders
+                } else {
+                    &mut reminders["purposes"]["reminder"]
+                };
+                binding[member] = value.clone();
+                document["destinations"]["reminders"] = reminders;
+                let path = write_operator(root.path(), document);
+                let pointer = format!("/destinations/reminders{scope}/{member}");
+                let code = if scope.is_empty() && member == "bearerTokenRef" {
+                    "config.removed-key"
+                } else {
+                    "config.unknown-key"
+                };
+                for posture in [Posture::Production, Posture::Development] {
+                    let declared = DeclaredPosture {
+                        posture,
+                        ..DEFAULT_POSTURE
+                    };
+                    let checked = check_runtime(&path, None, false, declared);
+                    let [diagnostic] = checked.diagnostics.as_slice() else {
+                        panic!("{:?}", checked.diagnostics);
+                    };
+                    assert_eq!(diagnostic.code, code);
+                    assert_eq!(diagnostic.path, pointer);
+                    let error = RuntimeConfig::load(&path, declared).unwrap_err();
+                    assert_eq!(
+                        refusal(&error),
+                        (code.to_owned(), pointer.clone())
+                    );
+                }
             }
         }
     }
@@ -4681,6 +4815,55 @@ holdPolicy:
     }
 
     #[test]
+    fn signed_observer_private_transport_is_declared_per_hook_in_production() {
+        let root = canonical_tempdir();
+        let (package, mut document) = development(root.path());
+        package_policy(
+            &package,
+            &format!(
+                "{POLICY}{OBSERVER}{}",
+                OBSERVER
+                    .trim_start_matches("hooks:\n")
+                    .replace("appointment-observer", "mirror-observer")
+                    .replace("appointment-events", "mirror-events")
+            ),
+        );
+        document["destinations"]["hooks"] = serde_json::json!({
+            "appointment-events": {
+                "url": "http://10.20.0.2:8080/scheduling",
+                "transport": "private-network-plaintext",
+                "allowedPrivateCidrs": ["10.20.0.0/24"],
+                "hmacSha256KeyRef": "secret:file/missing-hook-key"
+            },
+            "mirror-events": {
+                "url": "http://10.20.0.3:8080/scheduling",
+                "allowedPrivateCidrs": ["10.20.0.0/24"],
+                "hmacSha256KeyRef": "secret:file/missing-mirror-key"
+            }
+        });
+        let declared = DeclaredPosture {
+            posture: Posture::Production,
+            ..DEFAULT_POSTURE
+        };
+        let code = "platform.destination.private-network-not-declared";
+        let pointer = "/destinations/hooks/mirror-events/url";
+        let path = write_operator(root.path(), document.clone());
+        let checked = check_runtime(&path, None, false, declared);
+        let [diagnostic] = checked.diagnostics.as_slice() else {
+            panic!("{:?}", checked.diagnostics);
+        };
+        assert_eq!(diagnostic.code, code);
+        assert_eq!(diagnostic.path, pointer);
+        let error = RuntimeConfig::load(&path, declared).unwrap_err();
+        assert_eq!(error.code(), code);
+        assert_eq!(error.pointer(), pointer);
+        assert_eq!(
+            hook_activation_refusal(&document),
+            [format!("{code} {pointer}")]
+        );
+    }
+
+    #[test]
     fn signed_observer_admission_reports_shared_refusals_before_key_lookup() {
         let root = canonical_tempdir();
         let (package, base) = development(root.path());
@@ -4708,6 +4891,15 @@ holdPolicy:
                 "transport",
             ),
             (
+                serde_json::json!({
+                    "url": "http://10.20.0.2:8080/scheduling",
+                    "transport": "private-network-plaintext",
+                    "allowedPrivateCidrs": ["10.21.0.0/24"]
+                }),
+                "platform.destination.literal-outside-ranges",
+                "url",
+            ),
+            (
                 serde_json::json!({"allowedPrivateCidrs": ["10.20.0.2/24"]}),
                 "platform.destination.range-not-canonical",
                 "allowedPrivateCidrs/0",
@@ -4723,12 +4915,22 @@ holdPolicy:
                 "url",
             ),
             (
-                serde_json::json!({"bearerTokenRef": "secret:file/unused"}),
+                serde_json::json!({
+                    "url": "http://10.20.0.2:8080/scheduling",
+                    "transport": "private-network-plaintext",
+                    "allowedPrivateCidrs": ["10.20.0.0/24"],
+                    "bearerTokenRef": "unused"
+                }),
                 "config.unknown-key",
                 "bearerTokenRef",
             ),
             (
-                serde_json::json!({"headers": {"X-Example": "unused"}}),
+                serde_json::json!({
+                    "url": "http://10.20.0.2:8080/scheduling",
+                    "transport": "private-network-plaintext",
+                    "allowedPrivateCidrs": ["10.20.0.0/24"],
+                    "headers": {"Authorization": "unused"}
+                }),
                 "config.unknown-key",
                 "headers",
             ),
