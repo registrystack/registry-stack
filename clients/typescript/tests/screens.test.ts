@@ -7,6 +7,7 @@ import {
 import { actionInputs, Client as FacilityClient } from '../generated/breg-facility.ts'
 import { createRegistryClient, createRegistryServerClient } from '../generated/services/two-registers.ts'
 import { readFileSync } from 'node:fs'
+import { McpClient } from '../mcp.ts'
 
 const read: Operation = { method: 'GET', path: '/v1/items', responses: {
   200: [{ mediaType: 'application/json', mode: 'json' }],
@@ -298,4 +299,29 @@ test('generated Action input metadata matches the document exactly', () => {
   const first = actionInputs['register-facility'].inputs[0]
   assert.equal(first.apiName, 'facilityCode')
   assert.equal(first.required, true)
+})
+
+test('untyped client options refuse retired transport settings before effects', () => {
+  let effects = 0
+  const baseUrl = 'https://registry.example.test'
+  const fetch = async () => { effects++; return new Response(null) }
+  const token = () => { effects++; return 'fixture' }
+  const constructors = [
+    (settings: object) => Reflect.construct(Transport, [{ baseUrl, fetch, token, ...settings }]),
+    (settings: object) => Reflect.apply(createRegistryClient, undefined, [{ baseUrl, fetch, ...settings }]),
+    (settings: object) => Reflect.apply(createRegistryServerClient, undefined, [{ baseUrl, fetch, token, ...settings }]),
+    (settings: object) => Reflect.construct(McpClient, [{ baseUrl, fetch, token, ...settings }]),
+  ]
+  for (const construct of constructors) {
+    for (const settings of [
+      { allowedPrivateCidrs: [] },
+      { allowedPrivateCidrs: null },
+      { allowedPrivateCidrs: false },
+      { transport: 'private-network-plaintext' },
+    ]) {
+      assert.throws(() => construct(settings), TypeError)
+    }
+    assert.doesNotThrow(() => construct({ allowedPrivateCidrs: undefined }))
+  }
+  assert.equal(effects, 0)
 })

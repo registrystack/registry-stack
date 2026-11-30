@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- BREAKING: The generated TypeScript Casework client returns typed empty answers for HTTP 404 on Review Ask reads and answers and on Decision Draft reads, and for HTTP 404 and 410 on Review Result reads. Migration: branch on the returned `status` for these responses and treat `data` as `undefined`.
+- The generated TypeScript client classifies declared, traced empty 404 and 410 responses as `RegistryError` refusals with an HTTP status. This covers Review Ask reads and answers, Decision Draft reads and Review Result reads. Handle these errors by inspecting `kind` and `status` when `problem` is absent.
 
 - BREAKING: Move Casework review-completion destination bindings from `reviewCompletionDestinations.<id>` to `destinations.hooks.<id>` using the shared `UrlHookDestinationConfig` block (honouring `transport` and `allowedPrivateCidrs`, removing `retryDelaySeconds`, changing the default `maximumAttempts` from 12 to 8, and tightening `trustedProducers.<id>.completion.destinationId` in `casework.yaml` to a lowercase local identifier ending with a letter or digit). Migration: rename `reviewCompletionDestinations` to `destinations.hooks`, update any non-local `destinationId` values in `casework.yaml` and `runtime.yaml`, remove `retryDelaySeconds`, keep `attemptTimeoutMilliseconds` within 100..=10000 and `maximumAttempts` within 1..=20, and set `maximumAttempts: 12` explicitly if you rely on the previous default.
   Replace any legacy `bearerTokenRef` or `auth` with `hmacSha256KeyRef` in the new binding.

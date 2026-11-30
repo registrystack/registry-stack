@@ -1,4 +1,4 @@
-import { RegistryError, Transport, type ClientOptions, type JsonValue, type Operation } from './core.ts'
+import { RegistryError, Transport, rejectRetiredTransportOptions, type ClientOptions, type JsonValue, type Operation } from './core.ts'
 import { clientVersion } from './generated-client-version.ts'
 
 export interface McpClientOptions extends Pick<ClientOptions,
@@ -139,6 +139,7 @@ export class McpClient {
   #sessionId?: string
 
   constructor(options: McpClientOptions) {
+    rejectRetiredTransportOptions(options)
     const { token, transport, fetch, timeoutMs, maxResponseBytes, refuseDevelopmentPeer } = options
     const baseUrl = String(options.baseUrl)
     if (typeof token !== 'function') throw new TypeError('Registry MCP requires a token source')

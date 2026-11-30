@@ -70,6 +70,7 @@ export interface Operation {
   commaQuery?: string[]
   problemValidators?: Record<string, (value: unknown, headers: Headers) => boolean>
   tracedProblems?: string[]
+  emptyRefusals?: readonly (404 | 410)[]
   oauthErrorValidators?: Record<string, (value: unknown) => boolean>
   /** Filter JSON within the exchange, using its resolved credential only for matching. */
   filterJson?: (value: unknown, reflectsCredential: (value: unknown) => boolean) => unknown
@@ -186,6 +187,10 @@ function deniedHost(hostname: string): boolean {
   return false
 }
 
+export function rejectRetiredTransportOptions(options: object): void {
+  if ('allowedPrivateCidrs' in options && options.allowedPrivateCidrs !== undefined) throw invalidTransport()
+}
+
 function baseAddress({ baseUrl, transport, token }: ClientOptions): string {
   let input = String(baseUrl)
   // A path such as /registry resolves against the page origin where one exists.
@@ -273,9 +278,14 @@ function retryAfter(value: string | null): number | undefined {
   return seconds >= 1 && seconds <= 86_400 ? seconds : undefined
 }
 
-export function matchesTrace(headers: Headers, trace: unknown): boolean {
+function responseTraceId(headers: Headers): string | undefined {
   const match = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/u.exec(headers.get('traceparent') ?? '')
-  return Boolean(match && match[1] === trace && !/^0+$/u.test(match[1]!) && !/^0+$/u.test(match[2]!))
+  if (match && !/^0+$/u.test(match[1]!) && !/^0+$/u.test(match[2]!)) return match[1]
+}
+
+export function matchesTrace(headers: Headers, trace: unknown): boolean {
+  const id = responseTraceId(headers)
+  return id !== undefined && id === trace
 }
 
 function matchesMessagingProblem(headers: Headers, problem: Record<string, unknown>): boolean {
@@ -576,6 +586,7 @@ export class Transport {
   constructor(options: ClientOptions) {
     // One read of each option, so the check and the kept copy cannot disagree.
     const copy = { ...options }
+    rejectRetiredTransportOptions(copy)
     this.#base = baseAddress(copy)
     this.#timeout = copy.timeoutMs ?? 10_000
     this.#limit = copy.maxResponseBytes ?? 8 * 1024 * 1024
@@ -753,12 +764,17 @@ export class Transport {
       if (pageMode && response.status === 503 && isSessionProblem(raw, media, response.headers, 'unavailable')) {
         throw failure('unreachable', 'status', true)
       }
-      const variants = operation.responses[response.status]
+      const { status, headers: responseHeaders } = response
+      if ((status === 404 || status === 410) && operation.emptyRefusals?.includes(status)
+          && raw.length === 0 && !responseHeaders.has('content-type') && responseTraceId(responseHeaders)) {
+        throw failure('refused', 'status')
+      }
+      const variants = operation.responses[status]
       const variant = variants?.find(entry => entry.mediaType !== undefined &&
         (mediaType(entry.mediaType) === media || (entry.mediaType === '*/*' && media !== '')))
         ?? variants?.find(entry => entry.mode === 'empty')
       // A status can carry both an ordinary response and a declared HTTP problem.
-      const declaredProblem = (!variant || variant.mode === 'empty')
+      const declaredProblem = !variant
         && media === 'application/problem+json'
         && operation.problemValidators?.[response.status] !== undefined
       if (!variants || declaredProblem) {
