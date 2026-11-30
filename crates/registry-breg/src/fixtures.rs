@@ -5044,8 +5044,7 @@ fn assert_response_with_observations_for_posture(
                 let member = object
                     .get("data")
                     .ok_or(FixtureError::ResponseShapeRefused)?;
-                let member =
-                    exact_object(member, &["recordId", "revisionId", "domainData"])?;
+                let member = exact_object(member, &["recordId", "revisionId", "domainData"])?;
                 assert_record_members(member, &step.response_readable_fields, &step.expect.fields)?;
             }
             ActionSource::Get { .. } | ActionSource::Lookup { .. } => {
@@ -5174,14 +5173,12 @@ fn assert_record_shape(
     let object = value
         .as_object()
         .ok_or(FixtureError::ResponseShapeRefused)?;
-    if object.keys().any(|key| {
-        !matches!(
-            key.as_str(),
-            "recordId" | "revisionId" | "domainData"
-        )
-    }) || !["recordId", "revisionId", "domainData"]
-        .iter()
-        .all(|key| object.contains_key(*key))
+    if object
+        .keys()
+        .any(|key| !matches!(key.as_str(), "recordId" | "revisionId" | "domainData"))
+        || !["recordId", "revisionId", "domainData"]
+            .iter()
+            .all(|key| object.contains_key(*key))
     {
         return Err(FixtureError::ResponseShapeRefused);
     }
@@ -5280,17 +5277,13 @@ fn assert_record_meta(object: &Map<String, Value>) -> Result<(), FixtureError> {
         .and_then(Value::as_object)
         .ok_or(FixtureError::ResponseShapeRefused)?;
     if meta.len() != 3
-        || [
-            "registryId",
-            "datasetId",
-            "recordTypeId",
-        ]
-        .iter()
-        .any(|key| {
-            meta.get(*key)
-                .and_then(Value::as_str)
-                .is_none_or(|value| value.is_empty() || value.len() > MAX_BINDING_BYTES)
-        })
+        || ["registryId", "datasetId", "recordTypeId"]
+            .iter()
+            .any(|key| {
+                meta.get(*key)
+                    .and_then(Value::as_str)
+                    .is_none_or(|value| value.is_empty() || value.len() > MAX_BINDING_BYTES)
+            })
     {
         return Err(FixtureError::ResponseShapeRefused);
     }

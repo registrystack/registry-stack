@@ -2397,12 +2397,7 @@ fn decode_breg_collection(
     let RegistryRecordResponse::Collection(value) = value else {
         return Err(body_failure(status, trace_id));
     };
-    validate_breg_records(
-        &value.items,
-        &value.meta.record_type_id,
-        status,
-        &trace_id,
-    )?;
+    validate_breg_records(&value.items, &value.meta.record_type_id, status, &trace_id)?;
     validate_profile_link(
         link.as_deref(),
         &value.meta.record_type_id,
@@ -2441,8 +2436,7 @@ fn validate_breg_records(
     trace_id: &TraceId,
 ) -> Result<(), BaseRegistryClientError> {
     if records.iter().any(|record| {
-        !canonical_uuid(&record.record_id)
-            || !canonical_positive_revision(&record.revision_id)
+        !canonical_uuid(&record.record_id) || !canonical_positive_revision(&record.revision_id)
     }) {
         return Err(body_failure(status, trace_id.clone()));
     }

@@ -519,10 +519,7 @@ impl BregConnector {
             state: "present".to_owned(),
             details: vec![
                 ("recordType".to_owned(), self.record_type.clone()),
-                (
-                    "revision".to_owned(),
-                    record.value.data.revision_id.clone(),
-                ),
+                ("revision".to_owned(), record.value.data.revision_id.clone()),
             ],
         })
     }

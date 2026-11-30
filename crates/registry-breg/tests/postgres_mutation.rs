@@ -2492,10 +2492,7 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
         .to_owned();
     assert!(Uuid::parse_str(&record_id).is_ok_and(|id| id.to_string() == record_id));
     assert_eq!(created.body["data"]["revisionId"], "1");
-    assert_eq!(
-        created.body["meta"]["registryId"],
-        "mutation-registry"
-    );
+    assert_eq!(created.body["meta"]["registryId"], "mutation-registry");
     assert_eq!(created.body["meta"]["datasetId"], "test-dataset");
     assert_eq!(created.body["meta"]["recordTypeId"], "widget");
     assert_eq!(created.body["data"]["domainData"]["label"], "http-created");

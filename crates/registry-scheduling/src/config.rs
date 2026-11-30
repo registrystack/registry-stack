@@ -20,8 +20,8 @@ use registry_platform_config::{
     CallerIssuers, ConfigBlockError, ConfigBlockErrorKind, DatabaseTransportError, DeclaredPosture,
     DevelopmentWitness, FoundExplicitSetting, MetricsBindError, OidcClientsConfig,
     PackageDigestMismatch, PackageError, PackageErrorKind, PackageLimits, Posture, PostureReport,
-    PostureSource, PrivateRanges, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck,
-    SecretReference, SecretResolver, VerifiedPackage, DEFAULT_STAND_IN,
+    PostureSource, PrivateRanges, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope,
+    RuntimeFileCheck, SecretReference, SecretResolver, VerifiedPackage, DEFAULT_STAND_IN,
 };
 pub use registry_platform_config::{
     AuditKeyConfig, DatabaseConfig, EnvironmentSecretProviderConfig, FileSecretProviderConfig,

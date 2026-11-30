@@ -162,10 +162,7 @@ fn a_synthetic_success_outside_the_operation_output_is_refused() {
 
     let finding = checked(vec![case("number", json!("a-1"), record(json!(7)))]);
     assert_eq!(finding["code"], "coordinator.scenario.reply-output");
-    assert_eq!(
-        finding["path"],
-        "/replies/read/0/value/data/revisionId"
-    );
+    assert_eq!(finding["path"], "/replies/read/0/value/data/revisionId");
     assert_eq!(
         finding["message"],
         format!("scenario case number: {OUTPUT_MESSAGE}")
@@ -200,10 +197,7 @@ fn a_declared_refusal_reply_is_rejected_for_an_operation_without_that_contract()
 #[test]
 fn a_missing_member_is_reported_at_the_object_that_lacks_it() {
     let mut reply = record(json!("v-1"));
-    reply["meta"]
-        .as_object_mut()
-        .unwrap()
-        .remove("datasetId");
+    reply["meta"].as_object_mut().unwrap().remove("datasetId");
     let error = tested(vec![case("missing", json!("a-1"), reply)])
         .err()
         .unwrap();

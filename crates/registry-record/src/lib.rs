@@ -385,11 +385,7 @@ fn validate_product_context(context: &str, index: usize) -> Result<(), RegistryR
 
 fn decode_record(value: Value, path: &str) -> Result<RegistryRecord, RegistryRecordDecodeError> {
     let mut record = require_object(value, path)?;
-    reject_misplaced_infrastructure(
-        &record,
-        &["recordId", "revisionId", "domainData"],
-        path,
-    )?;
+    reject_misplaced_infrastructure(&record, &["recordId", "revisionId", "domainData"], path)?;
     let record_id = take_identifier(&mut record, "recordId", path)?;
     let revision_id = take_identifier(&mut record, "revisionId", path)?;
     let domain_data_path = format!("{path}.domainData");
@@ -408,15 +404,7 @@ fn decode_record(value: Value, path: &str) -> Result<RegistryRecord, RegistryRec
 
 fn decode_meta(value: Value) -> Result<RegistryRecordMeta, RegistryRecordDecodeError> {
     let mut meta = require_object(value, "meta")?;
-    reject_misplaced_infrastructure(
-        &meta,
-        &[
-            "registryId",
-            "datasetId",
-            "recordTypeId",
-        ],
-        "meta",
-    )?;
+    reject_misplaced_infrastructure(&meta, &["registryId", "datasetId", "recordTypeId"], "meta")?;
     let registry_id = take_identifier(&mut meta, "registryId", "meta")?;
     let dataset_id = take_identifier(&mut meta, "datasetId", "meta")?;
     let record_type_id = take_identifier(&mut meta, "recordTypeId", "meta")?;

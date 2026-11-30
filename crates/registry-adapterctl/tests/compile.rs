@@ -632,11 +632,7 @@ fn breg_records_envelopes_match_registry_record_goldens() {
     );
     let schema_meta = &collection_schema["properties"]["meta"]["properties"];
     let golden_meta = single["meta"].as_object().unwrap();
-    for key in [
-        "registryId",
-        "datasetId",
-        "recordTypeId",
-    ] {
+    for key in ["registryId", "datasetId", "recordTypeId"] {
         assert_eq!(schema_meta[key], json!({"type": "string"}));
         assert!(golden_meta[key].is_string());
     }

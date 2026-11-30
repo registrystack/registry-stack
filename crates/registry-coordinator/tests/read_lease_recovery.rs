@@ -410,10 +410,7 @@ async fn lapsed_read_retries_and_fences_the_old_attempt() {
     assert!(worker.tick().await.expect("finish replacement read"));
     let status = harness.store.status(run).await.expect("finished status");
     assert_eq!(status.state, "finished");
-    assert_eq!(
-        status.output.unwrap()["data"]["revisionId"],
-        "replacement"
-    );
+    assert_eq!(status.output.unwrap()["data"]["revisionId"], "replacement");
     assert_eq!(stale.calls.load(Ordering::SeqCst), 1);
 }
 

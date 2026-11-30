@@ -1115,7 +1115,10 @@ mod derived {
     }
 
     pub(super) fn read_record() -> (Value, Value) {
-        (input::<ReadRequest>(), output::<RegistryRecordSingleResponse>())
+        (
+            input::<ReadRequest>(),
+            output::<RegistryRecordSingleResponse>(),
+        )
     }
 
     pub(super) fn submit_message() -> (Value, Value) {

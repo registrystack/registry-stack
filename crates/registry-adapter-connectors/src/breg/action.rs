@@ -351,10 +351,7 @@ impl Observable for ActionInvoke {
                     details: vec![
                         ("application".to_owned(), application.to_owned()),
                         ("recordType".to_owned(), record_type.to_owned()),
-                        (
-                            "revision".to_owned(),
-                            record.value.data.revision_id.clone(),
-                        ),
+                        ("revision".to_owned(), record.value.data.revision_id.clone()),
                     ],
                 })
             }
