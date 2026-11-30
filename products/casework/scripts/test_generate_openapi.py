@@ -163,6 +163,9 @@ class GeneratedContractTests(unittest.TestCase):
         self.assertEqual(responses["202"]["description"],"The review result is pending.")
         self.assertEqual(responses["404"]["description"],"The review request is concealed or unknown.")
         self.assertEqual(responses["410"]["description"],"The review result has expired.")
+        self.assertIs(responses["404"]["x-registry-empty-answer"], True)
+        self.assertIs(responses["410"]["x-registry-empty-answer"], True)
+        self.assertNotIn("x-registry-empty-answer", responses["202"])
         self.assertEqual(responses["200"]["content"]["application/json"]["schema"],GEN.ref("ReviewResult"))
 
     def test_runtime_inventory_extraction_and_problem_drift_are_refused(self):
@@ -172,7 +175,7 @@ class GeneratedContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"extraction"):GEN.document(changed,self.wire)
         changed=copy.deepcopy(self.document)
         changed["paths"]["/v1/review-tasks"]["get"]["responses"].pop("400")
-        with self.assertRaisesRegex(ValueError,"problem response"):GEN.verify_operation_responses(changed,self.contract)
+        with self.assertRaisesRegex(ValueError,"response status drifted"):GEN.verify_operation_responses(changed,self.contract)
 
     def test_problem_table_uses_runtime_statuses_and_preserves_other_tables(self):
         source="- id: introduction\n  rows: []\n- id: problem-codes\n  rows: []\n- id: unchanged\n  title: Keep this\n"

@@ -290,7 +290,8 @@ def document(contract: dict, wire: dict) -> dict:
         if endpoint.idempotency:parameters.append(parameter("Idempotency-Key","header",{"type":"string","minLength":1,"maxLength":128,"pattern":"^[!-~]+$"},True,"Retain this exact key and request bytes for explicit recovery."))
         responses={str(status):response(endpoint.response if status in (200,201) else None) for status in op["successStatuses"]}
         for status, description in EMPTY_RESPONSE_DESCRIPTIONS.get(endpoint.operation_id, {}).items():
-            responses[status]["description"] = description
+            if status in responses:
+                responses[status]["description"] = description
         for status in op["successStatuses"]:
             if status in (404,410):
                 responses[str(status)]["x-registry-empty-answer"] = True
