@@ -1474,6 +1474,10 @@ def move_evidence_key(document: dict[str, Any], old: str, new: str) -> bool:
     return True
 
 
+def evidence_activation_audit(service: Path) -> Path:
+    return service.with_name(f"{service.stem}.activation{service.suffix}")
+
+
 def evidence_audit_files(active: Path) -> list[Path]:
     sealed = sorted(
         (path for path in active.parent.iterdir()
@@ -1481,6 +1485,11 @@ def evidence_audit_files(active: Path) -> list[Path]:
         key=lambda path: int(path.suffix[1:]),
     )
     return [*sealed, active]
+
+
+def evidence_audit_file_counts(service: Path) -> dict[str, int]:
+    return {"service": len(evidence_audit_files(service)),
+            "activation": len(evidence_audit_files(evidence_activation_audit(service)))}
 
 
 def evidence_file_bytes(path: Path) -> bytes:
@@ -1495,13 +1504,13 @@ def evidence_snapshot(authority: Path, audit: Path) -> dict[Path, tuple[int, int
         raise RehearsalError("Evidence predecessor has no committed authority state")
     if not audit.parent.is_dir() or audit.parent.resolve() != audit.parent:
         raise RehearsalError("Evidence predecessor has no private audit directory")
-    audit_files = evidence_audit_files(audit)
+    streams = [evidence_audit_files(active) for active in (audit, evidence_activation_audit(audit))]
     files = {}
-    for path in [*authority.iterdir(), *audit_files]:
+    for path in [*authority.iterdir(), *streams[0], *streams[1]]:
         data = evidence_file_bytes(path)
         info = path.stat()
         files[path] = (info.st_dev, info.st_ino, data)
-    if not files[state][2] or not any(files[path][2] for path in audit_files):
+    if not files[state][2] or any(not any(files[path][2] for path in stream) for stream in streams):
         raise RehearsalError("Evidence predecessor has empty authority state or audit")
     return files
 
@@ -1520,16 +1529,23 @@ def evidence_history(side: Side, runtime: Path,
     return fields[1], fields[2], fields[3]
 
 
+def evidence_audit_pair(active: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    entries = []
+    for path in evidence_audit_files(active):
+        data = evidence_file_bytes(path)
+        if (data or path != active) and not data.endswith(b"\n"):
+            raise ValueError
+        entries.extend(json.loads(line) for line in data.splitlines())
+    request, response = entries
+    return request, response
+
+
 def verify_evidence_audit(active: Path, history: tuple[str, str, str],
-                          evidence_id: str, *, current: bool) -> None:
+                          evidence_id: str, signing_kid: str, *, current: bool) -> None:
     try:
-        entries = []
-        for path in evidence_audit_files(active):
-            data = evidence_file_bytes(path)
-            if (data or path != active) and not data.endswith(b"\n"):
-                raise ValueError
-            entries.extend(json.loads(line) for line in data.splitlines())
-        activation_request, activation_response, request, response = entries
+        activation_request, activation_response = evidence_audit_pair(evidence_activation_audit(active))
+        request, response = evidence_audit_pair(active)
+        entries = (activation_request, activation_response, request, response)
         event_ids = [entry["eventId"] for entry in entries]
         if (len(set(event_ids)) != 4
                 or not all(isinstance(entry[field], str) and entry[field]
@@ -1565,11 +1581,13 @@ def verify_evidence_audit(active: Path, history: tuple[str, str, str],
                     or record["authorityRevision"] != revision or record["bundleRevision"] != package
                     or subject["role"] != "subject" or subject[lookup_key] != "record-reference"
                     or incompatible_key in subject
+                    or record["responseProtection"] != "signed"
                     or record["assuranceProfile"] != "production"
                     or record["requirement"] != EVIDENCE_REQUIREMENT
                     or record["purpose"] != EVIDENCE_PURPOSE):
                 raise ValueError
-        if response["record"]["evidenceId"] != evidence_id:
+        if (response["record"]["evidenceId"] != evidence_id
+                or response["record"]["signingKeyId"] != signing_kid):
             raise ValueError
     except (ValueError, TypeError, KeyError) as error:
         raise RehearsalError("Evidence audit does not contain the ordered, correlated "
@@ -1870,7 +1888,7 @@ class Evidence:
                       "profile": "record-reference",
                       "values": {"record-reference": "REC-0001"}}}]})
 
-    def signed_use(self, side: Side, nonce: str, *, current: bool) -> str:
+    def signed_use(self, side: Side, nonce: str, *, current: bool) -> tuple[str, str]:
         check = evidence_arguments(self.runtime, "check")
         if current:
             check.append("--require-runtime-dependencies")
@@ -1885,8 +1903,10 @@ class Evidence:
             status, _, jwks = http("GET", f"{origin}/.well-known/evidence/jwks.json")
             verify_evidence_jwks(status, jwks, self.signing_jwk)
             audience = evidence_issuer(self.target_document["authentication"]["oidc"])["audience"]
-            return verify_evidence_jws(body, nonce, audience, self.signing_public_key,
-                                       self.signing_jwk["kid"], self.work)
+            kid = self.signing_jwk["kid"]
+            evidence_id = verify_evidence_jws(body, nonce, audience, self.signing_public_key,
+                                              kid, self.work)
+            return evidence_id, kid
         finally:
             service.stop()
 
@@ -1902,21 +1922,23 @@ def rehearse_evidence(work: Path, keys: Keys, tls: Path, old: Side, new: Side,
         with historical_transit:
             evidence.author(old)
             old_nonce = b64url(secrets.token_bytes(32))
-            old_id = evidence.signed_use(old, old_nonce, current=old.release is None)
+            old_id, old_kid = evidence.signed_use(old, old_nonce, current=old.release is None)
         old_history = evidence_history(old, evidence.runtime, evidence.activation)
         authority, _, audit = evidence.runtime_paths(load_yaml(evidence.runtime))
         retained = evidence_snapshot(authority, audit)
-        verify_evidence_audit(audit, old_history, old_id, current=old.release is None)
+        verify_evidence_audit(audit, old_history, old_id, old_kid, current=old.release is None)
         try:
             current = evidence.stage_upgrade()
             current.package(new, current.candidate)
             history = evidence_history(new, current.runtime, current.activation)
             nonce = b64url(secrets.token_bytes(32))
-            evidence_id = current.signed_use(new, nonce, current=True)
+            evidence_id, kid = current.signed_use(new, nonce, current=True)
             if nonce == old_nonce or evidence_id == old_id:
                 raise RehearsalError("Evidence current request did not produce a fresh assertion")
+            if kid != old_kid:
+                raise RehearsalError("Evidence current signing key differs from the predecessor")
             _, _, current_audit = current.runtime_paths(load_yaml(current.runtime))
-            verify_evidence_audit(current_audit, history, evidence_id, current=True)
+            verify_evidence_audit(current_audit, history, evidence_id, kid, current=True)
         finally:
             # Keep a transition failure visible if retention fails as well.
             transition_error = sys.exc_info()[1]
@@ -1925,7 +1947,7 @@ def rehearse_evidence(work: Path, keys: Keys, tls: Path, old: Side, new: Side,
                     raise RehearsalError("Evidence predecessor authority or audit bytes changed")
                 if evidence_history(old, evidence.runtime, evidence.activation) != old_history:
                     raise RehearsalError("Evidence predecessor authority history changed")
-                verify_evidence_audit(audit, old_history, old_id, current=old.release is None)
+                verify_evidence_audit(audit, old_history, old_id, old_kid, current=old.release is None)
             except (RehearsalError, OSError) as preservation_error:
                 if transition_error is None:
                     raise
@@ -1936,10 +1958,11 @@ def rehearse_evidence(work: Path, keys: Keys, tls: Path, old: Side, new: Side,
             "retainedPredecessor": {"authorityAndAuditBytesEqual": True,
                                     "authorityHistoryReadable": True, "auditReadable": True,
                                     "fileCount": len(retained),
-                                    "auditFileCount": len(evidence_audit_files(audit))},
+                                    "auditFileCounts": evidence_audit_file_counts(audit)},
             "freshCurrent": {"activationSequence": 1, "posture": "production",
                              "activationAuditVerified": True, "disclosureAuditVerified": True,
-                             "signedAssertionVerified": True, "signingKeyUnchanged": True},
+                             "signedAssertionVerified": True, "signingKeyUnchanged": True,
+                             "auditFileCounts": evidence_audit_file_counts(current_audit)},
         }
     finally:
         evidence.stop()

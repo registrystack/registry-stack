@@ -186,9 +186,22 @@ so a binary that cannot run leaves the installed toolset selected.
    [Establish directory authority](../../casework/#establish-directory-authority) describes, and
    resume producer submissions only once a reviewer can see a task.
 6. **Upgrade Evidence.** For the transition from v0.48.0, stop the wallet-facing adapter and
-   Evidence. Retain the previous binary, bundle, runtime file, authority store, and active and
-   sealed audit files. Use the matching previous version to read the retained authority and audit.
-   Copy the authored project and target to a separate location. In that copy, rename
+   Evidence. Keep the previous binary, bundle, runtime file and authority store.
+   Run `evidence authority history --runtime-config OLD_RUNTIME` with the v0.48.0 binary to read
+   the retained authority history.
+   Keep the active files and all numeric sealed segments of both audit streams. For an `audit.path`
+   of `evidence.jsonl`, the service writes `evidence.jsonl` and authority activation writes
+   `evidence.activation.jsonl`.
+   Inspect those production files as JSON Lines using the v0.48.0
+   [service audit schema](https://github.com/registrystack/registry-stack/blob/v0.48.0/products/evidence/contracts/audit-event.schema.yaml)
+   and [activation audit contract](https://github.com/registrystack/registry-stack/blob/v0.48.0/products/evidence/OPERATOR-CONTRACT.md).
+   The `local-audit-last-operation` command requires local assurance.
+
+   Copy the authored project and target to a separate location, leaving generated authority state
+   with the predecessor. Set the copied target's `package.root` and `audit.path` to fresh paths
+   before packaging. Preserve or explicitly bind the referenced secrets and source extract so
+   the copied target can resolve them.
+   In the copy, rename
    `selectorProfiles` to `lookups` in the project and `selectorProfile` to `lookup` in target
    authority grant subjects. Move the target's OIDC issuer settings into a named
    `authentication.oidc.issuers` entry and replace `tokenTypes: [at+jwt]` with
@@ -198,14 +211,15 @@ so a binary that cannot run leaves the installed toolset selected.
    `evidencectl test --target TARGET PROJECT`. Retired split authoring documents need the
    normalised project form.
    Use `evidencectl package --target TARGET --output CANDIDATE PROJECT` and install the rebuilt
-   bundle at the new target's package root. Use a separate runtime file with a fresh authority
-   root and a fresh audit path. The build generates the authority root under the new target
-   directory. Run `evidence authority activate --runtime-config FILE --document CANDIDATE/compiled-authority.yaml`
+   bundle at the copied target's package root. Use the generated runtime file for this deployment.
+   The build derives its fresh authority root from the copied target directory. Run `evidence authority activate --runtime-config FILE --document CANDIDATE/compiled-authority.yaml`
    and confirm sequence 1 with `evidence authority history --runtime-config FILE`. Run
    `evidence check --runtime-config FILE --require-runtime-dependencies` on the target host,
    then start `evidence serve --runtime-config FILE`. Verify a fresh synthetic signed assertion
-   against the published signing key and confirm the activation and disclosure pairs in the new
-   audit stream before restarting the wallet-facing adapter.
+   against the published signing key. Check the activation request and response in the new
+   activation companion and the access-attempt and disclosure-release records in the new service
+   stream. Match the release record's Evidence ID and signing key ID to the verified assertion
+   before restarting the wallet-facing adapter.
 7. **Upgrade Scheduling**, when it runs. The current release installs its complete schema as a
    fresh baseline and refuses a database a pre-1.0 release wrote at `plan`, `apply`, and startup.
    Holds and appointments recorded in the previous database are not carried forward: retain that
@@ -474,7 +488,7 @@ runtime and a v0.42.0 client calls routes the previous release does not serve.
 - **Evidence.** Stop the wallet-facing adapter first so it holds no live offers against a
   stopped runtime. Stop current Evidence and retain its authority and audit for reconciliation.
   Restart the previous Evidence binary with the retained previous bundle and runtime file, which
-  points to the previous authority store and audit stream. Restart the matching adapter after
+  points to the previous authority store and audit paths. Restart the matching adapter after
   Evidence is ready. Keep the outgoing deployment's signing public keys available to relying
   parties for `maximumAssertionValiditySeconds` plus verifier clock skew, as step 2 of
   [Retire Evidence](#retire-evidence) describes.

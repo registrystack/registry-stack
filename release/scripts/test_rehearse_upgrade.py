@@ -1007,9 +1007,14 @@ class EvidenceRetentionTest(unittest.TestCase):
             audit.write_bytes(b"one\ntwo\n")
             sealed = audit.with_name(audit.name + ".00000002")
             sealed.write_bytes(b"sealed\n")
+            activation = root / "evidence.activation.jsonl"
+            activation.write_bytes(b"applied\n")
+            activation_sealed = root / "evidence.activation.jsonl.00000002"
+            activation_sealed.write_bytes(b"activation request\n")
             before = MODULE.evidence_snapshot(authority, audit)
             for path, changed in ((state, b"modified"), (audit, b"two\none\n"),
-                                  (sealed, b"seal\n")):
+                                  (sealed, b"seal\n"), (activation, b"other\n"),
+                                  (activation_sealed, b"changed\n")):
                 original = path.read_bytes()
                 path.write_bytes(changed)
                 self.assertNotEqual(before, MODULE.evidence_snapshot(authority, audit))
@@ -1021,8 +1026,18 @@ class EvidenceRetentionTest(unittest.TestCase):
             before = MODULE.evidence_snapshot(authority, audit)
             audit.with_name(audit.name + ".00000010").write_bytes(b"extra\n")
             self.assertNotEqual(before, MODULE.evidence_snapshot(authority, audit))
-            sealed.unlink()
-            self.assertNotEqual(before, MODULE.evidence_snapshot(authority, audit))
+            for missing in (sealed, activation_sealed):
+                original = missing.read_bytes()
+                baseline = MODULE.evidence_snapshot(authority, audit)
+                missing.unlink()
+                self.assertNotEqual(baseline, MODULE.evidence_snapshot(authority, audit))
+                missing.write_bytes(original)
+            for missing in (audit, activation):
+                original = missing.read_bytes()
+                missing.unlink()
+                with self.assertRaises(Error):
+                    MODULE.evidence_snapshot(authority, audit)
+                missing.write_bytes(original)
 
     def test_snapshot_requires_committed_state_and_a_nonempty_stream(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1294,12 +1309,30 @@ class EvidencePackageTest(unittest.TestCase):
                 report = {"fromProvenance": "cosign and SHA256SUMS verified" if release
                           else "this source's build, no published predecessor"}
 
+                deployments = {}
+
+                def write_pair(path: Path, label: str, activation: bool) -> None:
+                    entries = EvidenceUseTest.audit_entries(label)
+                    pair = entries[:2] if activation else entries[2:]
+                    if release and label == "old":
+                        for entry in pair:
+                            entry.pop("posture")
+                        if not activation:
+                            for entry in pair:
+                                entry["record"]["subjects"] = [
+                                    {"role": "subject", "selectorProfile": "record-reference"}]
+                    if label == "old":
+                        sealed = path.with_name(path.name + ".00000002")
+                        sealed.write_text(json.dumps(pair.pop(0)) + "\n")
+                    path.write_text("".join(json.dumps(entry) + "\n" for entry in pair))
+
                 def seed_old(side: Any) -> None:
                     evidence.package(side, evidence.candidate)
                     authority, _, audit = evidence.runtime_paths(MODULE.load_yaml(evidence.runtime))
                     authority.mkdir(parents=True)
                     (authority / "authority-state.json").write_bytes(b"retained")
-                    audit.write_text("retained\n")
+                    write_pair(audit.with_name("evidence.activation.jsonl"), "old", True)
+                    deployments["old"] = evidence
                     events.append("author old")
 
                 install = MODULE.Evidence.package
@@ -1310,23 +1343,20 @@ class EvidencePackageTest(unittest.TestCase):
                     self.assertNotEqual(deployment.audit, evidence.audit)
                     side.run.side_effect = self.packaged_side(deployment).run.side_effect
                     install(deployment, side, candidate)
+                    _, _, audit = deployment.runtime_paths(MODULE.load_yaml(deployment.runtime))
+                    write_pair(audit.with_name("evidence.activation.jsonl"), "current", True)
+                    self.assertTrue(audit.is_relative_to(evidence.work / "current"))
+                    deployments["current"] = deployment
                     events.append("activate current")
 
-                def signed_use(side: Any, nonce: str, *, current: bool) -> str:
+                def signed_use(side: Any, nonce: str, *, current: bool) -> tuple[str, str]:
                     self.assertEqual(current, side is new or release is None)
                     label = "current" if side is new else "old"
                     events.append(f"use {label}")
-                    return label
-
-                def audit_matches(path: Path, history: tuple[str, ...], identity: str,
-                                  *, current: bool) -> None:
-                    self.assertEqual(history, (self.REVISION, self.DIGEST, self.PACKAGE))
-                    events.append(f"audit {identity}")
-                    if identity == "current":
-                        self.assertTrue(path.is_relative_to(evidence.work / "current"))
-                        self.assertTrue(current)
-                    else:
-                        self.assertEqual(path.read_bytes(), b"retained\n")
+                    deployment = deployments[label]
+                    _, _, audit = deployment.runtime_paths(MODULE.load_yaml(deployment.runtime))
+                    write_pair(audit, label, False)
+                    return label, "verified-key"
 
                 stage_upgrade = evidence.stage_upgrade
 
@@ -1338,11 +1368,13 @@ class EvidencePackageTest(unittest.TestCase):
                 evidence.author = seed_old
                 evidence.signed_use = signed_use
                 evidence.stage_upgrade = stage
-                with unittest.mock.patch.object(MODULE, "Evidence", return_value=evidence), \
-                        unittest.mock.patch.object(MODULE, "verify_evidence_audit", audit_matches):
+                with unittest.mock.patch.object(MODULE, "Evidence", return_value=evidence):
                     MODULE.rehearse_evidence(evidence.work, None, None, old, new, report)
-                self.assertEqual(events, ["author old", "use old", "audit old", "activate current",
-                                          "use current", "audit current", "audit old"])
+                self.assertEqual(events, ["author old", "use old", "activate current", "use current"])
+                self.assertEqual(report["evidence"]["retainedPredecessor"]["auditFileCounts"],
+                                 {"service": 2, "activation": 2})
+                self.assertEqual(report["evidence"]["freshCurrent"]["auditFileCounts"],
+                                 {"service": 1, "activation": 1})
                 self.assertEqual(report["evidence"]["scope"],
                                  "v0.48.0 transition" if release else "current-source only")
                 self.assertTrue(report["evidence"]["retainedPredecessor"]["authorityAndAuditBytesEqual"])
@@ -1354,19 +1386,21 @@ class EvidencePackageTest(unittest.TestCase):
 class EvidenceUseTest(unittest.TestCase):
     HISTORY = EvidencePackageTest.REVISION, EvidencePackageTest.DIGEST, EvidencePackageTest.PACKAGE
 
-    def audit_entries(self) -> list[dict[str, Any]]:
-        revision, digest, package = self.HISTORY
+    @classmethod
+    def audit_entries(cls, evidence_id: str = "signed") -> list[dict[str, Any]]:
+        revision, digest, package = cls.HISTORY
         activation = {"event": "evidence.authority-activation", "activationId": "activation"}
         use = {"operation": "request", "authorityRevision": revision, "bundleRevision": package,
                "subjects": [{"role": "subject", "lookup": "record-reference"}],
                "assuranceProfile": "production", "requirement": MODULE.EVIDENCE_REQUIREMENT,
-               "purpose": MODULE.EVIDENCE_PURPOSE}
+               "purpose": MODULE.EVIDENCE_PURPOSE, "responseProtection": "signed"}
         records = [
             {**activation, "authorityRevision": revision, "authorityDigest": digest,
              "packageDigest": package},
             {**activation, "outcome": "applied", "activationSequence": 1},
             {**use, "phase": "access-attempt", "decision": "authorized"},
-            {**use, "phase": "disclosure-release", "decision": "released", "evidenceId": "signed"},
+            {**use, "phase": "disclosure-release", "decision": "released",
+             "evidenceId": evidence_id, "signingKeyId": "verified-key"},
         ]
         return [{"eventId": str(index), "time": "2026-11-30T00:00:00Z", "posture": "production",
                  "schema": "evidence-activation-audit/v1" if index < 2 else "registry.evidence.audit/v3",
@@ -1378,15 +1412,18 @@ class EvidenceUseTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             audit = Path(directory) / "evidence.jsonl"
 
+            activation = audit.with_name("evidence.activation.jsonl")
+
             def publish(entries: list[dict[str, Any]]) -> None:
-                for path, segment in zip((audit.with_suffix(".jsonl.2"),
-                                          audit.with_suffix(".jsonl.10"), audit),
-                                         (entries[:1], entries[1:2], entries[2:])):
-                    path.write_text("".join(json.dumps(entry) + "\n" for entry in segment))
+                for active, pair in ((activation, entries[:2]), (audit, entries[2:])):
+                    for path, segment in ((active.with_name(active.name + ".00000002"), pair[:1]),
+                                          (active.with_name(active.name + ".00000010"), pair[1:]),
+                                          (active, [])):
+                        path.write_text("".join(json.dumps(entry) + "\n" for entry in segment))
 
             entries = self.audit_entries()
             publish(entries)
-            MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", current=True)
+            MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key", current=True)
             for index, field, value in ((0, "authorityDigest", "wrong"),
                                         (0, "packageDigest", "wrong"),
                                         (1, "activationId", "wrong"),
@@ -1395,13 +1432,20 @@ class EvidenceUseTest(unittest.TestCase):
                                         (2, "operation", "wrong"),
                                         (3, "authorityRevision", "wrong"),
                                         (3, "bundleRevision", "wrong"),
-                                        (3, "evidenceId", "wrong")):
+                                        (3, "evidenceId", "wrong"),
+                                        (2, "responseProtection", "unsigned"),
+                                        (3, "responseProtection", "unsigned"),
+                                        (3, "signingKeyId", "different"),
+                                        (3, "signingKeyId", None)):
                 with self.subTest(index=index, field=field):
                     entries = self.audit_entries()
-                    entries[index]["record"][field] = value
+                    if value is None:
+                        del entries[index]["record"][field]
+                    else:
+                        entries[index]["record"][field] = value
                     publish(entries)
                     with self.assertRaisesRegex(Error, "correlated"):
-                        MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", current=True)
+                        MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key", current=True)
             for field, value in (("schema", "registry.evidence.audit/v2"),
                                  ("posture", "development"), ("eventId", "2"),
                                  ("correlation", "wrong")):
@@ -1410,20 +1454,28 @@ class EvidenceUseTest(unittest.TestCase):
                     entries[3][field] = value
                     publish(entries)
                     with self.assertRaises(Error):
-                        MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", current=True)
+                        MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key", current=True)
             entries = self.audit_entries()
             for entry in entries:
                 entry.pop("posture")
             for entry in entries[2:]:
                 entry["record"]["subjects"] = [{"role": "subject", "selectorProfile": "record-reference"}]
             publish(entries)
-            MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", current=False)
+            MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key", current=False)
             with self.assertRaises(Error):
-                MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", current=True)
-            for entries in (self.audit_entries()[:-1], list(reversed(self.audit_entries()))):
+                MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key", current=True)
+            original = self.audit_entries()
+            for missing in (activation, audit):
+                publish(original)
+                missing.unlink()
+                with self.subTest(missing=missing.name), self.assertRaises(Error):
+                    MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key",
+                                                 current=True)
+            for entries in (original[:-1], original[1:], original[2:] + original[:2],
+                            original[:2][::-1] + original[2:], original[:2] + original[2:][::-1]):
                 publish(entries)
                 with self.assertRaises(Error):
-                    MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", current=True)
+                    MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", "verified-key", current=True)
 
     def test_known_public_jwks_requires_http_success_and_exact_key(self) -> None:
         expected = {"kid": "expected"}
@@ -1458,6 +1510,8 @@ class EvidenceUseTest(unittest.TestCase):
                              "signed")
             with self.assertRaisesRegex(Error, "signed fixture"):
                 MODULE.verify_evidence_jws(body, "wrong", "audience", public, kid, root)
+            with self.assertRaisesRegex(Error, "signed fixture"):
+                MODULE.verify_evidence_jws(body, "fresh", "audience", public, "different-key", root)
             body["signature"] = MODULE.b64url(bytes([raw[0] ^ 1]) + raw[1:])
             with self.assertRaisesRegex(Error, "signed fixture"):
                 MODULE.verify_evidence_jws(body, "fresh", "audience", public, kid, root)

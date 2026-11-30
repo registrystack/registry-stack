@@ -983,8 +983,8 @@ downloads the previous published release's binaries for eligible products,
 authenticates `SHA256SUMS` with its protected-main Sigstore identity, and checks
 each asset against it as `release/VERIFY.md` describes. Evidence uses
 v0.48.0 to activate authority and write a signed assertion and audit. It checks
-that the predecessor's authority state and active and sealed audit files stay
-byte-identical and readable after the transition. Messaging continues the same
+that the predecessor's authority state and the active and numeric sealed files
+of both audit streams stay byte-identical and readable after the transition. Messaging continues the same
 ledger and both audit streams, with a disposable loopback PostgreSQL container.
 It fails when captured views differ, retained tables lose rows, or either audit
 stream is short. Require the full run to succeed before merging the release PR.
@@ -1090,10 +1090,14 @@ authority root, and audit path. It must acknowledge initial production
 activation at sequence 1 and report the same activation in authority history.
 The rehearsal then runs the runtime dependency check, waits for readiness,
 verifies a new ES256 signed assertion against the known key and fresh request
-nonce, and matches the production activation and disclosure audit pairs to the
-history and assertion. It verifies the same public signing key on both sides.
-Once current Evidence has stopped, it checks the predecessor's retained files
-again and reads authority history with v0.48.0. A later Evidence predecessor
+nonce, and reads the activation pair in `evidence.activation.jsonl` and the
+disclosure operation pair in `evidence.jsonl`, including any numeric sealed
+segments. It matches the activation to authority history and the disclosure
+record's Evidence ID and signing key ID to the verified assertion. It verifies
+the same public signing key on both sides. Once current Evidence has stopped,
+it checks the predecessor's retained files and both JSON Lines streams again
+and reads authority history with v0.48.0. The report counts files per stream
+for each deployment. A later Evidence predecessor
 requires a separately defined witness for its state boundary.
 
 Messaging continues both audit streams and checks the number of entries before
