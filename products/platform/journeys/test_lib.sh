@@ -804,6 +804,11 @@ driver_replay() {
 			fi
 			journey_pass "$step"
 		done <<<"$steps"
+		if [[ "$kind" == pass && ${REPLAY_COUNTERS:-0} != 0 ]]; then
+			journey_reached t1
+			journey_reached t2
+			journey_count errors-that-say-what-to-change "$((REPLAY_COUNTERS == 1 ? 3 : 0))"
+		fi
 		journey_cell_end
 	done
 	report replayed "${#JOURNEY_PRODUCTS[@]}"
@@ -2000,24 +2005,36 @@ case_files() {
 	check "an edit whose text occurs twice is refused" has "occurs 2 times" "$last_err"
 }
 
-# The tables beside the library, replayed row by row: every product of
-# products.yaml has exactly one row per journey, every code is accepted and
-# ratchet mode with --strict exits 0.
+# Functional ratchet rows determine the exit status even when measurements
+# are missing or outside a threshold.
 case_real_tables() {
 	local journey
 	for journey in own-provider rstack-dev promote; do
 		begin_case "real-table-$journey"
-		drive 0 TEST_JOURNEY="$journey" SCENARIO=replay JOURNEY_TABLES_DIR= -- --expected "$lib_dir/expected-failures.yaml" --strict
+		drive 0 TEST_JOURNEY="$journey" SCENARIO=replay REPLAY_COUNTERS=1 JOURNEY_TABLES_DIR= -- --expected "$lib_dir/expected-failures.yaml" --strict
 		check "the table names at least one product" test "$(value replayed)" -gt 0
 		check_equal "every product has a cell" "$(value replayed)" "$(json '.cells | length' "$out/summary.json")"
 		check_equal "every cell equals its row" 0 "$(json '[.cells[] | select(.verdict != "ok")] | length' "$out/summary.json")"
 	done
-	begin_case "real-table-own-provider-thunderid"
+	begin_case real-table-own-provider-thunderid
 	drive 0 TEST_JOURNEY="own-provider-thunderid" TEST_DEFAULT_EXPECTED="$lib_dir/expected-failures-thunderid.yaml" \
-		SCENARIO=replay JOURNEY_TABLES_DIR= -- --expected "$lib_dir/expected-failures-thunderid.yaml" --strict
+		SCENARIO=replay REPLAY_COUNTERS=1 JOURNEY_TABLES_DIR= -- --expected "$lib_dir/expected-failures-thunderid.yaml" --strict
 	check "the ThunderID table names at least one product" test "$(value replayed)" -gt 0
 	check_equal "every product has a cell" "$(value replayed)" "$(json '.cells | length' "$out/summary.json")"
 	check_equal "every cell equals its row" 0 "$(json '[.cells[] | select(.verdict != "ok")] | length' "$out/summary.json")"
+
+	begin_case real-table-missing-first-hour-measurements
+	drive 0 TEST_JOURNEY=rstack-dev SCENARIO=replay JOURNEY_TABLES_DIR= -- --expected "$lib_dir/expected-failures.yaml" --strict
+	check_equal "every functional cell equals its row" 0 "$(json '[.cells[] | select(.verdict != "ok")] | length' "$out/summary.json")"
+	check "the log reports the first-hour verdict" has "breg first-hour comparison: NOT MET" "$last_err"
+	check_equal "the projected verdict is visible" "NOT MET" "$(json .verdict "$out/public-cell-receipts/breg/cell.json")"
+	check_equal "absent planted-error measurement is missing" missing "$(json '.counters["errors-that-say-what-to-change"].status' "$out/public-cell-receipts/breg/cell.json")"
+	check_equal "missing T2 is reported" missing "$(json '.counters["reader-time-to-t2-modelled"].status' "$out/public-cell-receipts/breg/cell.json")"
+
+	begin_case real-table-outside-first-hour-threshold
+	drive 0 TEST_JOURNEY=rstack-dev SCENARIO=replay REPLAY_COUNTERS=2 JOURNEY_TABLES_DIR= -- --expected "$lib_dir/expected-failures.yaml" --strict
+	check_equal "measured zero is below the required minimum" outside-threshold "$(json '.counters["errors-that-say-what-to-change"].status' "$out/public-cell-receipts/breg/cell.json")"
+	check_equal "measured zero remains visible" 0 "$(json '.counters["errors-that-say-what-to-change"].actual' "$out/public-cell-receipts/breg/cell.json")"
 }
 
 cleanup_work() {

@@ -136,6 +136,19 @@ change that fixes a cell deletes the row in the same commit and adds the
 cell to `passes`. A fix that is not recorded fails the run, and so does a new
 failure that the table does not list.
 
+On the own-provider and rstack-dev paths, each completed cell reports a
+first-hour comparison against all ten thresholds. ThunderID uses the
+own-provider limits. The comparison is **NOT MET** if any value is missing,
+unreadable, or outside its threshold. The log shows the comparison and the
+functional outcome. The sanitized `public-cell-receipts/<product>/cell.json`
+lists the outcome, verdict, and each counter's value, threshold, direction,
+and status. An unrecorded planted-error measurement is missing. A recorded
+zero is compared against the minimum.
+
+Threshold outcomes are report-only in CI. The functional ratchet controls
+journey acceptance, and comparison code errors fail the harness. Promote
+uses its functional ratchet.
+
 ## Running the static check
 
 The check reads these files and a few source files. It starts no container and
