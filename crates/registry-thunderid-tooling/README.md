@@ -354,8 +354,7 @@ HTTP on their private network (`http_only: true`).
 - The gateway forwards requests under `/oauth2/` (except dynamic client registration under
   `/oauth2/dcr`), `/.well-known/`, `/flow/`, the sign-in page under `/gate/`,
   `/design/resolve`, and the `/i18n/languages` list and its `resolve` paths.
-  It forwards `GET` and `OPTIONS` on `/users/me` and `/users/me/meta`, and
-  `POST` and `OPTIONS` on `/users/me/update-credentials`.
+  People cannot change their own user record through the identity provider self-service API. Administrators manage it.
   The gateway answers `404` for requests outside its allow-list.
 
 `examples/problem-catalog.rs` exports the problem type for `products/identifiers`.
