@@ -493,11 +493,9 @@ mod tests {
 
     #[test]
     fn the_receipt_compares_declared_products_instead_of_route_ids() {
-        let config = crate::config::tests::load(&crate::config::tests::paired_document())
-            .expect("paired config");
+        let document = crate::config::tests::document().replace("id: breg\n", "id: registry-api\n");
+        let config = crate::config::tests::load(&document).expect("config");
         let mut stated = receipt();
-        stated["sessionApps"]["citizen-app"]["products"] = json!(["breg", "documents"]);
-        stated["sessionApps"]["staff-app"]["products"] = json!(["breg", "casework", "documents"]);
         assert!(receipt_findings(&config, &stated).is_empty());
         stated["sessionApps"]["staff-app"]["products"] =
             json!(["registry-api", "casework", "documents"]);
