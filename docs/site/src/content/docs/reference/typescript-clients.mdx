@@ -252,6 +252,8 @@ Both factories accept the same destination settings.
   The runtime resolves `localhost`, and an IPv4-mapped IPv6 loopback literal requires HTTPS.
 
 The client refuses all other HTTP bases during construction, before invoking Fetch or a token function.
+Remove `transport: 'private-network-plaintext'` and `allowedPrivateCidrs` from client options.
+Construction throws a `TypeError` if you pass the retired transport or any defined CIDR value.
 
 The client rejects blocked cloud metadata literals, the `0.0.0.0/8` block, the unspecified IPv6 address and multicast destinations under either scheme.
 The block also covers equivalent IPv4-mapped, NAT64 and IPv4-compatible IPv6 spellings.
@@ -275,7 +277,7 @@ Every call accepts an `AbortSignal` in `signal`, including page methods, Actions
 Fetch calls use manual redirect handling. See [byte transfers](#byte-transfers) for the browser upload path.
 A successful call returns `data`, `status` and `headers`, plus `idempotencyKey` when the operation sends one.
 
-{/* Evidence: clients/typescript/core.ts ClientOptions, Transport, baseAddress, deniedHost, embeddedIpv4, Answer;
+{/* Evidence: clients/typescript/core.ts ClientOptions, Transport, baseAddress, deniedHost, embeddedIpv4, rejectRetiredTransportOptions, Answer;
     clients/typescript/generate-service.ts generateService;
     clients/typescript/generated/services/breg-facility-all-products.ts;
     clients/typescript/tests/service.test.ts; clients/typescript/tests/core.test.ts;
@@ -421,6 +423,10 @@ Every other failure throws one class, `RegistryError`.
 | `retryAfterSeconds` | Set for a validated Messaging `429` that carries a delay of 1 to 86,400 seconds. |
 | `idempotencyKey` | The key the call used or would have sent, for an operation that sends one. |
 | `raw` | A copy of the response body. It can reflect request data. |
+
+Declared empty Casework 404 and 410 refusals throw a `RegistryError` with `kind: 'refused'` and the HTTP `status`.
+The reply must carry a valid `traceparent` and omit the body and `Content-Type`. Inspect the status when `problem` is absent.
+{/* Evidence: clients/typescript/core.ts Transport, responseTraceId; clients/typescript/tests/casework.test.ts. */}
 
 `describeError(error)` always shows a fixed sentence and never repeats the response detail.
 It chooses the sentence by `reason` and `status`.
