@@ -2,14 +2,21 @@
 
 ## Unreleased
 
+- BREAKING: The generated TypeScript Casework client returns typed empty answers for HTTP 404 on Review Ask reads and answers and on Decision Draft reads, and for HTTP 404 and 410 on Review Result reads. Migration: branch on the returned `status` for these responses and treat `data` as `undefined`.
+
 - BREAKING: Move Casework review-completion destination bindings from `reviewCompletionDestinations.<id>` to `destinations.hooks.<id>` using the shared `UrlHookDestinationConfig` block (honouring `transport` and `allowedPrivateCidrs`, removing `retryDelaySeconds`, changing the default `maximumAttempts` from 12 to 8, and tightening `trustedProducers.<id>.completion.destinationId` in `casework.yaml` to a lowercase local identifier ending with a letter or digit). Migration: rename `reviewCompletionDestinations` to `destinations.hooks`, update any non-local `destinationId` values in `casework.yaml` and `runtime.yaml`, remove `retryDelaySeconds`, keep `attemptTimeoutMilliseconds` within 100..=10000 and `maximumAttempts` within 1..=20, and set `maximumAttempts: 12` explicitly if you rely on the previous default.
   Replace any legacy `bearerTokenRef` or `auth` with `hmacSha256KeyRef` in the new binding.
   Use a file with 32 to 64 exact bytes and a distinct key for each destination. Keys starting with `whsec_` are refused.
+  Use a canonical fixed URL path without parser-normalized spelling.
+  HTTPS and loopback HTTP accept `127.0.0.0/8`, `::1`, IPv4-mapped forms of
+  `127.0.0.0/8` and the exact name `localhost` in either posture. For `localhost`, all resolved addresses must
+  be loopback. `localhost.` and subdomains of `localhost` are refused.
+  Private-network HTTP requires `transport: private-network-plaintext` and
+  an explicit `allowedPrivateCidrs` list.
 
-- `caseworkctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
-- BREAKING: Access profile selection on every Casework and Review protocol route moves from the `Registry-Casework-Profile` and `Registry-Review-Profile` headers to the optional `accessProfile` query parameter. When `accessProfile` is omitted, Casework selects the sole admitting profile for the route (or the project's `default: true` profile if it is among the admitting profiles) and answers 400 `access-profile.ambiguous` listing the admitting profile ids when several admit without a default; retired profile headers are refused with 400 `request.invalid`. The `CASEWORK_PROFILE_HEADER` and `REVIEW_PROFILE_HEADER` constants are removed, and the Rust, Node.js, Python, and TypeScript clients send `accessProfile` only when the caller names one. Migration: stop sending `Registry-Casework-Profile` and `Registry-Review-Profile` headers, omit the selector when one profile or a default admits the token, or pass `?accessProfile=<id>` (or the optional profile parameter in the Casework and Review clients).
-- BREAKING: Casework maps authentication and authorization refusal statuses from the shared `FailedCheck::class()` classification. Valid credentials that Casework does not admit (including identity-only tokens, kind-conflict tokens, unlisted clients, and task assertions missing their scope or sent with an access profile) now answer 403 `profile.not-authorized` without a `WWW-Authenticate` header instead of 401, and unavailable key sources answer 503 `service.unavailable` with `Retry-After: 5`; failed credentials and production development-marked tokens stay 401 with `WWW-Authenticate: Bearer`, and 404 concealment is unchanged. Migration: handle 403 `profile.not-authorized` for admitted-token authorization refusals and 503 with `Retry-After` for transient key-source failures rather than treating them as 401 sign-in expiries.
-- Access profiles in `casework.yaml` accept an optional `default: true` flag (at most one per project) to break ties when several profiles admit a token on a route, and issuer entries in `runtime.yaml` accept an optional `accessProfiles` list restricting which profiles tokens from that issuer may reach.
+- BREAKING: Access profile selection on every Casework and Review protocol route moves from the `Registry-Casework-Profile` and `Registry-Review-Profile` headers to the optional `accessProfile` query parameter. When `accessProfile` is omitted, Casework selects the sole admitting profile for the route (or the project's `default: true` profile if it is among the admitting profiles) and answers 400 `access-profile.ambiguous` listing the admitting profile ids when several admit without a default. A project may mark at most one profile as the default. Retired profile headers are refused with 400 `request.invalid`. The `CASEWORK_PROFILE_HEADER` and `REVIEW_PROFILE_HEADER` constants are removed, and the Rust, Node.js, Python, and TypeScript clients send `accessProfile` only when the caller names one. Migration: stop sending `Registry-Casework-Profile` and `Registry-Review-Profile` headers, omit the selector when one profile or a default admits the token, or pass `?accessProfile=<id>` (or the optional profile parameter in the Casework and Review clients).
+- BREAKING: Casework maps authentication and authorization refusal statuses from the shared `FailedCheck::class()` classification. Valid credentials that Casework does not admit (including identity-only tokens, kind-conflict tokens, unlisted clients, and task assertions missing their scope or sent with an access profile) now answer 403 `profile.not-authorized` without a `WWW-Authenticate` header instead of 401, and unavailable key sources answer 503 `service.unavailable` with `Retry-After: 5`. Failed credentials and production development-marked tokens stay 401 with `WWW-Authenticate: Bearer`, and 404 concealment is unchanged. Migration: handle 403 `profile.not-authorized` for valid credentials that fail admission and 503 with `Retry-After` for transient key-source failures rather than treating them as 401 sign-in expiries.
+- Issuer entries in `runtime.yaml` accept an optional `accessProfiles` list restricting which profiles their tokens may reach.
 - `caseworkctl generate identity-facts` accepts `--issuer <id>` to select one entry under `authentication.oidc.issuers` (optional with one entry, required with several under `identity.facts.issuer-required`, refusing unknown ids with `identity.facts.unknown-issuer`), emitting only the profiles, clients, and task-authority bindings that the selected entry admits.
 
 - `caseworkctl init`, `caseworkctl provider add`, and `products/casework/examples/canonical-review/runtime.example.yaml` list an explicit OAuth client (`allowedClients: [casework-client]`) instead of `allowedClients: unrestricted`, so the scaffolded `runtime.example.yaml` passes `caseworkctl check --runtime-config` under the default production posture.
@@ -17,15 +24,16 @@
 - BREAKING: Every `contextProviders` binding in Casework `runtime.yaml` now requires `humanSourceAuthentication.audience` (distinct from every Casework issuer entry's audience), enforced by `runtime.schema.json`, `caseworkctl check`, and startup. Migration: add `humanSourceAuthentication: {audience: <breg-audience>}` to each binding under `contextProviders` in `runtime.yaml`.
 - BREAKING: `products/casework/examples/canonical-review/approve-task.sh` now takes `SOURCE_HEADER_FILE` (containing `Registry-Source-Authorization` and `Registry-Source-Profile`) as its fourth argument instead of a bare source profile name. Migration: pass the `casework-source` companion header file written by `rstack dev token` (or an owner-only file with both headers) as the fourth argument.
 
-- BREAKING: Production refuses verified bearer tokens marked with `registry_posture: development` (including paired human source tokens); development posture accepts them. Migration: run local development services under `REGISTRY_STACK_POSTURE=development` when presenting `rstack dev` tokens.
 - The Node and Python clients accept development peers by default and offer a configuration option to reject them.
 
 - The `casework` runtime accepts `--posture` before or after `serve` and refuses repeated declarations.
 
-- BREAKING: Rust client configurations take a peer policy in `CaseworkClientConfig::new`. Migration: pass `PeerPolicy::AcceptDevelopmentPeer` in application code and the runtime's policy in runtimes.
-- BREAKING: Rust client configurations take a peer policy in `ReviewClientConfig::new`. Migration: pass `PeerPolicy::AcceptDevelopmentPeer` in application code and the runtime's policy in runtimes.
+- BREAKING: Rust client configurations take a peer policy in
+  `CaseworkClientConfig::new` and `ReviewClientConfig::new`. Migration: pass
+  `PeerPolicy::AcceptDevelopmentPeer` in application code and the runtime's policy
+  in runtimes.
 - Under `database.transport: loopback-plaintext` or `private-network-plaintext`, the database connection goes to the numeric addresses its host check accepted at startup. A host name such as `localhost` is no longer looked up again for each connection, so a later, different answer cannot send the connection to an address that was not checked.
-- Under `database.transport: loopback-plaintext` or `private-network-plaintext`, a keyword connection string host written as an IP address in brackets, such as `host=[::1]` or `host=[127.0.0.1]`, is skipped when the transport otherwise permits it and the driver would dial it, as the driver itself fails that entry and tries the next. When no other host is left, the connection is refused when it is configured, with `platform.database.bracketed-host` naming the address. Write `host=::1`. When a keyword host has an authored `hostaddr`, the connection still uses that `hostaddr`. A bracketed IPv6 address in a URL, such as `postgresql://app@[::1]/registry`, still works.
+- BREAKING: Under `database.transport: loopback-plaintext` or `private-network-plaintext`, a keyword connection string host written as an IP address in brackets, such as `host=[::1]` or `host=[127.0.0.1]`, is skipped when the transport otherwise permits it and the driver would dial it, as the driver itself fails that entry and tries the next. When no other host is left, the connection is refused when it is configured, with `platform.database.bracketed-host` naming the address. When a keyword host has an authored `hostaddr`, the connection still uses that `hostaddr`. A bracketed IPv6 address in a URL, such as `postgresql://app@[::1]/registry`, still works. Migration: remove brackets from IP addresses in keyword `host` values, for example `host=::1`.
 
 - Every `caseworkctl init` template includes a development plan and journey for reading a review policy.
 
@@ -49,8 +57,8 @@
   the token's client, else the token's `registry_actor_kind` claim. A kind claim
   other than `human`, `agent` or `service`, a claimed kind that differs from the
   declared kind, and a token that grants only OpenID Connect scopes without a
-  declared kind are refused with 401 `authentication.refused` on the
-  `actor-kind` check. A non-human kind on a profile only a person may use is
+  declared kind fail the `actor-kind` admission check. A non-human kind on a
+  profile only a person may use is
   still 403 `profile.not-human`. An access profile whose `principalClaim`
   is `registry_actor_kind` is refused. Migration: an issuer that does not write
   `registry_actor_kind: human` for people needs `actorKind: human` in its entry,
@@ -65,13 +73,12 @@
   the scope claim of the issuer entry that lists the binding's client or to an
   access profile's `principalClaim`. Migration: move the claim and value of
   the removed `humanIdentity` into `representedHuman` on each binding.
-- `allowedClients: unrestricted` in an issuer entry is marked in the runtime
-  schema as the development-only setting
-  `casework.posture.unrestricted-clients`. Production refuses it in any entry,
-  on every listener.
-- Under `tlsTermination: operator-controlled-upstream`, an issuer entry with
-  `allowedClients: unrestricted` is refused in every posture, with
-  `casework.runtime.allowed-clients-required` at that entry's `allowedClients`.
+- BREAKING: `allowedClients: unrestricted` requires development on every
+  listener, under `casework.posture.unrestricted-clients`. With
+  `tlsTermination: operator-controlled-upstream`, Casework refuses it in either
+  posture with `casework.runtime.allowed-clients-required`. The diagnostic
+  points to the issuer entry's `allowedClients`.
+  Migration: List the OAuth clients your deployment admits.
 - An issuer entry may state `accessTokenType: JWT` to admit access tokens typed
   `JWT` as well as `at+jwt`. An ID token is refused either way.
 - Startup logs the posture it runs under, production unless development is
@@ -167,18 +174,16 @@
 - Production `caseworkctl provider add` refuses runtime check warnings,
   including `platform.runtime-config.check-incomplete`, with exit 1.
   A refusal for a staged runtime example names the destination in `source.file`.
-- The unrestricted OAuth client refusal points to the issuer entry's
-  `allowedClients`, `/authentication/oidc/issuers/ISSUER_ID/allowedClients`.
 - Casework's BReg context provider follows the deployment's peer policy.
   Development accepts marked development BReg responses, and production refuses them.
-- BREAKING: `allowedClients: unrestricted` requires development on every
-  listener. Migration: List the OAuth clients your production deployment admits.
-- BREAKING: Write `tlsTermination: loopback-plaintext` in place of
-  `tlsTermination: development-loopback`. Both spellings restrict listener placement
-  to loopback. Settings that previously depended on the listener now follow the posture.
+- Both `tlsTermination: loopback-plaintext` and
+  `tlsTermination: development-loopback` restrict listener placement to loopback.
+  Use `loopback-plaintext` in new files. Settings that previously depended on
+  the listener now follow the posture.
 - BREAKING: `caseworkctl plan`, `apply`, `status`, `doctor` and
   `generate identity-facts` report all runtime loader diagnostics with JSON
-  pointers and source positions. Update scripts that match `runtime.yaml:<pointer>`.
+  pointers and source positions. Migration: Update scripts that match
+  `runtime.yaml:<pointer>` to read the diagnostic pointer and source position.
 - BREAKING: `allowInsecureHttp: true` requires development. Migration: Delete
   allowInsecureHttp where the issuer is on loopback: no setting is needed in
   any posture.
@@ -190,8 +195,6 @@
 - BREAKING: A database activated in the other posture refuses startup,
   `plan` and `apply`. Existing activations read as production. Migration:
   Recreate development databases: a fresh apply is the way.
-- BREAKING: `/ready` adds `posture` and `developmentSettings`. Migration:
-  No change for probes that read the status code.
 - BREAKING: Audit lines add `posture`. Migration: Audit readers with a closed
   line parser accept the posture member.
 - BREAKING: Development HTTP responses carry `Registry-Posture: development`.
@@ -201,7 +204,8 @@
   delegated-staff and human source paths. The refusal is `401 authentication.refused`.
   A single-target source read conceals a refused source bearer with `404 request.not_found`.
   Submitted-context and terminal metadata reads ignore `Registry-Source-Authorization`, so only the primary bearer governs them.
-  Use production-issued tokens for production Casework. Development Casework accepts marked tokens.
+  Migration: Use production-issued tokens for production Casework. Run local
+  services under `REGISTRY_STACK_POSTURE=development` to accept `rstack dev` tokens.
 - `--posture` is available on `casework` and on `caseworkctl` commands that
   read runtime files. JSON reports from `check`, `generate identity-facts`,
   `provider add`, `doctor`, `plan`, `apply` and `status` carry the resolved
@@ -216,36 +220,36 @@
   refusals, each under the check its producer names. An absence that conceals
   nothing, such as the task grant key set route when task grants are not
   configured, is not counted. Refusal statuses, headers and production bodies
-  are unchanged.
+  are unaffected by the logging change.
 - A refusal on the `scope` check also names, in its `request refused` line,
   the claim that carries scopes, the scope the operation needs and the access
   profile, each as the configuration or package declares it. The line never
   names a scope the token held. Refusal statuses, headers and production bodies
   are unchanged.
-- A static key set with a private key member is refused at startup under
-  `casework.runtime.unreadable-jwks-secret`, with the rule it broke and the
-  key's position. Earlier releases loaded such a set, so remove private
-  members from the key set before upgrading.
-- A static key set with a repeated member name is refused at startup under
-  `casework.runtime.unreadable-jwks-secret`, without a key position, in place
-  of `casework.runtime-dependency.unavailable`.
-- A review completion destination may use any loopback literal in plain
-  `http`: `127.0.0.0/8`, `::1`, or an IPv4-mapped form of `127.0.0.0/8`. The
-  name `localhost` is accepted and pinned to loopback addresses.
+- BREAKING: A static key set with a private key member is refused at startup under
+  `casework.runtime.unreadable-jwks-secret`, with the rule it broke and the key's
+  position. A repeated member name uses the same diagnostic without a key
+  position, replacing `casework.runtime-dependency.unavailable`.
+  Migration: Remove private and repeated members before upgrading and update
+  scripts that match the old diagnostic.
 - `caseworkctl provision` creates the migration role, the runtime role and the
   database from the two URLs in the runtime file, so each credential is
   written once. It connects with an administrator URL from
-  `--admin-url-file` or `--admin-url-env` over verified TLS, or prints the SQL
-  with `--print-sql` and connects to nothing. Run it again at any time: it
-  creates only what is missing and refuses a role that exists with different
-  attributes. It also grants the runtime role USAGE on the `public` schema,
-  and running it again restores that grant. It loads the whole runtime file
-  and verifies the package first.
+  `--admin-url-file` or `--admin-url-env` over verified TLS by default.
+  `database.transport: loopback-plaintext` uses the runtime's loopback host
+  rule in either posture. Execution refuses `private-network-plaintext`
+  with `platform.provision.transport-unsupported`. Use `--print-sql` to
+  print the script without connecting. Rerunning creates only what is missing
+  and refuses a role with different attributes or a different password.
+  It grants the runtime role `USAGE` on the `public` schema and restores that
+  grant on a rerun. It loads the whole runtime file and verifies the package
+  first.
 
-- `GET /health` answers `{"status":"ok"}` and `GET /ready` answers JSON with
-  `status: "ready"`, `posture` and `developmentSettings`, in place of an empty
-  200. Both still need no token, and a service that is not ready still answers
-  503.
+- BREAKING: `GET /health` answers `{"status":"ok"}` and `GET /ready` answers
+  JSON with `status: "ready"`, `posture` and `developmentSettings`. Both
+  probes remain unauthenticated, and a service that is not ready still
+  answers 503. Migration: Accept the JSON bodies in clients that require an
+  empty 200. Status-only probes need no change.
 
 ## 0.47.0 - 2026-11-21
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- BREAKING: The Rust payment protocol and client accept the optional `failedCheck` problem member while rejecting other unknown members. Migration: set `failed_check: None` in existing `PaymentProblem` struct literals that carry no failed check.
+
 - BREAKING: The BReg Records profile uses `registryId` and `datasetId` parts, and normalized record wrappers use `revisionId`. Migration: update project bindings and wrappers, then relock and recompile each affected project.
 
 - BREAKING: Adapter record wrappers and profiles use `recordId`. Migration: rename `recordIdentifier` to `recordId` in profile templates and pack scripts, then regenerate the profile and pack digests.
@@ -22,8 +24,6 @@
 - BREAKING: Rust client configurations take a peer policy in `PaymentClientConfig::new`. Migration: pass `PeerPolicy::AcceptDevelopmentPeer` in application code and the runtime's policy in runtimes.
 
 - Adapter payment bridges and direct BReg job destinations accept development BReg responses when the runtime declares development.
-
-- `adapterctl provision` validates its runtime file under the declared posture before printing SQL or connecting to PostgreSQL.
 
 - Under `database.transport: loopback-plaintext` or `private-network-plaintext`, the Adapter's database connection goes to the numeric addresses its host check accepted at startup. A host name such as `localhost` is no longer looked up again for each connection, so a later, different answer cannot send the connection to an address that was not checked.
 - Under `store.transport: loopback-plaintext` or `private-network-plaintext`, the job store connection goes to the numeric addresses its host check accepted at startup. A host name such as `localhost` is no longer looked up again for each connection, so a later, different answer cannot send the connection to an address that was not checked.
@@ -55,7 +55,7 @@
   A binding has no `transport` member, so
   `transport: private-network-plaintext`, which other products accept, is
   refused as an unknown key. `allowedPrivateCidrs` still decides which
-  private addresses an https source may reach. To migrate, serve the source
+  private addresses an https source may reach. Migration: Serve the source
   over https, or run a sidecar on the Adapter's host that carries the
   connection over TLS, such as a service-mesh proxy or a TLS tunnel, and bind
   the endpoint to it on loopback, for example `http://127.0.0.1:8081`.
@@ -75,6 +75,8 @@
   unavailable, shorter than 32 bytes, longer than 64 bytes or starts with
   `whsec_`. It also refuses the same key bytes in two triggers, including
   previous keys. Each refusal names the path and never a key byte.
+  Migration: Replace `signingKeyRef` and give each configured receiver its own
+  correctly sized key without a `whsec_` prefix.
 - To rotate a trigger key, set `previousHmacSha256KeyRef` beside its
   `hmacSha256KeyRef`. The job sends two `v1,<base64>` entries, current first.
   Remove the previous reference after Coordinator holds the new key.
@@ -99,8 +101,6 @@
 - A payment reservation whose integrity check fails leaves the idempotency key available.
 - BREAKING: the pool refusal gains the code `platform.database.test-only-plaintext`.
   Migration: Update scripts that match the old codes.
-- BREAKING: `/ready` gains `posture` and `developmentSettings`.
-  Migration: No change for probes that read the status code.
 - BREAKING: development responses carry `Registry-Posture: development` and production refuses marked payment peer responses.
   Migration: Point production runtimes at production peers.
 - The facade and job store accept loopback PostgreSQL plaintext in either posture.
@@ -116,8 +116,6 @@
 - BREAKING: `adapter-job init-store` upgrades the job store to schema 105.
   Earlier binaries refuse the upgraded store. Migration: Stop earlier job
   binaries and back up the store before running `init-store`.
-- The facade journal upgrades to schema 600. Each new journal row carries the
-  declared posture.
 - New payment access and disbursement audit rows carry the declared posture.
 - A PostgreSQL job source using loopback plaintext with `localhost` requires
   every resolved address to be loopback.
@@ -125,7 +123,7 @@
   `explicitProductionSettings`. The acknowledgement passes `--deny-warnings`.
 
 - BREAKING: the upgraded journal (schema 600) refuses journal writes from
-  earlier Adapter releases.
+  earlier Adapter releases. Each new journal row carries the declared posture.
   Migration: Stop every earlier Adapter process before upgrading the same
   database. Restore a backup before rolling back past this release.
 
@@ -143,6 +141,8 @@
   It accepts `database.transport: loopback-plaintext` from the runtime file
   in both postures using the runtime loopback host rule.
   It refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
+  It validates the runtime file under the declared posture before printing SQL
+  or connecting to PostgreSQL.
 - A scope refusal on the facade and the payment routes now writes the scope
   claim name, the scope the operation requires and the access profile or
   payment connection it applies to on its `request refused` line. The values
@@ -176,14 +176,16 @@
 - BREAKING: the facade listener answers `GET /health` and `GET /ready` without
   authentication. `/health` answers `{"status":"ok"}`. `/ready` answers `200`
   with `status: "ready"`, `posture` and `developmentSettings` when the journal
-  migrations match the binary and the runtime role holds its journal
-  privileges, and a constant 503 `{"status":"not-ready"}` otherwise. The bodies never vary with the
+  migrations match the binary, the runtime role has the required journal and
+  configured payment privileges, and the listener is not shutting down. It
+  returns a constant 503 `{"status":"not-ready"}` otherwise. The bodies never vary with the
   project. A project operation whose facade path is `/health` or `/ready` is
-  unserved under `adapter.operation.reserved-facade-path`. To migrate, rename
+  unserved under `adapter.operation.reserved-facade-path`. Migration: Rename
   the record type or change the operation path so no binding's concrete path
   is `/health`, `/ready` or the effective-contract path. `adapterctl check`
   refuses such a binding with `adapter.project.reserved-facade-path` and
   `adapterctl compile` refuses it with `adapterctl.compile.reserved-path`.
+  Probes that parse the new readiness body should accept the posture members.
 - `adapter serve` grants the runtime database role the table privileges its
   deployment needs, after it migrates and before it listens, when the runtime
   and migration sessions run as different roles. The grantee is the role the

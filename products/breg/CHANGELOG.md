@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **BREAKING**. `bregctl data export` JSONL uses `recordId` and `revisionId` in place of v0.48.0's `recordIdentifier` and `revisionIdentifier`. Update export file consumers for both keys. Finish an in-progress export with the matching v0.48.0 `bregctl`, serving runtime, and compiled package before upgrading, or start a fresh output and checkpoint pair after upgrading. Convert archived exports on a separate copy to preserve any checkpoint digest.
+- BREAKING: `bregctl data export` JSONL uses `recordId` and `revisionId` in place of v0.48.0's `recordIdentifier` and `revisionIdentifier`. Migration: Update export file consumers for both keys. Finish an in-progress export with the matching v0.48.0 `bregctl`, serving runtime, and compiled package before upgrading, or start a fresh output and checkpoint pair after upgrading. Convert archived exports on a separate copy to preserve any checkpoint digest.
 
 - BREAKING: Registry Record envelopes use `revisionId` beside `recordId`, and `registryId`, `datasetId`, and `recordTypeId` in `meta`. Migration: update JSON and JSON-LD consumers, Rust record field access, and Node and Python code using these wire-shaped records. The new keys remain required.
 
@@ -23,25 +23,25 @@
   assertion issuers, which hosted identity generation cannot configure into
   the registry yet. Generate facts from the runtime file the server runs.
 - `bregctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
-- BREAKING: HTTP 401 answers for bearer authentication now carry `WWW-Authenticate: Bearer`, and the `authentication.refused` problem `detail` changed from `"The bearer credential is missing or refused."` to `"The bearer token or delivery signature was not accepted."`. Clients that matched the old `detail` text must match the HTTP 401 status and the `authentication.refused` `code` instead.
-- BREAKING: A verified caller refused by profile admission on a served route receives `403 profile.not-authorized`. When `accessProfile` is omitted, BReg uses the sole admitting profile or an admitting route default. If several profiles admit and none is the route default, BReg returns `400 access-profile.ambiguous` with their sorted IDs in `accessProfiles`. Update clients to select a profile explicitly when required. After Proposal route admission, a missing or inaccessible Proposal returns `404 resource.not-found`. A mixed review-context batch keeps each visible item and marks inaccessible or missing items as `concealed`.
+- BREAKING: HTTP 401 answers for bearer authentication now carry `WWW-Authenticate: Bearer`, and the `authentication.refused` problem `detail` changed from `"The bearer credential is missing or refused."` to `"The bearer token or delivery signature was not accepted."`. Migration: Clients that matched the old `detail` text must match the HTTP 401 status and the `authentication.refused` `code` instead.
+- BREAKING: A verified caller refused by profile admission on a served route receives `403 profile.not-authorized`. When `accessProfile` is omitted, BReg uses the sole admitting profile or an admitting route default. If several profiles admit and none is the route default, BReg returns `400 access-profile.ambiguous` with their sorted IDs in `accessProfiles`. Migration: Update clients to select a profile explicitly when required. After Proposal route admission, a missing or inaccessible Proposal returns `404 resource.not-found`. A mixed review-context batch keeps each visible item and marks inaccessible or missing items as `concealed`.
+- BREAKING: BReg reads named issuer entries under `authentication.oidc.issuers`. Migration: Move the former members of `authentication.oidc` into one entry under `authentication.oidc.issuers.<id>`. Keep `authentication.authorityClaims` alongside `authentication.oidc`.
 - Set `authentication.oidc.issuers.<id>.accessProfiles` to limit an issuer entry's tokens to the listed compiled profiles.
 - `bregctl provision` no longer requires `package.root` to exist on disk, so operators can provision the database before building the package.
 - BREAKING: Use `dev.yaml` for local BReg development. The `dev-clients.yaml` (`BRegDevClients`) format and its schema have been removed, and `bregctl check` refuses any project or file that retains it with `breg.check.retired-development-file`. Migration: move people, bindings, and seeds to `dev.yaml` (using `externalBreg.hooks`, `bindings.bregReviewAuthority` or `externalBreg.reviewAuthority`, `externalBreg.taskGrant`, and `issuer` or `externalJwksUri` where needed), move `destinations.hooks`, `evidenceProviders`, `reviewAuthorities`, `taskGrantStatus`, `secretProviders`, and `issuer` settings to the BReg runtime configuration, and remove the retired file.
 - Record each authenticated caller under the issuer that verified its token when more than one issuer entry is configured, separating idempotency keys, proposal ownership, ingestion-run creators, read cursors, strong ETags, stored provenance, and audit pseudonyms per issuer while keeping single-issuer deployments byte-identical (moving from one issuer entry to more changes callers' audit pseudonyms, like rotating the audit hash key). Locate issuer-entry configuration and key-source refusals at the offending entry, refuse differing audiences across issuer entries when task-grant status is configured, and document WWW-Authenticate: Bearer on every bearer 401 response in generated OpenAPI.
-- BREAKING: in `breg-mcp` runtime configuration, rename `resourceServer.issuer`, `resourceServer.jwksSource`, `resourceServer.allowInsecureHttp`, `resourceServer.algorithms`, `resourceServer.allowedClients`, `resourceServer.scopeClaim`, and `resourceServer.maximumTokenLifetimeSeconds` to `resourceServer.issuers.<id>.*`, with a required `audience` per entry.
-- BREAKING: in `breg-mcp`, tokens carrying only OpenID Connect scopes (`openid`, `profile`, `email`, `address`, `phone`, `offline_access`) and no declared `actorKind` or `clientActorKinds` are refused at authentication with `401 invalid-token` (`actor-kind`) before scope checking runs. Configure `actorKind` or `clientActorKinds` on the issuer entry to admit them.
+- BREAKING: in `breg-mcp` runtime configuration, issuer configuration now lives in a map. Migration: Move `resourceServer.issuer`, `resourceServer.jwksSource`, `resourceServer.allowInsecureHttp`, `resourceServer.algorithms`, `resourceServer.allowedClients`, `resourceServer.scopeClaim`, and `resourceServer.maximumTokenLifetimeSeconds` to `resourceServer.issuers.<id>.*`, with a required `audience` per entry.
+- BREAKING: in `breg-mcp`, tokens carrying only OpenID Connect scopes (`openid`, `profile`, `email`, `address`, `phone`, `offline_access`) and no declared `actorKind` or `clientActorKinds` receive HTTP 403 `forbidden` (`actor-kind`) before scope checking runs. Migration: Configure `actorKind` or `clientActorKinds` on the issuer entry to admit them.
 - Production `breg-mcp` refuses bearer access tokens carrying `registry_posture: "development"` with `401` and problem code `platform.task-grant.development-assertion`. In development posture, pre-tool RFC 9457 refusal bodies include `failedCheck` naming the failed check.
 - BReg examples recover exact pending requests after a kept development run restarts on a new loopback port.
 - Run-backed `bregctl examples` and `bregctl prepare-source` refuse an explicit production posture before reading run state.
 - `breg-review` refuses repeated `--posture` flags, including flags on both sides of `serve`.
-- Production refuses verified bearer tokens marked as development even when they carry no task grant.
 - BReg Review reports its loopback HTTP sign-in issuer as an explicit production setting.
 
 - The Node and Python clients accept development peers by default and offer a configuration option to reject them.
 
 - BREAKING: `bregctl dev start|stop|token|grant|export-client|events|prepare-source` and
-  `bregctl __dev-supervisor` were removed. Use `rstack dev` for local BReg runs and pass
+  `bregctl __dev-supervisor` were removed. Migration: Use `rstack dev` for local BReg runs and pass
   the ready run ID to `bregctl examples run --run-id` or `bregctl prepare-source --run-id`.
   `bregctl check --file` no longer accepts `BRegDevState`, `BRegDevPreparedSource`, or
   `BRegDevSourceTransition` documents.
@@ -52,7 +52,8 @@
 - BReg accepts development attachment storage and verifier responses when the runtime declares development.
 
 - Production BReg returns HTTP 401 with `platform.task-grant.development-assertion`
-  for a signed development task assertion. The BReg client recognizes this refusal as a typed problem.
+  for a verified development bearer token, including when it carries no task
+  grant. The BReg client recognizes this refusal as a typed problem.
 
 - `bregctl status` reports an error with code `platform.activation.posture-mismatch` from the database state row and exits 1 on mismatch.
 - The JSON status report for a posture mismatch carries `ok: false` and `status: domain-refusal`. It includes available activation ledger details.
@@ -79,7 +80,7 @@
   An https URL whose address literal, or an address its name answers, is an
   IPv4-compatible (`::/96`) or 6to4 (`2002::/16`) IPv6 address carrying a
   loopback, link-local, `0.0.0.0` or cloud metadata IPv4 address is now
-  refused. To migrate, write the store's or verifier's own IPv4 or native
+  refused. Migration: Write the store's or verifier's own IPv4 or native
   IPv6 address, or a name that answers one.
 
 - Proposal applicants can answer mirrored review asks with text and cited additions.
@@ -91,14 +92,14 @@
   Agents, standing or task-granted, delegated reads and services receive no
   answers and cannot download cited files, and the batch review-context read
   carries no asks. Applicant pages must explain that disclosure before answering.
-- BREAKING: strict Proposal clients must accept `asks` and the availability reasons
-  `ask-answered`, `ask-closed` and `ask-due-passed` (all `receipt-only`). Hooks without
-  a transition filter also receive `proposal.asked` and `proposal.answered`.
+- BREAKING: Proposal documents gain `asks` and the availability reasons
+  `ask-answered`, `ask-closed` and `ask-due-passed` (all `receipt-only`).
+  Migration: Update strict Proposal clients to accept these members and reasons.
   Per-version erasure plans count questions, answers and citation references.
 
 - BREAKING: Proposal slot uploads now answer `413 attachment.too-large` and
   `415 attachment.content-type`, matching supporting-document additions.
-  They previously used generic request and media-type codes.
+  Migration: Match the new size and media-type codes in upload error handlers.
 - Submit and its link share the stored-file check before planning or identifier
   reservation. Pending verification answers `409 attachment.verification-pending`
   with `attachment-pending` / `refresh`; a rejected optional file answers
@@ -118,12 +119,12 @@
   their unavailable links name `application-pending` with recovery `refresh`,
   and the commands answer 412. Draft Rebase and party recovery remain available.
   `bregctl explain lifecycle` advances to `v1alpha9`, listing status conditions
-  alongside turns. Update BReg clients to accept the additional Proposal member
+  alongside turns. Migration: Update BReg clients to accept the additional Proposal member
   and availability reason. Proposal link checks propagate unexpected failures.
 
-- Proposal hooks without a `transitions` filter also receive `added`, `asked`
+- BREAKING: Proposal hooks without a `transitions` filter also receive `added`, `asked`
   and `answered` (`proposal.added`, `proposal.asked` and `proposal.answered`).
-  Existing receivers must accept those events or configure an explicit transition filter.
+  Migration: Update receivers to accept those events or configure an explicit transition filter.
 - Declaring or changing an `additions` slot changes the Action revision.
   Previously submitted Proposals must Rebase and Submit again for fresh review.
   Additions require required review. Each accepted file consumes a count place
@@ -141,7 +142,7 @@
   or `rebase` unless its `readableInputs` cover every input it may write
   (`writableInputs`, or every declared input when absent), with
   `breg.proposal.input-write-unreadable`. With the existing rule for inputs
-  outside `writableInputs`, such a grant reads every declared input. Add the
+  outside `writableInputs`, such a grant reads every declared input. Migration: Add the
   named inputs to `readableInputs`, and `get` if the grant lacks it, because
   `readableInputs` requires Get. An agent profile without a task grant is
   exempt.
@@ -170,7 +171,8 @@
   bytes. To rotate, keep the old bytes behind `previousHmacSha256KeyRef` and
   write new bytes behind the current reference. BReg then sends both
   signatures, the current one first. `bregctl hook sample` renders a Standard
-  Webhooks request.
+  Webhooks request. Migration: Configure a key for each URL destination and update
+  receivers to verify Standard Webhooks and use `webhook-id` for deduplication.
 
 - BREAKING: a review authority that sends completion notifications declares a
   `completion` block with its own key, and BReg authenticates each notification
@@ -178,13 +180,16 @@
   the authority's key. BReg refuses a timestamp more than 300 seconds from its
   clock and keeps one completion per authority and `webhook-id` for the
   authority's recovery window. A first `bregctl apply` now needs the review
-  authority credentials and completion key files to resolve.
+  authority credentials and completion key files to resolve. Migration: Configure
+  the completion key and update the producer to send signed completions with
+  `Registry-Recipient-Binding`.
 
 - BREAKING: startup, `bregctl doctor`, `bregctl plan` and `bregctl hook drain`,
   `list`, `replay` and `discard` refuse a key whose bytes equal another
   destination's or review authority's key, previous keys included. The refusal names both paths and
   says how to give the second one its own key. A previous key equal to its own
-  current key gets its own refusal with the rotation order.
+  current key gets its own refusal with the rotation order. Migration: Give every
+  destination and completion authority distinct current and previous keys.
 
 - `rstack dev` writes a separate delivery key for each compiled hook destination.
 
@@ -192,8 +197,9 @@
   settings as errors. Migration: Pass --posture development, or set REGISTRY_STACK_POSTURE, when checking a laptop file.
 - BREAKING: `bregctl package --local` is removed. Migration: Use bregctl package --posture development.
 - BREAKING: `bregctl apply` and `plan` refuse a database activated in the
-  other posture, and `status` and `doctor` report it. Recreate development
-  databases and apply the package with development declared. For a managed development run, run `rstack dev stop RUN_ID --clean`, then `rstack dev start PROJECT`.
+  other posture, and `status` and `doctor` report it. The activation ledger
+  records posture, and existing databases read as production. Migration:
+  Recreate development databases and apply the package with development declared. For a managed development run, run `rstack dev stop RUN_ID --clean`, then `rstack dev start PROJECT`.
 - `bregctl check`, `test`, `plan`, `apply`, `status`, `doctor`, `verify`,
   and the migration commands accept `--posture`. Their JSON reports include
   the resolved posture and its source. `provision` accepts the declaration
@@ -241,28 +247,26 @@
 - Malformed loopback HTTP public origins and loopback HTTP origins carrying a
   path prefix report `breg.runtime.invalid-listener` in either posture.
 
-- **Breaking.** Production is the default posture. It refuses
-  `authentication.oidc.allowInsecureHttp: true` in place of the former startup
-  warning. It also refuses `authentication.oidc.jwksSource.type: test-issuer`,
+- BREAKING: Production is the default posture. It refuses
+  `authentication.oidc.issuers.<id>.allowInsecureHttp: true` in place of the former startup
+  warning. It also refuses `authentication.oidc.issuers.<id>.jwksSource.type: test-issuer`,
   `audit.hashKeyCustody: development-generated`, `fieldEncryption.provider.type: local-file`,
   a placeholder `canonicalBaseIri` and a loopback HTTP `/listener/publicOrigin`.
   Non-loopback HTTP public origins are refused in either posture with
-  `breg.runtime.invalid-listener`. Use production
+  `breg.runtime.invalid-listener`. Migration: Use production
   settings for deployments and declare `REGISTRY_STACK_POSTURE=development`
   or `--posture development` for local runs that need these settings.
-- **Breaking.** Delete the retired `identity.databaseInitializationEnvironment`
-  key. If it said `local` and you use the database in development, follow the
-  instruction below to recreate development databases.
-- **Breaking.** Write `networkProfile: loopback-http` in place of
-  `loopback-development-http` for loopback event destinations.
-- **Breaking.** `breg.posture.placeholder-identity` replaces
+- BREAKING: `identity.databaseInitializationEnvironment` is retired. Migration:
+  Delete the key and recreate a development database as described above if
+  the key said `local` and you use the database in development.
+- BREAKING: The loopback event destination profile is now `loopback-http`.
+  Migration: Write `networkProfile: loopback-http` in place of
+  `loopback-development-http`.
+- BREAKING: `breg.posture.placeholder-identity` replaces
   `breg.registry.canonical-base-iri-reserved`. `platform.database.test-only-plaintext`
   replaces `breg.runtime.plaintext-database`. The
-  `breg.runtime.environment-identity-conflict` code is removed. Update scripts
+  `breg.runtime.environment-identity-conflict` code is removed. Migration: Update scripts
   that match the old codes.
-- **Breaking.** The activation ledger records posture. Existing databases
-  read as production. Recreate development databases and apply the package
-  to the fresh database with development declared.
 - `/ready` includes `posture` and `developmentSettings`. Probes can keep
   checking the status code.
 - The audit line's existing `posture` member can now be `development`.
@@ -294,7 +298,7 @@
 
 - A commit guard with a `reason` can carry a `label`, constant display text
   of at most 256 bytes. It is returned where `guardReason` is: as `detail`
-  of `412 action.guard_failed` for an Action or a Proposal Submit or Apply,
+  of `412 action.guard-failed` for an Action or a Proposal Submit or Apply,
   and as `guardLabel` in the availability response. A guard the caller
   cannot read still answers the fixed `precondition.failed`.
 
@@ -350,7 +354,7 @@
   the first scrape. Each refusal writes one `request refused` line at `INFO`
   level with `failed_check` and the request's trace id, at most five lines per
   check per minute. That line replaces the authentication refusal line that
-  carried a `stage` field. A request answered `404 resource.not_found` because
+  carried a `stage` field. A request answered `404 resource.not-found` because
   the caller may not see the target counts under the rule that hid it, and so
   does a write refused as outside the caller's boundary. A batch of Proposal
   review contexts answers `200` and counts each concealed item once. An expired
@@ -375,13 +379,13 @@
   `REGISTRY_STACK_POSTURE=development`, or pass `--posture development`.
 
 - BREAKING: in production the BReg MCP gateway refuses plain HTTP in
-  `resourceServer.resource`, `resourceServer.issuer` and
+  `resourceServer.resource`, `resourceServer.issuers.<id>.issuer` and
   `service.reviewBaseUrl`, on loopback too. It also refuses
-  `resourceServer.allowInsecureHttp: true`, a `test-issuer` key source and
+  `resourceServer.issuers.<id>.allowInsecureHttp: true`, a `test-issuer` key source and
   `audit.hashKeyCustody: development-generated`. Development accepts each one
   and lists it. A plain HTTP issuer beyond loopback also needs
   `allowInsecureHttp` in development, and the finding
-  `breg.mcp-runtime.plain-http-endpoint` at `/resourceServer/issuer` says so.
+  `breg.mcp-runtime.plain-http-endpoint` at `/resourceServer/issuers/<id>/issuer` says so.
   Migration: publish the HTTPS URLs the chat host and the browser reach.
 
 - BREAKING: in production the review page refuses an HTTP `publicOrigin`,
@@ -409,7 +413,7 @@
 
 - BREAKING: the Rust API builds a runtime only from what
   `load_with_posture` returned. `registry_breg_mcp::runtime::build` and
-  `registry_breg_review::router` are removed. Use
+  `registry_breg_review::router` are removed. Migration: Use
   `registry_breg_mcp::runtime::build_with_posture(config, posture, witness)`
   or `serve(config, posture, witness, shutdown)`, and
   `registry_breg_review::router_with_posture(loaded)` or
@@ -435,16 +439,17 @@
   members besides `status`, and ignores them. `status` is still required and
   checked.
 
-- The Rust, Node and Python hook verifiers in the BReg clients refuse a
+- BREAKING: The Rust, Node and Python hook verifiers in the BReg clients refuse a
   delivery time more than 300 seconds from the receiver clock, either way,
   with the new code `stale-delivery`. A receiver that passed nothing gets that
-  window. `maxSkewSeconds` (Python `max_skew_seconds`, 1 to 3600) sets another
+  window. Migration: Verify deliveries within the default window, set
+  `maxSkewSeconds` (Python `max_skew_seconds`, 1 to 3600) sets another
   window, and `callerEnforcedFreshness: true` (Python
   `caller_enforced_freshness=True`) keeps the earlier behaviour of checking
   only that the time is well formed. Rust callers that build
   `BRegHookDelivery` as a struct literal add the `freshness` member
   (`BRegHookFreshness::default()` for the window).
-- A pinned static key set (`authentication.oidc.jwksSource.type: static`)
+- A pinned static key set (`authentication.oidc.issuers.<id>.jwksSource.type: static`)
   follows the shared public-key rule every product uses. Members BReg does not
   name, such as `x5c` or `ext`, and members beside `keys` no longer refuse the
   document. BReg still reads `use` and `key_ops`, and refuses a `use` other

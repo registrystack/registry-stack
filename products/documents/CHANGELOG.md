@@ -2,9 +2,8 @@
 
 ## Unreleased
 
-- Signed observer hooks accept private HTTP when you explicitly set `transport: private-network-plaintext` and supply allowed private CIDRs. Runtime load checks hook transport before resolving protected material. An undeclared private HTTP hook now reports `platform.destination.private-network-not-declared` at its URL.
+- BREAKING: For non-loopback HTTP observer hooks, the runtime requires explicit private-network transport. Runtime load checks hook transport before resolving protected material. An undeclared private HTTP hook reports `platform.destination.private-network-not-declared` at its URL. Migration: Use HTTPS or loopback HTTP, or set `transport: private-network-plaintext` and supply allowed private CIDRs for the observer destination.
 
-- `documentsctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
 - BREAKING: A valid token whose caller is not admitted (its actor kind or its client) answers HTTP 403 `profile.not-authorized` instead of HTTP 401 `authentication.refused`, an exchanged token without declared assertion authority answers HTTP 401 `authentication.refused` with a `Bearer` challenge instead of HTTP 403 `profile.not-authorized`, and configuration-refused issuer key sources (`KeySourceUnavailable`) answer HTTP 503 `service.unavailable` alongside live key-source outages. Migration: Treat HTTP 403 on valid tokens as caller admission failure, HTTP 401 on undeclared token exchanges as credential refusal, and inspect issuer key-source configuration alongside network availability when diagnosing HTTP 503 key-source refusals.
 - BREAKING: Production runtimes refuse bearer tokens carrying `registry_posture: development` on every route with HTTP 401 `authentication.refused`. Development runtimes accept them. Migration: Point production Document Store deployments at production token issuers.
 
@@ -71,7 +70,7 @@
   passed the check and was refused at startup. A refusal the check already
   reports at that member, such as `documents.runtime.insecure-url`, keeps
   its code.
-- BREAKING: an S3 `storage` URL or an http `contentVerification` URL over
+- BREAKING: an S3 `storage` URL or an HTTP verifier's `contentVerification` URL over
   https whose host name answers a loopback, link-local, `0.0.0.0` or cloud
   metadata address is now refused at every request, so document uploads,
   reads and verification fail. Before, such a name was followed wherever it
@@ -83,21 +82,21 @@
   An https URL whose address literal, or an address its name answers, is an
   IPv4-compatible (`::/96`) or 6to4 (`2002::/16`) IPv6 address carrying a
   loopback, link-local, `0.0.0.0` or cloud metadata IPv4 address is now
-  refused. To migrate, write the store's or verifier's own IPv4 or native
+  refused. Migration: Write the store's or verifier's own IPv4 or native
   IPv6 address, or a name that answers one.
 
-- BREAKING: the project reader refuses an access profile whose every required
-  scope another access profile also requires
+- BREAKING: the project reader refuses an access profile when other profiles
+  together require all its scopes
   (`documents.project.profile-without-own-scope`). A person signs in through
   any client of the deployment, so a profile selected by its client is safe
   only when its scope gate cannot be met by a token meant for another profile.
-  Give each profile a scope no other profile requires. The starter's `staff`
-  profile now requires `documents:staff`.
+  Migration: Give each profile a scope no other profile requires. The starter's
+  `staff` profile now requires `documents:staff`.
 - BREAKING: the project reader refuses `openid`, `profile`, `email`, `phone`,
   `address` and `roles` as required scopes (`documents.project.standard-scope-name`).
   It also refuses entries that fail the scope token grammar
-  (`documents.project.invalid-scope`). The own-scope rule counts scopes from
-  all other profiles together.
+  (`documents.project.invalid-scope`). Migration: Replace these scopes with
+  valid application scope names and issue those scopes to the admitted callers.
 - Omit `PROJECT` from `documentsctl generate identity-facts` to read the
   verified package named by the runtime. Hosted generation refuses issuer
   entries that declare assertion issuers.
@@ -109,6 +108,8 @@
   stays the same on every retry. The Version 1 headers and `Idempotency-Key`
   are no longer sent. A receiver verifies the signature, checks a 300-second
   window, parses the body and compares the envelope `id` with `webhook-id`.
+  Migration: Configure `hmacSha256KeyRef` for each hook and update receivers to
+  verify signed deliveries and deduplicate by `webhook-id`.
   See [Receive signed deliveries](https://docs.registrystack.org/reference/delivery-signing/).
 - Each `destinations.hooks.<id>.hmacSha256KeyRef` must resolve to 32 to 64
   exact bytes. Startup refuses a longer key, a key that starts with `whsec_`,
@@ -137,10 +138,7 @@
 
 - Development deployments can now set `database.transport` to `private-network-plaintext` for PostgreSQL on the private network.
 
-- BREAKING: Non-loopback HTTP hook receivers are refused in every posture, including with a `development-loopback` listener.
-  Migration: Use an HTTPS receiver or a receiver on this host.
-
-- Loopback HTTP storage, content verifier, hook and issuer URLs are accepted in either posture. Non-loopback storage, content verifier and hook URLs require HTTPS. A non-loopback HTTP issuer requires an explicit development opt-in.
+- Loopback HTTP storage, content verifier, hook and issuer URLs are accepted in either posture. Non-loopback storage and content verifier URLs require HTTPS. A non-loopback HTTP issuer requires an explicit development opt-in.
 
 - PostgreSQL on the same host can now use `database.transport: loopback-plaintext` in either posture.
 
@@ -206,6 +204,9 @@
   URL that names another host or port than the product URLs, and with
   `--print-sql` prints the script without connecting or printing a password.
   `documentsctl apply` still grants the runtime role what serving needs.
+  Provisioning accepts `database.transport: loopback-plaintext` under the
+  runtime loopback host rule in both postures and refuses
+  `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
 
 - The Rust Documents client accepts a `/health` answer with an empty body or a
   JSON object body of at most 4096 bytes, and ignores the object's members. A
@@ -216,7 +217,7 @@
   block, as the shared project block does. They are display text for
   people and change no compiled output.
 
-- BREAKING: in the runtime configuration, `database.trustedRootCertificateRef` -> `database.caBundleRef`, as a pre-1.0 cleanup, to match the `caBundleRef` the other TLS blocks use. The old key is refused as an unknown key. The value is unchanged: a secret reference to the PEM CA bundle the connection trusts.
+- BREAKING: the runtime refuses `database.trustedRootCertificateRef` as an unknown key. Migration: Rename it to `database.caBundleRef` and retain the reference to the trusted PEM CA bundle.
 
 - Serve Prometheus metrics on an optional operator-private listener. Set
   `metricsListener.bind` in `runtime.yaml` to a loopback or private address,
