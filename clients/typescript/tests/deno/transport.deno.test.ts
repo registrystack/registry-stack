@@ -4,7 +4,7 @@ import { RegistryError, describeError } from '../../core.ts'
 import { Client as MinimalClient } from '../../generated/breg-minimal.ts'
 import { Client as DocumentsClient } from '../../generated/documents.ts'
 
-const meta = { datasetIdentifier: 'directory', recordTypeIdentifier: 'contact', registryIdentifier: 'local-directory' }
+const meta = { datasetId: 'directory', recordTypeId: 'contact', registryId: 'local-directory' }
 
 Deno.test('a generated client calls through Fetch and walks a page', async () => {
   const seen: string[] = []

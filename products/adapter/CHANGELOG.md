@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- BREAKING: The BReg Records profile uses `registryId` and `datasetId` parts, and normalized record wrappers use `revisionId`. Migration: update project bindings and wrappers, then relock and recompile each affected project.
+
 - BREAKING: Adapter record wrappers and profiles use `recordId`. Migration: rename `recordIdentifier` to `recordId` in profile templates and pack scripts, then regenerate the profile and pack digests.
 
 - Standalone payments and job hook listeners serve `GET` and `HEAD` on `/health` and `/ready`. Readiness checks the local store and serving lifecycle. The facade also checks configured payment grants. A job hook on a probe path still authenticates `POST`.
@@ -13,7 +15,6 @@
 
 - Add a generated TypeScript client for the default Adapter example (`@registrystack/client/products/adapter-dhis2-tracker`) and Adapter project support in `registry-generate`, and align profile-compiled `generated/openapi.json` contracts with runtime behavior by declaring `application/problem+json` on profile problem responses (merging overlapping statuses such as 503 with `anyOf`), the required `Idempotency-Key` header on write operations, and `x-registry-adapter-readOnly: true` on read-only `POST` operations. Regenerate committed profile `generated/openapi.json` files with `adapterctl compile`.
 
-- `adapterctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
 - BREAKING: A valid token whose caller is not admitted (its actor kind or its client) answers HTTP 403 (`https://govstack.global/problems/digital-registries/forbidden` on the facade, including `GET /.well-known/registry-adapter/effective-contract`, and `adapter.payment.forbidden` on payment routes) instead of HTTP 401, and configuration-refused issuer key sources (`KeySourceUnavailable`) answer HTTP 503 alongside live key-source outages. Migration: Treat HTTP 403 on valid tokens as caller admission failure rather than retrying token acquisition, regenerate compiled OpenAPI contracts for `effective-contract` 403 responses, and inspect issuer key-source configuration alongside network availability when diagnosing HTTP 503 key-source refusals.
 - BREAKING: Production runtimes refuse bearer tokens carrying `registry_posture: development` on every facade and payment route with HTTP 401. Development runtimes accept them. Migration: Point production Adapter deployments at production token issuers.
 - Clean up managed project data through `rstack dev` after fixture runs.
@@ -45,7 +46,8 @@
   on plain `http://` to a host that is not loopback now fails `adapterctl
   check` with `adapter.runtime.insecure-origin` at its `baseUrl`, and the
   facade and the job host refuse to start, even when `allowedPrivateCidrs`
-  covers its address. Before, such a binding passed `check` and loaded, and
+  covers its address. For job endpoints, omission of the range no longer
+  permits private addresses. Before, such a binding passed `check` and loaded, and
   each request that carried its credential (Basic, a static authorization or
   API key, or an OAuth2 bearer) was refused at send time with
   `egress.refused`, so the refusal surfaced only on traffic. A credential-free
@@ -63,7 +65,8 @@
   `webhook-timestamp` and `webhook-signature`. The signature covers the
   envelope id, the send time in Unix seconds and the exact body bytes. A retry
   keeps the envelope id as `webhook-id` and signs with the time of that send.
-  The Version 1 headers are no longer sent.
+  The Version 1 headers are no longer sent. Migration: Update receivers to verify Standard Webhooks using these
+  headers and the exact body bytes.
 - BREAKING: in the job runtime file, `destinations.<binding>.signingKeyRef` is
   now `hmacSha256KeyRef`. A job that declares a revised receiver also sets
   `destinations.<binding>.revisedReceiver.hmacSha256KeyRef`, and a job that
@@ -110,8 +113,9 @@
   `explicitProductionSettings`. The `posture` object includes its value and source.
 - `adapter-job status` reports `adapter.job.posture-mismatch` in `findings` when the
   store records a different posture.
-- `adapter-job init-store` upgrades the job store to schema 105. Earlier binaries
-  refuse the upgraded store.
+- BREAKING: `adapter-job init-store` upgrades the job store to schema 105.
+  Earlier binaries refuse the upgraded store. Migration: Stop earlier job
+  binaries and back up the store before running `init-store`.
 - The facade journal upgrades to schema 600. Each new journal row carries the
   declared posture.
 - New payment access and disbursement audit rows carry the declared posture.
@@ -131,11 +135,14 @@
 
 - `adapterctl provision --runtime-config FILE` creates the migration and
   runtime roles and the database from the runtime file's two database URLs, as
-  a non-superuser administrator over verified TLS, or prints the script with
+  a non-superuser administrator over verified TLS or loopback plaintext. It can also print the script with
   `--print-sql`. Running it again creates only what is missing and refuses a
   role whose password differs from its URL. The runtime role gets only
   `CONNECT`, and `adapter serve` grants its table privileges at startup as
   before.
+  It accepts `database.transport: loopback-plaintext` from the runtime file
+  in both postures using the runtime loopback host rule.
+  It refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
 - A scope refusal on the facade and the payment routes now writes the scope
   claim name, the scope the operation requires and the access profile or
   payment connection it applies to on its `request refused` line. The values
@@ -143,12 +150,7 @@
   Production answers are unchanged.
 - A static key set that the facade refuses at startup states the rule it
   broke, so the operator can correct the document without reading the source.
-- BREAKING: an Adapter job whose runtime document names a plain `http://`
-  endpoint beyond loopback fails `check` with
-  `adapter.runtime.insecure-origin`, whatever `allowedPrivateCidrs` lists,
-  where before an omitted or empty list admitted every private address for
-  such a host. To migrate, serve the endpoint over https, or reach it on
-  loopback (see the first entry). The job host's hook ingress also counts
+- The job host's hook ingress also counts
   and logs every refused credential and rate limit under
   `adapter_job_request_refusals_total{check}`, with no answer change, and the
   fixture destination and the plaintext test RabbitMQ and PostgreSQL sources
@@ -170,9 +172,7 @@
   Loopback is one definition
   everywhere the Adapter decides it: the rest of `127.0.0.0/8`, `::1` and the
   IPv4-mapped forms count beside `127.0.0.1`, the name `localhost` is pinned to
-  loopback addresses, and `a.localhost` and `localhost.` stay named hosts. Any
-  plain `http://` origin beyond loopback fails the runtime check with
-  `adapter.runtime.insecure-origin`, whatever `allowedPrivateCidrs` lists.
+  loopback addresses, and `a.localhost` and `localhost.` stay named hosts.
 - BREAKING: the facade listener answers `GET /health` and `GET /ready` without
   authentication. `/health` answers `{"status":"ok"}`. `/ready` answers `200`
   with `status: "ready"`, `posture` and `developmentSettings` when the journal

@@ -300,13 +300,13 @@ def record() -> dict:
     return {
         "data": {
             "recordId": RECORD_ID,
-            "revisionIdentifier": "2",
+            "revisionId": "2",
             "domainData": {"legalName": "Tombstoned Ltd"},
         },
         "meta": {
-            "registryIdentifier": "business-registry",
-            "datasetIdentifier": "legal-entities",
-            "recordTypeIdentifier": "company",
+            "registryId": "business-registry",
+            "datasetId": "legal-entities",
+            "recordTypeId": "company",
         },
     }
 

@@ -24,7 +24,7 @@ profile:
 pack:
   id: jsonapi-households
   version: "1"
-  digest: sha256:1149411db8a142b934f154380ace7473d544277defb603ff667d0083cc1d5404
+  digest: sha256:05fb24e3f375a90fc8866169d21120a24ad96214f75a776d5500becab36850d5
 recordTypes:
   - name: household
     fields:

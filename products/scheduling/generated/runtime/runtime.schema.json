@@ -833,16 +833,6 @@
           "$ref": "#/$defs/ReminderPurposes",
           "description": "Purpose-specific destinations on the fallback URL's origin."
         },
-        "transport": {
-          "$ref": "#/$defs/DestinationTransport",
-          "description": "Shared by the fallback and every purpose. HTTPS and loopback HTTP\nkeep their defaults.",
-          "not": {
-            "const": "private-network-plaintext"
-          },
-          "x-registry-explicit-production": [
-            "platform.posture.destination-private-plaintext"
-          ]
-        },
         "url": {
           "$ref": "#/$defs/Url",
           "description": "A fixed absolute URL without user information, query, or fragment."

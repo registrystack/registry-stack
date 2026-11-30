@@ -755,6 +755,7 @@ async fn remote(
         .suggest("Write one current compact access token, three dot-separated parts, into the --token-file file.")
     })?;
     let client = reqwest::Client::builder()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(5))

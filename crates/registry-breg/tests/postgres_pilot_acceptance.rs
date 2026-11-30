@@ -1174,9 +1174,9 @@ fn normalize_record_member(value: Value) -> Value {
         .and_then(|value| value.as_str().map(str::to_owned))
         .expect("record member has recordId");
     let revision = member
-        .remove("revisionIdentifier")
+        .remove("revisionId")
         .and_then(|value| value.as_str().and_then(|value| value.parse::<u64>().ok()))
-        .expect("record member has numeric revisionIdentifier");
+        .expect("record member has numeric revisionId");
     let domain_data = member
         .remove("domainData")
         .filter(Value::is_object)
@@ -1194,9 +1194,9 @@ fn assert_record_meta(meta: Value) {
     let meta = meta.as_object().expect("record meta is an object");
     assert_eq!(meta.len(), 3, "record meta is closed");
     for name in [
-        "registryIdentifier",
-        "datasetIdentifier",
-        "recordTypeIdentifier",
+        "registryId",
+        "datasetId",
+        "recordTypeId",
     ] {
         assert!(
             meta.get(name)

@@ -835,7 +835,7 @@ class ReservationJourney(native.Journey):
                 "source": "reservations",
                 "type": "reservation-request",
                 "id": identifier,
-                "version": str(record["data"]["revisionIdentifier"]),
+                "version": str(record["data"]["revisionId"]),
                 "digest": digest,
             },
             "requesterReference": identifier,

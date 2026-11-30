@@ -1854,8 +1854,6 @@ formats:
         whenOmitted: open
       - pointer: /taskGrantStatus
         whenOmitted: refused
-      - pointer: /destinations/reminders/transport
-        whenOmitted: closed
       - pointer: /destinations/reminders/allowedPrivateCidrs
         whenOmitted: closed
       - pointer: /destinations/hooks/*/transport
@@ -3742,37 +3740,6 @@ formats:
       optionalText: none
       integer: none
       boolean: none
-    securityMembers: []
-    restrictingMembers: []
-  - id: platform/session-checked-routes
-    product: platform
-    title: Session checked route declaration
-    files: [session-checked-routes.json]
-    syntax: json
-    audience: generated
-    stability: unpromised
-    current:
-      apiVersion: id.registrystack.org/formats/platform/session-checked-routes/v1alpha1
-      kind: PlatformSessionCheckedRoutes
-      checkedBy:
-        file: crates/registry-session/src/gateway/checked_routes.rs
-        symbol: API_VERSION
-    target:
-      apiVersion: id.registrystack.org/formats/platform/session-checked-routes/v1alpha1
-      kind: PlatformSessionCheckedRoutes
-    schema:
-      path: products/platform/generated/session-runtime/session-checked-routes.schema.json
-      id: https://id.registrystack.org/schemas/platform/session-checked-routes/session-checked-routes.v1alpha1.schema.json
-      origin: generated
-      generator: cargo run -p registry-session --features schema --example session-runtime-schema -- --output products/platform/generated/session-runtime
-      driftCheck: crates/registry-session/src/schema.rs
-    reader: none
-    emittedBy:
-      file: crates/registry-session/src/gateway/checked_routes.rs
-      symbol: emit_checked_routes
-    check: none
-    example: products/platform/examples/session/session-checked-routes.json
-    conformance: none
     securityMembers: []
     restrictingMembers: []
   - id: platform/identity-receipt

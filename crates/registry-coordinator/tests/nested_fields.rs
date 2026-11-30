@@ -95,8 +95,8 @@ fn input() -> Value {
 
 fn record() -> Value {
     json!({
-        "data": {"recordId": "record-1", "revisionIdentifier": "1", "domainData": {}},
-        "meta": {"registryIdentifier": "r", "datasetIdentifier": "d", "recordTypeIdentifier": "e"}
+        "data": {"recordId": "record-1", "revisionId": "1", "domainData": {}},
+        "meta": {"registryId": "r", "datasetId": "d", "recordTypeId": "e"}
     })
 }
 

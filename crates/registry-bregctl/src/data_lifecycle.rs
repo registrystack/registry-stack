@@ -2306,14 +2306,14 @@ mod tests {
         canonicalize_json(&json!({
             "items": [{
                 "recordId": "00000000-0000-4000-8000-000000000001",
-                "revisionIdentifier": "1",
+                "revisionId": "1",
                 "domainData": {"code": code}
             }],
             "pageInfo": {"nextCursor": next_cursor},
             "meta": {
-                "registryIdentifier": "ctl-data",
-                "datasetIdentifier": "test-dataset",
-                "recordTypeIdentifier": ENTITY
+                "registryId": "ctl-data",
+                "datasetId": "test-dataset",
+                "recordTypeId": ENTITY
             }
         }))
         .unwrap()

@@ -403,13 +403,13 @@ fn record_body(format: BRegRecordFormat, record_identifier: &str) -> Value {
     let mut value = json!({
         "data": {
             "recordId": record_identifier,
-            "revisionIdentifier": "1",
+            "revisionId": "1",
             "domainData": {"legalName": "Example Ltd"}
         },
         "meta": {
-            "registryIdentifier": "business-registry",
-            "datasetIdentifier": "legal-entities",
-            "recordTypeIdentifier": "company"
+            "registryId": "business-registry",
+            "datasetId": "legal-entities",
+            "recordTypeId": "company"
         }
     });
     if format == BRegRecordFormat::JsonLd {
@@ -841,12 +841,12 @@ async fn mutation_records_and_action_receipts_are_validated_against_the_selected
         },
         {
             let mut body = record_body(BRegRecordFormat::Json, RECORD_ID);
-            body["meta"]["registryIdentifier"] = json!("other-registry");
+            body["meta"]["registryId"] = json!("other-registry");
             body
         },
         {
             let mut body = record_body(BRegRecordFormat::Json, RECORD_ID);
-            body["meta"]["datasetIdentifier"] = json!("other-dataset");
+            body["meta"]["datasetId"] = json!("other-dataset");
             body
         },
         {
@@ -1048,6 +1048,11 @@ async fn retired_plan_problems_have_only_generic_unknown_problem_semantics() {
         )
         .await
         .unwrap_err();
+    assert!(matches!(
+        &error,
+        BaseRegistryClientError::UnrecognizedProblem { status: 400, trace_id }
+            if trace_id.as_str() == TRACE_ID
+    ));
     assert_eq!(error.kind(), "problem");
     assert_eq!(error.status(), Some(400));
     assert_eq!(error.problem_code(), None);
@@ -3074,7 +3079,7 @@ async fn record_revisions_uses_bounded_native_route_and_refuses_invalid_selector
 #[tokio::test]
 async fn record_revisions_returns_the_proposal_member_as_the_server_sent_it() {
     let linked = json!({
-        "revisionIdentifier": "2",
+        "revisionId": "2",
         "recordId": RECORD_ID,
         "proposal": {
             "actionId": "correct-name",

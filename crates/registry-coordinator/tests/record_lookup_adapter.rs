@@ -23,12 +23,12 @@ const ETAG: &str = "\"breg-record-000000000001\"";
 fn envelope() -> Value {
     json!({
         "data": {
-            "recordId": RECORD, "revisionIdentifier": "7",
+            "recordId": RECORD, "revisionId": "7",
             "domainData": {"name": "Synthetic Registrant"}
         },
         "meta": {
-            "registryIdentifier": "registry", "datasetIdentifier": "dataset",
-            "recordTypeIdentifier": "registrant"
+            "registryId": "registry", "datasetId": "dataset",
+            "recordTypeId": "registrant"
         }
     })
 }
@@ -178,10 +178,10 @@ async fn a_lookup_that_finds_one_record_returns_it_with_provenance() {
         panic!("one match succeeds, got {}", refusal_code(&outcome));
     };
     assert_eq!(value["recordId"], RECORD);
-    assert_eq!(value["revisionIdentifier"], "7");
+    assert_eq!(value["revisionId"], "7");
     assert_eq!(value["domainData"], json!({"name": "Synthetic Registrant"}));
     assert_eq!(value["provenance"]["recordId"], RECORD);
-    assert_eq!(value["provenance"]["revisionIdentifier"], "7");
+    assert_eq!(value["provenance"]["revisionId"], "7");
     assert!(value["provenance"].get("etag").is_none());
     observed_between(&value["provenance"]["observedAt"], before, after);
     contract(Operation::LookupRecord)
@@ -346,7 +346,7 @@ async fn read_record_v2_returns_the_record_with_provenance_and_the_etag() {
     assert_eq!(value["data"], envelope()["data"]);
     assert_eq!(value["meta"], envelope()["meta"]);
     assert_eq!(value["provenance"]["recordId"], RECORD);
-    assert_eq!(value["provenance"]["revisionIdentifier"], "7");
+    assert_eq!(value["provenance"]["revisionId"], "7");
     assert_eq!(value["provenance"]["etag"], ETAG);
     observed_between(&value["provenance"]["observedAt"], before, after);
     contract(Operation::ReadRecordV2)

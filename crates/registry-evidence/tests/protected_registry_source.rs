@@ -266,9 +266,9 @@ async fn a_protected_registry_read_backs_a_full_signed_minimum_disclosure_assert
         .and(query_param("pageSize", "2"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "items": [{
-                "registryIdentifier": "urn:example:registry:residence-records",
+                "registryId": "urn:example:registry:residence-records",
                 "recordId": "SYNTHETIC-RECORD",
-                "revisionIdentifier": "1",
+                "revisionId": "1",
                 "lifecycleState": "ACTIVE",
                 "schemaReference": "https://records.invalid/v2/artifacts/residence-record.schema.json",
                 "semanticModelReference": "https://records.invalid/v2/artifacts/residence-record.vocabulary.jsonld",
@@ -438,9 +438,9 @@ async fn a_protected_registry_read_backs_a_full_signed_minimum_disclosure_assert
     for stripped in [
         RAW_FIELD_NAME_CANARY,
         RAW_FIELD_VALUE_CANARY,
-        "registryIdentifier",
+        "registryId",
         "SYNTHETIC-RECORD",
-        "revisionIdentifier",
+        "revisionId",
         "lifecycleState",
         "schemaReference",
         "semanticModelReference",
@@ -541,9 +541,9 @@ async fn a_protected_registry_read_backs_a_full_signed_minimum_disclosure_assert
         "recordReference",
         "record_reference",
         "official_residence_code",
-        "registryIdentifier",
+        "registryId",
         "recordId",
-        "revisionIdentifier",
+        "revisionId",
         "lifecycleState",
         "schemaReference",
         "semanticModelReference",

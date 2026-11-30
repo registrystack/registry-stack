@@ -511,9 +511,9 @@ impl BRegContinuation {
             skiptoken: skiptoken.into(),
             format,
             access_profile,
-            registry_identifier: meta.registry_identifier.clone(),
-            dataset_identifier: meta.dataset_identifier.clone(),
-            record_type_identifier: meta.record_type_identifier.clone(),
+            registry_identifier: meta.registry_id.clone(),
+            dataset_identifier: meta.dataset_id.clone(),
+            record_type_identifier: meta.record_type_id.clone(),
         })
     }
 
@@ -582,9 +582,9 @@ impl BRegContinuation {
     }
 
     pub(crate) fn matches_meta(&self, meta: &RegistryRecordMeta) -> bool {
-        self.registry_identifier == meta.registry_identifier
-            && self.dataset_identifier == meta.dataset_identifier
-            && self.record_type_identifier == meta.record_type_identifier
+        self.registry_identifier == meta.registry_id
+            && self.dataset_identifier == meta.dataset_id
+            && self.record_type_identifier == meta.record_type_id
     }
 
     pub(crate) fn query_pairs(&self) -> Result<Vec<(String, String)>, BRegRequestError> {
@@ -996,9 +996,9 @@ mod tests {
 
     fn collection_meta() -> RegistryRecordMeta {
         RegistryRecordMeta {
-            registry_identifier: "business-registry".into(),
-            dataset_identifier: "legal-entities".into(),
-            record_type_identifier: "company".into(),
+            registry_id: "business-registry".into(),
+            dataset_id: "legal-entities".into(),
+            record_type_id: "company".into(),
             extensions: BTreeMap::new(),
         }
     }
@@ -1251,7 +1251,7 @@ mod tests {
         .is_err());
 
         let mut invalid_meta = collection_meta();
-        invalid_meta.registry_identifier = "Business-Registry".into();
+        invalid_meta.registry_id = "Business-Registry".into();
         assert!(BRegContinuation::try_from_parts(
             "cases",
             "token",

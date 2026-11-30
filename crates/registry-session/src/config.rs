@@ -309,20 +309,13 @@ pub struct ModuleConfig {
     /// The module's name in this file, unique among its modules.
     pub id: LocalId,
     /// The maintained product this route reaches. Required for person-audience
-    /// members and for both routes in a Casework source binding.
+    /// members.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
         schemars(with = "ModuleProduct", skip_serializing_if = "Option::is_none")
     )]
     pub product: Option<ModuleProduct>,
-    /// Reserved BReg source reference. Session pairing is withheld.
-    #[serde(default)]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(with = "LocalId", skip_serializing_if = "Option::is_none")
-    )]
-    pub source_module: Option<LocalId>,
     /// The path prefix the module owns: it starts with `/`. Ending with `/`,
     /// it holds the paths below it; without, also that exact path.
     #[cfg_attr(
@@ -333,8 +326,6 @@ pub struct ModuleConfig {
     /// The audience of the token the service attaches to calls to the module.
     pub audience: ModuleAudience,
     /// The kinds that may call the module. Omitted, every kind may.
-    /// A Casework module with a source explicitly names one or more kinds,
-    /// each of which must also reach the source module.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
@@ -1087,14 +1078,6 @@ impl RuntimeConfig {
         }
     }
 
-    /// The two resolved audiences of a configured Casework route and its BReg
-    /// source, primary first.
-    pub(crate) fn paired_audiences<'a>(&'a self, module: &'a ModuleConfig) -> Option<[&'a str; 2]> {
-        let reference = module.source_module.as_ref()?;
-        let source = self.modules.iter().find(|source| source.id == *reference)?;
-        Some([self.module_audience(module)?, self.module_audience(source)?])
-    }
-
     pub(crate) fn check_timeout(&self) -> Duration {
         Duration::from_millis(
             self.gateway
@@ -1161,8 +1144,6 @@ impl RuntimeConfig {
     }
 }
 
-pub(crate) const SOURCE_MODULE_WITHHELD: &str = "platform.session-runtime.source-module-withheld";
-
 /// Check the runtime file at the absolute `path` as the service reads it, with
 /// no secret material, network, or listener (CFG-CHECK-1).
 ///
@@ -1222,34 +1203,18 @@ pub(crate) fn read_runtime_file(
     let module_count =
         authored_module_count.max(effective_modules.map_or(0, |modules| modules.len()));
     for index in 0..module_count {
-        let base = format!("/modules/{index}");
-        for member in ["product", "sourceModule"] {
-            let pointer = format!("{base}/{member}");
-            if check
-                .authored_scalar(&pointer)
-                .is_some_and(|(value, _)| value.contains("${"))
-            {
-                diagnostics.retain(|diagnostic| diagnostic.path != pointer);
-                diagnostics.push(check.error_at(
-                    RUNTIME_KIND,
-                    "config.substitution-not-allowed",
-                    &pointer,
-                    "the module declaration must be written literally",
-                    "Write the product name or source module id directly in the file.",
-                ));
-            }
-        }
-        if check.authored_keys(&base).contains(&"sourceModule")
-            || effective_modules.is_some_and(|modules| {
-                index < modules.len() && modules[index].source_module.is_some()
-            })
+        let pointer = format!("/modules/{index}/product");
+        if check
+            .authored_scalar(&pointer)
+            .is_some_and(|(value, _)| value.contains("${"))
         {
+            diagnostics.retain(|diagnostic| diagnostic.path != pointer);
             diagnostics.push(check.error_at(
                 RUNTIME_KIND,
-                SOURCE_MODULE_WITHHELD,
-                &format!("{base}/sourceModule"),
-                "Session paired source delivery is withheld",
-                "Remove sourceModule from the runtime file.",
+                "config.substitution-not-allowed",
+                &pointer,
+                "the product declaration must be written literally",
+                "Write the product name directly in the file.",
             ));
         }
     }
@@ -1298,7 +1263,7 @@ pub(crate) fn read_runtime_file(
 fn deferred_audience_inputs(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> bool {
     defers("/personAudience")
         || (0..config.modules.len()).any(|index| {
-            ["id", "audience", "signIns", "product", "sourceModule"]
+            ["id", "audience", "signIns", "product"]
                 .iter()
                 .any(|member| defers(&format!("/modules/{index}/{member}")))
         })
@@ -1408,7 +1373,7 @@ fn findings(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> Vec<Findin
             "Write an idle lifetime no longer than the absolute lifetime.",
         ));
     }
-    gateway_findings(config, defers, &mut findings);
+    gateway_findings(config, &mut findings);
     for (index, claim) in config
         .who_am_i
         .claims
@@ -1742,84 +1707,6 @@ fn module_findings(
                 }
             }
         }
-        let Some(reference) = &module.source_module else {
-            continue;
-        };
-        let source_pointer = format!("{base}/sourceModule");
-        if module.product != Some(ModuleProduct::Casework) {
-            findings.push(Finding::new(
-                "platform.session-runtime.source-module-requires-casework",
-                &source_pointer,
-                "only a declared Casework route may name a source module",
-                "Declare product: casework on the Casework route, or omit sourceModule.",
-            ));
-            continue;
-        }
-        let source = config
-            .modules
-            .iter()
-            .enumerate()
-            .find(|(_, route)| route.id == *reference);
-        let Some((source_index, source)) =
-            source.filter(|(_, source)| source.product == Some(ModuleProduct::Breg))
-        else {
-            if !(0..config.modules.len()).any(|index| defers(&format!("/modules/{index}/id"))) {
-                findings.push(Finding::new(
-                    "platform.session-runtime.source-module-requires-breg",
-                    &source_pointer,
-                    "sourceModule must name a module with product: breg",
-                    "Write the id of the BReg source module in this runtime file.",
-                ));
-            }
-            continue;
-        };
-        let audience_deferred = defers(&audience_pointer)
-            || defers(&format!("/modules/{source_index}/audience"))
-            || (source.audience == ModuleAudience::Person && person_deferred);
-        let audiences_equal = config
-            .paired_audiences(module)
-            .is_some_and(|[primary, source]| primary == source);
-        if !audience_deferred && audiences_equal {
-            findings.push(Finding::new(
-                "platform.session-runtime.source-audience-matches-casework",
-                &audience_pointer,
-                "the Casework audience resolves to the audience of its BReg source module",
-                "Configure distinct audiences on the Casework and BReg source routes.",
-            ));
-        }
-        if let Some(upstream) = &module.upstream {
-            if !upstream.keep_host_filters.is_empty() {
-                findings.push(Finding::new(
-                    "platform.session-runtime.source-module-host-filters",
-                    &format!("{base}/upstream/keepHostFilters"),
-                    "a paired route cannot keep filters that run after the credential check",
-                    "Remove keepHostFilters from the paired route.",
-                ));
-            }
-        }
-        let kinds_pointer = format!("{base}/signIns");
-        let kinds = module.sign_ins.as_ref().filter(|kinds| !kinds.is_empty());
-        let Some(kinds) = kinds else {
-            findings.push(Finding::new(
-                "platform.session-runtime.source-module-requires-sign-ins",
-                &kinds_pointer,
-                "a paired Casework route requires an explicit nonempty signIns list",
-                "List the declared kinds that may call both routes.",
-            ));
-            continue;
-        };
-        if !defers(&format!("/modules/{source_index}/signIns")) {
-            for (position, kind) in kinds.iter().enumerate() {
-                if !source.admits(kind.as_str()) {
-                    findings.push(Finding::new(
-                        "platform.session-runtime.source-module-unreachable",
-                        &format!("{kinds_pointer}/{position}"),
-                        "the Casework sign-in kind cannot reach the BReg source module",
-                        "Allow the kind on the BReg source route, or remove the kind from this list.",
-                    ));
-                }
-            }
-        }
     }
 }
 
@@ -1871,11 +1758,10 @@ fn rewrite_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
 fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
     let declared = |kind: &LocalId| config.sign_in(kind.as_str()).is_some();
     for (index, module) in config.modules.iter().enumerate() {
-        if module.source_module.is_none()
-            && module
-                .sign_ins
-                .as_ref()
-                .is_some_and(|kinds| kinds.is_empty())
+        if module
+            .sign_ins
+            .as_ref()
+            .is_some_and(|kinds| kinds.is_empty())
         {
             findings.push(Finding::new(
                 "platform.session-runtime.empty-module-sign-ins",
@@ -1941,11 +1827,7 @@ fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
 /// The gateway block: the two ports differ, every module and page names its
 /// upstream, and every filter an upstream keeps is a host filter the block
 /// declares. Without the block no upstream is accepted.
-fn gateway_findings(
-    config: &RuntimeConfig,
-    defers: &dyn Fn(&str) -> bool,
-    findings: &mut Vec<Finding>,
-) {
+fn gateway_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
     let Some(gateway) = &config.gateway else {
         let upstreams = config
             .modules
@@ -1997,30 +1879,15 @@ fn gateway_findings(
         .modules
         .iter()
         .enumerate()
-        .map(|(index, module)| {
-            (
-                format!("/modules/{index}"),
-                &module.upstream,
-                module.source_module.is_some(),
-            )
-        })
+        .map(|(index, module)| (format!("/modules/{index}"), &module.upstream))
         .chain(
             config
                 .pages
                 .iter()
                 .enumerate()
-                .map(|(index, page)| (format!("/pages/{index}"), &page.upstream, false)),
+                .map(|(index, page)| (format!("/pages/{index}"), &page.upstream)),
         );
-    let mut clusters = BTreeMap::new();
-    for (pointer, upstream, _) in routes.clone() {
-        if let Some(upstream) = upstream
-            .as_ref()
-            .filter(|_| !defers(&format!("{pointer}/upstream/cluster")))
-        {
-            *clusters.entry(upstream.cluster.as_str()).or_insert(0) += 1;
-        }
-    }
-    for (pointer, upstream, paired) in routes {
+    for (pointer, upstream) in routes {
         let Some(upstream) = upstream else {
             findings.push(Finding::new(
                 "platform.session-runtime.upstream-missing",
@@ -2030,21 +1897,6 @@ fn gateway_findings(
             ));
             continue;
         };
-        let cluster = upstream.cluster.as_str();
-        if paired
-            && (clusters.get(cluster).is_some_and(|count| *count > 1)
-                || matches!(
-                    cluster,
-                    crate::gateway::PUBLIC_CLUSTER | crate::gateway::CHECK_CLUSTER
-                ))
-        {
-            findings.push(Finding::new(
-                "platform.session-runtime.source-module-upstream-shared",
-                &format!("{pointer}/upstream/cluster"),
-                "a paired Casework route needs an upstream cluster exclusive to that route",
-                "Give the paired route a cluster unused by any other module, page or session listener.",
-            ));
-        }
         for (position, kept) in upstream.keep_host_filters.iter().enumerate() {
             if !gateway.host_filters.iter().any(|filter| filter == kept) {
                 findings.push(Finding::new(
@@ -2274,19 +2126,16 @@ audit:
             .replace("https://id.example", "http://127.0.0.1:9000")
     }
 
-    pub(crate) fn paired_document() -> String {
-        document()
-            .replace("id: breg\n", "id: registry-api\n")
-            .replace("id: documents\n", "id: files-api\n")
-            .replace(
-                "id: casework\n    product: casework\n",
-                "id: review-api\n    product: casework\n    sourceModule: registry-api\n",
-            )
+    pub(crate) fn document_with_unknown_module_member() -> String {
+        document().replace(
+            "product: casework\n",
+            "product: casework\n    sourceModule: registry-api\n",
+        )
     }
 
     #[test]
-    fn authored_pairing_is_refused_in_both_load_modes_and_postures() {
-        let (_directory, path) = written(&paired_document());
+    fn source_module_is_an_unknown_key_in_both_load_modes_and_postures() {
+        let (_directory, path) = written(&document_with_unknown_module_member());
         for posture in [TEST_PRODUCTION, TEST_DEVELOPMENT] {
             for substitute in [false, true] {
                 assert!(check_runtime(&path, substitute, posture)
@@ -2294,7 +2143,7 @@ audit:
                     .iter()
                     .any(|finding| {
                         finding.path == "/modules/2/sourceModule"
-                            && finding.code == "platform.session-runtime.source-module-withheld"
+                            && finding.code == "config.unknown-key"
                             && finding.source.as_ref().is_some_and(|source| {
                                 source.line.is_some() && source.column.is_some()
                             })
@@ -2308,7 +2157,7 @@ audit:
     }
 
     #[test]
-    fn isolation_refuses_cross_product_audiences_and_shared_paired_upstreams() {
+    fn isolation_refuses_cross_product_audiences() {
         let gateway = include_str!("../tests/gateway/runtime.yaml");
         let dedicated_source = gateway.replacen(
             "audience: person",
@@ -2329,29 +2178,6 @@ audit:
                 "dedicated-audience-shared",
                 "/modules/5/audience",
             ),
-            (
-                gateway.replace("cluster: data-api", "cluster: casework"),
-                "source-module-upstream-shared",
-                "/modules/4/upstream/cluster",
-            ),
-            (
-                gateway.replace("cluster: pages", "cluster: casework"),
-                "source-module-upstream-shared",
-                "/modules/4/upstream/cluster",
-            ),
-            (
-                gateway.replace("cluster: casework", "cluster: registry"),
-                "source-module-upstream-shared",
-                "/modules/4/upstream/cluster",
-            ),
-            (
-                gateway.replace(
-                    "cluster: casework",
-                    "cluster: casework\n      keepHostFilters: [envoy.filters.http.rbac]",
-                ),
-                "source-module-host-filters",
-                "/modules/4/upstream/keepHostFilters",
-            ),
         ] {
             let (_directory, path) = written(&text);
             for diagnostic in [
@@ -2370,43 +2196,31 @@ audit:
             }
         }
         assert!(
-            load(&gateway.replace("    sourceModule: registry\n", "")).is_ok(),
+            load(gateway).is_ok(),
             "same-class functions and page routes can share"
         );
     }
 
     #[test]
-    fn invalid_module_details_remain_positioned_when_pairing_is_withheld() {
-        let valid = paired_document();
-        assert!(load(&valid).is_err(), "{:?}", findings_of(&valid));
+    fn invalid_module_details_remain_positioned() {
+        let valid = document();
+        assert!(load(&valid).is_ok(), "{:?}", findings_of(&valid));
         for (text, pointer) in [
             (
                 valid.replace("product: casework", "product: custom"),
                 "/modules/2/product",
             ),
             (
-                valid.replace("product: breg", "product: evidence"),
-                "/modules/2/sourceModule",
-            ),
-            (
-                valid.replace("sourceModule: registry-api", "sourceModule: ghost"),
-                "/modules/2/sourceModule",
-            ),
-            (
                 valid.replace("signIns: [staff]", "signIns: []"),
-                "/modules/2/signIns",
-            ),
-            (
-                valid.replace("    signIns: [staff]\n", ""),
                 "/modules/2/signIns",
             ),
             (
                 valid.replacen(
                     "audience: person\n",
-                    "audience: person\n    signIns: [citizen]\n",
+                    "audience: person\n    signIns: [unknown]\n",
                     1,
                 ),
-                "/modules/2/signIns/0",
+                "/modules/0/signIns/0",
             ),
             (
                 valid.replace("https://casework.example/api", "https://api.example/person"),
@@ -2434,25 +2248,19 @@ audit:
     }
 
     #[test]
-    fn product_and_source_module_are_literal_in_both_check_modes() {
-        let valid = paired_document();
-        for (declaration, pointer) in [
-            ("product: casework", "/modules/2/product"),
-            ("sourceModule: registry-api", "/modules/2/sourceModule"),
-        ] {
-            let (key, _) = declaration.split_once(':').unwrap();
-            let (_directory, path) =
-                written(&valid.replace(declaration, &format!("{key}: '${{SESSION_TEST_ROUTE}}'")));
-            for substitute in [false, true] {
-                let report = check_runtime(&path, substitute, TEST_PRODUCTION);
-                assert!(
-                    report.diagnostics.iter().any(|finding| {
-                        finding.code == "config.substitution-not-allowed" && finding.path == pointer
-                    }),
-                    "{pointer}: {:?}",
-                    report.diagnostics
-                );
-            }
+    fn product_is_literal_in_both_check_modes() {
+        let text = document().replace("product: casework", "product: '${SESSION_TEST_ROUTE}'");
+        let (_directory, path) = written(&text);
+        for substitute in [false, true] {
+            let report = check_runtime(&path, substitute, TEST_PRODUCTION);
+            assert!(
+                report.diagnostics.iter().any(|finding| {
+                    finding.code == "config.substitution-not-allowed"
+                        && finding.path == "/modules/2/product"
+                }),
+                "{:?}",
+                report.diagnostics
+            );
         }
     }
 
@@ -3027,8 +2835,7 @@ audit:
                 "/issuer/attemptTimeoutMilliseconds",
             );
         }
-        let fixture = &include_str!("../tests/gateway/runtime.yaml")
-            .replace("    sourceModule: registry\n", "");
+        let fixture = include_str!("../tests/gateway/runtime.yaml");
         let gateway = |check: u32, issuer: u32| {
             with_issuer_timeout(
                 &fixture.replace(
@@ -3152,8 +2959,7 @@ audit:
 
     #[test]
     fn a_prefix_and_its_rewrite_that_disagree_on_the_closing_slash_are_refused() {
-        let fixture = &include_str!("../tests/gateway/runtime.yaml")
-            .replace("    sourceModule: registry\n", "");
+        let fixture = include_str!("../tests/gateway/runtime.yaml");
         // A bare prefix with a rewrite that ends in `/` turns /a/b/x into //x.
         refused(
             &fixture.replace(
@@ -3185,8 +2991,7 @@ audit:
 
     #[test]
     fn a_prefix_and_its_rewrite_that_agree_on_the_closing_slash_are_accepted() {
-        let fixture = &include_str!("../tests/gateway/runtime.yaml")
-            .replace("    sourceModule: registry\n", "");
+        let fixture = include_str!("../tests/gateway/runtime.yaml");
         assert_eq!(findings_of(fixture), []);
         for (from, to) in [
             ("prefixRewrite: /functions/v1/\n", "prefixRewrite: /v2/\n"),
@@ -3200,15 +3005,14 @@ audit:
             ),
         ] {
             let text = fixture.replacen(from, to, 1);
-            assert_ne!(text.as_str(), fixture.as_str(), "{to}");
+            assert_ne!(text.as_str(), fixture, "{to}");
             assert_eq!(findings_of(&text), [], "{to}");
         }
     }
 
     #[test]
     fn a_rewrite_to_the_root_needs_a_prefix_that_ends_with_a_slash() {
-        let fixture = &include_str!("../tests/gateway/runtime.yaml")
-            .replace("    sourceModule: registry\n", "");
+        let fixture = include_str!("../tests/gateway/runtime.yaml");
         assert_eq!(
             findings_of(&fixture.replace("prefixRewrite: /functions/v1/\n", "prefixRewrite: /\n")),
             []

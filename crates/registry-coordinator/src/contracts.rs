@@ -1115,19 +1115,7 @@ mod derived {
     }
 
     pub(super) fn read_record() -> (Value, Value) {
-        (input::<ReadRequest>(), record_envelope())
-    }
-
-    fn record_envelope() -> Value {
-        let mut envelope = output::<RegistryRecordSingleResponse>();
-        reject_retired_record_identity(&mut envelope["$defs"]["RegistryRecord"]);
-        envelope
-    }
-
-    // These governed positions allow extensions, but the retired identity
-    // spelling is reserved here. Domain data keeps its own member names.
-    fn reject_retired_record_identity(schema: &mut Value) {
-        schema["not"] = json!({"required": ["recordIdentifier"]});
+        (input::<ReadRequest>(), output::<RegistryRecordSingleResponse>())
     }
 
     pub(super) fn submit_message() -> (Value, Value) {
@@ -1193,9 +1181,7 @@ mod derived {
     }
 
     pub(super) fn invoke_breg_action() -> (Value, Value) {
-        let mut receipt = output::<BRegActionReceipt>();
-        reject_retired_record_identity(&mut receipt["$defs"]["BRegActionResultReference"]);
-        (input::<ActionInput>(), receipt)
+        (input::<ActionInput>(), output::<BRegActionReceipt>())
     }
 
     pub(super) fn read_in_force() -> (Value, Value) {
@@ -1205,7 +1191,6 @@ mod derived {
         request["properties"]["date"]["pattern"] = json!(r"^\d{4}-\d{2}-\d{2}$");
         request["properties"]["date"]["format"] = json!("date");
         let mut record = output::<InForceRecord>();
-        reject_retired_record_identity(&mut record);
         record["properties"]["asOf"]["format"] = json!("date");
         record["properties"]["observedAt"]["format"] = json!("date-time");
         (request, record)
@@ -1216,7 +1201,6 @@ mod derived {
         request["properties"]["values"]["minProperties"] = json!(1);
         request["properties"]["values"]["maxProperties"] = json!(MAX_LOOKUP_VALUES);
         let mut record = output::<LookedUpRecord>();
-        reject_retired_record_identity(&mut record);
         constrain_provenance(&mut record);
         // BReg sends no ETag on a lookup, so the lookup contract does not offer one.
         record["$defs"]["Provenance"]["properties"]
@@ -1228,7 +1212,7 @@ mod derived {
 
     /// The v1 record envelope with the provenance of the read added.
     pub(super) fn read_record_v2() -> (Value, Value) {
-        let mut envelope = record_envelope();
+        let mut envelope = output::<RegistryRecordSingleResponse>();
         let mut provenance = output::<LookedUpRecord>();
         constrain_provenance(&mut provenance);
         envelope["description"] = json!(
@@ -1245,7 +1229,6 @@ mod derived {
 
     fn constrain_provenance(record: &mut Value) {
         let provenance = &mut record["$defs"]["Provenance"];
-        reject_retired_record_identity(provenance);
         provenance["properties"]["observedAt"]["format"] = json!("date-time");
     }
 
@@ -1864,18 +1847,18 @@ mod tests {
     }
 
     #[test]
-    fn breg_read_outputs_reject_retired_record_identity_at_governed_positions() {
+    fn breg_read_outputs_require_record_id_and_allow_extensions() {
         let record = json!({
-            "recordId": "r-1", "revisionIdentifier": "1",
+            "recordId": "r-1", "revisionId": "1",
             "domainData": {"recordIdentifier": "domain-defined"},
             "extra": {"recordIdentifier": "extension-defined"}
         });
         let meta = json!({
-            "registryIdentifier": "registry", "datasetIdentifier": "dataset",
-            "recordTypeIdentifier": "type"
+            "registryId": "registry", "datasetId": "dataset",
+            "recordTypeId": "type"
         });
         let provenance = json!({
-            "recordId": "r-1", "revisionIdentifier": "1",
+            "recordId": "r-1", "revisionId": "1",
             "observedAt": "2026-01-01T00:00:00Z",
             "extra": {"recordIdentifier": "extension-defined"}
         });
@@ -1901,29 +1884,30 @@ mod tests {
             let contract = contract(operation);
             assert_eq!(contract.check_output(&output), Ok(()), "{operation:?}");
             for position in positions {
-                let mut retired = output.clone();
-                retired.pointer_mut(position).unwrap()["recordIdentifier"] = json!("r-1");
-                let mixed = contract.check_output(&retired);
-                retired
+                let mut extended = output.clone();
+                extended.pointer_mut(position).unwrap()["recordIdentifier"] =
+                    json!("product-reference");
+                assert_eq!(contract.check_output(&extended), Ok(()), "{operation:?}");
+                extended
                     .pointer_mut(position)
                     .unwrap()
                     .as_object_mut()
                     .unwrap()
                     .remove("recordId");
-                assert!(
-                    contract.check_output(&retired).is_err(),
-                    "{operation:?} accepted retired-only identity at {position}"
-                );
-                assert!(
-                    mixed.is_err(),
-                    "{operation:?} accepted mixed identity at {position}"
+                assert_eq!(
+                    contract.check_output(&extended),
+                    Err(Violation {
+                        path: (*position).into(),
+                        expected: "the required member recordId".into(),
+                    }),
+                    "{operation:?}"
                 );
             }
         }
     }
 
     #[test]
-    fn generic_breg_action_output_rejects_retired_identity_in_result_references() {
+    fn generic_breg_action_result_references_require_record_id_and_allow_extensions() {
         let contract = contract(Operation::InvokeBregAction);
         let mut output = json!({
             "action": "register",
@@ -1940,18 +1924,19 @@ mod tests {
         });
         assert_eq!(contract.check_output(&output), Ok(()));
 
-        output["results"]["recordIdentifier"]["recordIdentifier"] =
-            output["results"]["recordIdentifier"]["recordId"].clone();
-        let mixed = contract.check_output(&output);
+        output["results"]["recordIdentifier"]["recordIdentifier"] = json!("product-reference");
+        assert_eq!(contract.check_output(&output), Ok(()));
         output["results"]["recordIdentifier"]
             .as_object_mut()
             .unwrap()
             .remove("recordId");
-        assert!(
-            contract.check_output(&output).is_err(),
-            "accepted retired-only identity"
+        assert_eq!(
+            contract.check_output(&output),
+            Err(Violation {
+                path: "/results/recordIdentifier".into(),
+                expected: "the required member recordId".into(),
+            })
         );
-        assert!(mixed.is_err(), "accepted mixed identity");
     }
 
     #[test]
@@ -1979,6 +1964,15 @@ mod tests {
             read.check_input(&json!({"collection": "c", "recordId": "r", "a/b": 1})),
             Err(Violation {
                 path: "/a~1b".into(),
+                expected: "no member of this name".into(),
+            })
+        );
+        assert_eq!(
+            read.check_input(&json!({
+                "collection": "people", "recordId": "r-1", "recordIdentifier": "product-reference"
+            })),
+            Err(Violation {
+                path: "/recordIdentifier".into(),
                 expected: "no member of this name".into(),
             })
         );

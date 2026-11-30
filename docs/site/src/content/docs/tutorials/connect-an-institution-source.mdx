@@ -301,7 +301,7 @@ run_id="$(jq -r .run_id run.json)"
 evidence_url="$(jq -r .products.evidence run.json)"
 runtime_config="$(jq -r .runtimeConfigs.evidence run.json)"
 headers_for() {
-  rstack dev token "$run_id" --as "$1" | awk '$1 == "evidence" && $2 == "headers" { print $3 }'
+  rstack dev token "$run_id" --as "$1" | awk '$1 == "evidence" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}'
 }
 ```
 
@@ -314,7 +314,7 @@ jq -c .people run.json
 ```
 
 `headers_for caller` prints the path of a header file that carries a token for `caller`. Tokens last
-at most five minutes, so ask for one each time you call.
+up to one hour and expire with the run.
 
 Prepare the request from the subject file:
 

@@ -3,6 +3,8 @@
 ## Unreleased
 
 - BREAKING: Move Casework review-completion destination bindings from `reviewCompletionDestinations.<id>` to `destinations.hooks.<id>` using the shared `UrlHookDestinationConfig` block (honouring `transport` and `allowedPrivateCidrs`, removing `retryDelaySeconds`, changing the default `maximumAttempts` from 12 to 8, and tightening `trustedProducers.<id>.completion.destinationId` in `casework.yaml` to a lowercase local identifier ending with a letter or digit). Migration: rename `reviewCompletionDestinations` to `destinations.hooks`, update any non-local `destinationId` values in `casework.yaml` and `runtime.yaml`, remove `retryDelaySeconds`, keep `attemptTimeoutMilliseconds` within 100..=10000 and `maximumAttempts` within 1..=20, and set `maximumAttempts: 12` explicitly if you rely on the previous default.
+  Replace any legacy `bearerTokenRef` or `auth` with `hmacSha256KeyRef` in the new binding.
+  Use a file with 32 to 64 exact bytes and a distinct key for each destination. Keys starting with `whsec_` are refused.
 
 - `caseworkctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
 - BREAKING: Access profile selection on every Casework and Review protocol route moves from the `Registry-Casework-Profile` and `Registry-Review-Profile` headers to the optional `accessProfile` query parameter. When `accessProfile` is omitted, Casework selects the sole admitting profile for the route (or the project's `default: true` profile if it is among the admitting profiles) and answers 400 `access-profile.ambiguous` listing the admitting profile ids when several admit without a default; retired profile headers are refused with 400 `request.invalid`. The `CASEWORK_PROFILE_HEADER` and `REVIEW_PROFILE_HEADER` constants are removed, and the Rust, Node.js, Python, and TypeScript clients send `accessProfile` only when the caller names one. Migration: stop sending `Registry-Casework-Profile` and `Registry-Review-Profile` headers, omit the selector when one profile or a default admits the token, or pass `?accessProfile=<id>` (or the optional profile parameter in the Casework and Review clients).
@@ -15,7 +17,6 @@
 - BREAKING: Every `contextProviders` binding in Casework `runtime.yaml` now requires `humanSourceAuthentication.audience` (distinct from every Casework issuer entry's audience), enforced by `runtime.schema.json`, `caseworkctl check`, and startup. Migration: add `humanSourceAuthentication: {audience: <breg-audience>}` to each binding under `contextProviders` in `runtime.yaml`.
 - BREAKING: `products/casework/examples/canonical-review/approve-task.sh` now takes `SOURCE_HEADER_FILE` (containing `Registry-Source-Authorization` and `Registry-Source-Profile`) as its fourth argument instead of a bare source profile name. Migration: pass the `casework-source` companion header file written by `rstack dev token` (or an owner-only file with both headers) as the fourth argument.
 
-- `caseworkctl init`, `caseworkctl provider add`, and `products/casework/examples/canonical-review/runtime.example.yaml` list an explicit OAuth client (`allowedClients: [casework-client]`) instead of `allowedClients: unrestricted`, so the scaffolded `runtime.example.yaml` passes `caseworkctl check --runtime-config` under the default production posture.
 - BREAKING: Production refuses verified bearer tokens marked with `registry_posture: development` (including paired human source tokens); development posture accepts them. Migration: run local development services under `REGISTRY_STACK_POSTURE=development` when presenting `rstack dev` tokens.
 - The Node and Python clients accept development peers by default and offer a configuration option to reject them.
 
@@ -26,7 +27,7 @@
 - Under `database.transport: loopback-plaintext` or `private-network-plaintext`, the database connection goes to the numeric addresses its host check accepted at startup. A host name such as `localhost` is no longer looked up again for each connection, so a later, different answer cannot send the connection to an address that was not checked.
 - Under `database.transport: loopback-plaintext` or `private-network-plaintext`, a keyword connection string host written as an IP address in brackets, such as `host=[::1]` or `host=[127.0.0.1]`, is skipped when the transport otherwise permits it and the driver would dial it, as the driver itself fails that entry and tries the next. When no other host is left, the connection is refused when it is configured, with `platform.database.bracketed-host` naming the address. Write `host=::1`. When a keyword host has an authored `hostaddr`, the connection still uses that `hostaddr`. A bracketed IPv6 address in a URL, such as `postgresql://app@[::1]/registry`, still works.
 
-- Every `caseworkctl init` template includes a development plan and scenario for reading a review policy.
+- Every `caseworkctl init` template includes a development plan and journey for reading a review policy.
 
 - BREAKING: `authentication.oidc.issuers` lists the issuers whose access tokens
   Casework accepts, keyed by an issuer id you choose, with at least one entry.
@@ -134,12 +135,9 @@
   `content-type`, `registry-recipient-binding`, `webhook-id`,
   `webhook-timestamp` and `webhook-signature`. `Idempotency-Key`,
   `Authorization` and named secret headers are no longer sent. A receiver
-  checks a 300-second window in either direction.
-- BREAKING: in `reviewCompletionDestinations.<id>`, set `hmacSha256KeyRef` in
-  place of `bearerTokenRef` or `auth`. The file holds 32 to 64 exact bytes.
-  Startup refuses `bearerTokenRef` and `auth` with the replacement, and refuses
-  a key that is unavailable, too long, starts with `whsec_`, or is shared with
-  another destination. Each refusal names the full paths and never a key byte.
+  checks a 300-second window in either direction. Migration: update the
+  receiver to verify Standard Webhooks and use `registry-recipient-binding`
+  to select the key.
 - To rotate, set `previousHmacSha256KeyRef` in the destination. Casework signs
   with both keys, current first. It reads the key files at startup, so restart
   the service after a change. Startup refuses a previous key equal to the
@@ -233,7 +231,7 @@
   of `casework.runtime-dependency.unavailable`.
 - A review completion destination may use any loopback literal in plain
   `http`: `127.0.0.0/8`, `::1`, or an IPv4-mapped form of `127.0.0.0/8`. The
-  name `localhost` stays refused.
+  name `localhost` is accepted and pinned to loopback addresses.
 - `caseworkctl provision` creates the migration role, the runtime role and the
   database from the two URLs in the runtime file, so each credential is
   written once. It connects with an administrator URL from

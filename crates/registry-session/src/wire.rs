@@ -26,7 +26,7 @@ pub const ORIGIN_HEADER: &str = "origin";
 /// requesting site and the target.
 pub const FETCH_SITE_HEADER: &str = "sec-fetch-site";
 
-/// Reserved Casework source selector. Direct paired checks are refused.
+/// Casework source selector. Ordinary Casework and unclassified routes refuse it.
 pub const SOURCE_PROFILE_HEADER: &str = "registry-source-profile";
 
 /// Source bearer header stripped at the Session gateway.

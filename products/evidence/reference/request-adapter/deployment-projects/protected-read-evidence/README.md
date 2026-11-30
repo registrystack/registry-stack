@@ -1,31 +1,17 @@
-# Protected-read deployment project
+# Protected-read legacy conformance snapshot
+
+This legacy conformance snapshot preserves the closed `bundle/`, including
+`SHA256SUMS`, and the companion `runtime.yaml`. Keep them unchanged.
+For a new residence-region assertion, start with the [standalone Evidence example](../../../../examples/standalone/README.md).
 
 This complete target bundle reads a protected, scoped, read-only registry API
 rather than a registry product's own API, and supports one minimum-disclosure
 requirement: residence region as a coarse controlled code.
 
-It is the pattern to copy when the registry data already sits behind an API
-that projects fields, filters by an exact reference, and reports whether a
-result page is complete. The fixture preserves the response shape of historical
-Registry Relay V2 releases, but nothing in this bundle names Relay or depends
-on it. Relay is retired from maintained Registry Stack. Use a maintained source
-with those three properties, and review its actual request and response contract
-when adapting this project.
-
-The reviewed governance bundle is under `bundle/`. Process-local paths and
-listener settings are in `runtime.yaml`. Deployments review and mount both
-files read-only, but staging and production may use different runtime files
-without changing evidence semantics.
-
-Before deployment, the operator changes only:
-
-- `.example` token-issuer and registry-API hosts;
-- the reviewed pack route, request path and selected fields;
-- issuer, provider, trust-domain, framework, evidence-type, and concept URIs;
-- the codelist entries and disclosed region codes;
-- authority tags and purposes;
-- the referenced secret files; and
-- the runtime paths and listener binding.
+The fixture preserves the response shape of historical Registry Relay V2
+releases. Relay is retired from maintained Registry Stack. For a new protected
+read, review a maintained source that projects fields, filters by an exact
+reference, and reports whether the result page is complete.
 
 ## Lookup shape
 
@@ -114,14 +100,6 @@ key material of at least 32 bytes each; they are not base64-decoded. Production
 signing uses the pinned P-256 version in Transit through the workload-local
 Unix-socket proxy. Evidence receives no provider token or private signing key.
 No secret value is stored in this project.
-
-Author with synthetic fixtures first, then promote the same reviewed `bundle/`
-bytes through staging and production. Bind environment-specific runtime paths,
-credentials, public signing key, and pinned Transit version in each environment.
-Staging must verify the
-configured `at+jwt` header and claims, readiness, one approved synthetic source
-lookup, audit durability, and JWS verification. See the
-[authoring and production-build workflow](../CONFIG.md#authoring-and-production-build-workflow).
 
 The reviewed acquisition is captured under `bundle/adapter-packs/`, including
 its exact script and schema digests. `bundle/evidence.yaml` owns the source route,

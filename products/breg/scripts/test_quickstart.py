@@ -99,13 +99,13 @@ class BRegQuickstartTests(unittest.TestCase):
                 {
                     "data": {
                         "recordId": "11111111-1111-1111-1111-111111111111",
-                        "revisionIdentifier": "1",
+                        "revisionId": "1",
                         "domainData": {"name": "Example contact", "email": "contact@example.test", "jurisdiction": "zone-a"},
                     },
                     "meta": {
-                        "registryIdentifier": "local-directory-db",
-                        "datasetIdentifier": "directory",
-                        "recordTypeIdentifier": "contact",
+                        "registryId": "local-directory-db",
+                        "datasetId": "directory",
+                        "recordTypeId": "contact",
                     },
                 }
             ).encode()
@@ -136,8 +136,8 @@ class BRegQuickstartTests(unittest.TestCase):
                 encoding="utf-8",
             )
             created = {
-                "data": {"recordId": "x", "revisionIdentifier": "1", "domainData": {}},
-                "meta": {"registryIdentifier": "r", "datasetIdentifier": "d", "recordTypeIdentifier": "e"},
+                "data": {"recordId": "x", "revisionId": "1", "domainData": {}},
+                "meta": {"registryId": "r", "datasetId": "d", "recordTypeId": "e"},
             }
             geojson = {"type": "FeatureCollection", "features": [{}]}
 

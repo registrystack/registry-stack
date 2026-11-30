@@ -679,7 +679,7 @@ async fn real_postgres_mutation_is_audited_atomic_typed_and_exactly_replayable()
     assert_eq!(patched_body["data"]["domainData"]["label"], "after-patch");
     assert_eq!(patched_body["data"]["domainData"]["quantity"], 41);
     assert_eq!(patched_body["data"]["recordId"], patch_id);
-    assert_eq!(patched_body["data"]["revisionIdentifier"], "2");
+    assert_eq!(patched_body["data"]["revisionId"], "2");
     assert!(patched_body["data"].get("snapshot").is_none());
     let patched_etag = response_etag(&patched);
     assert_one_complete_effect(before_patch, durable_counts(&database, table).await, 0, 2);
@@ -1439,7 +1439,7 @@ async fn real_postgres_row_boundary_write_refusals_are_safe_audited_and_atomic()
     .await;
     assert_eq!(preserved.status, StatusCode::OK);
     assert_eq!(preserved.etag, created.etag);
-    assert_eq!(preserved.body["data"]["revisionIdentifier"], "1");
+    assert_eq!(preserved.body["data"]["revisionId"], "1");
     assert_eq!(
         preserved.body["data"]["domainData"]["jurisdiction"],
         "zone-a"
@@ -2491,13 +2491,13 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
         .expect("id")
         .to_owned();
     assert!(Uuid::parse_str(&record_id).is_ok_and(|id| id.to_string() == record_id));
-    assert_eq!(created.body["data"]["revisionIdentifier"], "1");
+    assert_eq!(created.body["data"]["revisionId"], "1");
     assert_eq!(
-        created.body["meta"]["registryIdentifier"],
+        created.body["meta"]["registryId"],
         "mutation-registry"
     );
-    assert_eq!(created.body["meta"]["datasetIdentifier"], "test-dataset");
-    assert_eq!(created.body["meta"]["recordTypeIdentifier"], "widget");
+    assert_eq!(created.body["meta"]["datasetId"], "test-dataset");
+    assert_eq!(created.body["meta"]["recordTypeId"], "widget");
     assert_eq!(created.body["data"]["domainData"]["label"], "http-created");
     assert_eq!(created.body["data"]["domainData"]["note"], Value::Null);
     assert!(created.etag.starts_with("\"breg-"));
@@ -2602,7 +2602,7 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
     )
     .await;
     assert_eq!(fetched.body["data"]["recordId"], record_id);
-    assert_eq!(fetched.body["data"]["revisionIdentifier"], "1");
+    assert_eq!(fetched.body["data"]["revisionId"], "1");
     assert_eq!(fetched.body["data"]["domainData"]["label"], "http-created");
     assert_eq!(fetched.etag, created.etag);
 
@@ -2796,7 +2796,7 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
     )
     .await;
     assert_eq!(patched.status, StatusCode::OK);
-    assert_eq!(patched.body["data"]["revisionIdentifier"], "2");
+    assert_eq!(patched.body["data"]["revisionId"], "2");
     assert_eq!(patched.body["data"]["domainData"]["label"], "http-patched");
     assert_eq!(patched.body["data"]["domainData"]["quantity"], 3);
     assert_eq!(patched.body["data"]["domainData"]["note"], Value::Null);
@@ -2867,7 +2867,7 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
         .await,
     )
     .await;
-    assert_eq!(current.body["data"]["revisionIdentifier"], "2");
+    assert_eq!(current.body["data"]["revisionId"], "2");
     assert_eq!(current.etag, patched.etag);
 
     for (label, headers, body, expected, code, field_path) in [
@@ -3067,7 +3067,7 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
     .await;
     assert_eq!(tombstoned.status, StatusCode::OK);
     assert_eq!(tombstoned.body["data"]["recordId"], record_id);
-    assert_eq!(tombstoned.body["data"]["revisionIdentifier"], "3");
+    assert_eq!(tombstoned.body["data"]["revisionId"], "3");
     assert_eq!(
         tombstoned.body["data"]["domainData"]["label"],
         "http-patched"
@@ -4931,7 +4931,7 @@ fn assert_created_response(outcome: &MutationOutcome, record_id: &str, label: &s
     assert_eq!(body["data"]["domainData"]["label"], label);
     assert_eq!(body["data"]["domainData"]["quantity"], quantity);
     assert_eq!(body["data"]["recordId"], record_id);
-    assert_eq!(body["data"]["revisionIdentifier"], "1");
+    assert_eq!(body["data"]["revisionId"], "1");
     assert!(body["data"].get("snapshot").is_none());
     assert_eq!(
         outcome.response().headers()[&PermittedResponseHeader::ContentType],

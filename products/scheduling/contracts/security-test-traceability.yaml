@@ -74,9 +74,9 @@ entries:
     tests:
       - {path: crates/registry-scheduling/src/config.rs, name: signed_reminder_transport_applies_to_fallback_and_purposes_in_both_postures}
       - {path: crates/registry-scheduling/src/config.rs, name: signed_reminder_transport_refusals_match_offline_and_startup}
-      - {path: crates/registry-scheduling/src/schema.rs, name: reminder_schema_refuses_private_plaintext_even_with_ranges, features: [schema]}
-      - {path: crates/registry-scheduling/src/config.rs, name: signed_reminder_offline_check_refuses_only_literal_private_transport}
-      - {path: crates/registry-scheduling/src/config.rs, name: signed_reminder_private_transport_refuses_credential_and_header_configuration}
+      - {path: crates/registry-scheduling/src/schema.rs, name: reminder_schema_and_reader_refuse_explicit_transport, features: [schema]}
+      - {path: crates/registry-scheduling/src/config.rs, name: signed_reminder_transport_is_an_unknown_key_in_both_postures}
+      - {path: crates/registry-scheduling/src/config.rs, name: signed_reminder_refuses_credential_and_header_configuration}
       - {path: crates/registry-scheduling/src/runtime.rs, name: reminder_prepares_every_written_path_before_resolving_keys}
       - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: a_signed_reminder_uses_the_standard_webhooks_delivery_contract}
       - {path: crates/registry-scheduling/src/config.rs, name: a_reminder_destination_without_a_key_is_refused_with_its_fix}

@@ -94,7 +94,7 @@
         "required": [
           "domainData",
           "recordId",
-          "revisionIdentifier"
+          "revisionId"
         ],
         "properties": {
           "domainData": {
@@ -151,7 +151,7 @@
           "recordId": {
             "type": "string"
           },
-          "revisionIdentifier": {
+          "revisionId": {
             "type": "string"
           }
         }
@@ -198,7 +198,7 @@
         "required": [
           "domainData",
           "recordId",
-          "revisionIdentifier"
+          "revisionId"
         ],
         "properties": {
           "domainData": {
@@ -216,7 +216,7 @@
           "recordId": {
             "type": "string"
           },
-          "revisionIdentifier": {
+          "revisionId": {
             "type": "string"
           }
         }
@@ -259,7 +259,7 @@
         "required": [
           "domainData",
           "recordId",
-          "revisionIdentifier"
+          "revisionId"
         ],
         "properties": {
           "domainData": {
@@ -277,7 +277,7 @@
           "recordId": {
             "type": "string"
           },
-          "revisionIdentifier": {
+          "revisionId": {
             "type": "string"
           }
         }

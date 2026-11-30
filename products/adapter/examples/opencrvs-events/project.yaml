@@ -54,11 +54,11 @@ project:
 profile:
   id: breg-records
   version: "1"
-  digest: sha256:4c2e7f064355b4d34434b21cb7a7ffe1fa6be19f5258009be458255c382603a5
+  digest: sha256:b4114149df6a52b2598bcdc7e03a80a47bab6ebc3cc105edd4258904123cdb67
 pack:
   id: opencrvs-events
   version: "1"
-  digest: sha256:d772b141b5b713c23c74e830a37b376cdbb9752180c583d183ff4e2596e825f2
+  digest: sha256:e91fac3be8fad6d1251e2a595fbf1e6d6bd8e8a1569f57d96cbc1d15f3ceb521
 recordTypes:
   - name: birth
     fields:
@@ -118,5 +118,5 @@ accessProfiles:
     recordTypes:
       - birth
 parameterizedParts:
-  registryIdentifier: opencrvs-events-registry
-  datasetIdentifier: births
+  registryId: opencrvs-events-registry
+  datasetId: births

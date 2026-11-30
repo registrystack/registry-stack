@@ -829,7 +829,7 @@ impl BaseRegistryClient {
         let media_type = wire.media_type.clone();
         let complete = decode_breg_single(wire, format, self.deployment_prefix())?;
         if complete.value.data.record_id != record_identifier
-            || complete.value.data.revision_identifier != revision
+            || complete.value.data.revision_id != revision
         {
             return Err(body_error(&complete));
         }
@@ -2368,13 +2368,13 @@ fn decode_breg_single(
     };
     validate_breg_records(
         std::slice::from_ref(&value.data),
-        &value.meta.record_type_identifier,
+        &value.meta.record_type_id,
         status,
         &trace_id,
     )?;
     validate_profile_link(
         link.as_deref(),
-        &value.meta.record_type_identifier,
+        &value.meta.record_type_id,
         deployment_prefix,
         status,
         &trace_id,
@@ -2399,13 +2399,13 @@ fn decode_breg_collection(
     };
     validate_breg_records(
         &value.items,
-        &value.meta.record_type_identifier,
+        &value.meta.record_type_id,
         status,
         &trace_id,
     )?;
     validate_profile_link(
         link.as_deref(),
-        &value.meta.record_type_identifier,
+        &value.meta.record_type_id,
         deployment_prefix,
         status,
         &trace_id,
@@ -2442,7 +2442,7 @@ fn validate_breg_records(
 ) -> Result<(), BaseRegistryClientError> {
     if records.iter().any(|record| {
         !canonical_uuid(&record.record_id)
-            || !canonical_positive_revision(&record.revision_identifier)
+            || !canonical_positive_revision(&record.revision_id)
     }) {
         return Err(body_failure(status, trace_id.clone()));
     }
@@ -2713,9 +2713,9 @@ fn validate_mutation_record(
 ) -> Result<(), BaseRegistryClientError> {
     let value = &complete.value;
     let record = &value.data;
-    if value.meta.registry_identifier != expected_registry
-        || value.meta.dataset_identifier != expected_dataset
-        || value.meta.record_type_identifier != expected_entity
+    if value.meta.registry_id != expected_registry
+        || value.meta.dataset_id != expected_dataset
+        || value.meta.record_type_id != expected_entity
         || !value.extensions.is_empty()
         || !value.meta.extensions.is_empty()
         || !record.extensions.is_empty()

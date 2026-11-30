@@ -353,7 +353,7 @@ impl Observable for ActionInvoke {
                         ("recordType".to_owned(), record_type.to_owned()),
                         (
                             "revision".to_owned(),
-                            record.value.data.revision_identifier.clone(),
+                            record.value.data.revision_id.clone(),
                         ),
                     ],
                 })

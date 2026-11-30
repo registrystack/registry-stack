@@ -351,7 +351,7 @@ impl G2pRegistryPort for BregG2pBridge {
             .await
             .map_err(|_| G2pError::Unavailable)?
             .value;
-        if response.meta.record_type_identifier != binding.record_type
+        if response.meta.record_type_id != binding.record_type
             || response.data.record_id != record_id.to_string()
         {
             return Err(G2pError::Unavailable);

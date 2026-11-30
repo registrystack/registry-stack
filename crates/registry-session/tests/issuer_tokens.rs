@@ -174,74 +174,11 @@ async fn a_hop_whose_access_token_names_another_audience_is_refused_and_every_ho
 }
 
 #[tokio::test]
-async fn a_paired_sign_in_refuses_a_token_that_adds_another_audience() {
-    let harness = Harness::start_with(paired_options()).await;
-    harness
-        .issuer
-        .set_fault(Some(Fault::MultipleAccessAudiences));
-    let refused = harness.sign_in_attempt("/staff/", "staff-a").await;
-    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
-    assert!(refused.set_cookie(SESSION_COOKIE).is_none());
-    harness.issuer.wait_live_families(0).await;
-    harness.issuer.set_fault(None);
-
-    let start = harness.start_sign_in("/staff/").await;
-    let flow = start.cookie_pair(support::FLOW_COOKIE).expect("flow");
-    let callback = harness.authorize_as(start.location(), "staff-a").await;
-    let second = harness.callback(&callback, Some(&flow)).await;
-    assert_eq!(second.status, StatusCode::FOUND);
-    assert_eq!(harness.issuer.live_families(), 1);
-    harness
-        .issuer
-        .set_fault(Some(Fault::MultipleAccessAudiences));
-    let flow = second.cookie_pair(support::FLOW_COOKIE).expect("next flow");
-    let callback = harness.authorize_as(second.location(), "staff-a").await;
-    let refused = harness.callback(&callback, Some(&flow)).await;
-    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
-    assert!(refused.set_cookie(SESSION_COOKIE).is_none());
-    harness.issuer.wait_live_families(0).await;
-}
-
-fn paired_options() -> Options {
-    Options {
-        legacy_pair: true,
-        ..Options::default()
-    }
-}
-
-#[tokio::test]
-async fn an_array_audience_on_either_paired_refresh_ends_and_revokes_the_session() {
-    for path in ["/api/registry/records", "/api/casework/v1/review-tasks"] {
-        let clock = TestClock::new();
-        let harness = Harness::start_with(Options {
-            clock: Some(clock.clone()),
-            ..paired_options()
-        })
-        .await;
-        let staff = harness.sign_in("/staff/", "staff-a").await;
-        assert_eq!(harness.issuer.live_families(), 2);
-        clock.advance(Duration::from_secs(570));
-        harness
-            .issuer
-            .set_fault(Some(Fault::MultipleAccessAudiences));
-
-        let refused = harness.check("GET", path, Some(&staff.cookie)).await;
-        assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
-        assert_eq!(refused.header("registry-session-answer"), Some("1"));
-        assert!(refused.header("authorization").is_none());
-        assert!(refused.header("registry-source-authorization").is_none());
-        assert_eq!(harness.issuer.refresh_calls(), 1);
-        assert_eq!(harness.store.session_count(), 0);
-        harness.issuer.wait_live_families(0).await;
-    }
-}
-
-#[tokio::test]
-async fn a_kind_outside_the_pair_can_still_acquire_and_refresh_an_array_audience() {
+async fn an_ordinary_kind_can_acquire_and_refresh_an_array_audience() {
     let clock = TestClock::new();
     let harness = Harness::start_with(Options {
         clock: Some(clock.clone()),
-        ..paired_options()
+        ..Options::default()
     })
     .await;
     harness

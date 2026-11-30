@@ -20,11 +20,11 @@ project:
 profile:
   id: breg-records
   version: "1"
-  digest: sha256:4c2e7f064355b4d34434b21cb7a7ffe1fa6be19f5258009be458255c382603a5
+  digest: sha256:b4114149df6a52b2598bcdc7e03a80a47bab6ebc3cc105edd4258904123cdb67
 pack:
   id: jsonapi-households
   version: "1"
-  digest: sha256:1fa88c7ca976718d9d3bdf5c664ddf89f72293fa7039f942f7071a8b2e2d592d
+  digest: sha256:346e27243643457476224716a0ea93d9c0e52e309605e845d7d579cb4581f0c3
 recordTypes:
   - name: household
     fields:
@@ -67,5 +67,5 @@ accessProfiles:
     recordTypes:
       - household
 parameterizedParts:
-  registryIdentifier: rest-offset-mtls-registry
-  datasetIdentifier: records
+  registryId: rest-offset-mtls-registry
+  datasetId: records

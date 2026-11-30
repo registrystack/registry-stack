@@ -217,7 +217,7 @@ impl RegistryPort for BregBridge {
             .await
             .map_err(|_| Error::Unavailable)?
             .value;
-        if response.meta.record_type_identifier != binding.registry.record_type
+        if response.meta.record_type_id != binding.registry.record_type
             || response.data.record_id != id.to_string()
         {
             return Err(Error::Unavailable);
@@ -354,8 +354,8 @@ mod peer_policy_tests {
                         ("link", "<https://id.registrystack.org/profiles/registry-record/v1>; rel=\"profile\", </v1/schemas/bill>; rel=\"describedby\""),
                     ],
                     axum::Json(json!({
-                        "data": {"recordId": RECORD, "revisionIdentifier": "1", "domainData": {}},
-                        "meta": {"registryIdentifier": "billing", "datasetIdentifier": "bills", "recordTypeIdentifier": "bill"}
+                        "data": {"recordId": RECORD, "revisionId": "1", "domainData": {}},
+                        "meta": {"registryId": "billing", "datasetId": "bills", "recordTypeId": "bill"}
                     })),
                 )
             });

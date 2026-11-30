@@ -63,7 +63,7 @@ pub(crate) enum SubjectValue {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(crate) struct InForceRecord {
     record_id: String,
-    revision_identifier: String,
+    revision_id: String,
     domain_data: BTreeMap<String, Value>,
     as_of: String,
     observed_at: String,
@@ -155,7 +155,7 @@ pub(crate) async fn read_in_force(
             let record = items.remove(0);
             match serde_json::to_value(InForceRecord {
                 record_id: record.record_id,
-                revision_identifier: record.revision_identifier,
+                revision_id: record.revision_id,
                 domain_data: record.domain_data,
                 as_of: input.date,
                 observed_at,

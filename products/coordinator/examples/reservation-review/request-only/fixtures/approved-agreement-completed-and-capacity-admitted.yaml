@@ -20,7 +20,7 @@ replies:
       '@context': https://id.registrystack.org/contexts/registry-record/v1
       data:
         recordId: 00000000-0000-4000-8000-000000000235
-        revisionIdentifier: '1'
+        revisionId: '1'
         domainData:
           requestKey: test-request-0000000000000000
           requesterReference: organization-42
@@ -37,9 +37,9 @@ replies:
           capacityState: uncommitted
           reservationOutcome: pending
       meta:
-        registryIdentifier: reservation-source
-        datasetIdentifier: reservation-requests
-        recordTypeIdentifier: reservation-request
+        registryId: reservation-source
+        datasetId: reservation-requests
+        recordTypeId: reservation-request
   submit-review:
   - type: success
     value:
@@ -81,7 +81,7 @@ replies:
       '@context': https://id.registrystack.org/contexts/registry-record/v1
       data:
         recordId: 00000000-0000-4000-8000-000000000235
-        revisionIdentifier: '3'
+        revisionId: '3'
         domainData:
           requestKey: test-request-0000000000000000
           requesterReference: organization-42
@@ -100,9 +100,9 @@ replies:
           capacityState: uncommitted
           reservationOutcome: pending
       meta:
-        registryIdentifier: reservation-source
-        datasetIdentifier: reservation-requests
-        recordTypeIdentifier: reservation-request
+        registryId: reservation-source
+        datasetId: reservation-requests
+        recordTypeId: reservation-request
   metadata:
   - type: success
     value:

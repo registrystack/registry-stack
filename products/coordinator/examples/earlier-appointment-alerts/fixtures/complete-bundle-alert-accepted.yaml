@@ -13,12 +13,12 @@ replies:
   - type: success
     value:
       meta:
-        registryIdentifier: earlier-alert-source
-        datasetIdentifier: alert-subscriptions
-        recordTypeIdentifier: alert-subscription
+        registryId: earlier-alert-source
+        datasetId: alert-subscriptions
+        recordTypeId: alert-subscription
       data:
         recordId: 00000000-0000-4000-8000-000000000201
-        revisionIdentifier: revision-7
+        revisionId: revision-7
         domainData:
           conditionId: condition-7
           scope: appointment
@@ -80,12 +80,12 @@ replies:
   - type: success
     value:
       meta:
-        registryIdentifier: earlier-alert-source
-        datasetIdentifier: alert-subscriptions
-        recordTypeIdentifier: alert-subscription
+        registryId: earlier-alert-source
+        datasetId: alert-subscriptions
+        recordTypeId: alert-subscription
       data:
         recordId: 00000000-0000-4000-8000-000000000201
-        revisionIdentifier: revision-8
+        revisionId: revision-8
         domainData:
           conditionId: condition-7
           scope: appointment
@@ -147,12 +147,12 @@ replies:
   - type: success
     value:
       meta:
-        registryIdentifier: earlier-alert-source
-        datasetIdentifier: alert-subscriptions
-        recordTypeIdentifier: alert-subscription
+        registryId: earlier-alert-source
+        datasetId: alert-subscriptions
+        recordTypeId: alert-subscription
       data:
         recordId: 00000000-0000-4000-8000-000000000201
-        revisionIdentifier: revision-9
+        revisionId: revision-9
         domainData:
           conditionId: condition-7
           scope: appointment

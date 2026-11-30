@@ -3898,9 +3898,9 @@ fn record_member_schema(spec: OpenApiOperationSpec<'_>) -> Value {
         )
         .collect::<Map<_, _>>();
     json!({"type":"object","additionalProperties":false,
-        "required":["recordId","revisionIdentifier","domainData"],
+        "required":["recordId","revisionId","domainData"],
         "properties":{"recordId":{"type":"string","format":"uuid"},
-            "revisionIdentifier":{"type":"string","pattern":"^[1-9][0-9]*$"},
+            "revisionId":{"type":"string","pattern":"^[1-9][0-9]*$"},
             "domainData":{"type":"object","additionalProperties":false,"properties":properties}}})
 }
 
@@ -3908,10 +3908,10 @@ fn mutation_record_member_schema(schema_ref: &str) -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["recordId", "revisionIdentifier", "domainData"],
+        "required": ["recordId", "revisionId", "domainData"],
         "properties": {
             "recordId": {"type": "string", "format": "uuid"},
-            "revisionIdentifier": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+            "revisionId": {"type": "string", "pattern": "^[1-9][0-9]*$"},
             "domainData": {"$ref": format!("#/components/schemas/{schema_ref}")},
         }
     })
@@ -3925,14 +3925,14 @@ fn response_meta_schema(spec: OpenApiOperationSpec<'_>) -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["registryIdentifier", "datasetIdentifier", "recordTypeIdentifier"],
+        "required": ["registryId", "datasetId", "recordTypeId"],
         "properties": {
-            "registryIdentifier": {"const": spec.registry_identifier},
-            "datasetIdentifier": {
+            "registryId": {"const": spec.registry_identifier},
+            "datasetId": {
                 "const": spec.response_entity.primary_dataset.as_deref()
                     .expect("served entities have a compiled primary dataset")
             },
-            "recordTypeIdentifier": {"const": spec.response_entity.id}
+            "recordTypeId": {"const": spec.response_entity.id}
         }
     })
 }
@@ -4237,7 +4237,7 @@ fn revision_response_schema(spec: OpenApiOperationSpec<'_>, json_ld: bool) -> Va
             json!({"type": "string", "format": "uuid"}),
         ),
         (
-            "revisionIdentifier".to_owned(),
+            "revisionId".to_owned(),
             json!({"type": "string", "pattern": "^[1-9][0-9]*$"}),
         ),
         (
@@ -4276,7 +4276,7 @@ fn revision_response_schema(spec: OpenApiOperationSpec<'_>, json_ld: bool) -> Va
         "additionalProperties": false,
         "required": [
             "recordId",
-            "revisionIdentifier",
+            "revisionId",
             "predecessorRevision",
             "lifecycle",
             "packageRevision",

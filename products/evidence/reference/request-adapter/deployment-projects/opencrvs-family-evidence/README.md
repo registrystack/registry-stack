@@ -1,7 +1,8 @@
-# OpenCRVS family-evidence deployment project
+# OpenCRVS family legacy conformance snapshot
 
-Status: deployment-shaped for a country configuration with governed stable
-parent references; not a generic OpenCRVS capability claim
+This legacy conformance snapshot preserves the closed `bundle/`, including
+`SHA256SUMS`, and the companion `runtime.yaml`. Keep them unchanged.
+For a new integration, start with the [OpenCRVS event search source recipe](../../../../source-recipes/opencrvs-event-search/README.md).
 
 This complete target bundle uses one uniquely resolved registered birth event
 for three separate minimum-disclosure requirements:
@@ -12,17 +13,10 @@ for three separate minimum-disclosure requirements:
 - identification of the registered parents as one or two audience-scoped
   entity references.
 
-The reviewed governance bundle is under `bundle/`. Process-local paths and
-listener settings are in `runtime.yaml`. Deployments review and mount both
-inputs read-only, but staging and production may use different runtime files
-without changing evidence semantics.
-
 Both Sources select the `opencrvs-events` example Adapter pack, through
 `evidence-birth-date` or `evidence-birth-parents`. Each binding maps only the
 already authorized subject or child tracking ID to the route's `trackingId`
-input. The digest-pinned copy under `bundle/adapter-packs/` is byte-for-byte the
-example pack under `products/adapter/packs/opencrvs-events/`. A deployment
-publishes its own pack; see [Your own pack](#your-own-pack).
+input. The snapshot retains the digest-pinned pack under `bundle/adapter-packs/`.
 
 The Evidence routes reuse the facade's registered-event query construction.
 Their projection, pinned provider schemas and closed lookup results retain the
@@ -40,13 +34,9 @@ derivation but never production evidence, audit, logs, errors, metrics, traces,
 or failure artifacts. Sanitized synthetic references are intentionally present
 in local contract fixtures.
 
-## Deployment decisions
+## Relationship-set assumptions
 
-Replace the separate `.example` OIDC, OpenCRVS authorization, and OpenCRVS
-Event Search hosts and every `urn:gov:example:*` identifier. Confirm the exact
-client capability or scope assigned by that deployment. In the family source,
-replace these illustrative declaration field identifiers in your own pack (see
-[Your own pack](#your-own-pack)):
+The snapshot captures these illustrative declaration field identifiers:
 
 ```text
 mother.personReference
@@ -84,24 +74,6 @@ The portable concepts say `registered parent`. Rename them to `legal parent`
 only when the jurisdiction explicitly governs the configured record fields and
 matching rule as proof of legal parentage. Registered parent, biological
 parent, guardian, and current parental responsibility are not interchangeable.
-
-## Your own pack
-
-The field identifiers above are constants in the example pack's
-`scripts/evidence.rhai` and provider schema; the bundle has no setting that
-changes them. This is deliberate: pack constants are digest-covered, so a
-bundle author cannot widen the provider query without a pack review. The
-consequence is that each deployment publishes its own pack. To do that:
-
-1. Copy `products/adapter/packs/opencrvs-events/` into your own
-   `EvidenceProject` and give the copy a new pack `id`.
-2. Replace the declaration field identifiers in `scripts/evidence.rhai` and the
-   pinned provider schema with your country configuration's, and update the
-   matching sanitized fixtures.
-3. Run `evidencectl check`, `evidencectl test` and `evidencectl package` as in
-   [the authoring workflow](../CONFIG.md#authoring-and-production-build-workflow).
-   Packaging captures your pack and pins its new digest, so you do not edit
-   the files under `bundle/adapter-packs/` or their digests by hand.
 
 ## Negative evidence
 
@@ -145,11 +117,3 @@ key material of at least 32 bytes each; they are not base64-decoded. Production
 signing uses the pinned P-256 version in Transit through the workload-local
 Unix-socket proxy. Evidence receives no provider token or private signing key.
 No credential or live subject identifier is stored in this project.
-
-Author with synthetic fixtures first, then promote the same reviewed `bundle/`
-bytes through staging and production. Bind environment-specific runtime paths,
-credentials, private CA, public signing key, and pinned Transit version in each
-environment. Staging must
-verify the configured `at+jwt` header and claims, OAuth bootstrap, readiness,
-one approved synthetic source lookup, audit durability, and JWS verification.
-See the [authoring and production-build workflow](../CONFIG.md#authoring-and-production-build-workflow).

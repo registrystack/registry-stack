@@ -19,10 +19,10 @@ class InputTests(unittest.TestCase):
         }
         prepared = client.input_from_record(
             {
-                "meta": {"recordTypeIdentifier": "application"},
+                "meta": {"recordTypeId": "application"},
                 "data": {
                     "recordId": "00000000-0000-4000-8000-000000000001",
-                    "revisionIdentifier": "r1",
+                    "revisionId": "r1",
                     "domainData": fields,
                 },
             },
@@ -37,10 +37,10 @@ class InputTests(unittest.TestCase):
 
     def test_identity_and_projection_refusals_are_value_free(self):
         value = {
-            "meta": {"recordTypeIdentifier": "application"},
+            "meta": {"recordTypeId": "application"},
             "data": {
                 "recordId": "one",
-                "revisionIdentifier": "r1",
+                "revisionId": "r1",
                 "domainData": {
                     "applicantName": "canary-name",
                     "benefitProgram": "Permit",

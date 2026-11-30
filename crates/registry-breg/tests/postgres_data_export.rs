@@ -318,11 +318,11 @@ async fn real_postgres_export_is_authenticated_projected_audited_and_resumable()
     let widened_output_state = DataExportOutputState::empty();
     let widened_body = canonicalize_json(&json!({
         "items":[{"recordId":"00000000-0000-4000-8000-000000000001",
-                   "revisionIdentifier":"1",
+                   "revisionId":"1",
                    "domainData":{"code":"ROW-000","secret":SECRET_CANARY}}],
         "pageInfo":{"nextCursor":null},
-        "meta":{"registryIdentifier":"data-export-registry",
-                "datasetIdentifier":"test-dataset","recordTypeIdentifier":"entry"}
+        "meta":{"registryId":"data-export-registry",
+                "datasetId":"test-dataset","recordTypeId":"entry"}
     }))
     .unwrap();
     let widened = execute_export_page(

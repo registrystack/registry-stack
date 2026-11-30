@@ -50,7 +50,7 @@ fn shape_records(exchange) {
         }
         records.push(#{
             recordId: entity.trackedEntity,
-            revisionIdentifier: entity.updatedAt,
+            revisionId: entity.updatedAt,
             domainData: data
         });
     }

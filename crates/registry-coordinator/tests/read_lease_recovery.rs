@@ -318,13 +318,13 @@ fn response(operation: Operation, marker: &str) -> CallOutcome {
     if operation == Operation::ReadRecord {
         CallOutcome::Success(json!({
             "meta": {
-                "registryIdentifier": "fixture",
+                "registryId": "fixture",
                 "datasetIdentifier": "people",
-                "recordTypeIdentifier": "person"
+                "recordTypeId": "person"
             },
             "data": {
                 "recordId": "00000000-0000-4000-8000-000000000001",
-                "revisionIdentifier": marker,
+                "revisionId": marker,
                 "domainData": {}
             }
         }))
@@ -411,7 +411,7 @@ async fn lapsed_read_retries_and_fences_the_old_attempt() {
     let status = harness.store.status(run).await.expect("finished status");
     assert_eq!(status.state, "finished");
     assert_eq!(
-        status.output.unwrap()["data"]["revisionIdentifier"],
+        status.output.unwrap()["data"]["revisionId"],
         "replacement"
     );
     assert_eq!(stale.calls.load(Ordering::SeqCst), 1);

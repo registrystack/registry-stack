@@ -526,7 +526,7 @@ impl BRegCreationRevision {
             .and_then(Value::as_object)
             .ok_or_else(|| wrong_evidence("the revision has no record type"))?;
         let record_type = meta
-            .get("recordTypeIdentifier")
+            .get("recordTypeId")
             .and_then(Value::as_str)
             .ok_or_else(|| wrong_evidence("the revision has no record type"))?;
         let data = document
@@ -537,7 +537,7 @@ impl BRegCreationRevision {
             return Err(wrong_evidence("the revision belongs to another record"));
         }
         let revision = data
-            .get("revisionIdentifier")
+            .get("revisionId")
             .and_then(Value::as_str)
             .ok_or_else(|| wrong_evidence("the revision has no revision identifier"))?;
         require_creation_revision(revision)?;
@@ -1158,7 +1158,7 @@ pub fn event_record_view(
         &RecordRef {
             record_type,
             record_id: &record.record_id,
-            revision: &record.revision_identifier,
+            revision: &record.revision_id,
             domain_data: &record.domain_data,
         },
         evidence.creation_revision,
@@ -1291,7 +1291,7 @@ pub fn event_record_view_from_json(
         &RecordRef {
             record_type: &arguments.record_type,
             record_id: string_member("recordId")?,
-            revision: string_member("revisionIdentifier")?,
+            revision: string_member("revisionId")?,
             domain_data: &domain_data,
         },
         creation.as_ref(),

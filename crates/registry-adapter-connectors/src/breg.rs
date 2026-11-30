@@ -521,7 +521,7 @@ impl BregConnector {
                 ("recordType".to_owned(), self.record_type.clone()),
                 (
                     "revision".to_owned(),
-                    record.value.data.revision_identifier.clone(),
+                    record.value.data.revision_id.clone(),
                 ),
             ],
         })

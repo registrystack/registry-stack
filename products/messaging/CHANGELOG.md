@@ -2,7 +2,6 @@
 
 ## Unreleased
 
-- `messagingctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
 - BREAKING: A valid token whose caller is not admitted (its kind or its client) answers 403 instead of 401. Configuration-refused issuer key sources (`KeySourceUnavailable`) answer 503 `service.unavailable` alongside live key-source outages. Migration: Clients that retried or re-authenticated on 401 treat 403 as final, and operators diagnosing 503 key-source refusals inspect issuer key-source configuration alongside network availability.
 - BREAKING: Production runtimes refuse bearer tokens carrying `registry_posture: development` on every route with HTTP 401 `authentication.refused`. Development runtimes accept them. Migration: Point production Messaging deployments at production token issuers.
 
@@ -59,13 +58,16 @@
   borrowed owner's key set. A public member the service does not know loads.
 - `messagingctl provision --runtime-config FILE` creates the migration and
   runtime roles and the database from the runtime file's two database URLs, as
-  a non-superuser administrator over verified TLS, or prints the script with
+  a non-superuser administrator over verified TLS or loopback plaintext. It can also print the script with
   `--print-sql`. It also grants the runtime role USAGE on the `public` schema,
   and running it again restores that grant.
+  It accepts `database.transport: loopback-plaintext` from the runtime file
+  in both postures using the runtime loopback host rule.
+  It refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
 - A plain `http` provider base URL and an SMTP relay in development use the
   same loopback rule: `127.0.0.0/8`, `::1`, or an IPv4-mapped form of
-  `127.0.0.0/8`. The name `localhost` is accepted for a provider base URL as
-  before, and a name such as `relay.localhost` stays refused for SMTP.
+  `127.0.0.0/8`. Both accept `localhost` pinned to loopback addresses. SMTP refuses names
+  such as `relay.localhost`.
 
 - Each issuer entry's `allowedClients` accepts the keyword `from-package`,
   which admits the requester clients of the package's access profiles, so the

@@ -539,9 +539,9 @@ fn the_maintained_example_compiles_under_breg_records() {
     // know: the schema types it as a string, never the stand-in const.
     let meta = &document["paths"]["/v1/records/person/{record_id}"]["get"]["responses"]["200"]
         ["content"]["application/json"]["schema"]["properties"]["meta"]["properties"];
-    assert_eq!(meta["registryIdentifier"], json!({"type": "string"}));
-    assert_eq!(meta["datasetIdentifier"], json!({"type": "string"}));
-    assert_eq!(meta["recordTypeIdentifier"], json!({"type": "string"}));
+    assert_eq!(meta["registryId"], json!({"type": "string"}));
+    assert_eq!(meta["datasetId"], json!({"type": "string"}));
+    assert_eq!(meta["recordTypeId"], json!({"type": "string"}));
 }
 
 /// The breg-records envelope matches the `registry-record` serialization
@@ -558,7 +558,7 @@ fn breg_records_envelopes_match_registry_record_goldens() {
 
     let record = RegistryRecord {
         record_id: "r-1".to_owned(),
-        revision_identifier: "1".to_owned(),
+        revision_id: "1".to_owned(),
         domain_data: BTreeMap::from([
             ("org_unit".to_owned(), json!("OqVpUaAYv2B")),
             ("tracked_entity_type".to_owned(), json!("person")),
@@ -568,9 +568,9 @@ fn breg_records_envelopes_match_registry_record_goldens() {
         extensions: BTreeMap::new(),
     };
     let meta = RegistryRecordMeta {
-        registry_identifier: "registry.example".to_owned(),
-        dataset_identifier: "directory".to_owned(),
-        record_type_identifier: "person".to_owned(),
+        registry_id: "registry.example".to_owned(),
+        dataset_id: "directory".to_owned(),
+        record_type_id: "person".to_owned(),
         extensions: BTreeMap::new(),
     };
     let single: Value = serde_json::to_value(RegistryRecordSingleResponse {
@@ -633,9 +633,9 @@ fn breg_records_envelopes_match_registry_record_goldens() {
     let schema_meta = &collection_schema["properties"]["meta"]["properties"];
     let golden_meta = single["meta"].as_object().unwrap();
     for key in [
-        "registryIdentifier",
-        "datasetIdentifier",
-        "recordTypeIdentifier",
+        "registryId",
+        "datasetId",
+        "recordTypeId",
     ] {
         assert_eq!(schema_meta[key], json!({"type": "string"}));
         assert!(golden_meta[key].is_string());

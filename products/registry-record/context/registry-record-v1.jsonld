@@ -9,24 +9,24 @@
       "@id": "https://id.registrystack.org/vocab/registry-record/nextCursor",
       "@type": "http://www.w3.org/2001/XMLSchema#string"
     },
-    "registryIdentifier": {
-      "@id": "https://id.registrystack.org/vocab/registry-record/registryIdentifier",
+    "registryId": {
+      "@id": "https://id.registrystack.org/vocab/registry-record/registryId",
       "@type": "http://www.w3.org/2001/XMLSchema#string"
     },
-    "datasetIdentifier": {
-      "@id": "https://id.registrystack.org/vocab/registry-record/datasetIdentifier",
+    "datasetId": {
+      "@id": "https://id.registrystack.org/vocab/registry-record/datasetId",
       "@type": "http://www.w3.org/2001/XMLSchema#string"
     },
-    "recordTypeIdentifier": {
-      "@id": "https://id.registrystack.org/vocab/registry-record/recordTypeIdentifier",
+    "recordTypeId": {
+      "@id": "https://id.registrystack.org/vocab/registry-record/recordTypeId",
       "@type": "http://www.w3.org/2001/XMLSchema#string"
     },
     "recordId": {
       "@id": "https://id.registrystack.org/vocab/registry-record/recordId",
       "@type": "http://www.w3.org/2001/XMLSchema#string"
     },
-    "revisionIdentifier": {
-      "@id": "https://id.registrystack.org/vocab/registry-record/revisionIdentifier",
+    "revisionId": {
+      "@id": "https://id.registrystack.org/vocab/registry-record/revisionId",
       "@type": "http://www.w3.org/2001/XMLSchema#string"
     }
   }

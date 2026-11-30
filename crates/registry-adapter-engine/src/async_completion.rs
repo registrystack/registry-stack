@@ -160,7 +160,7 @@ fn validate_terminal_result(operation: &ServedOperation, result: &Value) -> Resu
     if validate_result_schema(result, &operation.record_schema).is_empty() {
         return Ok(());
     }
-    const MEMBERS: [&str; 3] = ["recordId", "revisionIdentifier", "domainData"];
+    const MEMBERS: [&str; 3] = ["recordId", "revisionId", "domainData"];
     let Value::Object(object) = result else {
         return Err(());
     };
@@ -272,7 +272,7 @@ mod tests {
             json!({"name": "Ada"}),
             json!({
                 "recordId": "person-17",
-                "revisionIdentifier": "v2",
+                "revisionId": "v2",
                 "domainData": {"name": "Ada"}
             }),
         ] {

@@ -118,7 +118,7 @@ fn district_subject() -> Value {
 
 fn record_reply(domain_data: Value) -> Value {
     json!({
-        "recordId": "00000000-0000-4000-8000-0000000000a1", "revisionIdentifier": "2",
+        "recordId": "00000000-0000-4000-8000-0000000000a1", "revisionId": "2",
         "domainData": domain_data, "asOf": "2026-06-05", "observedAt": "2026-06-05T08:00:00Z"
     })
 }

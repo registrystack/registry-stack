@@ -27527,24 +27527,6 @@
                   "environment": null
                 },
                 {
-                  "display": "--emit-checked-routes",
-                  "description": "Emit checked public route metadata after assembled verification",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--checked-route <ID>",
-                  "description": "Select one declared Session module for the checked declaration",
-                  "always_required": false,
-                  "repeatable": true,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
                   "display": "--posture <POSTURE>",
                   "description": "Declared posture: development or production. Unset means production.",
                   "always_required": false,
@@ -27574,30 +27556,6 @@
                   ]
                 },
                 {
-                  "kind": "requires-all",
-                  "when": "--emit-checked-routes",
-                  "arguments": [
-                    "--verify-assembled <FILE>",
-                    "--checked-route <ID>"
-                  ]
-                },
-                {
-                  "kind": "requires-all",
-                  "when": "--checked-route <ID>",
-                  "arguments": [
-                    "--verify-assembled <FILE>",
-                    "--emit-checked-routes"
-                  ]
-                },
-                {
-                  "kind": "mutually-exclusive",
-                  "when": null,
-                  "arguments": [
-                    "--check <DIR>",
-                    "--emit-checked-routes"
-                  ]
-                },
-                {
                   "kind": "mutually-exclusive",
                   "when": null,
                   "arguments": [
@@ -27611,14 +27569,6 @@
                   "arguments": [
                     "--check <DIR>",
                     "--verify-assembled <FILE>"
-                  ]
-                },
-                {
-                  "kind": "mutually-exclusive",
-                  "when": null,
-                  "arguments": [
-                    "--emit-checked-routes",
-                    "--out <DIR>"
                   ]
                 },
                 {

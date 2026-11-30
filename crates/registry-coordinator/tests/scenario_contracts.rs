@@ -37,9 +37,9 @@ fn workflow() -> Value {
 
 fn record(revision: Value) -> Value {
     json!({
-        "data": {"recordId": "r-1", "revisionIdentifier": revision, "domainData": {}},
-        "meta": {"registryIdentifier": "registry", "datasetIdentifier": "dataset",
-            "recordTypeIdentifier": "application"}
+        "data": {"recordId": "r-1", "revisionId": revision, "domainData": {}},
+        "meta": {"registryId": "registry", "datasetId": "dataset",
+            "recordTypeId": "application"}
     })
 }
 
@@ -110,7 +110,7 @@ fn checked(cases: Vec<Value>) -> Value {
 
 const INPUT_MESSAGE: &str = "expected a value of type string at /recordId in the input step read computes, as the breg.read-record/v1 input declares; the computed input does not match";
 const INPUT_ACTION: &str = "Correct the steps.read.input mapping, or the scenario data it reads, so the computed input satisfies the breg.read-record/v1 input.";
-const OUTPUT_MESSAGE: &str = "expected a value of type string at /data/revisionIdentifier in a success reply to step read, as the breg.read-record/v1 output declares; the synthetic value does not match";
+const OUTPUT_MESSAGE: &str = "expected a value of type string at /data/revisionId in a success reply to step read, as the breg.read-record/v1 output declares; the synthetic value does not match";
 const OUTPUT_ACTION: &str =
     "Correct the synthetic value so it satisfies the breg.read-record/v1 output.";
 
@@ -155,7 +155,7 @@ fn a_synthetic_success_outside_the_operation_output_is_refused() {
     assert_eq!(error.code, "scenario.reply-output");
     assert_eq!(
         error.field.as_deref(),
-        Some("/replies/read/0/value/data/revisionIdentifier")
+        Some("/replies/read/0/value/data/revisionId")
     );
     assert_eq!(error.message, OUTPUT_MESSAGE);
     assert_eq!(error.suggested_action.as_deref(), Some(OUTPUT_ACTION));
@@ -164,7 +164,7 @@ fn a_synthetic_success_outside_the_operation_output_is_refused() {
     assert_eq!(finding["code"], "coordinator.scenario.reply-output");
     assert_eq!(
         finding["path"],
-        "/replies/read/0/value/data/revisionIdentifier"
+        "/replies/read/0/value/data/revisionId"
     );
     assert_eq!(
         finding["message"],
@@ -203,13 +203,13 @@ fn a_missing_member_is_reported_at_the_object_that_lacks_it() {
     reply["meta"]
         .as_object_mut()
         .unwrap()
-        .remove("datasetIdentifier");
+        .remove("datasetId");
     let error = tested(vec![case("missing", json!("a-1"), reply)])
         .err()
         .unwrap();
     assert_eq!(error.field.as_deref(), Some("/replies/read/0/value/meta"));
     assert_eq!(
         error.message,
-        "expected the required member datasetIdentifier at /meta in a success reply to step read, as the breg.read-record/v1 output declares; the synthetic value does not match"
+        "expected the required member datasetId at /meta in a success reply to step read, as the breg.read-record/v1 output declares; the synthetic value does not match"
     );
 }

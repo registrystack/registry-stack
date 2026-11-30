@@ -256,7 +256,7 @@ pub(in crate::api) async fn observe_target(
         return Err(unavailable());
     }
     let revision = data
-        .get("revisionIdentifier")
+        .get("revisionId")
         .and_then(Value::as_str)
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|revision| *revision > 0)

@@ -2831,7 +2831,7 @@ async fn record_history_names_the_proposal_for_a_caller_who_can_read_it() {
     let list = history(&fixture.http, "targets", &target, "clerk").await;
     let items = list["items"].as_array().unwrap();
     assert_eq!(items.len(), 2, "{list}");
-    assert_eq!(items[0]["revisionIdentifier"], "2");
+    assert_eq!(items[0]["revisionId"], "2");
     assert_eq!(items[0]["proposal"], proposal_member(&id), "{list}");
     assert!(items[1].get("proposal").is_none(), "{list}");
     let (code, detail, _) = send(

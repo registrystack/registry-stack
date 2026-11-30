@@ -119,6 +119,6 @@ entries:
           birth_date: "1990-07-01"
           gender: male
         meta:
-          registryIdentifier: fhir-r4-conditional-create-registry
-          datasetIdentifier: records
-          recordTypeIdentifier: patient
+          registryId: fhir-r4-conditional-create-registry
+          datasetId: records
+          recordTypeId: patient

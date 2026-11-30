@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+### Operator and application changes
+
 - BREAKING: Mutable pinned fetch requests require HTTPS or loopback HTTP. Migrate explicitly allowed headerless, non-loopback HTTP reads to `ValidatedFetchUrl::read_only_get`.
 - BREAKING: Use hyphens in shared hook diagnostic codes. `hook.causation.child_missing_parent` → `hook.causation.child-missing-parent`, `hook.causation.child_not_chained` → `hook.causation.child-not-chained`, `hook.causation.child_own_parent` → `hook.causation.child-own-parent`, `hook.causation.hop_beyond_ceiling` → `hook.causation.hop-beyond-ceiling`, `hook.causation.invalid_id` → `hook.causation.invalid-id`, `hook.causation.root_carries_parent` → `hook.causation.root-carries-parent`, `hook.causation.root_not_own_root` → `hook.causation.root-not-own-root`, `hook.declaration.abi_missing` → `hook.declaration.abi-missing`, `hook.declaration.abi_unknown` → `hook.declaration.abi-unknown`, `hook.declaration.before_phase_remote_handler` → `hook.declaration.before-phase-remote-handler`, `hook.declaration.id_duplicate` → `hook.declaration.id-duplicate`, `hook.declaration.id_empty` → `hook.declaration.id-empty`, `hook.envelope.bad_shape` → `hook.envelope.bad-shape`, `hook.envelope.invalid_revision` → `hook.envelope.invalid-revision`, `hook.envelope.not_canonical` → `hook.envelope.not-canonical`, `hook.envelope.not_canonicalizable` → `hook.envelope.not-canonicalizable`, `hook.envelope.not_strict_json` → `hook.envelope.not-strict-json`, `hook.envelope.payload_too_large` → `hook.envelope.payload-too-large`, `hook.envelope.time_not_normalized` → `hook.envelope.time-not-normalized`, `hook.message.bad_shape` → `hook.message.bad-shape`, `hook.message.not_canonical` → `hook.message.not-canonical`, `hook.message.not_canonicalizable` → `hook.message.not-canonicalizable`, `hook.message.not_strict_json` → `hook.message.not-strict-json`, `hook.message.output_too_large` → `hook.message.output-too-large`, `hook.proposal.answer_conflict` → `hook.proposal.answer-conflict`, `hook.proposal.no_principal` → `hook.proposal.no-principal`, `hook.proposal.outcome_refused` → `hook.proposal.outcome-refused`. Migration: match the new codes.
 - BREAKING: `rstack dev` reads the `RStackJourneys` companion named by `journeyFile`. Starters write `dev-journeys.yaml` at the project root. Migration: rename `scenarioFile` to `journeyFile`, move the companion to `dev-journeys.yaml`, and set its `kind` to `RStackJourneys`, `apiVersion` to `id.registrystack.org/formats/rstack/journeys/v1alpha1`, and list key to `journeys`.
@@ -56,9 +58,7 @@
 - CI checks which crates can link development and test tooling and selects development runner tests when any host changes.
 
 - `rstack dev` writes each product's run issuer as the one entry, `main`, of its issuer set, so BReg, Messaging, Scheduling, Documents, Coordinator, the Adapter and Render read the runtime files a run generates.
-- BREAKING: `ObjectStoreError` and `VerifierError` add `DevelopmentPeer` variants. Migration: Update exhaustive matches.
 - A peer policy that refuses development checks each comma-separated `Registry-Posture` value in every header field. An exact `development` value after trimming whitespace marks the response as a development peer.
-- Each product module of the Rust client facade re-exports `PeerPolicy`.
 
 - Checks with `--deny-warnings` still list development-only settings accepted under a development declaration.
 
@@ -97,8 +97,8 @@
 - The service generator reports that it requires Node.js 24 or later when run with an older version.
 - The generator requires an application-local `@registrystack/client` installation and prints installation guidance when it cannot resolve the package.
 
-- The Rust-backed Node package moved to `@registrystack/client-node`.
-  For Node services and tools, run `npm install @registrystack/client-node` and change imports to `@registrystack/client-node`.
+- BREAKING: The Rust-backed Node package moved to `@registrystack/client-node`.
+  Migration: For Node services and tools, run `npm install @registrystack/client-node` and change imports to `@registrystack/client-node`.
   `@registrystack/client` is now the Fetch-based browser and edge client.
 - `rstack client generate` runs the application’s local `registry-generate` with the BReg CLI resolved by `rstack`.
 - Signed deliveries have the same form in both postures.
@@ -244,7 +244,6 @@
   (Rust API): an exhaustive match on `DestinationProfile` needs the
   `LoopbackHttps` arm, and one on `DestinationPolicyError` needs the
   `LoopbackHttpsRequiresEventDelivery` arm.
-
 
 - `registry-session check` refuses page prefixes that derive the same
   gateway route name, such as `/a/b/` and `/a-b/`, with
@@ -466,8 +465,8 @@
   (`100.64.0.0/10`) answer that `strict()` admits today. The way out is to
   list the range in `allowedPrivateCidrs`.
 
-- No credential travels over private plain text on any path the platform
-  renders or builds. A secret a caller writes into a free header or a body
+- Outbound clients the platform builds refuse credential slots over private
+  plain text. A secret a caller writes into a free header or a body
   is the caller's to keep off private plain text.
   `select::select_credential_destination` refuses such a selection, and
   `SelectedDestination::admits_credentials` is the one predicate.
@@ -748,18 +747,6 @@
   diagnostic: one that names a posture code is refused with
   `config.check-acceptance-not-acceptable`. Every runtime uses this gate.
 
-- BREAKING (Rust API): `RuntimeConfigLoader::new` takes the
-  `DeclaredPosture`. In production it refuses every development-only setting
-  the file holds, listed beside any other problem in the file, and in
-  development it admits them, and `LoadedRuntimeConfig` carries the
-  `PostureReport` and, in development only, the `DevelopmentWitness`.
-  `check_offline` reports each such setting as an error in production and a
-  warning in development, under the same code, and still decodes the file.
-  Migration: pass the resolved `DeclaredPosture` to `RuntimeConfigLoader::new`
-  and `OidcIssuerConfig::check`, or use `new_without_posture` and
-  `check_without_posture` where no posture is declared. Add `transport: None`
-  to a `DatabaseConfig` literal.
-
 - The shared database block adds `database.transport`: `verified-tls`, the
   default, `loopback-plaintext`, for a Unix socket, a numeric loopback
   address or `localhost` when it resolves only to loopback addresses, and
@@ -868,24 +855,6 @@
   `[127.0.0.1]` are never loopback. Sites that use it accept more literal
   spellings than before, for example `127.0.0.2` and `[::ffff:127.0.0.1]`.
 
-- BREAKING (Rust API): `registry-platform-httputil` can refuse a response
-  from a peer that declares the development posture.
-  `validate_response_headers` takes a `PeerPolicy`: under
-  `RefuseDevelopmentPeer` a response whose `Registry-Posture` field lists
-  `development` among its comma-separated values is refused with `ResponseHeaderError::DevelopmentPeer`, and
-  `AcceptDevelopmentPeer` checks only the header bounds.
-  `ResponseHeaderBoundError` is now `ResponseHeaderError`. `is_loopback_host`
-  is the one host rule for plain http: a loopback address literal or the
-  exact name `localhost`, valid in every posture.
-  `FetchUrlPolicy::dev` is now `FetchUrlPolicy::https_or_loopback`,
-  `DestinationProfile::LoopbackDevelopmentHttp` is now
-  `DestinationProfile::LoopbackHttp`, and
-  `DestinationProfile::LocalPrivateDevelopmentHttp` exists only in test builds
-  and under the `test-support` feature. Migration: pass a `PeerPolicy` to
-  `validate_response_headers`, or call
-  `validate_response_headers_without_peer_policy` when a caller always refuses
-  development peers, and update call sites for the two renamed names.
-
 - `registry-thunderid-tooling` reads development identity files and task
   connections with the same loopback rule. A development issuer or local app
   origin may be any `127.0.0.0/8` address, `[::1]` or the IPv4-mapped form,
@@ -979,6 +948,41 @@
   `TokenError::Invalid`. The client-secret client already did, so both clients
   now read a token answer the same way.
 
+### Rust crate API changes
+
+- BREAKING: `ObjectStoreError` and `VerifierError` add `DevelopmentPeer` variants. Migration: Update exhaustive matches.
+
+- Each product module of the Rust client facade re-exports `PeerPolicy`.
+
+- BREAKING: `RuntimeConfigLoader::new` takes the
+  `DeclaredPosture`. In production it refuses every development-only setting
+  the file holds, listed beside any other problem in the file, and in
+  development it admits them, and `LoadedRuntimeConfig` carries the
+  `PostureReport` and, in development only, the `DevelopmentWitness`.
+  `check_offline` reports each such setting as an error in production and a
+  warning in development, under the same code, and still decodes the file.
+  Migration: pass the resolved `DeclaredPosture` to `RuntimeConfigLoader::new`
+  and `OidcIssuerConfig::check`, or use `new_without_posture` and
+  `check_without_posture` where no posture is declared. Add `transport: None`
+  to a `DatabaseConfig` literal.
+
+- BREAKING: `registry-platform-httputil` can refuse a response
+  from a peer that declares the development posture.
+  `validate_response_headers` takes a `PeerPolicy`: under
+  `RefuseDevelopmentPeer` a response whose `Registry-Posture` field lists
+  `development` among its comma-separated values is refused with `ResponseHeaderError::DevelopmentPeer`, and
+  `AcceptDevelopmentPeer` checks only the header bounds.
+  `ResponseHeaderBoundError` is now `ResponseHeaderError`. `is_loopback_host`
+  is the one host rule for plain http: a loopback address literal or the
+  exact name `localhost`, valid in every posture.
+  `FetchUrlPolicy::dev` is now `FetchUrlPolicy::https_or_loopback`,
+  `DestinationProfile::LoopbackDevelopmentHttp` is now
+  `DestinationProfile::LoopbackHttp`, and
+  `DestinationProfile::LocalPrivateDevelopmentHttp` exists only in test builds
+  and under the `test-support` feature. Migration: pass a `PeerPolicy` to
+  `validate_response_headers`, or call
+  `validate_response_headers_without_peer_policy` when a caller always refuses
+  development peers, and update call sites for the two renamed names.
 
 ## 0.48.0 - 2026-11-23
 

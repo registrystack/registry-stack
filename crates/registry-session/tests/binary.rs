@@ -66,52 +66,6 @@ fn run(runtime: &std::path::Path, extra: &[&str]) -> (i32, String, String) {
     )
 }
 
-#[test]
-fn checked_route_usage_and_authored_input_diagnostics_exclude_values() {
-    let directory = tempfile::tempdir().expect("temporary directory");
-    let runtime = directory
-        .path()
-        .canonicalize()
-        .expect("canonical directory")
-        .join("fixture-runtime.yaml");
-    let marker = "synthetic-diagnostic-canary";
-    std::fs::write(
-        &runtime,
-        format!(
-            "{}\n{marker}: ignored\n",
-            include_str!("gateway/runtime.yaml")
-        ),
-    )
-    .expect("write runtime");
-    for (extra, expected) in [
-        (vec!["--checked-route"], 2),
-        (
-            vec![
-                "--emit-checked-routes",
-                "--checked-route",
-                marker,
-                "--unexpected",
-            ],
-            2,
-        ),
-        (
-            vec!["--emit-checked-routes", "--checked-route", "registry"],
-            1,
-        ),
-    ] {
-        let (status, stdout, stderr) = run_command(
-            runtime_command(&runtime)
-                .args(["gateway", "envoy", "--verify-assembled", "unused.yaml"])
-                .args(extra),
-        );
-        assert_eq!(status, expected, "{stderr}");
-        assert!(stdout.is_empty());
-        assert!(stderr.contains("session.checked-routes."));
-        assert!(!stderr.contains(marker));
-        assert!(!stderr.contains("fixture-runtime.yaml"));
-    }
-}
-
 #[tokio::test]
 async fn the_runtime_file_requires_development_posture_for_loopback_http() {
     let harness = Harness::start().await;
@@ -279,13 +233,6 @@ async fn the_check_reports_a_refused_file_without_serving() {
 
 const GATEWAY_FIXTURE: &str = include_str!("gateway/runtime.yaml");
 
-fn unpaired_gateway_runtime() -> String {
-    let (before, after) = GATEWAY_FIXTURE
-        .split_once("    sourceModule: registry\n")
-        .expect("the gateway fixture declares a paired source module");
-    format!("{before}{after}")
-}
-
 /// Run `gateway envoy` on `runtime_text`, with the sentinel secrets in the
 /// process environment and in the file provider's directory. Returns the exit
 /// code, everything the command printed, and the content of every file it
@@ -334,20 +281,21 @@ fn gateway_with_secrets(runtime_text: &str, extra: &[&str]) -> (i32, String, Str
 }
 
 #[test]
-fn gateway_generation_refuses_a_paired_runtime_config() {
-    let (code, printed, written) = gateway_with_secrets(GATEWAY_FIXTURE, &[]);
-    assert_eq!(code, 1, "{printed}");
-    assert!(
-        printed.contains("platform.session-runtime.source-module-withheld"),
-        "{printed}"
+fn gateway_generation_refuses_an_unknown_module_member() {
+    let runtime = GATEWAY_FIXTURE.replace(
+        "product: casework\n",
+        "product: casework\n    sourceModule: registry\n",
     );
+    let (code, printed, written) = gateway_with_secrets(&runtime, &[]);
+    assert_eq!(code, 1, "{printed}");
+    assert!(printed.contains("config.unknown-key"), "{printed}");
     assert!(printed.contains("/modules/4/sourceModule"), "{printed}");
     assert!(written.is_empty(), "nothing was written");
 }
 
 #[test]
 fn gateway_generation_checks_the_same_posture_as_the_service() {
-    let text = unpaired_gateway_runtime()
+    let text = GATEWAY_FIXTURE
         .replace("10.0.0.5", "127.0.0.1")
         .replace("operator-controlled-upstream", "development-loopback")
         .replace("https://app.example", "http://127.0.0.1:8120");
@@ -366,7 +314,7 @@ fn gateway_generation_checks_the_same_posture_as_the_service() {
 
 #[test]
 fn the_gateway_fragments_carry_no_secret_the_process_can_reach() {
-    let (code, printed, written) = gateway_with_secrets(&unpaired_gateway_runtime(), &[]);
+    let (code, printed, written) = gateway_with_secrets(GATEWAY_FIXTURE, &[]);
     assert_eq!(code, 0, "{printed}");
     assert!(
         written.contains("registry-session.check"),
@@ -386,7 +334,7 @@ fn the_gateway_fragments_carry_no_secret_the_process_can_reach() {
 
 #[test]
 fn an_environment_value_never_reaches_the_fragments_through_a_gateway_member() {
-    let text = unpaired_gateway_runtime().replacen(
+    let text = GATEWAY_FIXTURE.replacen(
         "host: registry-session",
         "host: ${SESSION_TEST_GATEWAY_HOST}",
         1,

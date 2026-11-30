@@ -89,6 +89,6 @@ entries:
               registered_on: "2024-05-03"
         pageInfo: {}
         meta:
-          registryIdentifier: rest-offset-mtls-registry
-          datasetIdentifier: records
-          recordTypeIdentifier: household
+          registryId: rest-offset-mtls-registry
+          datasetId: records
+          recordTypeId: household

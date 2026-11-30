@@ -46,7 +46,7 @@ pub(crate) fn observed_at_now() -> String {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(crate) struct Provenance {
     record_id: String,
-    revision_identifier: String,
+    revision_id: String,
     /// The entity tag BReg sent with the record, where it sends one.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "String"))]
@@ -60,7 +60,7 @@ pub(crate) struct Provenance {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(crate) struct LookedUpRecord {
     record_id: String,
-    revision_identifier: String,
+    revision_id: String,
     domain_data: BTreeMap<String, Value>,
     provenance: Provenance,
 }
@@ -141,12 +141,12 @@ fn looked_up(answer: BRegComplete<RegistryRecordSingleResponse>) -> CallOutcome 
     match serde_json::to_value(LookedUpRecord {
         provenance: Provenance {
             record_id: record.record_id.clone(),
-            revision_identifier: record.revision_identifier.clone(),
+            revision_id: record.revision_id.clone(),
             etag: None,
             observed_at,
         },
         record_id: record.record_id,
-        revision_identifier: record.revision_identifier,
+        revision_id: record.revision_id,
         domain_data: record.domain_data,
     }) {
         Ok(value) => CallOutcome::Success(value),
@@ -161,7 +161,7 @@ pub(crate) fn with_provenance(answer: BRegComplete<RegistryRecordSingleResponse>
     let observed_at = observed_at_now();
     let provenance = Provenance {
         record_id: answer.value.data.record_id.clone(),
-        revision_identifier: answer.value.data.revision_identifier.clone(),
+        revision_id: answer.value.data.revision_id.clone(),
         etag: answer.metadata.etag().map(|etag| etag.as_str().to_owned()),
         observed_at,
     };
@@ -237,7 +237,7 @@ mod tests {
     fn provenance_leaves_out_an_etag_that_was_not_sent() {
         let without = serde_json::to_value(Provenance {
             record_id: "r".into(),
-            revision_identifier: "1".into(),
+            revision_id: "1".into(),
             etag: None,
             observed_at: "2026-10-09T09:00:00Z".into(),
         })
@@ -245,7 +245,7 @@ mod tests {
         assert!(without.get("etag").is_none());
         let with = serde_json::to_value(Provenance {
             record_id: "r".into(),
-            revision_identifier: "1".into(),
+            revision_id: "1".into(),
             etag: Some("\"e\"".into()),
             observed_at: "2026-10-09T09:00:00Z".into(),
         })

@@ -25,7 +25,10 @@ fn repository_root() -> PathBuf {
 }
 
 #[tokio::test]
-async fn dhis2_reference_reuses_the_maintained_pack_and_replays_both_routes() {
+async fn dhis2_reference_replays_both_routes_from_its_exact_captured_pack() {
+    const CAPTURED_PACK_DIGEST: &str =
+        "sha256:fe4046a9e53ee08c6a7eb4c0910662eac5ba4ae065384e4eb35c704155c5363e";
+
     let repository = repository_root();
     let bundle_root = repository.join(
         "products/evidence/reference/request-adapter/deployment-projects/dhis2-tracker-evidence/bundle",
@@ -68,20 +71,12 @@ async fn dhis2_reference_reuses_the_maintained_pack_and_replays_both_routes() {
     assert_eq!(bundle.config.sources.len(), 2);
     for (_, source) in bundle.config.sources.iter() {
         assert_eq!(source.pack.id.as_str(), "dhis2-tracker");
-        assert_eq!(
-            source.pack.digest.as_str(),
-            registry_platform_config::sha256_uri(&maintained_pack)
-        );
-        assert_eq!(
-            fs::read(
-                bundle_root
-                    .join(source.pack.artifact_prefix.as_str())
-                    .join("pack.yaml")
-            )
-            .expect("the captured DHIS2 pack is readable"),
-            maintained_pack,
-            "the Evidence project must capture the maintained pack exactly"
-        );
+        assert_eq!(source.pack.digest.as_str(), CAPTURED_PACK_DIGEST);
+        let pack_path = format!("{}/pack.yaml", source.pack.artifact_prefix.as_str());
+        let verified_digest = verified
+            .file_digest(&pack_path)
+            .expect("the captured pack is in the verified bundle inventory");
+        assert_eq!(verified_digest, CAPTURED_PACK_DIGEST);
     }
 
     for requirement in &bundle.config.requirements {

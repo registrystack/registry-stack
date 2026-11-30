@@ -2309,7 +2309,7 @@ fn batch_route_requires_explicit_bounds_and_compiles_bounded_openapi() {
         json!([
             "operation",
             "recordId",
-            "revisionIdentifier",
+            "revisionId",
             "etag",
             "domainData"
         ])
@@ -2342,7 +2342,7 @@ fn batch_route_requires_explicit_bounds_and_compiles_bounded_openapi() {
         let record = &schema["properties"]["data"];
         assert_eq!(
             record["required"],
-            json!(["recordId", "revisionIdentifier", "domainData"])
+            json!(["recordId", "revisionId", "domainData"])
         );
         assert!(record["properties"].get("snapshot").is_none());
     }
@@ -6639,10 +6639,10 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
         json!({
             "type": "object",
             "additionalProperties": false,
-            "required": ["recordId", "revisionIdentifier", "domainData"],
+            "required": ["recordId", "revisionId", "domainData"],
             "properties": {
                 "recordId": {"type": "string", "format": "uuid"},
-                "revisionIdentifier": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+                "revisionId": {"type": "string", "pattern": "^[1-9][0-9]*$"},
                 "domainData": {"type":"object","additionalProperties":false,"properties":value["components"]["schemas"]["asset-item"]["properties"].clone()}
             }
         })
@@ -6768,10 +6768,10 @@ fn generated_openapi_separates_security_and_mutation_input_from_read_schema() {
         json!({
             "type": "object",
             "additionalProperties": false,
-            "required": ["recordId", "revisionIdentifier", "domainData"],
+            "required": ["recordId", "revisionId", "domainData"],
             "properties": {
                 "recordId": {"type": "string", "format": "uuid"},
-                "revisionIdentifier": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+                "revisionId": {"type": "string", "pattern": "^[1-9][0-9]*$"},
                 "domainData": {"$ref": "#/components/schemas/business-record"}
             }
         })
@@ -7828,7 +7828,7 @@ fn snapshot_operation_is_authenticated_stored_field_history_contract() {
     assert!(response_schema["properties"]["items"]["items"]["required"]
         .as_array()
         .expect("snapshot record required properties render")
-        .contains(&json!("revisionIdentifier")));
+        .contains(&json!("revisionId")));
     assert!(!serde_json::to_string(response_schema)
         .expect("schema serializes")
         .contains("reasonCode"));

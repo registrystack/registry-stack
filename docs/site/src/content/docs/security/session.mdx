@@ -29,7 +29,6 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
   It strips cookies before forwarding the call.
   A page upstream receives neither cookies nor bearer tokens.
 - A Casework module receives its ordinary dedicated bearer.
-  Session refuses runtime declarations of `sourceModule`.
   A direct Casework check with `Registry-Source-Profile` is refused before renewal or credential release.
   Generated routes strip `Registry-Source-Authorization` from requests and responses.
 - The check listener trusts the gateway's request headers and has no authentication of its own.
@@ -75,6 +74,7 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
 2. Run one replica.
    A second replica has a different session store and cannot accept the first replica's cookies.
 3. Keep the check listener unreachable from browsers and every caller except the gateway.
+   Run the gateway and Session listeners on the same host or in the same pod.
    A private bind alone does not establish that restriction.
 4. Regenerate the gateway fragments after every runtime change.
    Splice them and verify the assembled static configuration before deploying it.
@@ -93,36 +93,9 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
 
 {/* Evidence: crates/registry-session/src/runtime.rs build_with_clock;
     crates/registry-session/src/config.rs RuntimeConfig, SESSION_COOKIE, DEVELOPMENT_LOOPBACK;
-    crates/registry-session/src/gateway/verify.rs verify_assembled, verify_chain, verify_manager, verify_access_log;
+    crates/registry-session/src/gateway/verify.rs verify_assembled, verify_chain, verify_manager, credential_logs;
     crates/registry-session/src/public.rs sign_out;
     crates/registry-session/README.md. */}
-
-### Promote a checked browser build
-
-Derive browser paths from the runtime and fully verified Envoy assembly you
-intend to deploy. The export includes public paths, declared product names,
-module IDs and sign-in kinds. Keep the declaration in the build stage and
-consume its staged bytes after exit 0. The live gateway, Session check and
-product policies continue to enforce authorisation.
-
-The checked profile restricts the configured first hops to distinct IPv4
-loopback sockets in a single HTTPS Envoy assembly. Before sending credentials,
-verify the certificates and peer identities used by the browser, Session and
-each product. Establish that the pinned Envoy dials both numeric Session
-sockets without name-service dependence. Verify process ownership, network
-namespace, check listener isolation and the destination of every onward hop.
-
-When you retire a prefix, compare it against the final runtime's full module
-and page tree using the previous declaration. Check equality, ancestors and
-descendants, including case aliases and unselected routes. Verify the final
-assembly with an explicit unmarked static 404 for each retired prefix after
-the generated routes. Confirm old browser calls receive that response with no
-Session check and no upstream forwarding.
-See the [operator rollout steps](../../configure/session/#retire-a-prefix-during-a-route-move).
-
-{/* Evidence: crates/registry-session/src/gateway/checked_routes.rs emit_checked_routes, checked_routes;
-    crates/registry-session/src/gateway/checked_transport.rs verify_profile, verify_clusters;
-    clients/typescript/generate-service.ts. */}
 
 ## Accepted residuals
 

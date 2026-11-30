@@ -5045,7 +5045,7 @@ fn assert_response_with_observations_for_posture(
                     .get("data")
                     .ok_or(FixtureError::ResponseShapeRefused)?;
                 let member =
-                    exact_object(member, &["recordId", "revisionIdentifier", "domainData"])?;
+                    exact_object(member, &["recordId", "revisionId", "domainData"])?;
                 assert_record_members(member, &step.response_readable_fields, &step.expect.fields)?;
             }
             ActionSource::Get { .. } | ActionSource::Lookup { .. } => {
@@ -5177,9 +5177,9 @@ fn assert_record_shape(
     if object.keys().any(|key| {
         !matches!(
             key.as_str(),
-            "recordId" | "revisionIdentifier" | "domainData"
+            "recordId" | "revisionId" | "domainData"
         )
-    }) || !["recordId", "revisionIdentifier", "domainData"]
+    }) || !["recordId", "revisionId", "domainData"]
         .iter()
         .all(|key| object.contains_key(*key))
     {
@@ -5209,7 +5209,7 @@ fn assert_record_members(
         .and_then(Value::as_str)
         .ok_or(FixtureError::ResponseShapeRefused)?;
     let revision = object
-        .get("revisionIdentifier")
+        .get("revisionId")
         .and_then(Value::as_str)
         .and_then(|value| value.parse::<u64>().ok())
         .ok_or(FixtureError::ResponseShapeRefused)?;
@@ -5281,9 +5281,9 @@ fn assert_record_meta(object: &Map<String, Value>) -> Result<(), FixtureError> {
         .ok_or(FixtureError::ResponseShapeRefused)?;
     if meta.len() != 3
         || [
-            "registryIdentifier",
-            "datasetIdentifier",
-            "recordTypeIdentifier",
+            "registryId",
+            "datasetId",
+            "recordTypeId",
         ]
         .iter()
         .any(|key| {
@@ -7174,14 +7174,14 @@ journeys:
         let over_disclosed = json!({
             "items": [{
                 "recordId": identifier,
-                "revisionIdentifier": "1",
+                "revisionId": "1",
                 "domainData": {"label": "first", "quantity": 1}
             }],
             "pageInfo": {"nextCursor": null},
             "meta": {
-                "registryIdentifier": "fixture-registry",
-                "datasetIdentifier": "fixture-registry",
-                "recordTypeIdentifier": "widget"
+                "registryId": "fixture-registry",
+                "datasetId": "fixture-registry",
+                "recordTypeId": "widget"
             }
         });
         assert_eq!(
@@ -7196,14 +7196,14 @@ journeys:
         let paged = json!({
             "items": [{
                 "recordId": identifier,
-                "revisionIdentifier": "1",
+                "revisionId": "1",
                 "domainData": {"label": "first"}
             }],
             "pageInfo": {"nextCursor": "another-page"},
             "meta": {
-                "registryIdentifier": "fixture-registry",
-                "datasetIdentifier": "fixture-registry",
-                "recordTypeIdentifier": "widget"
+                "registryId": "fixture-registry",
+                "datasetId": "fixture-registry",
+                "recordTypeId": "widget"
             }
         });
         assert_eq!(
@@ -8071,16 +8071,16 @@ journeys:
         let unreadable = json!({
             "data": {
                 "recordId": identifier,
-                "revisionIdentifier": "1",
+                "revisionId": "1",
                 "domainData": {
                     "jurisdiction": "zone-a", "label": "first", "note": "initial",
                     "quantity": 1, "record_id": "canary"
                 }
             },
             "meta": {
-                "registryIdentifier": "fixture-registry",
-                "datasetIdentifier": "fixture-registry",
-                "recordTypeIdentifier": "widget"
+                "registryId": "fixture-registry",
+                "datasetId": "fixture-registry",
+                "recordTypeId": "widget"
             },
         });
         assert_eq!(
@@ -8202,14 +8202,14 @@ journeys:
         let malformed_list = json!({
             "items": [{
                 "recordId": identifier,
-                "revisionIdentifier": "1",
+                "revisionId": "1",
                 "domainData": {"record_id": "canary"}
             }],
             "pageInfo": {"nextCursor": null},
             "meta": {
-                "registryIdentifier": "fixture-registry",
-                "datasetIdentifier": "fixture-registry",
-                "recordTypeIdentifier": "widget"
+                "registryId": "fixture-registry",
+                "datasetId": "fixture-registry",
+                "recordTypeId": "widget"
             }
         });
         assert!(
@@ -8231,16 +8231,16 @@ journeys:
                 "items": items,
                 "pageInfo": {"nextCursor": null},
                 "meta": {
-                    "registryIdentifier": "fixture-registry",
-                    "datasetIdentifier": "fixture-registry",
-                    "recordTypeIdentifier": "widget"
+                    "registryId": "fixture-registry",
+                    "datasetId": "fixture-registry",
+                    "recordTypeId": "widget"
                 }
             })
         };
         let member = |id: &str, label: &str| {
             json!({
                 "recordId": id,
-                "revisionIdentifier": "1",
+                "revisionId": "1",
                 "domainData": {
                     "jurisdiction": "zone-a",
                     "label": label,
@@ -9016,9 +9016,9 @@ journeys:
         let second = "123e4567-e89b-12d3-a456-426614174001";
         let third = "123e4567-e89b-12d3-a456-426614174002";
         let meta = json!({
-            "registryIdentifier": "fixture-registry",
-            "datasetIdentifier": "fixture-registry",
-            "recordTypeIdentifier": "widget"
+            "registryId": "fixture-registry",
+            "datasetId": "fixture-registry",
+            "recordTypeId": "widget"
         });
         let (status, document, etag) = match index {
             0 => (
@@ -9026,7 +9026,7 @@ journeys:
                 json!({
                     "data": {
                         "recordId": id,
-                        "revisionIdentifier": "1",
+                        "revisionId": "1",
                         "domainData": {"jurisdiction":"zone-a","label":"first","note":"initial","quantity":1}
                     },
                     "meta": meta
@@ -9038,7 +9038,7 @@ journeys:
                 json!({
                     "data": {
                         "recordId": id,
-                        "revisionIdentifier": "1",
+                        "revisionId": "1",
                         "domainData": {"jurisdiction":"zone-a","label":"first","note":"initial","quantity":1}
                     },
                     "meta": meta
@@ -9050,7 +9050,7 @@ journeys:
                 json!({
                     "items":[{
                         "recordId": id,
-                        "revisionIdentifier": "1",
+                        "revisionId": "1",
                         "domainData": {"jurisdiction":"zone-a","label":"first","note":"initial","quantity":1}
                     }],
                     "pageInfo":{"nextCursor":null},
@@ -9063,7 +9063,7 @@ journeys:
                 json!({
                     "data": {
                         "recordId": id,
-                        "revisionIdentifier": "2",
+                        "revisionId": "2",
                         "domainData": {"jurisdiction":"zone-a","label":"first","note":"revised","quantity":1}
                     },
                     "meta": meta

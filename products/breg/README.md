@@ -16,7 +16,7 @@ assignment to its operating business is an ordinary configured relationship.
 
 BReg authoring uses `recordTypes` and `recordType`; `manifestProjection.entities`
 keeps Registry Manifest vocabulary, and the record envelope carries the same
-Record type as `recordTypeIdentifier` in the independent Registry Record contract.
+Record type as `recordTypeId` in the independent Registry Record contract.
 
 The product starts with two executables:
 

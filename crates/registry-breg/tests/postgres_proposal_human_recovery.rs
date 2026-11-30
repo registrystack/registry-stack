@@ -147,7 +147,7 @@ async fn assert_record(
         send(&fixture.http, Method::GET, &path, Value::Null, None, None).await;
     assert_eq!(status, StatusCode::OK, "{record}");
     assert_eq!(record["data"]["domainData"]["name"], name);
-    assert_eq!(record["data"]["revisionIdentifier"], revision.to_string());
+    assert_eq!(record["data"]["revisionId"], revision.to_string());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -321,9 +321,9 @@ fn trace() -> (String, String) {
 
 fn meta(entity: &str) -> Value {
     json!({
-        "datasetIdentifier": REGISTRY,
-        "recordTypeIdentifier": entity,
-        "registryIdentifier": REGISTRY,
+        "datasetId": REGISTRY,
+        "recordTypeId": entity,
+        "registryId": REGISTRY,
     })
 }
 
@@ -477,7 +477,7 @@ async fn list_addresses(
         .unwrap_or_default()
         .into_iter()
         .map(|(identifier, data)| {
-            json!({"domainData": data, "recordId": identifier, "revisionIdentifier": "1"})
+            json!({"domainData": data, "recordId": identifier, "revisionId": "1"})
         })
         .collect();
     json_response(

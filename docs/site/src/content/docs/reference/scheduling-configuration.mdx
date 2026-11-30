@@ -623,8 +623,8 @@ queries, fragments, percent escapes, and dot segments. Scheduling checks the wri
 loading any reminder signing key.
 
 The fallback and every purpose share the same origin and transport policy.
-When you omit `transport`, HTTPS selects `verified-tls` and loopback HTTP selects
-`loopback-plaintext`. Use verified HTTPS to reach a receiver beyond loopback.
+Scheduling selects verified TLS for HTTPS and permits plaintext HTTP on loopback.
+Use verified HTTPS to reach a receiver beyond loopback.
 
 Delivery runs on the shared dispatch core, with a five-second attempt timeout and a fixed back-off
 of thirty seconds doubling to 1920 seconds.

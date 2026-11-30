@@ -158,14 +158,14 @@ Pass the header file to curl with `--header @FILE`:
 
 ```sh test-skip="needs a running development run"
 RUN=2f17770cb47d4502ad0b809a529f4309
-HEADERS="$(rstack dev token "$RUN" --as editor | awk '$1 == "breg" && $2 == "headers" {print $3}')"
+HEADERS="$(rstack dev token "$RUN" --as editor | awk '$1 == "breg" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}')"
 curl -sS --header @"$HEADERS" http://127.0.0.1:64930/v1/records/contacts
 ```
 
 Use the BReg URL from your own report. The response lists the contact the journey created:
 
 ```json test-excerpt
-{"items":[{"domainData":{"email":"contact@example.test","jurisdiction":"zone-a","name":"Example contact"},"recordId":"1a34839c-66d8-44d2-a7aa-136de5615d07","revisionIdentifier":"1"}],"meta":{"datasetIdentifier":"directory","recordTypeIdentifier":"contact","registryIdentifier":"local-directory"},"pageInfo":{"nextCursor":null}}
+{"items":[{"domainData":{"email":"contact@example.test","jurisdiction":"zone-a","name":"Example contact"},"recordId":"1a34839c-66d8-44d2-a7aa-136de5615d07","revisionId":"1"}],"meta":{"datasetId":"directory","recordTypeId":"contact","registryId":"local-directory"},"pageInfo":{"nextCursor":null}}
 ```
 
 {/* Evidence: crates/registry-rstack/src/cli.rs dispatch_dev;
@@ -283,7 +283,7 @@ the person you want and pass the header line that names the product you call:
 
 ```sh test-skip="needs a running development run"
 RUN=2f17770cb47d4502ad0b809a529f4309
-HEADERS="$(rstack dev token "$RUN" --as applicant | awk '$1 == "breg" && $2 == "headers" {print $3}')"
+HEADERS="$(rstack dev token "$RUN" --as applicant | awk '$1 == "breg" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}')"
 curl -sS --header @"$HEADERS" \
   "http://127.0.0.1:64930/v1/records/applications?accessProfile=applicant"
 ```
@@ -294,7 +294,7 @@ See [how BReg selects a profile](../breg-access/#how-a-token-reaches-a-profile).
 The response lists the application the journey created:
 
 ```json test-excerpt
-{"items":[{"domainData":{"profession":"Surveyor","reference":"application-001"},"recordId":"23257c7f-1acd-4fbf-8a3c-4b253238043c","revisionIdentifier":"1"}],"meta":{"datasetIdentifier":"licensing","recordTypeIdentifier":"application","registryIdentifier":"licensing"},"pageInfo":{"nextCursor":null}}
+{"items":[{"domainData":{"profession":"Surveyor","reference":"application-001"},"recordId":"23257c7f-1acd-4fbf-8a3c-4b253238043c","revisionId":"1"}],"meta":{"datasetId":"licensing","recordTypeId":"application","registryId":"licensing"},"pageInfo":{"nextCursor":null}}
 ```
 
 The reviewer's Casework bearer token fits one access profile for this route, so the request can omit
@@ -302,7 +302,7 @@ The reviewer's Casework bearer token fits one access profile for this route, so 
 The queue is empty because the journey already decided the request:
 
 ```sh test-skip="needs a running development run"
-HEADERS="$(rstack dev token "$RUN" --as reviewer | awk '$1 == "casework" && $2 == "headers" {print $3}')"
+HEADERS="$(rstack dev token "$RUN" --as reviewer | awk '$1 == "casework" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}')"
 curl -sS --header @"$HEADERS" "http://127.0.0.1:64931/v1/review-tasks?queue=applications"
 ```
 
@@ -753,10 +753,11 @@ Its human report prints one `PRODUCT headers PATH` line per grant.
 Its JSON report, with the global `--format json` option, gives the person's `alias`, the `expires_at` time when the tokens expire (one hour after issue, or with the run if that is sooner), and a `credentials` list whose entries carry the `product`, the selected `profile`, and the `header_file` path.
 Pass the file to curl with `--header @HEADER_FILE`.
 With BReg, include the selected profile as the `accessProfile` query parameter.
-With Casework, the header file carries the profile.
+For Casework, use the optional `accessProfile` query parameter when you need to select a profile.
 
 {/* Evidence: crates/registry-rstack-dev/src/issuer.rs TOKEN_LIFETIME_SECONDS;
-    crates/registry-rstack-dev/src/lib.rs header_file. */}
+    crates/registry-rstack-dev/src/lib.rs header_file;
+    crates/registry-casework/src/http.rs accessProfile. */}
 
 ## Start a declared application
 
@@ -958,9 +959,10 @@ A deployment supplies its key as [Encrypt a field](../breg-field-encryption/) de
 ### State directory
 
 The owner-only state directory holds run directories and managed project state.
-It defaults to `$XDG_STATE_HOME/registry-stack/rstack-dev` when `XDG_STATE_HOME` is absolute,
-`~/.local/state/registry-stack/rstack-dev` on Linux, or `~/Library/Application Support/registry-stack/rstack-dev` on macOS.
-Set `RSTACK_DEV_STATE_DIR` to use another location. The state root must be an absolute path.
+It defaults to `$XDG_STATE_HOME/registry-stack/rstack-dev` when `XDG_STATE_HOME` is absolute.
+Otherwise, it defaults to `~/.local/state/registry-stack/rstack-dev` on Linux and macOS.
+Set `RSTACK_DEV_STATE_DIR` to use another absolute path.
+To access state from the former macOS default, set it to `"$HOME/Library/Application Support/registry-stack/rstack-dev"`.
 A run directory is renamed to `.<run_id>.removing` before it is deleted, and `status` and `stop` ignore that name.
 If the deletion is interrupted, delete that directory yourself; the run's field-encryption key is deleted before the rename, so it holds no key material.
 

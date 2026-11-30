@@ -55,8 +55,8 @@ fn record_schema() -> Value {
 }
 
 fn record(domain_data: Value) -> Value {
-    json!({"data": {"recordId": "r-1", "revisionIdentifier": "v-1", "domainData": domain_data},
-        "meta": {"registryIdentifier": "registry", "datasetIdentifier": "licences", "recordTypeIdentifier": "licence"}})
+    json!({"data": {"recordId": "r-1", "revisionId": "v-1", "domainData": domain_data},
+        "meta": {"registryId": "registry", "datasetId": "licences", "recordTypeId": "licence"}})
 }
 
 #[test]
@@ -72,7 +72,7 @@ fn read_record_output_schema_accepts_the_registry_record_type_member() {
     let mut response = record(json!({"licenceNumber": "LIC-1"}));
     assert!(validator.is_valid(&response));
     let meta = response["meta"].as_object_mut().unwrap();
-    assert_eq!(meta.remove("recordTypeIdentifier"), Some(json!("licence")));
+    assert_eq!(meta.remove("recordTypeId"), Some(json!("licence")));
     assert!(!validator.is_valid(&response));
 }
 
@@ -130,13 +130,13 @@ type ProvenanceRead = (&'static str, Value, fn(Value) -> Value);
 fn provenance_reads() -> Vec<ProvenanceRead> {
     fn read_v2(domain_data: Value) -> Value {
         let mut reply = record(domain_data);
-        reply["provenance"] = json!({"recordId": "r-1", "revisionIdentifier": "v-1",
+        reply["provenance"] = json!({"recordId": "r-1", "revisionId": "v-1",
             "observedAt": "2026-10-09T09:00:00Z"});
         reply
     }
     fn lookup(domain_data: Value) -> Value {
-        json!({"recordId": "r-1", "revisionIdentifier": "v-1", "domainData": domain_data,
-            "provenance": {"recordId": "r-1", "revisionIdentifier": "v-1",
+        json!({"recordId": "r-1", "revisionId": "v-1", "domainData": domain_data,
+            "provenance": {"recordId": "r-1", "revisionId": "v-1",
                 "observedAt": "2026-10-09T09:00:00Z"}})
     }
     vec![

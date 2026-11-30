@@ -446,7 +446,7 @@ async fn get_record_reads_the_route_under_the_profile() {
         .get_record(RECORD_ID)
         .expect("read answers");
     assert_eq!(record.value.data.record_id, RECORD_ID);
-    assert_eq!(record.value.data.revision_identifier, "3");
+    assert_eq!(record.value.data.revision_id, "3");
     let requests = mock.exchanges();
     assert_eq!(requests.len(), 1);
     assert_eq!(
@@ -519,9 +519,9 @@ async fn list_page_advances_only_until_the_caller_bound() {
                 ],
                 "pageInfo": {"nextCursor": cursor},
                 "meta": {
-                    "registryIdentifier": "business-registry",
-                    "datasetIdentifier": "legal-entities",
-                    "recordTypeIdentifier": "company"
+                    "registryId": "business-registry",
+                    "datasetId": "legal-entities",
+                    "recordTypeId": "company"
                 }
             }),
         )

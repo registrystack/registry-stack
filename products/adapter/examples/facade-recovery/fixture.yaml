@@ -57,6 +57,6 @@ entries:
         data:
           name: Example Person
         meta:
-          registryIdentifier: facade-recovery-reference
-          datasetIdentifier: people
-          recordTypeIdentifier: person
+          registryId: facade-recovery-reference
+          datasetId: people
+          recordTypeId: person

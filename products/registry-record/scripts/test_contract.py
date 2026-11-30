@@ -13,27 +13,27 @@ SCHEMA_URI = "https://id.registrystack.org/schemas/registry-record/v1"
 CONTEXT_URI = "https://id.registrystack.org/contexts/registry-record/v1"
 VOCABULARY_URI = "https://id.registrystack.org/vocab/registry-record/"
 IDENTIFIER_TERMS = (
-    "registryIdentifier",
-    "datasetIdentifier",
-    "recordTypeIdentifier",
+    "registryId",
+    "datasetId",
+    "recordTypeId",
     "recordId",
-    "revisionIdentifier",
+    "revisionId",
 )
 INFRASTRUCTURE_MEMBERS = {
     "data",
     "items",
     "pageInfo",
     "meta",
-    "registryIdentifier",
-    "datasetIdentifier",
-    "recordTypeIdentifier",
+    "registryId",
+    "datasetId",
+    "recordTypeId",
     "recordId",
-    "revisionIdentifier",
+    "revisionId",
     "nextCursor",
 }
 RECORD_FORBIDDEN_MEMBERS = INFRASTRUCTURE_MEMBERS - {
     "recordId",
-    "revisionIdentifier",
+    "revisionId",
     "domainData",
 }
 SINGLE_FORBIDDEN_MEMBERS = INFRASTRUCTURE_MEMBERS - {"data", "meta"}
@@ -124,12 +124,10 @@ def reject_nested_context(value: Any, path: str) -> None:
 def validate_record(record: Any, path: str) -> None:
     if not isinstance(record, dict):
         raise ValueError(f"{path} must be an object")
-    if "recordIdentifier" in record:
-        raise ValueError(f"{path} contains retired recordIdentifier member")
     members = RECORD_FORBIDDEN_MEMBERS.intersection(record)
     if members:
         raise ValueError(f"{path} contains misplaced infrastructure member")
-    for field in ("recordId", "revisionIdentifier"):
+    for field in ("recordId", "revisionId"):
         if field not in record:
             raise ValueError(f"{path}.{field} is required")
         require_identifier(record[field], f"{path}.{field}")
@@ -215,11 +213,11 @@ class RegistryRecordContractTest(unittest.TestCase):
         )
         self.assertEqual(
             definitions["record"]["required"],
-            ["recordId", "revisionIdentifier", "domainData"],
+            ["recordId", "revisionId", "domainData"],
         )
         self.assertEqual(
             definitions["responseMeta"]["required"],
-            ["registryIdentifier", "datasetIdentifier", "recordTypeIdentifier"],
+            ["registryId", "datasetId", "recordTypeId"],
         )
         self.assertIn("not", definitions["singleResponse"])
         self.assertIn("not", definitions["collectionResponse"])
@@ -264,26 +262,37 @@ class RegistryRecordContractTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inline or nested @context"):
             validate_response(fixture, jsonld=True)
 
-    def test_record_validator_rejects_the_retired_member(self) -> None:
+    def test_record_validator_requires_record_id_with_open_extensions(self) -> None:
         record = {
             "recordId": "r-1",
-            "revisionIdentifier": "1",
+            "revisionId": "1",
             "domainData": {"recordIdentifier": "domain-defined"},
-            "extra": {"recordIdentifier": "extension-defined"},
+            "recordIdentifier": "extension-defined",
         }
         validate_record(record, "data")
-        for keep_current in (False, True):
-            with self.subTest(keep_current=keep_current):
-                retired = {**record, "recordIdentifier": "r-1"}
-                if not keep_current:
-                    del retired["recordId"]
-                with self.assertRaises(ValueError):
-                    validate_record(retired, "data")
+        del record["recordId"]
+        with self.assertRaisesRegex(ValueError, r"data\.recordId is required"):
+            validate_record(record, "data")
 
-    def test_record_schema_forbids_the_retired_member(self) -> None:
+    def test_former_sibling_names_cannot_supply_required_members(self) -> None:
+        for container, current, former in (
+            ("data", "revisionId", "revisionIdentifier"),
+            ("meta", "registryId", "registryIdentifier"),
+            ("meta", "datasetId", "datasetIdentifier"),
+            ("meta", "recordTypeId", "recordTypeIdentifier"),
+        ):
+            with self.subTest(member=current):
+                response = load_json(ROOT / "fixtures/positive/single.json")
+                members = response[container]
+                members[former] = members.pop(current)
+                with self.assertRaisesRegex(ValueError, rf"{container}\.{current}"):
+                    validate_response(response, jsonld=False)
+
+    def test_record_schema_requires_record_id_and_allows_product_extensions(self) -> None:
         record = load_json(ROOT / "schema/registry-record-v1.schema.json")["$defs"]["record"]
-        self.assertIn({"required": ["recordIdentifier"]}, record["not"]["anyOf"])
         self.assertIn("recordId", record["required"])
+        self.assertEqual(record["additionalProperties"], {"$ref": "#/$defs/extensionValue"})
+        self.assertNotIn({"required": ["recordIdentifier"]}, record["not"]["anyOf"])
 
     def test_context_preserves_all_opaque_identifiers_as_strings(self) -> None:
         context = load_json(ROOT / "context/registry-record-v1.jsonld")["@context"]

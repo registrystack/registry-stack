@@ -10,7 +10,7 @@ const fixturePath = new URL('./fixtures/breg-list.openapi.json', import.meta.url
 const fixture = () => JSON.parse(readFileSync(fixturePath, 'utf8'))
 const baseUrl = 'https://registry.example.org'
 const holderId = '00000000-0000-4000-8000-000000000001'
-const licence = { domainData: { licenceNumber: 'L-1', status: 'active' }, recordId: 'r1', revisionIdentifier: 'v1' }
+const licence = { domainData: { licenceNumber: 'L-1', status: 'active' }, recordId: 'r1', revisionId: 'v1' }
 
 function recording(answer: () => Response = () => Response.json({ items: [licence], pageInfo: { nextCursor: 'next-1' }, count: 7 }), profile?: string) {
   const urls: URL[] = []
@@ -89,7 +89,7 @@ test('list builds the query from where, orderBy, select, top and count', async (
     },
     orderBy: 'holderName desc', select: ['licenceNumber', 'status'], top: 25, count: true,
   })
-  assert.deepEqual(page, { items: [{ id: licence.recordId, revision: licence.revisionIdentifier, data: licence.domainData }], nextCursor: 'next-1', count: 7 })
+  assert.deepEqual(page, { items: [{ id: licence.recordId, revision: licence.revisionId, data: licence.domainData }], nextCursor: 'next-1', count: 7 })
   assert.equal(urls[0]!.pathname, '/v1/records/licences')
   assert.deepEqual(query(urls[0]!), {
     accessProfile: 'licence-officer',
@@ -182,7 +182,7 @@ test('list keeps the call options and returns typed rows from a real BReg docume
   const seen: Array<{ url: URL; signal: unknown }> = []
   const facility = make(FacilityClient, { baseUrl, token: () => 'fixture', fetch: async (url, init) => {
     seen.push({ url: new URL(String(url)), signal: init?.signal })
-    return Response.json({ items: [], meta: { datasetIdentifier: 'facility-registry', recordTypeIdentifier: 'facility-assignment', registryIdentifier: 'facility-registry' },
+    return Response.json({ items: [], meta: { datasetId: 'facility-registry', recordTypeId: 'facility-assignment', registryId: 'facility-registry' },
       pageInfo: { nextCursor: null } })
   } })
   const page = await facility.list('facility-assignment', {
@@ -273,14 +273,14 @@ test('a client default the record type does not publish is refused with a messag
 })
 
 test('list and read return the same facility row and preserve the sub-collection methods', async () => {
-  const row = { recordId: holderId, revisionIdentifier: '1', domainData: { name: 'Clinic' } }
-  const meta = { datasetIdentifier: 'facility-registry', recordTypeIdentifier: 'facility', registryIdentifier: 'facility-registry' }
+  const row = { recordId: holderId, revisionId: '1', domainData: { name: 'Clinic' } }
+  const meta = { datasetId: 'facility-registry', recordTypeId: 'facility', registryId: 'facility-registry' }
   const urls: URL[] = []
   const client = make(FacilityClient, { baseUrl, token: () => 'fixture', fetch: async url => {
     const address = new URL(String(url))
     urls.push(address)
     if (address.pathname.endsWith('/operators')) {
-      return Response.json({ items: [], pageInfo: { nextCursor: null }, meta: { ...meta, recordTypeIdentifier: 'operator' } })
+      return Response.json({ items: [], pageInfo: { nextCursor: null }, meta: { ...meta, recordTypeId: 'operator' } })
     }
     return Response.json(address.pathname.endsWith(holderId) ? { data: row, meta } : { items: [row], pageInfo: { nextCursor: null }, meta })
   } })
@@ -353,8 +353,8 @@ test('an explicit list profile overrides the default when checking filters and s
 })
 
 test('read sends the default profile and lets the call override it', async () => {
-  const row = { recordId: holderId, revisionIdentifier: '1', domainData: { name: 'Clinic' } }
-  const meta = { datasetIdentifier: 'facility-registry', recordTypeIdentifier: 'facility', registryIdentifier: 'facility-registry' }
+  const row = { recordId: holderId, revisionId: '1', domainData: { name: 'Clinic' } }
+  const meta = { datasetId: 'facility-registry', recordTypeId: 'facility', registryId: 'facility-registry' }
   const urls: URL[] = []
   const client = make(FacilityClient, { baseUrl, profile: 'facility-reader', token: () => 'fixture', fetch: async url => {
     urls.push(new URL(String(url)))

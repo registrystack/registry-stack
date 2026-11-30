@@ -156,7 +156,7 @@ async fn immediate_action_observes_the_result_record() {
     let mock = Mock::start("immediate", false).await;
     mock.push({
         let mut body = support::record_body();
-        body["data"]["revisionIdentifier"] = json!("7");
+        body["data"]["revisionId"] = json!("7");
         support::MockResponse::json(StatusCode::OK, body)
             .with_header("etag", support::SERVER_ETAG)
             .with_header(

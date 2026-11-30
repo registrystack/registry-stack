@@ -271,8 +271,7 @@ to each sign-in application.
 ### Ordinary Casework routes
 
 Declare `product: casework` with a dedicated audience and choose the sign-in
-kinds allowed to call it. Session attaches only the Casework bearer. The
-runtime refuses `sourceModule`. Generated gateways forward
+kinds allowed to call it. Session attaches only the Casework bearer. Generated gateways forward
 `Registry-Source-Profile` to the check listener. Session refuses its presence,
 including an empty value, with `403 session.refused` before session lookup,
 renewal or upstream dispatch. The same rule applies to module routes that
@@ -285,50 +284,6 @@ an exact `registry-source-profile` match to the check filter's
 before dispatch and fail closed on any refusal or check error. Regenerate or
 update older configurations that omit the selector from the authorization
 request, and verify the assembled configuration before serving traffic.
-
-### Checked browser route declarations
-
-Use `gateway envoy --verify-assembled FILE --emit-checked-routes` with a
-`--checked-route ID` for every selected module. The checker reads the runtime
-once with substitution disabled, verifies the full static Envoy assembly
-against it, and emits one `PlatformSessionCheckedRoutes` JSON document. Each
-row carries the module ID, declared product, public prefix and effective
-sign-in kinds. The selected trees must be disjoint from every other Session
-module and page. The selected upstream must explicitly rewrite to `/`.
-Checked Casework route publication is withheld. Select eligible unpaired
-modules such as BReg or Document Store. The current checked-declaration schema
-and Session export exclude Casework. The TypeScript project generator still
-accepts Casework rows in historical v1alpha1 declarations for compatibility
-with projects that use the earlier Session contract. A historical declaration
-does not establish that a route is supported by the current Session runtime.
-
-Checked export requires one static HTTPS listener on a numeric IPv4 loopback
-`publicOrigin`, literal HTTPS issuer endpoints, and exact literal loopback
-Session binds matching `gateway.service`. Keep host and kept filters empty.
-Use the complete generated routes, HTTP filters, local replies and both Session
-clusters. Give every module and page, including unselected entries, its own
-single-endpoint `STATIC` cluster with `connect_timeout: 2s` and a distinct
-IPv4 loopback socket. The optional route tail holds up to 64 uniquely named
-static 404s for disjoint retired prefixes. Use ordinary `--verify-assembled`
-for a DNS origin, extra listener, host forwarding, host filters or access logs.
-
-Capture standard output in a staging file and use it only after exit 0.
-Usage errors exit 2, refused input exits 1, and operational failures exit 3.
-A sink may partially accept a write. Discard the staged file on any failure.
-The build artifact describes the verified inputs. Session, Envoy and the
-products still decide what each request can do. Before credentialed use,
-verify effective configuration, certificate trust and peer identities,
-the pinned Envoy's numeric dial behaviour, listener ownership, check isolation,
-and all onward hops on the actual deployment.
-
-The maintained consumer is `clients/typescript/checked-session-routes.ts`.
-Its conformance tests are in `clients/typescript/tests/checked-session-routes.test.ts`.
-The native exporter is exercised by
-`checked_routes_publish_only_selected_public_fields_after_verification`.
-Generate the schema with the `session-runtime-schema` example and regenerate
-the example by setting `REGISTRY_SESSION_UPDATE_CHECKED_ROUTES_EXAMPLE=1` for
-`checked_route_example_matches_emission`. Run it without that setting to check
-drift.
 
 ### The public origin
 
@@ -377,10 +332,8 @@ it does not try to model the rest of Envoy.
   connection manager's `local_reply_config`, as generated and in order: a 503 from
   a failed check (`UAEX`), then a 503 with an upstream failure flag on a request
   path under `/session/`. Envoy uses the first mapper that matches. A host route's
-  503 matches neither. A paired public connection manager keeps only those two
-  mappers and omits `body_format` to preserve marked Session problem answers.
-  On an unpaired connection manager, a later mapper may not answer with a 3xx
-  status or add the answer marker.
+  503 matches neither. A later mapper may not answer with a 3xx status or add
+  the answer marker.
 - **Routes.** The generated routes go first, as generated and in order, in a
   virtual host of their own whose only domain is the public authority. Envoy picks
   that virtual host for the authority in any case, so the routes do not match on

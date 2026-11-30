@@ -2131,7 +2131,7 @@ async fn answer(
                             let native = done
                                 .message
                                 .body
-                                .get("revisionIdentifier")
+                                .get("revisionId")
                                 .and_then(Value::as_str)?;
                             let codec = state.codec.as_ref()?;
                             crate::govstack::write::wrap_validator(native, context, codec).ok()
@@ -3784,7 +3784,7 @@ pub(crate) fn corpus_refusal(refusal: CallerRefusal) -> Response {
 
 /// The members of a record a route may wrap its domain fields in, beside the
 /// source's identifiers.
-const RECORD_WRAPPER_MEMBERS: [&str; 3] = ["recordId", "revisionIdentifier", "domainData"];
+const RECORD_WRAPPER_MEMBERS: [&str; 3] = ["recordId", "revisionId", "domainData"];
 
 /// A record as the facade serves it, checked against the closed schema of
 /// the bound record type. A route may end with a record that wraps its domain
@@ -3848,7 +3848,7 @@ fn schema_bound_disclosed_parts(
         && map
             .keys()
             .all(|key| RECORD_WRAPPER_MEMBERS.contains(&key.as_str()))
-        && map.get("revisionIdentifier").is_none_or(Value::is_string);
+        && map.get("revisionId").is_none_or(Value::is_string);
     let (Some(domain), Some(Value::String(identifier))) =
         (map.get("domainData"), map.get("recordId"))
     else {
@@ -6317,7 +6317,7 @@ mod tests {
     fn a_wrapped_record_discloses_only_its_declared_domain_fields() {
         let wrapped = json!({
             "recordId": "r1",
-            "revisionIdentifier": "v1",
+            "revisionId": "v1",
             "domainData": { "name": "A" }
         });
         assert_eq!(
@@ -6326,7 +6326,7 @@ mod tests {
         );
         let legacy = json!({
             "recordIdentifier": "r1",
-            "revisionIdentifier": "v1",
+            "revisionId": "v1",
             "domainData": { "name": "A" }
         });
         assert!(

@@ -8,7 +8,7 @@
 // tracking ID and `domainData` from the event index members the bound
 // project declares: event_id, tracking_id, status, event_type, and
 // date_of_event. The reply carries no revision stamp, so the record
-// carries no `revisionIdentifier`.
+// carries no `revisionId`.
 //
 // Declarations are configured per OpenCRVS deployment, so which declaration
 // leaves a record exposes is the project's decision: the

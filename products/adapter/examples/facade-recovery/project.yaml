@@ -11,7 +11,7 @@ project:
 profile:
   id: breg-records
   version: "1"
-  digest: sha256:4c2e7f064355b4d34434b21cb7a7ffe1fa6be19f5258009be458255c382603a5
+  digest: sha256:b4114149df6a52b2598bcdc7e03a80a47bab6ebc3cc105edd4258904123cdb67
 pack:
   id: facade-recovery-reference
   version: "1"
@@ -37,5 +37,5 @@ accessProfiles:
     operations: [records-create]
     recordTypes: [person]
 parameterizedParts:
-  registryIdentifier: facade-recovery-reference
-  datasetIdentifier: people
+  registryId: facade-recovery-reference
+  datasetId: people

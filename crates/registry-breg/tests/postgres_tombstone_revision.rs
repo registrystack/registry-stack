@@ -733,7 +733,7 @@ fn response_id(outcome: &MutationOutcome) -> String {
 fn response_revision(outcome: &MutationOutcome) -> i64 {
     let body: Value =
         serde_json::from_slice(outcome.response().body()).expect("mutation response is JSON");
-    body["data"]["revisionIdentifier"]
+    body["data"]["revisionId"]
         .as_str()
         .and_then(|value| value.parse::<i64>().ok())
         .expect("response includes revision")

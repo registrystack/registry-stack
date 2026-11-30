@@ -12,7 +12,7 @@
 #
 # The closed slot vocabulary carries `record`, `records`, `recordType`,
 # `recordId`, `nextCursor`, and `requestId`. Record v1's
-# `meta.registryIdentifier` and `meta.datasetIdentifier` are deployment
+# `meta.registryId` and `meta.datasetId` are deployment
 # values (BReg fills them from the service configuration and the entity's
 # primary dataset), not engine slots, so they are declared as
 # `parameterizedParts`: the engine writes the deployment's values over the
@@ -23,7 +23,7 @@
 # The record is served as Registry Record v1 holds it: `itemEnvelope` places
 # the source's record identifier beside the record's domain fields, so a
 # route that returns a record without an identifier is a disclosure violation
-# at the call. `revisionIdentifier` is not a slot of the item envelope yet.
+# at the call. `revisionId` is not a slot of the item envelope yet.
 apiVersion: id.registrystack.org/formats/adapter/profile/v1alpha1
 kind: AdapterProfile
 id: breg-records
@@ -36,7 +36,7 @@ operations:
       - type
     recordTypeParameter: type
     itemEnvelope: '{"recordId": "{{recordId}}", "domainData": {{record}}}'
-    responseEnvelope: '{"items": {{records}}, "pageInfo": {"nextCursor": "{{?nextCursor}}"}, "meta": {"registryIdentifier": "registryIdentifier", "datasetIdentifier": "datasetIdentifier", "recordTypeIdentifier": "{{recordType}}"}}'
+    responseEnvelope: '{"items": {{records}}, "pageInfo": {"nextCursor": "{{?nextCursor}}"}, "meta": {"registryId": "registryId", "datasetId": "datasetId", "recordTypeId": "{{recordType}}"}}'
     pagination:
       cursorParameter: cursor
       pageSizeParameter: limit
@@ -51,7 +51,7 @@ operations:
     recordTypeParameter: type
     recordIdParameter: record_id
     itemEnvelope: '{"recordId": "{{recordId}}", "domainData": {{record}}}'
-    responseEnvelope: '{"data": {{record}}, "meta": {"registryIdentifier": "registryIdentifier", "datasetIdentifier": "datasetIdentifier", "recordTypeIdentifier": "{{recordType}}"}}'
+    responseEnvelope: '{"data": {{record}}, "meta": {"registryId": "registryId", "datasetId": "datasetId", "recordTypeId": "{{recordType}}"}}'
   - id: records-create
     method: POST
     path: /v1/records/{type}
@@ -60,7 +60,7 @@ operations:
     recordTypeParameter: type
     successStatus: 201
     requestEnvelope: '{"data": {"recordId": "{{recordId}}", "domainData": {{record}}}}'
-    responseEnvelope: '{"data": {{record}}, "meta": {"registryIdentifier": "registryIdentifier", "datasetIdentifier": "datasetIdentifier", "recordTypeIdentifier": "{{recordType}}"}}'
+    responseEnvelope: '{"data": {{record}}, "meta": {"registryId": "registryId", "datasetId": "datasetId", "recordTypeId": "{{recordType}}"}}'
   - id: records-update
     method: PUT
     path: /v1/records/{type}/{record_id}
@@ -70,7 +70,7 @@ operations:
     recordTypeParameter: type
     recordIdParameter: record_id
     requestEnvelope: '{"data": {"recordId": "{{recordId}}", "domainData": {{record}}}}'
-    responseEnvelope: '{"data": {{record}}, "meta": {"registryIdentifier": "registryIdentifier", "datasetIdentifier": "datasetIdentifier", "recordTypeIdentifier": "{{recordType}}"}}'
+    responseEnvelope: '{"data": {{record}}, "meta": {"registryId": "registryId", "datasetId": "datasetId", "recordTypeId": "{{recordType}}"}}'
   - id: records-patch
     method: PATCH
     path: /v1/records/{type}/{record_id}
@@ -80,7 +80,7 @@ operations:
     recordTypeParameter: type
     recordIdParameter: record_id
     requestEnvelope: '{"data": {{record}}}'
-    responseEnvelope: '{"data": {{record}}, "meta": {"registryIdentifier": "registryIdentifier", "datasetIdentifier": "datasetIdentifier", "recordTypeIdentifier": "{{recordType}}"}}'
+    responseEnvelope: '{"data": {{record}}, "meta": {"registryId": "registryId", "datasetId": "datasetId", "recordTypeId": "{{recordType}}"}}'
 problems:
   - code: source.upstream-error
     status: 502
@@ -169,13 +169,13 @@ problems:
     classes: [facade]
 problemEnvelope: '{"title": "{{problemTitle}}", "status": {{status}}, "detail": "{{?problemDetail}}", "code": "{{problemCode}}", "data": {{?problemData}}}'
 parameterizedParts:
-  - name: registryIdentifier
+  - name: registryId
     description: >-
       The registry identifier this deployment serves in the Registry Record
       v1 meta block. The engine writes the deployment's declared value over
       the envelope members of this name at instantiation; the literal in the
       envelope template stands in for that member until then.
-  - name: datasetIdentifier
+  - name: datasetId
     description: >-
       The dataset identifier this deployment serves in the Registry Record
-      v1 meta block, as `registryIdentifier` above.
+      v1 meta block, as `registryId` above.

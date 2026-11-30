@@ -102,11 +102,11 @@ fn feature(geometry: Value) -> Value {
 }
 
 fn record() -> Value {
-    json!({"recordId":RECORD_ID,"revisionIdentifier":"1","domainData":{"label":"one"}})
+    json!({"recordId":RECORD_ID,"revisionId":"1","domainData":{"label":"one"}})
 }
 
 fn meta() -> Value {
-    json!({"registryIdentifier":"registry","datasetIdentifier":"dataset","recordTypeIdentifier":"company"})
+    json!({"registryId":"registry","datasetId":"dataset","recordTypeId":"company"})
 }
 
 fn response(media: &str, value: Value, link: bool, etag: bool) -> Response<Body> {

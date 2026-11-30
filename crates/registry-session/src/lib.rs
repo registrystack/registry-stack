@@ -136,22 +136,6 @@ pub fn command() -> Command {
                                      runtime file generates",
                                 )
                                 .value_parser(value_parser!(PathBuf)),
-                        )
-                        .arg(
-                            Arg::new("emit-checked-routes")
-                                .long("emit-checked-routes")
-                                .action(ArgAction::SetTrue)
-                                .requires_all(["verify-assembled", "checked-route"])
-                                .conflicts_with_all(["out", "check"])
-                                .help("Emit checked public route metadata after assembled verification"),
-                        )
-                        .arg(
-                            Arg::new("checked-route")
-                                .long("checked-route")
-                                .value_name("ID")
-                                .action(ArgAction::Append)
-                                .requires("emit-checked-routes")
-                                .help("Select one declared Session module for the checked declaration"),
                         ),
                 ),
         )
@@ -170,37 +154,6 @@ mod tests {
     #[test]
     fn the_command_is_well_formed() {
         command().debug_assert();
-    }
-
-    #[test]
-    fn checked_export_requires_assembly_and_selection_together() {
-        let envoy = ["--runtime-config", "/r.yaml", "gateway", "envoy"];
-        let with = |extra: &[&str]| parses(&[&envoy[..], extra].concat());
-        assert!(with(&[
-            "--verify-assembled",
-            "/e.yaml",
-            "--emit-checked-routes",
-            "--checked-route",
-            "registry"
-        ]));
-        assert!(!with(&[
-            "--verify-assembled",
-            "/e.yaml",
-            "--emit-checked-routes"
-        ]));
-        assert!(!with(&[
-            "--verify-assembled",
-            "/e.yaml",
-            "--checked-route",
-            "registry"
-        ]));
-        assert!(!with(&[
-            "--out",
-            "/fragments",
-            "--emit-checked-routes",
-            "--checked-route",
-            "registry"
-        ]));
     }
 
     #[test]

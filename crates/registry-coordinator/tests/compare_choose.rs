@@ -808,8 +808,8 @@ fn a_step_output_is_read_through_the_same_reference() {
     let definition = load(&project).unwrap();
     let record = |area: Value| {
         json!({
-            "data": {"recordId": "farm-1", "revisionIdentifier": "1", "domainData": {"areaHectares": area}},
-            "meta": {"registryIdentifier": "r", "datasetIdentifier": "d", "recordTypeIdentifier": "e"}
+            "data": {"recordId": "farm-1", "revisionId": "1", "domainData": {"areaHectares": area}},
+            "meta": {"registryId": "r", "datasetId": "d", "recordTypeId": "e"}
         })
     };
     let outputs = |area: Value| BTreeMap::from([("read".to_owned(), record(area))]);
@@ -886,8 +886,8 @@ replies:
   read:
   - type: success
     value:
-      meta: {{registryIdentifier: r, datasetIdentifier: d, recordTypeIdentifier: e}}
-      data: {{recordId: farm-1, revisionIdentifier: '1', domainData: {domain_data}}}
+      meta: {{registryId: r, datasetId: d, recordTypeId: e}}
+      data: {{recordId: farm-1, revisionId: '1', domainData: {domain_data}}}
 expect:
   path: [{path}]
   state: completed

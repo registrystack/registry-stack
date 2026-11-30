@@ -1,14 +1,14 @@
 {
   "data": {
     "recordId": "company-123",
-    "revisionIdentifier": "42",
+    "revisionId": "42",
     "domainData": {
       "recordId": "must-not-appear-here"
     }
   },
   "meta": {
-    "registryIdentifier": "business-registry",
-    "datasetIdentifier": "legal-entities",
-    "recordTypeIdentifier": "company"
+    "registryId": "business-registry",
+    "datasetId": "legal-entities",
+    "recordTypeId": "company"
   }
 }

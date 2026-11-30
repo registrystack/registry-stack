@@ -69,8 +69,8 @@ async fn the_first_page_comes_back_shaped_with_a_sealed_cursor() {
     // The fixture records the profile's stand-in text; the deployment's
     // own values replace it.
     let mut meta = expected["meta"].clone();
-    meta["registryIdentifier"] = json!("dhis2-tracker-registry");
-    meta["datasetIdentifier"] = json!("persons");
+    meta["registryId"] = json!("dhis2-tracker-registry");
+    meta["datasetId"] = json!("persons");
     assert_eq!(body["meta"], meta);
     let cursor = cursor_of(&body);
     assert!(cursor.len() > 20, "the cursor is sealed, not a page number");
@@ -145,7 +145,7 @@ async fn the_last_page_carries_no_cursor() {
     assert_eq!(status, 200, "{last}");
     assert_eq!(last["items"].as_array().map(Vec::len), Some(5));
     assert_eq!(last["pageInfo"], json!({}));
-    assert_eq!(last["meta"]["recordTypeIdentifier"], "person");
+    assert_eq!(last["meta"]["recordTypeId"], "person");
 }
 
 #[tokio::test]
@@ -294,8 +294,8 @@ async fn a_part_value_with_a_quote_a_backslash_and_braces_renders_as_text() {
     let project = std::fs::read_to_string(&project_path).expect("the project is readable");
     let hostile = r#"civil "registry" \ {{record}}"#;
     let edited = project.replace(
-        "registryIdentifier: dhis2-tracker-registry",
-        &format!("registryIdentifier: '{hostile}'"),
+        "registryId: dhis2-tracker-registry",
+        &format!("registryId: '{hostile}'"),
     );
     assert_ne!(edited, project, "the part is where the test expects it");
     std::fs::write(&project_path, edited).expect("write the project");
@@ -305,8 +305,8 @@ async fn a_part_value_with_a_quote_a_backslash_and_braces_renders_as_text() {
     let (status, _, body) = served.get("/v1/records/person?limit=5", Some(&token));
 
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["meta"]["registryIdentifier"], hostile);
-    assert_eq!(body["meta"]["datasetIdentifier"], "persons");
+    assert_eq!(body["meta"]["registryId"], hostile);
+    assert_eq!(body["meta"]["datasetId"], "persons");
     assert_eq!(body["items"], expected["items"]);
 }
 

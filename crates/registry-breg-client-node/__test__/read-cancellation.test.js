@@ -9,8 +9,8 @@ const { BaseRegistryClient, BaseRegistryClientError } = process.env.BREG_CLIENT_
 
 const id = '00000000-0000-4000-8000-000000000001';
 const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
-const meta = { registryIdentifier: 'registry', datasetIdentifier: 'dataset', recordTypeIdentifier: 'company' };
-const record = { recordId: id, revisionIdentifier: '1', domainData: { label: 'synthetic' } };
+const meta = { registryId: 'registry', datasetId: 'dataset', recordTypeId: 'company' };
+const record = { recordId: id, revisionId: '1', domainData: { label: 'synthetic' } };
 const link = '<https://id.registrystack.org/profiles/registry-record/v1>; rel="profile", </v1/schemas/company>; rel="describedby"';
 async function until(check, message) {
   for (let i = 0; i < 100; i++) { if (check()) return; await delay(10); }

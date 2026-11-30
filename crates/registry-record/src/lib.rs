@@ -29,11 +29,11 @@ const INFRASTRUCTURE_MEMBERS: &[&str] = &[
     "items",
     "pageInfo",
     "meta",
-    "registryIdentifier",
-    "datasetIdentifier",
-    "recordTypeIdentifier",
+    "registryId",
+    "datasetId",
+    "recordTypeId",
     "recordId",
-    "revisionIdentifier",
+    "revisionId",
     "domainData",
     "nextCursor",
 ];
@@ -132,7 +132,7 @@ impl schemars::JsonSchema for RegistryRecordJsonLdContext {
 #[serde(rename_all = "camelCase")]
 pub struct RegistryRecord {
     pub record_id: String,
-    pub revision_identifier: String,
+    pub revision_id: String,
     pub domain_data: BTreeMap<String, Value>,
     /// Product-owned record members, retained without interpretation.
     #[serde(flatten)]
@@ -145,9 +145,9 @@ pub struct RegistryRecord {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RegistryRecordMeta {
-    pub registry_identifier: String,
-    pub dataset_identifier: String,
-    pub record_type_identifier: String,
+    pub registry_id: String,
+    pub dataset_id: String,
+    pub record_type_id: String,
     /// Product-owned response metadata, retained without interpretation.
     #[serde(flatten)]
     pub extensions: BTreeMap<String, Value>,
@@ -387,14 +387,11 @@ fn decode_record(value: Value, path: &str) -> Result<RegistryRecord, RegistryRec
     let mut record = require_object(value, path)?;
     reject_misplaced_infrastructure(
         &record,
-        &["recordId", "revisionIdentifier", "domainData"],
+        &["recordId", "revisionId", "domainData"],
         path,
     )?;
-    if record.contains_key("recordIdentifier") {
-        return Err(invalid(format!("{path} contains a retired record member")));
-    }
     let record_id = take_identifier(&mut record, "recordId", path)?;
-    let revision_identifier = take_identifier(&mut record, "revisionIdentifier", path)?;
+    let revision_id = take_identifier(&mut record, "revisionId", path)?;
     let domain_data_path = format!("{path}.domainData");
     let domain_data = require_object(
         take_required(&mut record, "domainData", path)?,
@@ -403,7 +400,7 @@ fn decode_record(value: Value, path: &str) -> Result<RegistryRecord, RegistryRec
     reject_misplaced_infrastructure(&domain_data, &[], &domain_data_path)?;
     Ok(RegistryRecord {
         record_id,
-        revision_identifier,
+        revision_id,
         domain_data: into_extensions(domain_data),
         extensions: into_extensions(record),
     })
@@ -414,19 +411,19 @@ fn decode_meta(value: Value) -> Result<RegistryRecordMeta, RegistryRecordDecodeE
     reject_misplaced_infrastructure(
         &meta,
         &[
-            "registryIdentifier",
-            "datasetIdentifier",
-            "recordTypeIdentifier",
+            "registryId",
+            "datasetId",
+            "recordTypeId",
         ],
         "meta",
     )?;
-    let registry_identifier = take_identifier(&mut meta, "registryIdentifier", "meta")?;
-    let dataset_identifier = take_identifier(&mut meta, "datasetIdentifier", "meta")?;
-    let record_type_identifier = take_identifier(&mut meta, "recordTypeIdentifier", "meta")?;
+    let registry_id = take_identifier(&mut meta, "registryId", "meta")?;
+    let dataset_id = take_identifier(&mut meta, "datasetId", "meta")?;
+    let record_type_id = take_identifier(&mut meta, "recordTypeId", "meta")?;
     Ok(RegistryRecordMeta {
-        registry_identifier,
-        dataset_identifier,
-        record_type_identifier,
+        registry_id,
+        dataset_id,
+        record_type_id,
         extensions: into_extensions(meta),
     })
 }

@@ -238,6 +238,6 @@ entries:
         pageInfo:
           nextCursor: "AZ-QW0He7xnlzHwsY_MoY3HaOSJkEzSnOof3k1fkUIdttZLapuyZGtNI5kAyIdKfRTrIRt-gvKFpw19bV08"
         meta:
-          registryIdentifier: dhis2-tracker-registry
-          datasetIdentifier: persons
-          recordTypeIdentifier: person
+          registryId: dhis2-tracker-registry
+          datasetId: persons
+          recordTypeId: person

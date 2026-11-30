@@ -76,6 +76,44 @@ async fn receiver(server: &MockServer, response: ResponseTemplate) {
 }
 
 #[tokio::test]
+async fn list_reaches_the_configured_origin_in_a_proxy_environment() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let token = root.path().join("token");
+    fs::write(&token, TOKEN).unwrap();
+    Mock::given(method("GET"))
+        .and(path("/v1/runs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"runs":[]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let origin = server.uri();
+    let output = tokio::task::spawn_blocking(move || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"));
+        for name in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+            command.env(name, "http://127.0.0.1:0");
+        }
+        command
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .args(["--format", "json", "list", "--url", &origin, "--token-file"])
+            .arg(token)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["runs"], json!([]));
+}
+
+#[tokio::test]
 async fn list_forwards_the_opaque_cursor_and_state_and_attention_filters() {
     let server = MockServer::start().await;
     let root = tempfile::tempdir().unwrap();

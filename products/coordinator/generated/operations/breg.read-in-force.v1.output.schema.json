@@ -1,11 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "The record in force on the date, with the Coordinator's own observation\ntime. `asOf` is the requested date, not a BReg echo.",
-  "not": {
-    "required": [
-      "recordIdentifier"
-    ]
-  },
   "properties": {
     "asOf": {
       "format": "date",
@@ -22,13 +17,13 @@
     "recordId": {
       "type": "string"
     },
-    "revisionIdentifier": {
+    "revisionId": {
       "type": "string"
     }
   },
   "required": [
     "recordId",
-    "revisionIdentifier",
+    "revisionId",
     "domainData",
     "asOf",
     "observedAt"

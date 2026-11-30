@@ -21,7 +21,7 @@
 - `evidencectl client contracts fetch` accepts `--posture`.
 - `evidencectl request prepare` accepts `--posture` with `--profile`.
 
-- `evidencectl init --starter` copies the development plan and the scenario file it names.
+- `evidencectl init --starter` copies the development plan and the journey named by `journeyFile`.
 
 - BREAKING: Evidence declares inbound token issuers under `authentication.oidc.issuers`. Each entry owns its issuer URL, audience, key source, HTTP policy, algorithms, token lifetime, revoked key IDs, client admission, assertion authorities and TLS trust profile. `accessTokenType` selects the media type and accepts both RFC 9068 spellings by default. Migration: Move these settings into a named issuer entry and replace `tokenTypes` with `accessTokenType: at+jwt`.
 - Evidence accepts a token without a caller kind as an unspecified caller when the token has an applicable scope. That caller can reach profiles and grant ceilings that pin no kind.
@@ -58,22 +58,21 @@
   through the TypeScript client. The allowed origins and methods, the refusal of
   credentials, and every other route are unchanged.
 
-- `evidence doctor` judges secret files with the runtime's rule. It no
+- `evidencectl doctor` judges secret files with the runtime's rule. It no
   longer demands exactly `0400` or `0600`, and it accepts a link chain that
-  stays inside the secret root. It still requires a secret root that group
-  and other cannot reach, as the runtime does.
+  stays inside the secret root. The secret root itself must have group and other write bits clear.
 
 - Evidence counts every `401`, `403` and `429` answer by the check that failed
   in `evidence_request_refusals_total{check}` on the private metrics listener,
   and writes one `request refused` log line with the check and the request's
   trace id, at most five per check per minute. In production posture, no
   response status, header or body changes.
-- Evidence OID4VCI and Evidence OID4VP count each refused request in
+- BREAKING: Evidence OID4VCI and Evidence OID4VP count each refused request in
   `evidence_oid4vci_request_refusals_total{check}` and
   `evidence_oid4vp_request_refusals_total{check}`, published at zero for every
   check, and log it once as `request refused` with the failed check, at most
   five lines per check per minute. This bounded `INFO` line replaces the
-  key-source `WARN` line of both services: alert on the counter under
+  key-source `WARN` line of both services. Migration: Alert on the counter under
   `key-source-unavailable` instead. Production responses are unchanged.
 - Evidence names the refusal check more precisely, with no change to any
   production answer. An expired task grant counts under `task-grant-expired` at the
@@ -102,12 +101,12 @@
   example `[::ffff:127.0.0.1]`, for a plain-HTTP base URL or OpenAPI URL, as
   the shared loopback rule does. The name `localhost` is still refused there.
 
-- BREAKING (experimental surface): `evidencectl check` and `evidencectl package`
+- BREAKING: On the experimental surface, `evidencectl check` and `evidencectl package`
   refuse a `publicCheck` definition whose Source facts schema states more than
   types (`public-check-facts-content`). A bound, a pattern, a vocabulary or a
   non-empty `required` list would fail one record's content before the check
   code is compared, and the resulting `503 source.unavailable` would show a
-  caller without the code that the record exists. Keep only `type` on each
+  caller without the code that the record exists. Migration: Keep only `type` on each
   fact and check content in the derive Function. The diagnostic names the
   first such member as a JSON pointer. The runtime bundle loader does not
   repeat this check. For a BReg Source, export it with

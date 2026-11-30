@@ -54,8 +54,6 @@ platform. The release manifest records the published container images and their 
   The source tree carries an unsupported reference Helm chart for a single-server K3s installation.
   It is not part of any release.
   The Base Registry Engine (BReg) quickstart publishes its container ports on loopback only.
-  On Linux, its short-lived development key listener binds every interface while it runs and
-  serves only a public key.
 
 {/* Evidence: release/scripts/release_candidate.py, _release_payload_inventory and _candidate_image_names;
     release/scripts/release_roster.py; release/glibc-floor.env;

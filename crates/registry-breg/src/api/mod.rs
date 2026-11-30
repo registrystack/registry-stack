@@ -6345,10 +6345,10 @@ mod held_body_encryption_tests {
         json!({
             "data": {
                 "recordId": RECORD_ID,
-                "revisionIdentifier": "1",
+                "revisionId": "1",
                 "domainData": domain_data
             },
-            "meta": {"registryIdentifier": "held-encryption"}
+            "meta": {"registryId": "held-encryption"}
         })
     }
 

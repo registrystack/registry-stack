@@ -167,7 +167,7 @@ scripts:
   - path: scripts/next-page-token.rhai
     digest: sha256:e02ae84c5267fccc377ee4beb74ae45dc4b9f8e66fe3fe6b26c6eb43a9987d12
   - path: scripts/to-records.rhai
-    digest: sha256:9ab29e1460018a3621c78f90532380fa71b0c2b65fbd163320ea056aa961da9d
+    digest: sha256:4b6ebe4f098d3b09a82447c6609e3100704f81a8d2b621b9dfdbd79b0fdbc452
 capabilities:
   components:
     - http

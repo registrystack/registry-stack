@@ -2,11 +2,6 @@
   "$defs": {
     "Provenance": {
       "description": "Where a record came from and when the workflow looked at it.\n\n`observedAt` is the Coordinator's clock when the read returned. It says when\nthe workflow looked, not when the fact became true.",
-      "not": {
-        "required": [
-          "recordIdentifier"
-        ]
-      },
       "properties": {
         "observedAt": {
           "format": "date-time",
@@ -15,13 +10,13 @@
         "recordId": {
           "type": "string"
         },
-        "revisionIdentifier": {
+        "revisionId": {
           "type": "string"
         }
       },
       "required": [
         "recordId",
-        "revisionIdentifier",
+        "revisionId",
         "observedAt"
       ],
       "type": "object"
@@ -29,11 +24,6 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "The one record a lookup resolved, with its provenance.",
-  "not": {
-    "required": [
-      "recordIdentifier"
-    ]
-  },
   "properties": {
     "domainData": {
       "additionalProperties": true,
@@ -45,13 +35,13 @@
     "recordId": {
       "type": "string"
     },
-    "revisionIdentifier": {
+    "revisionId": {
       "type": "string"
     }
   },
   "required": [
     "recordId",
-    "revisionIdentifier",
+    "revisionId",
     "domainData",
     "provenance"
   ],

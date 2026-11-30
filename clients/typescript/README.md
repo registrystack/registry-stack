@@ -726,7 +726,7 @@ if (page.nextCursor !== null) {
 - Sub-collection lists use `call` by operation ID or their generated page method.
 
 Each item is `{ id, revision, data }`. The fields come from the record's
-`recordId`, `revisionIdentifier` and `domainData`. Pass the row ID to
+`recordId`, `revisionId` and `domainData`. Pass the row ID to
 `read` to load the detail page in the same shape.
 
 ```ts

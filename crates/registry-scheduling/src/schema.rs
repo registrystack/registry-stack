@@ -98,10 +98,6 @@ fn install_runtime_constraints(schema: &mut Value) {
         Value::String(registry_platform_audit::ABSOLUTE_AUDIT_PATH_PATTERN.to_owned()),
     );
     set_audit_destination_constraints(schema);
-    if let Some(reminder) = schema.pointer_mut("/$defs/ReminderDestinationConfig") {
-        reminder["properties"]["transport"]["not"] =
-            serde_json::json!({"const": "private-network-plaintext"});
-    }
     // The shared block also admits the keyword `unrestricted`, which this
     // runtime refuses in every mode, so the member is restated as the list.
     if let Some(clients) = schema.pointer_mut("/$defs/IssuerConfig/properties/allowedClients") {
@@ -172,7 +168,8 @@ fn set_definition_property(
 mod tests {
     use super::*;
     use crate::config::{
-        reads_block, DestinationsConfig, RetentionConfig, MAX_HOOK_DESTINATIONS,
+        reads_block, DestinationsConfig, ReminderDestinationConfig, RetentionConfig,
+        MAX_HOOK_DESTINATIONS,
         MAX_RECEIPT_RETENTION_DAYS,
     };
     use crate::operational::{OperationalProjectionConfig, OperationalResourceScope};
@@ -699,7 +696,7 @@ mod tests {
     }
 
     #[test]
-    fn reminder_schema_refuses_private_plaintext_even_with_ranges() {
+    fn reminder_schema_and_reader_refuse_explicit_transport() {
         let documents = runtime_documents().unwrap();
         let schema: Value = serde_json::from_str(&documents[RUNTIME_SCHEMA_FILE]).unwrap();
         let reminder = serde_json::json!({
@@ -712,30 +709,23 @@ mod tests {
             .compile(&reminder)
             .unwrap();
         let mut binding = serde_json::json!({
-            "url": "http://receiver.example.test/reminders",
+            "url": "https://receiver.example.test/reminders",
             "hmacSha256KeyRef": "secret:file/reminder-key",
-            "transport": "private-network-plaintext"
-        });
-        assert!(!validator.is_valid(&binding));
-        binding["allowedPrivateCidrs"] = serde_json::json!([]);
-        assert!(!validator.is_valid(&binding));
-        binding["allowedPrivateCidrs"] = serde_json::json!(["10.20.0.0/24"]);
-        assert!(!validator.is_valid(&binding));
-        binding["purposes"] = serde_json::json!({
-            "reminder": {
-                "url": "http://receiver.example.test/purpose",
-                "hmacSha256KeyRef": "secret:file/purpose-key"
+            "allowedPrivateCidrs": ["10.20.0.0/24"],
+            "purposes": {
+                "reminder": {
+                    "url": "https://receiver.example.test/purpose",
+                    "hmacSha256KeyRef": "secret:file/purpose-key",
+                }
             }
         });
-        assert!(!validator.is_valid(&binding));
-        binding.as_object_mut().unwrap().remove("transport");
-        binding
-            .as_object_mut()
-            .unwrap()
-            .remove("allowedPrivateCidrs");
-        binding["url"] = "https://receiver.example.test/reminders".into();
-        binding["purposes"]["reminder"]["url"] = "https://receiver.example.test/purpose".into();
         assert!(validator.is_valid(&binding));
+        assert!(reads_block::<ReminderDestinationConfig>(&binding));
+        for transport in ["verified-tls", "loopback-plaintext", "private-network-plaintext"] {
+            binding["transport"] = transport.into();
+            assert!(!validator.is_valid(&binding), "{transport}");
+            assert!(!reads_block::<ReminderDestinationConfig>(&binding), "{transport}");
+        }
     }
 
     #[test]

@@ -1,4 +1,8 @@
-# DHIS2 Tracker deployment project
+# DHIS2 Tracker legacy conformance snapshot
+
+This legacy conformance snapshot preserves the closed `bundle/`, including
+`SHA256SUMS`, and the companion `runtime.yaml`. Keep them unchanged.
+For a new integration, start with the [DHIS2 Tracker source recipe](../../../../source-recipes/dhis2-tracker/README.md).
 
 This complete target bundle uses two DHIS2 Tracker programmes for two separate
 minimum-disclosure requirements:
@@ -13,46 +17,10 @@ family, and fixtures. A caller authorized for one learns nothing about the
 other. Both routes come from the `dhis2-tracker` example Adapter pack, and
 the bundle captures that pack and every pinned artifact by digest.
 
-The reviewed governance bundle is under `bundle/`. Process-local paths,
-listener settings, and the private-CA file binding are in `runtime.yaml`.
-Deployments review and mount both files read-only, but staging and production
-may use different runtime files without changing evidence semantics.
-
-Before deployment, the operator changes only:
-
-- `.example` OIDC and DHIS2 hosts;
-- issuer, provider, trust-domain, framework, evidence-type, and concept URIs;
-- authority tags and purposes;
-- the referenced secret files; and
-- the runtime paths, listener binding, and private-CA bundle file.
-
-## An example pack, not your pack
-
-The `dhis2-tracker` pack is an example. Its DHIS2 programme, organisation unit,
-attribute and programme-stage UIDs (`Prg00000001`, `Prg00000002`, `Org00000001`,
-`Dob00000001`, `Rst00000001`, `Vfr00000001` and `Vun00000001`) are fixture
-values. They are constants in `pack.yaml` and `scripts/evidence.rhai`, and the
-bundle has no setting that changes them. Against a real DHIS2 instance every
-lookup would find no tracked entity and answer `unresolved`.
-
-This is deliberate: pack constants are digest-covered, so a bundle author cannot
-widen the provider query without a pack review. The consequence is that each
-deployment publishes its own pack. To do that:
-
-1. Copy `products/adapter/packs/dhis2-tracker/` into your own
-   `EvidenceProject` and give the copy a new pack `id`.
-2. Replace the fixture UIDs in `pack.yaml` and `scripts/evidence.rhai` with your
-   deployment's, and update the matching sanitized fixtures.
-3. Review the restriction rule below. The example reads an enrollment with no
-   restriction event as unrestricted; change the route if your programme cannot
-   adopt that rule.
-4. Run `evidencectl check`, `evidencectl test` and `evidencectl package` as in
-   [the authoring workflow](../CONFIG.md#authoring-and-production-build-workflow).
-   Packaging captures your pack and pins its new digest, so you do not edit
-   the files under `bundle/adapter-packs/` or their digests by hand.
-
-The bundle in this directory then stays a reference for the rest of the
-configuration. It is not a deployable bundle until you replace the pack.
+The snapshot captures fixture-specific DHIS2 programme, organisation unit,
+attribute and programme-stage identifiers. Those identifiers are digest-covered
+pack constants. The source recipe shows how to review provider identifiers and
+test a source binding in an editable project.
 
 ## Shared lookup shape
 
@@ -116,10 +84,9 @@ rejected as `derivation_input_error` rather than signed as expired.
 
 The professional-licence pack route explicitly treats an enrollment with no
 restriction event as unrestricted. This is reviewed, digest-covered route
-policy rather than an inference made by the Evidence bundle. A deployment that
-cannot adopt that rule must publish its own pack, as described above; it cannot
-change the result through runtime configuration. Evidence has no third state to
-sign: a missing signal must either have a governed reading or stop the
+policy rather than an inference made by the Evidence bundle. If your programme
+uses a different rule, encode it in your reviewed source pack. Evidence has
+no third state to sign: a missing signal must either have a governed reading or stop the
 assertion.
 
 ## Secrets
@@ -145,12 +112,3 @@ key material of at least 32 bytes each; they are not base64-decoded. Production
 signing uses the pinned P-256 version in Transit through the workload-local
 Unix-socket proxy. Evidence receives no provider token or private signing key.
 No secret value is stored in this project.
-
-Author with synthetic fixtures first, then promote the same reviewed `bundle/`
-bytes through staging and production. Bind environment-specific runtime paths,
-credentials, private CA, public signing key, and pinned Transit version in each
-environment. Staging must
-verify the configured `at+jwt` header and claims, readiness, one approved
-synthetic source lookup per requirement, audit durability, and JWS
-verification. See the
-[authoring and production-build workflow](../CONFIG.md#authoring-and-production-build-workflow).

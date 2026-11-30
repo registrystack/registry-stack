@@ -227,7 +227,7 @@ async fn bounded_update_retains_current_history_and_appends_migration_revision()
     .await;
     assert_eq!(created_revision.status(), StatusCode::OK);
     let created_revision = body_json(created_revision).await;
-    assert_eq!(created_revision["items"][0]["revisionIdentifier"], "1");
+    assert_eq!(created_revision["items"][0]["revisionId"], "1");
     assert_eq!(created_revision["items"][0]["mutationKind"], "create");
     assert_eq!(
         created_revision["items"][0]["domainData"],

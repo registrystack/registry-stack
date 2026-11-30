@@ -53,10 +53,10 @@ fn input() -> Value {
 /// A read-record success that satisfies the operation output contract.
 fn record(domain_data: Value) -> Value {
     json!({
-        "meta": {"registryIdentifier": "applications-registry", "datasetIdentifier": "applications",
-            "recordTypeIdentifier": "application"},
+        "meta": {"registryId": "applications-registry", "datasetId": "applications",
+            "recordTypeId": "application"},
         "data": {"recordId": "00000000-0000-4000-8000-000000000001",
-            "revisionIdentifier": "revision-1", "domainData": domain_data}
+            "revisionId": "revision-1", "domainData": domain_data}
     })
 }
 fn instant(text: &str) -> DateTime<Utc> {

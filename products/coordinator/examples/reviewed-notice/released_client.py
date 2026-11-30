@@ -12,10 +12,10 @@ def input_from_record(response, application):
         record = response["data"]
         if (
             record["recordId"] != application
-            or response["meta"]["recordTypeIdentifier"] != "application"
+            or response["meta"]["recordTypeId"] != "application"
         ):
             raise ValueError("BReg returned a different application identity")
-        revision = record["revisionIdentifier"]
+        revision = record["revisionId"]
         fields = record["domainData"]
         projection = {
             name: fields[name]
