@@ -50,6 +50,14 @@ async fn requests_upstream_failures_and_journal_failures_are_counted() {
     let metrics_port = free_port();
     let served =
         Served::start_with_metrics(&upstream.url(""), directory.path(), metrics_port).await;
+    assert!(
+        served.stderr_text().lines().any(|line| {
+            let event: serde_json::Value = serde_json::from_str(line).expect("JSON stderr");
+            event["fields"]["message"] == "serving metrics"
+                && event["fields"]["address"] == format!("127.0.0.1:{metrics_port}")
+        }),
+        "the metrics listener has bound before the first facade request"
+    );
     let token = served.token("records.read");
 
     let (status, _, _) = served.get("/v1/records/person/EeBJ3Sn9uLg", Some(&token));

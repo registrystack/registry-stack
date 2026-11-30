@@ -74,15 +74,21 @@ pub fn capture(name: &str) -> (u16, String) {
     (status, response["body"].to_string())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Listener {
+    Facade,
+    Metrics,
+}
+
 /// The adapter's stderr, drained on its own thread so a chatty adapter never
 /// blocks on a full pipe. The thread also reports the port from the
-/// adapter's `listening` line: the adapter binds port 0, so the harness
-/// never hands out a port that another process can take first.
+/// adapter's listener announcements. The facade binds port 0, so the
+/// harness never hands out a facade port that another process can take first.
 pub struct StderrLog {
     text: Arc<Mutex<String>>,
     reader: Option<JoinHandle<()>>,
     // Behind a lock only so `Served` stays `Sync` for tests that share it.
-    listening: Mutex<Receiver<u16>>,
+    listening: Mutex<Receiver<(Listener, u16)>>,
 }
 
 impl StderrLog {
@@ -94,24 +100,20 @@ impl StderrLog {
         let reader = std::thread::spawn(move || {
             let mut pipe = BufReader::new(pipe);
             let mut line = Vec::new();
-            let mut announced = false;
             while pipe
                 .read_until(b'\n', &mut line)
                 .expect("read the adapter stderr")
                 > 0
             {
                 let decoded = String::from_utf8_lossy(&line);
-                if !announced {
-                    if let Some(port) = listening_port(&decoded) {
-                        // The receiver is gone only once the test dropped `Served`.
-                        let _ = sender.send(port);
-                        announced = true;
-                    }
-                }
                 collected
                     .lock()
                     .expect("the stderr log lock")
                     .push_str(&decoded);
+                if let Some(event) = listener_announcement(&decoded) {
+                    // The receiver is gone only once the test dropped `Served`.
+                    let _ = sender.send(event);
+                }
                 line.clear();
             }
         });
@@ -147,7 +149,7 @@ impl StderrLog {
         }
     }
 
-    fn listening(&mut self) -> &Receiver<u16> {
+    fn listening(&mut self) -> &Receiver<(Listener, u16)> {
         self.listening.get_mut().expect("the listening lock")
     }
 
@@ -160,14 +162,17 @@ impl StderrLog {
     }
 }
 
-/// The port of the adapter's `listening` log line, if `line` is that line.
-fn listening_port(line: &str) -> Option<u16> {
+/// The listener and port the adapter announces after a successful bind.
+fn listener_announcement(line: &str) -> Option<(Listener, u16)> {
     let event: Value = serde_json::from_str(line.trim()).ok()?;
-    if event["fields"]["message"] != "listening" {
-        return None;
-    }
-    let address = event["fields"]["address"].as_str()?;
-    Some(std::net::SocketAddr::from_str(address).ok()?.port())
+    let fields = &event["fields"];
+    let listener = match fields["message"].as_str()? {
+        "listening" => Listener::Facade,
+        "serving metrics" => Listener::Metrics,
+        _ => return None,
+    };
+    let address = std::net::SocketAddr::from_str(fields["address"].as_str()?).ok()?;
+    Some((listener, address.port()))
 }
 
 /// One running `adapter` process over its own journal schema, with the
@@ -342,6 +347,8 @@ impl Served {
         )
         .await;
         served.wait_until_listening();
+        // The facade announces its own bind before it binds the metrics socket.
+        assert_eq!(served.wait_for_listener(Listener::Metrics), metrics_port);
         served
     }
 
@@ -797,21 +804,29 @@ idempotency:
     /// Wait for this adapter's own `listening` line, so readiness never
     /// rests on whichever process happens to answer on a port.
     fn wait_until_listening(&mut self) {
+        self.port = self.wait_for_listener(Listener::Facade);
+    }
+
+    fn wait_for_listener(&mut self, expected: Listener) -> u16 {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            if let Ok(port) = self
+            if let Ok((listener, port)) = self
                 .stderr
                 .listening()
                 .recv_timeout(Duration::from_millis(100))
             {
-                self.port = port;
-                return;
+                assert_eq!(listener, expected, "unexpected listener announcement");
+                return port;
             }
             if let Some(status) = self.child.try_wait().expect("poll the adapter") {
                 let stderr = self.stderr.read_to_end();
-                panic!("the adapter exited early ({status}): {stderr}");
+                panic!("the adapter exited ({status}) before {expected:?} bound: {stderr}");
             }
-            assert!(Instant::now() < deadline, "the adapter never listened");
+            assert!(
+                Instant::now() < deadline,
+                "the adapter never announced {expected:?}: {}",
+                self.stderr.snapshot()
+            );
         }
     }
 
