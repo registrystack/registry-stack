@@ -193,8 +193,8 @@ so a binary that cannot run leaves the installed toolset selected.
    of `evidence.jsonl`, the service writes `evidence.jsonl` and authority activation writes
    `evidence.activation.jsonl`.
    Inspect those production files as JSON Lines using the v0.48.0
-   [service audit schema](https://github.com/registrystack/registry-stack/blob/v0.48.0/products/evidence/contracts/audit-event.schema.yaml)
-   and [activation audit contract](https://github.com/registrystack/registry-stack/blob/v0.48.0/products/evidence/OPERATOR-CONTRACT.md).
+   [service audit schema](https://github.com/registrystack/registry-stack/blob/0d4f292653d5b72547262a7b23c83a4feb3341ec/products/evidence/contracts/audit-event.schema.yaml)
+   and [activation audit contract](https://github.com/registrystack/registry-stack/blob/0d4f292653d5b72547262a7b23c83a4feb3341ec/products/evidence/OPERATOR-CONTRACT.md).
    The `local-audit-last-operation` command requires local assurance.
 
    Copy the authored project and target to a separate location, leaving generated authority state
@@ -318,6 +318,10 @@ so a binary that cannot run leaves the installed toolset selected.
 
    Roll out every application that embeds a Registry Stack client at v0.42.0 before it calls the
    upgraded runtimes, then resume traffic.
+
+{/* Evidence: products/evidence/contracts/audit-event.schema.yaml, assuranceProfile;
+    products/evidence/OPERATOR-CONTRACT.md, evidence-activation-audit/v1.
+    The predecessor audit links resolve to the commit behind v0.48.0. */}
 
 {/* Evidence: release/scripts/rehearse-upgrade.py, Evidence.stage_upgrade(), Evidence.package(),
     Evidence.signed_use(), rehearse_evidence(); crates/registry-evidencectl/src/normalized.rs,
