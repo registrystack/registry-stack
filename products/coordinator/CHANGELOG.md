@@ -2,13 +2,12 @@
 
 ## Unreleased
 
-- BREAKING: BReg record operation outputs use `revisionId` and the updated Registry Record metadata names. Migration: update workflow mappings and scenario replies, then recompile against the regenerated operation contracts.
+- BREAKING: BReg record operation outputs use `revisionId` and the updated Registry Record metadata names. Migration: update workflow mappings and fixture replies, then recompile against the regenerated operation contracts.
 
 - BREAKING: Coordinator record operation outputs and hold details use `recordId` and `recordIds`. Migration: rename `recordIdentifier` and `recordIdentifiers` in workflows, fixtures, and consumers, and finish runs using the retired keys before upgrading.
 - BREAKING: Use hyphens in Coordinator definition, function, and mapping diagnostics. `definition.operation_removed` → `definition.operation-removed`, `definition.snapshot_limit` → `definition.snapshot-limit`, `function.resource_limit` → `function.resource-limit`, `function.source_limit` → `function.source-limit`, `function.value_limit` → `function.value-limit`, `mapping.call_shape` → `mapping.call-shape`, `mapping.missing_output` → `mapping.missing-output`. Migration: match the new codes.
 
 - BREAKING: Move Coordinator offline test cases from `scenarios.yaml` (`kind: CoordinatorScenarios`, `coordinator/scenarios`) to per-case files under `fixtures/*.yaml` (`kind: CoordinatorFixture`, `apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1`, format `coordinator/fixture`) with top-level `id`, rename `coordinatorctl test --scenarios` to `--fixtures`, and rename the `coordinatorctl --format json test` result array from `"scenarios"` to `"fixtures"`. Migration: split each item of `cases:` in `scenarios.yaml` into `fixtures/<id>.yaml` with `apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1`, `kind: CoordinatorFixture`, and top-level `id`, delete `scenarios.yaml`, pass `--fixtures` instead of `--scenarios`, and read `.fixtures` instead of `.scenarios` from JSON test reports.
-- `coordinatorctl provision` accepts `database.transport: loopback-plaintext` from the runtime file using the runtime's loopback host rule in both postures, and refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
 - BREAKING: A valid token whose caller is not admitted (its actor kind or its client) answers HTTP 403 `operation.not-authorized` instead of HTTP 401 `authentication.refused`, a delegated token answers HTTP 401 `authentication.refused` with a `Bearer` challenge instead of HTTP 403 `operation.not-authorized`, and configuration-refused issuer key sources (`KeySourceUnavailable`) answer HTTP 503 `service.unavailable` alongside live key-source outages. Migration: Treat HTTP 403 on valid tokens as caller admission failure, HTTP 401 on delegated tokens as credential refusal, and inspect issuer key-source configuration alongside network availability when diagnosing HTTP 503 key-source refusals.
 - BREAKING: Production runtimes refuse bearer tokens carrying `registry_posture: development` on every route with HTTP 401 `authentication.refused`. Development runtimes accept them. Migration: Point production Coordinator deployments at production token issuers.
 
@@ -74,7 +73,7 @@
 
 - Development responses carry `Registry-Posture: development`. The Coordinator Rust client enforces its configured `PeerPolicy`, and every typed `coordinatorctl` command refuses a development peer when it runs as production. The refusal code is `coordinator.command.development-peer`. `coordinatorctl api` passes the response through unchecked.
 
-- `/v1/doctor` carries a required `findings` member. It holds the `platform.activation.posture-mismatch` entry when the activation ledger records the other posture.
+- BREAKING: `/v1/doctor` carries a required `findings` member. It holds the `platform.activation.posture-mismatch` entry when the activation ledger records the other posture. Migration: Accept the new array in strict response readers.
 
 - BREAKING: Local plaintext PostgreSQL needs `database.transport`. This replaces the local plaintext database behavior selected by the former listener mode.
   Migration: Set `database.transport: loopback-plaintext` for PostgreSQL on the same host, in either posture.
@@ -83,7 +82,7 @@
   Migration: Update scripts that match the old codes.
 
 - BREAKING: protected state schema version 7 records a posture with each
-  activation. Version 6 namespaces are refused. Settle their Runs with the
+  activation. Version 6 namespaces are refused. Migration: Settle their Runs with the
   matching binary, then apply this version to a fresh namespace and database
   identity.
 
@@ -110,7 +109,9 @@
   A completion also carries `Registry-Recipient-Binding`, which selects the
   connection's key. A completion no longer reads `Idempotency-Key` or
   `Authorization`, and its `eventId` must equal `webhook-id`. An event route
-  no longer answers `503 event.source-unavailable`.
+  no longer answers `503 event.source-unavailable`. Migration: Update senders
+  to sign the exact body and send the Standard Webhooks headers. For a
+  completion, send the recipient binding and set `eventId` to `webhook-id`.
 - BREAKING: Configure one key per event trigger under
   `eventSources.<alias>.triggers.<workflow>.<trigger>.hmacSha256KeyRef`, in
   place of `eventSources.<alias>.signingKeyRef`. Configure
@@ -121,7 +122,8 @@
   trigger, and a key that is unavailable, shorter than 32 bytes, longer than
   64 bytes or starts with `whsec_`. It refuses the same key bytes in two
   triggers or completion connections, including previous keys, and names both
-  paths. A refusal never names a key byte.
+  paths. A refusal never names a key byte. Migration: Replace the old references
+  with the new per-trigger and per-completion references, using distinct keys.
 - To rotate, keep `hmacSha256KeyRef` fixed, put the new bytes behind it, and
   set `previousHmacSha256KeyRef` to the old bytes on the trigger or the
   completion. Coordinator accepts either key. Restart to load the new files.
@@ -136,7 +138,10 @@
   connection with `coordinator.runtime-config.runtime-role-mismatch`, and a
   runtime URL that names no user gets its own message under the same code.
   `coordinatorctl --runtime-config FILE provision` is accepted, as for every
-  other `coordinatorctl` command.
+  other `coordinatorctl` command. Provisioning accepts
+  `database.transport: loopback-plaintext` under the runtime loopback host rule
+  in both postures and refuses `private-network-plaintext` execution
+  (`platform.provision.transport-unsupported`).
 
 - `GET /health` and `GET /ready` carry the `status` member the other
   services answer (`"ok"` on `/health`, `"ready"` alongside `posture` and

@@ -1,69 +1,80 @@
 # Registry Scheduling changelog
 
 ## Unreleased
-- Signed reminders require HTTPS or loopback HTTP in either posture. The fallback and all purpose URLs share this policy.
-- BREAKING: Reminder URLs must now spell the exact fixed path. Replace any dot segments or other URL-parser-normalized path spelling in the fallback or a purpose URL with the final path before running `schedulingctl check`. For transport refusals, use the shared `platform.destination.*` code and pointer printed by the check.
-- Admit signed observers over private-network HTTP in either posture when each
-  destination selects `private-network-plaintext` and declares its permitted CIDRs.
-  With resolved settings, startup and offline checks enforce the same fixed-path
-  and transport rules as activation.
-- BREAKING: Remove the duplicate `/healthz` and `/readyz` probe routes and the corresponding `getLiveness` and `getReadiness` operations in the generated Scheduling TypeScript client. Migration: use `/health` and `getHealth` for liveness, and `/ready` and `getReady` for readiness. `/health` returns `{"status":"ok"}` and `/ready` returns JSON with `status`, `posture` and `developmentSettings`. Both probes accept unauthenticated requests.
+
+- Signed reminders require HTTPS or loopback HTTP in either posture. The
+  fallback and all purpose URLs share this policy. For plain HTTP, reminders
+  and observers accept `127.0.0.0/8`, `::1`, IPv4-mapped forms of `127.0.0.0/8`
+  and the exact name `localhost` in any case. `localhost.` and subdomains of
+  `localhost` are refused.
+- BREAKING: Reminder URLs must spell the exact fixed path. Migration: Replace
+  dot segments or other parser-normalized spelling in fallback and purpose URLs
+  with the final path before running `schedulingctl check`. For transport
+  refusals, use the shared `platform.destination.*` code and pointer from the check.
+- BREAKING: Remove the `/healthz` and `/readyz` probe routes and the corresponding
+  `getLiveness` and `getReadiness` operations in the generated Scheduling TypeScript
+  client. Both replacement probes accept unauthenticated requests. `/health`
+  returns `{"status":"ok"}` and `/ready` returns JSON with `status`, `posture` and
+  `developmentSettings`. Migration: Use `/health` and `getHealth` for liveness,
+  and `/ready` and `getReady` for readiness. Accept JSON if your probe checks the body.
 - Add `schedulingctl generate identity-facts --runtime-config FILE --output FILE [--issuer ISSUER_ID]` to write `PlatformIdentityFacts` for a selected issuer entry, requiring `--issuer` with `identity.facts.issuer-required` when multiple entries are declared and refusing unknown issuer ids or existing output files.
 - BREAKING: Scheduling derives HTTP refusal status for authentication and admission checks from the shared `FailedCheck::class()` classification, so a verified token from an unlisted client (`token-client`), an identity-only or kind-conflicting token (`actor-kind`), or a partial or expired task grant (`task-grant-claims`, `task-grant-expired`) now answers HTTP 403 `profile.not-authorized` without a Bearer challenge instead of HTTP 401 `authentication.refused`; failed credentials remain 401, development assertions remain 401 `platform.task-grant.development-assertion`, key-source outages remain 503, and production bodies are unchanged. Migration: Update callers that matched HTTP 401 on admission refusals to treat HTTP 403 `profile.not-authorized` as an authorization refusal rather than retrying token sign-in.
 - BREAKING: Scheduling's source-busy (`/v1/source-busy/preview`, `/v1/source-busy/apply`) and operational appointment (`/v1/operational/appointments`) routes replace the `profile` query parameter with optional `accessProfile` and choose the access profile by fit from the token's verified claims, breaking ties with an optional `default: true` profile or answering HTTP 400 `access-profile.ambiguous` naming the sorted admitting `accessProfiles`; the Rust, Node, Python, and generated TypeScript clients are updated accordingly. Migration: Pass `accessProfile` instead of `profile` when naming a profile explicitly, or omit it when one profile admits or a default is configured.
 - Fix an application/database clock mismatch in `insert_outbox` and `outbox_depth` (`scheduling_outbox_oldest_pending_age_seconds`) that could delay immediately due confirmation, change, and cancellation intents or skew pending-age metrics when the host clock ran ahead.
 - `scheduling` refuses repeated `--posture` flags, including flags on both sides of `serve`.
-- Production rejects verified bearer tokens marked as development with a 401, `platform.task-grant.development-assertion`, and a Bearer challenge.
+- BREAKING: Production rejects verified bearer tokens marked as development
+  with 401 `platform.task-grant.development-assertion` and a Bearer challenge.
+  Migration: Use production-issued tokens in production and declare development
+  for local runs using development tokens.
 
 - The Node and Python clients accept development peers by default and offer a configuration option to reject them.
 
 - BREAKING: Rust client configurations take a peer policy in `SchedulingClientConfig::new`. Migration: pass `PeerPolicy::AcceptDevelopmentPeer` in application code and the runtime's policy in runtimes.
 - Under `database.transport: loopback-plaintext` or `private-network-plaintext`, the database connection goes to the numeric addresses its host check accepted at startup. A host name such as `localhost` is no longer looked up again for each connection, so a later, different answer cannot send the connection to an address that was not checked.
-- Under `database.transport: loopback-plaintext` or `private-network-plaintext`, a keyword connection string host written as an IP address in brackets, such as `host=[::1]` or `host=[127.0.0.1]`, is skipped when the transport otherwise permits it and the driver would dial it, as the driver itself fails that entry and tries the next. When no other host is left, the connection is refused when it is configured, with `platform.database.bracketed-host` naming the address. Write `host=::1`. When a keyword host has an authored `hostaddr`, the connection still uses that `hostaddr`. A bracketed IPv6 address in a URL, such as `postgresql://app@[::1]/registry`, still works.
+- BREAKING: Under `database.transport: loopback-plaintext` or `private-network-plaintext`, a keyword connection string host written as an IP address in brackets, such as `host=[::1]` or `host=[127.0.0.1]`, is skipped when the transport otherwise permits it and the driver would dial it, as the driver itself fails that entry and tries the next. When no other host is left, the connection is refused when it is configured, with `platform.database.bracketed-host` naming the address. When a keyword host has an authored `hostaddr`, the connection still uses that `hostaddr`. A bracketed IPv6 address in a URL, such as `postgresql://app@[::1]/registry`, still works. Migration: Remove brackets from IP addresses in keyword `host` values, for example `host=::1`.
 
 - Start a local development run from the starter with `rstack dev start`.
 
 - BREAKING: `schedulingctl records apply` reports a swap the store refuses (`package-not-active`, `deployment-identity`, `not-activated`, `database-id-mismatch`, `combined-invariant`) as a domain refusal with exit 1 and its own code, as the other activation commands do. It was exit 3 `store-unavailable`. Migration: Scripts that retry on exit 3 no longer retry these refusals. Run the command the message names.
 
-- Startup reports the same hook destination diagnostics as `schedulingctl check`,
-  including the code and pointer for a refused URL, transport or private range.
-  For example, a refused URL can point to `/destinations/hooks/appointment-events/url`.
+- Signed observers can use private-network HTTP in either posture when their
+  destinations select `private-network-plaintext` and declare the permitted CIDRs.
+  With resolved settings, `schedulingctl check` and startup use the same fixed-path
+  and transport rules as activation, reporting a code and pointer for a refused URL,
+  transport or private range. For example, they refuse `https://localhost.:9443/hooks`
+  and subdomains of `localhost` with `config.invalid-value` at
+  `/destinations/hooks/<id>/url`. A refusal the check already reports at that
+  member keeps its Scheduling code.
 - BREAKING: In the Rust API, `HookActivationError` gains `DestinationRefused`,
   and `HookActivationError::code` becomes non-const and returns `Option<&str>`.
   Migration: Update exhaustive matches and handle the optional code at runtime.
   Use `HookActivationError::pointer` to get the refused member's pointer.
 
-- A `destinations.hooks` URL over https to a loopback address literal or the
+- A `destinations.hooks` URL over HTTPS to a loopback address literal or the
   exact name `localhost`, such as `https://localhost:9443/hooks`, now
-  activates and delivers. Before, `https://localhost` was refused at startup
-  and an https loopback literal failed at every delivery. `localhost` is
-  delivered to only when every address it resolves to is loopback. The
-  reminder destination keeps its rule.
-- `schedulingctl check` runs the shared hook destination check on each
-  `destinations.hooks` entry, so it refuses what startup refuses, at the
-  destination's own pointer. For example, `https://localhost.:9443/hooks`
-  or a name under `localhost` is now refused by the check with
-  `config.invalid-value` at `/destinations/hooks/<id>/url`. Before, it
-  passed the check and was refused at startup. A refusal the check already
-  reports at that member keeps its scheduling code.
+  activates and delivers. `localhost` must resolve exclusively to loopback
+  addresses. Reminder destinations keep their usual verified HTTPS profile.
 - BREAKING: Scheduling signs every reminder delivery with Standard Webhooks.
   The POST carries `accept`, `content-type`, `webhook-id`,
   `webhook-timestamp` and `webhook-signature`. `webhook-id` is the outbox id and
   stays the same on every retry. The timestamp is the Unix time at which
   Scheduling leases the attempt. The signature covers the id, the timestamp and
   the exact body bytes. A receiver checks a 300-second window in either
-  direction. Hook deliveries use the same signature.
+  direction. Hook deliveries use the same signature. Migration: Update reminder
+  and observer receivers to verify Standard Webhooks over the exact request body.
 - BREAKING: `destinations.reminders.hmacSha256KeyRef` is required, and
   `bearerTokenRef` is removed. `destinations.reminders.purposeUrls` is
   replaced by `destinations.reminders.purposes.<purpose>`, which takes its own
   `url` and `hmacSha256KeyRef` for `confirmation`, `change`, `cancellation` or
   `reminder`. A purpose URL keeps the fallback URL's scheme, host and port.
   Startup and `schedulingctl plan` refuse `bearerTokenRef` and `purposeUrls`
-  with the replacement.
-- Each key is 32 to 64 exact bytes. Startup and `schedulingctl plan` refuse a
-  key that is unavailable, too long, or starts with `whsec_`, and two reminder
-  or hook destinations that share key bytes. The refusal names both full
-  paths and never a key byte.
+  with the replacement. Migration: Remove `bearerTokenRef`, set
+  `hmacSha256KeyRef` on the fallback and move each `purposeUrls` entry into
+  `purposes.<purpose>` with a `url` and its own `hmacSha256KeyRef`.
+- Each key is 32 to 64 exact bytes. Startup and `schedulingctl plan` refuse
+  unavailable keys, keys outside that size, keys starting with `whsec_` and
+  duplicate key bytes across reminder and hook destinations. A duplicate-key
+  refusal names both full paths. Refusals omit key bytes.
 - To rotate, set `previousHmacSha256KeyRef` on the reminder destination, a
   purpose or a hook destination. Scheduling signs with both keys, current
   first. A previous key equal to the current key is refused.
@@ -71,11 +82,10 @@
 - BREAKING: An undeclared posture is production. Runtime files with development settings are refused. Migration: Set REGISTRY_STACK_POSTURE=development for laptop and test runs; rstack dev sets it for you.
 - BREAKING: `schedulingctl check` and `schedulingctl test` refuse development-only runtime settings under production. Migration: Use `--posture development` or `REGISTRY_STACK_POSTURE=development` when checking or replaying fixtures for a development project.
 - `schedulingctl plan` reports `platform.activation.posture-mismatch` at `/database` as its first diagnostic when the activation posture differs.
-- BREAKING: Use `loopback-plaintext` to bind a plaintext listener to loopback in either posture. Migration: Write tlsTermination: loopback-plaintext; settings it used to relax now follow the posture.
+- BREAKING: Settings that previously depended on the listener now follow the posture. Migration: Use `tlsTermination: loopback-plaintext` for loopback placement and declare development explicitly when you need its settings.
 - BREAKING: Issuer `allowInsecureHttp: true` requires development. Migration: Delete allowInsecureHttp where the issuer is on loopback: no setting is needed in any posture.
 - BREAKING: Plaintext PostgreSQL on a private address requires development. The test-only plaintext diagnostic becomes `platform.database.test-only-plaintext`. Migration: Use database.transport: private-network-plaintext for a database container beside the product. Update scripts that match the old codes.
 - BREAKING: Activation records the deployment posture. Existing rows read as production. Migration: Recreate development databases: a fresh apply is the way.
-- BREAKING: Successful `/ready` replies include `posture` and `developmentSettings` in JSON. Migration: No change for probes that read the status code.
 - BREAKING: Audit lines include the process posture. Migration: Audit readers with a closed line parser accept the posture member.
 - BREAKING: Development responses carry `Registry-Posture: development`, and production peers refuse development responses. Migration: Point production runtimes at production peers.
 - BREAKING: The runtime accepts tokens from an issuer set. `authentication.oidc` holds `issuers`, keyed by issuer id, and each entry carries `issuer`, `audience`, `allowedClients`, `jwksSource`, `allowInsecureHttp`, `scopeClaim`, `accessTokenType`, `actorKind`, `clientActorKinds` and `assertionIssuers`. `readsScope`, `explainScope`, `appointmentReadProfiles` and `busyImportProfiles` stay under `authentication.oidc`. A client belongs to one issuer, and two entries cannot name one issuer. Startup and `schedulingctl check` refuse the old members of `authentication.oidc` and name where each one moves. Migration: Move `issuer`, `audience`, `jwksSource`, `allowInsecureHttp`, `allowedClients`, `assertionIssuers` and `scopeClaim` under `authentication.oidc.issuers.<id>`.
@@ -91,25 +101,26 @@
 
 - Add `schedulingctl provision`. From the two database URLs in the runtime file
   and an administrator URL (`--admin-url-file` or `--admin-url-env`, a role
-  with `CREATEROLE` and `CREATEDB` on the same host and port using verified
-  TLS or loopback plaintext), it creates the migration role and the runtime role, each with `LOGIN`
-  and no other privilege, and the database, closed to `PUBLIC`. Both roles get
+  with `CREATEROLE` and `CREATEDB` on the same host and port), it creates the
+  migration role and the runtime role with `LOGIN` and the database, closed
+  to `PUBLIC`. Both roles get
   `CONNECT` on the database. The migration role gets `USAGE` and `CREATE` on
   the `public` schema, `CREATE` on it is taken from `PUBLIC`, and the runtime
   role gets `USAGE` on it. Running it again creates only what is missing and
   refuses a role that exists with a different password than its URL holds.
   `--print-sql` connects to nothing and prints a `psql` script that prompts for
   each password. `--format json` reports each statement and its outcome.
-  It accepts `database.transport: loopback-plaintext` from the runtime file
-  in both postures using the runtime loopback host rule.
-  It refuses `private-network-plaintext` execution (`platform.provision.transport-unsupported`).
+  The administrator connection uses verified TLS by default.
+  `database.transport: loopback-plaintext` uses the runtime's loopback host
+  rule in either posture. Execution refuses `private-network-plaintext`
+  with `platform.provision.transport-unsupported`.
 - Scheduling counts every refused request by the check that refused it, in
   `scheduling_request_refusals_total{check}` on the metrics listener,
   published at zero for every check. Each refusal writes one
   `request refused` line with `failed_check` and the request's trace id, at
   most five lines per check per minute. That line replaces the
-  authentication refusal line that carried a `stage` field. Refusal statuses,
-  headers and production bodies are unchanged. An answer replayed from a stored receipt
+  authentication refusal line that carried a `stage` field. The logging change
+  leaves refusal statuses, headers and production bodies as they were. An answer replayed from a stored receipt
   under the same idempotency key is not counted again, because the decision
   was counted when it was made. A grant or access token that lapses while a
   commitment waits inside the capacity transaction counts under
@@ -128,12 +139,6 @@
   the wrong shape, a private key member, a missing `kid`, or a repeated
   `kid`.
   Migration: Match `scheduling.runtime.unreadable-jwks-secret` for a refused static key set.
-- A reminder or hook destination in plain `http` accepts any loopback host by
-  the shared rule: an address of `127.0.0.0/8`, `::1`, an IPv4-mapped form of
-  `127.0.0.0/8`, or `localhost` in any case. `localhost.` and `*.localhost`
-  stay refused.
-
-
 - BREAKING: A task grant with more than 900 seconds left on the offline path
   (`taskGrantStatus: unchecked-final-fifteen-minutes`) now answers 403
   `grant.lifetime-too-long` in place of `operation.not-authorized`, so the
