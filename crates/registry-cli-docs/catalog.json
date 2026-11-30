@@ -1403,7 +1403,7 @@
             {
               "name": "provision",
               "invocation": "adapterctl job provision",
-              "about": "Provision the PostgreSQL database and login roles for the job store",
+              "about": "Provision the PostgreSQL database and login roles for the job store. Use --print-sql to print the provisioning SQL without connecting to PostgreSQL",
               "long_about": null,
               "usage": "adapterctl job provision [OPTIONS] --runtime-config <FILE>",
               "arguments": [],
@@ -3359,7 +3359,7 @@
                 },
                 {
                   "display": "--access-profile <ACCESS_PROFILE>",
-                  "description": "Casework only: stable caller access profile applied to its profile headers",
+                  "description": "Casework caller access profile for requests using this connection. Other products, including Discovery, refuse this option",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -11919,7 +11919,7 @@
                 },
                 {
                   "display": "--access-profile <ACCESS_PROFILE>",
-                  "description": "Casework only: stable caller access profile applied to its profile headers",
+                  "description": "Casework caller access profile for requests using this connection. Other products, including Discovery, refuse this option",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -12792,7 +12792,7 @@
                 },
                 {
                   "display": "--access-profile <ACCESS_PROFILE>",
-                  "description": "Casework only: stable caller access profile applied to its profile headers",
+                  "description": "Casework caller access profile for requests using this connection. Other products, including Discovery, refuse this option",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -16043,7 +16043,7 @@
                 },
                 {
                   "display": "--access-profile <ACCESS_PROFILE>",
-                  "description": "Casework only: stable caller access profile applied to its profile headers",
+                  "description": "Casework caller access profile for requests using this connection. Other products, including Discovery, refuse this option",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -21427,7 +21427,7 @@
                 },
                 {
                   "display": "--access-profile <ACCESS_PROFILE>",
-                  "description": "Casework only: stable caller access profile applied to its profile headers",
+                  "description": "Casework caller access profile for requests using this connection. Other products, including Discovery, refuse this option",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -25731,7 +25731,7 @@
                 },
                 {
                   "display": "--access-profile <ACCESS_PROFILE>",
-                  "description": "Casework only: stable caller access profile applied to its profile headers",
+                  "description": "Casework caller access profile for requests using this connection. Other products, including Discovery, refuse this option",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -27596,7 +27596,7 @@
       "options": [
         {
           "display": "--format <FORMAT>",
-          "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+          "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
           "always_required": false,
           "repeatable": true,
           "default_values": [
@@ -27666,7 +27666,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": true,
               "default_values": [
@@ -27727,7 +27727,7 @@
               "options": [
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": true,
                   "default_values": [
@@ -27810,7 +27810,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": true,
               "default_values": [
@@ -27890,7 +27890,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": true,
               "default_values": [
@@ -27971,7 +27971,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": true,
               "default_values": [
@@ -28033,7 +28033,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": true,
               "default_values": [
@@ -28095,7 +28095,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": true,
               "default_values": [
@@ -28198,7 +28198,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": true,
               "default_values": [
@@ -28260,7 +28260,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": true,
               "default_values": [
@@ -28321,7 +28321,7 @@
               "options": [
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": true,
                   "default_values": [
@@ -28742,7 +28742,7 @@
                     },
                     {
                       "display": "--format <FORMAT>",
-                      "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+                      "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
                       "always_required": false,
                       "repeatable": true,
                       "default_values": [
@@ -29031,7 +29031,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": true,
                   "default_values": [
@@ -29095,7 +29095,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": true,
               "default_values": [
@@ -29201,7 +29201,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": true,
                   "default_values": [
@@ -29265,7 +29265,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": true,
               "default_values": [
@@ -29318,7 +29318,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": true,
                   "default_values": [
@@ -29399,7 +29399,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": true,
                   "default_values": [
@@ -29453,7 +29453,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": true,
                   "default_values": [
@@ -29498,7 +29498,7 @@
               "options": [
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": true,
                   "default_values": [
@@ -29552,7 +29552,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": true,
                   "default_values": [
@@ -29624,7 +29624,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Evidence test and fixtures run also accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": true,
                   "default_values": [
@@ -30048,7 +30048,7 @@
                 },
                 {
                   "display": "--access-profile <ACCESS_PROFILE>",
-                  "description": "Casework only: stable caller access profile applied to its profile headers",
+                  "description": "Casework caller access profile for requests using this connection. Other products, including Discovery, refuse this option",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],

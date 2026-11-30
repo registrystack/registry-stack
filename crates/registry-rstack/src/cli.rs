@@ -69,8 +69,8 @@ enum RequestedReportFormat {
     about = "Registry Stack command and component manager"
 )]
 struct Cli {
-    /// Report encoding. Defaults to human even when stdout is piped. Evidence
-    /// test and fixtures run also accept junit.
+    /// Report encoding. Defaults to human even when stdout is piped.
+    /// Only forwarded evidence test and evidence fixtures run commands accept junit.
     #[arg(long, global = true, value_enum, action = ArgAction::Append, default_value = "human")]
     format: Vec<ReportFormat>,
 

@@ -27,7 +27,7 @@ Product names are always in English, including on future translated pages.
 
 <dl class="glossary-dl">
   <dt id="access-profile">access profile</dt>
-  <dd>A named set of permissions a service can assign to a verified caller. In Base Registry Engine (BReg), it states which scopes, purposes, claims, operations, fields, and rows the caller may reach. See <a href="../../configure/breg-access/">Control access per profile</a>. In Registry Casework, an entry under `accessProfiles` requires scopes, reads the caller identity from `principalClaim`, and assigns one role through `actsAs`. See <a href="../../configure/casework/">Author a Casework policy</a>. In Registry Coordinator, `deployment.authentication.accessProfiles` binds requester clients, subjects, and scopes to workflows, actions, and operator permissions.</dd>
+  <dd>A named set of permissions a service can assign to a verified caller. In Base Registry Engine (BReg), it states which scopes, purposes, claims, operations, fields, and rows the caller may reach. See <a href="../../configure/breg-access/">Control access per profile</a>. In Registry Casework, an entry under `accessProfiles` requires scopes, reads the caller identity from `principalClaim`, and uses `actsAs` to state how the caller acts in a review. See <a href="../../configure/casework/">Author a Casework policy</a>. In Registry Coordinator, `deployment.authentication.accessProfiles` binds requester clients, subjects, and scopes to workflows, actions, and operator permissions.</dd>
 
   <dt id="accountability-record">accountability record</dt>
   <dd>The protected record Registry Casework keeps of who made a <a href="#decision">Decision</a> and their private reason, held for the pinned policy's `accountabilityRetentionDays` and never sent to the producer. See <a href="../../operate/casework-retention/">Retention in Casework</a>.</dd>
@@ -129,7 +129,7 @@ Product names are always in English, including on future translated pages.
   <dd>A named list of dates an <a href="#opening">opening</a> excludes.</dd>
 
   <dt id="journey">journey</dt>
-  <dd>One scenario in `tests/journeys.yaml` that `bregctl test` replays over HTTP against a throwaway database. A fully successful run writes a <a href="#receipt">receipt</a>. See <a href="../../configure/breg-journeys/">Test with journeys</a>.</dd>
+  <dd>A sequence of steps replayed against running products. BReg journeys in `tests/journeys.yaml` run over HTTP against a throwaway database with `bregctl test`. A fully successful BReg run writes a <a href="#receipt">receipt</a>. For development journeys, `rstack dev start` reads the file named by `journeyFile` in `dev.yaml` and replays its steps after starting the products. See <a href="../../configure/breg-journeys/">Test with journeys</a> and <a href="../../configure/run-a-project-with-rstack-dev/">Run a project with rstack-dev</a>.</dd>
 
   <dt id="lookup">lookup</dt>
   <dd>A named declaration under `lookups`. In BReg it names the fields callers can use to locate a record, subject to the access profile. In Evidence it bounds the inputs callers can use to identify a subject, including the fields, their sizes, and their aggregate limit. The Evidence <a href="#source">source</a> takes its request values from those declared fields.</dd>
