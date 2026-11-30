@@ -98,6 +98,16 @@ fn install_runtime_constraints(schema: &mut Value) {
         Value::String(registry_platform_audit::ABSOLUTE_AUDIT_PATH_PATTERN.to_owned()),
     );
     set_audit_destination_constraints(schema);
+    if let Some(reminder) = schema.pointer_mut("/$defs/ReminderDestinationConfig") {
+        reminder["if"] = serde_json::json!({
+            "required": ["transport"],
+            "properties": {"transport": {"const": "private-network-plaintext"}}
+        });
+        reminder["then"] = serde_json::json!({
+            "required": ["allowedPrivateCidrs"],
+            "properties": {"allowedPrivateCidrs": {"minItems": 1}}
+        });
+    }
     // The shared block also admits the keyword `unrestricted`, which this
     // runtime refuses in every mode, so the member is restated as the list.
     if let Some(clients) = schema.pointer_mut("/$defs/IssuerConfig/properties/allowedClients") {
@@ -659,6 +669,35 @@ mod tests {
                 "the schema and the runtime disagree on {document}"
             );
         }
+    }
+
+    #[test]
+    fn private_plaintext_reminder_schema_requires_a_nonempty_range_list() {
+        let documents = runtime_documents().unwrap();
+        let schema: Value = serde_json::from_str(&documents[RUNTIME_SCHEMA_FILE]).unwrap();
+        let reminder = serde_json::json!({
+            "$schema": schema["$schema"],
+            "$defs": schema["$defs"],
+            "$ref": "#/$defs/ReminderDestinationConfig"
+        });
+        let validator = jsonschema::JSONSchema::compile(&reminder).unwrap();
+        let mut binding = serde_json::json!({
+            "url": "http://receiver.example.test/reminders",
+            "hmacSha256KeyRef": "secret:file/reminder-key",
+            "transport": "private-network-plaintext"
+        });
+        assert!(!validator.is_valid(&binding));
+        binding["allowedPrivateCidrs"] = serde_json::json!([]);
+        assert!(!validator.is_valid(&binding));
+        binding["allowedPrivateCidrs"] = serde_json::json!(["10.20.0.0/24"]);
+        assert!(validator.is_valid(&binding));
+        binding.as_object_mut().unwrap().remove("transport");
+        binding
+            .as_object_mut()
+            .unwrap()
+            .remove("allowedPrivateCidrs");
+        binding["url"] = "https://receiver.example.test/reminders".into();
+        assert!(validator.is_valid(&binding));
     }
 
     #[test]

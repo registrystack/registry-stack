@@ -808,6 +808,16 @@
     "ReminderDestinationConfig": {
       "additionalProperties": false,
       "description": "Fallback destination for reminder delivery.",
+      "if": {
+        "properties": {
+          "transport": {
+            "const": "private-network-plaintext"
+          }
+        },
+        "required": [
+          "transport"
+        ]
+      },
       "properties": {
         "allowedPrivateCidrs": {
           "default": [],
@@ -849,6 +859,16 @@
         "url",
         "hmacSha256KeyRef"
       ],
+      "then": {
+        "properties": {
+          "allowedPrivateCidrs": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "allowedPrivateCidrs"
+        ]
+      },
       "type": "object"
     },
     "ReminderPurposeDestinationConfig": {

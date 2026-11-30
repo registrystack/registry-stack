@@ -1495,7 +1495,11 @@ pub(crate) struct ReminderRoutes {
 /// Check the path as written before URL parsing can normalize dot segments,
 /// backslashes or whitespace. A URL with no written path targets the root.
 fn written_reminder_url(value: &str) -> Option<url::Url> {
-    if value.bytes().any(|byte| byte.is_ascii_whitespace()) || value.contains(['?', '#', '\\']) {
+    if value
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control())
+        || value.contains(['?', '#', '\\'])
+    {
         return None;
     }
     let (_, authority_and_path) = value.split_once("://")?;
@@ -1558,29 +1562,59 @@ impl ReminderDestinationConfig {
         let Some(fallback) = fallback else {
             return Ok(None);
         };
-        if defers(REMINDER_TRANSPORT_POINTER) || defers(REMINDER_RANGES_POINTER) {
+        if defers(REMINDER_TRANSPORT_POINTER) {
             return Ok(None);
         }
-        let Ok(ranges) = self.allowed_private_cidrs.ranges() else {
-            return Ok(None);
+        let ranges = if defers(REMINDER_RANGES_POINTER) {
+            None
+        } else {
+            self.allowed_private_cidrs.ranges().ok()
         };
         let transport = self
             .transport
             .as_ref()
             .map(|value| TransportClass::from(*value.get()));
-        let selected = select_destination(&fallback, transport, &ranges).map_err(|error| {
-            let pointer = match error {
-                DestinationSelectionError::TransportSchemeMismatch
-                | DestinationSelectionError::TransportHostMismatch
-                | DestinationSelectionError::PrivateNetworkRequiresRanges => {
-                    REMINDER_TRANSPORT_POINTER
-                }
-                _ => REMINDER_URL_POINTER,
+        // Empty ranges let the selector check the authored scheme, host and
+        // opt-in without treating unresolved ranges as actual addresses.
+        let selection = select_destination(&fallback, transport, ranges.as_deref().unwrap_or(&[]));
+        let selected = match selection {
+            Ok(selected) => selected,
+            Err(DestinationSelectionError::PrivateNetworkRequiresRanges) if ranges.is_none() => {
+                return Ok(None);
+            }
+            Err(error) => {
+                let pointer = match error {
+                    DestinationSelectionError::TransportSchemeMismatch
+                    | DestinationSelectionError::TransportHostMismatch
+                    | DestinationSelectionError::PrivateNetworkRequiresRanges => {
+                        REMINDER_TRANSPORT_POINTER
+                    }
+                    _ => REMINDER_URL_POINTER,
+                };
+                return Err(vec![RuntimeConfigError::ReminderTransport(Box::new(
+                    Diagnostic::error(error.code(), pointer, error.to_string(), error.fix()),
+                ))]);
+            }
+        };
+        if selected.is_private_plaintext() {
+            let literal = match fallback.host() {
+                Some(url::Host::Ipv4(ip)) => Some(ip.into()),
+                Some(url::Host::Ipv6(ip)) => Some(ip.into()),
+                _ => None,
             };
-            vec![RuntimeConfigError::ReminderTransport(Box::new(
-                Diagnostic::error(error.code(), pointer, error.to_string(), error.fix()),
-            ))]
-        })?;
+            // Membership in an eligible private CIDR is already checked by
+            // selection. The shared metadata exclusion overrides membership.
+            if literal.is_some_and(registry_platform_httputil::is_cloud_metadata_ip) {
+                return Err(vec![RuntimeConfigError::ReminderTransport(Box::new(
+                    Diagnostic::error(
+                        "config.invalid-value",
+                        REMINDER_URL_POINTER,
+                        "the reminder URL names a cloud metadata address",
+                        "Use the private address or hostname of the reminder receiver.",
+                    ),
+                ))]);
+            }
+        }
         let mut origin = fallback.clone();
         origin.set_path("/");
         // Keep the reminder HTTPS profile. The event policy's from_selected
@@ -1619,7 +1653,7 @@ impl ReminderDestinationConfig {
                 .map(|template| (purpose, template))
             })
             .collect::<Result<_, Vec<RuntimeConfigError>>>()?;
-        Ok(Some(ReminderRoutes {
+        Ok(ranges.map(|_| ReminderRoutes {
             policy,
             fallback,
             purposes,
@@ -1987,7 +2021,6 @@ fn stand_in_for(pointer: &str) -> &'static str {
         ["destinations", "hooks", _, "transport"] | ["destinations", "reminders", "transport"] => {
             "verified-tls"
         }
-        ["destinations", "reminders", "allowedPrivateCidrs", _] => "10.0.0.0/8",
         ["taskGrantStatus", _, "sourceIssuer"]
         | ["taskGrantStatus", _, "statusResource"]
         | ["taskGrantStatus", _, "clientAssertionAudience"] => "urn:deferred:status",
@@ -4251,17 +4284,60 @@ holdPolicy:
             assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
             let config = RuntimeConfig::load(&path, declared)
                 .expect("validation does not read signing keys");
-            if posture == Posture::Production {
-                for settings in [
-                    checked.explicit_settings.as_deref().unwrap(),
-                    config.posture_report().explicit_settings(),
-                ] {
-                    assert!(settings.iter().any(|setting| {
-                        setting.pointer.as_deref() == Some("/destinations/reminders/transport")
-                            && setting.setting.code
-                                == "platform.posture.destination-private-plaintext"
-                    }));
+            for settings in [
+                checked.explicit_settings.as_deref().unwrap(),
+                config.posture_report().explicit_settings(),
+            ] {
+                assert!(settings.iter().any(|setting| {
+                    setting.pointer.as_deref() == Some("/destinations/reminders/transport")
+                        && setting.setting.code == "platform.posture.destination-private-plaintext"
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn signed_reminder_offline_checks_defer_only_range_values() {
+        let root = canonical_tempdir();
+        let (_, base) = development(root.path());
+        for ranges in [
+            ["${REMINDER_RANGE_A}", "${REMINDER_RANGE_B}"],
+            ["10.0.0.0/8", "${REMINDER_RANGE_A}"],
+        ] {
+            let mut document = base.clone();
+            document["identity"]["databaseId"] = serde_json::json!(" padded ");
+            document["destinations"]["reminders"] = serde_json::json!({
+                "url": "http://receiver.example.test/fallback",
+                "allowedPrivateCidrs": ranges,
+                "hmacSha256KeyRef": "secret:file/missing-reminder",
+            });
+            for opted_in in [false, true] {
+                if opted_in {
+                    document["destinations"]["reminders"]["transport"] =
+                        "private-network-plaintext".into();
                 }
+                let path = write_operator(root.path(), document.clone());
+                let checked = check_runtime(&path, None, false, DEFAULT_POSTURE);
+                let mut found: Vec<_> = checked
+                    .diagnostics
+                    .iter()
+                    .map(|d| (d.code.as_str(), d.path.as_str()))
+                    .collect();
+                found.sort_unstable();
+                let mut expected = vec![(
+                    "scheduling.runtime.invalid-database-id",
+                    "/identity/databaseId",
+                )];
+                if !opted_in {
+                    expected.insert(
+                        0,
+                        (
+                            "platform.destination.private-network-not-declared",
+                            "/destinations/reminders/url",
+                        ),
+                    );
+                }
+                assert_eq!(found, expected);
             }
         }
     }
@@ -4297,6 +4373,13 @@ holdPolicy:
                 Some("private-network-plaintext"),
                 Some("10.21.0.0/24"),
                 "platform.destination.literal-outside-ranges",
+                "url",
+            ),
+            (
+                "http://[fd00:ec2::254]/fallback",
+                Some("private-network-plaintext"),
+                Some("fd00:ec2::/64"),
+                "config.invalid-value",
                 "url",
             ),
             (
@@ -6044,6 +6127,7 @@ holdPolicy:
             "https://bus.example/alpha/../reminders",
             "https://bus.example/r?wide=1",
             "https://bus.example/r#f",
+            "\u{0001}https://bus.example/reminders",
             "not a url",
         ] {
             assert!(written_reminder_url(refused).is_none());

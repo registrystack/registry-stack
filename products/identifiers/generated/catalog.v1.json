@@ -6919,11 +6919,11 @@
       "description": "Registry Scheduling runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-scheduling/src/schema.rs",
-        "sha256": "2a57a472262f44cbfa14506264c9dcc44369f9eee751c9c928782bb4e5dadf4d"
+        "sha256": "65a009635a7031a03c654ce96f5495ed130e5b115cb0d2b1ef456ba4bed94a65"
       },
       "artifact": {
         "path": "products/scheduling/generated/runtime/runtime.schema.json",
-        "sha256": "cc273246ed9c4d572be2defc82b8dfdb574fb845bac62a43bc7ed4e289301c09",
+        "sha256": "0ff9c1b517dc762be0fe73e928324c3c892bc900f8b8fd0ebd0c37b4a39a962d",
         "mediaType": "application/schema+json"
       }
     },
