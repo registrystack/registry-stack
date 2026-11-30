@@ -252,10 +252,6 @@ Both factories accept the same destination settings.
   The runtime resolves `localhost`, and an IPv4-mapped IPv6 loopback literal requires HTTPS.
 
 The client refuses all other HTTP bases during construction, before invoking Fetch or a token function.
-The options type includes `transport: 'private-network-plaintext'` and `allowedPrivateCidrs`.
-Fetch cannot pin a connection to an address in those ranges.
-Construction refuses this mode even with valid ranges and a custom `fetch`.
-Leave `allowedPrivateCidrs` unset or empty for HTTPS and loopback HTTP.
 
 The client rejects blocked cloud metadata literals, the `0.0.0.0/8` block, the unspecified IPv6 address and multicast destinations under either scheme.
 The block also covers equivalent IPv4-mapped, NAT64 and IPv4-compatible IPv6 spellings.
@@ -279,7 +275,7 @@ Every call accepts an `AbortSignal` in `signal`, including page methods, Actions
 Fetch calls use manual redirect handling. See [byte transfers](#byte-transfers) for the browser upload path.
 A successful call returns `data`, `status` and `headers`, plus `idempotencyKey` when the operation sends one.
 
-{/* Evidence: clients/typescript/core.ts ClientOptions, Transport, baseAddress, deniedHost, validatePrivateRanges, Answer;
+{/* Evidence: clients/typescript/core.ts ClientOptions, Transport, baseAddress, deniedHost, embeddedIpv4, Answer;
     clients/typescript/generate-service.ts generateService;
     clients/typescript/generated/services/breg-facility-all-products.ts;
     clients/typescript/tests/service.test.ts; clients/typescript/tests/core.test.ts;

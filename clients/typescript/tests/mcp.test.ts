@@ -13,14 +13,12 @@ function client(...steps: Parameters<typeof replay>) {
 }
 
 test('refuses incompatible destination options before acquiring a bearer or calling Fetch', () => {
-  for (const [baseUrl, transport, allowedPrivateCidrs, message] of [
-    ['http://10.0.0.5', 'private-network-plaintext', undefined, 'Invalid private destination ranges'],
-    ['http://10.0.0.5', 'private-network-plaintext', ['10.0.0.0/8'],
-      'A client with a token needs an https base URL, or a loopback host.'],
-    ['http://127.0.0.1', 'verified-tls', undefined, 'Invalid registry destination transport'],
-    ['https://gateway.example.test', 'verified-tls', ['10.0.0.0/8'], 'Invalid private destination ranges'],
+  for (const [baseUrl, transport, message] of [
+    ['http://10.0.0.5', undefined, 'A client with a token needs an https base URL, or a loopback host.'],
+    ['http://127.0.0.1', 'verified-tls', 'Invalid registry destination transport'],
+    ['https://gateway.example.test', 'loopback-plaintext', 'Invalid registry destination transport'],
   ] as const) {
-    assert.throws(() => new McpClient({ baseUrl, transport, allowedPrivateCidrs,
+    assert.throws(() => new McpClient({ baseUrl, transport,
       token: () => assert.fail('unexpected token read'),
       fetch: async () => assert.fail('unexpected Fetch call'),
     }), { name: 'TypeError', message })
@@ -29,7 +27,7 @@ test('refuses incompatible destination options before acquiring a bearer or call
 
 test('admits explicit loopback plaintext through the protected request path', async () => {
   const baseUrl = 'http://127.0.0.1:8080'
-  const mcp = new McpClient({ baseUrl, transport: 'loopback-plaintext', allowedPrivateCidrs: [],
+  const mcp = new McpClient({ baseUrl, transport: 'loopback-plaintext',
     token: () => 'fixture',
     fetch: async (url, init) => {
       assert.equal(String(url), baseUrl + '/mcp')

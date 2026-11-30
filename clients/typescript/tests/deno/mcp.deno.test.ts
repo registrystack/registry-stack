@@ -16,9 +16,9 @@ Deno.test('Registry MCP initializes, lists and calls through Fetch', async () =>
   assert.equal(wire.seen(), 4)
 })
 
-Deno.test('Registry MCP refuses explicit private HTTP before any effects', () => {
-  assert.throws(() => new McpClient({ baseUrl: 'http://10.0.0.5', transport: 'private-network-plaintext',
-    allowedPrivateCidrs: ['10.0.0.0/8'], token: () => assert.fail('unexpected token read'),
+Deno.test('Registry MCP refuses non-loopback HTTP before any effects', () => {
+  assert.throws(() => new McpClient({ baseUrl: 'http://10.0.0.5',
+    token: () => assert.fail('unexpected token read'),
     fetch: async () => assert.fail('unexpected Fetch call'),
   }), { name: 'TypeError', message: 'A client with a token needs an https base URL, or a loopback host.' })
 })

@@ -14875,12 +14875,13 @@
             }
           },
           "404": {
-            "description": "Success",
+            "description": "The review request or ask is concealed or unknown.",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
               }
-            }
+            },
+            "x-registry-empty-answer": true
           },
           "410": {
             "content": {
@@ -15170,12 +15171,13 @@
             }
           },
           "404": {
-            "description": "Success",
+            "description": "The review request or ask is concealed or unknown.",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
               }
-            }
+            },
+            "x-registry-empty-answer": true
           },
           "409": {
             "content": {
@@ -16963,7 +16965,8 @@
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
               }
-            }
+            },
+            "x-registry-empty-answer": true
           },
           "410": {
             "description": "The review result has expired.",
@@ -16971,7 +16974,8 @@
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
               }
-            }
+            },
+            "x-registry-empty-answer": true
           },
           "413": {
             "content": {
@@ -22839,12 +22843,20 @@
             }
           },
           "404": {
-            "description": "Success",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestNotFound"
+                }
+              }
+            },
+            "description": "No decision draft has been saved for the review task. A concealed or unknown task returns a problem document.",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
               }
-            }
+            },
+            "x-registry-empty-answer": true
           },
           "410": {
             "content": {

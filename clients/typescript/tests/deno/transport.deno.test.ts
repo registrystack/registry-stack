@@ -42,12 +42,11 @@ Deno.test('plain http to a public host is refused even with allowInsecureHttp', 
   assert.throws(() => make(MinimalClient, { baseUrl: 'http://breg:8080', ...legacy }), /Invalid registry base URL/u)
 })
 
-Deno.test('the generated client refuses explicit private HTTP before any effects', () => {
+Deno.test('the generated client refuses non-loopback HTTP before any effects', () => {
   let fetched = 0
   let asked = 0
-  const options = { baseUrl: 'http://breg:8080', fetch: async () => { fetched++; return Response.json({}) },
-    transport: 'private-network-plaintext', allowedPrivateCidrs: ['172.16.0.0/12'] } as const
-  assert.throws(() => make(MinimalClient, options), /Fetch cannot enforce private-network-plaintext destination ranges/u)
+  const options = { baseUrl: 'http://breg:8080', fetch: async () => { fetched++; return Response.json({}) } }
+  assert.throws(() => make(MinimalClient, options), /Invalid registry base URL/u)
   assert.throws(() => make(MinimalClient, { ...options, token: () => { asked++; return 'fixture' } }), /needs an https base URL/u)
   assert.deepEqual([fetched, asked], [0, 0])
 })

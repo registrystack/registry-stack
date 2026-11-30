@@ -44,8 +44,6 @@ test('a path base resolves against the page origin and keeps the transport rule'
   await withLocation('http://portal:5173', async () => {
     assert.throws(() => new Transport({ baseUrl: '/registry', token: () => '' }), /needs an https base URL/u)
     assert.throws(() => new Transport({ baseUrl: '/registry', ...legacy }), /Invalid registry base URL/u)
-    assert.throws(() => new Transport({ baseUrl: '/registry', transport: 'private-network-plaintext',
-      allowedPrivateCidrs: ['10.0.0.0/8'] }), /Fetch cannot enforce private-network-plaintext destination ranges/u)
   })
   await withLocation('https://app.example.org', async () => {
     for (const bad of ['//evil.example.org', '/registry?x=1', '/registry#x', '/a b', '/\\evil.example.org',
@@ -55,13 +53,12 @@ test('a path base resolves against the page origin and keeps the transport rule'
   })
 })
 
-test('page and server entry points refuse private plaintext at construction', async () => {
+test('page and server entry points refuse non-loopback HTTP at construction', async () => {
   let fetched = 0
   let asked = 0
-  const options = { baseUrl: '/registry', fetch: async () => { fetched++; return Response.json({}) },
-    transport: 'private-network-plaintext', allowedPrivateCidrs: ['172.16.0.0/12'] } as const
+  const options = { baseUrl: '/registry', fetch: async () => { fetched++; return Response.json({}) } }
   await withLocation('http://portal:5173', () => {
-    assert.throws(() => createRegistryClient(options), /Fetch cannot enforce private-network-plaintext destination ranges/u)
+    assert.throws(() => createRegistryClient(options), /Invalid registry base URL/u)
   })
   assert.throws(() => createRegistryServerClient({ ...options, baseUrl: 'http://breg:8080',
     token: () => { asked++; return 'fixture' } }), /needs an https base URL/u)
