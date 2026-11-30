@@ -545,6 +545,37 @@ async fn typed_problem_codes_preserve_authentication_and_uncertainty_semantics()
 }
 
 #[tokio::test]
+async fn payment_refusal_with_check_name_keeps_its_problem_code() {
+    let mut body = code_problem(PaymentProblemCode::Forbidden);
+    body["failedCheck"] = json!("scope");
+    let (client, _) = serve_fixture(
+        StatusCode::FORBIDDEN,
+        "application/problem+json",
+        body.to_string(),
+    )
+    .await;
+    let error = client
+        .request_collection(
+            &token(),
+            KEY,
+            &RequestCollection {
+                bill_id: Uuid::new_v4(),
+                bill_version: 3,
+            },
+        )
+        .await
+        .expect_err("payment refusal");
+    assert!(matches!(
+        error,
+        PaymentClientError::Problem {
+            status: 403,
+            code: PaymentProblemCode::Forbidden,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
 async fn inconsistent_problem_document_is_a_protocol_failure() {
     let bill_id = Uuid::new_v4();
     let body = json!({
