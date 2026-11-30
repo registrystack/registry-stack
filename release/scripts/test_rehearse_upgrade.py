@@ -995,6 +995,47 @@ class MessagingUpgradeTest(unittest.TestCase):
 
 @unittest.mock.patch.object(MODULE, "dump_yaml", dump_json)
 @unittest.mock.patch.object(MODULE, "load_yaml", load_json)
+class EvidenceRetentionTest(unittest.TestCase):
+    def test_snapshot_detects_equal_count_rewrite_and_sealed_segment_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            authority = root / "authority"
+            authority.mkdir()
+            state = authority / "authority-state.json"
+            state.write_bytes(b"committed")
+            audit = root / "evidence.jsonl"
+            audit.write_bytes(b"one\ntwo\n")
+            sealed = audit.with_name(audit.name + ".00000002")
+            sealed.write_bytes(b"sealed\n")
+            before = MODULE.evidence_snapshot(authority, audit)
+            for path, changed in ((state, b"modified"), (audit, b"two\none\n"),
+                                  (sealed, b"seal\n")):
+                original = path.read_bytes()
+                path.write_bytes(changed)
+                self.assertNotEqual(before, MODULE.evidence_snapshot(authority, audit))
+                path.write_bytes(original)
+            replacement = root / "replacement"
+            replacement.write_bytes(sealed.read_bytes())
+            replacement.replace(sealed)
+            self.assertNotEqual(before, MODULE.evidence_snapshot(authority, audit))
+            before = MODULE.evidence_snapshot(authority, audit)
+            audit.with_name(audit.name + ".00000010").write_bytes(b"extra\n")
+            self.assertNotEqual(before, MODULE.evidence_snapshot(authority, audit))
+            sealed.unlink()
+            self.assertNotEqual(before, MODULE.evidence_snapshot(authority, audit))
+
+    def test_snapshot_requires_committed_state_and_a_nonempty_stream(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            audit = root / "evidence.jsonl"
+            with self.assertRaises(Error):
+                MODULE.evidence_snapshot(root, audit)
+            (root / "authority-state.json").write_bytes(b"committed")
+            audit.touch()
+            with self.assertRaises(Error):
+                MODULE.evidence_snapshot(root, audit)
+
+
 class EvidencePackageTest(unittest.TestCase):
     def test_authoring_reuses_the_target_public_key_directory(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1022,154 +1063,423 @@ class EvidencePackageTest(unittest.TestCase):
                              evidence.signing_jwk)
             evidence.package.assert_called_once_with(side, evidence.candidate)
 
-    def test_a_sealed_installed_package_is_replaced(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            evidence = MODULE.Evidence.__new__(MODULE.Evidence)
-            evidence.project = root / "project"
-            evidence.target = root / "target"
-            evidence.installed = root / "installed"
-            evidence.runtime = root / "runtime.yaml"
-            evidence.target.mkdir()
-            # evidencectl seals every published package directory at 0o500.
-            sealed = evidence.installed / "sources"
-            sealed.mkdir(parents=True)
-            (sealed / "record-status.sql").write_text("select 1;\n")
-            (sealed / "record-status.sql").chmod(0o400)
-            sealed.chmod(0o500)
-            evidence.installed.chmod(0o500)
-            candidate = root / "candidate"
-
-            def publish(binary: str, *_args: str) -> None:
-                if binary != "evidencectl":
-                    return
-                candidate.mkdir()
-                (candidate / "bundle").mkdir()
-                (candidate / "bundle" / "SHA256SUMS").write_text("")
-                dump_json(candidate / "runtime.yaml", {"package": {"root": str(evidence.installed / "bundle")}})
-                (candidate / "compiled-authority.yaml").write_text("complete authority")
-
-            side = unittest.mock.Mock()
-            side.run.side_effect = publish
-            evidence.package(side, candidate)
-            self.assertEqual(sorted(p.name for p in evidence.installed.iterdir()),
-                             ["bundle", "compiled-authority.yaml", "runtime.yaml"])
-            self.assertEqual(load_json(evidence.runtime)["package"]["root"], str(evidence.installed / "bundle"))
-            side.run.assert_called_with("evidence", "authority", "activate", "--runtime-config",
-                                        str(evidence.runtime), "--document",
-                                        str(evidence.installed / "compiled-authority.yaml"))
-            self.assertFalse(candidate.exists())
-
-    ALREADY_ACTIVE = ("evidence: target authority revision sha256:" + "a" * 64
-                      + " is already active for this package as sequence 1; "
-                      "nothing needs activating\n")
-
-    CURRENT_PROJECT = {"kind": "EvidenceProject", "project": {"id": "local-evidence", "version": "1"},
+    ALREADY_ACTIVE = "target authority revision is already active"
+    REVISION = "sha256:" + "a" * 64
+    DIGEST = "sha256:" + "b" * 64
+    PACKAGE = "sha256:" + "c" * 64
+    CURRENT_PROJECT = {"kind": "EvidenceProject", "project": {"id": "local-evidence",
+                       "version": "1"},
                        "functions": {"derive-record-status": {"source": "functions/derive.rhai"}},
                        "sources": {"record-status": {"connection": "starter-source"}}}
 
-    def upgrade_with_activation(self, returncode: int, stdout: str, stderr: str,
-                                project: dict[str, Any] | None = None) -> unittest.mock.Mock:
-        """Run `Evidence.upgrade` over a stub side whose activation exits as given.
-        The stub's `packaged` attribute holds the project file evidencectl read."""
+    def deployment(self) -> Any:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        root = Path(directory.name)
         evidence = MODULE.Evidence.__new__(MODULE.Evidence)
-        evidence.work = root
-        evidence.project = root / "project"
-        evidence.target = root / "target"
-        evidence.installed = root / "installed"
-        evidence.runtime = root / "runtime.yaml"
-        candidate = root / "candidate-upgraded"
-        evidence.project.mkdir()
-        dump_json(evidence.project / "evidence.yaml", project or self.CURRENT_PROJECT)
+        evidence.work = Path(directory.name).resolve()
+        for name in ("target", "project", "audit"):
+            setattr(evidence, name, (evidence.work / name))
+            getattr(evidence, name).mkdir()
+        evidence.runtime = evidence.work / "runtime.yaml"
+        evidence.installed = evidence.work / "installed"
+        evidence.candidate = evidence.work / "candidate"
+        return evidence
+
+    def packaged_side(self, evidence: Any, *, failure: str | None = None,
+                      preseed: str | None = None, sequence: int = 1) -> Any:
         side = unittest.mock.Mock()
 
-        def run(binary: str, *_args: str, **_kwargs: Any) -> Any:
+        def run(binary: str, *args: str) -> Any:
             if binary == "evidencectl":
-                side.packaged = MODULE.load_yaml(evidence.project / "evidence.yaml")
+                candidate = evidence.candidate
                 (candidate / "bundle").mkdir(parents=True)
-                dump_json(candidate / "runtime.yaml", {"package": {}})
+                authority = evidence.target / ".generated/authority"
+                if preseed == "alias":
+                    authority.parent.mkdir()
+                    authority.symlink_to(evidence.target, target_is_directory=True)
+                if preseed == "state":
+                    authority.mkdir(parents=True)
+                    (authority / "authority-state.json").write_bytes(b"preseeded")
+                if preseed == "audit":
+                    (evidence.audit / "evidence.jsonl.00000001").touch()
+                dump_json(candidate / "runtime.yaml", {
+                    "package": {"root": str(evidence.installed / "bundle")},
+                    "authority": {"root": str(authority)},
+                    "audit": {"path": str(evidence.audit / "evidence.jsonl")}})
                 (candidate / "compiled-authority.yaml").write_text("complete authority")
-                return unittest.mock.Mock(returncode=0, stdout="", stderr="")
-            return MODULE.subprocess.CompletedProcess([binary], returncode, stdout, stderr)
+                return
+            if args[:2] == ("authority", "history"):
+                row = f"1 {self.REVISION} {self.DIGEST} {self.PACKAGE}\n"
+                return unittest.mock.Mock(stdout=row)
+            if failure:
+                raise Error(failure)
+            line = f"ACTIVATED {self.REVISION} {self.DIGEST} sequence={sequence}\n"
+            return unittest.mock.Mock(stdout=line)
 
         side.run.side_effect = run
-        side.path.side_effect = lambda binary: str(root / "bin" / binary)
-        evidence.upgrade(side)
         return side
 
+    def test_existing_install_is_refused_and_left_intact(self) -> None:
+        evidence = self.deployment()
+        evidence.installed.mkdir()
+        previous = evidence.installed / "old-bundle"
+        previous.write_bytes(b"old")
+        side = self.packaged_side(evidence)
+        with self.assertRaisesRegex(Error, "already installed"):
+            evidence.package(side, evidence.candidate)
+        side.run.assert_not_called()
+        self.assertEqual(previous.read_bytes(), b"old")
+
+    def test_fresh_install_refuses_aliases_and_preexisting_state_or_audit(self) -> None:
+        for preseed in ("alias", "state", "audit"):
+            with self.subTest(preseed=preseed):
+                evidence = self.deployment()
+                side = self.packaged_side(evidence, preseed=preseed)
+                with self.assertRaises(Error):
+                    evidence.package(side, evidence.candidate)
+                self.assertEqual(side.run.call_count, 1)
+                self.assertFalse(evidence.runtime.exists())
+
+    def test_any_activation_failure_or_wrong_sequence_refuses_the_upgrade(self) -> None:
+        for failure in (self.ALREADY_ACTIVE, "applied but unaudited", "wrong package", None):
+            with self.subTest(failure=failure):
+                evidence = self.deployment()
+                side = self.packaged_side(evidence, failure=failure, sequence=2)
+                with self.assertRaises(Error):
+                    evidence.package(side, evidence.candidate)
+                self.assertEqual(side.run.call_count, 2)
+
+    def test_fresh_install_acknowledges_activation_and_reads_history(self) -> None:
+        evidence = self.deployment()
+        side = self.packaged_side(evidence)
+        evidence.package(side, evidence.candidate)
+        self.assertEqual(MODULE.evidence_history(side, evidence.runtime, evidence.activation),
+                         (self.REVISION, self.DIGEST, self.PACKAGE))
+        package, activate, history = side.run.call_args_list
+        self.assertEqual(package.args[:2], ("evidencectl", "package"))
+        self.assertEqual(activate.args[:3], ("evidence", "authority", "activate"))
+        self.assertEqual(history.args[:3], ("evidence", "authority", "history"))
+        self.assertEqual(evidence.runtime.stat().st_mode & 0o222, 0)
+        row = f"1 {self.REVISION} {self.DIGEST} {self.PACKAGE}\n"
+        for output in (row * 2, row.replace("1 ", "2 ", 1),
+                       row.replace(self.DIGEST, self.PACKAGE),
+                       row.replace(self.PACKAGE, "unlabelled")):
+            with self.subTest(output=output):
+                side.run.side_effect = None
+                side.run.return_value.stdout = output
+                with self.assertRaisesRegex(Error, "history"):
+                    MODULE.evidence_history(side, evidence.runtime, evidence.activation)
+
     def test_the_upgrade_moves_a_previous_release_project_to_the_current_shape(self) -> None:
-        # The edit the Evidence CHANGELOG asks of an operator before upgrading
-        # a project `evidencectl init` wrote at 0.47.0 or earlier.
         earlier = {"kind": "EvidenceProject", "id": "local-evidence",
                    "functions": [{"id": "derive-record-status",
                                   "source": "functions/derive.rhai"}],
                    "sources": {"record-status": {"connection": "starter-source"}}}
-        side = self.upgrade_with_activation(0, "ACTIVATED sha256:a sha256:b sequence=2\n", "",
-                                            project=earlier)
-        self.assertEqual(side.packaged, self.CURRENT_PROJECT)
+        evidence = self.deployment()
+        dump_json(evidence.project / "evidence.yaml", earlier)
+        evidence.move_project_to_current_shape()
+        self.assertEqual(MODULE.load_yaml(evidence.project / "evidence.yaml"),
+                         self.CURRENT_PROJECT)
 
     def test_the_upgrade_leaves_a_current_project_as_written(self) -> None:
-        side = self.upgrade_with_activation(0, "ACTIVATED sha256:a sha256:b sequence=2\n", "")
-        self.assertEqual(side.packaged, self.CURRENT_PROJECT)
+        evidence = self.deployment()
+        path = evidence.project / "evidence.yaml"
+        dump_json(path, self.CURRENT_PROJECT)
+        before = path.read_bytes()
+        evidence.move_project_to_current_shape()
+        self.assertEqual(path.read_bytes(), before)
 
     def test_a_previous_release_function_list_entry_without_an_id_is_refused(self) -> None:
+        evidence = self.deployment()
         earlier = {"kind": "EvidenceProject", "id": "local-evidence",
                    "functions": [{"source": "functions/derive.rhai"}]}
+        dump_json(evidence.project / "evidence.yaml", earlier)
         with self.assertRaisesRegex(Error, "Function entry 1 .* has no `id`"):
-            self.upgrade_with_activation(0, "", "", project=earlier)
+            evidence.move_project_to_current_shape()
 
-    def test_the_upgrade_continues_past_an_already_active_package(self) -> None:
-        side = self.upgrade_with_activation(1, "", self.ALREADY_ACTIVE)
-        side.run.assert_called_with("evidence", "authority", "activate", "--runtime-config",
-                                    unittest.mock.ANY, "--document", unittest.mock.ANY,
-                                    check=False)
+    def authored(self, evidence: Any, legacy: bool) -> tuple[dict, dict, dict]:
+        issuer = {"issuer": "https://127.0.0.1:9443", "audience": "urn:fixture:audience",
+                  "algorithms": ["RS256"], "jwksSource": {"type": "uri"},
+                  "maximumTokenLifetimeSeconds": 300, "tlsTrustProfile": "rehearsal"}
+        oidc = {"requiredScopes": ["evidence:request"], "principalClaim": "sub"}
+        if legacy:
+            oidc.update(issuer, tokenTypes=["at+jwt"])
+        else:
+            oidc["issuers"] = {"primary": {**issuer, "actorKind": "service",
+                                          "accessTokenType": "at+jwt"}}
+        target = {"authentication": {"oidc": oidc}, "listener": {"bind": "127.0.0.1:1"},
+                  "package": {"root": str(evidence.installed / "bundle")},
+                  "audit": {"path": str(evidence.audit / "evidence.jsonl")},
+                  "authority": "authority.yaml", "connections": {"source": {}},
+                  "secretProviders": {"file": {"root": str(evidence.project / ".generated/secrets")}}}
+        profile = "selectorProfile" if legacy else "lookup"
+        authority = {"accessProfiles": {"service": {"grants": [
+            {"subjects": [{"role": "subject", profile: "record-reference"}]}]}}}
+        project = {**self.CURRENT_PROJECT, ("selectorProfiles" if legacy else "lookups"): {
+            "record-reference": {}}}
+        dump_json(evidence.target / "target.yaml", target)
+        dump_json(evidence.target / "authority.yaml", authority)
+        dump_json(evidence.project / "evidence.yaml", project)
+        for path in (evidence.project, evidence.target):
+            (path / ".generated").mkdir()
+            (path / ".generated/excluded").touch()
+        return project, target, authority
 
-    def test_the_already_active_refusal_may_follow_stdout_audit_entries(self) -> None:
-        self.upgrade_with_activation(1, "", '{"phase":"request"}\n{"phase":"response"}\n'
-                                     + self.ALREADY_ACTIVE)
+    def test_stage_copies_authoring_migrates_legacy_and_leaves_current_shape_alone(self) -> None:
+        for legacy in (True, False):
+            with self.subTest(legacy=legacy):
+                evidence = self.deployment()
+                project, target, authority = self.authored(evidence, legacy)
+                current = evidence.stage_upgrade()
+                migrated_project = MODULE.load_yaml(current.project / "evidence.yaml")
+                self.assertEqual(migrated_project["lookups"], {"record-reference": {}})
+                self.assertNotIn("selectorProfiles", migrated_project)
+                migrated_target = MODULE.load_yaml(current.target / "target.yaml")
+                oidc = migrated_target["authentication"]["oidc"]
+                self.assertEqual(oidc["requiredScopes"], ["evidence:request"])
+                self.assertEqual(oidc["principalClaim"], "sub")
+                self.assertNotIn("issuer", oidc)
+                issuer = oidc["issuers"]["primary"]
+                self.assertEqual(issuer["actorKind"], "service")
+                self.assertEqual(issuer["accessTokenType"], "at+jwt")
+                self.assertEqual(issuer["tlsTrustProfile"], "rehearsal")
+                self.assertEqual(migrated_target["secretProviders"], target["secretProviders"])
+                self.assertEqual(migrated_target["connections"], target["connections"])
+                self.assertNotEqual(migrated_target["audit"], target["audit"])
+                self.assertNotEqual(migrated_target["package"], target["package"])
+                self.assertFalse((current.project / ".generated").exists())
+                self.assertFalse((current.target / ".generated").exists())
+                grant, = current.authority["accessProfiles"]["service"]["grants"]
+                self.assertEqual(grant["subjects"], [{"role": "subject", "lookup": "record-reference"}])
+                self.assertEqual(load_json(evidence.project / "evidence.yaml"), project)
+                self.assertEqual(load_json(evidence.target / "target.yaml"), target)
+                self.assertEqual(load_json(evidence.target / "authority.yaml"), authority)
+                if not legacy:
+                    self.assertEqual((current.project / "evidence.yaml").read_bytes(),
+                                     (evidence.project / "evidence.yaml").read_bytes())
+                    self.assertEqual((current.target / "authority.yaml").read_bytes(),
+                                     (evidence.target / "authority.yaml").read_bytes())
 
-    def test_the_upgrade_still_fails_on_any_other_activation_failure(self) -> None:
-        for returncode, stdout, stderr in (
-                (1, "", "evidence: target authority activation is not for this package and "
-                        "target; activate it again for the selected package\n"),
-                (1, "", "evidence: target authority revision sha256:" + "a" * 64
-                        + " (sha256:abc) is active as sequence 2, but the audit destination "
-                        "did not accept the activation's response entry\n"),
-                (2, "", self.ALREADY_ACTIVE),
-                (1, "ACTIVATED x", self.ALREADY_ACTIVE),
-                (1, "", self.ALREADY_ACTIVE + "evidence: another failure\n"),
-                (1, "", "")):
-            with self.subTest(returncode=returncode, stdout=stdout, stderr=stderr):
-                with self.assertRaisesRegex(Error, "evidence authority activate exited"):
-                    self.upgrade_with_activation(returncode, stdout, stderr)
+    def test_dual_lookup_or_issuer_keys_are_refused(self) -> None:
+        for section in ("project", "target", "authority"):
+            with self.subTest(section=section):
+                evidence = self.deployment()
+                project, target, authority = self.authored(evidence, True)
+                if section == "project":
+                    project["lookups"] = {}
+                    dump_json(evidence.project / "evidence.yaml", project)
+                if section == "target":
+                    target["authentication"]["oidc"]["issuers"] = {}
+                    dump_json(evidence.target / "target.yaml", target)
+                if section == "authority":
+                    subject = authority["accessProfiles"]["service"]["grants"][0]["subjects"][0]
+                    subject["lookup"] = "ambiguous"
+                    dump_json(evidence.target / "authority.yaml", authority)
+                with self.assertRaisesRegex(Error, "both|mixes"):
+                    evidence.stage_upgrade()
 
-    def test_a_successful_upgrade_activation_passes(self) -> None:
-        self.upgrade_with_activation(0, "ACTIVATED sha256:a sha256:b sequence=2\n", "")
 
-    def test_the_initial_activation_stays_strict(self) -> None:
+    def test_the_leg_separates_preservation_and_fresh_use_in_both_provenance_modes(self) -> None:
+        for release in ((0, 48, 0), None):
+            with self.subTest(release=release):
+                evidence = self.deployment()
+                self.authored(evidence, legacy=release is not None)
+                events = []
+                evidence.transit = unittest.mock.Mock()
+                evidence.transit.historical_key_version_requests.return_value = contextlib.nullcontext()
+                evidence.stop = unittest.mock.Mock()
+                old = self.packaged_side(evidence)
+                old.release = release
+                new = unittest.mock.Mock(release=None)
+                report = {"fromProvenance": "cosign and SHA256SUMS verified" if release
+                          else "this source's build, no published predecessor"}
+
+                def seed_old(side: Any) -> None:
+                    evidence.package(side, evidence.candidate)
+                    authority, _, audit = evidence.runtime_paths(MODULE.load_yaml(evidence.runtime))
+                    authority.mkdir(parents=True)
+                    (authority / "authority-state.json").write_bytes(b"retained")
+                    audit.write_text("retained\n")
+                    events.append("author old")
+
+                install = MODULE.Evidence.package
+
+                def package_current(deployment: Any, side: Any, candidate: Path) -> None:
+                    self.assertNotEqual(deployment.runtime, evidence.runtime)
+                    self.assertNotEqual(deployment.installed, evidence.installed)
+                    self.assertNotEqual(deployment.audit, evidence.audit)
+                    side.run.side_effect = self.packaged_side(deployment).run.side_effect
+                    install(deployment, side, candidate)
+                    events.append("activate current")
+
+                def signed_use(side: Any, nonce: str, *, current: bool) -> str:
+                    self.assertEqual(current, side is new or release is None)
+                    label = "current" if side is new else "old"
+                    events.append(f"use {label}")
+                    return label
+
+                def audit_matches(path: Path, history: tuple[str, ...], identity: str,
+                                  *, current: bool) -> None:
+                    self.assertEqual(history, (self.REVISION, self.DIGEST, self.PACKAGE))
+                    events.append(f"audit {identity}")
+                    if identity == "current":
+                        self.assertTrue(path.is_relative_to(evidence.work / "current"))
+                        self.assertTrue(current)
+                    else:
+                        self.assertEqual(path.read_bytes(), b"retained\n")
+
+                stage_upgrade = evidence.stage_upgrade
+
+                def stage() -> Any:
+                    deployment = stage_upgrade()
+                    deployment.package = lambda *args: package_current(deployment, *args)
+                    return deployment
+
+                evidence.author = seed_old
+                evidence.signed_use = signed_use
+                evidence.stage_upgrade = stage
+                with unittest.mock.patch.object(MODULE, "Evidence", return_value=evidence), \
+                        unittest.mock.patch.object(MODULE, "verify_evidence_audit", audit_matches):
+                    MODULE.rehearse_evidence(evidence.work, None, None, old, new, report)
+                self.assertEqual(events, ["author old", "use old", "audit old", "activate current",
+                                          "use current", "audit current", "audit old"])
+                self.assertEqual(report["evidence"]["scope"],
+                                 "v0.48.0 transition" if release else "current-source only")
+                self.assertTrue(report["evidence"]["retainedPredecessor"]["authorityAndAuditBytesEqual"])
+                self.assertTrue(report["evidence"]["freshCurrent"]["signedAssertionVerified"])
+                self.assertEqual(evidence.transit.historical_key_version_requests.call_count,
+                                 int(release is not None))
+
+
+class EvidenceUseTest(unittest.TestCase):
+    HISTORY = EvidencePackageTest.REVISION, EvidencePackageTest.DIGEST, EvidencePackageTest.PACKAGE
+
+    def audit_entries(self) -> list[dict[str, Any]]:
+        revision, digest, package = self.HISTORY
+        activation = {"event": "evidence.authority-activation", "activationId": "activation"}
+        use = {"operation": "request", "authorityRevision": revision, "bundleRevision": package,
+               "subjects": [{"role": "subject", "lookup": "record-reference"}],
+               "assuranceProfile": "production", "requirement": MODULE.EVIDENCE_REQUIREMENT,
+               "purpose": MODULE.EVIDENCE_PURPOSE}
+        records = [
+            {**activation, "authorityRevision": revision, "authorityDigest": digest,
+             "packageDigest": package},
+            {**activation, "outcome": "applied", "activationSequence": 1},
+            {**use, "phase": "access-attempt", "decision": "authorized"},
+            {**use, "phase": "disclosure-release", "decision": "released", "evidenceId": "signed"},
+        ]
+        return [{"eventId": str(index), "time": "2026-11-30T00:00:00Z", "posture": "production",
+                 "schema": "evidence-activation-audit/v1" if index < 2 else "registry.evidence.audit/v3",
+                 "correlation": "activation" if index < 2 else "request",
+                 "phase": "response" if index % 2 else "request", "record": record}
+                for index, record in enumerate(records)]
+
+    def test_audit_requires_both_ordered_pairs_with_matching_identity_and_production_posture(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            audit = Path(directory) / "evidence.jsonl"
+
+            def publish(entries: list[dict[str, Any]]) -> None:
+                for path, segment in zip((audit.with_suffix(".jsonl.2"),
+                                          audit.with_suffix(".jsonl.10"), audit),
+                                         (entries[:1], entries[1:2], entries[2:])):
+                    path.write_text("".join(json.dumps(entry) + "\n" for entry in segment))
+
+            entries = self.audit_entries()
+            publish(entries)
+            MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", current=True)
+            for index, field, value in ((0, "authorityDigest", "wrong"),
+                                        (0, "packageDigest", "wrong"),
+                                        (1, "activationId", "wrong"),
+                                        (1, "outcome", "refused"),
+                                        (1, "activationSequence", 2),
+                                        (2, "operation", "wrong"),
+                                        (3, "authorityRevision", "wrong"),
+                                        (3, "bundleRevision", "wrong"),
+                                        (3, "evidenceId", "wrong")):
+                with self.subTest(index=index, field=field):
+                    entries = self.audit_entries()
+                    entries[index]["record"][field] = value
+                    publish(entries)
+                    with self.assertRaisesRegex(Error, "correlated"):
+                        MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", current=True)
+            for field, value in (("schema", "registry.evidence.audit/v2"),
+                                 ("posture", "development"), ("eventId", "2"),
+                                 ("correlation", "wrong")):
+                with self.subTest(field=field):
+                    entries = self.audit_entries()
+                    entries[3][field] = value
+                    publish(entries)
+                    with self.assertRaises(Error):
+                        MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", current=True)
+            entries = self.audit_entries()
+            for entry in entries:
+                entry.pop("posture")
+            for entry in entries[2:]:
+                entry["record"]["subjects"] = [{"role": "subject", "selectorProfile": "record-reference"}]
+            publish(entries)
+            MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", current=False)
+            with self.assertRaises(Error):
+                MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", current=True)
+            for entries in (self.audit_entries()[:-1], list(reversed(self.audit_entries()))):
+                publish(entries)
+                with self.assertRaises(Error):
+                    MODULE.verify_evidence_audit(audit, self.HISTORY, "signed", current=True)
+
+    def test_known_public_jwks_requires_http_success_and_exact_key(self) -> None:
+        expected = {"kid": "expected"}
+        MODULE.verify_evidence_jwks(200, {"keys": [expected]}, expected)
+        for status, keys in ((401, [expected]), (200, [{"kid": "wrong"}]), (200, [])):
+            with self.subTest(status=status, keys=keys), self.assertRaisesRegex(Error, "JWKS"):
+                MODULE.verify_evidence_jwks(status, {"keys": keys}, expected)
+
+    def test_signed_fixture_verifies_with_openssl_and_refuses_bad_nonce_or_signature(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            evidence = MODULE.Evidence.__new__(MODULE.Evidence)
-            evidence.target = root / "target"
-            evidence.project = root / "project"
-            evidence.installed = root / "installed"
-            evidence.runtime = root / "runtime.yaml"
-            candidate = root / "candidate"
+            private = root / "private.pem"
+            public = root / "public.pem"
+            MODULE.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout",
+                        "-out", str(private)])
+            MODULE.run(["openssl", "ec", "-in", str(private), "-pubout", "-out", str(public)])
+            kid = MODULE.ec_public_jwk(private)["kid"]
+            header = {"alg": "ES256", "kid": kid, "typ": "evidence+jws",
+                      "cty": "application/evidence+json"}
+            payload = {"id": "signed", "requestNonce": "fresh", "audience": "audience",
+                       "assuranceProfile": "production", "subjectBinding": "audience-scoped",
+                       "supportsRequirement": MODULE.EVIDENCE_REQUIREMENT, "purpose": MODULE.EVIDENCE_PURPOSE,
+                       "subjects": [{"role": "subject"}], "supportedValues": [
+                           {"providesValueFor": "urn:example:concept:record-status:v1", "value": True}]}
+            protected, encoded = (MODULE.b64url(json.dumps(value).encode()) for value in (header, payload))
+            signature = MODULE.subprocess.run(
+                ["openssl", "dgst", "-sha256", "-sign", str(private)],
+                input=f"{protected}.{encoded}".encode(), check=True, capture_output=True).stdout
+            raw = MODULE.ecdsa_der_to_raw(signature)
+            body = {"protected": protected, "payload": encoded, "signature": MODULE.b64url(raw)}
+            self.assertEqual(MODULE.verify_evidence_jws(body, "fresh", "audience", public, kid, root),
+                             "signed")
+            with self.assertRaisesRegex(Error, "signed fixture"):
+                MODULE.verify_evidence_jws(body, "wrong", "audience", public, kid, root)
+            body["signature"] = MODULE.b64url(bytes([raw[0] ^ 1]) + raw[1:])
+            with self.assertRaisesRegex(Error, "signed fixture"):
+                MODULE.verify_evidence_jws(body, "fresh", "audience", public, kid, root)
 
-            def run(binary: str, *_args: str, **kwargs: Any) -> None:
-                self.assertNotIn("check", kwargs)
-                if binary == "evidencectl":
-                    (candidate / "bundle").mkdir(parents=True)
-                    dump_json(candidate / "runtime.yaml", {"package": {}})
-                    (candidate / "compiled-authority.yaml").write_text("complete authority")
-
-            side = unittest.mock.Mock()
-            side.run.side_effect = run
-            evidence.package(side, candidate)
-            self.assertEqual(side.run.call_count, 2)
+    def test_current_serving_checks_dependencies_before_requesting_and_stops_on_failure(self) -> None:
+        evidence = MODULE.Evidence.__new__(MODULE.Evidence)
+        evidence.work = Path("/test")
+        evidence.runtime = evidence.work / "runtime.yaml"
+        evidence.port = 1234
+        evidence.request = unittest.mock.Mock(return_value=(403, {}, {"private": "ignored"}))
+        order = unittest.mock.Mock()
+        with unittest.mock.patch.object(MODULE, "Service", order.service):
+            with self.assertRaisesRegex(Error, "HTTP 403"):
+                evidence.signed_use(order.side, "fresh", current=True)
+        self.assertEqual(order.mock_calls, [
+            unittest.mock.call.side.run("evidence", "check", "--runtime-config", "/test/runtime.yaml",
+                                        "--require-runtime-dependencies"),
+            unittest.mock.call.service(order.side, "evidence", ["serve", "--runtime-config",
+                                      "/test/runtime.yaml"], Path("/test/evidence.log"),
+                                      "http://127.0.0.1:1234/ready"),
+            unittest.mock.call.service().stop(),
+        ])
 
 
 class EvidenceGrammarTest(unittest.TestCase):
@@ -1277,7 +1587,7 @@ class EvidenceGrammarTest(unittest.TestCase):
             "audience": "urn:example:audience:local-evidence", "requiredScopes": ["evidence:request"],
             "requesterTagsClaim": "evidence_tags", "evidenceAudienceClaim": "evidence_audience"}}}
         evidence.authority = {"accessProfiles": {"local-service-1": {"requesterTags": ["local-service"]}}}
-        self.assertEqual(evidence.request(), (200, {"answer": True}))
+        self.assertEqual(evidence.request("fresh-nonce"), (200, {}, {"answer": True}))
         claims = evidence.keys.mint.call_args.args[2]
         self.assertEqual(claims["evidence_audience"], "urn:example:audience:local-evidence")
         self.assertEqual(claims["evidence_tags"], ["local-service"])

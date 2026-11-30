@@ -5,10 +5,11 @@
 The rehearsal downloads the previous release's published Evidence and Messaging
 binaries, authenticates them the way release/VERIFY.md describes, and uses them
 to write real state: an Evidence audit stream with a signed response and a
-Messaging package ledger with scheduled and cancelled messages. It then points
-the binaries built from this source at that exact state and those exact files,
-runs the upgrade an operator runs, and fails unless the state is still served
-unchanged and no table lost a row.
+Messaging package ledger with scheduled and cancelled messages. Evidence
+retains its predecessor authority and audit byte-for-byte, migrates a copy of
+the authored inputs, and proves an initial activation and signed disclosure in
+a fresh production deployment. Messaging continues its database and both audit
+streams and checks that retained views still agree and no table lost a row.
 A product the previous release did not ship, or whose contract starts at a
 new baseline, has no supported state to carry forward. Its leg is omitted and
 the report says why. The forward state path started at 0.42.0 with Evidence's
@@ -19,9 +20,9 @@ attachment verification state, so those legs remain omitted. Release 0.45.0
 retired the tagged Evidence Source form for Adapter packs; a 0.44.0 Evidence
 project moves forward only by hand migration. Release 0.46.0 renamed a
 Messaging access profile's `role` to `actsAs`, so a 0.45.0 Messaging project is
-re-authored as the Messaging CHANGELOG documents. This source reads the retained
-Evidence and Messaging state 0.46.0 wrote, its immediate predecessor; the
-Messaging leg also checks the corrected dispatch job shape after the upgrade.
+re-authored as the Messaging CHANGELOG documents. The current predecessor is
+v0.48.0. Evidence keeps the old deployment readable with its matching release.
+Messaging checks the corrected dispatch job shape after the upgrade.
 
 While no release on the forward state path is published, there is no
 predecessor to download: the rehearsal then runs every leg with this source's
@@ -59,6 +60,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Iterator
+from copy import copy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -82,9 +84,9 @@ SEMVER = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 SHA256_LINE = re.compile(r"^([0-9a-f]{64})  ([^/\s][^/]*)$")
 FIPS_LIBRARY = re.compile(r"^libaws_lc_fips_[A-Za-z0-9_]+\.dylib$")
 
-# Before 1.0, a release reads only the state its immediate predecessor wrote.
-# FORWARD_PATH_FLOOR is the earliest release this source reads state from, so a
-# rehearsal refuses to start from any earlier release.
+# Before 1.0, the forward path starts with the immediate predecessor, subject
+# to product-specific state boundaries. FORWARD_PATH_FLOOR is the earliest
+# release the rehearsal accepts.
 # docs/site/src/content/docs/reference/api-stability.mdx states the same.
 # check_floor_is_current holds it to the release before the workspace version's
 # minor line, so a patch release does not move it, or to a later release up to
@@ -105,9 +107,10 @@ FIPS_LIBRARY = re.compile(r"^libaws_lc_fips_[A-Za-z0-9_]+\.dylib$")
 # `actsAs`, so a 0.45.0 Messaging project is re-authored as the Messaging
 # CHANGELOG documents. Release 0.47.0 retained Evidence and Messaging state
 # while moving Messaging's keyed collections to mappings. Release 0.48.0
-# retained both products' state without a migration. This source reads the
-# state 0.48.0 wrote, its immediate predecessor. Messaging keeps its version
-# 100 baseline and migrates forward through version 101.
+# retained both products' state without a migration. From 0.48.0, Evidence
+# retains old authority and audit for inspection with the matching release and
+# creates fresh authority and audit. Messaging keeps its version 100 baseline
+# and migrates forward through version 101.
 FORWARD_PATH_FLOOR = (0, 48, 0)
 
 STACK_VERSION = re.compile(r"\Astack:\n(?:  .*\n)*?  version: (\S+)\n")
@@ -1446,9 +1449,11 @@ def evidence_production_target(document: dict[str, Any], issuer: str,
     target["signer"] = {"type": "transit", "algorithm": "ES256",
                         "publicJwkFile": public_jwk_file}
     oidc = target["authentication"]["oidc"]
-    oidc["issuer"] = issuer
-    oidc["algorithms"] = ["RS256"]
-    oidc["jwksSource"] = {"type": "uri", "uri": f"{issuer}/oauth2/jwks"}
+    selected = evidence_issuer(oidc)
+    selected.update({"issuer": issuer, "algorithms": ["RS256"],
+                     "jwksSource": {"type": "uri", "uri": f"{issuer}/oauth2/jwks"}})
+    if "issuers" in oidc:
+        selected["actorKind"] = "service"
     return target
 
 
@@ -1456,20 +1461,181 @@ def evidence_arguments(runtime: Path, subcommand: str) -> list[str]:
     return [subcommand, "--runtime-config", str(runtime)]
 
 
-# `evidence authority activate` exits 1, prints nothing on stdout, and ends
-# stderr with this line, with no structured code, when the same package and
-# authority revision are already active (AuthorityError::AlreadyActive in
-# crates/registry-evidence). Only the last line is matched: a `stdout` audit
-# destination writes the activation's audit entries to stderr before it.
-EVIDENCE_AUTHORITY_ALREADY_ACTIVE = re.compile(
-    r"evidence: target authority revision sha256:[0-9a-f]{64} is already active "
-    r"for this package as sequence [0-9]+; nothing needs activating")
+def evidence_issuer(oidc: dict[str, Any]) -> dict[str, Any]:
+    return oidc["issuers"]["primary"] if "issuers" in oidc else oidc
 
 
-def evidence_authority_already_active(result: subprocess.CompletedProcess[str]) -> bool:
-    lines = result.stderr.strip().splitlines()
-    return (result.returncode == 1 and not result.stdout.strip() and bool(lines)
-            and EVIDENCE_AUTHORITY_ALREADY_ACTIVE.fullmatch(lines[-1]) is not None)
+def move_evidence_key(document: dict[str, Any], old: str, new: str) -> bool:
+    if old not in document:
+        return False
+    if new in document:
+        raise RehearsalError(f"Evidence authoring contains both {old} and {new}")
+    document[new] = document.pop(old)
+    return True
+
+
+def evidence_audit_files(active: Path) -> list[Path]:
+    sealed = sorted(
+        (path for path in active.parent.iterdir()
+         if re.fullmatch(re.escape(active.name) + r"\.[0-9]+", path.name)),
+        key=lambda path: int(path.suffix[1:]),
+    )
+    return [*sealed, active]
+
+
+def evidence_file_bytes(path: Path) -> bytes:
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+        raise RehearsalError("Evidence retention requires private regular files")
+    return path.read_bytes()
+
+
+def evidence_snapshot(authority: Path, audit: Path) -> dict[Path, tuple[int, int, bytes]]:
+    state = authority / "authority-state.json"
+    if not authority.is_dir() or authority.resolve() != authority or not state.is_file():
+        raise RehearsalError("Evidence predecessor has no committed authority state")
+    if not audit.parent.is_dir() or audit.parent.resolve() != audit.parent:
+        raise RehearsalError("Evidence predecessor has no private audit directory")
+    audit_files = evidence_audit_files(audit)
+    files = {}
+    for path in [*authority.iterdir(), *audit_files]:
+        data = evidence_file_bytes(path)
+        info = path.stat()
+        files[path] = (info.st_dev, info.st_ino, data)
+    if not files[state][2] or not any(files[path][2] for path in audit_files):
+        raise RehearsalError("Evidence predecessor has empty authority state or audit")
+    return files
+
+
+EVIDENCE_DIGEST = r"sha256:[0-9a-f]{64}"
+
+
+def evidence_history(side: Side, runtime: Path,
+                     activation: tuple[str, str]) -> tuple[str, str, str]:
+    rows = side.run("evidence", "authority", "history", "--runtime-config",
+                    str(runtime)).stdout.strip().splitlines()
+    fields = rows[0].split() if len(rows) == 1 else []
+    if (len(fields) != 4 or fields[0] != "1" or tuple(fields[1:3]) != activation
+            or not re.fullmatch(EVIDENCE_DIGEST, fields[3])):
+        raise RehearsalError("Evidence authority history does not match its initial activation")
+    return fields[1], fields[2], fields[3]
+
+
+def verify_evidence_audit(active: Path, history: tuple[str, str, str],
+                          evidence_id: str, *, current: bool) -> None:
+    try:
+        entries = []
+        for path in evidence_audit_files(active):
+            data = evidence_file_bytes(path)
+            if (data or path != active) and not data.endswith(b"\n"):
+                raise ValueError
+            entries.extend(json.loads(line) for line in data.splitlines())
+        activation_request, activation_response, request, response = entries
+        event_ids = [entry["eventId"] for entry in entries]
+        if (len(set(event_ids)) != 4
+                or not all(isinstance(entry[field], str) and entry[field]
+                           for entry in entries for field in ("eventId", "correlation", "time"))
+                or any(entry.get("posture", None if current else "production") != "production"
+                       for entry in entries)
+                or [entry["phase"] for entry in entries] != ["request", "response"] * 2
+                or activation_request["correlation"] == request["correlation"]):
+            raise ValueError
+        revision, digest, package = history
+        for entry in (activation_request, activation_response):
+            if (entry["schema"] != "evidence-activation-audit/v1"
+                    or entry["correlation"] != activation_request["correlation"]
+                    or entry["record"]["event"] != "evidence.authority-activation"
+                    or entry["record"]["activationId"] != entry["correlation"]):
+                raise ValueError
+        activation = activation_request["record"]
+        applied = activation_response["record"]
+        if ((activation["authorityRevision"], activation["authorityDigest"],
+             activation["packageDigest"]) != (revision, digest, package)
+                or applied["outcome"] != "applied" or applied["activationSequence"] != 1):
+            raise ValueError
+        lookup_key = "lookup" if current else "selectorProfile"
+        incompatible_key = "selectorProfile" if current else "lookup"
+        for entry, phase, decision in ((request, "access-attempt", "authorized"),
+                                       (response, "disclosure-release", "released")):
+            record = entry["record"]
+            subject, = record["subjects"]
+            if (entry["schema"] != "registry.evidence.audit/v3"
+                    or entry["correlation"] != request["correlation"]
+                    or record["operation"] != entry["correlation"]
+                    or record["phase"] != phase or record["decision"] != decision
+                    or record["authorityRevision"] != revision or record["bundleRevision"] != package
+                    or subject["role"] != "subject" or subject[lookup_key] != "record-reference"
+                    or incompatible_key in subject
+                    or record["assuranceProfile"] != "production"
+                    or record["requirement"] != EVIDENCE_REQUIREMENT
+                    or record["purpose"] != EVIDENCE_PURPOSE):
+                raise ValueError
+        if response["record"]["evidenceId"] != evidence_id:
+            raise ValueError
+    except (ValueError, TypeError, KeyError) as error:
+        raise RehearsalError("Evidence audit does not contain the ordered, correlated "
+                             "activation and signed disclosure pairs") from error
+
+
+def evidence_jws_parts(body: Any) -> tuple[bytes, bytes, Any, Any]:
+    def decode(value: str) -> bytes:
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+            raise ValueError
+        data = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+        if b64url(data) != value:
+            raise ValueError
+        return data
+
+    if not isinstance(body, dict) or body.keys() != {"protected", "payload", "signature"}:
+        raise ValueError
+    header, payload, signature = (decode(body[key]) for key in ("protected", "payload", "signature"))
+    if len(signature) != 64:
+        raise ValueError
+    # P-256 JOSE signatures use two fixed-width integers. OpenSSL verifies DER.
+    integers = []
+    for part in (signature[:32], signature[32:]):
+        value = part.lstrip(b"\x00") or b"\x00"
+        if value[0] & 0x80:
+            value = b"\x00" + value
+        integers.append(bytes([2, len(value)]) + value)
+    pair = b"".join(integers)
+    return (f"{body['protected']}.{body['payload']}".encode(), bytes([48, len(pair)]) + pair,
+            json.loads(header), json.loads(payload))
+
+
+def verify_evidence_jws(body: Any, nonce: str, audience: str, public_key: Path,
+                        kid: str, work: Path) -> str:
+    try:
+        signing_input, der, header, payload = evidence_jws_parts(body)
+        if header != {"alg": "ES256", "kid": kid, "typ": "evidence+jws",
+                      "cty": "application/evidence+json"}:
+            raise ValueError
+        with tempfile.TemporaryDirectory(dir=work) as directory:
+            signature = Path(directory) / "signature.der"
+            signature.write_bytes(der)
+            result = run(["openssl", "dgst", "-sha256", "-verify", str(public_key),
+                          "-signature", str(signature)], stdin=signing_input.decode(), check=False)
+            if result.returncode or result.stdout.strip() != "Verified OK":
+                raise ValueError
+        evidence_id = payload["id"]
+        if (not isinstance(evidence_id, str) or not evidence_id
+                or payload["requestNonce"] != nonce or payload["audience"] != audience
+                or payload["assuranceProfile"] != "production"
+                or payload["subjectBinding"] != "audience-scoped"
+                or payload["supportsRequirement"] != EVIDENCE_REQUIREMENT
+                or payload["purpose"] != EVIDENCE_PURPOSE
+                or [subject["role"] for subject in payload["subjects"]] != ["subject"]
+                or payload["supportedValues"] != [
+                    {"providesValueFor": "urn:example:concept:record-status:v1", "value": True}]
+                or payload["supportedValues"][0]["value"] is not True):
+            raise ValueError
+        return evidence_id
+    except (ValueError, TypeError, KeyError) as error:
+        raise RehearsalError("Evidence response failed signed fixture verification") from error
+
+
+def verify_evidence_jwks(status: int, body: Any, expected: dict[str, Any]) -> None:
+    if status != 200 or body != {"keys": [expected]}:
+        raise RehearsalError("Evidence JWKS did not return the rehearsal signing key")
 
 
 class Evidence:
@@ -1490,6 +1656,9 @@ class Evidence:
              str(signing_key)])
         signing_key.chmod(0o600)
         self.signing_jwk = ec_public_jwk(signing_key)
+        self.signing_public_key = work / "transit-public.pem"
+        run(["openssl", "ec", "-in", str(signing_key), "-pubout", "-out",
+             str(self.signing_public_key)])
         self.transit = TransitServer(signing_key)
         self.target_document: dict[str, Any] = {}
         self.authority: dict[str, Any] = {}
@@ -1510,7 +1679,7 @@ class Evidence:
                                     "tlsTermination": "operator-controlled-upstream"})
         target["audit"]["path"] = str(self.audit / "evidence.jsonl")
         target["secretProviders"]["file"]["root"] = str(self.project / ".generated" / "secrets")
-        target["authentication"]["oidc"]["tlsTrustProfile"] = "rehearsal"
+        evidence_issuer(target["authentication"]["oidc"])["tlsTrustProfile"] = "rehearsal"
         target["outboundTls"] = {"systemRoots": True, "trustProfiles": {
             "rehearsal": {"caBundleFile": str(self.ca_file)}}}
         extract = self.work / "record-status.sqlite"
@@ -1526,35 +1695,44 @@ class Evidence:
             target["connections"] = {**declared, **(target.get("connections") or {})}
         return target
 
-    def package(self, side: Side, candidate: Path, *, repeat_is_active: bool = False) -> None:
-        """Package the target, install the package, write the operative
-        runtime beside it, and activate the package's authority. With
-        `repeat_is_active`, the one refusal of an exact repeat (the same
-        package and authority revision already active) means nothing needed
-        activating; every other activation failure still fails."""
+    def runtime_paths(self, runtime: dict[str, Any]) -> tuple[Path, Path, Path]:
+        paths = (Path(runtime["authority"]["root"]), Path(runtime["package"]["root"]),
+                 Path(runtime["audit"]["path"]))
+        expected = (self.target / ".generated" / "authority", self.installed / "bundle",
+                    self.audit / "evidence.jsonl")
+        if paths != expected or any(path.resolve() != path for path in paths):
+            raise RehearsalError("Evidence generated runtime does not use its private deployment paths")
+        return paths
 
+    def package(self, side: Side, candidate: Path) -> None:
+        """Install and activate exactly one package in a fresh deployment."""
+        if any(path.exists() or path.is_symlink()
+               for path in (self.installed, self.runtime, candidate)):
+            raise RehearsalError("Evidence deployment is already installed")
         side.run("evidencectl", "package", "--target", str(self.target), "--output",
                  str(candidate), str(self.project))
+        if candidate.resolve() != candidate:
+            raise RehearsalError("Evidence candidate resolves outside its intended path")
+        for path in candidate.rglob("*"):
+            if path.is_symlink() or (not path.is_dir()
+                                     and (not path.is_file() or path.stat().st_nlink != 1)):
+                raise RehearsalError("Evidence candidate contains an aliased or non-regular input")
         runtime = load_yaml(candidate / "runtime.yaml")
-        if self.installed.exists():
-            # evidencectl seals every package directory read-only.
-            for directory, _, _ in os.walk(self.installed):
-                os.chmod(directory, 0o700)
-            shutil.rmtree(self.installed)
+        authority, _, _ = self.runtime_paths(runtime)
+        if (authority.exists() and any(authority.iterdir())) or any(self.audit.iterdir()):
+            raise RehearsalError("Evidence deployment already contains authority state or audit")
         candidate.rename(self.installed)
-        if self.runtime.exists():
-            self.runtime.chmod(0o600)
         dump_yaml(self.runtime, runtime)
         # Evidence refuses a deployment input it could rewrite.
         self.runtime.chmod(0o444)
-        activate = ("authority", "activate", "--runtime-config", str(self.runtime),
-                    "--document", str(self.installed / "compiled-authority.yaml"))
-        if not repeat_is_active:
-            side.run("evidence", *activate)
-            return
-        result = side.run("evidence", *activate, check=False)
-        if result.returncode != 0 and not evidence_authority_already_active(result):
-            raise command_failure([side.path("evidence"), *activate], result)
+        activation = side.run("evidence", "authority", "activate",
+                              "--runtime-config", str(self.runtime),
+                              "--document", str(self.installed / "compiled-authority.yaml"))
+        match = re.fullmatch(rf"ACTIVATED ({EVIDENCE_DIGEST}) ({EVIDENCE_DIGEST}) sequence=1",
+                             activation.stdout.strip())
+        if not match:
+            raise RehearsalError("Evidence did not acknowledge an initial authority activation")
+        self.activation = (match[1], match[2])
 
     def author(self, side: Side) -> None:
         side.run("evidencectl", "init", "--transport", "sqlite-extract", "--profile", "local",
@@ -1574,17 +1752,58 @@ class Evidence:
         self.authority = load_yaml(self.target / self.target_document["authority"])
         self.package(side, self.candidate)
 
-    def upgrade(self, side: Side) -> None:
-        """Move the project file to the current shape, then package the
-        unchanged target with this side's evidencectl, install the package,
-        and point the operative runtime at it, the documented upgrade step.
-        The audit stream, secrets, and keys stay where they are. Package
-        digests cover content only, so the new release may produce the
-        package and authority already active, which needs no activation.
-        """
+    def stage_upgrade(self) -> Evidence:
+        """Carry authored inputs forward beside the stopped predecessor."""
+        current = copy(self)
+        current.work = private_directory(self.work / "current")
+        current.project = current.work / "project"
+        current.target = current.work / "target"
+        current.candidate = current.work / "candidate"
+        current.installed = current.work / "installed"
+        current.runtime = current.work / "runtime.yaml"
+        current.audit = private_directory(current.work / "audit")
+        current.port = free_port()
+        ignore = shutil.ignore_patterns(".generated")
+        shutil.copytree(self.project, current.project, ignore=ignore)
+        shutil.copytree(self.target, current.target, ignore=ignore)
 
-        self.move_project_to_current_shape()
-        self.package(side, self.work / "candidate-upgraded", repeat_is_active=True)
+        current.move_project_to_current_shape()
+        project_path = current.project / "evidence.yaml"
+        project = load_yaml(project_path)
+        if move_evidence_key(project, "selectorProfiles", "lookups"):
+            dump_yaml(project_path, project)
+
+        target_path = current.target / "target.yaml"
+        target = load_yaml(target_path)
+        oidc = target["authentication"]["oidc"]
+        issuer_fields = ("issuer", "audience", "algorithms", "jwksSource",
+                         "maximumTokenLifetimeSeconds", "tlsTrustProfile")
+        if "issuers" in oidc:
+            if any(field in oidc for field in (*issuer_fields, "tokenTypes")):
+                raise RehearsalError("Evidence target mixes flat and named issuers")
+        else:
+            if oidc.pop("tokenTypes", None) != ["at+jwt"]:
+                raise RehearsalError("Evidence predecessor target has unexpected token types")
+            issuer = {field: oidc.pop(field) for field in issuer_fields}
+            oidc["issuers"] = {"primary": {**issuer, "accessTokenType": "at+jwt",
+                                          "actorKind": "service"}}
+        target["package"]["root"] = str(current.installed / "bundle")
+        target["listener"]["bind"] = f"127.0.0.1:{current.port}"
+        target["audit"]["path"] = str(current.audit / "evidence.jsonl")
+        dump_yaml(target_path, target)
+        current.target_document = target
+
+        authority_path = current.target / target["authority"]
+        current.authority = load_yaml(authority_path)
+        changed = False
+        for profile in current.authority["accessProfiles"].values():
+            for grant in profile["grants"]:
+                for subject in grant["subjects"]:
+                    if move_evidence_key(subject, "selectorProfile", "lookup"):
+                        changed = True
+        if changed:
+            dump_yaml(authority_path, current.authority)
+        return current
 
     def move_project_to_current_shape(self) -> None:
         """Make the edit the Evidence CHANGELOG asks of an operator before
@@ -1631,77 +1850,99 @@ class Evidence:
         path.chmod(0o444)
         return path
 
-    def request(self) -> tuple[int, Any]:
+    def request(self, nonce: str) -> tuple[int, dict[str, str], Any]:
         authentication = self.target_document["authentication"]["oidc"]
+        audience = evidence_issuer(authentication)["audience"]
         profile = next(iter(self.authority["accessProfiles"].values()))
-        claims = {"iss": self.issuer, "aud": authentication["audience"],
+        claims = {"iss": self.issuer, "aud": audience,
                   "sub": "upgrade-rehearsal-caller", "client_id": "upgrade-rehearsal-caller",
                   "scope": " ".join(authentication["requiredScopes"]),
                   "registry_actor_kind": "service",
                   authentication["requesterTagsClaim"]: profile["requesterTags"],
-                  authentication["evidenceAudienceClaim"]:
-                      authentication["audience"]}
+                  authentication["evidenceAudienceClaim"]: audience}
         token = self.keys.mint("RS256", EVIDENCE_KID, claims)
-        status, _headers, body = http(
+        return http(
             "POST", f"http://127.0.0.1:{self.port}/v1/evidence",
             headers={"Authorization": "Bearer " + token, "Accept": "application/jose+json"},
-            body={"requestNonce": b64url(secrets.token_bytes(32)),
+            body={"requestNonce": nonce,
                   "requirement": EVIDENCE_REQUIREMENT, "purpose": EVIDENCE_PURPOSE,
                   "subjects": [{"role": "subject", "selector": {
                       "profile": "record-reference",
                       "values": {"record-reference": "REC-0001"}}}]})
-        return status, body
+
+    def signed_use(self, side: Side, nonce: str, *, current: bool) -> str:
+        check = evidence_arguments(self.runtime, "check")
+        if current:
+            check.append("--require-runtime-dependencies")
+        side.run("evidence", *check)
+        origin = f"http://127.0.0.1:{self.port}"
+        service = Service(side, "evidence", evidence_arguments(self.runtime, "serve"),
+                          self.work / "evidence.log", f"{origin}/ready")
+        try:
+            status, headers, body = self.request(nonce)
+            if status != 200 or headers.get("content-type") != "application/jose+json":
+                raise RehearsalError(f"Evidence did not return signed JWS (HTTP {status})")
+            status, _, jwks = http("GET", f"{origin}/.well-known/evidence/jwks.json")
+            verify_evidence_jwks(status, jwks, self.signing_jwk)
+            audience = evidence_issuer(self.target_document["authentication"]["oidc"])["audience"]
+            return verify_evidence_jws(body, nonce, audience, self.signing_public_key,
+                                       self.signing_jwk["kid"], self.work)
+        finally:
+            service.stop()
 
 
 def rehearse_evidence(work: Path, keys: Keys, tls: Path, old: Side, new: Side,
                       report: dict[str, Any]) -> None:
+    if old.release not in (None, (0, 48, 0)):
+        raise RehearsalError("Evidence needs a retained-state witness for this predecessor")
     evidence = Evidence(work, keys, tls)
     try:
-        with evidence.transit.historical_key_version_requests():
+        historical_transit = (evidence.transit.historical_key_version_requests()
+                              if old.release is not None else contextlib.nullcontext())
+        with historical_transit:
             evidence.author(old)
-            check = evidence_arguments(evidence.runtime, "check")
-            serve = evidence_arguments(evidence.runtime, "serve")
-            old.run("evidence", *check)
-            ready = f"http://127.0.0.1:{evidence.port}/ready"
-            service = Service(old, "evidence", serve, work / "evidence-old.log", ready)
-            try:
-                status, before = evidence.request()
-                expect_status("previous release evidence request", status, before, 200)
-                _status, _headers, jwks = http(
-                    "GET", f"http://127.0.0.1:{evidence.port}/.well-known/evidence/jwks.json")
-            finally:
-                service.stop()
-            records_before = audit_record_count(evidence.audit, "evidence.jsonl")
-
-        evidence.upgrade(new)
-        new.run("evidence", *check)
-        service = Service(new, "evidence", serve, work / "evidence-new.log", ready)
+            old_nonce = b64url(secrets.token_bytes(32))
+            old_id = evidence.signed_use(old, old_nonce, current=old.release is None)
+        old_history = evidence_history(old, evidence.runtime, evidence.activation)
+        authority, _, audit = evidence.runtime_paths(load_yaml(evidence.runtime))
+        retained = evidence_snapshot(authority, audit)
+        verify_evidence_audit(audit, old_history, old_id, current=old.release is None)
         try:
-            status, after = evidence.request()
-            expect_status("upgraded evidence request", status, after, 200)
-            _status, _headers, jwks_after = http(
-                "GET", f"http://127.0.0.1:{evidence.port}/.well-known/evidence/jwks.json")
+            current = evidence.stage_upgrade()
+            current.package(new, current.candidate)
+            history = evidence_history(new, current.runtime, current.activation)
+            nonce = b64url(secrets.token_bytes(32))
+            evidence_id = current.signed_use(new, nonce, current=True)
+            if nonce == old_nonce or evidence_id == old_id:
+                raise RehearsalError("Evidence current request did not produce a fresh assertion")
+            _, _, current_audit = current.runtime_paths(load_yaml(current.runtime))
+            verify_evidence_audit(current_audit, history, evidence_id, current=True)
         finally:
-            service.stop()
-        records_after = audit_record_count(
-            evidence.audit,
-            "evidence.jsonl",
-            schemas={"registry.evidence.audit/v2", "registry.evidence.audit/v3"},
-        )
+            # Keep a transition failure visible if retention fails as well.
+            transition_error = sys.exc_info()[1]
+            try:
+                if evidence_snapshot(authority, audit) != retained:
+                    raise RehearsalError("Evidence predecessor authority or audit bytes changed")
+                if evidence_history(old, evidence.runtime, evidence.activation) != old_history:
+                    raise RehearsalError("Evidence predecessor authority history changed")
+                verify_evidence_audit(audit, old_history, old_id, current=old.release is None)
+            except (RehearsalError, OSError) as preservation_error:
+                if transition_error is None:
+                    raise
+                print(f"error: predecessor retention check also failed: {preservation_error}",
+                      file=sys.stderr)
+        report["evidence"] = {
+            "scope": "current-source only" if old.release is None else "v0.48.0 transition",
+            "retainedPredecessor": {"authorityAndAuditBytesEqual": True,
+                                    "authorityHistoryReadable": True, "auditReadable": True,
+                                    "fileCount": len(retained),
+                                    "auditFileCount": len(evidence_audit_files(audit))},
+            "freshCurrent": {"activationSequence": 1, "posture": "production",
+                             "activationAuditVerified": True, "disclosureAuditVerified": True,
+                             "signedAssertionVerified": True, "signingKeyUnchanged": True},
+        }
     finally:
         evidence.stop()
-
-    losses = audit_stream_losses("Evidence", records_before, records_after, 2)
-    differences = view_differences({"jwks": jwks}, {"jwks": jwks_after})
-    report["evidence"] = {
-        "auditRecordsBefore": records_before,
-        "auditRecordsAfter": records_after,
-        "viewDifferences": differences,
-        "rowLosses": losses,
-    }
-    if differences or losses:
-        raise RehearsalError("Evidence state did not survive the upgrade: "
-                             + "; ".join(differences + losses))
 
 
 # ---------------------------------------------------------------------------
@@ -1866,7 +2107,11 @@ def main(argv: list[str]) -> int:
                     rehearse_messaging(leg_work, keys, postgres, old, new, report)
                 else:
                     rehearse_evidence(leg_work, keys, tls, old, new, report)
-                print(f"{product}: state served and no rows dropped", flush=True)
+                if product == "evidence":
+                    print("evidence: predecessor files retained, fresh activation and signed use verified",
+                          flush=True)
+                else:
+                    print(f"{product}: state served and no rows dropped", flush=True)
         finally:
             if postgres is not None:
                 postgres.remove()

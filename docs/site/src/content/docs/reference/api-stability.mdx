@@ -325,10 +325,8 @@ before you start the next.
 configuration you carry over, rebuild packages, and apply them to new databases as the
 [upgrade runbook](../../operate/advanced/upgrade-and-retire/#upgrade-in-this-order) describes.
 The forward state path starts at `v0.40.0`; subsequent pre-1.0 releases read the state their
-immediate predecessor wrote, subject to an explicitly documented product replacement. The fresh
-baselines below are such replacements, so a product's state carries forward only from its latest
-baseline, and the predecessor rehearsal starts from the release that [Enforcement](#enforcement)
-names, not from `v0.40.0`.
+immediate predecessor wrote, subject to the documented state boundaries below. The predecessor
+rehearsal starts at the release that [Enforcement](#enforcement) names.
 
 Evidence's normalised `v0.42.0` model starts a new baseline. Retired split
 question/source projects and targets with bundled authority have no in-place conversion.
@@ -338,8 +336,12 @@ cutover. `v0.43.0` continued this forward path from `v0.42.0`. `v0.45.0` retired
 Source form (`http-json`, `sqlite-extract`) for Adapter packs: it refuses a `v0.44.0` project with
 `evidence.project.source-acquisition-retired`, and the project moves forward only by the
 [retired Source project steps](https://github.com/registrystack/registry-stack/blob/main/products/evidence/reference/authoring-projects/CONFIG.md#migrate-a-retired-source-project).
-The current predecessor rehearsal starts at `v0.48.0`, so bring older retained state through each
-intervening release first.
+For the transition from `v0.48.0`, retain the previous Evidence authority store and its active
+and sealed audit files byte-intact for inspection with the matching version. Migrate a copy of
+the authored project and target, rebuild the bundle, activate regenerated authority in a fresh
+root, and start a fresh audit stream as [the upgrade runbook](../../operate/advanced/upgrade-and-retire/#upgrade-in-this-order)
+describes. The current predecessor rehearsal starts at `v0.48.0`. Bring older retained state
+through each intervening release first.
 
 Casework's review-only replacement requires a fresh database. It refuses the retired
 database containing WorkItem tables without converting or deleting its state. Drain or cancel old reviews,
@@ -426,11 +428,13 @@ The promise is machine-checked where a checker exists:
 - Forward state path: the release upgrade rehearsal workflow runs
   `release/scripts/rehearse-upgrade.py` on every pull request that changes a release manifest, and
   on manual dispatch. It verifies the previous release's binaries against the signed `SHA256SUMS`,
-  writes messages and audit entries for eligible products, using disposable PostgreSQL for
-  Messaging, upgrades with the binaries built from the pull request, and fails when captured
-  views differ, retained tables lose rows, or an audit file loses entries. It starts from the newest
-  published release at or below the workspace version, so it rehearses the immediate predecessor,
-  and it refuses to start from a release before `v0.48.0`, the predecessor current source reads.
+  then rehearses with the binaries built from the pull request. For Evidence, it compares the
+  predecessor's authority and audit files byte-for-byte, reads the retained authority history
+  with the predecessor, and verifies fresh production activation, a signed assertion and the
+  corresponding audit pairs. For Messaging, it uses disposable PostgreSQL and fails when views
+  differ, retained tables lose rows, or either continued audit stream has too few entries.
+  It starts from the newest published release at or below the workspace version, so it rehearses
+  the immediate predecessor. It refuses to start from a release before `v0.48.0`.
   `v0.43.0` continued the path from the `v0.42.0` Evidence, Messaging, and Scheduling baselines;
   `v0.44.0` retained Evidence and Messaging state while starting the product baselines above;
   `v0.45.0` retained Messaging state and moved Evidence projects to Adapter packs.
@@ -446,7 +450,12 @@ The promise is machine-checked where a checker exists:
   refuses. BReg, Casework, Scheduling, and Coordinator state are not rehearsed. BReg and Casework
   have separate current-schema operator checks.
 
-{/* Evidence: .github/workflows/release-upgrade-rehearsal.yml; release/scripts/rehearse-upgrade.py, main(), fetch_release(), view_differences(), row_count_losses(), audit_stream_losses(), select_from_tag(), and check_forward_path(); products/messaging/CHANGELOG.md, 0.46.0 (`role` renamed to `actsAs`). */}
+{/* Evidence: .github/workflows/release-upgrade-rehearsal.yml;
+    release/scripts/rehearse-upgrade.py, main(), fetch_release(), rehearse_evidence(),
+    evidence_snapshot(), evidence_history(), verify_evidence_audit(), verify_evidence_jws(),
+    rehearse_messaging(), view_differences(), row_count_losses(), audit_stream_losses(),
+    select_from_tag(), check_forward_path(); products/evidence/CHANGELOG.md, Unreleased;
+    products/messaging/CHANGELOG.md, 0.46.0 (`role` renamed to `actsAs`). */}
 
 A change that a gate flags as breaking lands only in a release whose version permits it, with the
 deprecation and migration steps this page requires.

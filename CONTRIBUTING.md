@@ -227,7 +227,8 @@ Every pull request should make the review path clear:
   wrote, and is applied to new databases; the BREAKING sections of its release
   notes give each step. v0.40.0 does not upgrade v0.39.0 state in place;
   apply to a new database. Except for the BReg, Casework, Evidence, Messaging,
-  and Scheduling fresh baselines described above, from v0.40.0 onward keep everything
+  and Scheduling fresh baselines described above and the Evidence v0.48.0
+  transition below, from v0.40.0 onward keep everything
   the previous release could have written to a database, package,
   configuration file, or local state readable. Do not add code that reads,
   upgrades, or refuses by name the state of an older release, and remove such
@@ -237,8 +238,11 @@ Every pull request should make the review path clear:
   in [`CONFIG-CONVENTIONS.md`](products/platform/CONFIG-CONVENTIONS.md) keeps
   each refusal until its format's next stable version.
   `FORWARD_PATH_FLOOR` in `release/scripts/rehearse-upgrade.py` names the
-  earliest release current source reads retained state from, v0.48.0, its
-  immediate predecessor, and
+  earliest predecessor covered by this rehearsal, v0.48.0. For the Evidence
+  transition, keep the v0.48.0 authority store and active and sealed audit files
+  byte-intact and readable with v0.48.0. Rebuild the migrated project and target,
+  activate the regenerated authority in a fresh root, and start a fresh audit
+  stream. Messaging continues its retained state, and
   [`api-stability.mdx`](docs/site/src/content/docs/reference/api-stability.mdx)
   states the promise for operators.
 

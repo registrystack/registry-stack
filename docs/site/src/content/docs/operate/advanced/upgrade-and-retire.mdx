@@ -185,14 +185,27 @@ so a binary that cannot run leaves the installed toolset selected.
    same routes, as
    [Establish directory authority](../../casework/#establish-directory-authority) describes, and
    resume producer submissions only once a reviewer can see a task.
-6. **Upgrade Evidence.** Author the normalised `evidence.yaml`, target, and target authority
-   for the current tooling; retired split authoring documents are refused. Re-import changed
-   BReg source exports into that project, review the source changes, and run check and fixtures
-   before packaging the candidate with its explicit target. Run
+6. **Upgrade Evidence.** For the transition from v0.48.0, stop the wallet-facing adapter and
+   Evidence. Retain the previous binary, bundle, runtime file, authority store, and active and
+   sealed audit files. Use the matching previous version to read the retained authority and audit.
+   Copy the authored project and target to a separate location. In that copy, rename
+   `selectorProfiles` to `lookups` in the project and `selectorProfile` to `lookup` in target
+   authority grant subjects. Move the target's OIDC issuer settings into a named
+   `authentication.oidc.issuers` entry and replace `tokenTypes: [at+jwt]` with
+   `accessTokenType: at+jwt`. Keep principal, tag, audience-claim, and scope settings on the outer
+   OIDC block. Review any changed source bindings. Check and test the copied project with
+   `evidencectl check --target TARGET --production PROJECT` and
+   `evidencectl test --target TARGET PROJECT`. Retired split authoring documents need the
+   normalised project form.
+   Use `evidencectl package --target TARGET --output CANDIDATE PROJECT` and install the rebuilt
+   bundle at the new target's package root. Use a separate runtime file with a fresh authority
+   root and a fresh audit path. The build generates the authority root under the new target
+   directory. Run `evidence authority activate --runtime-config FILE --document CANDIDATE/compiled-authority.yaml`
+   and confirm sequence 1 with `evidence authority history --runtime-config FILE`. Run
    `evidence check --runtime-config FILE --require-runtime-dependencies` on the target host,
-   adding `--without-audit-lock` while the previous instance still runs. Stop the previous
-   runtime, start the matched `evidence`, and verify a fresh synthetic assertion before
-   restarting its wallet-facing adapter.
+   then start `evidence serve --runtime-config FILE`. Verify a fresh synthetic signed assertion
+   against the published signing key and confirm the activation and disclosure pairs in the new
+   audit stream before restarting the wallet-facing adapter.
 7. **Upgrade Scheduling**, when it runs. The current release installs its complete schema as a
    fresh baseline and refuses a database a pre-1.0 release wrote at `plan`, `apply`, and startup.
    Holds and appointments recorded in the previous database are not carried forward: retain that
@@ -291,6 +304,12 @@ so a binary that cannot run leaves the installed toolset selected.
 
    Roll out every application that embeds a Registry Stack client at v0.42.0 before it calls the
    upgraded runtimes, then resume traffic.
+
+{/* Evidence: release/scripts/rehearse-upgrade.py, Evidence.stage_upgrade(), Evidence.package(),
+    Evidence.signed_use(), rehearse_evidence(); crates/registry-evidencectl/src/normalized.rs,
+    read_target_documents(); crates/registry-evidence/src/authority.rs,
+    applied_activation_writes_a_correlated_request_and_response(); products/evidence/CHANGELOG.md,
+    Unreleased. */}
 
 {/* Evidence: docs/site/src/content/docs/operate/casework.mdx, "Upgrade Casework and BReg in
     lock-step" (BReg first, readiness fails in between);
@@ -452,12 +471,13 @@ runtime and a v0.42.0 client calls routes the previous release does not serve.
   package, and runtime file against the retained database. Producers must resubmit the open reviews to the previous deployment, and
   a decision taken after the cutover must be taken again there. BReg and Casework roll back
   together, because each refuses the other's review results across the release boundary.
-- **Evidence.** Stop `evidence-oid4vci` first, since it holds v0.42.0 offers in memory, then
-  restart the previous Evidence binary with the previous bundle and runtime file, and the previous
-  adapter after it. Keep the
-  v0.42.0 signing keys' public key set available to relying parties, because assertions it issued
-  stay valid for up to `maximumAssertionValiditySeconds`; keep it for that period plus the verifier
-  clock skew, as step 2 of [Retire Evidence](#retire-evidence) describes.
+- **Evidence.** Stop the wallet-facing adapter first so it holds no live offers against a
+  stopped runtime. Stop current Evidence and retain its authority and audit for reconciliation.
+  Restart the previous Evidence binary with the retained previous bundle and runtime file, which
+  points to the previous authority store and audit stream. Restart the matching adapter after
+  Evidence is ready. Keep the outgoing deployment's signing public keys available to relying
+  parties for `maximumAssertionValiditySeconds` plus verifier clock skew, as step 2 of
+  [Retire Evidence](#retire-evidence) describes.
 - **Messaging.** Stop new submissions, let in-flight senders finish retrying the submissions
   whose answers they lost, then stop the v0.42.0 runtime and keep its database
   unchanged. With the upgraded `messagingctl messages list` and `messages show`, the audit
