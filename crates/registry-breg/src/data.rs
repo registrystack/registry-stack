@@ -369,6 +369,8 @@ pub enum DataError {
     ItemTooLarge,
     #[error("data checkpoint does not match the active binding")]
     CheckpointMismatch,
+    #[error("the committed export row keys do not match this export format")]
+    ExportRowFormatMismatch,
     /// The shared reader refused the checkpoint document; the report carries
     /// its diagnostics unchanged.
     #[error("the data checkpoint document was refused")]
@@ -1537,7 +1539,7 @@ impl DataExportOutputState {
             {
                 return Err(DataError::CheckpointMismatch);
             }
-            state = state.append_page(&line, 1)?;
+            state = state.append_validated_page(&line, 1)?;
         }
         Ok(state)
     }
@@ -1546,6 +1548,14 @@ impl DataExportOutputState {
         if canonical_jsonl_record_count(page)? != added_record_count {
             return Err(DataError::CheckpointMismatch);
         }
+        self.append_validated_page(page, added_record_count)
+    }
+
+    fn append_validated_page(
+        &self,
+        page: &[u8],
+        added_record_count: u64,
+    ) -> Result<Self, DataError> {
         let output_length = self
             .output_length
             .checked_add(u64::try_from(page.len()).map_err(|_| DataError::CheckpointMismatch)?)
@@ -2242,7 +2252,7 @@ fn validate_export_response(
         }
         records.push(json!({
             "recordId": record_identifier,
-            "revisionIdentifier": revision_identifier,
+            "revisionId": revision_identifier,
             "domainData": data,
         }));
     }
@@ -2337,11 +2347,12 @@ fn canonical_jsonl_record_count(bytes: &[u8]) -> Result<u64, DataError> {
             return Err(DataError::CheckpointMismatch);
         }
         let record = parse_json_strict(line).map_err(|_| DataError::CheckpointMismatch)?;
-        if !record.is_object()
-            || canonicalize_json(&record).map_err(|_| DataError::CheckpointMismatch)? != line
-        {
+        let object = record.as_object().ok_or(DataError::CheckpointMismatch)?;
+        if canonicalize_json(&record).map_err(|_| DataError::CheckpointMismatch)? != line {
             return Err(DataError::CheckpointMismatch);
         }
+        require_exact_keys(object, &["recordId", "revisionId", "domainData"])
+            .map_err(|_| DataError::ExportRowFormatMismatch)?;
         record_count = record_count
             .checked_add(1)
             .ok_or(DataError::CheckpointMismatch)?;

@@ -540,7 +540,7 @@ Find the code the command, log, or HTTP problem printed. A `*` stands for any pa
 | `data.import.ingestion-run.import-authority-closed` | The authority closed; committed chunks stay. | Open another; import the rest under a fresh checkpoint. |
 | `data.import.ingestion-run.blocked` | The active package changed. | Start a new run. |
 | `data.import.ingestion-run.cancelled` | The run was cancelled. | Start a new import with a fresh checkpoint. |
-| `data.export.checkpoint.refused` | The output and checkpoint disagree. | Restore both from copies. |
+| `data.export.checkpoint.refused` | The output and checkpoint disagree, or committed rows use different keys. | Restore a matching pair from copies. For an older export, finish with the matching `bregctl`, serving runtime, and compiled package, or start a fresh output and checkpoint pair. |
 | `data.*.input.refused` | The input is empty, linked, or too large. | Fix the file. |
 | `data.*.breg-url.refused` | The URL is neither `https` nor loopback `http`. | Use one. |
 | `data.*.access-token.refused` | The token file was refused. | Hold one token in a regular file. |

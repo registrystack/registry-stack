@@ -350,14 +350,29 @@ bregctl data export \
 Exported the records. 5 records.
 ```
 
-Each output line is one record with its `id`, `revision`, and the fields you named.
-`--max-pages` bounds one run the way `--max-chunks` bounds an import; run the same command again
-to continue.
+Each output line is a JSON object with `recordId`, `revisionId` (a decimal string),
+and `domainData` containing the fields you named.
+
+```json
+{"domainData":{"operatorCode":"OP-001","status":"active"},"recordId":"00000000-0000-4000-8000-000000000001","revisionId":"1"}
+```
+
+When upgrading from v0.48.0, update consumers of export files to read `recordId` and
+`revisionId` in place of `recordIdentifier` and `revisionIdentifier`. Finish any
+in-progress export with the matching v0.48.0 `bregctl`, serving runtime, and compiled
+package before cutover, or start a fresh output and checkpoint pair after upgrading.
+Keep the original output and checkpoint together. If you convert an archived export
+for downstream use, convert a separate copy to preserve the checkpoint's digest.
+
+`--max-pages` bounds one run the way `--max-chunks` bounds an import. Run the same command
+again to continue.
 
 The first run creates both files, and refuses to start when only one of them exists. A rerun
-checks the output against its checkpoint, length and digest included, before it asks for the next
-page, so an output edited by hand is refused rather than extended. A run stopped between appending
-a page and recording it leaves one unrecorded page, which the rerun discards and fetches again.
+checks the committed rows' keys and verifies the length and digest of that prefix against
+the checkpoint before it discards any unrecorded page or requests the next page. It refuses
+older keys in committed rows even when the checkpoint uses the current header.
+If a run stops after appending a page but before checkpointing it, the rerun discards that
+unrecorded page and fetches it again.
 Keep each output with its checkpoint, and give every export its own pair.
 
 {/* Evidence: crates/registry-bregctl/src/data_lifecycle.rs, load_or_start_export(),

@@ -590,7 +590,12 @@ fn data_export_checkpoint_refuses_package_profile_projection_or_prefix_substitut
     let plan =
         DataExportPlan::from_compiled(&registry, ENTITY, PROFILE, ["readonly", "code"]).unwrap();
     let (checkpoint, resume_state) = DataExportCheckpoint::start(&plan, PACKAGE, SCHEMA).unwrap();
-    let first_prefix = b"{\"code\":\"OUTPUT-ROW-CANARY\"}\n";
+    let first_prefix = concat!(
+        r#"{"domainData":{"code":"OUTPUT-ROW-CANARY"},"recordId":"00000000-0000-4000-8000-000000000001","#,
+        r#""revisionId":"1"}"#,
+        "\n",
+    )
+    .as_bytes();
     assert_eq!(checkpoint.output_length(), 0);
     assert_eq!(checkpoint.record_count(), 0);
     assert!(!checkpoint.is_complete());
@@ -610,14 +615,14 @@ fn data_export_checkpoint_refuses_package_profile_projection_or_prefix_substitut
         checkpoint.validate_resume(&plan, "other-package", SCHEMA, &[], &resume_state,),
         Err(DataError::CheckpointMismatch)
     );
+    let substituted_prefix = concat!(
+        r#"{"domainData":{"code":"SUBSTITUTED-PREFIX-CANARY"},"recordId":"00000000-0000-4000-8000-000000000001","#,
+        r#""revisionId":"1"}"#,
+        "\n",
+    )
+    .as_bytes();
     assert_eq!(
-        checkpoint.validate_resume(
-            &plan,
-            PACKAGE,
-            SCHEMA,
-            b"{\"code\":\"SUBSTITUTED-PREFIX-CANARY\"}\n",
-            &resume_state,
-        ),
+        checkpoint.validate_resume(&plan, PACKAGE, SCHEMA, substituted_prefix, &resume_state,),
         Err(DataError::CheckpointMismatch)
     );
     for (field, replacement) in [
