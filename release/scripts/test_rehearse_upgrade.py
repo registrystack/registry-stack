@@ -1122,7 +1122,7 @@ class EvidencePackageTest(unittest.TestCase):
                     "authority": {"root": str(authority)},
                     "audit": {"path": str(evidence.audit / "evidence.jsonl")}})
                 (candidate / "compiled-authority.yaml").write_text("complete authority")
-                return
+                return unittest.mock.Mock(stdout="")
             if args[:2] == ("authority", "history"):
                 row = f"1 {self.REVISION} {self.DIGEST} {self.PACKAGE}\n"
                 return unittest.mock.Mock(stdout=row)
