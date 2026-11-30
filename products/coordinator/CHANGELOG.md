@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.49.0 - 2026-12-01
+
 - BREAKING: BReg record operation outputs use `revisionId` and the updated Registry Record metadata names. Migration: update workflow mappings and fixture replies, then recompile against the regenerated operation contracts.
 
 - BREAKING: Coordinator record operation outputs and hold details use `recordId` and `recordIds`. Migration: rename `recordIdentifier` and `recordIdentifiers` in workflows, fixtures, and consumers, and finish runs using the retired keys before upgrading.

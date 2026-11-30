@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.49.0
+
+- BREAKING: Metadata manifests and profile descriptors use the
+  `apiVersion` and `kind` envelope and camelCase members. Replace
+  `schema_version` with the envelope for `ManifestMetadata` or
+  `ManifestProfile`, migrate authored members to camelCase, and replace
+  `external_ref` with `externalReference`.
+
 ## 0.48.0
 
 - Registry Manifest has no user-visible changes in this release.

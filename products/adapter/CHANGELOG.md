@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.49.0 - 2026-12-01
+
 - BREAKING: The Rust payment protocol and client accept the optional `failedCheck` problem member while rejecting other unknown members. Migration: set `failed_check: None` in existing `PaymentProblem` struct literals that carry no failed check.
 
 - BREAKING: The BReg Records profile uses `registryId` and `datasetId` parts, and normalized record wrappers use `revisionId`. Migration: update project bindings and wrappers, then relock and recompile each affected project.

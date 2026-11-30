@@ -1,0 +1,79 @@
+stack:
+  release: beta-61
+  version: 0.49.0
+  source_repo: registrystack/registry-stack
+  source_tag: v0.49.0
+
+artifacts:
+  registry-manifest: 0.49.0
+  evidence: 0.49.0
+  evidencectl: 0.49.0
+  evidence-oid4vci: 0.49.0
+  evidencectl-installer: 0.49.0
+  registry-docs: 0.49.0
+  discovery: 0.49.0
+  discoveryctl: 0.49.0
+  discovery-installer: 0.49.0
+  breg: 0.49.0
+  bregctl: 0.49.0
+  breg-mcp: 0.49.0
+  breg-mcp-installer: 0.49.0
+  breg-review: 0.49.0
+  breg-review-installer: 0.49.0
+  breg-installer: 0.49.0
+  casework: 0.49.0
+  caseworkctl: 0.49.0
+  casework-installer: 0.49.0
+  scheduling: 0.49.0
+  schedulingctl: 0.49.0
+  scheduling-installer: 0.49.0
+  messaging: 0.49.0
+  messagingctl: 0.49.0
+  messaging-installer: 0.49.0
+  registry-render: 0.49.0
+  registry-render-installer: 0.49.0
+  registry-manifest-installer: 0.49.0
+  coordinator: 0.49.0
+  coordinatorctl: 0.49.0
+  coordinator-installer: 0.49.0
+  adapter: 0.49.0
+  adapterctl: 0.49.0
+  adapter-installer: 0.49.0
+  rstack: 0.49.0
+  rstack-installer: 0.49.0
+  registry-language-server: 0.49.0
+  registry-client-node: 0.49.0
+  registry-client-python: 0.49.0
+
+identifier_catalog:
+  path: products/identifiers/generated/catalog.v1.json
+  sha256: 78030a318b25362aac405022dfea62b8de69f090e927de909562a7af90d0fb01
+  entry_count: 372
+
+external:
+  thunderid:
+    kind: image-pin
+    repo: thunder-id/thunderid
+    ref: 12f517c4384004e360e26eb7eb1ab0501b678bb2
+    version: 1.0.1
+    images:
+      thunderid: ghcr.io/thunder-id/thunderid:1.0.1@sha256:d3c0613ff447a551fd440768a15bdfb6668948e80809cbb50f82d6752f22ab3e
+  esignet-relay-authenticator:
+    kind: image-pin
+    repo: registrystack/esignet-relay-authenticator
+    ref: 9030f38aac2c85b2e7a2980ec23e2f8e72da97ff
+    version: 0.6.1
+    images:
+      authenticator: ghcr.io/registrystack/esignet-relay-authenticator:0.6.1@sha256:826ff864a981379dbbdd9bff0f663cd4c1952a1f1fa7c84a076bccce58931dd4
+      oidc-ui: ghcr.io/registrystack/esignet-oidc-ui:0.6.1@sha256:2629150e0733ad443d1e563d48790922c88968e93bbf5989a1b9c1974bc109c7
+
+warnings:
+  - code: production-default-posture
+    classification: breaking-change
+    detail: Production is the default posture. Use rstack dev or explicitly declare development for fixture runs, and review issuer, listener and database transport configuration before upgrading. See release/notes/v0.49.0.md.
+  - code: client-package-split
+    classification: breaking-change
+    detail: Native Node.js clients move to @registrystack/client-node. Migrate package references and imports. The @registrystack/client package is now the Fetch-based TypeScript client. See release/notes/v0.49.0.md.
+  - code: product-contract-migrations
+    classification: breaking-change
+    detail: Upgrade products and clients together. The release notes list contract and configuration migrations, including how to finish or restart a BReg export begun with v0.48.0. See release/notes/v0.49.0.md.
