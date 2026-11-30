@@ -4,6 +4,9 @@
 
 ### Operator and application changes
 
+- Runtime images overlay Debian 13 `libzstd1 1.5.7+dfsg-1+deb13u1` to fix
+  CVE-2026-124851.
+
 - BREAKING: The TypeScript client removes `private-network-plaintext` and `allowedPrivateCidrs` from its Fetch transport options. Construction throws a `TypeError` if JavaScript passes the retired transport or a defined CIDR value. Migration: remove these options and use HTTPS for remote endpoints or HTTP on loopback.
 
 - BREAKING: Mutable pinned fetch requests require HTTPS or loopback HTTP. Migration: Move explicitly allowed headerless, non-loopback HTTP reads to `ValidatedFetchUrl::read_only_get`.
