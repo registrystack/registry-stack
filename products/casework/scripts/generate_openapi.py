@@ -111,7 +111,6 @@ EMPTY_RESPONSE_DESCRIPTIONS = {
     "answerReviewAsk": {"404": "The review request or ask is concealed or unknown."},
     "getReviewDecisionDraft": {"404": "No decision draft has been saved for the review task."},
 }
-EMPTY_OR_PROBLEM = ("GET", "/v1/review-tasks/{task_id}/draft", 404)
 
 def ref(name: str) -> dict:
     return {"$ref": f"#/components/schemas/{name}"}
@@ -242,12 +241,16 @@ def verify_operation_responses(openapi: dict, contract: dict) -> None:
         responses=openapi["paths"][op["path"]][op["method"].lower()]["responses"]
         for status in op["successStatuses"]:
             if str(status) not in responses:raise ValueError("Rust/OpenAPI success status drifted")
+        expected_empty={str(status) for status in op["successStatuses"] if status in (404,410)}
+        actual_empty={status for status,value in responses.items() if value.get("x-registry-empty-answer") is True}
+        if actual_empty!=expected_empty:raise ValueError(f"Rust/OpenAPI empty refusal drifted for {op['method']} {op['path']}")
         codes=operation_problem_codes(op, contract["frameworkProblems"])
         expected_by_status={}
         for code in codes:
             status=catalog[code]["httpStatuses"][0]
-            if status not in op["successStatuses"] or (op["method"], op["path"], status) == EMPTY_OR_PROBLEM:
-                expected_by_status.setdefault(status,set()).add(code)
+            expected_by_status.setdefault(status,set()).add(code)
+        if {int(status) for status in responses} != set(op["successStatuses"]) | expected_by_status.keys():
+            raise ValueError(f"Rust/OpenAPI response status drifted for {op['method']} {op['path']}")
         actual_by_status={int(status):schema_problem_codes(openapi,value["content"]["application/problem+json"]["schema"]) for status,value in responses.items() if "application/problem+json" in value.get("content",{})}
         if actual_by_status!=expected_by_status:raise ValueError(f"Rust/OpenAPI problem response drifted for {op['method']} {op['path']}")
 
@@ -288,8 +291,9 @@ def document(contract: dict, wire: dict) -> dict:
         responses={str(status):response(endpoint.response if status in (200,201) else None) for status in op["successStatuses"]}
         for status, description in EMPTY_RESPONSE_DESCRIPTIONS.get(endpoint.operation_id, {}).items():
             responses[status]["description"] = description
-            if status.startswith("4"):
-                responses[status]["x-registry-empty-answer"] = True
+        for status in op["successStatuses"]:
+            if status in (404,410):
+                responses[str(status)]["x-registry-empty-answer"] = True
         if endpoint.body == "ReviewCreateRequest":
             for status in ("200", "201"):
                 if status in responses:
@@ -297,8 +301,8 @@ def document(contract: dict, wire: dict) -> dict:
         codes=operation_problem_codes(op, contract["frameworkProblems"])
         for status,value in problem_responses(codes,catalog).items():
             if status not in responses:responses[status]=value
-            elif (*key, int(status)) == EMPTY_OR_PROBLEM:
-                responses[status]["description"] += " A concealed or unknown task returns a problem document."
+            elif int(status) in (404,410):
+                responses[status]["description"] += " The response may also carry a problem document."
                 responses[status]["content"] = value["content"]
         operation={"operationId":endpoint.operation_id,"summary":re.sub(r"([a-z])([A-Z])",r"\1 \2",endpoint.operation_id).capitalize(),"security":[] if endpoint.public else [{"bearerAuth":[]}],"parameters":parameters,"responses":responses}
         if endpoint.body:

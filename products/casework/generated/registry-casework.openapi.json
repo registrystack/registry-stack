@@ -14875,7 +14875,14 @@
             }
           },
           "404": {
-            "description": "The review request or ask is concealed or unknown.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestNotFound"
+                }
+              }
+            },
+            "description": "The review request or ask is concealed or unknown. The response may also carry a problem document.",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -16960,7 +16967,14 @@
             }
           },
           "404": {
-            "description": "The review request is concealed or unknown.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestNotFound"
+                }
+              }
+            },
+            "description": "The review request is concealed or unknown. The response may also carry a problem document.",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -16969,7 +16983,21 @@
             "x-registry-empty-answer": true
           },
           "410": {
-            "description": "The review result has expired.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemCursorExpired"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewResultExpired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The review result has expired. The response may also carry a problem document.",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -22850,7 +22878,7 @@
                 }
               }
             },
-            "description": "No decision draft has been saved for the review task. A concealed or unknown task returns a problem document.",
+            "description": "No decision draft has been saved for the review task. The response may also carry a problem document.",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"

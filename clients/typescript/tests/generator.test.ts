@@ -586,3 +586,13 @@ test('BReg statistics continuation keeps the profile and effective limit', async
   ])
   assert.match(urls[1]!.search, /cursor=opaque%2B%2F%3D/u)
 })
+
+for (const status of ['200', '401', '403', 'default']) {
+  test('refuses the empty refusal marker on ' + status, () => {
+    const input = endpoint({ responses: {
+      ...success,
+      [status]: { description: 'invalid marker', 'x-registry-empty-answer': true },
+    } })
+    assert.throws(() => generate(JSON.stringify(input)), /x-registry-empty-answer.*404.*410/u)
+  })
+}

@@ -717,7 +717,6 @@ export function generate(source: string, settings: Settings = {}): string {
       const resultTypes = new Set<string>()
       const responseMedia = new Set<string>()
       const answerTypes = new Map<string, Set<string>>()
-      let hasEmptyClientError = false
       let page: { items: string; cursor: string; itemType: string } | undefined
       for (const [status, rawResponse] of members(operation.responses)) {
         const at = child(child(pointer, 'responses'), status)
@@ -726,9 +725,14 @@ export function generate(source: string, settings: Settings = {}): string {
         const variants: Node[] = []
         const statusTypes = new Set<string>()
         const content = status === '304' ? [] : members(response.content)
-        // The contract opts in when an empty 4xx is an answer callers handle by status.
-        const emptyClientError = /^4[0-9]{2}$/u.test(status) && response['x-registry-empty-answer'] === true
-        if ((success && !content.length) || emptyClientError) {
+        if ('x-registry-empty-answer' in response && status !== '404' && status !== '410') {
+          fail(at, 'x-registry-empty-answer requires status 404 or 410')
+        }
+        if (response['x-registry-empty-answer'] === true) {
+          definition.emptyRefusals ??= []
+          definition.emptyRefusals.push(Number(status))
+        }
+        if (success && !content.length) {
           variants.push({ mode: 'empty' })
           statusTypes.add('undefined')
         }
@@ -775,12 +779,11 @@ export function generate(source: string, settings: Settings = {}): string {
             page = { items, cursor, itemType: describe(props[items].items, child(child(child(root, 'properties'), items), 'items')) }
           }
         }
-        if (success || emptyClientError) {
+        if (success) {
           definition.responses[status] = variants
           answerTypes.set(status, statusTypes)
         }
         if (success) for (const type of statusTypes) resultTypes.add(type)
-        hasEmptyClientError ||= emptyClientError
         if (!discoveryProblems && (Number(status) >= 400 || status === 'default') && content.some(([media, spec]) => media === 'application/problem+json' && spec.schema !== undefined)) {
           definition.problems ??= {}
           definition.problems[status] = child(child(child(at, 'content'), 'application/problem+json'), 'schema')
@@ -793,21 +796,19 @@ export function generate(source: string, settings: Settings = {}): string {
           }
         }
       }
-      if (answerTypes.has('304') || hasEmptyClientError) {
+      if (answerTypes.has('304')) {
         const union = [...answerTypes].map(([status, types]) =>
           '(Answer<' + [...types].join(' | ') + '> & { status: ' + status + ' })')
         conditionalAnswers.push('  ' + quote(id) + ': ' + union.join(' | '))
       }
       if (!resultTypes.size) fail(child(pointer, 'responses'), 'missing success response')
-      if (hasEmptyClientError) resultTypes.add('undefined')
       if (responseMedia.size) inputs.push('{ accept?: ' + [...new Set([...responseMedia, '*/*'])].map(value => quote(value)).join(' | ') + ' }')
       definitions[id] = definition
       const result = [...resultTypes].join(' | ')
       opTypes.push('  ' + quote(id) + ': { input: ' + inputs.join(' & ') + '; required: ' +
         String(requiredOptions) + '; output: ' + result + ' }')
       const cursorName = parameterMap.has('query:$skiptoken') ? '$skiptoken' : parameterMap.has('query:cursor') ? 'cursor' : undefined
-      // The page helper drops the status needed to interpret an empty 4xx answer.
-      if (page && cursorName && !definition.mutating && !hasEmptyClientError) {
+      if (page && cursorName && !definition.mutating) {
         const name = identifier(id) + 'Page'
         if (pageNames.has(name)) fail(child(pointer, 'operationId'), 'colliding page method')
         pageNames.add(name)

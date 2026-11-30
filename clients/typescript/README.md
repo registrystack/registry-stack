@@ -462,9 +462,10 @@ loopback literal requires HTTPS. A base that names a blocked cloud metadata,
 unspecified or multicast literal is refused under either scheme, including
 its IPv4-mapped, NAT64 and IPv4-compatible IPv6 spellings.
 
-Remove `allowInsecureHttp` from existing client options. For a container or
-other private service previously reached over HTTP, use a TLS listener that
-the client runtime trusts.
+Remove `allowInsecureHttp`, `allowedPrivateCidrs` and
+`transport: 'private-network-plaintext'` from existing client options. The
+client refuses the last two during construction. For a private service,
+use a TLS listener that the client runtime trusts.
 
 On a container network (Compose), put a TLS hop in front of the module and
 give the runtime its CA, or call through a gateway's HTTPS listener. In
@@ -605,7 +606,10 @@ HTTP status and the validated, correlated `problem`, `code`, `detail`, or
 a copy of a complete response body within the cap. It can contain reflected
 request data. Messaging exposes `retryAfterSeconds` only for a validated 429
 with a single delta-seconds value from 1 through 86,400. Calls make one
-exchange.
+exchange. Declared empty Casework 404 and 410 refusals throw a
+`RegistryError` with `kind: 'refused'` and the HTTP `status`.
+These replies carry a valid `traceparent` and omit both the body and
+`Content-Type`. Inspect the status when `problem` is absent.
 
 Operations declaring `Idempotency-Key` send your `idempotencyKey` or a generated
 UUID. The receipt lookups, Messaging `readMessageReceipt` and Scheduling
