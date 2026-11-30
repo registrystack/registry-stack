@@ -1431,7 +1431,8 @@ mod tests {
 
     #[test]
     fn the_gateway_block_is_refused_where_it_is_wrong() {
-        let wrong = |from: &str, to: &str| FIXTURE.replacen(from, to, 1);
+        let fixture = unpaired_fixture();
+        let wrong = |from: &str, to: &str| fixture.replacen(from, to, 1);
         for (text, code) in [
             (
                 wrong("checkPort: 8121", "checkPort: 8120"),
@@ -1475,7 +1476,7 @@ mod tests {
             );
         }
         // The issuer's timeout stays below the shortest check timeout.
-        let timeout = FIXTURE
+        let timeout = fixture
             .replacen(
                 "hostFilters:",
                 "checkTimeoutMilliseconds: 500\n  hostFilters:",

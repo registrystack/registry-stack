@@ -2098,6 +2098,24 @@ mod tests {
     }
 
     #[test]
+    fn a_loopback_issuer_policy_still_needs_the_opt_in_beyond_loopback() {
+        let issuer = "http://localhost:8080";
+        let private_endpoint =
+            Url::parse("http://10.20.30.40:8080/jwks").expect("literal fixture URL");
+        let without_opt_in = IssuerNetworkPolicy::new(issuer, false).expect("loopback issuer");
+        let with_opt_in = IssuerNetworkPolicy::new(issuer, true).expect("loopback issuer");
+
+        assert!(without_opt_in
+            .issuer_fetch_policy()
+            .validate_dns_pinned_for_immediate_fetch(&private_endpoint)
+            .is_err());
+        assert!(with_opt_in
+            .issuer_fetch_policy()
+            .validate_dns_pinned_for_immediate_fetch(&private_endpoint)
+            .is_ok());
+    }
+
+    #[test]
     fn issuer_loopback_follows_the_shared_definition() {
         for issuer in [
             "http://127.0.0.1:8080",
