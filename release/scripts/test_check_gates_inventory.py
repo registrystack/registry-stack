@@ -1669,6 +1669,48 @@ class GateInventoryTest(unittest.TestCase):
         )
         self.assertIn("Affected package tests", self.module.missing_gates(text))
 
+    def test_missing_rstack_dev_host_is_reported(self) -> None:
+        job = self.module.yaml_job_block(self.workflow, "rust-tests")
+        self.assertIsNotNone(job)
+        assert job is not None
+        build = next(
+            step
+            for step in self.module.yaml_step_blocks(job)
+            if "- name: Build the rstack dev hosts" in step
+        )
+        without_render = build.replace(
+            "registry-render",
+            "registry-render-removed",
+            1,
+        )
+        self.assertNotEqual(build, without_render)
+        workflow = self.workflow.replace(build, without_render, 1)
+
+        self.assertIn(
+            "rstack dev hosts built before the rstack tests",
+            self.module.missing_gates(workflow),
+        )
+
+    def test_rstack_dev_hosts_built_after_the_rstack_tests_are_reported(self) -> None:
+        job = self.module.yaml_job_block(self.workflow, "rust-tests")
+        self.assertIsNotNone(job)
+        assert job is not None
+        steps = self.module.yaml_step_blocks(job)
+        build = next(
+            step for step in steps if "- name: Build the rstack dev hosts" in step
+        )
+        tests = next(
+            step for step in steps if "- name: Test affected packages" in step
+        )
+        without_build = self.workflow.replace(build, "", 1)
+        workflow = without_build.replace(tests, f"{tests}\n{build}", 1)
+        self.assertNotEqual(self.workflow, workflow)
+
+        self.assertIn(
+            "rstack dev hosts built before the rstack tests",
+            self.module.missing_gates(workflow),
+        )
+
     def test_missing_platform_coverage_threshold_is_reported(self) -> None:
         text = self.workflow.replace("--fail-under-lines 80", "--summary-only")
         self.assertIn("Platform coverage threshold", self.module.missing_gates(text))
