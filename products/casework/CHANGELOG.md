@@ -9,8 +9,9 @@
   Use a file with 32 to 64 exact bytes and a distinct key for each destination. Keys starting with `whsec_` are refused.
   Use a canonical fixed URL path without parser-normalized spelling.
   HTTPS and loopback HTTP accept `127.0.0.0/8`, `::1`, IPv4-mapped forms of
-  `127.0.0.0/8` and the exact name `localhost` in either posture. For `localhost`, all resolved addresses must
-  be loopback. `localhost.` and subdomains of `localhost` are refused.
+  `127.0.0.0/8` and the exact name `localhost` in either posture. For
+  `localhost`, all resolved addresses must be loopback. `localhost.` and
+  subdomains of `localhost` are refused.
   Private-network HTTP requires `transport: private-network-plaintext` and
   an explicit `allowedPrivateCidrs` list.
 
@@ -57,9 +58,9 @@
   the token's client, else the token's `registry_actor_kind` claim. A kind claim
   other than `human`, `agent` or `service`, a claimed kind that differs from the
   declared kind, and a token that grants only OpenID Connect scopes without a
-  declared kind fail the `actor-kind` admission check. A non-human kind on a
-  profile only a person may use is
-  still 403 `profile.not-human`. An access profile whose `principalClaim`
+  declared kind fail the `actor-kind` admission check. A non-human caller
+  using a human-only profile still receives 403 `profile.not-human`. An
+  access profile whose `principalClaim`
   is `registry_actor_kind` is refused. Migration: an issuer that does not write
   `registry_actor_kind: human` for people needs `actorKind: human` in its entry,
   or `clientActorKinds` for the clients people sign in with.
@@ -77,7 +78,7 @@
   listener, under `casework.posture.unrestricted-clients`. With
   `tlsTermination: operator-controlled-upstream`, Casework refuses it in either
   posture with `casework.runtime.allowed-clients-required`. The diagnostic
-  points to the issuer entry's `allowedClients`.
+  points to `/authentication/oidc/issuers/ISSUER_ID/allowedClients`.
   Migration: List the OAuth clients your deployment admits.
 - An issuer entry may state `accessTokenType: JWT` to admit access tokens typed
   `JWT` as well as `at+jwt`. An ID token is refused either way.
@@ -176,10 +177,11 @@
   A refusal for a staged runtime example names the destination in `source.file`.
 - Casework's BReg context provider follows the deployment's peer policy.
   Development accepts marked development BReg responses, and production refuses them.
-- Both `tlsTermination: loopback-plaintext` and
-  `tlsTermination: development-loopback` restrict listener placement to loopback.
-  Use `loopback-plaintext` in new files. Settings that previously depended on
-  the listener now follow the posture.
+- BREAKING: Settings that previously depended on the listener now follow
+  the posture. Both `tlsTermination: loopback-plaintext` and
+  `tlsTermination: development-loopback` restrict listener placement to
+  loopback. Migration: Declare development explicitly when you need its
+  settings. Use `tlsTermination: loopback-plaintext` in new files.
 - BREAKING: `caseworkctl plan`, `apply`, `status`, `doctor` and
   `generate identity-facts` report all runtime loader diagnostics with JSON
   pointers and source positions. Migration: Update scripts that match
