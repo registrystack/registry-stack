@@ -5,6 +5,9 @@ set -euo pipefail
 # PostgreSQL cluster. The helper creates uniquely named databases and roles. It
 # never drops them, resets the cluster, or prints database credentials or JWTs.
 
+readonly admin_url=${PAYMENT_FEE_DATABASE_ADMIN_URL:-}
+export -n PAYMENT_FEE_DATABASE_ADMIN_URL
+
 script_dir=$(
 	python3 - "${BASH_SOURCE[0]}" <<'PY'
 import sys
@@ -19,7 +22,6 @@ readonly repository_root
 readonly fixture="$script_dir"
 readonly bregctl=${PAYMENT_FEE_BREGCTL_BIN:-}
 readonly breg=${PAYMENT_FEE_BREG_BIN:-}
-readonly admin_url=${PAYMENT_FEE_DATABASE_ADMIN_URL:-}
 readonly postgres_ca_source=${PAYMENT_FEE_POSTGRES_CA_FILE:-}
 readonly acceptance_root=${PAYMENT_FEE_ACCEPTANCE_ROOT:-}
 readonly listener_override=${PAYMENT_FEE_LISTENER:-}
@@ -80,23 +82,15 @@ if [[ -n "${PAYMENT_FEE_DYLD_LIBRARY_PATH:-}" ]]; then
 		refuse "PAYMENT_FEE_DYLD_LIBRARY_PATH must name an absolute directory"
 	export DYLD_LIBRARY_PATH="$PAYMENT_FEE_DYLD_LIBRARY_PATH"
 fi
-export PGSSLROOTCERT="$postgres_ca_source"
-
 for command in git jq openssl psql python3 yq; do
 	command -v "$command" >/dev/null 2>&1 || refuse "$command is required on PATH"
 done
 
-python3 - "$admin_url" <<'PY'
-import sys
-from urllib.parse import parse_qs, urlsplit
+database_helper() {
+	PAYMENT_FEE_DATABASE_ADMIN_URL="$admin_url" python3 "$script_dir/database_urls.py" "$@"
+}
 
-url = urlsplit(sys.argv[1])
-if url.scheme not in {"postgres", "postgresql"} or not url.hostname or not url.path.strip("/"):
-    raise SystemExit("PAYMENT_FEE_DATABASE_ADMIN_URL must be a PostgreSQL URL with host and database")
-sslmode = parse_qs(url.query).get("sslmode", [""])[-1]
-if sslmode not in {"require", "verify-ca", "verify-full"}:
-    raise SystemExit("PAYMENT_FEE_DATABASE_ADMIN_URL must require TLS with sslmode=require or stronger")
-PY
+database_helper validate
 
 umask 077
 readonly scratch_root="$acceptance_root/payment-fee-issuance"
@@ -108,6 +102,8 @@ readonly reports="$run_root/reports"
 mkdir -p "$secrets" "$reports" "$run_root/audit" "$run_root/empty-package"
 chmod 700 "$scratch_root" "$scratch_root/runs" "$run_root" "$secrets" "$reports" "$run_root/audit" "$run_root/empty-package"
 
+cp "$postgres_ca_source" "$secrets/postgres-ca"
+
 readonly test_database="payment_fee_test_$run_suffix"
 readonly runtime_database="payment_fee_runtime_$run_suffix"
 readonly test_migration_role="payment_fee_test_m_$run_suffix"
@@ -118,43 +114,14 @@ test_password="$(openssl rand -hex 24)"
 runtime_password="$(openssl rand -hex 24)"
 readonly test_password runtime_password
 
-derive_database_url() {
-	local database=$1
-	local role=$2
-	local password=$3
-	python3 - "$admin_url" "$database" "$role" "$password" <<'PY'
-import sys
-from urllib.parse import quote, urlsplit, urlunsplit
-
-admin = urlsplit(sys.argv[1])
-database, role, password = sys.argv[2:]
-host = admin.hostname if admin.port is None else f"{admin.hostname}:{admin.port}"
-userinfo = f"{quote(role, safe='')}:{quote(password, safe='')}"
-print(urlunsplit((admin.scheme, f"{userinfo}@{host}", f"/{quote(database, safe='')}", admin.query, "")))
-PY
-}
-
-derive_admin_database_url() {
-	local database=$1
-	python3 - "$admin_url" "$database" <<'PY'
-import sys
-from urllib.parse import quote, urlsplit, urlunsplit
-
-admin = urlsplit(sys.argv[1])
-print(urlunsplit((admin.scheme, admin.netloc, f"/{quote(sys.argv[2], safe='')}", admin.query, "")))
-PY
-}
-
 provision_database() {
 	local database=$1
 	local migration_role=$2
 	local runtime_role=$3
-	local database_url
-	database_url="$(derive_admin_database_url "$database")"
-	psql "$admin_url" -v ON_ERROR_STOP=1 -q <<SQL
+	database_helper sql "$secrets/postgres-ca" <<SQL
 CREATE DATABASE "$database" ENCODING 'UTF8' TEMPLATE template0;
 SQL
-	psql "$database_url" -v ON_ERROR_STOP=1 -q <<SQL
+	database_helper sql "$secrets/postgres-ca" "$database" <<SQL
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 REVOKE ALL ON DATABASE "$database" FROM PUBLIC;
 GRANT CONNECT ON DATABASE "$database" TO "$migration_role", "$runtime_role";
@@ -167,7 +134,7 @@ REVOKE ALL ON SCHEMA registry_internal, registry_data, registry_source, registry
 SQL
 }
 
-psql "$admin_url" -v ON_ERROR_STOP=1 -q <<SQL
+database_helper sql "$secrets/postgres-ca" <<SQL
 CREATE ROLE "$test_migration_role" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '$test_password';
 CREATE ROLE "$test_runtime_role" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '$test_password';
 CREATE ROLE "$runtime_migration_role" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '$runtime_password';
@@ -176,13 +143,12 @@ SQL
 provision_database "$test_database" "$test_migration_role" "$test_runtime_role"
 provision_database "$runtime_database" "$runtime_migration_role" "$runtime_runtime_role"
 
-printf '%s' "$(derive_database_url "$test_database" "$test_migration_role" "$test_password")" >"$secrets/test-migration-url"
-printf '%s' "$(derive_database_url "$test_database" "$test_runtime_role" "$test_password")" >"$secrets/test-runtime-url"
-printf '%s' "$(derive_database_url "$runtime_database" "$runtime_migration_role" "$runtime_password")" >"$secrets/runtime-migration-url"
-printf '%s' "$(derive_database_url "$runtime_database" "$runtime_runtime_role" "$runtime_password")" >"$secrets/runtime-runtime-url"
+PAYMENT_FEE_ROLE_PASSWORD="$test_password" database_helper role "$test_database" "$test_migration_role" >"$secrets/test-migration-url"
+PAYMENT_FEE_ROLE_PASSWORD="$test_password" database_helper role "$test_database" "$test_runtime_role" >"$secrets/test-runtime-url"
+PAYMENT_FEE_ROLE_PASSWORD="$runtime_password" database_helper role "$runtime_database" "$runtime_migration_role" >"$secrets/runtime-migration-url"
+PAYMENT_FEE_ROLE_PASSWORD="$runtime_password" database_helper role "$runtime_database" "$runtime_runtime_role" >"$secrets/runtime-runtime-url"
 openssl rand -hex 32 >"$secrets/audit-key"
 openssl rand -hex 32 >"$secrets/cursor-key"
-cp "$postgres_ca_source" "$secrets/postgres-ca"
 openssl genpkey -algorithm ED25519 -out "$secrets/oidc-signer.pem" >/dev/null 2>&1
 chmod 600 "$secrets"/*
 
@@ -536,11 +502,13 @@ root = Path(root)
 fixture = Path(fixture)
 source_files = [
     "README.md",
+    "database_urls.py",
     "lifecycle.sh",
     "registry.yaml",
     "run-native.sh",
     "tests/journeys.yaml",
     "tests/lifecycle-smoke.sh",
+    "tests/test_database_urls.py",
 ]
 source_hashes = {
     relative: hashlib.sha256((fixture / relative).read_bytes()).hexdigest()

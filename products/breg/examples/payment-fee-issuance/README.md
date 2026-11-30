@@ -156,8 +156,12 @@ through these environment variables:
 - `PAYMENT_FEE_BREGCTL_BIN`: the pinned normal `bregctl` executable.
 - `PAYMENT_FEE_BREG_BIN`: the matching normal `breg` executable.
 - `PAYMENT_FEE_DATABASE_ADMIN_URL`: an administration URL for the isolated
-  cluster, including `sslmode=require`, `verify-ca`, or `verify-full`. Inject
-  credential-bearing values without placing them in shell history.
+  cluster with one TCP host, one database, and only an `sslmode` query
+  parameter. Use `verify-full`. The legacy input spellings `require` and
+  `verify-ca` are still accepted and run as `verify-full`. Supply valid UTF-8
+  URI components and percent-encode reserved characters. An omitted port
+  means `5432` for every connection. Inject credential-bearing values without
+  placing them in shell history.
 - `PAYMENT_FEE_POSTGRES_CA_FILE`: the PEM trust root for that server.
 - `PAYMENT_FEE_ACCEPTANCE_ROOT`: an existing private directory under which the
   helper may create `payment-fee-issuance/runs/`.
@@ -174,6 +178,16 @@ through these environment variables:
   `PAYMENT_FEE_BREGCTL_FEATURE_PROFILE`: optional bounded provenance labels,
   default `unspecified`. Set these from the pinned build metadata rather than
   inferring compile-time features from a filename.
+
+All five administrative `psql` calls and all native BReg connections use the
+same host, port, and run-local copy of the supplied CA. Both clients require
+TLS and verify the certificate for that host. Administrative calls clear
+`PGSERVICE`, `PGHOSTADDR`, and `PGPORT`, disable GSS encryption, and set a
+10-second libpq connection timeout and a 30-second deadline per call. They
+skip psql startup files and password prompts and report a fixed failure if
+the command fails or times out. A URL password is passed in the psql child
+environment, which privileged local processes may be able to inspect. An
+omitted user or password retains libpq's normal identity and password defaults.
 
 The helper creates unique schema-test and runtime databases, with separate
 non-administrative migration and runtime roles. It preserves all existing
