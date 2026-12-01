@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `rstack dev check` refuses incompatible owner reports and mismatched identity facts.
+  For Messaging it also checks the staged package, runtime input and tool around facts generation.
+
 ## 0.50.0 - 2026-12-01
 
 - BREAKING: Projects with authored development people must replace their grants with roles defined in `service.yaml` and assigned under `people.<id>.roles` in `dev.yaml`. See the [Stack migration notes](../../release/notes/v0.50.0.md#service-roles).

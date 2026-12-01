@@ -380,7 +380,12 @@ fn validate_offline_report(
         Product::Evidence => ("EvidenceCtlReport", "evidence/ctl-report/v1alpha1"),
         Product::Messaging => ("MessagingCtlReport", "messaging/ctl-report/v1alpha1"),
         Product::Scheduling => ("SchedulingCtlReport", "scheduling/ctl-report/v1alpha1"),
-        Product::Discovery | Product::Render => unreachable!("no JSON owner facts receipt"),
+        Product::Discovery | Product::Render => {
+            anyhow::bail!(
+                "{} has no JSON owner identity facts receipt",
+                product.name()
+            )
+        }
     };
     let status = if !success {
         "domain-refusal"
@@ -436,6 +441,7 @@ fn validate_written_facts(
     Ok(())
 }
 
+// Messaging derives admitted clients from the package built for this inspection.
 struct MessagingPins {
     tool: [u8; 32],
     runtime: [u8; 32],
@@ -938,6 +944,10 @@ fn breg_explanation(explanation: &Value, issuer: &str, audience: &str) -> Result
         principal_claims,
     })
 }
+
+#[cfg(test)]
+#[path = "dev_facts/offline_tests.rs"]
+mod offline_tests;
 
 #[cfg(test)]
 mod tests {
