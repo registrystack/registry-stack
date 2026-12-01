@@ -13563,7 +13563,7 @@
         {
           "name": "check",
           "invocation": "coordinatorctl check",
-          "about": "Validate the workflow, functions and root YAML companions offline",
+          "about": "Validate the workflow, Transforms and root YAML companions offline",
           "long_about": null,
           "usage": "coordinatorctl check [OPTIONS]",
           "arguments": [],
@@ -13669,7 +13669,7 @@
         {
           "name": "explain",
           "invocation": "coordinatorctl explain",
-          "about": "Explain a checked graph, mappings and execution bounds offline, or the helpers Functions may call",
+          "about": "Explain a checked graph, mappings and execution bounds offline, or the helpers Transforms may call",
           "long_about": null,
           "usage": "coordinatorctl explain [OPTIONS] --project <PROJECT>\n       coordinatorctl explain <COMMAND>",
           "arguments": [],
@@ -13728,11 +13728,11 @@
           "constraints": [],
           "subcommands": [
             {
-              "name": "functions",
-              "invocation": "coordinatorctl explain functions",
-              "about": "List the helpers a pure Function may call, with the interpreter ABI and limits",
+              "name": "transforms",
+              "invocation": "coordinatorctl explain transforms",
+              "about": "List the helpers a pure Transform may call, with the interpreter ABI and limits",
               "long_about": null,
-              "usage": "coordinatorctl explain functions [OPTIONS]",
+              "usage": "coordinatorctl explain transforms [OPTIONS]",
               "arguments": [],
               "options": [
                 {
@@ -19399,11 +19399,11 @@
           "invocation": "evidencectl check",
           "about": "Check a normalized project and, when selected, deployment closure, or one tooling file, offline",
           "long_about": null,
-          "usage": "evidencectl check [OPTIONS] <PROJECT|--file <FILE>>",
+          "usage": "evidencectl check [OPTIONS] <PROJECT|--file <FILE>|--store-provision-config <FILE>>",
           "arguments": [
             {
               "display": "[PROJECT]",
-              "description": "Editable Evidence project directory. Required unless --file is given",
+              "description": "Editable Evidence project directory. Required unless --file or --store-provision-config is given",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -19424,6 +19424,24 @@
             {
               "display": "--file <FILE>",
               "description": "Check one tooling file on its own, offline: a client profile, reviewed contracts, a ThunderID task connection or session file, a source-import baseline or journal, a source resolution file, or a source export manifest",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--store-provision-config <FILE>",
+              "description": "Check a store provisioning file offline without resolving secrets",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--environment",
+              "description": "Resolve text substitutions in the provisioning file from the environment",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -19488,7 +19506,15 @@
               "when": null,
               "arguments": [
                 "[PROJECT]",
-                "--file <FILE>"
+                "--file <FILE>",
+                "--store-provision-config <FILE>"
+              ]
+            },
+            {
+              "kind": "requires-all",
+              "when": "--environment",
+              "arguments": [
+                "--store-provision-config <FILE>"
               ]
             },
             {
@@ -19511,6 +19537,14 @@
               "when": null,
               "arguments": [
                 "--file <FILE>",
+                "--store-provision-config <FILE>"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--file <FILE>",
                 "--target <TARGET>"
               ]
             },
@@ -19519,6 +19553,30 @@
               "when": null,
               "arguments": [
                 "--file <FILE>",
+                "[PROJECT]"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--production",
+                "--store-provision-config <FILE>"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--store-provision-config <FILE>",
+                "--target <TARGET>"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--store-provision-config <FILE>",
                 "[PROJECT]"
               ]
             }
@@ -23648,6 +23706,112 @@
           "subcommands": []
         },
         {
+          "name": "provision",
+          "invocation": "evidencectl provision",
+          "about": "Create split PostgreSQL roles and an empty database for a held Evidence store",
+          "long_about": null,
+          "usage": "evidencectl provision [OPTIONS] --runtime-config <FILE>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--admin-url-file <ADMIN_URL_FILE>",
+              "description": "File holding the administrator PostgreSQL URL",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--admin-url-env <ADMIN_URL_ENV>",
+              "description": "Name of the environment variable holding the administrator PostgreSQL URL",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--print-sql",
+              "description": "Print the SQL script and connect to nothing",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--posture <POSTURE>",
+              "description": "Declared posture: development or production. Unset means production",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--runtime-config <FILE>",
+              "description": "Runtime configuration file for Evidence store provisioning",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--format <FORMAT>",
+              "description": "Emit the selected command's report in this format. `junit` is accepted only by `test` and `fixtures run`",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json",
+                "junit"
+              ],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--admin-url-env <ADMIN_URL_ENV>",
+                "--admin-url-file <ADMIN_URL_FILE>"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--admin-url-env <ADMIN_URL_ENV>",
+                "--print-sql"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--admin-url-file <ADMIN_URL_FILE>",
+                "--print-sql"
+              ]
+            }
+          ],
+          "subcommands": []
+        },
+        {
           "name": "runtime",
           "invocation": "evidencectl runtime",
           "about": "Run the matching Evidence runtime with unchanged arguments and streams; use `runtime -- --help` for its native command tree",
@@ -27552,6 +27716,24 @@
                   "environment": null
                 },
                 {
+                  "display": "--route-inventory-out <FILE>",
+                  "description": "Write browser paths for the selected Base Registry Engine route from a verified loopback HTTPS assembly",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--checked-route <ID>",
+                  "description": "Select the Base Registry Engine module for the browser route inventory",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
                   "display": "--standalone-out <FILE>",
                   "description": "Write one complete Envoy JSON configuration using loopback listeners and upstreams",
                   "always_required": false,
@@ -27574,6 +27756,24 @@
                   "description": "Numeric loopback socket for one configured module or page cluster. Repeat for each cluster",
                   "always_required": false,
                   "repeatable": true,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--tls-certificate <FILE>",
+                  "description": "Absolute filename of the certificate chain for dedicated loopback HTTPS",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--tls-key <FILE>",
+                  "description": "Absolute filename of the Envoy TLS private key",
+                  "always_required": false,
+                  "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
                   "environment": null
@@ -27610,6 +27810,22 @@
                 },
                 {
                   "kind": "requires-all",
+                  "when": "--route-inventory-out <FILE>",
+                  "arguments": [
+                    "--verify-assembled <FILE>",
+                    "--checked-route <ID>"
+                  ]
+                },
+                {
+                  "kind": "requires-all",
+                  "when": "--checked-route <ID>",
+                  "arguments": [
+                    "--verify-assembled <FILE>",
+                    "--route-inventory-out <FILE>"
+                  ]
+                },
+                {
+                  "kind": "requires-all",
                   "when": "--standalone-out <FILE>",
                   "arguments": [
                     "--listen <ADDRESS>"
@@ -27621,6 +27837,24 @@
                   "arguments": [
                     "--listen <ADDRESS>",
                     "--standalone-out <FILE>"
+                  ]
+                },
+                {
+                  "kind": "requires-all",
+                  "when": "--tls-certificate <FILE>",
+                  "arguments": [
+                    "--listen <ADDRESS>",
+                    "--standalone-out <FILE>",
+                    "--tls-key <FILE>"
+                  ]
+                },
+                {
+                  "kind": "requires-all",
+                  "when": "--tls-key <FILE>",
+                  "arguments": [
+                    "--standalone-out <FILE>",
+                    "--tls-certificate <FILE>",
+                    "--listen <ADDRESS>"
                   ]
                 },
                 {
@@ -29838,14 +30072,14 @@
             {
               "name": "check",
               "invocation": "rstack dev check",
-              "about": "Validate a development plan without starting services",
+              "about": "Validate a development plan or the structure of a saved owner report without starting services",
               "long_about": null,
-              "usage": "rstack dev check [OPTIONS] <PROJECT>",
+              "usage": "rstack dev check [OPTIONS] [PROJECT]",
               "arguments": [
                 {
-                  "display": "<PROJECT>",
+                  "display": "[PROJECT]",
                   "description": "Project directory containing dev.yaml and, when it declares audiences, service.yaml",
-                  "always_required": true,
+                  "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
@@ -29853,6 +30087,27 @@
                 }
               ],
               "options": [
+                {
+                  "display": "--owner-report <FILE>",
+                  "description": "Saved JSON report to check structurally",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--owner-report-format <OWNER_REPORT_FORMAT>",
+                  "description": "Exact saved document format",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [
+                    "casework-report",
+                    "breg-identity-facts-report"
+                  ],
+                  "environment": null
+                },
                 {
                   "display": "--deny-warnings",
                   "description": "Refuse an unaccepted warning. Development posture listings do not count",
@@ -29886,7 +30141,38 @@
                   "environment": null
                 }
               ],
-              "constraints": [],
+              "constraints": [
+                {
+                  "kind": "requires-all",
+                  "when": "--owner-report <FILE>",
+                  "arguments": [
+                    "--owner-report-format <OWNER_REPORT_FORMAT>"
+                  ]
+                },
+                {
+                  "kind": "requires-all",
+                  "when": "--owner-report-format <OWNER_REPORT_FORMAT>",
+                  "arguments": [
+                    "--owner-report <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--owner-report <FILE>",
+                    "[PROJECT]"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--owner-report-format <OWNER_REPORT_FORMAT>",
+                    "[PROJECT]"
+                  ]
+                }
+              ],
               "subcommands": []
             },
             {
@@ -29918,7 +30204,7 @@
                 },
                 {
                   "display": "--database-url <URL>",
-                  "description": "PostgreSQL administrator URL (verified TLS, or loopback with sslmode=disable). Defaults to RSTACK_DEV_DATABASE_URL; without either, the run starts its own PostgreSQL server in Docker",
+                  "description": "PostgreSQL administrator URL. Defaults to verified TLS. For development, select loopback plaintext with sslmode=disable or private network plaintext with transport=private-network-plaintext. Defaults to RSTACK_DEV_DATABASE_URL; without either, the run starts its own PostgreSQL server in Docker",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -30161,7 +30447,7 @@
                 },
                 {
                   "display": "--database-url <URL>",
-                  "description": "PostgreSQL administrator URL for --recover (verified TLS, or loopback with sslmode=disable). Defaults to RSTACK_DEV_DATABASE_URL; a run that started its own server needs none",
+                  "description": "The same PostgreSQL administrator URL used at start, including its transport choice. Defaults to RSTACK_DEV_DATABASE_URL; a run that started its own server needs none",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
