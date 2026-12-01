@@ -31,6 +31,7 @@ SCHEMA_V1 = "registry-stack.nightly.v1"
 SCHEMA_V2 = "registry-stack.nightly.v2"
 SCHEMA = SCHEMA_V2
 CHANNEL = "nightly-channel"
+ADVISORY_REMINDER_DAYS = 30
 TAG = re.compile(
     r"^v((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))-nightly\.([0-9]{8})\.([0-9a-f]{40})$"
 )
@@ -419,6 +420,15 @@ def channel_metadata() -> tuple[dict | None, str | None]:
         return read_manifest(path), head
 
 
+def workspace_version() -> str:
+    # Import locally so native builders that only read the nightly identity do
+    # not need an interpreter that carries tomllib.
+    import tomllib
+
+    with (ROOT / "Cargo.toml").open("rb") as handle:
+        return tomllib.load(handle)["workspace"]["package"]["version"]
+
+
 def plan(output: Path) -> None:
     if (
         os.environ.get("GITHUB_REPOSITORY") != REPOSITORY
@@ -435,13 +445,7 @@ def plan(output: Path) -> None:
         raise NightlyError(
             "main advanced before selection; dispatch again from current main"
         )
-    # Imported here because the native arm64 builder imports this module only
-    # to check the nightly identity, which must not depend on the interpreter
-    # carrying tomllib; only the plan reads TOML.
-    import tomllib
-
-    with (ROOT / "Cargo.toml").open("rb") as handle:
-        version = tomllib.load(handle)["workspace"]["package"]["version"]
+    version = workspace_version()
     today = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d")
     tag = f"v{version}-nightly.{today}.{sha}"
     identity(tag)
@@ -504,7 +508,7 @@ def plan(output: Path) -> None:
 
 
 def advisory_checker():
-    """Load the release advisory checker, which only the scan needs."""
+    """Load the release advisory checker for commands that read baselines."""
 
     spec = importlib.util.spec_from_file_location(
         "check_advisory_baselines", SCRIPT_DIR / "check-advisory-baselines.py"
@@ -513,6 +517,63 @@ def advisory_checker():
     sys.modules[spec.name] = checker
     spec.loader.exec_module(checker)
     return checker
+
+
+def advisory_expiry_report(today: dt.date) -> str:
+    """Read the release image baselines and report dates without judging exposure."""
+    checker = advisory_checker()
+    suffix = "-advisory-baseline.json"
+    images = set(image_names(workspace_version()))
+    # Include baselines kept in the release inventory outside the current image roster.
+    images.update(
+        path.name.removesuffix(suffix)
+        for path in (ROOT / "release/security").glob(f"*{suffix}")
+    )
+    by_expiry: dict[dt.date, list[tuple[str, str]]] = {}
+    for image in sorted(images):
+        path = release_candidate.advisory_baseline_path(ROOT, image)
+        release_candidate._require_regular_file(path, f"{image} advisory baseline")
+        baseline = checker.load_baseline(path)
+        if baseline["service"] != image:
+            raise NightlyError(f"{path.name} service must equal {image}")
+        for exception in checker.baseline_exceptions(baseline):
+            reviewed = checker.parse_date(exception["reviewed_at"], "reviewed_at")
+            if reviewed <= today:
+                expiry = checker.parse_date(exception["expires_at"], "expires_at")
+                by_expiry.setdefault(expiry, []).append((image, exception["package"]))
+
+    expiries = sorted(by_expiry)
+    earliest = next((expiry for expiry in expiries if expiry >= today), None)
+    lines = [
+        "## Image advisory exception expiries",
+        "",
+        f"Inventory as of {today} UTC. Baselines checked: {len(images)}. "
+        f"Advance reminder window is {ADVISORY_REMINDER_DAYS} days.",
+        "",
+        f"Earliest active expiry is {earliest}." if earliest else "No active image advisory exceptions.",
+        "",
+    ]
+    for expiry in expiries:
+        days = (expiry - today).days
+        span = f"{abs(days)} {'day' if abs(days) == 1 else 'days'}"
+        if days < 0:
+            timing = f"expired {span} ago"
+        elif days == 0:
+            timing = "expires today"
+        elif days <= ADVISORY_REMINDER_DAYS:
+            timing = f"review due in {span}"
+        else:
+            timing = f"expires in {span}"
+        entries = by_expiry[expiry]
+        count = len(entries)
+        image_count = len({image for image, _ in entries})
+        packages = sorted({package for _, package in entries})
+        lines.append(
+            f"- **{expiry} ({timing}).** {count} {'exception' if count == 1 else 'exceptions'} "
+            f"across {image_count} {'image' if image_count == 1 else 'images'}. "
+            f"{'Package' if len(packages) == 1 else 'Packages'} {', '.join(packages)}."
+        )
+    return "\n".join(lines).rstrip()
 
 
 def reviewed_advisories(baseline: Path | None) -> dict[tuple[str, str, str], str]:
@@ -977,6 +1038,12 @@ def main() -> int:
     scan_parser = subparsers.add_parser("check-scan")
     scan_parser.add_argument("report", type=Path)
     scan_parser.add_argument("--baseline", type=Path)
+    reminder_parser = subparsers.add_parser(
+        "advisory-expiry", help="report approaching image advisory exception expiries"
+    )
+    reminder_parser.add_argument(
+        "--today", required=True, type=dt.date.fromisoformat, metavar="YYYY-MM-DD"
+    )
     assemble_parser = subparsers.add_parser("assemble")
     assemble_parser.add_argument("--plan", required=True, type=Path)
     assemble_parser.add_argument("--binaries", required=True, type=Path, nargs="+")
@@ -995,6 +1062,8 @@ def main() -> int:
             plan(args.output)
         elif args.command == "check-scan":
             check_scan(args.report, args.baseline)
+        elif args.command == "advisory-expiry":
+            print(advisory_expiry_report(args.today))
         elif args.command == "assemble":
             assemble(args.plan, args.binaries, args.images, args.output)
         elif args.command == "smoke":
