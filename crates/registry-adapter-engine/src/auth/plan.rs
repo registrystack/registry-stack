@@ -110,7 +110,8 @@ pub enum AuthPlanFault {
     HeaderNameOutOfBounds,
     /// The fixed token endpoint is not an absolute `http`/`https` URI in
     /// ASCII bytes with complete percent escapes and without userinfo,
-    /// query, or fragment, with plain HTTP confined to numeric loopback.
+    /// query, or fragment, with plain HTTP confined to loopback (numeric
+    /// loopback at authoring).
     TokenEndpointNotUsable,
     /// `resource` is not a valid RFC 8707 resource indicator.
     ResourceInvalid,

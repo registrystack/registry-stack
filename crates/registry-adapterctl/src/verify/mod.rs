@@ -870,14 +870,11 @@ fn destination_policy(
     Ok(policy)
 }
 
-/// The report text for a refused destination. An empty private range list
-/// keeps the platform's own text, which says how to fix it. Any other refusal
-/// is a fixed sentence, so the report never repeats an origin.
-fn destination_refusal(error: &DestinationPolicyError) -> String {
-    match error {
-        DestinationPolicyError::PrivateServiceRequiresPrivateCidr => error.to_string(),
-        _ => "the destination is not admitted by the frozen policy".to_owned(),
-    }
+/// The report text for a refused destination: a fixed sentence, so the
+/// report never repeats an origin. Verification never selects the private
+/// service profile, so no refusal asks for a private range for plain HTTP.
+fn destination_refusal(_error: &DestinationPolicyError) -> String {
+    "the destination is not admitted by the frozen policy".to_owned()
 }
 
 /// The profile the shared outbound selector chooses with no declared
@@ -1043,7 +1040,7 @@ fn drive(
                         "path": format!("/bindings/{index}"),
                         "message": message,
                         "suggestedAction":
-                            "Bind the endpoint to an https origin, a loopback address, or a range allowedPrivateCidrs admits.",
+                            "Serve the source over https, or reach it on loopback through a sidecar that carries the connection over TLS.",
                     })],
                 });
             }
@@ -1221,14 +1218,16 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_private_range_list_keeps_the_platform_remedy() {
-        let message =
-            destination_refusal(&DestinationPolicyError::PrivateServiceRequiresPrivateCidr);
-        assert!(message.contains("name the range"), "{message}");
-        assert_eq!(
-            destination_refusal(&DestinationPolicyError::OriginMissingPort),
-            "the destination is not admitted by the frozen policy"
-        );
+    fn every_destination_refusal_is_the_fixed_sentence() {
+        for error in [
+            DestinationPolicyError::PrivateServiceRequiresPrivateCidr,
+            DestinationPolicyError::OriginMissingPort,
+        ] {
+            assert_eq!(
+                destination_refusal(&error),
+                "the destination is not admitted by the frozen policy"
+            );
+        }
     }
 
     #[test]
