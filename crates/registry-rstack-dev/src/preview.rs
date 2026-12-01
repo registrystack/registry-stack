@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
@@ -398,7 +399,15 @@ fn hash_native_directory(source: &Path, digest: &mut Sha256) -> Result<()> {
             hash_native_directory(&entry.path(), digest)?;
         } else {
             let mut file_digest = Sha256::new();
-            std::io::copy(&mut open_native_file(&entry.path())?, &mut file_digest)?;
+            let mut file = open_native_file(&entry.path())?;
+            let mut buffer = [0; 16 * 1024];
+            loop {
+                let read = file.read(&mut buffer)?;
+                if read == 0 {
+                    break;
+                }
+                file_digest.update(&buffer[..read]);
+            }
             digest.update(file_digest.finalize());
         }
     }
