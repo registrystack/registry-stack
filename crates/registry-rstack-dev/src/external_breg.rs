@@ -432,24 +432,7 @@ mod tests {
             ("same-key", same_key),
             ("scheduling-key", different_key),
         ] {
-            #[derive(Serialize)]
-            struct FixtureKey<'a> {
-                kty: &'a str,
-                kid: &'a str,
-                alg: &'a str,
-                crv: &'a str,
-                x: &'a str,
-                d: &'a str,
-            }
-            let fixture = FixtureKey {
-                kty: &key.kty,
-                kid: key.kid.as_deref().unwrap(),
-                alg: key.alg.as_deref().unwrap(),
-                crv: key.crv.as_deref().unwrap(),
-                x: key.x.as_deref().unwrap(),
-                d: key.d.as_deref().unwrap(),
-            };
-            let bytes = Zeroizing::new(serde_json::to_vec(&fixture).unwrap());
+            let bytes = crate::bindings::encode_private_jwk(&key).unwrap();
             crate::write_private(&root.join("fixture").join(path), &bytes).unwrap();
         }
         let grant = |client, name| -> TaskGrant {
