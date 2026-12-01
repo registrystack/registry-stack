@@ -2579,6 +2579,34 @@ jobs:
           test "$("${rstack[@]}" breg --version)" = "bregctl ${version}"
           test "$("${rstack[@]}" evidence --version)" = "evidencectl ${version}"
 
+      - name: Install Node for the installed service preview smoke
+        if: needs.validate.outputs.unit == 'stack'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.11.0
+
+      - name: Smoke both role-backed previews with installed candidate artifacts
+        if: needs.validate.outputs.unit == 'stack'
+        shell: bash
+        env:
+          CANDIDATE_PREVIEW_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          client_dir="${GITHUB_WORKSPACE}/clients/typescript"
+          assets="${GITHUB_WORKSPACE}/candidate/bundle-root"
+          destination="${RUNNER_TEMP}/rstack-install-smoke"
+          web_package="$(python3 release/scripts/client_registry.py web-npm-name \
+            --version "${CANDIDATE_PREVIEW_VERSION}")"
+          test -f "${assets}/${web_package}"
+          npm --prefix "${client_dir}" ci --ignore-scripts --no-audit --no-fund
+          node "${client_dir}/node_modules/playwright-core/cli.js" install --with-deps chromium
+          export RSTACK_PREVIEW_INSTALL_ROOT="${destination}/lib"
+          export RSTACK_PREVIEW_BIN_DIR="${destination}/bin"
+          node "${GITHUB_WORKSPACE}/products/platform/scripts/test-service-previews.mjs" \
+            "${destination}/bin/rstack" \
+            "${client_dir}/node_modules/playwright-core/index.mjs" \
+            "${assets}/${web_package}"
+
       - name: Upload one candidate manifest and bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
