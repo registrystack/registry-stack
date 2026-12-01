@@ -8399,6 +8399,7 @@ dependencies = [
  "rcgen",
  "registry-cli-report",
  "registry-platform-buildinfo",
+ "registry-platform-canonical-json",
  "registry-platform-config",
  "registry-platform-crypto",
  "registry-platform-hooks",

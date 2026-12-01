@@ -35,10 +35,12 @@ axum.workspace = true
 base64.workspace = true
 clap.workspace = true
 getrandom.workspace = true
+jsonschema.workspace = true
 postgres-protocol.workspace = true
 rcgen.workspace = true
 registry-cli-report.workspace = true
 registry-platform-buildinfo.workspace = true
+registry-platform-canonical-json.workspace = true
 registry-platform-config.workspace = true
 registry-platform-crypto.workspace = true
 registry-platform-hooks = { workspace = true, features = ["receiver"] }
@@ -64,6 +66,3 @@ tokio-postgres-rustls.workspace = true
 url.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 zeroize.workspace = true
-
-[dev-dependencies]
-jsonschema.workspace = true

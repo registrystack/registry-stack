@@ -22,6 +22,7 @@ mod external_breg;
 pub(crate) mod guard;
 mod issuer;
 mod journey;
+mod owner_report;
 pub(crate) mod plan;
 mod preview;
 mod products;
@@ -120,10 +121,13 @@ pub struct Args {
 enum Entry {
     Check {
         /// Refuse unaccepted warnings. Development posture listings do not count.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "owner_report_format")]
         deny_warnings: bool,
         #[arg(long)]
         json: bool,
+        #[arg(long, value_enum)]
+        owner_report_format: Option<owner_report::Format>,
+        /// Plan directory, or the saved JSON file when an owner report format is selected.
         project: PathBuf,
     },
     Start {
@@ -609,11 +613,18 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
             project,
             deny_warnings,
             json,
+            owner_report_format,
         } => {
+            if let Some(format) = owner_report_format {
+                let (report, exit) = owner_report::check_file(&project, format);
+                return ExitCode::from(write_check_report(
+                    report, exit, json, stdout, stderr, true,
+                ));
+            }
             if let Err((code, message, action)) = require_development(declared(None)) {
                 let report = Report::new(vec![Diagnostic::error(code, "", message, action)]);
                 return ExitCode::from(write_check_report(
-                    report, USAGE_EXIT, json, stdout, stderr,
+                    report, USAGE_EXIT, json, stdout, stderr, false,
                 ));
             }
             return ExitCode::from(check(&project, deny_warnings, json, stdout, stderr));
@@ -934,6 +945,7 @@ fn check(
                         machine,
                         stdout,
                         stderr,
+                        false,
                     );
                 }
                 let (code, action, exit) = if error.is::<io::Error>() {
@@ -956,7 +968,7 @@ fn check(
             }
         },
     };
-    write_check_report(report, exit, machine, stdout, stderr)
+    write_check_report(report, exit, machine, stdout, stderr, false)
 }
 
 fn write_check_report(
@@ -965,20 +977,28 @@ fn write_check_report(
     machine: bool,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
+    structure_only: bool,
 ) -> u8 {
     let result = if machine {
-        let payload = json!({
+        let mut payload = json!({
             "ok": exit == 0,
             "command": "dev-check",
             "status": registry_cli_report::Status::from_exit(exit).as_str(),
             "diagnostics": report.to_json_value(),
         });
+        if structure_only {
+            payload["assessment"] = json!("owner-report-structure");
+        }
         write_check_json(stdout, payload)
             .map_err(io::Error::other)
             .and_then(|()| writeln!(stdout))
     } else if exit == 0 {
-        writeln!(stdout, "Development plan is valid")
-            .and_then(|()| write!(stdout, "{}", report.render_human()))
+        let message = if structure_only {
+            "Owner report structure is valid"
+        } else {
+            "Development plan is valid"
+        };
+        writeln!(stdout, "{message}").and_then(|()| write!(stdout, "{}", report.render_human()))
     } else {
         write!(stderr, "{}", report.render_human())
     };

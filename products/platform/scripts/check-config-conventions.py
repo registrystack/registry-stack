@@ -113,7 +113,7 @@ FORMAT_FIELDS = (
     "target", "schema", "reader", "check", "example", "conformance", "securityMembers",
     "restrictingMembers",
 )
-OPTIONAL_FORMAT_FIELDS = ("emittedBy", "exceptionClass", "topLevel", "buildArtifact", "notes")
+OPTIONAL_FORMAT_FIELDS = ("emittedBy", "exceptionClass", "topLevel", "buildArtifact", "passiveReport", "notes")
 ENUMS = {
     "syntax": ("yaml", "json", "jsonl", "text"),
     "audience": ("authored", "operator", "generated"),
@@ -1177,6 +1177,7 @@ class Lint:
         self.canonical: dict = {}
         self.convention: Convention | None = None
         self.formats: list[dict] = []
+        self.passive_reports: set[str] = set()
         self.by_id: dict[str, dict] = {}
         self.quantities: list[tuple[str, str, str, str, str]] = []
 
@@ -1570,11 +1571,31 @@ class Lint:
             self.check_target(fid, entry, kinds)
             self.check_schema_entry(fid, entry)
             self.check_reader(fid, entry)
+            writer = None
             if "emittedBy" in entry:
-                self.check_symbol(fid, "emittedBy", entry["emittedBy"])
+                writer = self.check_symbol(fid, "emittedBy", entry["emittedBy"])
             document = self.check_example(fid, entry)
             entry["_example"] = document
             schema = self.format_schema(entry)
+            if "passiveReport" in entry:
+                if (
+                    entry["passiveReport"] is True
+                    and entry["audience"] == "generated"
+                    and entry["syntax"] == "json"
+                    and "buildArtifact" not in entry
+                    and writer is not None
+                    and isinstance(schema, dict)
+                    and isinstance(entry["reader"], dict)
+                    and isinstance(entry["check"], str)
+                    and "{file}" in entry["check"]
+                    and entry["securityMembers"] == entry["restrictingMembers"] == []
+                ):
+                    self.passive_reports.add(fid)
+                else:
+                    self.error(
+                        f"{fid}: passiveReport requires true on a generated JSON writer report with a schema, "
+                        "a reader and file check, and no build, security, or restricting members"
+                    )
             self.check_conformance(fid, entry, document, schema)
             self.check_members(fid, entry, schema)
         for kind, ids in kinds.items():
@@ -1914,14 +1935,15 @@ class Lint:
                 # do not bound configured work. Reports may state the writer's
                 # native range, but still need both bounds explicitly in schema.
                 output = entry is not None and entry.get("reader") == "none"
-                implicit = not output and str(node.get("format", "")).startswith("uint") and node.get("minimum") == 0 \
+                passive = fid in self.passive_reports
+                implicit = not (output or passive) and str(node.get("format", "")).startswith("uint") and node.get("minimum") == 0 \
                     and node.get("maximum", UNSIGNED_CEILING.get(node.get("format"))) == UNSIGNED_CEILING.get(node.get("format"))
-                has_minimum = ("minimum" in node and not implicit) or "exclusiveMinimum" in node
-                has_maximum = "maximum" in node or "exclusiveMaximum" in node
+                has_minimum = ("minimum" in node and not implicit) or (not passive and "exclusiveMinimum" in node)
+                has_maximum = "maximum" in node or (not passive and "exclusiveMaximum" in node)
                 if not (has_minimum and has_maximum):
                     missing = [bound for bound, present in (("minimum", has_minimum), ("maximum", has_maximum)) if not present]
                     detail = " (minimum 0 is the unsigned type's implicit bound)" if implicit else ""
-                    fix = "State both bounds from the writer's serialized integer type" if output else \
+                    fix = "State both bounds from the writer's serialized integer type" if output or passive else \
                         "Read it with BoundedU32/BoundedU64 and state both bounds"
                     find("CFG-QTY-4", visit, f"an integer without a stated {' and '.join(missing)}{detail}", fix)
             closing = None if visit.conditional else self.closing_problem(document, visit)
