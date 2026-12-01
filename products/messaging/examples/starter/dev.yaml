@@ -18,6 +18,4 @@ people:
     subject: operator
     client: operations-console
     roles: [operations]
-    tokenFixtures:
-      messaging: {omitClaims: [registry_actor_kind]}
 journeyFile: dev-journeys.yaml

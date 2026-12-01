@@ -2777,6 +2777,7 @@ fn init_creates_the_complete_canonical_minimal_project_that_checks_immediately()
         ("examples/scenarios.json", "application/json"),
         ("registry.yaml", "text/yaml"),
         ("runtime.example.yaml", "text/yaml"),
+        ("service.yaml", "text/yaml"),
         ("tests/journeys.yaml", "text/yaml"),
     ];
     for (relative, _) in files {
@@ -4962,6 +4963,7 @@ fn init_from_publicschema_starter_writes_a_derived_project_that_checks_immediate
             "model/selection.yaml",
             "registry.yaml",
             "runtime.example.yaml",
+            "service.yaml",
             "tests/journeys.yaml",
         ]
     );
@@ -5522,7 +5524,7 @@ fn init_from_publicschema_reports_the_derived_project_in_the_report_shape() {
     let stdout = String::from_utf8(output.stdout).expect("init stdout is UTF-8");
     assert!(
         stdout.starts_with(
-            "Initialized a registry project. 7 artifacts written.\n  revision  sha256:"
+            "Initialized a registry project. 8 artifacts written.\n  revision  sha256:"
         ),
         "a derived project opens with the report lead sentence: {stdout}"
     );

@@ -19,7 +19,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use registry_platform_config::service_roles::{assign_roles, decode_service_roles, RoleAssignment};
+use registry_platform_config::service_roles::{assign_roles, decode_role_document, RoleAssignment};
 use registry_platform_yaml::{Diagnostic, Document, Severity};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -148,7 +148,7 @@ fn admits_any(product: &ProductFacts, profile: &AccessProfile, clients: &[String
 /// Resolve grants against the merged facts. `clients` are the client ids
 /// whose tokens reach the product for this principal: the client itself, or
 /// for a user every browser application that signs them in.
-fn resolve_grants<'a>(
+fn resolve_profiles<'a>(
     findings: &mut Findings<'_>,
     facts: &'a MergedFacts,
     pointer: &str,
@@ -158,25 +158,13 @@ fn resolve_grants<'a>(
     let mut resolved = Vec::new();
     for (product, profiles) in assignment.into_iter().flat_map(|role| &role.profiles) {
         let at = format!("{pointer}/roles");
-        let Some((product, product_facts)) = facts.products.get_key_value(*product) else {
-            findings.error(
-                &at,
-                "identity.deployment.unknown-product",
-                "the grant names a product no identity facts document describes",
-                "Supply the product's identity facts, or name another product.",
-            );
-            continue;
-        };
+        // All assigned product and profile references were validated against these facts.
+        let (product, product_facts) = facts
+            .products
+            .get_key_value(*product)
+            .expect("assigned role product was validated");
         for id in profiles {
-            let Some(profile) = product_facts.access_profiles.get(*id) else {
-                findings.error(
-                    &at,
-                    "identity.deployment.unknown-profile",
-                    "the product declares no access profile with this id",
-                    "Name an access profile the product's identity facts declare. A product leaves out a profile that only a delegated or task-grant token reaches; its facts command names each one.",
-                );
-                continue;
-            };
+            let profile = &product_facts.access_profiles[*id];
             let reachable = reaching(product);
             if !reachable.iter().any(|client| {
                 product_facts.allowed_clients.admits(client) && requester_allows(profile, client)
@@ -185,7 +173,7 @@ fn resolve_grants<'a>(
                     &at,
                     "identity.deployment.client-not-admitted",
                     "the product does not admit the client that would present this profile",
-                    "Admit the client in the product's configuration and regenerate its facts, name the client in the profile's requesterClients, or remove the grant.",
+                    "Admit the client in the product's configuration and regenerate its facts, name the client in the profile's requesterClients, or change the principal's roles.",
                 );
                 continue;
             }
@@ -1161,16 +1149,47 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
         document: &document,
         found: Vec::new(),
     };
-    let service_roles =
-        decode_service_roles(inputs.service.label, inputs.service.bytes).map_err(|report| {
-            ToolingError::FileRefused {
-                what: "the service file",
-                fix: "Correct the roles in service.yaml.",
-                report: Box::new(report),
-            }
-        })?;
+    let service_refusal = |report| ToolingError::FileRefused {
+        what: "the service file",
+        fix: "Correct the roles in service.yaml.",
+        report: Box::new(report),
+    };
+    let service = decode_role_document(inputs.service.label, inputs.service.bytes)
+        .map_err(service_refusal)?;
+    let assigned_roles: BTreeSet<&str> = deployment
+        .clients
+        .iter()
+        .flat_map(|principal| &principal.roles)
+        .chain(
+            deployment
+                .browser_apps
+                .iter()
+                .flat_map(|principal| &principal.roles),
+        )
+        .chain(
+            deployment
+                .session_apps
+                .iter()
+                .flat_map(|principal| &principal.roles),
+        )
+        .chain(
+            deployment
+                .users
+                .iter()
+                .flat_map(|principal| &principal.roles),
+        )
+        .map(String::as_str)
+        .collect();
+    service
+        .validate_references(&assigned_roles, |product, profile| {
+            facts
+                .products
+                .get(product)
+                .map(|facts| facts.access_profiles.contains_key(profile))
+        })
+        .map_err(service_refusal)?;
     let assign = |findings: &mut Findings<'_>, pointer: &str, ids: &[String]| {
-        assign_roles(&service_roles, ids).map_or_else(
+        assign_roles(&service.roles, ids).map_or_else(
             |error| {
                 findings.error(
                     &format!("{pointer}/roles"),
@@ -1329,7 +1348,7 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
         let reaching = |_: &str| vec![client.id.clone()];
         let found_before = findings.found.len();
         let assignment = assign(&mut findings, &pointer, &client.roles);
-        let granted = resolve_grants(
+        let granted = resolve_profiles(
             &mut findings,
             &facts,
             &pointer,
@@ -1509,7 +1528,7 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
         let pointer = format!("/browserApps/{index}");
         let reaching = |_: &str| vec![app.id.clone()];
         let assignment = assign(&mut findings, &pointer, &app.roles);
-        let granted = resolve_grants(
+        let granted = resolve_profiles(
             &mut findings,
             &facts,
             &pointer,
@@ -1612,7 +1631,7 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
         let pointer = format!("/sessionApps/{index}");
         let reaching = |_: &str| vec![app.id.clone()];
         let assignment = assign(&mut findings, &pointer, &app.roles);
-        let granted = resolve_grants(
+        let granted = resolve_profiles(
             &mut findings,
             &facts,
             &pointer,
@@ -1762,7 +1781,7 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
         let reaching = |product: &str| user_reaching(product);
         let found_before = findings.found.len();
         let assignment = assign(&mut findings, &pointer, &user.roles);
-        let granted = resolve_grants(
+        let granted = resolve_profiles(
             &mut findings,
             &facts,
             &pointer,

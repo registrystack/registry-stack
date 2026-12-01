@@ -7,7 +7,8 @@ use std::{
 };
 
 use registry_platform_yaml::{
-    ApiVersion, Document, EnvelopeRule, Expect, FormatSpec, LocalId, Reader, Report, Severity,
+    escape_pointer_segment, ApiVersion, Document, EnvelopeRule, Expect, FormatSpec, LocalId,
+    Reader, Report, Severity,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -78,15 +79,111 @@ pub fn read_service_roles(path: &Path) -> Result<ServiceRoles, ReadRolesError> {
 /// Check the service envelope and decode its roles. The service compiler owns
 /// the rest of the document and can use [`roles_from_document`] directly.
 pub fn decode_service_roles(file: &str, bytes: &[u8]) -> Result<ServiceRoles, Report> {
+    Ok(decode_role_document(file, bytes)?.roles)
+}
+
+/// Read a service's roles and retain the source of role references.
+pub fn decode_role_document(file: &str, bytes: &[u8]) -> Result<RoleDocument, Report> {
     let mut hook = crate::AuthoredExpressions;
     let document = Reader::new(file)
         .with_hook(&mut hook)
         .read(bytes, &Expect::one(&FORMAT))?;
-    roles_from_document(&document)
+    document.decode::<ServiceRoleEnvelope>()?;
+    RoleDocument::from_document(document)
+}
+
+// The role reader checks root membership. The service compiler owns the
+// types and semantics of inventory members.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServiceRoleEnvelope {
+    #[serde(default, rename = "service")]
+    _service: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "products")]
+    _products: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "ui")]
+    _ui: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "functions")]
+    _functions: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "session")]
+    _session: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "roles")]
+    _roles: Option<serde::de::IgnoredAny>,
+}
+
+pub struct RoleDocument {
+    pub roles: ServiceRoles,
+    document: Document,
+}
+
+impl RoleDocument {
+    /// Validate roles after the caller has checked the service envelope and root members.
+    pub fn from_document(document: Document) -> Result<Self, Report> {
+        let roles = roles_from_document(&document)?;
+        Ok(Self { roles, document })
+    }
+
+    /// Validate profiles against the products with supplied facts. Assigned roles
+    /// also require facts for every product they reference.
+    pub fn validate_references(
+        &self,
+        assigned: &BTreeSet<&str>,
+        has_profile: impl Fn(&str, &str) -> Option<bool>,
+    ) -> Result<(), Report> {
+        let mut findings = Vec::new();
+        for (role_id, role) in &self.roles {
+            for (product, profiles) in &role.access_profiles {
+                let Some((code, message, action)) = profiles
+                    .iter()
+                    .find_map(|profile| match has_profile(product, profile) {
+                        None if assigned.contains(role_id.as_str()) => Some((
+                            "identity.deployment.unknown-product",
+                            "The role names a product with no identity facts.",
+                            "Supply identity facts for this product or change the role in service.yaml.",
+                        )),
+                        Some(false) => Some((
+                            "identity.deployment.unknown-profile",
+                            "The product declares no identity facts for this access profile.",
+                            "Use a profile declared in the product's identity facts.",
+                        )),
+                        _ => None,
+                    })
+                else {
+                    continue;
+                };
+                let pointer = format!(
+                    "/roles/{}/accessProfiles/{}",
+                    escape_pointer_segment(role_id),
+                    escape_pointer_segment(product),
+                );
+                findings.push(self.document.diagnostic_at_key(
+                    Severity::Error,
+                    code,
+                    &pointer,
+                    message,
+                    action,
+                ));
+            }
+        }
+        if findings.is_empty() {
+            Ok(())
+        } else {
+            Err(self.document.report_with(findings))
+        }
+    }
 }
 
 /// Validate the roles section of a service document read by a caller.
 pub fn roles_from_document(document: &Document) -> Result<ServiceRoles, Report> {
+    if document.root().get("roles").is_none() {
+        return Err(document.report_with([document.diagnostic_at_key(
+            Severity::Error,
+            "config.missing-key",
+            "/roles",
+            "The service file is missing its roles section.",
+            "Declare the roles under roles in service.yaml.",
+        )]));
+    }
     let roles: ServiceRoles = document.decode_at("/roles")?;
     let invalid = |field: &str, message: &str, remedy: &str| {
         document.report_with([document.diagnostic_at_value(

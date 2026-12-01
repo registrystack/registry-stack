@@ -157,7 +157,7 @@ fn init_check_and_explain_work_without_database_or_signing_keys() {
             "fixtures/same-command-after-response-loss.yaml"
         ])
     );
-    assert_eq!(fs::read_dir(&path).unwrap().count(), 7);
+    assert_eq!(fs::read_dir(&path).unwrap().count(), 8);
     assert_eq!(fs::read_dir(path.join("fixtures")).unwrap().count(), 6);
     // Local secrets and caches under `.coordinator/` stay out of version control.
     assert_eq!(
@@ -256,7 +256,8 @@ fn init_names_the_project_after_its_directory_and_writes_runtime_in_reading_orde
             "secretProviders",
             "database",
             "namespace",
-            "connections"
+            "connections",
+            "deployment"
         ]
     );
     assert!(runtime.contains("# Offline check reads references"));
@@ -354,7 +355,7 @@ fn init_fills_an_empty_directory_and_refuses_one_with_content_or_no_project_id()
         "{}",
         String::from_utf8_lossy(&initialized.stderr)
     );
-    assert_eq!(fs::read_dir(&empty).unwrap().count(), 7);
+    assert_eq!(fs::read_dir(&empty).unwrap().count(), 8);
 
     let occupied = root.path().join("occupied");
     fs::create_dir(&occupied).unwrap();
