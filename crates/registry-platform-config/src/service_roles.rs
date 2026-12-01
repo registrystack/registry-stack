@@ -8,7 +8,7 @@ use std::{
 
 use registry_platform_yaml::{
     escape_pointer_segment, ApiVersion, Document, EnvelopeRule, Expect, FormatSpec, LocalId,
-    NodeValue, Reader, Report, Severity,
+    Reader, Report, Severity,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -88,39 +88,27 @@ pub fn decode_role_document(file: &str, bytes: &[u8]) -> Result<RoleDocument, Re
     let document = Reader::new(file)
         .with_hook(&mut hook)
         .read(bytes, &Expect::one(&FORMAT))?;
-    if let NodeValue::Mapping(entries) = &document.root().value {
-        let findings = document.report_with(
-            entries
-                .iter()
-                // The service compiler validates the inventory members it consumes.
-                .filter(|entry| {
-                    !matches!(
-                        entry.key.as_str(),
-                        "apiVersion"
-                            | "kind"
-                            | "roles"
-                            | "service"
-                            | "products"
-                            | "ui"
-                            | "functions"
-                            | "session"
-                    )
-                })
-                .map(|entry| {
-                    document.diagnostic_at_key(
-                        Severity::Error,
-                        "config.unknown-key",
-                        &format!("/{}", escape_pointer_segment(&entry.key)),
-                        "Unknown key in the service file.",
-                        "Correct or remove this key in service.yaml.",
-                    )
-                }),
-        );
-        if findings.has_errors() {
-            return Err(findings);
-        }
-    }
+    document.decode::<ServiceRoleEnvelope>()?;
     RoleDocument::from_document(document)
+}
+
+// The role reader checks root membership. The service compiler owns the
+// types and semantics of inventory members.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServiceRoleEnvelope {
+    #[serde(default, rename = "service")]
+    _service: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "products")]
+    _products: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "ui")]
+    _ui: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "functions")]
+    _functions: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "session")]
+    _session: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "roles")]
+    _roles: Option<serde::de::IgnoredAny>,
 }
 
 pub struct RoleDocument {
