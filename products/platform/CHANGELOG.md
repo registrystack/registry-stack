@@ -18,9 +18,14 @@
   `tlsTrustProfiles.*.bundleRef`) as a public document, and so do the
   `provision` tools for `database.caBundleRef`: group and other may read the
   file, with no setting. Owner, link, write and walk checks still apply, and
-  the document is still parsed before use. A public document that holds a PEM
-  private key block is refused, and a refused public document is described
-  with public-document wording.
+  the document is still parsed before use. A refused public document is
+  described with public-document wording.
+- BREAKING: a public document (a static JWKS or a CA bundle, including
+  `caBundleRef` read by the `provision` tools) that holds an armored private
+  key block (PEM, OpenSSH or OpenPGP) is refused, even when the file is
+  owner-only. Migration: if `caBundleRef` named a combined certificate and
+  key file, split the key into its own secret file and point
+  `caBundleRef` at the certificates alone.
 - BREAKING for Rust callers of `registry-platform-config`: `SecretError` gains
   `UnsafePublicDocument` and `PrivateKeyInPublicDocument`, and
   `ProvisionInput` gains `explicit_settings`. Migration: add arms for the two
