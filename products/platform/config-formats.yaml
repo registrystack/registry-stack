@@ -870,7 +870,23 @@ formats:
         whenOmitted: closed
       - pointer: /preview/breg/post
         whenOmitted: closed
-    restrictingMembers: [/issuer, /application/client, /application/callbackPath, /products/*/audience, /people/*/roles]
+      - pointer: /externalScheduling
+        whenOmitted: closed
+      - pointer: /externalScheduling/taskGrant/assertionClient
+        whenOmitted: refused
+      - pointer: /externalScheduling/taskGrant/sourceIssuer
+        whenOmitted: refused
+      - pointer: /externalScheduling/taskGrant/statusUrl
+        whenOmitted: refused
+      - pointer: /externalScheduling/taskGrant/tokenEndpoint
+        whenOmitted: refused
+      - pointer: /externalScheduling/taskGrant/statusClient
+        whenOmitted: refused
+      - pointer: /externalScheduling/taskGrant/statusKeyRef
+        whenOmitted: refused
+      - pointer: /externalScheduling/taskGrant/statusResource
+        whenOmitted: refused
+    restrictingMembers: [/issuer, /application/client, /application/callbackPath, /products/*/audience, /people/*/roles, /externalScheduling/taskGrant/assertionClient, /externalScheduling/taskGrant/sourceIssuer, /externalScheduling/taskGrant/statusUrl, /externalScheduling/taskGrant/tokenEndpoint, /externalScheduling/taskGrant/statusClient, /externalScheduling/taskGrant/statusKeyRef, /externalScheduling/taskGrant/statusResource]
   - id: rstack/journeys
     product: rstack
     title: Registry Stack authored development journeys

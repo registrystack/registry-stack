@@ -507,6 +507,23 @@ and check that the receiver verifies its signature and records the expected even
     crates/registry-rstack-dev/src/products.rs, prepare_breg_hooks;
     crates/registry-rstack-dev/src/external_breg.rs, Hook, hook_key. */}
 
+## Attach a Scheduling task grant fixture
+
+For a development run with an external issuer, use `externalScheduling.taskGrant` to bind one
+named Scheduling caller to a Casework assertion authority. Put the caller's `assertionClient`
+in one Scheduling entry under `people` and use the exact Casework `sourceIssuer` from its grant.
+Put the issuer's JWKS endpoint in `externalJwksUri` on the same numeric loopback origin as `issuer`.
+
+Set `statusUrl` to the Casework loopback origin and `tokenEndpoint` to the external issuer's token
+endpoint. Set `statusClient` to its separate status reader, `statusKeyRef` to its owner-only key
+under `fixture/` and `statusResource` to the reader's Casework resource. Run `rstack dev check`
+before `rstack dev start`. Scheduling checks the grant's current status with Casework before
+booking and refuses the operation if it cannot verify that status.
+
+{/* Evidence: crates/registry-rstack-dev/src/plan.rs, managed_scheduling_requires_the_exact_external_grant_binding;
+    crates/registry-rstack-dev/src/external_breg.rs, TaskGrant;
+    crates/registry-rstack-dev/src/products.rs, additional_config. */}
+
 ## The managed PostgreSQL server
 
 The run starts PostgreSQL for BReg, Casework, Messaging, Scheduling, Documents, Coordinator and

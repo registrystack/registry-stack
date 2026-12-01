@@ -1579,6 +1579,14 @@ impl<'a> ProductRunner<'a> {
                 config["authentication"] = json!({"oidc": issuer_set(oidc)});
                 if product == Product::Scheduling {
                     config["taskGrantStatus"] = json!("unchecked-final-fifteen-minutes");
+                    if let Some(external) = &self.input.plan.external_scheduling {
+                        external.task_grant.configure(
+                            |bytes| self.secret("scheduling-external-task-status-key", bytes),
+                            &self.input.project,
+                            &self.input.plan.issuer,
+                            &mut config,
+                        )?;
+                    }
                     config["retention"] = json!({});
                 } else {
                     config["storage"] = json!({"type": "database"});
