@@ -331,6 +331,7 @@ pub(super) fn field_key_file(root: &Path) -> Option<PathBuf> {
 pub(super) struct ProductRunner<'a> {
     input: Arc<RunInput>,
     root: &'a Path,
+    preview_project: Option<PathBuf>,
     terminate: &'a AtomicBool,
     deadline: Instant,
     runtime: tokio::runtime::Runtime,
@@ -369,6 +370,7 @@ impl<'a> ProductRunner<'a> {
         Ok(Self {
             input,
             root,
+            preview_project: None,
             terminate,
             deadline: Instant::now() + Duration::from_secs(300),
             runtime: tokio::runtime::Builder::new_current_thread()
@@ -439,6 +441,25 @@ impl<'a> ProductRunner<'a> {
         self.issuer_listener = Some(listener);
     }
 
+    pub(super) fn capture_preview_project(&mut self) -> Result<()> {
+        if let Some(preview) = &self.input.preview {
+            self.preview_project = Some(super::preview::capture_native_project(
+                &preview.plan.product.project,
+                self.root,
+            )?);
+        }
+        Ok(())
+    }
+
+    fn product_project(&self, entry: &plan::ProductPlan) -> PathBuf {
+        if entry.product == Product::Breg {
+            if let Some(project) = &self.preview_project {
+                return project.clone();
+            }
+        }
+        self.input.project.join(&entry.project)
+    }
+
     pub(super) fn check(&self) -> Result<()> {
         for entry in &self.input.plan.products {
             if entry.product == Product::Casework
@@ -448,7 +469,7 @@ impl<'a> ProductRunner<'a> {
                 // packaging; the published source is left intact.
                 continue;
             }
-            let project = self.input.project.join(&entry.project);
+            let project = self.product_project(entry);
             if entry.product == Product::Evidence {
                 // Evidence checks a project against a target. The project's
                 // `local-target.yaml` names its development connections.
@@ -561,7 +582,7 @@ impl<'a> ProductRunner<'a> {
         for (entry, reservation) in input.plan.products.iter().zip(ports) {
             self.ensure_active()?;
             let product = entry.product;
-            let project = self.input.project.join(&entry.project);
+            let project = self.product_project(entry);
             let url = &urls[&product];
             let bind = url.strip_prefix("http://").expect("local URL");
             let config = match product {
@@ -689,6 +710,10 @@ impl<'a> ProductRunner<'a> {
         let source = self.root.join("application-preview-plan.json");
         let mut build = serde_json::to_value(&preview.plan)?;
         build["preview"] = serde_json::to_value(&self.input.plan.preview)?;
+        build["sourceProject"] = json!(self
+            .preview_project
+            .as_ref()
+            .context("missing captured BReg source")?);
         write_private(&source, &serde_json::to_vec(&build)?)?;
         self.application_tool(
             "application-preview-build",
